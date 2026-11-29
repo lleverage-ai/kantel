@@ -37,7 +37,7 @@ jobs:
       # The package installs the same release binary for the platform.
       - name: Install Bun
         run: |
-          npm install --global bun@1.3.14
+          npm install --global bun@1.4.5
           bun --version
 
       # The workspace install (as ci.yml does it), so the self-hosted tests can import the workspace packages and

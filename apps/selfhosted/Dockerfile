@@ -14,7 +14,7 @@ COPY . .
 RUN pnpm install --offline --frozen-lockfile --filter "@kantel/selfhosted..." --filter "@kantel/console..."
 RUN pnpm --filter @kantel/console build
 
-FROM oven/bun:1.3.14-slim
+FROM oven/bun:1.4.5-slim
 COPY --from=build /harbour /harbour
 WORKDIR /harbour/apps/selfhosted
 EXPOSE 8080

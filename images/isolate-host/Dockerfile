@@ -1,6 +1,6 @@
 # Kantel isolate host: workerd (from npm) serving the loader Worker, which
 # loads one Dynamic Worker per session with the workerLoader binding.
-FROM oven/bun:1.3.14 AS build
+FROM oven/bun:1.4.5 AS build
 WORKDIR /src
 COPY images/isolate-host/package.json images/isolate-host/bun.lock ./
 RUN bun install --frozen-lockfile
