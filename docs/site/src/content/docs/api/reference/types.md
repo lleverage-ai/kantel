@@ -2347,7 +2347,7 @@ Sets or rotates an environment's host-side Git signing key, or updates its allow
 | `name` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | yes |  |
 | `vcpus` | integer | yes |  |
 | `memoryMb` | integer | yes |  |
-| `diskGb` | integer | yes | The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk. |
+| `diskGb` | integer | yes | The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk, or a bigger one asked for with `resources.diskGb`. |
 
 ### ShapeRange
 

@@ -198,7 +198,8 @@ export const presetOf = (
  *
  * A disk asked for alone (`asked.diskGb`) then replaces that machine's: its shape is its size's vCPUs and memory with
  * that disk (undefined when no preset has the size). A machine's preset name stays with its vCPUs and memory, whatever
- * its disk: its shape says the disk.
+ * its disk: its shape says the disk. Made from a snapshot (or a live source), its size is that host's (`on`), as the
+ * rest of its machine is, not whichever host's preset of the name comes first.
  */
 export function sandboxMachine(
 	source: MachineSource,
@@ -207,7 +208,8 @@ export function sandboxMachine(
 ): SandboxMachine | undefined {
 	const machine = machineOf(source, asked, presets);
 	if (asked.diskGb === undefined || machine === undefined) return machine;
-	const base = machine.shape ?? presets.find((each) => each.name === machine.size);
+	const sizes = source !== undefined && "copies" in source && source.on !== undefined ? source.on.presets : presets;
+	const base = machine.shape ?? sizes.find((each) => each.name === machine.size);
 	if (base === undefined) return undefined;
 	return { ...(machine.size === undefined ? {} : { size: machine.size }), shape: copyShape(base, asked.diskGb) };
 }
