@@ -653,7 +653,8 @@ describe("sandboxes", () => {
 			["new", "--type", "isolate", "--disk", "60"],
 			["new", "--type", "microvm", "--disk", "0"],
 			["new", "--type", "microvm", "--disk", "6.5"],
-			["new", "--type", "microvm", "--disk", "60", "--from", "base"],
+			// With --from, --disk grows the snapshot's disk (#977): cli.test.ts checks that body.
+			["new", "--type", "isolate", "--disk", "60", "--from", "base"],
 		]) {
 			const refused = await kantel(args, { routes });
 			expect(refused.code).toBe(2);
