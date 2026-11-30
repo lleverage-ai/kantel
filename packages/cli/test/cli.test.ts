@@ -1046,7 +1046,8 @@ describe("sandboxes", () => {
 			[["--vcpus", "2", "--memory", "4"], "are a microVM's"],
 			[["--type", "microvm", "--size", "large", "--vcpus", "2", "--memory", "4"], "not both"],
 			[["--type", "isolate", "--from", "snap_1", "--vcpus", "2", "--memory", "4"], "are a microVM's"],
-			[["--type", "microvm", "--from", "snap_1", "--vcpus", "8", "--memory", "16", "--disk", "60"], "leave out --disk"],
+			[["--type", "isolate", "--from", "snap_1", "--disk", "60"], "--disk is a microVM's"],
+			[["--disk", "60"], "--disk is a microVM's"],
 		] as const) {
 			const refused = await kantel(["new", ...args], { routes });
 			expect(refused.code).toBe(2);
@@ -1067,6 +1068,23 @@ describe("sandboxes", () => {
 		});
 		const sized = await kantel(["new", "--from", "monorepo-ci", "--size", "large"], { routes });
 		expect(sized.calls[0]?.body).toEqual({ from: "monorepo-ci", size: "large", wait: true });
+		// --disk grows the snapshot's disk, beside a shape or alone; Kantel refuses one smaller than the snapshot's.
+		const grown = await kantel(["new", "--from", "monorepo-dev", "--vcpus", "16", "--memory", "32", "--disk", "100"], {
+			routes,
+		});
+		expect(grown.code).toBe(0);
+		expect(grown.calls[0]?.body).toEqual({
+			from: "monorepo-dev",
+			resources: { vcpus: 16, memoryMb: 32768, diskGb: 100 },
+			wait: true,
+		});
+		const diskOnly = await kantel(["new", "--type", "microvm", "--from", "monorepo-dev", "--disk", "100"], { routes });
+		expect(diskOnly.calls[0]?.body).toEqual({
+			type: "microvm",
+			from: "monorepo-dev",
+			resources: { diskGb: 100 },
+			wait: true,
+		});
 
 		// One that holds its sandbox's memory has that sandbox's machine: Kantel refuses another before it makes anything.
 		const held = await kantel(["new", "--type", "microvm", "--from", "paused-dev", "--vcpus", "8", "--memory", "16"], {

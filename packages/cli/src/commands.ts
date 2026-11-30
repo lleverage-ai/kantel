@@ -2253,7 +2253,9 @@ const SECTIONS: readonly Section[] = [
 					"environment gives the sandbox its variables, secret files, repos and grants: a protected variable arrives\n" +
 					"as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.\n\n" +
 					"--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large\n" +
-					"--disk 60). A sandbox made from a snapshot keeps the snapshot's disk.\n\n" +
+					"--disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to\n" +
+					"--disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never\n" +
+					"smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.\n\n" +
 					"--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and\n" +
 					"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --type\n" +
 					"microvm --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about\n" +
@@ -2272,11 +2274,9 @@ const SECTIONS: readonly Section[] = [
 					const hosts = ctx.list("host").map(hostedPort);
 					const type = choice(ctx.string("type"), SANDBOX_TYPES, "--type");
 					const diskGb = whole(ctx.string("disk"), "--disk");
-					if (diskGb !== undefined && type !== "microvm") {
+					// From a snapshot, its type is the snapshot's: a microVM's, or Kantel refuses an isolate's disk.
+					if (diskGb !== undefined && type !== "microvm" && (type !== undefined || ctx.string("from") === undefined)) {
 						throw new UsageError("--disk is a microVM's: add --type microvm (an isolate has no disk of its own)");
-					}
-					if (diskGb !== undefined && ctx.string("from") !== undefined) {
-						throw new UsageError("a sandbox made from a snapshot keeps the snapshot's disk: leave out --disk");
 					}
 					const vcpus = whole(ctx.string("vcpus"), "--vcpus");
 					const memory = ctx.string("memory");

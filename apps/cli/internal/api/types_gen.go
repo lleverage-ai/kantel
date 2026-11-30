@@ -2754,7 +2754,7 @@ type SandboxShape struct {
 
 // What a new sandbox gets. A microVM restores a template snapshot on its host: by default the one its host keeps for its vCPU count, whatever its memory and disk, so a shape off the presets is as fast as a preset once that count's template is made. A host with shared templates turned off keeps one per preset, and a shape off the presets boots from scratch.
 type SandboxShapeInput struct {
-	// A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate, or with `from`: a sandbox made from a snapshot keeps the snapshot's disk.
+	// A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate. With `from`, the snapshot's disk grown to this once the sandbox runs: at least the snapshot's disk (`resources.diskGb`), and only from a snapshot of the disk alone, since one that holds its sandbox's memory keeps that machine's disk. Without it, a sandbox made from a snapshot has the snapshot's disk.
 	DiskGb *int64 `json:"diskGb,omitempty"`
 	// Memory in MB. An isolate takes 128 to 512 in steps of 64; a microVM up to what a host offers (`getSandboxShapes`). Needed unless `diskGb` is given alone.
 	MemoryMb *int64 `json:"memoryMb,omitempty"`
@@ -3027,7 +3027,7 @@ type SetPublicURLBody struct {
 }
 
 type ShapePreset struct {
-	// The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk.
+	// The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk, or a bigger one asked for with `resources.diskGb`.
 	DiskGb   int64           `json:"diskGb"`
 	MemoryMb int64           `json:"memoryMb"`
 	Name     SandboxSizeName `json:"name"`

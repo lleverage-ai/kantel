@@ -1673,12 +1673,90 @@ describe("sandboxes", () => {
 		const [defaultFork] = (await tom.forkSandbox(small.id, { snapshotId: smallKept.id, size: "default", wait: true }))
 			.items;
 		expect(defaultFork?.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 40 });
-		// One from a snapshot keeps the snapshot's disk: none may be asked for.
+	});
+
+	it("grows a snapshot's disk to the disk a create from it asks for, never shrinking it", async () => {
+		const backend = createStubBackend();
+		const create = vi.spyOn(backend, "create");
+		const { tom } = setup(backend);
+		const custom = await tom.createSandbox({
+			type: "microvm",
+			resources: { vcpus: 2, memoryMb: 4096, diskGb: 64 },
+			wait: true,
+		});
+		const saved = await tom.saveSnapshot({ name: "disk", sandboxId: custom.id });
+		expect(saved.resources).toMatchObject({ diskGb: 64 });
+		const sentShape = () => create.mock.calls.at(-1)?.[0].shape;
+
+		// A disk alone: the snapshot's machine, its disk grown; the host is asked for that disk.
+		const alone = await tom.createSandbox({ type: "microvm", from: saved.id, resources: { diskGb: 200 }, wait: true });
+		expect(alone.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 200 });
+		expect(sentShape()).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 200 });
+		// Beside its own vCPUs and memory, as rebuild scripts send them, or others.
+		const own = await tom.createSandbox({
+			from: saved.id,
+			resources: { vcpus: 2, memoryMb: 4096, diskGb: 100 },
+			wait: true,
+		});
+		expect(own.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 100 });
+		const wider = await tom.createSandbox({
+			from: saved.id,
+			resources: { vcpus: 4, memoryMb: 8192, diskGb: 100 },
+			wait: true,
+		});
+		expect(wider.resources).toEqual({ vcpus: 4, memoryMb: 8192, diskGb: 100 });
+		expect(sentShape()).toEqual({ vcpus: 4, memoryMb: 8192, diskGb: 100 });
+		// Beside a size: that size's vCPUs and memory, the disk asked for.
+		const sized = await tom.createSandbox({
+			from: saved.id,
+			size: "xlarge",
+			resources: { diskGb: 120 },
+			wait: true,
+		});
+		expect(sized.resources).toEqual({ vcpus: 8, memoryMb: 16_384, diskGb: 120 });
+		// Its own disk changes nothing.
+		const same = await tom.createSandbox({ from: saved.id, resources: { diskGb: 64 }, wait: true });
+		expect(same.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 64 });
+		// A fork of the grown one, and a snapshot of it, keep the grown disk.
+		const regrown = await tom.saveSnapshot({ name: "grown", sandboxId: alone.id });
+		expect(regrown.resources).toMatchObject({ diskGb: 200 });
+		const fromGrown = await tom.createSandbox({ from: regrown.id, wait: true });
+		expect(fromGrown.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 200 });
+
+		const before = (await tom.listSandboxes({ all: true })).items.length;
+		// Smaller than the snapshot's, or out of range: refused, nothing stored.
+		const smaller = await failure(tom.createSandbox({ from: saved.id, resources: { diskGb: 32 } }));
+		expect(smaller.code).toBe("invalid");
+		expect(smaller.message).toBe(
+			"Snapshot disk has a 64 GB disk, and a sandbox made from it can't have less: ask for diskGb of at least 64, or leave it out",
+		);
+		for (const diskGb of [0, 70.5, 5000]) {
+			expect((await failure(tom.createSandbox({ from: saved.id, resources: { diskGb } }))).code).toBe("invalid");
+		}
+		// More than any host gives a fresh custom disk (getSandboxShapes' microvm.diskGb.max): not_supported, as for one.
+		const shapes = await tom.getSandboxShapes();
+		const max = shapes.microvm?.diskGb?.max ?? 0;
+		const big = await failure(tom.createSandbox({ from: saved.id, resources: { diskGb: max + 1 } }));
+		expect(big.code).toBe("not_supported");
+		expect(big.message).toContain(`a ${max + 1} GB disk`);
+		expect((await tom.listSandboxes({ all: true })).items).toHaveLength(before);
+	});
+
+	it("refuses a grown disk from a snapshot that holds memory, which restores into its own machine", async () => {
+		const { tom } = setup();
+		const vm = await tom.createSandbox({ type: "microvm", size: "large", wait: true });
+		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+		const [paused] = (await tom.listSnapshots({ sandboxId: vm.id })).items;
+		expect(paused).toMatchObject({ memory: true, size: "large" });
+		const own = paused?.resources?.diskGb ?? 0;
 		const refused = await failure(
-			tom.createSandbox({ type: "microvm", from: saved.id, resources: { diskGb: 200 }, wait: true }),
+			tom.createSandbox({ type: "microvm", from: paused?.id ?? "", resources: { diskGb: own + 10 } }),
 		);
 		expect(refused.code).toBe("invalid");
-		expect(refused.message).toMatch(/keeps the snapshot's disk/);
+		expect(refused.message).toContain("holds its sandbox's memory, so a sandbox made from it keeps its");
+		// Its own disk is that machine's: allowed.
+		const same = await tom.createSandbox({ from: paused?.id ?? "", resources: { diskGb: own }, wait: true });
+		expect(same.resources).toMatchObject({ vcpus: 4, memoryMb: 8192, diskGb: own });
 	});
 
 	it("refuses a disk out of range, on an isolate, or beside a size's vCPUs and memory", async () => {

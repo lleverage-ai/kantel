@@ -2138,7 +2138,7 @@ What a new sandbox gets. A microVM restores a template snapshot on its host: by 
 | --- | --- | --- | --- |
 | `vcpus` | integer | no | A microVM's vCPUs. An isolate has none of its own: it shares its account's VM's CPU. (minimum 1) |
 | `memoryMb` | integer | no | Memory in MB. An isolate takes 128 to 512 in steps of 64; a microVM up to what a host offers (`getSandboxShapes`). Needed unless `diskGb` is given alone. (minimum 128) |
-| `diskGb` | integer | no | A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate, or with `from`: a sandbox made from a snapshot keeps the snapshot's disk. (minimum 1) |
+| `diskGb` | integer | no | A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate. With `from`, the snapshot's disk grown to this once the sandbox runs: at least the snapshot's disk (`resources.diskGb`), and only from a snapshot of the disk alone, since one that holds its sandbox's memory keeps that machine's disk. Without it, a sandbox made from a snapshot has the snapshot's disk. (minimum 1) |
 
 ### SandboxShapes
 
@@ -2347,7 +2347,7 @@ Sets or rotates an environment's host-side Git signing key, or updates its allow
 | `name` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | yes |  |
 | `vcpus` | integer | yes |  |
 | `memoryMb` | integer | yes |  |
-| `diskGb` | integer | yes | The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk. |
+| `diskGb` | integer | yes | The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk, or a bigger one asked for with `resources.diskGb`. |
 
 ### ShapeRange
 

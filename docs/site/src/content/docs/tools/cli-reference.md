@@ -118,7 +118,7 @@ Also: `kantel create`, `kantel sandbox create`, `kantel sandbox new`.
 
 Give --env &lt;env&gt; more than once for several environments, in order (up to 10): where two set the same variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their grants add up. kantel env attach and kantel env detach change a sandbox's environments later.
 
---disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large --disk 60). A sandbox made from a snapshot keeps the snapshot's disk.
+--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large --disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.
 
 --size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and --memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --type microvm --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests about 32.
 

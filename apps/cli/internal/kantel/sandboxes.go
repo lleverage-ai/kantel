@@ -368,7 +368,9 @@ func newCommand() *cli.Command {
 			"variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their\n" +
 			"grants add up. kantel env attach and kantel env detach change a sandbox's environments later.\n\n" +
 			"--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large\n" +
-			"--disk 60). A sandbox made from a snapshot keeps the snapshot's disk.\n\n" +
+			"--disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to\n" +
+			"--disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never\n" +
+			"smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.\n\n" +
 			"--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and\n" +
 			"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --type\n" +
 			"microvm --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about\n" +
@@ -417,11 +419,9 @@ func runNew(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	if disk != nil && typ != "microvm" {
+	// From a snapshot, its type is the snapshot's: a microVM's, or Kantel refuses an isolate's disk.
+	if disk != nil && typ != "microvm" && (hasType || !from) {
 		return cli.Usage("--disk is a microVM's: add --type microvm (an isolate has no disk of its own)")
-	}
-	if disk != nil && from {
-		return cli.Usage("a sandbox made from a snapshot keeps the snapshot's disk: leave out --disk")
 	}
 	vcpus, err := Whole(c, "vcpus", 1)
 	if err != nil {

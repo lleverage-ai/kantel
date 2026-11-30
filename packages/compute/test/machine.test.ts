@@ -2,7 +2,7 @@
 // resolved on the host the snapshot is on, never on another host's presets.
 import { describe, expect, it } from "vitest";
 import type { BackendSize } from "../src/backend.ts";
-import { type CopiedOn, sandboxMachine } from "../src/machine.ts";
+import { type CopiedOn, grownDisk, sandboxMachine } from "../src/machine.ts";
 
 const PRESETS: readonly BackendSize[] = [
 	{ name: "small", vcpus: 1, memoryMb: 1024, diskGb: 10 },
@@ -84,5 +84,52 @@ describe("a machine made from a snapshot", () => {
 			size: "default",
 			shape: { vcpus: 2, memoryMb: 4096, diskGb: 64 },
 		});
+	});
+});
+
+describe("a snapshot's disk grown by a create from it", () => {
+	const dev = {
+		id: "snap_1",
+		name: "monorepo-dev",
+		memory: false,
+		resources: { vcpus: 16, memoryMb: 32_768, diskGb: 50 },
+	};
+
+	it("gives the disk asked for where it is at least the snapshot's", () => {
+		expect(grownDisk(dev, 100)).toBe(100);
+		expect(grownDisk(dev, 50)).toBe(50);
+		// On the snapshot's machine, its vCPUs and memory kept, as a disk asked for alone is.
+		const machine = sandboxMachine(
+			{ copies: { resources: dev.resources }, on: CUSTOM },
+			{ shape: { vcpus: 16, memoryMb: 32_768 }, diskGb: 100 },
+			PRESETS,
+		);
+		expect(machine).toEqual({ shape: { vcpus: 16, memoryMb: 32_768, diskGb: 100 } });
+	});
+
+	it("resolves a size beside a grown disk on the snapshot's host, not another host's preset of that name", () => {
+		// Another eligible host, listed first, whose `large` is 8 vCPUs and 16 GB; the snapshot's host's is 4 and 8 GB.
+		const other: BackendSize = { name: "large", vcpus: 8, memoryMb: 16_384, diskGb: 100 };
+		const machine = sandboxMachine({ copies: snapshotOf("default", 20), on: CUSTOM }, { size: "large", diskGb: 100 }, [
+			other,
+			...PRESETS,
+		]);
+		expect(machine).toEqual({ size: "large", shape: { vcpus: 4, memoryMb: 8192, diskGb: 100 } });
+		// A fresh create (no snapshot) still takes the presets of the hosts it may use.
+		expect(sandboxMachine(undefined, { size: "large", diskGb: 100 }, [other, ...PRESETS])).toEqual({
+			size: "large",
+			shape: { vcpus: 8, memoryMb: 16_384, diskGb: 100 },
+		});
+	});
+
+	it("refuses a smaller disk, a snapshot with no disk recorded, and another disk for one holding memory", () => {
+		expect(() => grownDisk(dev, 40)).toThrow(
+			"Snapshot monorepo-dev has a 50 GB disk, and a sandbox made from it can't have less: ask for diskGb of at least 50, or leave it out",
+		);
+		expect(() => grownDisk({ id: "snap_2", memory: false }, 100)).toThrow(/snap_2 records no disk size/);
+		expect(() => grownDisk({ ...dev, memory: true }, 100)).toThrow(
+			/holds its sandbox's memory, so a sandbox made from it keeps its 50 GB disk/,
+		);
+		expect(grownDisk({ ...dev, memory: true }, 50)).toBe(50);
 	});
 });
