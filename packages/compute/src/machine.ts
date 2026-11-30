@@ -347,6 +347,48 @@ export function requireMinMemory(snapshot: SizedSnapshot, memoryMb: number | und
 	);
 }
 
+/** A snapshot as far as growing the disk of a microVM made from it goes. */
+export interface GrownSnapshot extends RecordedMachine {
+	readonly id: string;
+	readonly name?: string;
+	/** Whether it holds its sandbox's memory, which restores only into the machine it was taken of, disk too. */
+	readonly memory: boolean;
+}
+
+/**
+ * The disk a microVM made from `snapshot` asks for (`diskGb`, a whole number of GB that `checkDisk` has checked): the
+ * snapshot's disk grown, never shrunk. Its host copies the snapshot's disk and grows it, the file and then the guest's
+ * ext4 online, once the sandbox runs (kantel-host's `growDisk`), as it grows one made from a template's smaller disk.
+ * Refused (`invalid`) before anything is made where it is smaller than the snapshot's disk (an ext4 can't be shrunk
+ * online, so the host would keep the bigger one), where the snapshot records no disk to grow from (from before sizes),
+ * or where the snapshot holds memory and the disk differs (a restore is the machine it was taken of: its host keeps that
+ * disk). The snapshot's own disk is allowed, and changes nothing.
+ */
+export function grownDisk(snapshot: GrownSnapshot, diskGb: number): number {
+	const label = snapshot.name ?? snapshot.id;
+	const own = snapshot.resources?.diskGb;
+	if (own === undefined || own <= 0) {
+		throw new KantelError(
+			"invalid",
+			`Snapshot ${label} records no disk size, so a bigger disk can't be given from it: leave out diskGb`,
+		);
+	}
+	if (diskGb === own) return diskGb;
+	if (snapshot.memory) {
+		throw new KantelError(
+			"invalid",
+			`Snapshot ${label} holds its sandbox's memory, so a sandbox made from it keeps its ${own} GB disk: leave out diskGb, or save one of the disk alone`,
+		);
+	}
+	if (diskGb < own) {
+		throw new KantelError(
+			"invalid",
+			`Snapshot ${label} has a ${own} GB disk, and a sandbox made from it can't have less: ask for diskGb of at least ${own}, or leave it out`,
+		);
+	}
+	return diskGb;
+}
+
 /** A snapshot as far as what a sandbox made from it may be goes. */
 export interface RestoredSnapshot extends RecordedMachine {
 	readonly id: string;

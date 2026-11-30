@@ -2540,7 +2540,7 @@ export interface SandboxShapeInput {
 	readonly vcpus?: number;
 	/** Memory in MB. An isolate takes 128 to 512 in steps of 64; a microVM up to what a host offers (`getSandboxShapes`). Needed unless `diskGb` is given alone. */
 	readonly memoryMb?: number;
-	/** A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate, or with `from`: a sandbox made from a snapshot keeps the snapshot's disk. */
+	/** A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate. With `from`, the snapshot's disk grown to this once the sandbox runs: at least the snapshot's disk (`resources.diskGb`), and only from a snapshot of the disk alone, since one that holds its sandbox's memory keeps that machine's disk. Without it, a sandbox made from a snapshot has the snapshot's disk. */
 	readonly diskGb?: number;
 }
 
@@ -2776,7 +2776,7 @@ export interface ShapePreset {
 	readonly name: SandboxSizeName;
 	readonly vcpus: number;
 	readonly memoryMb: number;
-	/** The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk. */
+	/** The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk, or a bigger one asked for with `resources.diskGb`. */
 	readonly diskGb: number;
 }
 

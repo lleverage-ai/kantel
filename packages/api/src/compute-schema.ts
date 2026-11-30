@@ -422,8 +422,10 @@ export const SandboxShapeInput = Type.Object(
 				description:
 					"A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' " +
 					"`microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. " +
-					"Default: the disk its host gives the shape. Not for an isolate, or with `from`: a sandbox made from a " +
-					"snapshot keeps the snapshot's disk.",
+					"Default: the disk its host gives the shape. Not for an isolate. With `from`, the snapshot's disk grown to " +
+					"this once the sandbox runs: at least the snapshot's disk (`resources.diskGb`), and only from a snapshot of " +
+					"the disk alone, since one that holds its sandbox's memory keeps that machine's disk. Without it, a sandbox " +
+					"made from a snapshot has the snapshot's disk.",
 			}),
 		),
 	},
@@ -449,7 +451,8 @@ export const ShapePreset = Type.Object(
 		memoryMb: Type.Integer(),
 		diskGb: Type.Integer({
 			description:
-				"The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk.",
+				"The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk, " +
+				"or a bigger one asked for with `resources.diskGb`.",
 		}),
 	},
 	{ title: "ShapePreset" },

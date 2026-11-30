@@ -140,6 +140,7 @@ import {
 	copiedOn,
 	copiedResources,
 	diskLimitsOf,
+	grownDisk,
 	makesCustom,
 	makesShape,
 	memoryOf,
@@ -1566,6 +1567,17 @@ export function checkDisk(type: computeSchema.SandboxType, diskGb: number | unde
 		throw new KantelError("invalid", `A microVM's disk is 1 to ${MAX_DISK_GB} GB, in whole GB`);
 	}
 	return diskGb;
+}
+
+/** `resources` without its disk: its vCPUs and memory, or undefined where it names neither. */
+export function withoutDisk(
+	resources: computeSchema.SandboxShapeInput | undefined,
+): computeSchema.SandboxShapeInput | undefined {
+	if (resources === undefined || (resources.vcpus === undefined && resources.memoryMb === undefined)) return undefined;
+	return {
+		...(resources.vcpus === undefined ? {} : { vcpus: resources.vcpus }),
+		...(resources.memoryMb === undefined ? {} : { memoryMb: resources.memoryMb }),
+	};
 }
 
 /**
@@ -11156,11 +11168,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				) {
 					throw new KantelError("invalid", "Give resources or a size, not both");
 				}
+				// From a snapshot, a disk asked for is the snapshot's grown (`grownDisk`: never smaller, and not where it holds
+				// memory), given to the machine the rest of the create makes as a disk asked for alone is, so vCPUs and memory
+				// beside it are still checked as a shape.
+				let grown: number | undefined;
 				if (from !== undefined && body.resources?.diskGb !== undefined) {
-					throw new KantelError(
-						"invalid",
-						"A sandbox made from a snapshot keeps the snapshot's disk; leave out diskGb",
-					);
+					const diskGb = checkDisk(type, body.resources.diskGb);
+					if (diskGb !== undefined) grown = grownDisk({ ...from, memory: await holdsMemory(from) }, diskGb);
 				}
 				// A snapshot's own size is its machine, whatever the hosts name now (`restoreAsked` decides a snapshot's).
 				if (
@@ -11217,12 +11231,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// its template's resources (unless it names a size), which a template snapshot was built as.
 				const eligible = capabilities.hosts.filter((host) => hosts.includes(host.id));
 				// A disk asked for alone goes to the machine its size, template or the default gives.
+				// A grown snapshot's disk goes the same way, whatever else it asks for.
+				const shapeAsked = grown === undefined ? body.resources : withoutDisk(body.resources);
 				const diskAlone =
-					body.resources !== undefined && body.resources.vcpus === undefined && body.resources.memoryMb === undefined
+					grown ??
+					(body.resources !== undefined && body.resources.vcpus === undefined && body.resources.memoryMb === undefined
 						? checkDisk(type, body.resources.diskGb)
-						: undefined;
+						: undefined);
 				const asked =
-					(diskAlone === undefined ? body.resources : undefined) ??
+					(grown !== undefined ? shapeAsked : diskAlone === undefined ? body.resources : undefined) ??
 					(template !== undefined && body.size === undefined ? template.spec.resources : undefined);
 				const shape = shapeFor(type, asked, eligible, capabilities.sizes, from === undefined);
 				const presets = eligible.flatMap((host) => host.sizes ?? capabilities.sizes);

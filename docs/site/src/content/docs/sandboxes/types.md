@@ -194,7 +194,7 @@ A microVM has a size: `small`, `default`, `large` or `xlarge`. Each deployment d
 
 To change a sandbox's size, stop it and resume it with another (`{"size": "large"}`), or fork it to a new size. An isolate has no size and no `resources`.
 
-A microVM's disk can be larger than its size gives, without more vCPUs or memory: `"resources": {"diskGb": 60}` on a create, beside a size or vCPUs and memory, or `kantel new --type microvm --size large --disk 60`. `GET /v1/sandbox-shapes` says the range the hosts you may use give (`microvm.diskGb`). A fork, a start and a sandbox made from a snapshot keep the disk they copy.
+A microVM's disk can be larger than its size gives, without more vCPUs or memory: `"resources": {"diskGb": 60}` on a create, beside a size or vCPUs and memory, or `kantel new --type microvm --size large --disk 60`. `GET /v1/sandbox-shapes` says the range the hosts you may use give (`microvm.diskGb`). A fork, a start and a sandbox made from a snapshot keep the disk they copy. A create from a snapshot of the disk alone can ask for a bigger one, `"resources": {"diskGb": 100}` with `from` (or `kantel new --from <snapshot> --disk 100`): its host copies the snapshot's disk and grows it, the file and the guest's ext4, once the sandbox runs, so `df /` in the guest shows the bigger disk with the snapshot's files on it. The disk is held to the same range and free disk as a fresh microVM's. It can't be less than the snapshot's own disk (`resources.diskGb` on the snapshot), and a snapshot that holds its sandbox's memory keeps its disk: both are refused, `invalid`, before anything is made.
 
 ## Base images
 
