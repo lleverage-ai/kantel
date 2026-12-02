@@ -10,7 +10,7 @@
 //     childIndex(chunks),  // the files as a node/python run sees them (manifest-fs.js has the format)
 //     unchanged(),         // the reply's { manifest, changed, lazyReads? } when the command didn't run
 //     finish(),            // save the command's changes: { manifest, changed, commit?, lazyReads? }, where `commit`
-//                          // ({ status, error }) says when they weren't saved
+//                          // ({ status, error, quotaExceeded? }) says when they weren't saved
 //     adoptStaged(path, staged, mode),  // optional: keep a host command's staged output (its blob) as a file the
 //                          // shell doesn't read, which finish() commits by its blob
 //   }

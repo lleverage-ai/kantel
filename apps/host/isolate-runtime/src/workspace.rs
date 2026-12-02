@@ -175,7 +175,9 @@ pub struct CatchUp {
 /// - `committed`: the changes are in `catchUp.generation`.
 /// - `unknown`: the write may or may not have landed. The catch-up is what the workspace holds now, read back after
 ///   the write; the guest takes it and drops the changes it sent, and nothing replays them.
-/// - `failed`: nothing was written; the guest's changes still stand, and it may send them again.
+/// - `failed`: nothing was written; the guest's changes still stand, and it may send them again. `quotaExceeded`, when
+///   present, is the embedder's own account of a quota that refused the write, which Kantel passes to the guest's reply
+///   unchanged and never reads.
 /// - `fenced`: the workspace takes no more commits (another owner has its record, or a base it never gave was named).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
@@ -193,6 +195,14 @@ pub enum CommitReply {
         error: String,
         #[serde(rename = "catchUp")]
         catch_up: CatchUp,
+        /// A quota refused the write: the embedder's detail, as data beside the unchanged `error`. Optional on the wire
+        /// both ways, so a reply without it reads as before; absent for every other failure.
+        #[serde(
+            rename = "quotaExceeded",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        quota_exceeded: Option<Value>,
     },
     Fenced {
         error: String,
@@ -398,4 +408,29 @@ pub fn check_paths(commit: &Commit) -> std::result::Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_failed_reply_carries_a_quota_detail_only_when_it_has_one() {
+        let catch_up = json!({ "from": "1", "generation": "1", "changed": {}, "removed": [] });
+        // A reply from a provider that knows nothing of the field reads as before.
+        let old = json!({ "status": "failed", "error": "no", "catchUp": catch_up });
+        let reply: CommitReply = serde_json::from_value(old.clone()).unwrap();
+        let CommitReply::Failed { quota_exceeded, .. } = &reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(quota_exceeded, &None);
+        // And writes as before: no field.
+        assert_eq!(serde_json::to_value(&reply).unwrap(), old);
+
+        let detail = json!({ "code": "workspace_quota_exceeded", "after": { "entries": 2 } });
+        let refused = json!({ "status": "failed", "error": "ENOSPC", "catchUp": catch_up, "quotaExceeded": detail });
+        let reply: CommitReply = serde_json::from_value(refused.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reply).unwrap(), refused);
+    }
 }

@@ -315,6 +315,7 @@ impl Workspace for ManifestWorkspace {
             let failed = |error: String| CommitReply::Failed {
                 error,
                 catch_up: diff(&current, &entries, &current, &entries),
+                quota_exceeded: None,
             };
             if let Err(e) = check_paths(&commit) {
                 return Ok(failed(e));
