@@ -255,7 +255,7 @@ fn stopped_files(
         }) => {
             let mut failed = json!({ "status": "failed", "error": error });
             if let Some(detail) = quota_exceeded {
-                failed["quotaExceeded"] = detail.clone();
+                failed["quotaExceeded"] = Value::Object(detail.clone());
             }
             Some(failed)
         }

@@ -110,7 +110,7 @@ impl Workspace for HostFirst {
 /// The reference provider, whose failed commits say a quota refused them: the embedder's detail beside the error.
 struct OverQuota {
     inner: Arc<dyn Workspace>,
-    detail: Value,
+    detail: serde_json::Map<String, Value>,
 }
 
 impl Workspace for OverQuota {
@@ -286,7 +286,7 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
         json!({ "code": "workspace_quota_exceeded", "after": { "entries": 3, "bytes": 30 } });
     let over: Arc<dyn Workspace> = Arc::new(OverQuota {
         inner: open(),
-        detail: detail.clone(),
+        detail: detail.as_object().unwrap().clone(),
     });
     records.inject("s", Fault::Fail);
     let reply = io.block_on(run(&shell, over, "echo full > full.txt"));
@@ -339,6 +339,26 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
     assert_eq!(reply["changed"], json!(["late.txt", "empty"]), "{reply}");
     assert!(reply.get("commit").is_none(), "{reply}");
     assert_eq!(records.files("s")["late.txt"], b"late\n");
+    // Stopped while a commit its quota refuses is in flight: the reply keeps the detail.
+    let slow_over: Arc<dyn Workspace> = Arc::new(Slow {
+        inner: Arc::new(OverQuota {
+            inner: open(),
+            detail: detail.as_object().unwrap().clone(),
+        }),
+        delay: Duration::from_millis(400),
+    });
+    records.inject("s", Fault::Fail);
+    let reply = io.block_on(run_for(
+        &shell,
+        slow_over,
+        "echo over > over.txt",
+        Duration::from_millis(150),
+        json!({}),
+    ));
+    assert_eq!(reply["terminated"], "wall", "{reply}");
+    assert_eq!(reply["commit"]["status"], "failed", "{reply}");
+    assert_eq!(reply["commit"]["quotaExceeded"], detail, "{reply}");
+    assert!(!records.files("s").contains_key("over.txt"));
 
     // Unchanged files aren't commits, whatever the provider's ids are: written over with the same bytes (unread, and
     // read first), nothing is committed, so a host write made since the command's base stands.

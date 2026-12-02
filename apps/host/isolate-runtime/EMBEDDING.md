@@ -201,7 +201,7 @@ A commit's reply is one of:
 - `unknown`: the write may or may not have landed. `catchUp` is what the workspace holds now; the guest takes it and
   drops the changes it sent, and nothing replays them;
 - `failed`: nothing was written, and the changes stand (a bad path, a blob nobody staged, a write the store refused).
-  A provider whose quota refused the write may add `quotaExceeded`, any JSON value of its own: Kantel never reads it and
+  A provider whose quota refused the write may add `quotaExceeded`, a JSON object of its own: Kantel never reads it and
   passes it to the command's reply unchanged (`commit.quotaExceeded`), beside the unchanged `error`;
 - `fenced`: the workspace takes no more commits (another owner has the record, or the commit named a base the workspace
   never gave).

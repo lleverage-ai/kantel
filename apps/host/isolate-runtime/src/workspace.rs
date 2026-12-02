@@ -176,8 +176,8 @@ pub struct CatchUp {
 /// - `unknown`: the write may or may not have landed. The catch-up is what the workspace holds now, read back after
 ///   the write; the guest takes it and drops the changes it sent, and nothing replays them.
 /// - `failed`: nothing was written; the guest's changes still stand, and it may send them again. `quotaExceeded`, when
-///   present, is the embedder's own account of a quota that refused the write, which Kantel passes to the guest's reply
-///   unchanged and never reads.
+///   present, is the embedder's own account (a JSON object) of a quota that refused the write, which Kantel passes to the
+///   guest's reply unchanged and never reads.
 /// - `fenced`: the workspace takes no more commits (another owner has its record, or a base it never gave was named).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
@@ -195,14 +195,15 @@ pub enum CommitReply {
         error: String,
         #[serde(rename = "catchUp")]
         catch_up: CatchUp,
-        /// A quota refused the write: the embedder's detail, as data beside the unchanged `error`. Optional on the wire
-        /// both ways, so a reply without it reads as before; absent for every other failure.
+        /// A quota refused the write: the embedder's detail, a JSON object, as data beside the unchanged `error`.
+        /// Optional on the wire both ways, so a reply without it (or with `null`) reads as before; absent for every other
+        /// failure.
         #[serde(
             rename = "quotaExceeded",
             default,
             skip_serializing_if = "Option::is_none"
         )]
-        quota_exceeded: Option<Value>,
+        quota_exceeded: Option<serde_json::Map<String, Value>>,
     },
     Fenced {
         error: String,
@@ -428,9 +429,17 @@ mod tests {
         // And writes as before: no field.
         assert_eq!(serde_json::to_value(&reply).unwrap(), old);
 
+        // `null` is no detail.
+        let null = json!({ "status": "failed", "error": "no", "catchUp": catch_up, "quotaExceeded": null });
+        let reply: CommitReply = serde_json::from_value(null).unwrap();
+        assert_eq!(serde_json::to_value(&reply).unwrap(), old);
+
         let detail = json!({ "code": "workspace_quota_exceeded", "after": { "entries": 2 } });
         let refused = json!({ "status": "failed", "error": "ENOSPC", "catchUp": catch_up, "quotaExceeded": detail });
         let reply: CommitReply = serde_json::from_value(refused.clone()).unwrap();
         assert_eq!(serde_json::to_value(&reply).unwrap(), refused);
+        // The detail is the embedder's object: anything else isn't one.
+        let scalar = json!({ "status": "failed", "error": "ENOSPC", "catchUp": catch_up, "quotaExceeded": 0 });
+        assert!(serde_json::from_value::<CommitReply>(scalar).is_err());
     }
 }
