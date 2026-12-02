@@ -387,6 +387,7 @@ impl Workspace for RecordWorkspace {
             let failed = |error: String| CommitReply::Failed {
                 error,
                 catch_up: diff(&commit.base, &base_files, &held_generation, &held_files),
+                quota_exceeded: None,
             };
             if let Err(e) = check_paths(&commit) {
                 return Ok(failed(e));
