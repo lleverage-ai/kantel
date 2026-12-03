@@ -431,6 +431,13 @@ describe("host backend templates", () => {
 			template?: { snapshot?: string };
 		};
 		expect(paramsC.template?.snapshot).toBe("tsn_old");
+		// Placement persists templateSnapshotId so lost-create settlement preserves secondary-snapshot provenance.
+		const savedC = await store.getPlacement("sbx_mixed_c");
+		expect(savedC?.templateSnapshotId).toBe("tsn_old");
+		await store.updatePlacement("sbx_mixed_c", (current) => ({ ...current, attempt: 0, state: "running" }));
+		await store.updateHost("host_c", (current) => ({ ...current, lastSeenAt: Date.now() }));
+		const settled = await backend.settleCreate?.("sbx_mixed_c", 0);
+		expect(settled).toMatchObject({ state: "running", placement: { hostId: "host_c", templateSnapshotId: "tsn_old" } });
 
 		// When host_c and host_b refuse capacity, fallback to host_a sends host_a's snapshot (tsn_new).
 		for (const host of [hostB, hostC]) {

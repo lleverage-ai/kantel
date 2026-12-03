@@ -7538,6 +7538,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const { snapshotId: _none, ...rest } = template;
 			return { ...rest, start: "boot" };
 		};
+		// When a multi-runtime create restored a secondary snapshot, resolve its stored record so image provenance matches
+		// the snapshot actually restored rather than the primary placement candidate.
+		const restoredSnapshot =
+			placement.bootedFresh !== true && placement.templateSnapshotId !== undefined
+				? await store.templateSnapshots.get(placement.templateSnapshotId)
+				: undefined;
 		// What its publishing changes goes with every outcome once its machine exists: running, stopped for its egress, or
 		// `error` with its host revoked. An upgrade's isolate is gone by then, so none of them may say it is one.
 		// A drop of its memory pending (`memoryDropping`): its machine booted fresh, so that memory is gone, written as it
@@ -7582,10 +7588,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								template: { ...sandbox.template, snapshotId: placement.templateSnapshotId, start: "snapshot" as const },
 							}
 						: {}),
-				// Its image is the base it booted, not the one its snapshot (perhaps a release behind) was built from.
+				// Its image is the base it booted (or the secondary snapshot it restored), not the primary snapshot's.
 				...(placement.bootedFresh === true && sandbox.templateBoot !== undefined
 					? { image: templateBootImage(sandbox.templateBoot) }
-					: {}),
+					: placement.bootedFresh !== true &&
+							restoredSnapshot !== undefined &&
+							sandbox.templateBoot?.rootfsKey === undefined
+						? {
+								image: templateBootImage({
+									baseImage: restoredSnapshot.builtFrom.baseImage,
+									baseDigest: restoredSnapshot.builtFrom.baseDigest,
+								}),
+							}
+						: {}),
 				capabilities: placement.capabilities,
 				// A fresh boot's agent answers; a machine that ran before this answer (a settled create) is as its host said.
 				...(placement.reportedHealth?.unresponsive === true

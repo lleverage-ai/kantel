@@ -4004,6 +4004,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 						createdAt: now,
 						updatedAt: now,
 						...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+						...(template?.snapshot === undefined ? {} : { templateSnapshotId: template.snapshot }),
+						...(input.template?.snapshot !== undefined && template?.snapshot === undefined
+							? { templateBootedFresh: true as const }
+							: {}),
 						...(owed === undefined ? {} : { cleanup: owed }),
 					};
 					// Only while its host still takes sandboxes in its pool, and, under its pool's vCPU cap, still has the vCPUs: a

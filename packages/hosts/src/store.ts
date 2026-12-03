@@ -111,6 +111,16 @@ export interface PlacementRecord {
 	 */
 	readonly attempt?: number;
 	/**
+	 * The template snapshot ID (`tsn_…`) sent to the host on this create attempt (`HostTemplateBoot.snapshot`), so a
+	 * lost create settled after a disconnect or gateway restart still knows which runtime's snapshot was restored.
+	 */
+	readonly templateSnapshotId?: string;
+	/**
+	 * True when this create attempt had a template snapshot but placement chose a fresh host instead (`bootsFreshInstead`),
+	 * so a lost create settles as a fresh boot rather than claiming the primary snapshot.
+	 */
+	readonly templateBootedFresh?: true;
+	/**
 	 * An isolate's upgrade to a microVM under way, kept before anything is sent: its operation ID, the host its microVM
 	 * is (or may be) on and at what size, and whether that host does it itself (`host`) or Kantel copies the files to it
 	 * (`copy`), so one whose answer or gateway is lost is settled, not guessed.

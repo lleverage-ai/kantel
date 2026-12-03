@@ -1434,7 +1434,15 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 					reportedAt,
 				};
 			}
-			return { state: "running", placement: await reportedRunning(sandboxId, sandbox, placement), reportedAt };
+			const settled = await reportedRunning(sandboxId, sandbox, placement);
+			const templateOutcome =
+				placement.templateBootedFresh === true ||
+				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")
+					? { bootedFresh: true as const }
+					: placement.templateSnapshotId !== undefined
+						? { templateSnapshotId: placement.templateSnapshotId }
+						: {};
+			return { state: "running", placement: { ...settled, ...templateOutcome }, reportedAt };
 		},
 		async settleStart(sandboxId): Promise<StartOutcome> {
 			const placement = await hosts.sandboxes.placement(sandboxId);

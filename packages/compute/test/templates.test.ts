@@ -877,6 +877,30 @@ describe("a template snapshot's copies", () => {
 		// Retry boot record still strips snapshot fields including hostSnapshots.
 		const record = await t.api.store.sandboxes.get(sandbox.id);
 		expect(record?.templateBoot).not.toHaveProperty("hostSnapshots");
+
+		// When a base channel rolls to D2 and runtime B still serves its stale D1 snapshot, restoring that secondary
+		// snapshot updates both template.snapshotId and sandbox.image to D1 (not the primary D2 snapshot's image).
+		await t.root.publishTemplateBase({ image: "kantel/sandbox", channel: "stable", digest: D2 });
+		const [b2, b3] = [await t.build(2), await t.build(3)];
+		const newKernelD2 = b2.spec.hostId === "host_c" ? b2 : b3;
+		t.clock.skip += 5_000;
+		newKernelD2.release();
+		while ((await t.api.store.templateSnapshots.get(newKernelD2.spec.snapshotId))?.state !== "ready") {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		// Simulate the backend choosing host_b and restoring its stale D1 snapshot.
+		const origCreate = t.backend.create;
+		t.backend.create = async (createSpec) => ({
+			...(await origCreate(createSpec)),
+			hostId: "host_b",
+			templateSnapshotId: oldEntry?.id,
+		});
+		const onStale = await t.tom.createSandbox({ template: template.id, wait: true });
+		expect(onStale.template).toMatchObject({ snapshotId: oldEntry?.id, start: "snapshot" });
+		expect(onStale.image).toBe(`kantel/sandbox@${D1}`);
+		// Release the remaining D2 build so idle cleanup finishes cleanly.
+		(b2.spec.hostId === "host_c" ? b3 : b2).release();
+		await t.api.service.idle();
 	});
 
 	const DOCKERFILE_SPEC: computeSchema.TemplateSpec = {
