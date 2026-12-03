@@ -74,6 +74,17 @@ func TestHostsListInfoDrainRemove(t *testing.T) {
 	eq(t, "removed", removed.Stdout, "Removed host_own1 (tom-box); it is revoked.\n")
 	empty := run(t, []string{"hosts", "list"}, opts{routes: routes{"GET /v1/hosts": func(call) any { return map[string]any{"items": []any{}} }}})
 	contains(t, "empty", empty.Stdout, "kantel hosts add")
+
+	// Draining hosts display how long they have been drained in list and info views.
+	drainedAt := time.Now().Add(-3 * time.Hour).UnixMilli()
+	dr := routes{
+		"GET /v1/hosts":           func(call) any { return map[string]any{"items": []any{ownHost(map[string]any{"state": "draining", "drainedAt": drainedAt})}} },
+		"GET /v1/hosts/host_own1": func(call) any { return ownHost(map[string]any{"state": "draining", "drainedAt": drainedAt}) },
+	}
+	drList := run(t, []string{"hosts", "ls"}, opts{routes: dr})
+	matches(t, "draining list", drList.Stdout, `draining \(3h ago\)`)
+	drInfo := run(t, []string{"hosts", "info", "host_own1"}, opts{routes: dr})
+	matches(t, "draining info", drInfo.Stdout, `drained\s+.*\(3h ago\)`)
 }
 
 func TestPoolsAndHostsMove(t *testing.T) {

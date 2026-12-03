@@ -329,6 +329,7 @@ export interface BackendHost {
 	 */
 	readonly meshAddress?: string;
 	readonly lastSeenAt?: number;
+	readonly drainedAt?: number;
 }
 
 /** A host's isolate runtime, as `BackendHost.isolate` says it. */

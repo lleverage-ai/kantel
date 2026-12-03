@@ -1342,6 +1342,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 					labels: { ...host.labels },
 					connected: host.state === "online" || host.state === "draining",
 					...(host.lastSeenAt === undefined ? {} : { lastSeenAt: host.lastSeenAt }),
+					...(host.drainedAt === undefined ? {} : { drainedAt: host.drainedAt }),
 					...(host.accountId === undefined ? {} : { accountId: host.accountId }),
 					...(host.poolId === undefined ? {} : { poolId: host.poolId }),
 					...(host.meshAddress === undefined ? {} : { meshAddress: host.meshAddress }),

@@ -3609,8 +3609,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						diskUsage: keptDisk,
 						cpuFingerprint: _cpu,
 						runtimeFingerprints: _runtimes,
+						drainedAt: keptDrainedAt,
 						...rest
 					} = current;
+					const nextState = held ? current.state : reachable ? "online" : "unreachable";
+					const drainedAt = nextState === "draining" ? (keptDrainedAt ?? host.drainedAt) : undefined;
 					const pending =
 						updating !== undefined &&
 						updating.version !== host.version &&
@@ -3620,7 +3623,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...(owner === undefined ? {} : { accountId: owner }),
 						// A move written meanwhile (another gateway) stands.
 						...pooled(current.poolId === known?.poolId ? poolId : current.poolId),
-						state: held ? current.state : reachable ? "online" : "unreachable",
+						state: nextState,
+						...(drainedAt === undefined ? {} : { drainedAt }),
 						...hostVersions(host),
 						...(pending ? { updating } : {}),
 						version: host.version,
@@ -5802,11 +5806,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const sum = (pickOf: (sandbox: StoredSandbox) => number) =>
 			machines.reduce((total, sandbox) => total + pickOf(sandbox), 0);
 		// An update that hasn't happened in its window isn't under way, whether or not the record was refreshed since.
-		const { updating, diskUsage, drainEpoch: _drain, poolSince: _since, evacuation: _evacuation, ...rest } = host;
+		const {
+			updating,
+			diskUsage,
+			drainEpoch: _drain,
+			poolSince: _since,
+			evacuation: _evacuation,
+			drainedAt,
+			...rest
+		} = host;
 		const pending = updating !== undefined && now() - updating.requestedAt < HOST_UPDATE_WINDOW_MS;
 		const evacuation = await store.evacuations.get(host.id);
 		return {
 			...rest,
+			...(host.state === "draining" && drainedAt !== undefined ? { drainedAt } : {}),
 			...(evacuation === undefined ? {} : { evacuation: evacuationProgress(evacuation) }),
 			...(diskUsage === undefined ? {} : { diskUsage: await diskView(host.id, diskUsage) }),
 			...(pending ? { updating } : {}),
@@ -9144,10 +9157,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const ordered = await store.hosts.update(host.id, (current) => {
 				if (current.state === "revoked") return undefined;
 				const next = (current.drainEpoch ?? 0) + 1;
+				if (draining === false && current.state === "draining") {
+					const { drainedAt: _drainedAt, ...rest } = current;
+					return { ...rest, drainEpoch: next, state: "online" as const };
+				}
 				return {
 					...current,
 					drainEpoch: next,
-					...(draining === false && current.state === "draining" ? { state: "online" as const } : {}),
 				};
 			});
 			if (ordered === undefined) throw new KantelError("conflict", "The host is revoked");
@@ -9164,15 +9180,21 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			revoked = current.state === "revoked";
 			if (revoked) return undefined;
 			let state = current.state;
+			const { savedSnapshotBytesLimit: kept, drainedAt: keptDrainedAt, ...rest } = current;
+			let drainedAt = keptDrainedAt;
 			// A drain only while it is still the latest: a later undrain stands.
-			if (body.draining === true && current.drainEpoch === epoch) state = "draining";
-			const { savedSnapshotBytesLimit: kept, ...rest } = current;
+			if (body.draining === true && current.drainEpoch === epoch) {
+				state = "draining";
+				drainedAt = keptDrainedAt ?? now();
+			}
+			if (state !== "draining") drainedAt = undefined;
 			const limit = body.savedSnapshotBytesLimit === undefined ? kept : (body.savedSnapshotBytesLimit ?? undefined);
 			return {
 				...rest,
 				name: body.name ?? current.name,
 				labels: body.labels === undefined ? current.labels : { ...body.labels },
 				state,
+				...(drainedAt === undefined ? {} : { drainedAt }),
 				...(limit === undefined ? {} : { savedSnapshotBytesLimit: limit }),
 			};
 		});

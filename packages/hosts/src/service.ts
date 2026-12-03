@@ -248,6 +248,7 @@ export interface HostView {
 	readonly meshAddress?: string;
 	readonly joinedAt: number;
 	readonly lastSeenAt?: number;
+	readonly drainedAt?: number;
 }
 
 export interface JoinTokenView {
@@ -2273,6 +2274,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				: {}),
 			joinedAt: host.joinedAt,
 			...(host.lastSeenAt === undefined ? {} : { lastSeenAt: host.lastSeenAt }),
+			...(host.draining && host.drainedAt !== undefined ? { drainedAt: host.drainedAt } : {}),
 		};
 	};
 
@@ -3849,11 +3851,19 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				const ordered =
 					change.draining !== undefined &&
 					(change.drainEpoch === undefined || change.drainEpoch > (latest.drainEpoch ?? 0));
+				const { drainedAt: keptDrainedAt, ...rest } = latest;
+				const nextDraining = ordered ? change.draining === true : latest.draining;
+				const nextDrainedAt = nextDraining
+					? ordered && !latest.draining
+						? clock.now()
+						: (keptDrainedAt ?? clock.now())
+					: undefined;
 				return {
-					...latest,
+					...rest,
 					...(change.name === undefined ? {} : { name: change.name }),
 					...(labels === undefined ? {} : { labels }),
 					...(ordered ? { draining: change.draining === true } : {}),
+					...(nextDrainedAt === undefined ? {} : { drainedAt: nextDrainedAt }),
 					...(ordered && change.drainEpoch !== undefined ? { drainEpoch: change.drainEpoch } : {}),
 					...(change.poolId === undefined ? {} : { poolId: change.poolId }),
 				};

@@ -96,10 +96,15 @@ func describeHost(c *cli.Context, h api.Host) string {
 	if h.LastSeenAt != nil {
 		lastSeen = cli.Ago(*h.LastSeenAt, now(c))
 	}
+	drained := ""
+	if h.State == api.HostStateDraining && h.DrainedAt != nil {
+		drained = cli.Timestamp(*h.DrainedAt) + " (" + cli.Ago(*h.DrainedAt, now(c)) + ")"
+	}
 	rows := []cli.Field{
 		{"id", h.ID},
 		{"name", h.Name},
 		{"state", c.Style.State(string(h.State))},
+		{"drained", drained},
 		{"account", Deref(h.AccountID)},
 		{"pool", Deref(h.PoolID)},
 		{"version", Deref(h.Version)},
@@ -270,7 +275,11 @@ func ownHosts() cli.Section {
 						if h.LastSeenAt != nil {
 							seen = cli.Ago(*h.LastSeenAt, now(c))
 						}
-						rows = append(rows, []string{h.ID, h.Name, c.Style.State(string(h.State)), strings.Join(tiers, ","),
+						state := string(h.State)
+						if h.State == api.HostStateDraining && h.DrainedAt != nil {
+							state = fmt.Sprintf("%s (%s)", h.State, cli.Ago(*h.DrainedAt, now(c)))
+						}
+						rows = append(rows, []string{h.ID, h.Name, c.Style.State(state), strings.Join(tiers, ","),
 							fmt.Sprint(h.Allocated.Sandboxes), seen})
 					}
 					return cli.Table(c.Style, []string{"ID", "NAME", "STATE", "TIERS", "SANDBOXES", "LAST SEEN"}, rows)
