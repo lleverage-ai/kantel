@@ -9184,8 +9184,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			let drainedAt = keptDrainedAt;
 			// A drain only while it is still the latest: a later undrain stands.
 			if (body.draining === true && current.drainEpoch === epoch) {
+				if (current.state !== "draining") drainedAt = now();
 				state = "draining";
-				drainedAt = keptDrainedAt ?? now();
 			}
 			if (state !== "draining") drainedAt = undefined;
 			const limit = body.savedSnapshotBytesLimit === undefined ? kept : (body.savedSnapshotBytesLimit ?? undefined);

@@ -3853,11 +3853,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					(change.drainEpoch === undefined || change.drainEpoch > (latest.drainEpoch ?? 0));
 				const { drainedAt: keptDrainedAt, ...rest } = latest;
 				const nextDraining = ordered ? change.draining === true : latest.draining;
-				const nextDrainedAt = nextDraining
-					? ordered && !latest.draining
-						? clock.now()
-						: (keptDrainedAt ?? clock.now())
-					: undefined;
+				const nextDrainedAt = nextDraining ? (ordered && !latest.draining ? clock.now() : keptDrainedAt) : undefined;
 				return {
 					...rest,
 					...(change.name === undefined ? {} : { name: change.name }),
