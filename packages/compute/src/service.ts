@@ -6384,7 +6384,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	): Promise<Placement> {
 		if (!neverPlaced(sandbox)) return booted(boot);
 		const stored = sandbox.source === undefined ? sandbox.templateBoot : undefined;
-		let template: Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts"> | undefined;
+		let template:
+			| Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages">
+			| undefined;
 		let eligibleHosts = boot.eligibleHosts;
 		if (stored !== undefined) {
 			const { holders, ...fresh } = stored;
@@ -6444,8 +6446,46 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const freshBoot = ({
 		snapshot: _cached,
 		snapshotHosts: _copies,
+		hostSnapshots: _byHost,
+		hostSnapshotImages: _imagesByHost,
 		...fresh
-	}: SandboxTemplateBoot): Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts"> => fresh;
+	}: SandboxTemplateBoot): Omit<
+		SandboxTemplateBoot,
+		"snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages"
+	> => fresh;
+
+	/**
+	 * Template snapshot and image provenance as a placement outcome reports it (both live creates and lost-create
+	 * settlements, running or ended): a fresh boot clears the snapshot and uses the resolved base; a secondary runtime's
+	 * snapshot updates both `template.snapshotId` and (for base-image templates) `image`.
+	 */
+	const placedTemplate = (
+		sandbox: StoredSandbox,
+		placement: Placement,
+	): Partial<Pick<StoredSandbox, "template" | "image">> => {
+		if (placement.bootedFresh === true) {
+			return {
+				...(sandbox.template === undefined
+					? {}
+					: {
+							template: (() => {
+								const { snapshotId: _none, ...rest } = sandbox.template;
+								return { ...rest, start: "boot" as const };
+							})(),
+						}),
+				...(sandbox.templateBoot === undefined ? {} : { image: templateBootImage(sandbox.templateBoot) }),
+			};
+		}
+		if (placement.templateSnapshotId !== undefined && sandbox.template !== undefined) {
+			return {
+				template: { ...sandbox.template, snapshotId: placement.templateSnapshotId, start: "snapshot" as const },
+				...(placement.templateImage !== undefined && sandbox.templateBoot?.rootfsKey === undefined
+					? { image: placement.templateImage }
+					: {}),
+			};
+		}
+		return {};
+	};
 
 	/** A boot's sizing from the record as it moved: its named size and, where it has one, its shape. */
 	const sizingOf = (sandbox: StoredSandbox): Pick<BootOptions, "size" | "shape"> => ({
@@ -7532,11 +7572,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		let applied = sent?.egressRevision;
 		let signingApplied = sent?.signingVersion;
 		let signingAppliedState = sent?.signingState;
-		// Made from a template snapshot whose host had no room, it booted the template fresh elsewhere: so its record says.
-		const bootedFresh = (template: computeSchema.SandboxTemplate): computeSchema.SandboxTemplate => {
-			const { snapshotId: _none, ...rest } = template;
-			return { ...rest, start: "boot" };
-		};
 		// What its publishing changes goes with every outcome once its machine exists: running, stopped for its egress, or
 		// `error` with its host revoked. An upgrade's isolate is gone by then, so none of them may say it is one.
 		// A drop of its memory pending (`memoryDropping`): its machine booted fresh, so that memory is gone, written as it
@@ -7574,13 +7609,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							},
 						}
 					: {}),
-				...(placement.bootedFresh === true && sandbox.template !== undefined
-					? { template: bootedFresh(sandbox.template) }
-					: {}),
-				// Its image is the base it booted, not the one its snapshot (perhaps a release behind) was built from.
-				...(placement.bootedFresh === true && sandbox.templateBoot !== undefined
-					? { image: templateBootImage(sandbox.templateBoot) }
-					: {}),
+				...placedTemplate(sandbox, placement),
 				capabilities: placement.capabilities,
 				// A fresh boot's agent answers; a machine that ran before this answer (a settled create) is as its host said.
 				...(placement.reportedHealth?.unresponsive === true
@@ -15054,6 +15083,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						hostId: placement.hostId,
 						...pooled(placement.poolId),
 						resources: placement.resources ?? current.resources,
+						...placedTemplate(current, placement),
 						capabilities: placement.capabilities,
 						...(placement.machineAt === undefined ? {} : { machineAt: placement.machineAt }),
 						...placedBase(placement),

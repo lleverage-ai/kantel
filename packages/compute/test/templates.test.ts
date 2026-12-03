@@ -104,6 +104,7 @@ function controllableBackend(
 		readonly bytesOnHosts?: BytesOnHosts;
 		/** Each host as the backend says it is, changed (its pool, mesh address, features and fingerprints). */
 		readonly hostAs?: (host: BackendHost) => BackendHost;
+		readonly hostRuntime?: (hostId: string) => { readonly kernel: string; readonly firecracker: string } | undefined;
 	} = {},
 ) {
 	const stub = createStubBackend();
@@ -175,7 +176,7 @@ function controllableBackend(
 					templateRuntimes: async () =>
 						runtimeHosts.map((hostId) => ({
 							hostId,
-							...runtime,
+							...(options.hostRuntime?.(hostId) ?? runtime),
 							...(customImageHosts.has(hostId) ? { customImages: true } : {}),
 						})),
 					buildTemplate: (spec) =>
@@ -263,10 +264,12 @@ function setup(
 		/** Image patching on, with this index. */
 		readonly baseImages?: BaseImages;
 		readonly hostAs?: (host: BackendHost) => BackendHost;
+		readonly hostRuntime?: (hostId: string) => { readonly kernel: string; readonly firecracker: string } | undefined;
 	} = {},
 ) {
 	const fake = controllableBackend({
 		...(options.hostAs === undefined ? {} : { hostAs: options.hostAs }),
+		...(options.hostRuntime === undefined ? {} : { hostRuntime: options.hostRuntime }),
 		...(options.backendTemplates === false ? { templates: false } : {}),
 		...(options.sizes === undefined ? {} : { sizes: options.sizes }),
 		...(options.moreHosts === undefined ? {} : { moreHosts: options.moreHosts }),
@@ -814,6 +817,99 @@ describe("a template snapshot's copies", () => {
 		expect(t.deletedTemplateSnapshots).toEqual(expect.arrayContaining([entry?.ref, id]));
 		for (const hostId of ["host_b", "host_c", "host_e"]) expect(t.bytesOnHosts.has(`${hostId} ${id}`)).toBe(false);
 		expect((await t.api.store.diskHolders.list()).filter((holder) => holder.objectId === id)).toEqual([]);
+	});
+
+	it("maps each host to its own runtime's snapshot when a pool spans multiple kernels", async () => {
+		const OTHER_KERNEL = "6.1.158+ed01e4d3b2be";
+		const OTHER_RUNTIME = `firecracker=v1.17.0;kernel=${OTHER_KERNEL};sticky=2`;
+		const t = setup({
+			moreHosts: ["host_b", "host_c"],
+			hostRuntime: (hostId) =>
+				hostId === "host_c"
+					? { kernel: OTHER_KERNEL, firecracker: "v1.17.0" }
+					: { kernel: "6.1.102+0123456789ab", firecracker: "v1.17.0" },
+			hostAs: (host) => ({
+				...host,
+				poolId: "pool_a",
+				meshAddress: `fd00:a::${host.id.slice(-1)}`,
+				features: [...(host.features ?? []), TEMPLATE_SYNC_FEATURE],
+				cpuFingerprint: CPU_TEXT,
+				runtimeFingerprints: [host.id === "host_c" ? OTHER_RUNTIME : RUNTIME],
+			}),
+		});
+		await t.api.store.pools.put({ id: "pool_a", owner: OPERATOR_POOLS, name: "a", createdAt: Date.now(), sync: true });
+		await t.root.listHosts();
+		for (const host of await t.api.store.hosts.list()) {
+			await t.api.store.hosts.update(host.id, (current) => ({ ...current, poolId: "pool_a" }));
+		}
+		await t.root.publishTemplateBase({ image: "kantel/sandbox", channel: "stable", digest: D1 });
+
+		const template = await t.tom.createTemplate({ name: "mixed", spec: SPEC });
+		const [b0, b1] = [await t.build(0), await t.build(1)];
+		const oldBuild = b0.spec.hostId === "host_c" ? b1 : b0;
+		const newBuild = b0.spec.hostId === "host_c" ? b0 : b1;
+		// First build finishes on the old kernel; second finishes 5 s later on host_c (new kernel).
+		oldBuild.release();
+		while ((await t.api.store.templateSnapshots.get(oldBuild.spec.snapshotId))?.state !== "ready") {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		t.clock.skip += 5_000;
+		newBuild.release();
+		await t.api.service.idle();
+
+		const allEntries = await t.api.store.templateSnapshots.list({ templateId: template.id });
+		const oldEntry = allEntries.find((entry) => entry.hostId === STUB_HOST_ID);
+		const newEntry = allEntries.find((entry) => entry.hostId === "host_c");
+		expect(oldEntry?.state).toBe("ready");
+		expect(newEntry?.state).toBe("ready");
+		// host_b holds a peer-synced copy of the old-kernel snapshot.
+		await holds(t, "host_b", [oldEntry?.id ?? ""]);
+
+		const sandbox = await t.tom.createSandbox({ template: template.id, wait: true });
+		const spec = specOf(t.created, sandbox.id);
+		expect(spec.template?.snapshot).toBe(newEntry?.ref);
+		expect(spec.template?.snapshotHosts).toEqual(["host_c", STUB_HOST_ID, "host_b"]);
+		expect(spec.template?.hostSnapshots).toEqual({
+			host_c: newEntry?.ref,
+			[STUB_HOST_ID]: oldEntry?.ref,
+			host_b: oldEntry?.ref,
+		});
+		// Retry boot record still strips snapshot fields including hostSnapshots.
+		const record = await t.api.store.sandboxes.get(sandbox.id);
+		expect(record?.templateBoot).not.toHaveProperty("hostSnapshots");
+
+		// When a base channel rolls to D2 and runtime B still serves its stale D1 snapshot, restoring that secondary
+		// snapshot updates both template.snapshotId and sandbox.image to D1 (not the primary D2 snapshot's image).
+		await t.root.publishTemplateBase({ image: "kantel/sandbox", channel: "stable", digest: D2 });
+		const [b2, b3] = [await t.build(2), await t.build(3)];
+		const newKernelD2 = b2.spec.hostId === "host_c" ? b2 : b3;
+		t.clock.skip += 5_000;
+		newKernelD2.release();
+		while ((await t.api.store.templateSnapshots.get(newKernelD2.spec.snapshotId))?.state !== "ready") {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		// Simulate the backend choosing host_b and restoring its stale D1 snapshot (even if the snapshot record is deleted
+		// before publishing, e.g. after template retirement during lost-create settlement).
+		const origCreate = t.backend.create;
+		t.backend.create = async (createSpec) => {
+			const res = await origCreate(createSpec);
+			const restoredImage = createSpec.template?.hostSnapshotImages?.host_b;
+			if (oldEntry !== undefined) await t.api.store.templateSnapshots.delete(oldEntry.id);
+			return {
+				...res,
+				hostId: "host_b",
+				templateSnapshotId: oldEntry?.id,
+				...(restoredImage === undefined ? {} : { templateImage: restoredImage }),
+			};
+		};
+		const onStale = await t.tom.createSandbox({ template: template.id, wait: true });
+		expect(onStale.template).toMatchObject({ snapshotId: oldEntry?.id, start: "snapshot" });
+		expect(onStale.image).toBe(`kantel/sandbox@${D1}`);
+		const onStaleRecord = await t.api.store.sandboxes.get(onStale.id);
+		expect(onStaleRecord?.templateBoot).not.toHaveProperty("hostSnapshotImages");
+		// Release the remaining D2 build so idle cleanup finishes cleanly.
+		(b2.spec.hostId === "host_c" ? b3 : b2).release();
+		await t.api.service.idle();
 	});
 
 	const DOCKERFILE_SPEC: computeSchema.TemplateSpec = {

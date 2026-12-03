@@ -576,6 +576,18 @@ export interface SandboxTemplateBoot {
 	 * `snapshot`'s host. Never kept for a retry (`StoredSandbox.templateBoot`), which boots fresh.
 	 */
 	readonly snapshotHosts?: readonly string[];
+	/**
+	 * Per-host template snapshot refs (`BuiltTemplate.ref`) when a pool spans multiple runtimes (for example during a
+	 * rolling kernel or host-image update). Present only when more than one distinct snapshot ref covers `snapshotHosts`;
+	 * a backend uses the chosen host's ref instead of `snapshot`. Never kept for a retry (`StoredSandbox.templateBoot`).
+	 */
+	readonly hostSnapshots?: Readonly<Record<string, string>>;
+	/**
+	 * Per-host resolved image provenance (`templateBootImage(entry.builtFrom)`) matching `hostSnapshots` for base-image
+	 * templates, so restoring a secondary snapshot records that snapshot's own base digest even if the template is retired
+	 * before settlement. Never kept for a retry (`StoredSandbox.templateBoot`).
+	 */
+	readonly hostSnapshotImages?: Readonly<Record<string, string>>;
 }
 
 /** A machine's vCPUs, memory and disk, as its host gave them. */
@@ -796,6 +808,13 @@ export interface Placement {
 	 * held the snapshot (or couldn't restore it), or had no room and another host booted it.
 	 */
 	readonly bootedFresh?: boolean;
+	/**
+	 * When a multi-runtime template create restored a host-specific snapshot (`SandboxTemplateBoot.hostSnapshots`) whose
+	 * snapshot ID differs from the primary `snapshot`, the backend reports the snapshot ID that host actually restored.
+	 */
+	readonly templateSnapshotId?: string;
+	/** Resolved base image provenance of `templateSnapshotId`, when restoring a secondary runtime snapshot. */
+	readonly templateImage?: string;
 	/**
 	 * With `mounts`: when the backend set them (its own clock, later with each change), which orders them against its
 	 * later reports (`ComputeService.reportMounts`). Absent where the backend doesn't say.

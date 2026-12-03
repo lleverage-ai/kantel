@@ -1467,9 +1467,13 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			);
 		}
 		// A snapshot is the machine it was built as: only one built as this sandbox's shape will do, so a restore and a
-		// fresh boot give it the same machine. The newest with a host that would restore it.
+		// fresh boot give it the same machine. Across a heterogeneous pool (for example during a rolling kernel or image
+		// update), each eligible host gets the newest snapshot its runtime can restore so one host's new build never pushes
+		// the other hosts back to fresh boots.
 		let snapshot: StoredTemplateSnapshot | undefined;
-		let snapshotHosts: string[] = [];
+		const snapshotHosts: string[] = [];
+		const hostSnapshots: Record<string, string> = {};
+		const hostSnapshotImages: Record<string, string> = {};
 		for (const entry of newestFirst(
 			entries.filter(
 				(entry) =>
@@ -1481,17 +1485,28 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			),
 			(entry) => entry.readyAt ?? entry.startedAt,
 		)) {
-			snapshotHosts = await restoringHosts(entry, eligible);
-			if (snapshotHosts.length > 0) {
-				snapshot = entry;
-				break;
+			const restoring = await restoringHosts(entry, eligible);
+			if (restoring.length === 0) continue;
+			snapshot ??= entry;
+			const entryImage = templateBootImage({
+				baseImage: entry.builtFrom.baseImage,
+				baseDigest: entry.builtFrom.baseDigest,
+			});
+			for (const hostId of restoring) {
+				if (hostSnapshots[hostId] !== undefined) continue;
+				hostSnapshots[hostId] = entry.ref as string;
+				hostSnapshotImages[hostId] = entryImage;
+				snapshotHosts.push(hostId);
 			}
 		}
+		const multiSnapshot = new Set(Object.values(hostSnapshots)).size > 1;
 		const boot: SandboxTemplateBoot = {
 			baseImage: base.image,
 			baseDigest: base.digest,
 			...(spec.setup === undefined ? {} : { setup: spec.setup }),
-			...(snapshot?.ref === undefined ? {} : { snapshot: snapshot.ref, snapshotHosts }),
+			...(snapshot?.ref === undefined
+				? {}
+				: { snapshot: snapshot.ref, snapshotHosts, ...(multiSnapshot ? { hostSnapshots, hostSnapshotImages } : {}) }),
 		};
 		// What it starts on: the base its snapshot was built from (a stale one's may be a release behind the channel), or the
 		// resolved base a fresh boot boots. A snapshot that can't be restored boots fresh, and records `templateBootImage`.
@@ -1580,19 +1595,22 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 		);
 		const holders = new Set(same.flatMap((entry) => imageHosts.get(entry.id) ?? []));
 		let snapshot: StoredTemplateSnapshot | undefined;
-		let snapshotHosts: string[] = [];
+		const snapshotHosts: string[] = [];
+		const hostSnapshots: Record<string, string> = {};
 		for (const entry of same) {
+			if (entry.ref === undefined || entry.key.vcpus !== shape.vcpus || entry.key.memoryMb !== shape.memoryMb) {
+				continue;
+			}
 			const restoring = await restoringHosts(entry, eligibleHosts);
-			if (
-				snapshot === undefined &&
-				restoring.length > 0 &&
-				entry.key.vcpus === shape.vcpus &&
-				entry.key.memoryMb === shape.memoryMb
-			) {
-				snapshot = entry;
-				snapshotHosts = restoring;
+			if (restoring.length === 0) continue;
+			snapshot ??= entry;
+			for (const hostId of restoring) {
+				if (hostSnapshots[hostId] !== undefined) continue;
+				hostSnapshots[hostId] = entry.ref;
+				snapshotHosts.push(hostId);
 			}
 		}
+		const multiSnapshot = new Set(Object.values(hostSnapshots)).size > 1;
 		const holding = [...holders];
 		// The snapshot's hosts first, then the others holding the image.
 		const eligible = [...snapshotHosts, ...holding.filter((id) => !snapshotHosts.includes(id))];
@@ -1603,7 +1621,9 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			rootfsKey: newest.rootfsKey,
 			...(newest.key.imageDigest === undefined ? {} : { imageDigest: newest.key.imageDigest }),
 			...(spec.setup === undefined ? {} : { setup: spec.setup }),
-			...(snapshot?.ref === undefined ? {} : { snapshot: snapshot.ref, snapshotHosts }),
+			...(snapshot?.ref === undefined
+				? {}
+				: { snapshot: snapshot.ref, snapshotHosts, ...(multiSnapshot ? { hostSnapshots } : {}) }),
 		};
 		return {
 			eligibleHosts: eligible,

@@ -310,6 +310,13 @@ export interface CreateSandboxInput {
 	 */
 	readonly template?: HostTemplateBoot;
 	/**
+	 * Per-host template snapshot IDs (`tsn_…`) when eligible hosts restore different runtime snapshots. When the chosen
+	 * host appears here (and did not fall back to `freshHosts`), its entry overrides `template.snapshot`.
+	 */
+	readonly templateSnapshots?: Readonly<Record<string, string>>;
+	/** Per-host base image provenance matching `templateSnapshots`, persisted on admission for lost-create settlement. */
+	readonly templateSnapshotImages?: Readonly<Record<string, string>>;
+	/**
 	 * With a template `snapshot`: the other hosts the create may use, which don't hold it. The emptiest of them boots the
 	 * template fresh instead when the hosts holding it would be much fuller (`bootsFreshInstead`); else they're ignored.
 	 */
@@ -2813,6 +2820,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		);
 		// On a host with the template snapshot, unless that host would be much fuller than the emptiest without it, which
 		// boots the template fresh instead. With no room on any host with it, the caller boots it fresh elsewhere.
+		let swappedFresh = false;
 		if (!isRefusal(chosen) && fresh.size > 0) {
 			const instead = place(
 				request,
@@ -2822,6 +2830,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				const { snapshot: _restore, ...boot } = template;
 				template = boot;
 				chosen = instead;
+				swappedFresh = true;
+			}
+		}
+		if (!isRefusal(chosen) && !swappedFresh && template !== undefined && input.templateSnapshots !== undefined) {
+			const hostSnapshot = input.templateSnapshots[chosen.host.id];
+			if (hostSnapshot !== undefined) {
+				template = { ...template, snapshot: hostSnapshot };
 			}
 		}
 		if (isRefusal(chosen)) {
@@ -3991,6 +4006,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 						createdAt: now,
 						updatedAt: now,
 						...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+						...(template?.snapshot === undefined ? {} : { templateSnapshotId: template.snapshot }),
+						...(template?.snapshot !== undefined && input.templateSnapshotImages?.[chosen.host.id] !== undefined
+							? { templateImage: input.templateSnapshotImages[chosen.host.id] }
+							: {}),
+						...(input.template?.snapshot !== undefined && template?.snapshot === undefined
+							? { templateBootedFresh: true as const }
+							: {}),
 						...(owed === undefined ? {} : { cleanup: owed }),
 					};
 					// Only while its host still takes sandboxes in its pool, and, under its pool's vCPU cap, still has the vCPUs: a

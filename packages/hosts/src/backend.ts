@@ -1037,6 +1037,12 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 	async function createOne(spec: SandboxSpec): Promise<Placement> {
 		const from = spec.fromSnapshot === undefined ? undefined : parseRef(spec.fromSnapshot);
 		const templateFrom = spec.template?.snapshot === undefined ? undefined : onHostRef(spec.template.snapshot);
+		const hostSnapshotIds =
+			spec.template?.hostSnapshots === undefined
+				? undefined
+				: Object.fromEntries(
+						Object.entries(spec.template.hostSnapshots).map(([hostId, ref]) => [hostId, onHostRef(ref).snapshotId]),
+					);
 		// The hosts with a copy of the template's snapshot that restores there (its own host's, else the others'): the
 		// registry places it on the one with the most room.
 		const withSnapshot =
@@ -1054,44 +1060,58 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			hostIds: readonly string[],
 			templateSnapshot: string | undefined,
 			freshHosts: readonly string[] = [],
-		): CreateSandboxInput => ({
-			sandboxId: spec.sandboxId,
-			...(spec.attempt === undefined ? {} : { attempt: spec.attempt }),
-			tier: spec.type,
-			...(spec.type === "microvm" && spec.size !== undefined && spec.shape === undefined ? { size: spec.size } : {}),
-			// A shape is placed as one: on a host with that named size (restored from its template snapshot), or as a
-			// custom shape; a template's snapshot is restored only where it was built as that shape. A memory snapshot's
-			// host makes it as the snapshot's own size wherever the shape is that machine's, whatever name it resolves to.
-			...(spec.shape === undefined
-				? {}
-				: {
-						shape: {
-							vcpus: spec.shape.vcpus,
-							memoryMiB: spec.shape.memoryMb,
-							// A microVM's disk, where one was chosen or kept: else its host gives the shape's.
-							...(spec.type === "microvm" && spec.shape.diskGb !== undefined ? { diskGiB: spec.shape.diskGb } : {}),
-						},
-					}),
-			owner: spec.accountId,
-			env: spec.env,
-			hostIds,
-			...(freshHosts.length === 0 ? {} : { freshHosts }),
-			...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
-			...(from === undefined ? {} : { from: from.snapshotId }),
-			...(spec.template === undefined ? {} : { template: hostTemplateBoot(spec.template, templateSnapshot) }),
-			...egressOf(spec.egress),
-			...(spec.type !== "microvm"
-				? {}
-				: {
-						...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
-						...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
-					}),
-			...(mounts === undefined ? {} : { mounts }),
-			...(spec.stickyDisks === undefined || spec.stickyDisks.length === 0
-				? {}
-				: { stickyDisks: spec.stickyDisks.map((disk) => ({ ...disk })) }),
-			...(spec.replacesLost === undefined ? {} : { replacesLost: { hostId: spec.replacesLost.hostId } }),
-		});
+		): CreateSandboxInput => {
+			const resolvedSnapshot =
+				templateSnapshot !== undefined && hostIds.length === 1 && hostSnapshotIds !== undefined
+					? (hostSnapshotIds[hostIds[0] as string] ?? templateSnapshot)
+					: templateSnapshot;
+			return {
+				sandboxId: spec.sandboxId,
+				...(spec.attempt === undefined ? {} : { attempt: spec.attempt }),
+				tier: spec.type,
+				...(spec.type === "microvm" && spec.size !== undefined && spec.shape === undefined ? { size: spec.size } : {}),
+				// A shape is placed as one: on a host with that named size (restored from its template snapshot), or as a
+				// custom shape; a template's snapshot is restored only where it was built as that shape. A memory snapshot's
+				// host makes it as the snapshot's own size wherever the shape is that machine's, whatever name it resolves to.
+				...(spec.shape === undefined
+					? {}
+					: {
+							shape: {
+								vcpus: spec.shape.vcpus,
+								memoryMiB: spec.shape.memoryMb,
+								// A microVM's disk, where one was chosen or kept: else its host gives the shape's.
+								...(spec.type === "microvm" && spec.shape.diskGb !== undefined ? { diskGiB: spec.shape.diskGb } : {}),
+							},
+						}),
+				owner: spec.accountId,
+				env: spec.env,
+				hostIds,
+				...(freshHosts.length === 0 ? {} : { freshHosts }),
+				...(spec.poolId === undefined ? {} : { poolId: spec.poolId }),
+				...(from === undefined ? {} : { from: from.snapshotId }),
+				...(spec.template === undefined ? {} : { template: hostTemplateBoot(spec.template, resolvedSnapshot) }),
+				...(resolvedSnapshot !== undefined && hostSnapshotIds !== undefined
+					? {
+							templateSnapshots: hostSnapshotIds,
+							...(spec.template?.hostSnapshotImages === undefined
+								? {}
+								: { templateSnapshotImages: spec.template.hostSnapshotImages }),
+						}
+					: {}),
+				...egressOf(spec.egress),
+				...(spec.type !== "microvm"
+					? {}
+					: {
+							...(spec.gitSigning === undefined ? {} : { gitSigning: { ...spec.gitSigning } }),
+							...(spec.signingVersion === undefined ? {} : { signingVersion: spec.signingVersion }),
+						}),
+				...(mounts === undefined ? {} : { mounts }),
+				...(spec.stickyDisks === undefined || spec.stickyDisks.length === 0
+					? {}
+					: { stickyDisks: spec.stickyDisks.map((disk) => ({ ...disk })) }),
+				...(spec.replacesLost === undefined ? {} : { replacesLost: { hostId: spec.replacesLost.hostId } }),
+			};
+		};
 		const create = (
 			hostIds: readonly string[],
 			templateSnapshot: string | undefined,
@@ -1115,8 +1135,17 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 					const placement = await placed(spec.sandboxId, sandbox, hostId, known);
 					// On a host without the snapshot, or its host couldn't restore it (gone, broken, made for another machine):
 					// booted fresh, running the template's setup.
-					return sandbox.source === "boot" || !withSnapshot.includes(hostId)
-						? { ...placement, bootedFresh: true }
+					if (sandbox.source === "boot" || !withSnapshot.includes(hostId)) {
+						return { ...placement, bootedFresh: true };
+					}
+					const restoredSnapshotId = hostSnapshotIds?.[hostId];
+					const restoredImage = spec.template?.hostSnapshotImages?.[hostId];
+					return restoredSnapshotId !== undefined && restoredSnapshotId !== templateFrom.snapshotId
+						? {
+								...placement,
+								templateSnapshotId: restoredSnapshotId,
+								...(restoredImage === undefined ? {} : { templateImage: restoredImage }),
+							}
 						: placement;
 				} catch (error) {
 					if (!isKantelError(error, "exhausted")) throw error;
@@ -1404,18 +1433,29 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			if (placement.state === "lost") return { state: "lost", reason: CREATE_LOST, reportedAt };
 			// Made there: as the host has it now.
 			const sandbox = await call<HostSandbox>(sandboxId, HostMethods.get);
+			const templateOutcome =
+				placement.templateBootedFresh === true ||
+				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")
+					? { bootedFresh: true as const }
+					: placement.templateSnapshotId !== undefined
+						? {
+								templateSnapshotId: placement.templateSnapshotId,
+								...(placement.templateImage === undefined ? {} : { templateImage: placement.templateImage }),
+							}
+						: {};
 			if (sandbox.state !== "running") {
 				// Made, and ended since: kept there as the host has it, for a start to boot again.
 				const error =
 					typeof sandbox.error === "string" && sandbox.error !== "" ? `: ${sandbox.error.slice(0, 1000)}` : "";
 				return {
 					state: "ended",
-					placement: await placed(sandboxId, sandbox, placement.hostId, { placement }),
+					placement: { ...(await placed(sandboxId, sandbox, placement.hostId, { placement })), ...templateOutcome },
 					reason: `${CREATE_ENDED} (${String(sandbox.state)}${error}): start it to boot it again`,
 					reportedAt,
 				};
 			}
-			return { state: "running", placement: await reportedRunning(sandboxId, sandbox, placement), reportedAt };
+			const settled = await reportedRunning(sandboxId, sandbox, placement);
+			return { state: "running", placement: { ...settled, ...templateOutcome }, reportedAt };
 		},
 		async settleStart(sandboxId): Promise<StartOutcome> {
 			const placement = await hosts.sandboxes.placement(sandboxId);
