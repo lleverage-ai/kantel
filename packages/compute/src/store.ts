@@ -471,7 +471,7 @@ export type StoredSandbox = Omit<
 	 * snapshot: a retry boots fresh. A custom image's (`rootfsKey`) names the hosts holding it (`holders`), the only ones
 	 * a retry may boot it on, among those the sandbox may use then.
 	 */
-	readonly templateBoot?: Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts"> & {
+	readonly templateBoot?: Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts" | "hostSnapshots"> & {
 		readonly holders?: readonly string[];
 	};
 	/**

@@ -310,6 +310,11 @@ export interface CreateSandboxInput {
 	 */
 	readonly template?: HostTemplateBoot;
 	/**
+	 * Per-host template snapshot IDs (`tsn_…`) when eligible hosts restore different runtime snapshots. When the chosen
+	 * host appears here (and did not fall back to `freshHosts`), its entry overrides `template.snapshot`.
+	 */
+	readonly templateSnapshots?: Readonly<Record<string, string>>;
+	/**
 	 * With a template `snapshot`: the other hosts the create may use, which don't hold it. The emptiest of them boots the
 	 * template fresh instead when the hosts holding it would be much fuller (`bootsFreshInstead`); else they're ignored.
 	 */
@@ -2813,6 +2818,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		);
 		// On a host with the template snapshot, unless that host would be much fuller than the emptiest without it, which
 		// boots the template fresh instead. With no room on any host with it, the caller boots it fresh elsewhere.
+		let swappedFresh = false;
 		if (!isRefusal(chosen) && fresh.size > 0) {
 			const instead = place(
 				request,
@@ -2822,6 +2828,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				const { snapshot: _restore, ...boot } = template;
 				template = boot;
 				chosen = instead;
+				swappedFresh = true;
+			}
+		}
+		if (!isRefusal(chosen) && !swappedFresh && template !== undefined && input.templateSnapshots !== undefined) {
+			const hostSnapshot = input.templateSnapshots[chosen.host.id];
+			if (hostSnapshot !== undefined) {
+				template = { ...template, snapshot: hostSnapshot };
 			}
 		}
 		if (isRefusal(chosen)) {

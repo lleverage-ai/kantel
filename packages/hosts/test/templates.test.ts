@@ -397,6 +397,55 @@ describe("host backend templates", () => {
 		).toMatchObject({ hostId: "host_c" });
 	});
 
+	it("restores each host's own snapshot when hostSnapshots maps multiple runtimes", async () => {
+		const { store, service, backend } = await setup();
+		const hostA = await addHost(store, service, "host_a", { freeMemoryMiB: 10_000 });
+		const hostB = await addHost(store, service, "host_b", { freeMemoryMiB: 14_000 });
+		const hostC = await addHost(store, service, "host_c", { freeMemoryMiB: 28_000 });
+		for (const host of [hostA, hostB, hostC]) host.createSource = "snapshot";
+		const spec: SandboxSpec = {
+			sandboxId: "sbx_mixed_c",
+			accountId: "acc_a",
+			type: "microvm",
+			subdomain: "sbx_mixed_c",
+			env: {},
+			eligibleHosts: ["host_a", "host_b", "host_c"],
+			template: {
+				baseImage: "kantel/sandbox",
+				baseDigest: "",
+				snapshot: "host_a/tsn_new",
+				snapshotHosts: ["host_a", "host_b", "host_c"],
+				hostSnapshots: {
+					host_a: "host_a/tsn_new",
+					host_b: "host_b/tsn_old",
+					host_c: "host_b/tsn_old",
+				},
+			},
+			shape: { vcpus: 2, memoryMb: 2048 },
+		};
+		// Emptiest host (host_c) gets its own runtime's snapshot (tsn_old) and reports templateSnapshotId.
+		const onC = await backend.create(spec);
+		expect(onC).toMatchObject({ hostId: "host_c", templateSnapshotId: "tsn_old" });
+		expect(onC.bootedFresh).toBeUndefined();
+		const paramsC = hostC.calls.find((call) => call.params.sandboxId === "sbx_mixed_c")?.params as {
+			template?: { snapshot?: string };
+		};
+		expect(paramsC.template?.snapshot).toBe("tsn_old");
+
+		// When host_c and host_b refuse capacity, fallback to host_a sends host_a's snapshot (tsn_new).
+		for (const host of [hostB, hostC]) {
+			host.refuse = (method) => (method === "sandbox.create" ? { code: "capacity", message: "full" } : undefined);
+		}
+		const onA = await backend.create({ ...spec, sandboxId: "sbx_mixed_a" });
+		expect(onA.hostId).toBe("host_a");
+		expect(onA.bootedFresh).toBeUndefined();
+		expect(onA.templateSnapshotId).toBeUndefined();
+		const paramsA = hostA.calls.find((call) => call.params.sandboxId === "sbx_mixed_a")?.params as {
+			template?: { snapshot?: string };
+		};
+		expect(paramsA.template?.snapshot).toBe("tsn_new");
+	});
+
 	describe("while a pool's other hosts lack the snapshot", () => {
 		/**
 		 * A create from a template snapshot `host_b` holds, which `host_a` may boot fresh: right after a build, before the

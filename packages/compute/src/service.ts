@@ -6384,7 +6384,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	): Promise<Placement> {
 		if (!neverPlaced(sandbox)) return booted(boot);
 		const stored = sandbox.source === undefined ? sandbox.templateBoot : undefined;
-		let template: Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts"> | undefined;
+		let template: Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts" | "hostSnapshots"> | undefined;
 		let eligibleHosts = boot.eligibleHosts;
 		if (stored !== undefined) {
 			const { holders, ...fresh } = stored;
@@ -6444,8 +6444,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const freshBoot = ({
 		snapshot: _cached,
 		snapshotHosts: _copies,
+		hostSnapshots: _byHost,
 		...fresh
-	}: SandboxTemplateBoot): Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts"> => fresh;
+	}: SandboxTemplateBoot): Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts" | "hostSnapshots"> => fresh;
 
 	/** A boot's sizing from the record as it moved: its named size and, where it has one, its shape. */
 	const sizingOf = (sandbox: StoredSandbox): Pick<BootOptions, "size" | "shape"> => ({
@@ -7576,7 +7577,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					: {}),
 				...(placement.bootedFresh === true && sandbox.template !== undefined
 					? { template: bootedFresh(sandbox.template) }
-					: {}),
+					: placement.templateSnapshotId !== undefined && sandbox.template !== undefined
+						? {
+								template: { ...sandbox.template, snapshotId: placement.templateSnapshotId, start: "snapshot" as const },
+							}
+						: {}),
 				// Its image is the base it booted, not the one its snapshot (perhaps a release behind) was built from.
 				...(placement.bootedFresh === true && sandbox.templateBoot !== undefined
 					? { image: templateBootImage(sandbox.templateBoot) }
