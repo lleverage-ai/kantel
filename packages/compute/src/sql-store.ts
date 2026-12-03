@@ -17,10 +17,12 @@
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
+import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	type Collection,
 	type ComputeStore,
 	type DiskHolderWrites,
+	type EgressWrites,
 	type EventWrites,
 	eventOutboxOf,
 	matches,
@@ -28,6 +30,7 @@ import {
 	type StickyDiskWrites,
 	type StoredDiskHolder,
 	type StoredDiskReport,
+	type StoredEgressEntry,
 	type StoredSandbox,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
@@ -159,7 +162,10 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_events_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'events'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (kind, json_extract(data, '$.keepUntil')) WHERE kind = 'usageClaims'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'deliveries'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerJobs'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), seq) WHERE kind = 'githubRunnerJobs'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
 				]),
 	];
@@ -836,11 +842,131 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 	};
 }
 
+/** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
+function sqlEgressWrites(
+	driver: SqlDriver,
+	egress: Collection<StoredEgressEntry>,
+	sandboxes: Collection<StoredSandbox>,
+): EgressWrites {
+	const postgres = driver.dialect === "postgres";
+	const upsert = upsertSql(driver.dialect);
+	const trimSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'egress' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'egress' AND (data::jsonb ->> 'sandboxId') = ?
+				ORDER BY seq DESC
+				OFFSET ?
+			)`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'egress' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?
+				ORDER BY seq DESC
+				LIMIT -1 OFFSET ?
+			)`;
+	const deleteForSandboxSql = postgres
+		? "DELETE FROM compute_api_records WHERE kind = 'egress' AND (data::jsonb ->> 'sandboxId') = ?"
+		: "DELETE FROM compute_api_records WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?";
+	const scanDeletedSql = postgres
+		? `SELECT e.seq, e.id,
+				((e.data::jsonb ->> 'at')::double precision < ? AND (s.id IS NULL OR (s.data::jsonb ->> 'state') = 'deleted')) AS expired
+			FROM compute_api_records e
+			LEFT JOIN compute_api_records s
+				ON s.kind = 'sandboxes' AND s.id = (e.data::jsonb ->> 'sandboxId')
+			WHERE e.kind = 'egress' AND e.seq > ?
+			ORDER BY e.seq ASC
+			LIMIT ?`
+		: `SELECT e.seq, e.id,
+				(json_extract(e.data, '$.at') < ? AND (s.id IS NULL OR json_extract(s.data, '$.state') = 'deleted')) AS expired
+			FROM compute_api_records e
+			LEFT JOIN compute_api_records s
+				ON s.kind = 'sandboxes' AND s.id = json_extract(e.data, '$.sandboxId')
+			WHERE e.kind = 'egress' AND e.seq > ?
+			ORDER BY e.seq ASC
+			LIMIT ?`;
+	return {
+		async append(sandboxId, entries, maxEntries) {
+			if (entries.length === 0) return;
+			const keep = Math.max(0, maxEntries);
+			const inserts = entries.map((entry) => {
+				const data = JSON.stringify(entry);
+				return { sql: upsert, params: postgres ? ["egress", entry.id, data] : ["egress", entry.id, "egress", data] };
+			});
+			try {
+				await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
+			} catch (error) {
+				if (!postgres) throw error;
+				// Postgres jsonb fails if a row carries an escaped NUL: write the batch without the SQL trim and trim in JS.
+				await driver.batch(inserts);
+				const listed = await egress.list({ sandboxId });
+				for (const stale of listed.slice(0, Math.max(0, listed.length - keep))) {
+					await egress.delete(stale.id);
+				}
+			}
+		},
+		async deleteForSandbox(sandboxId) {
+			try {
+				await driver.query(deleteForSandboxSql, [sandboxId]);
+			} catch (error) {
+				if (!postgres) throw error;
+				for (const entry of await egress.list({ sandboxId })) await egress.delete(entry.id);
+			}
+		},
+		async pruneDeleted(afterSeq, before, limit) {
+			const batch = Math.max(1, Math.min(limit, 500));
+			let rows: readonly Record<string, unknown>[];
+			const expiredIds: string[] = [];
+			try {
+				rows = await driver.query(scanDeletedSql, [before, afterSeq, batch]);
+				if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
+				for (const row of rows) {
+					if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
+				}
+			} catch (error) {
+				if (!postgres) throw error;
+				rows = await driver.query(
+					"SELECT seq, id, data FROM compute_api_records WHERE kind = 'egress' AND seq > ? ORDER BY seq ASC LIMIT ?",
+					[afterSeq, batch],
+				);
+				if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
+				const cache = new Map<string, boolean>();
+				for (const row of rows) {
+					const entry = parse<StoredEgressEntry>(row);
+					if (entry.at >= before) continue;
+					let gone = cache.get(entry.sandboxId);
+					if (gone === undefined) {
+						const sandbox = await sandboxes.get(entry.sandboxId);
+						gone = sandbox === undefined || sandbox.state === "deleted";
+						cache.set(entry.sandboxId, gone);
+					}
+					if (gone) expiredIds.push(entry.id);
+				}
+			}
+			if (expiredIds.length > 0) {
+				const placeholders = expiredIds.map(() => "?").join(", ");
+				await driver.query(
+					`DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${placeholders})`,
+					expiredIds,
+				);
+			}
+			const last = rows.at(-1);
+			return {
+				removed: expiredIds.length,
+				nextAfterSeq: last === undefined ? afterSeq : sqlNumber(last.seq),
+				done: rows.length < batch,
+			};
+		},
+	};
+}
+
 /** A `ComputeStore` in SQL. Run `migrateComputeStore` first. */
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
 	const sandboxes = sqlCollection<StoredSandbox>(driver, "sandboxes");
+	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
+	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -869,6 +995,25 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				WHERE kind = 'usageClaims' AND json_extract(data, '$.keepUntil') < ?
 				LIMIT ?
 			) RETURNING id`;
+	const pruneGithubRunnerJobsSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'githubRunnerJobs' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'githubRunnerJobs'
+					AND (data::jsonb ->> 'integrationId') = ?
+					AND (data::jsonb ->> 'state') IN ('completed', 'ignored')
+					AND (data::jsonb ->> 'updatedAt')::double precision < ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'githubRunnerJobs' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'githubRunnerJobs'
+					AND json_extract(data, '$.integrationId') = ?
+					AND json_extract(data, '$.state') IN ('completed', 'ignored')
+					AND json_extract(data, '$.updatedAt') < ?
+				LIMIT ?
+			) RETURNING id`;
 	return {
 		persistent: true,
 		users: sqlCollection(driver, "users"),
@@ -893,7 +1038,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		idempotency: sqlCollection(driver, "idempotency"),
 		deviceLogins: sqlCollection(driver, "deviceLogins"),
 		environments: sqlCollection(driver, "environments"),
-		egress: sqlCollection(driver, "egress"),
+		egress,
+		egressWrites: sqlEgressWrites(driver, egress, sandboxes),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls: sqlCollection(driver, "fileUrls"),
@@ -942,7 +1088,23 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		templateSnapshots: sqlCollection(driver, "templateSnapshots"),
 		templateBases: sqlCollection(driver, "templateBases"),
 		githubRunners: sqlCollection(driver, "githubRunners"),
-		githubRunnerJobs: sqlCollection(driver, "githubRunnerJobs"),
+		githubRunnerJobs,
+		async pruneGithubRunnerJobs(integrationId, before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneGithubRunnerJobsSql, [integrationId, before, batch]);
+				return rows.length;
+			} catch {
+				const expired = (await githubRunnerJobs.list({ integrationId }, { state: ["completed", "ignored"] }))
+					.filter((job) => job.updatedAt < before)
+					.slice(0, batch);
+				let removed = 0;
+				for (const job of expired) {
+					if (await githubRunnerJobs.delete(job.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
 		githubRunnerMachines: sqlCollection(driver, "githubRunnerMachines"),
 		stickyDisks: sqlCollection(driver, STICKY_DISKS),
 		stickyDiskVersions: sqlCollection(driver, STICKY_DISK_VERSIONS),

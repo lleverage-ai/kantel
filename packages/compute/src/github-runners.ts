@@ -79,6 +79,12 @@ export const JOB_CHECK_EVERY_MS = 5 * 60_000;
 export const QUEUED_JOB_TTL_MS = 24 * 3_600_000;
 /** How long an ended job's record is kept, for the list. */
 export const ENDED_JOB_TTL_MS = 3 * 24 * 3_600_000;
+/** Job states a live runner pass or reconcile acts on: ended jobs (`completed`, `ignored`) are never scanned per pass. */
+const ACTIVE_JOB_STATES: readonly computeSchema.GithubRunnerJobState[] = ["queued", "in_progress"];
+const ENDED_JOB_STATES: readonly computeSchema.GithubRunnerJobState[] = ["completed", "ignored"];
+/** How often expired ended jobs are pruned per integration, and how many each pass deletes at most. */
+const JOB_PRUNE_EVERY_MS = 5 * 60_000;
+const JOB_PRUNE_BATCH = 500;
 /**
  * How long taking an unused runner off GitHub is tried for before it is left to GitHub, which removes a just-in-time
  * runner that never ran a job, and an ephemeral one that hasn't connected for a day, by itself. A runner's sandbox is
@@ -367,7 +373,10 @@ export interface RunnerSandboxes {
 }
 
 export interface GithubRunnersOptions {
-	readonly store: Pick<ComputeStore, "githubRunners" | "githubRunnerJobs" | "githubRunnerMachines">;
+	readonly store: Pick<
+		ComputeStore,
+		"githubRunners" | "githubRunnerJobs" | "githubRunnerMachines" | "pruneGithubRunnerJobs"
+	>;
 	readonly now: () => number;
 	readonly sealer: () => Sealer;
 	readonly sandboxes: RunnerSandboxes;
@@ -601,6 +610,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	const passing = new Map<string, { running: Promise<boolean>; queued?: Promise<boolean> }>();
 	/** Integrations whose reconcile with GitHub runs on this gateway now (`startReconcile`). */
 	const reconciling = new Set<string>();
+	/** When each integration last finished pruning expired ended jobs (`pruneEndedJobs`). */
+	const prunedJobsAt = new Map<string, number>();
 
 	/** The integration's GitHub App, made again when its App or key changes. */
 	async function appOf(record: StoredGithubRunners): Promise<GithubApp> {
@@ -1033,10 +1044,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 
 		const principal = await options.principalOf(record.keyId);
-		const jobs = await store.githubRunnerJobs.list({ integrationId: record.id });
+		const jobs = await store.githubRunnerJobs.list({ integrationId: record.id }, { state: ACTIVE_JOB_STATES });
 		let active = false;
 
-		// Jobs: forget ended ones after a while, and give up on queued ones GitHub has cancelled by now.
+		// Jobs: give up on queued ones GitHub has cancelled by now, and prune expired ended ones periodically in SQL.
 		for (const job of jobs) {
 			if (job.state === "queued" && t - job.queuedAt > QUEUED_JOB_TTL_MS) {
 				await store.githubRunnerJobs.update(job.id, (current) =>
@@ -1050,8 +1061,19 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 							}
 						: undefined,
 				);
-			} else if ((job.state === "completed" || job.state === "ignored") && t - job.updatedAt > ENDED_JOB_TTL_MS) {
-				await store.githubRunnerJobs.delete(job.id);
+			}
+		}
+		if (t - (prunedJobsAt.get(record.id) ?? Number.NEGATIVE_INFINITY) >= JOB_PRUNE_EVERY_MS) {
+			const cutoff = t - ENDED_JOB_TTL_MS;
+			if (store.pruneGithubRunnerJobs !== undefined) {
+				const removed = await store.pruneGithubRunnerJobs(record.id, cutoff, JOB_PRUNE_BATCH).catch(() => 0);
+				if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(record.id, t);
+			} else {
+				const ended = await store.githubRunnerJobs.list({ integrationId: record.id }, { state: ENDED_JOB_STATES });
+				for (const job of ended) {
+					if (job.updatedAt < cutoff) await store.githubRunnerJobs.delete(job.id);
+				}
+				prunedJobsAt.set(record.id, t);
 			}
 		}
 		const queued = (key: string) =>
@@ -1136,7 +1158,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				continue;
 			}
 			if (machine.state === "busy" && t - (machine.checkedAt ?? machine.busyAt ?? t) > JOB_CHECK_EVERY_MS) {
-				const job = jobs.find((candidate) => candidate.jobId === machine.jobId);
+				const job =
+					jobs.find((candidate) => candidate.jobId === machine.jobId) ??
+					(machine.jobId === undefined
+						? undefined
+						: await store.githubRunnerJobs.get(jobRecordId(record.id, machine.jobId)));
 				await store.githubRunnerMachines.update(machine.id, (current) => ({ ...current, checkedAt: t }));
 				// Its sandbox failed under its job (its host lost it, say): its runner can't finish the job, and the sandbox is
 				// deleted now rather than left in error until GitHub gives up on the job.
@@ -1341,7 +1367,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		if (queuedByRepo.size > 0) {
 			try {
 				const [allJobs, allMachines] = await Promise.all([
-					store.githubRunnerJobs.list({ integrationId: record.id }),
+					store.githubRunnerJobs.list({ integrationId: record.id }, { state: ACTIVE_JOB_STATES }),
 					store.githubRunnerMachines.list({ integrationId: record.id }),
 				]);
 				const busyMachines = new Set(
@@ -1934,7 +1960,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			const pools = status
 				? await (async () => {
 						const [jobs, machines] = await Promise.all([
-							store.githubRunnerJobs.list({ integrationId: record.id }),
+							store.githubRunnerJobs.list({ integrationId: record.id, state: "queued" }),
 							store.githubRunnerMachines.list({ integrationId: record.id }),
 						]);
 						return record.pools.map((pool) => {
@@ -2031,7 +2057,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		},
 
 		async jobs(integrationId) {
-			const jobs = await store.githubRunnerJobs.list({ integrationId });
+			const jobs =
+				store.githubRunnerJobs.listNewest !== undefined
+					? (await store.githubRunnerJobs.listNewest({ integrationId }, { limit: JOBS_LISTED })).items
+					: await store.githubRunnerJobs.list({ integrationId });
 			return jobs
 				.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
 				.slice(0, JOBS_LISTED)

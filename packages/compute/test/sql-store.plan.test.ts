@@ -64,7 +64,11 @@ function seed(): Record<string, Row[]> {
 		githubRunnerJobs: Array.from({ length: 300 }, (_, index) => ({
 			id: `ghr_${index % 3}:${index}`,
 			integrationId: `ghr_${index % 3}`,
-			state: "completed",
+			state: index % 17 === 0 ? "queued" : index % 17 === 1 ? "in_progress" : "completed",
+		})),
+		deliveries: Array.from({ length: 200 }, (_, index) => ({
+			id: `dlv_${index}`,
+			state: index % 40 === 0 ? "pending" : "delivered",
 		})),
 		githubRunnerMachines: Array.from({ length: 60 }, (_, index) => ({
 			id: `sbx_${index}`,
@@ -121,10 +125,25 @@ const READS: readonly Read[] = [
 		fields: 1,
 	},
 	{
-		name: "an integration's runner jobs (every runner pass)",
+		name: "an integration's active runner jobs (every runner pass, reconcile)",
 		kind: "githubRunnerJobs",
 		where: { integrationId: "ghr_1" },
-		index: "compute_api_records_runner_jobs_by_integration",
+		anyOf: { state: ["queued", "in_progress"] },
+		index: "compute_api_records_runner_jobs_by_integration_state",
+		fields: 2,
+	},
+	{
+		name: "an integration's queued runner jobs (integration view)",
+		kind: "githubRunnerJobs",
+		where: { integrationId: "ghr_1", state: "queued" },
+		index: "compute_api_records_runner_jobs_by_integration_state",
+		fields: 2,
+	},
+	{
+		name: "pending webhook deliveries (every webhook drain tick)",
+		kind: "deliveries",
+		where: { state: "pending" },
+		index: "compute_api_records_deliveries_by_state",
 		fields: 1,
 	},
 	{
@@ -427,6 +446,118 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 			(row) => String(row.detail),
 		);
 		expect(deletePlan.join(" ")).toContain("compute_api_records_usage_claims_keep_until");
+	});
+
+	it("prunes expired runner jobs, appends/trims egress in SQL, and prunes dead-sandbox egress via indexes", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		let lastJobDelete: { sql: string; params: readonly SqlValue[] } | undefined;
+		let lastJobListNewest: { sql: string; params: readonly SqlValue[] } | undefined;
+		let lastEgressTrim: { sql: string; params: readonly SqlValue[] } | undefined;
+		let lastEgressPruneScan: { sql: string; params: readonly SqlValue[] } | undefined;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("githubRunnerJobs") && sql.startsWith("DELETE FROM compute_api_records")) {
+					lastJobDelete = { sql, params };
+				}
+				if (sql.includes("githubRunnerJobs") && sql.startsWith("SELECT seq, data FROM compute_api_records")) {
+					lastJobListNewest = { sql, params };
+				}
+				if (sql.includes("FROM compute_api_records e") && sql.includes("e.kind = 'egress'")) {
+					lastEgressPruneScan = { sql, params };
+				}
+				return database.driver.query(sql, params);
+			},
+			batch(statements) {
+				for (const stmt of statements) {
+					if (stmt.sql.startsWith("DELETE FROM compute_api_records") && stmt.sql.includes("kind = 'egress'")) {
+						lastEgressTrim = { sql: stmt.sql, params: stmt.params ?? [] };
+					}
+				}
+				return database.driver.batch(statements);
+			},
+		};
+		const store = createSqlComputeStore(driver);
+		for (let i = 0; i < 6; i++) {
+			await store.githubRunnerJobs.put({
+				id: `ghr_1:${i}`,
+				integrationId: "ghr_1",
+				accountId: "acc_a",
+				jobId: i,
+				runId: 1,
+				repository: "o/r",
+				name: `job-${i}`,
+				labels: ["self-hosted"],
+				state: i === 0 ? "queued" : i === 1 ? "in_progress" : i === 2 ? "ignored" : "completed",
+				queuedAt: 100 + i,
+				updatedAt: 100 + i * 100,
+			});
+		}
+		const newestJobs = await store.githubRunnerJobs.listNewest?.({ integrationId: "ghr_1" }, { limit: 2 });
+		expect(newestJobs?.items.map((job) => job.jobId)).toEqual([5, 4]);
+		const newestPlan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${lastJobListNewest?.sql}`, lastJobListNewest?.params)
+		).map((row) => String(row.detail));
+		expect(newestPlan[0]).toContain("USING INDEX compute_api_records_runner_jobs_by_integration");
+		expect(newestPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		const removedJobs = await store.pruneGithubRunnerJobs?.("ghr_1", 450, 10);
+		expect(removedJobs).toBe(2); // job 2 (ignored, updatedAt 300) and job 3 (completed, updatedAt 400); queued/in_progress kept
+		expect((await store.githubRunnerJobs.list({ integrationId: "ghr_1" })).map((job) => job.jobId)).toEqual([
+			0, 1, 4, 5,
+		]);
+		const jobDeletePlan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${lastJobDelete?.sql}`, lastJobDelete?.params)
+		).map((row) => String(row.detail));
+		expect(jobDeletePlan.join(" ")).toContain("compute_api_records_runner_jobs_ended_updated_at");
+
+		// Egress append + SQL-side trim without reading the log into JS.
+		const rawSandboxes = sqlCollection<Record<string, unknown> & { readonly id: string }>(driver, "sandboxes");
+		await rawSandboxes.put({ id: "sbx_live", accountId: "acc_a", state: "running" });
+		await rawSandboxes.put({ id: "sbx_dead", accountId: "acc_a", state: "deleted" });
+		const makeEgress = (sandboxId: string, i: number, at: number) => ({
+			id: `egr_${sandboxId}_${i}`,
+			sandboxId,
+			accountId: "acc_a",
+			at,
+			method: "CONNECT",
+			host: "example.com",
+			port: 443,
+			decision: "allowed" as const,
+			swapped: [],
+			inspected: false,
+			bytesUp: 0,
+			bytesDown: 0,
+		});
+		await store.egressWrites?.append(
+			"sbx_live",
+			Array.from({ length: 5 }, (_, i) => makeEgress("sbx_live", i, 100 + i)),
+			3,
+		);
+		expect((await store.egress.list({ sandboxId: "sbx_live" })).map((entry) => entry.id)).toEqual([
+			"egr_sbx_live_2",
+			"egr_sbx_live_3",
+			"egr_sbx_live_4",
+		]);
+		const trimPlan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${lastEgressTrim?.sql}`, lastEgressTrim?.params)
+		).map((row) => String(row.detail));
+		expect(trimPlan.join(" ")).toContain("compute_api_records_by_sandbox");
+		expect(trimPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		// Dead-sandbox egress pruning keeps live sandbox rows and recent deleted rows, removing only old deleted rows.
+		await store.egressWrites?.append("sbx_dead", [makeEgress("sbx_dead", 1, 100), makeEgress("sbx_dead", 2, 1000)], 10);
+		const pruned = await store.egressWrites?.pruneDeleted(0, 500, 100);
+		expect(pruned?.removed).toBe(1);
+		expect(pruned?.done).toBe(true);
+		expect((await store.egress.list({ sandboxId: "sbx_live" })).length).toBe(3);
+		expect((await store.egress.list({ sandboxId: "sbx_dead" })).map((entry) => entry.id)).toEqual(["egr_sbx_dead_2"]);
+		const prunePlan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${lastEgressPruneScan?.sql}`, lastEgressPruneScan?.params)
+		).map((row) => String(row.detail));
+		expect(prunePlan[0]).toContain("compute_api_records_order");
 	});
 });
 
