@@ -16915,8 +16915,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			if (reported.size === 0) return;
 			const baseRefs = [...reported.keys()];
-			for (let from = 0; from < baseRefs.length; from += 500) {
-				const chunk = baseRefs.slice(from, from + 500);
+			// Keep each `IN (...)` lookup within Cloudflare SQLite/D1's 100 bind-parameter limit.
+			for (let from = 0; from < baseRefs.length; from += 80) {
+				const chunk = baseRefs.slice(from, from + 80);
 				for (const snapshot of await store.snapshots.list(undefined, { ref: chunk })) {
 					const base = takenHere(hostId, snapshot) ? reported.get(snapshot.ref) : undefined;
 					if (base === undefined || snapshot.base !== undefined) continue;
@@ -16941,11 +16942,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			if (reported.size === 0) return;
 			const full = new Map(reported);
-			// Look up only the reported refs via the snapshots_by_ref index rather than scanning every snapshot on reconnect.
+			// Look up only the reported refs via the snapshots_by_ref index in chunks under Cloudflare's 100-param cap.
 			const sizeRefs = [...reported.keys()];
 			const records: (StoredSnapshot & { readonly ref: string })[] = [];
-			for (let from = 0; from < sizeRefs.length; from += 500) {
-				const chunk = sizeRefs.slice(from, from + 500);
+			for (let from = 0; from < sizeRefs.length; from += 80) {
+				const chunk = sizeRefs.slice(from, from + 80);
 				for (const snapshot of await store.snapshots.list(undefined, { ref: chunk })) {
 					if (takenHere(hostId, snapshot)) records.push(snapshot);
 				}

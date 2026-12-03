@@ -448,22 +448,24 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 		expect(deletePlan.join(" ")).toContain("compute_api_records_usage_claims_keep_until");
 	});
 
-	it("prunes expired runner jobs, appends/trims egress in SQL, and prunes dead-sandbox egress via indexes", async () => {
+	it("prunes expired runner jobs, appends/trims egress by event time in SQL, lists recent jobs by queuedAt, and stays within Cloudflare's 100-param limit", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
 		let lastJobDelete: { sql: string; params: readonly SqlValue[] } | undefined;
-		let lastJobListNewest: { sql: string; params: readonly SqlValue[] } | undefined;
+		let lastJobListRecent: { sql: string; params: readonly SqlValue[] } | undefined;
 		let lastEgressTrim: { sql: string; params: readonly SqlValue[] } | undefined;
 		let lastEgressPruneScan: { sql: string; params: readonly SqlValue[] } | undefined;
+		let maxBoundParams = 0;
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			query(sql, params = []) {
+				maxBoundParams = Math.max(maxBoundParams, params.length);
 				if (sql.includes("githubRunnerJobs") && sql.startsWith("DELETE FROM compute_api_records")) {
 					lastJobDelete = { sql, params };
 				}
-				if (sql.includes("githubRunnerJobs") && sql.startsWith("SELECT seq, data FROM compute_api_records")) {
-					lastJobListNewest = { sql, params };
+				if (sql.includes("githubRunnerJobs") && sql.includes("$.queuedAt")) {
+					lastJobListRecent = { sql, params };
 				}
 				if (sql.includes("FROM compute_api_records e") && sql.includes("e.kind = 'egress'")) {
 					lastEgressPruneScan = { sql, params };
@@ -472,7 +474,8 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 			},
 			batch(statements) {
 				for (const stmt of statements) {
-					if (stmt.sql.startsWith("DELETE FROM compute_api_records") && stmt.sql.includes("kind = 'egress'")) {
+					maxBoundParams = Math.max(maxBoundParams, (stmt.params ?? []).length);
+					if (stmt.sql.startsWith("DELETE FROM compute_api_records") && stmt.sql.includes("ORDER BY")) {
 						lastEgressTrim = { sql: stmt.sql, params: stmt.params ?? [] };
 					}
 				}
@@ -480,40 +483,50 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 			},
 		};
 		const store = createSqlComputeStore(driver);
-		for (let i = 0; i < 6; i++) {
+		// Insert out-of-order queuedAt and equal-queuedAt ties (simulating reconcileNow backfilling older jobs later).
+		const jobsToPut = [
+			{ jobId: 10, state: "queued" as const, queuedAt: 300, updatedAt: 100 },
+			{ jobId: 20, state: "in_progress" as const, queuedAt: 400, updatedAt: 200 },
+			{ jobId: 30, state: "ignored" as const, queuedAt: 400, updatedAt: 300 },
+			{ jobId: 40, state: "completed" as const, queuedAt: 200, updatedAt: 400 },
+			{ jobId: 50, state: "completed" as const, queuedAt: 500, updatedAt: 500 },
+			// Inserted last (highest seq), but oldest queuedAt — must NOT displace newer queuedAt jobs.
+			{ jobId: 60, state: "completed" as const, queuedAt: 50, updatedAt: 600 },
+		];
+		for (const item of jobsToPut) {
 			await store.githubRunnerJobs.put({
-				id: `ghr_1:${i}`,
+				id: `ghr_1:${item.jobId}`,
 				integrationId: "ghr_1",
 				accountId: "acc_a",
-				jobId: i,
+				jobId: item.jobId,
 				runId: 1,
 				repository: "o/r",
-				name: `job-${i}`,
+				name: `job-${item.jobId}`,
 				labels: ["self-hosted"],
-				state: i === 0 ? "queued" : i === 1 ? "in_progress" : i === 2 ? "ignored" : "completed",
-				queuedAt: 100 + i,
-				updatedAt: 100 + i * 100,
+				state: item.state,
+				queuedAt: item.queuedAt,
+				updatedAt: item.updatedAt,
 			});
 		}
-		const newestJobs = await store.githubRunnerJobs.listNewest?.({ integrationId: "ghr_1" }, { limit: 2 });
-		expect(newestJobs?.items.map((job) => job.jobId)).toEqual([5, 4]);
-		const newestPlan = (
-			await database.driver.query(`EXPLAIN QUERY PLAN ${lastJobListNewest?.sql}`, lastJobListNewest?.params)
+		const recentJobs = await store.listRecentGithubRunnerJobs?.("ghr_1", 3);
+		expect(recentJobs?.map((job) => job.jobId)).toEqual([50, 30, 20]);
+		const recentPlan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${lastJobListRecent?.sql}`, lastJobListRecent?.params)
 		).map((row) => String(row.detail));
-		expect(newestPlan[0]).toContain("USING INDEX compute_api_records_runner_jobs_by_integration");
-		expect(newestPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+		expect(recentPlan[0]).toContain("USING INDEX compute_api_records_runner_jobs_by_queued");
+		expect(recentPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
 		const removedJobs = await store.pruneGithubRunnerJobs?.("ghr_1", 450, 10);
-		expect(removedJobs).toBe(2); // job 2 (ignored, updatedAt 300) and job 3 (completed, updatedAt 400); queued/in_progress kept
+		expect(removedJobs).toBe(2); // job 30 (ignored, updatedAt 300) and job 40 (completed, updatedAt 400); queued/in_progress kept
 		expect((await store.githubRunnerJobs.list({ integrationId: "ghr_1" })).map((job) => job.jobId)).toEqual([
-			0, 1, 4, 5,
+			10, 20, 50, 60,
 		]);
 		const jobDeletePlan = (
 			await database.driver.query(`EXPLAIN QUERY PLAN ${lastJobDelete?.sql}`, lastJobDelete?.params)
 		).map((row) => String(row.detail));
 		expect(jobDeletePlan.join(" ")).toContain("compute_api_records_runner_jobs_ended_updated_at");
 
-		// Egress append + SQL-side trim without reading the log into JS.
+		// Egress append + SQL-side trim: retains largest `at`, breaking ties by later arrival (`seq DESC`).
 		const rawSandboxes = sqlCollection<Record<string, unknown> & { readonly id: string }>(driver, "sandboxes");
 		await rawSandboxes.put({ id: "sbx_live", accountId: "acc_a", state: "running" });
 		await rawSandboxes.put({ id: "sbx_dead", accountId: "acc_a", state: "deleted" });
@@ -531,29 +544,44 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 			bytesUp: 0,
 			bytesDown: 0,
 		});
+		// First 3 entries: at=200 (early), at=300 (tie-1), at=300 (tie-2).
 		await store.egressWrites?.append(
 			"sbx_live",
-			Array.from({ length: 5 }, (_, i) => makeEgress("sbx_live", i, 100 + i)),
+			[makeEgress("sbx_live", 1, 200), makeEgress("sbx_live", 2, 300), makeEgress("sbx_live", 3, 300)],
+			3,
+		);
+		// Late-arriving old tunnel (at=100) and newer tie (at=300) + newest (at=400):
+		// top 3 by (at DESC, seq DESC) must be id=6 (400), id=5 (300, later), id=3 (300, later than id=2); old tunnel id=4 (100) dropped.
+		await store.egressWrites?.append(
+			"sbx_live",
+			[makeEgress("sbx_live", 4, 100), makeEgress("sbx_live", 5, 300), makeEgress("sbx_live", 6, 400)],
 			3,
 		);
 		expect((await store.egress.list({ sandboxId: "sbx_live" })).map((entry) => entry.id)).toEqual([
-			"egr_sbx_live_2",
 			"egr_sbx_live_3",
-			"egr_sbx_live_4",
+			"egr_sbx_live_5",
+			"egr_sbx_live_6",
 		]);
 		const trimPlan = (
 			await database.driver.query(`EXPLAIN QUERY PLAN ${lastEgressTrim?.sql}`, lastEgressTrim?.params)
 		).map((row) => String(row.detail));
-		expect(trimPlan.join(" ")).toContain("compute_api_records_by_sandbox");
+		expect(trimPlan.join(" ")).toContain("compute_api_records_egress_by_sandbox_at");
 		expect(trimPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
-		// Dead-sandbox egress pruning keeps live sandbox rows and recent deleted rows, removing only old deleted rows.
-		await store.egressWrites?.append("sbx_dead", [makeEgress("sbx_dead", 1, 100), makeEgress("sbx_dead", 2, 1000)], 10);
-		const pruned = await store.egressWrites?.pruneDeleted(0, 500, 100);
-		expect(pruned?.removed).toBe(1);
-		expect(pruned?.done).toBe(true);
+		// Dead-sandbox egress pruning: 500 expired rows in one batch must succeed while keeping every statement <= 100 params.
+		const bulkDead = Array.from({ length: 500 }, (_, i) => makeEgress("sbx_dead", i, 100));
+		for (let from = 0; from < bulkDead.length; from += 50) {
+			await store.egressWrites?.append("sbx_dead", bulkDead.slice(from, from + 50), 1000);
+		}
+		await store.egressWrites?.append("sbx_dead", [makeEgress("sbx_dead", 999, 1000)], 1000);
+		maxBoundParams = 0;
+		const firstPrune = await store.egressWrites?.pruneDeleted(0, 500, 500);
+		const secondPrune = await store.egressWrites?.pruneDeleted(firstPrune?.nextAfterSeq ?? 0, 500, 500);
+		expect((firstPrune?.removed ?? 0) + (secondPrune?.removed ?? 0)).toBe(500);
+		expect(secondPrune?.done).toBe(true);
+		expect(maxBoundParams).toBeLessThanOrEqual(100);
 		expect((await store.egress.list({ sandboxId: "sbx_live" })).length).toBe(3);
-		expect((await store.egress.list({ sandboxId: "sbx_dead" })).map((entry) => entry.id)).toEqual(["egr_sbx_dead_2"]);
+		expect((await store.egress.list({ sandboxId: "sbx_dead" })).map((entry) => entry.id)).toEqual(["egr_sbx_dead_999"]);
 		const prunePlan = (
 			await database.driver.query(`EXPLAIN QUERY PLAN ${lastEgressPruneScan?.sql}`, lastEgressPruneScan?.params)
 		).map((row) => String(row.detail));

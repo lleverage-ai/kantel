@@ -163,8 +163,10 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_events_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'events'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (kind, json_extract(data, '$.keepUntil')) WHERE kind = 'usageClaims'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'deliveries'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.at') DESC, seq DESC) WHERE kind = 'egress'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerJobs'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), seq) WHERE kind = 'githubRunnerJobs'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC) WHERE kind = 'githubRunnerJobs'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
 				]),
@@ -842,6 +844,9 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 	};
 }
 
+/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
+const SQL_IN_CHUNK = 80;
+
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(
 	driver: SqlDriver,
@@ -850,19 +855,20 @@ function sqlEgressWrites(
 ): EgressWrites {
 	const postgres = driver.dialect === "postgres";
 	const upsert = upsertSql(driver.dialect);
+	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
 	const trimSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'egress' AND id IN (
 				SELECT id FROM compute_api_records
 				WHERE kind = 'egress' AND (data::jsonb ->> 'sandboxId') = ?
-				ORDER BY seq DESC
+				ORDER BY (data::jsonb ->> 'at')::double precision DESC, seq DESC
 				OFFSET ?
 			)`
 		: `DELETE FROM compute_api_records
 			WHERE kind = 'egress' AND id IN (
 				SELECT id FROM compute_api_records
 				WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?
-				ORDER BY seq DESC
+				ORDER BY json_extract(data, '$.at') DESC, seq DESC
 				LIMIT -1 OFFSET ?
 			)`;
 	const deleteForSandboxSql = postgres
@@ -900,7 +906,11 @@ function sqlEgressWrites(
 				// Postgres jsonb fails if a row carries an escaped NUL: write the batch without the SQL trim and trim in JS.
 				await driver.batch(inserts);
 				const listed = await egress.list({ sandboxId });
-				for (const stale of listed.slice(0, Math.max(0, listed.length - keep))) {
+				const ordered = listed
+					.map((entry, index) => ({ entry, index }))
+					.sort((a, b) => b.entry.at - a.entry.at || b.index - a.index)
+					.map(({ entry }) => entry);
+				for (const stale of ordered.slice(keep)) {
 					await egress.delete(stale.id);
 				}
 			}
@@ -944,11 +954,16 @@ function sqlEgressWrites(
 				}
 			}
 			if (expiredIds.length > 0) {
-				const placeholders = expiredIds.map(() => "?").join(", ");
-				await driver.query(
-					`DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${placeholders})`,
-					expiredIds,
-				);
+				const deletes: { sql: string; params: SqlValue[] }[] = [];
+				for (let from = 0; from < expiredIds.length; from += SQL_IN_CHUNK) {
+					const chunk = expiredIds.slice(from, from + SQL_IN_CHUNK);
+					const placeholders = chunk.map(() => "?").join(", ");
+					deletes.push({
+						sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${placeholders})`,
+						params: chunk,
+					});
+				}
+				await driver.batch(deletes);
 			}
 			const last = rows.at(-1);
 			return {
@@ -995,6 +1010,15 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				WHERE kind = 'usageClaims' AND json_extract(data, '$.keepUntil') < ?
 				LIMIT ?
 			) RETURNING id`;
+	const listRecentGithubRunnerJobsSql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'githubRunnerJobs' AND (data::jsonb ->> 'integrationId') = ?
+			ORDER BY (data::jsonb ->> 'queuedAt')::double precision DESC, (data::jsonb ->> 'jobId')::double precision DESC
+			LIMIT ?`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.integrationId') = ?
+			ORDER BY json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC
+			LIMIT ?`;
 	const pruneGithubRunnerJobsSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'githubRunnerJobs' AND id IN (
@@ -1089,6 +1113,18 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		templateBases: sqlCollection(driver, "templateBases"),
 		githubRunners: sqlCollection(driver, "githubRunners"),
 		githubRunnerJobs,
+		async listRecentGithubRunnerJobs(integrationId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(listRecentGithubRunnerJobsSql, [integrationId, batch]);
+				return rows.map((row) => parse<StoredGithubRunnerJob>(row));
+			} catch (error) {
+				if (!postgres) throw error;
+				return (await githubRunnerJobs.list({ integrationId }))
+					.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
+					.slice(0, batch);
+			}
+		},
 		async pruneGithubRunnerJobs(integrationId, before, limit) {
 			const batch = Math.max(1, limit);
 			try {

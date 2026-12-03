@@ -1287,6 +1287,11 @@ export interface ComputeStore {
 	readonly githubRunners: Collection<StoredGithubRunners>;
 	readonly githubRunnerJobs: Collection<StoredGithubRunnerJob>;
 	/**
+	 * Returns up to `limit` newest `githubRunnerJobs` of `integrationId`, ordered by `queuedAt DESC, jobId DESC`
+	 * directly in the database without loading older jobs into memory.
+	 */
+	listRecentGithubRunnerJobs?(integrationId: string, limit: number): Promise<StoredGithubRunnerJob[]>;
+	/**
 	 * Deletes up to `limit` ended (`completed` or `ignored`) `githubRunnerJobs` of `integrationId` whose `updatedAt < before`
 	 * directly in the database without loading them into memory; answers how many rows were removed.
 	 */

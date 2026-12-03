@@ -375,7 +375,11 @@ export interface RunnerSandboxes {
 export interface GithubRunnersOptions {
 	readonly store: Pick<
 		ComputeStore,
-		"githubRunners" | "githubRunnerJobs" | "githubRunnerMachines" | "pruneGithubRunnerJobs"
+		| "githubRunners"
+		| "githubRunnerJobs"
+		| "githubRunnerMachines"
+		| "listRecentGithubRunnerJobs"
+		| "pruneGithubRunnerJobs"
 	>;
 	readonly now: () => number;
 	readonly sealer: () => Sealer;
@@ -2058,27 +2062,26 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 
 		async jobs(integrationId) {
 			const jobs =
-				store.githubRunnerJobs.listNewest !== undefined
-					? (await store.githubRunnerJobs.listNewest({ integrationId }, { limit: JOBS_LISTED })).items
-					: await store.githubRunnerJobs.list({ integrationId });
-			return jobs
-				.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
-				.slice(0, JOBS_LISTED)
-				.map((job) => ({
-					id: String(job.jobId),
-					runId: job.runId,
-					repository: job.repository,
-					name: job.name,
-					labels: [...job.labels],
-					...(job.pool === undefined ? {} : { pool: job.pool }),
-					state: job.state,
-					...(job.conclusion === undefined ? {} : { conclusion: job.conclusion }),
-					...(job.sandboxId === undefined ? {} : { sandboxId: job.sandboxId }),
-					queuedAt: job.queuedAt,
-					...(job.startedAt === undefined ? {} : { startedAt: job.startedAt }),
-					...(job.completedAt === undefined ? {} : { completedAt: job.completedAt }),
-					...(job.reason === undefined ? {} : { reason: job.reason }),
-				}));
+				store.listRecentGithubRunnerJobs !== undefined
+					? await store.listRecentGithubRunnerJobs(integrationId, JOBS_LISTED)
+					: (await store.githubRunnerJobs.list({ integrationId }))
+							.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
+							.slice(0, JOBS_LISTED);
+			return jobs.map((job) => ({
+				id: String(job.jobId),
+				runId: job.runId,
+				repository: job.repository,
+				name: job.name,
+				labels: [...job.labels],
+				...(job.pool === undefined ? {} : { pool: job.pool }),
+				state: job.state,
+				...(job.conclusion === undefined ? {} : { conclusion: job.conclusion }),
+				...(job.sandboxId === undefined ? {} : { sandboxId: job.sandboxId }),
+				queuedAt: job.queuedAt,
+				...(job.startedAt === undefined ? {} : { startedAt: job.startedAt }),
+				...(job.completedAt === undefined ? {} : { completedAt: job.completedAt }),
+				...(job.reason === undefined ? {} : { reason: job.reason }),
+			}));
 		},
 	};
 }
