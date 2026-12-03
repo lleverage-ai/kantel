@@ -1091,7 +1091,12 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				...(from === undefined ? {} : { from: from.snapshotId }),
 				...(spec.template === undefined ? {} : { template: hostTemplateBoot(spec.template, resolvedSnapshot) }),
 				...(resolvedSnapshot !== undefined && hostSnapshotIds !== undefined
-					? { templateSnapshots: hostSnapshotIds }
+					? {
+							templateSnapshots: hostSnapshotIds,
+							...(spec.template?.hostSnapshotImages === undefined
+								? {}
+								: { templateSnapshotImages: spec.template.hostSnapshotImages }),
+						}
 					: {}),
 				...egressOf(spec.egress),
 				...(spec.type !== "microvm"
@@ -1134,8 +1139,13 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 						return { ...placement, bootedFresh: true };
 					}
 					const restoredSnapshotId = hostSnapshotIds?.[hostId];
+					const restoredImage = spec.template?.hostSnapshotImages?.[hostId];
 					return restoredSnapshotId !== undefined && restoredSnapshotId !== templateFrom.snapshotId
-						? { ...placement, templateSnapshotId: restoredSnapshotId }
+						? {
+								...placement,
+								templateSnapshotId: restoredSnapshotId,
+								...(restoredImage === undefined ? {} : { templateImage: restoredImage }),
+							}
 						: placement;
 				} catch (error) {
 					if (!isKantelError(error, "exhausted")) throw error;
@@ -1423,25 +1433,28 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			if (placement.state === "lost") return { state: "lost", reason: CREATE_LOST, reportedAt };
 			// Made there: as the host has it now.
 			const sandbox = await call<HostSandbox>(sandboxId, HostMethods.get);
+			const templateOutcome =
+				placement.templateBootedFresh === true ||
+				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")
+					? { bootedFresh: true as const }
+					: placement.templateSnapshotId !== undefined
+						? {
+								templateSnapshotId: placement.templateSnapshotId,
+								...(placement.templateImage === undefined ? {} : { templateImage: placement.templateImage }),
+							}
+						: {};
 			if (sandbox.state !== "running") {
 				// Made, and ended since: kept there as the host has it, for a start to boot again.
 				const error =
 					typeof sandbox.error === "string" && sandbox.error !== "" ? `: ${sandbox.error.slice(0, 1000)}` : "";
 				return {
 					state: "ended",
-					placement: await placed(sandboxId, sandbox, placement.hostId, { placement }),
+					placement: { ...(await placed(sandboxId, sandbox, placement.hostId, { placement })), ...templateOutcome },
 					reason: `${CREATE_ENDED} (${String(sandbox.state)}${error}): start it to boot it again`,
 					reportedAt,
 				};
 			}
 			const settled = await reportedRunning(sandboxId, sandbox, placement);
-			const templateOutcome =
-				placement.templateBootedFresh === true ||
-				(placement.templateSnapshotId !== undefined && sandbox.source === "boot")
-					? { bootedFresh: true as const }
-					: placement.templateSnapshotId !== undefined
-						? { templateSnapshotId: placement.templateSnapshotId }
-						: {};
 			return { state: "running", placement: { ...settled, ...templateOutcome }, reportedAt };
 		},
 		async settleStart(sandboxId): Promise<StartOutcome> {

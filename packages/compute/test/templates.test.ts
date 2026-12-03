@@ -888,16 +888,25 @@ describe("a template snapshot's copies", () => {
 		while ((await t.api.store.templateSnapshots.get(newKernelD2.spec.snapshotId))?.state !== "ready") {
 			await new Promise((resolve) => setTimeout(resolve, 5));
 		}
-		// Simulate the backend choosing host_b and restoring its stale D1 snapshot.
+		// Simulate the backend choosing host_b and restoring its stale D1 snapshot (even if the snapshot record is deleted
+		// before publishing, e.g. after template retirement during lost-create settlement).
 		const origCreate = t.backend.create;
-		t.backend.create = async (createSpec) => ({
-			...(await origCreate(createSpec)),
-			hostId: "host_b",
-			templateSnapshotId: oldEntry?.id,
-		});
+		t.backend.create = async (createSpec) => {
+			const res = await origCreate(createSpec);
+			const restoredImage = createSpec.template?.hostSnapshotImages?.host_b;
+			if (oldEntry !== undefined) await t.api.store.templateSnapshots.delete(oldEntry.id);
+			return {
+				...res,
+				hostId: "host_b",
+				templateSnapshotId: oldEntry?.id,
+				...(restoredImage === undefined ? {} : { templateImage: restoredImage }),
+			};
+		};
 		const onStale = await t.tom.createSandbox({ template: template.id, wait: true });
 		expect(onStale.template).toMatchObject({ snapshotId: oldEntry?.id, start: "snapshot" });
 		expect(onStale.image).toBe(`kantel/sandbox@${D1}`);
+		const onStaleRecord = await t.api.store.sandboxes.get(onStale.id);
+		expect(onStaleRecord?.templateBoot).not.toHaveProperty("hostSnapshotImages");
 		// Release the remaining D2 build so idle cleanup finishes cleanly.
 		(b2.spec.hostId === "host_c" ? b3 : b2).release();
 		await t.api.service.idle();

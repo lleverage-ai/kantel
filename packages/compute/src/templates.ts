@@ -1473,6 +1473,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 		let snapshot: StoredTemplateSnapshot | undefined;
 		const snapshotHosts: string[] = [];
 		const hostSnapshots: Record<string, string> = {};
+		const hostSnapshotImages: Record<string, string> = {};
 		for (const entry of newestFirst(
 			entries.filter(
 				(entry) =>
@@ -1487,9 +1488,14 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			const restoring = await restoringHosts(entry, eligible);
 			if (restoring.length === 0) continue;
 			snapshot ??= entry;
+			const entryImage = templateBootImage({
+				baseImage: entry.builtFrom.baseImage,
+				baseDigest: entry.builtFrom.baseDigest,
+			});
 			for (const hostId of restoring) {
 				if (hostSnapshots[hostId] !== undefined) continue;
 				hostSnapshots[hostId] = entry.ref as string;
+				hostSnapshotImages[hostId] = entryImage;
 				snapshotHosts.push(hostId);
 			}
 		}
@@ -1500,7 +1506,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			...(spec.setup === undefined ? {} : { setup: spec.setup }),
 			...(snapshot?.ref === undefined
 				? {}
-				: { snapshot: snapshot.ref, snapshotHosts, ...(multiSnapshot ? { hostSnapshots } : {}) }),
+				: { snapshot: snapshot.ref, snapshotHosts, ...(multiSnapshot ? { hostSnapshots, hostSnapshotImages } : {}) }),
 		};
 		// What it starts on: the base its snapshot was built from (a stale one's may be a release behind the channel), or the
 		// resolved base a fresh boot boots. A snapshot that can't be restored boots fresh, and records `templateBootImage`.

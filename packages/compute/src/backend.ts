@@ -582,6 +582,12 @@ export interface SandboxTemplateBoot {
 	 * a backend uses the chosen host's ref instead of `snapshot`. Never kept for a retry (`StoredSandbox.templateBoot`).
 	 */
 	readonly hostSnapshots?: Readonly<Record<string, string>>;
+	/**
+	 * Per-host resolved image provenance (`templateBootImage(entry.builtFrom)`) matching `hostSnapshots` for base-image
+	 * templates, so restoring a secondary snapshot records that snapshot's own base digest even if the template is retired
+	 * before settlement. Never kept for a retry (`StoredSandbox.templateBoot`).
+	 */
+	readonly hostSnapshotImages?: Readonly<Record<string, string>>;
 }
 
 /** A machine's vCPUs, memory and disk, as its host gave them. */
@@ -807,6 +813,8 @@ export interface Placement {
 	 * snapshot ID differs from the primary `snapshot`, the backend reports the snapshot ID that host actually restored.
 	 */
 	readonly templateSnapshotId?: string;
+	/** Resolved base image provenance of `templateSnapshotId`, when restoring a secondary runtime snapshot. */
+	readonly templateImage?: string;
 	/**
 	 * With `mounts`: when the backend set them (its own clock, later with each change), which orders them against its
 	 * later reports (`ComputeService.reportMounts`). Absent where the backend doesn't say.

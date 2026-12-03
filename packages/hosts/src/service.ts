@@ -314,6 +314,8 @@ export interface CreateSandboxInput {
 	 * host appears here (and did not fall back to `freshHosts`), its entry overrides `template.snapshot`.
 	 */
 	readonly templateSnapshots?: Readonly<Record<string, string>>;
+	/** Per-host base image provenance matching `templateSnapshots`, persisted on admission for lost-create settlement. */
+	readonly templateSnapshotImages?: Readonly<Record<string, string>>;
 	/**
 	 * With a template `snapshot`: the other hosts the create may use, which don't hold it. The emptiest of them boots the
 	 * template fresh instead when the hosts holding it would be much fuller (`bootsFreshInstead`); else they're ignored.
@@ -4005,6 +4007,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 						updatedAt: now,
 						...(input.attempt === undefined ? {} : { attempt: input.attempt }),
 						...(template?.snapshot === undefined ? {} : { templateSnapshotId: template.snapshot }),
+						...(template?.snapshot !== undefined && input.templateSnapshotImages?.[chosen.host.id] !== undefined
+							? { templateImage: input.templateSnapshotImages[chosen.host.id] }
+							: {}),
 						...(input.template?.snapshot !== undefined && template?.snapshot === undefined
 							? { templateBootedFresh: true as const }
 							: {}),

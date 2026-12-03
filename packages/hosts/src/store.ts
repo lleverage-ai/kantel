@@ -115,6 +115,8 @@ export interface PlacementRecord {
 	 * lost create settled after a disconnect or gateway restart still knows which runtime's snapshot was restored.
 	 */
 	readonly templateSnapshotId?: string;
+	/** Resolved base image provenance of `templateSnapshotId`, persisted alongside it for lost-create settlement. */
+	readonly templateImage?: string;
 	/**
 	 * True when this create attempt had a template snapshot but placement chose a fresh host instead (`bootsFreshInstead`),
 	 * so a lost create settles as a fresh boot rather than claiming the primary snapshot.
