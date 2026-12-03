@@ -3,12 +3,52 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/hostinfo"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
+
+type cachedGuestKernel struct {
+	resolved string
+	size     int64
+	modTime  int64
+	value    string
+}
+
+// guestKernel returns the current guest kernel's version+hash, cached by the resolved kernel path, size and mtime so
+// Facts() picks up symlink flips from image patching without re-hashing unchanged kernel images.
+func (h *Host) guestKernel() string {
+	if h.cfg.Kernel == "" {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(h.cfg.Kernel)
+	if err != nil {
+		resolved = h.cfg.Kernel
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return ""
+	}
+	size, modTime := st.Size(), st.ModTime().UnixNano()
+	if cached := h.guestKernelCache.Load(); cached != nil &&
+		cached.resolved == resolved && cached.size == size && cached.modTime == modTime {
+		return cached.value
+	}
+	value := hostinfo.GuestKernel(resolved)
+	if value != "" {
+		h.guestKernelCache.Store(&cachedGuestKernel{
+			resolved: resolved,
+			size:     size,
+			modTime:  modTime,
+			value:    value,
+		})
+	}
+	return value
+}
 
 // templateTier is a tier that builds templates' snapshots: the microVM tier.
 type templateTier interface {
@@ -33,7 +73,7 @@ type templateTier interface {
 func (h *Host) withRuntime(f proto.Facts) proto.Facts {
 	if t, ok := h.tiers[microvm.Tier]; ok {
 		f.Firecracker = hostinfo.FirecrackerVersion(h.cfg.Firecracker)
-		f.GuestKernel = hostinfo.GuestKernel(h.cfg.Kernel)
+		f.GuestKernel = h.guestKernel()
 		if mv, ok := t.(*microvm.Manager); ok {
 			f.CPU = mv.CPU()
 		}

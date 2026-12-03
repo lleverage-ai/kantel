@@ -18,6 +18,8 @@ export interface HostRecord {
 	readonly credentialHash: string;
 	readonly revoked: boolean;
 	readonly draining: boolean;
+	/** When the host entered draining state; absent when not draining. */
+	readonly drainedAt?: number;
 	readonly joinedAt: number;
 	readonly lastSeenAt?: number;
 	/** As it last said in its hello. */

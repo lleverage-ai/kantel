@@ -4397,6 +4397,11 @@ export const Host = Type.Object(
 		),
 		joinedAt: Timestamp,
 		lastSeenAt: Type.Optional(Timestamp),
+		drainedAt: Type.Optional(
+			Type.Integer({
+				description: "Unix timestamp in ms when the host entered draining state. Absent when not draining.",
+			}),
+		),
 		usage: Type.Optional(UsageSparklines),
 		diskUsage: Type.Optional(HostDiskUsage),
 		memory: Type.Optional(HostMemory),
