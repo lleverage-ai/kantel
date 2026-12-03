@@ -1199,6 +1199,21 @@ export interface StoredIdempotency {
 	readonly claimExpiresAt?: number;
 }
 
+/**
+ * Fast-path egress log writes on SQL stores: batch-inserts and trims in SQL without loading the sandbox's whole log
+ * into memory on every host report, deletes one sandbox's log in one statement, and prunes expired egress of deleted
+ * sandboxes in bounded cursor batches.
+ */
+export interface EgressWrites {
+	append(sandboxId: string, entries: readonly StoredEgressEntry[], maxEntries: number): Promise<void>;
+	deleteForSandbox(sandboxId: string): Promise<void>;
+	pruneDeleted(
+		afterSeq: number,
+		before: number,
+		limit: number,
+	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
+}
+
 /** Every record the compute plane keeps. */
 export interface ComputeStore {
 	/**
@@ -1233,6 +1248,8 @@ export interface ComputeStore {
 	/** No two with one account and name (`environmentNameKey`): a write that would make two throws. */
 	readonly environments: Collection<StoredEnvironment>;
 	readonly egress: Collection<StoredEgressEntry>;
+	/** Fast-path batched egress writes, trims and dead-sandbox pruning in SQL (`sql-store.ts`). */
+	readonly egressWrites?: EgressWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
 	readonly bundles: Collection<StoredBundle>;
 	readonly bucketSources: Collection<StoredBucketSource>;
@@ -1269,6 +1286,16 @@ export interface ComputeStore {
 	/** GitHub Actions runners (`github-runners.ts`): the integrations, the jobs their webhooks told of, and their runners. */
 	readonly githubRunners: Collection<StoredGithubRunners>;
 	readonly githubRunnerJobs: Collection<StoredGithubRunnerJob>;
+	/**
+	 * Returns up to `limit` newest `githubRunnerJobs` of `integrationId`, ordered by `queuedAt DESC, jobId DESC`
+	 * directly in the database without loading older jobs into memory.
+	 */
+	listRecentGithubRunnerJobs?(integrationId: string, limit: number): Promise<StoredGithubRunnerJob[]>;
+	/**
+	 * Deletes up to `limit` ended (`completed` or `ignored`) `githubRunnerJobs` of `integrationId` whose `updatedAt < before`
+	 * directly in the database without loading them into memory; answers how many rows were removed.
+	 */
+	pruneGithubRunnerJobs?(integrationId: string, before: number, limit: number): Promise<number>;
 	readonly githubRunnerMachines: Collection<StoredGithubRunnerMachine>;
 	/**
 	 * Sticky disks and their versions (docs/design/disk-store.md). A write that makes a disk, tombstones one or records a

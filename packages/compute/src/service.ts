@@ -1245,6 +1245,12 @@ function foldSample(into: StoredSample, sample: StoredSample, end: number): Stor
 const MIB = 1024 * 1024;
 /** The egress log entries kept per sandbox, newest first. */
 export const MAX_EGRESS_ENTRIES = 1000;
+/** How long a deleted sandbox's egress log stays readable before background pruning removes it. */
+const DELETED_EGRESS_RETENTION_MS = 24 * 3_600_000;
+/** Egress pruning batch size and max batches per sweep so historical backlogs drain without spiking DO CPU. */
+const EGRESS_PRUNE_BATCH = 500;
+const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
+const EGRESS_PRUNE_PAUSE_MS = 25;
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
 /** An environment's limits: its variables, its secret files, and their bytes in all (one record must hold them). */
@@ -2405,6 +2411,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** This process, as the owner of the usage ticks it claims to export (`StoredUsageClaim.owner`). */
 	const usageOwner = crypto.randomUUID();
 	let claimsSweptAt = Number.NEGATIVE_INFINITY;
+	/** Cursor and last completed full-pass time for background pruning of deleted sandboxes' egress rows. */
+	let egressPruneSeq = 0;
+	let egressPrunedAt = Number.NEGATIVE_INFINITY;
+	let pruningEgress = false;
 	/** When `expireSnapshots` last began a pass. */
 	let snapshotsExpiredAt = Number.NEGATIVE_INFINITY;
 	/** When `keepEverySnapshotsCopies` last began a pass. */
@@ -9224,6 +9234,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await releaseRef(snapshot);
 		}
 		for (const command of await store.commands.list({ sandboxId: sandbox.id })) await store.commands.delete(command.id);
+		if (store.egressWrites !== undefined) await store.egressWrites.deleteForSandbox(sandbox.id);
+		else for (const entry of await store.egress.list({ sandboxId: sandbox.id })) await store.egress.delete(entry.id);
 		await store.sandboxes.delete(sandbox.id);
 	}
 
@@ -9992,6 +10004,40 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (current !== undefined) return current.owner === usageOwner;
 		}
 		return false;
+	}
+
+	/**
+	 * Prunes egress entries belonging to deleted or missing sandboxes once past `DELETED_EGRESS_RETENTION_MS`, walking
+	 * by `seq` in bounded batches so historical backlogs drain smoothly without blocking the DO event loop.
+	 */
+	function sweepDeletedEgress(): void {
+		const egressWrites = store.egressWrites;
+		if (egressWrites === undefined || pruningEgress) return;
+		if (egressPruneSeq === 0 && now() - egressPrunedAt < HOUR_MS) return;
+		pruningEgress = true;
+		keepGoing(
+			(async () => {
+				try {
+					const before = now() - DELETED_EGRESS_RETENTION_MS;
+					for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closing; step += 1) {
+						const result = await egressWrites.pruneDeleted(egressPruneSeq, before, EGRESS_PRUNE_BATCH);
+						if (result.done) {
+							egressPruneSeq = 0;
+							egressPrunedAt = now();
+							return;
+						}
+						egressPruneSeq = result.nextAfterSeq;
+						if (step + 1 < EGRESS_PRUNE_BATCHES_PER_SWEEP) {
+							await pauseUnlessClosed(EGRESS_PRUNE_PAUSE_MS);
+						}
+					}
+				} catch {
+					// Retried on the next sweep.
+				} finally {
+					pruningEgress = false;
+				}
+			})(),
+		);
 	}
 
 	/**
@@ -16721,6 +16767,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// Each template's cache, against the hosts' runtimes as they are now, in the background (one pass at a time).
 			keepGoing(templates.reconcileAll());
 			expireSnapshots();
+			sweepDeletedEgress();
 		},
 
 		publishTemplateBase: (input) => templates.publishTemplateBase(input),
@@ -16860,21 +16907,25 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						: undefined,
 				);
 			}
-			// Snapshots by their ref, read in one pass (a host reports every one it has on each connection, and a ref isn't
-			// indexed): only those with no base yet are written.
+			// Snapshots by their ref, looked up in indexed chunks rather than scanning the whole snapshots kind on reconnect.
 			const reported = new Map<string, string>();
 			for (const { ref, base } of reports.snapshots ?? []) {
 				if (typeof ref !== "string" || !reportsOwn(hostId, ref) || !valid(base)) continue;
 				reported.set(ref, base);
 			}
 			if (reported.size === 0) return;
-			for (const snapshot of await store.snapshots.list()) {
-				const base = takenHere(hostId, snapshot) ? reported.get(snapshot.ref) : undefined;
-				if (base === undefined || snapshot.base !== undefined) continue;
-				const { ref } = snapshot;
-				await store.snapshots.update(snapshot.id, (current) =>
-					current.ref === ref && current.base === undefined ? { ...current, base } : undefined,
-				);
+			const baseRefs = [...reported.keys()];
+			// Keep each `IN (...)` lookup within Cloudflare SQLite/D1's 100 bind-parameter limit.
+			for (let from = 0; from < baseRefs.length; from += 80) {
+				const chunk = baseRefs.slice(from, from + 80);
+				for (const snapshot of await store.snapshots.list(undefined, { ref: chunk })) {
+					const base = takenHere(hostId, snapshot) ? reported.get(snapshot.ref) : undefined;
+					if (base === undefined || snapshot.base !== undefined) continue;
+					const { ref } = snapshot;
+					await store.snapshots.update(snapshot.id, (current) =>
+						current.ref === ref && current.base === undefined ? { ...current, base } : undefined,
+					);
+				}
 			}
 		},
 
@@ -16891,9 +16942,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			if (reported.size === 0) return;
 			const full = new Map(reported);
-			// Read in one pass, as `recordBases` does (a ref isn't indexed): only those whose size changed are written. A
-			// saved snapshot's copy on another host is named as it is, and is that host's to measure, not the snapshot's.
-			const records = (await store.snapshots.list()).filter((snapshot) => takenHere(hostId, snapshot));
+			// Look up only the reported refs via the snapshots_by_ref index in chunks under Cloudflare's 100-param cap.
+			const sizeRefs = [...reported.keys()];
+			const records: (StoredSnapshot & { readonly ref: string })[] = [];
+			for (let from = 0; from < sizeRefs.length; from += 80) {
+				const chunk = sizeRefs.slice(from, from + 80);
+				for (const snapshot of await store.snapshots.list(undefined, { ref: chunk })) {
+					if (takenHere(hostId, snapshot)) records.push(snapshot);
+				}
+			}
 			// Each snapshot whose host says what is its own (a microVM's; an isolate's says nothing): its shared files counted
 			// once, by this plane's records. One that doesn't say keeps the size it was reported with.
 			if (unique.size > 0) {
@@ -16928,17 +16985,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			for (const [sandboxId, batch] of bySandbox) {
 				const sandbox = await store.sandboxes.get(sandboxId);
-				// A host reports only its own sandboxes, in an open account; anything else is dropped.
-				if (sandbox === undefined || sandbox.hostId !== hostId) continue;
+				// A host reports only its own live sandboxes, in an open account; anything else is dropped.
+				if (sandbox === undefined || sandbox.hostId !== hostId || sandbox.state === "deleted") continue;
 				if (!(await accountOpen(sandbox.accountId))) continue;
 				// Checked again once written (`accountOpen`): a report that lands as its account closes goes, and so does what
 				// one that failed partway wrote, its error kept.
 				const forget = async () => {
-					for (const entry of await store.egress.list({ sandboxId })) await store.egress.delete(entry.id);
+					if (store.egressWrites !== undefined) await store.egressWrites.deleteForSandbox(sandboxId);
+					else for (const entry of await store.egress.list({ sandboxId })) await store.egress.delete(entry.id);
 				};
+				const at = now();
+				const entries = batch.slice(-MAX_EGRESS_ENTRIES).map((record) => egressEntryFrom(record, sandbox, at));
 				try {
-					for (const record of batch.slice(-MAX_EGRESS_ENTRIES)) {
-						await store.egress.put(egressEntryFrom(record, sandbox, now()));
+					if (store.egressWrites !== undefined) {
+						await store.egressWrites.append(sandboxId, entries, MAX_EGRESS_ENTRIES);
+					} else {
+						for (const entry of entries) await store.egress.put(entry);
 					}
 				} catch (error) {
 					if (!(await accountOpen(sandbox.accountId))) await forget().catch(() => undefined);
@@ -16948,8 +17010,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					await forget();
 					continue;
 				}
-				const log = await egressLog(sandboxId);
-				for (const stale of log.slice(MAX_EGRESS_ENTRIES)) await store.egress.delete(stale.id);
+				if (store.egressWrites === undefined) {
+					const log = await egressLog(sandboxId);
+					for (const stale of log.slice(MAX_EGRESS_ENTRIES)) await store.egress.delete(stale.id);
+				}
 			}
 		},
 
