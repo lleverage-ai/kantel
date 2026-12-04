@@ -521,7 +521,7 @@ describe("the compute API on kantel-host hosts", () => {
 		expect((await failure(root.openSsh(sandbox.id, { publicKey: "ssh-ed25519 AAAA\nrm -rf /" }))).code).toBe("invalid");
 	});
 
-	it("exposes a microVM's ports only with a name for them, token-gated unless public, and says so on stop and forgets them on boot", async () => {
+	it("exposes a microVM's ports only with a name for them, token-gated unless public, says so on stop and keeps them through a resume", async () => {
 		const without = setup();
 		const lone = await without.root.createHostJoinToken({});
 		new FakeHost(without.service, (await without.service.register({ token: lone.token, facts })).hostId).connect();
@@ -579,11 +579,34 @@ describe("the compute API on kantel-host hosts", () => {
 		// Without the port's token, nothing is said about the sandbox.
 		expect((await ports?.fetch(bare))?.status).toBe(401);
 		expect((await root.getSandbox(sandbox.id)).state).toBe("stopped");
-		// Its URLs end when it boots again; the port is exposed again for a new one.
+		// Its ports are still listed while it is stopped, and come back as they were when it resumes: the same URLs, and
+		// the gated port's token still lets a request in.
+		const kept = (await root.listPorts(sandbox.id)).items;
+		expect(kept.map((entry) => [entry.port, entry.public]).sort()).toEqual([
+			[3000, false],
+			[8080, true],
+		]);
+		const exposures = await relay.exposuresOf(sandbox.id);
 		await root.resumeSandbox(sandbox.id, { wait: true });
-		expect((await root.listPorts(sandbox.id)).items).toEqual([]);
-		expect(await relay.exposuresOf(sandbox.id)).toEqual([]);
+		expect((await root.listPorts(sandbox.id)).items).toEqual(kept);
+		expect(await relay.exposuresOf(sandbox.id)).toEqual(exposures);
+		expect((await ports?.fetch(new Request(open.url)))?.status).not.toBe(404);
+		expect((await ports?.fetch(new Request(again.url)))?.status).not.toBe(401);
+		expect((await ports?.fetch(new Request(again.url)))?.status).not.toBe(404);
+
+		// A listed public port the relay has lost is routed again by exposing it again, at the same URL.
+		await relay.removeExposures(sandbox.id, 8080);
 		expect((await ports?.fetch(new Request(open.url)))?.status).toBe(404);
+		expect((await root.exposePort(sandbox.id, { port: 8080, public: true })).url).toBe(open.url);
+		expect((await ports?.fetch(new Request(open.url)))?.status).not.toBe(404);
+
+		// A port hidden while it is stopped stays hidden when it resumes.
+		await root.stopSandbox(sandbox.id, { wait: true });
+		await root.hidePort(sandbox.id, "3000");
+		await root.resumeSandbox(sandbox.id, { wait: true });
+		expect((await root.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
+		expect((await relay.exposuresOf(sandbox.id)).map((entry) => entry.port)).toEqual([8080]);
+		expect((await ports?.fetch(new Request(again.url)))?.status).toBe(404);
 	});
 
 	it("runs node and python in an isolate where its host's runtime says so, and says memory is enforced where every host's is", async () => {

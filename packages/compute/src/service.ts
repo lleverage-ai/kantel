@@ -8765,7 +8765,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...(keepMemory && !kept ? droppedMemory(current, PAUSE_STOPPED_COLD) : {}),
 						latestSnapshotId: snapshot.id,
 						latestSnapshotAt: snapshot.createdAt,
-						ports: [],
+						// Its ports are kept: their exposures outlast the stop (a request is told it is stopped), and its start or
+						// resume keeps them as they were, the same URL and token (`BootOptions.ports`).
 						pausedSnapshotId: kept ? snapshot.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
 						reason,
@@ -12541,9 +12542,23 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					const current = await requireRunning(principal, sandbox.id);
 					const isPublic = body.public === true;
 					const existing = current.ports.find((entry) => entry.port === body.port);
-					// A public port's URL holds no secret, so exposing it again answers it as it is. A gated port's token is shown
+					// A public port's URL holds no secret, so exposing it again answers it as it is, its exposure made again only
+					// where it has none (`ifAbsent`), so a URL listed but not routed works again. A gated port's token is shown
 					// once and kept only as a hash, so exposing it again gives it a new one, ending the old.
-					if (existing?.public && isPublic) return existing;
+					if (existing?.public && isPublic) {
+						await backend
+							.exposePort(current.id, body.port, {
+								public: true,
+								subdomain: current.subdomain,
+								grantee: encodeGrantee(principal),
+								ifAbsent: true,
+							})
+							.catch((error: unknown) => {
+								// Exposed already (`conflict`): as it is.
+								if (!(error instanceof KantelError && error.code === "conflict")) throw error;
+							});
+						return existing;
+					}
 					const { url } = await backend.exposePort(current.id, body.port, {
 						public: isPublic,
 						subdomain: current.subdomain,
@@ -15205,9 +15220,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						"starting",
 						(current) => {
 							const paused = current.booting?.paused;
+							// Its ports as its stop kept them: its relay's exposures are kept for them too (`BootOptions.ports`).
 							const restored = withState(current, "paused", {
 								reason,
-								ports: [],
 								...(paused === undefined
 									? {}
 									: {
@@ -16514,6 +16529,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				eligibleHosts: hosts,
 				...backendEgressOf(egress),
 				...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
+				// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
+				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
 			};
 		} catch (error) {
 			heartbeat.end();

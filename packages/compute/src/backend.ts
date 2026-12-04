@@ -172,7 +172,8 @@ export type StartOutcome =
  * A move of a microVM to another host (`SandboxBackend.move`): a boot's options on its new host (its egress, revision,
  * mounts, the hosts it may go to), its account, the host asked for, and whether it runs.
  */
-export interface MoveSpec extends Omit<BootOptions, "fromSnapshot" | "rebase" | "rebaseTo" | "size" | "shape"> {
+export interface MoveSpec
+	extends Omit<BootOptions, "fromSnapshot" | "rebase" | "rebaseTo" | "size" | "shape" | "ports"> {
 	readonly accountId: string;
 	/** The one host asked for (`POST /sandboxes/{id}/move`'s `hostId`), among `eligibleHosts`. */
 	readonly to?: string;
@@ -864,6 +865,11 @@ export interface BootOptions {
 	readonly signingVersion?: number;
 	/** The sandbox's mounts, mounted again on the new machine. */
 	readonly mounts?: readonly BackendMount[];
+	/**
+	 * The ports the sandbox's record still lists as exposed (kept through its stop): they reach the new machine as they
+	 * were, with the same URL and token. Any other exposure of the sandbox ends as it boots. Absent: none is kept.
+	 */
+	readonly ports?: readonly number[];
 	/**
 	 * The revision of the sandbox's egress the boot carries, with no egress too: the boot states its egress (none is the
 	 * host's default), and an update read before it is refused as older.
