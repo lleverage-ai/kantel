@@ -594,12 +594,6 @@ describe("the compute API on kantel-host hosts", () => {
 		expect((await ports?.fetch(new Request(again.url)))?.status).not.toBe(401);
 		expect((await ports?.fetch(new Request(again.url)))?.status).not.toBe(404);
 
-		// A listed public port the relay has lost is routed again by exposing it again, at the same URL.
-		await relay.removeExposures(sandbox.id, 8080);
-		expect((await ports?.fetch(new Request(open.url)))?.status).toBe(404);
-		expect((await root.exposePort(sandbox.id, { port: 8080, public: true })).url).toBe(open.url);
-		expect((await ports?.fetch(new Request(open.url)))?.status).not.toBe(404);
-
 		// A port hidden while it is stopped stays hidden when it resumes.
 		await root.stopSandbox(sandbox.id, { wait: true });
 		await root.hidePort(sandbox.id, "3000");
@@ -607,44 +601,6 @@ describe("the compute API on kantel-host hosts", () => {
 		expect((await root.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
 		expect((await relay.exposuresOf(sandbox.id)).map((entry) => entry.port)).toEqual([8080]);
 		expect((await ports?.fetch(new Request(again.url)))?.status).toBe(404);
-	});
-
-	it("never leaves a hidden public port routed when its repair races the hide", async () => {
-		const { service, root, relay } = setup({ ports: true });
-		const token = await root.createHostJoinToken({});
-		new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).connect();
-		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
-		const put = relay.putExposure.bind(relay);
-		const remove = relay.removeExposures.bind(relay);
-
-		// The whole hide lands after the repair read the record and before its write: the repair ends its own write.
-		await root.exposePort(sandbox.id, { port: 8080, public: true });
-		await relay.removeExposures(sandbox.id, 8080);
-		relay.putExposure = async (exposure, options) => {
-			relay.putExposure = put;
-			await root.hidePort(sandbox.id, "8080");
-			return put(exposure, options);
-		};
-		await root.exposePort(sandbox.id, { port: 8080, public: true });
-		expect((await root.listPorts(sandbox.id)).items).toEqual([]);
-		expect(await relay.exposuresOf(sandbox.id)).toEqual([]);
-
-		// The whole repair lands after the hide ended the exposure and before it wrote the record: the hide ends it again.
-		await root.exposePort(sandbox.id, { port: 8080, public: true });
-		await relay.removeExposures(sandbox.id, 8080);
-		let repaired = false;
-		relay.removeExposures = async (sandboxId, port) => {
-			await remove(sandboxId, port);
-			if (!repaired) {
-				repaired = true;
-				await root.exposePort(sandbox.id, { port: 8080, public: true });
-				expect((await relay.exposuresOf(sandbox.id)).map((entry) => entry.port)).toEqual([8080]);
-			}
-		};
-		await root.hidePort(sandbox.id, "8080");
-		relay.removeExposures = remove;
-		expect((await root.listPorts(sandbox.id)).items).toEqual([]);
-		expect(await relay.exposuresOf(sandbox.id)).toEqual([]);
 	});
 
 	it("runs node and python in an isolate where its host's runtime says so, and says memory is enforced where every host's is", async () => {

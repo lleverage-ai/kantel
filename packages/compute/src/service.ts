@@ -12542,36 +12542,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					const current = await requireRunning(principal, sandbox.id);
 					const isPublic = body.public === true;
 					const existing = current.ports.find((entry) => entry.port === body.port);
-					// A public port's URL holds no secret, so exposing it again answers it as it is, its exposure made again only
-					// where it has none (`ifAbsent`), so a URL listed but not routed works again. A gated port's token is shown
+					// A public port's URL holds no secret, so exposing it again answers it as it is. A gated port's token is shown
 					// once and kept only as a hash, so exposing it again gives it a new one, ending the old.
-					if (existing?.public && isPublic) {
-						const made = await backend
-							.exposePort(current.id, body.port, {
-								public: true,
-								subdomain: current.subdomain,
-								grantee: encodeGrantee(principal),
-								ifAbsent: true,
-							})
-							.then(
-								() => true,
-								(error: unknown) => {
-									// Exposed already (`conflict`): as it is.
-									if (!(error instanceof KantelError && error.code === "conflict")) throw error;
-									return false;
-								},
-							);
-						// Hidden meanwhile (its record no longer lists it): the exposure made here is ended again, so a hide that
-						// ran between the read above and that write never leaves its URL routed. A hide ending after this read
-						// ends it itself (`hidePort` ends the exposure again once the record is written).
-						if (made) {
-							const latest = await store.sandboxes.get(current.id);
-							if (!latest?.ports.some((entry) => entry.port === body.port && entry.public)) {
-								await backend.hidePort(current.id, body.port);
-							}
-						}
-						return existing;
-					}
+					if (existing?.public && isPublic) return existing;
 					const { url } = await backend.exposePort(current.id, body.port, {
 						public: isPublic,
 						subdomain: current.subdomain,
@@ -12606,9 +12579,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				...latest,
 				ports: latest.ports.filter((entry) => entry.port !== port),
 			}));
-			// Again now its record no longer lists it: a public port's repair (`exposePort`) that read the record before
-			// this hide may have made its exposure again in between. One made after this re-reads the record and ends itself.
-			await backend.hidePort(current.id, port);
 			return undefined;
 		},
 

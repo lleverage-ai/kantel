@@ -625,9 +625,7 @@ describe("retries that need no key", () => {
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
 		const first = await tom.exposePort(sandbox.id, { port: 8080, public: true });
 		expect(await tom.exposePort(sandbox.id, { port: 8080, public: true })).toEqual(first);
-		// The second only makes its exposure again where it has none (`ifAbsent`): the backend's refusal leaves it as it is.
-		expect(counts.exposePort).toBe(2);
-		expect(await tom.listPorts(sandbox.id)).toEqual({ items: [first] });
+		expect(counts.exposePort).toBe(1);
 	});
 });
 
