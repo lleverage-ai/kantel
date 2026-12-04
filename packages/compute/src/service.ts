@@ -8765,7 +8765,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...(keepMemory && !kept ? droppedMemory(current, PAUSE_STOPPED_COLD) : {}),
 						latestSnapshotId: snapshot.id,
 						latestSnapshotAt: snapshot.createdAt,
-						ports: [],
+						// Its ports are kept: their exposures outlast the stop (a request is told it is stopped), and its start or
+						// resume keeps them as they were, the same URL and token (`BootOptions.ports`).
 						pausedSnapshotId: kept ? snapshot.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
 						reason,
@@ -15205,9 +15206,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						"starting",
 						(current) => {
 							const paused = current.booting?.paused;
+							// Its ports as its stop kept them: its relay's exposures are kept for them too (`BootOptions.ports`).
 							const restored = withState(current, "paused", {
 								reason,
-								ports: [],
 								...(paused === undefined
 									? {}
 									: {
@@ -16514,6 +16515,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				eligibleHosts: hosts,
 				...backendEgressOf(egress),
 				...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
+				// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
+				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
 			};
 		} catch (error) {
 			heartbeat.end();

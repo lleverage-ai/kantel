@@ -936,10 +936,10 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 	): Promise<Placement> {
 		const { hostId, tier } = await tierOf(sandboxId);
 		mayUse(hostId, how.eligibleHosts);
-		// Its ports' exposures outlast its stop, so a request to one is told it is stopped (`PortRouter.fetch`), and end as
-		// it boots again: the compute API cleared its recorded ports at the stop, and a URL the API no longer lists, and
-		// can't hide, must not reach the new machine.
-		await options.ports?.forget(sandboxId);
+		// Its ports' exposures outlast its stop, so a request to one is told it is stopped (`PortRouter.fetch`). Those the
+		// compute API still lists (`how.ports`) reach the new machine as they were, the same URL and token; the rest end as
+		// it boots again, as a URL the API no longer lists, and can't hide, must not reach it.
+		await options.ports?.forget(sandboxId, how.ports);
 		const revision = how.egressRevision ?? how.egress?.revision;
 		// Mounted again on the new machine, those its host can do; the host is read only when there are some.
 		const wanted = mountsOf(how.mounts);
