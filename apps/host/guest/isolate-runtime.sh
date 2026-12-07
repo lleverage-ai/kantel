@@ -115,7 +115,8 @@ cargo() {
 			-e RUSTY_V8_SRC_BINDING_PATH="/v8/$(basename "$RUSTY_V8_SRC_BINDING_PATH")" "$@"
 	fi
 	docker volume create kantel-isolate-cargo >/dev/null
-	docker run --rm --user 0 -v kantel-isolate-cargo:/cargo kantel-isolate-builder:local chown "$(id -u):$(id -g)" /cargo
+	# Recursively: the cache may hold directories another user's run created, which cargo can't write to otherwise.
+	docker run --rm --user 0 -v kantel-isolate-cargo:/cargo kantel-isolate-builder:local chown -R "$(id -u):$(id -g)" /cargo
 	docker run --rm --user "$(id -u):$(id -g)" -v kantel-isolate-cargo:/cargo -e CARGO_HOME=/cargo -e HOME=/tmp \
 		-v "${SOURCE:-$BUILD_CRATE}:/src:ro" -v "$TARGET_DIR:/target" -w /src "$@"
 }
