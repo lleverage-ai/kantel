@@ -104,6 +104,9 @@ type Host struct {
 	durable map[string]int64
 	// patching is versioned host images, with Config.ImagePatching (images.go).
 	patching imagePatching
+	// guestKernelCache caches the hashed guest kernel by resolved path, size and mtime so Facts() reflects image
+	// activations without re-hashing unchanged kernel images.
+	guestKernelCache atomic.Pointer[cachedGuestKernel]
 	// updating is one binary update at a time (gatewayUpdate): they all stage the same kantel-host.new.
 	updating sync.Mutex
 	// templateBuilds counts the template.build calls being answered, from their arrival until their answer is sent:
@@ -440,6 +443,11 @@ func (h *Host) Facts() proto.Facts {
 	}
 	if iso, ok := h.tiers[isolate.Tier].(*isolate.Manager); ok {
 		f.Isolate = iso.RuntimeInfo()
+	}
+	if _, ok := h.tiers[microvm.Tier]; ok {
+		if k := h.guestKernel(); k != "" {
+			f.GuestKernel = k
+		}
 	}
 	f.Runtimes = h.runtimes()
 	if h.mesh != nil {

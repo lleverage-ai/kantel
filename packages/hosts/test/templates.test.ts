@@ -397,6 +397,83 @@ describe("host backend templates", () => {
 		).toMatchObject({ hostId: "host_c" });
 	});
 
+	it("restores each host's own snapshot when hostSnapshots maps multiple runtimes", async () => {
+		const { store, service, backend } = await setup();
+		const hostA = await addHost(store, service, "host_a", { freeMemoryMiB: 10_000 });
+		const hostB = await addHost(store, service, "host_b", { freeMemoryMiB: 14_000 });
+		const hostC = await addHost(store, service, "host_c", { freeMemoryMiB: 28_000 });
+		for (const host of [hostA, hostB, hostC]) host.createSource = "snapshot";
+		const spec: SandboxSpec = {
+			sandboxId: "sbx_mixed_c",
+			accountId: "acc_a",
+			type: "microvm",
+			subdomain: "sbx_mixed_c",
+			env: {},
+			eligibleHosts: ["host_a", "host_b", "host_c"],
+			template: {
+				baseImage: "kantel/sandbox",
+				baseDigest: "",
+				snapshot: "host_a/tsn_new",
+				snapshotHosts: ["host_a", "host_b", "host_c"],
+				hostSnapshots: {
+					host_a: "host_a/tsn_new",
+					host_b: "host_b/tsn_old",
+					host_c: "host_b/tsn_old",
+				},
+				hostSnapshotImages: {
+					host_a: "kantel/sandbox@sha256:new",
+					host_b: "kantel/sandbox@sha256:old",
+					host_c: "kantel/sandbox@sha256:old",
+				},
+			},
+			shape: { vcpus: 2, memoryMb: 2048 },
+		};
+		// Emptiest host (host_c) gets its own runtime's snapshot (tsn_old) and reports templateSnapshotId + templateImage.
+		const onC = await backend.create(spec);
+		expect(onC).toMatchObject({
+			hostId: "host_c",
+			templateSnapshotId: "tsn_old",
+			templateImage: "kantel/sandbox@sha256:old",
+		});
+		expect(onC.bootedFresh).toBeUndefined();
+		const paramsC = hostC.calls.find((call) => call.params.sandboxId === "sbx_mixed_c")?.params as {
+			template?: { snapshot?: string };
+		};
+		expect(paramsC.template?.snapshot).toBe("tsn_old");
+		// Placement persists templateSnapshotId + templateImage so lost-create settlement (running or ended) preserves provenance.
+		const savedC = await store.getPlacement("sbx_mixed_c");
+		expect(savedC?.templateSnapshotId).toBe("tsn_old");
+		expect(savedC?.templateImage).toBe("kantel/sandbox@sha256:old");
+		await store.updatePlacement("sbx_mixed_c", (current) => ({ ...current, attempt: 0, state: "running" }));
+		await store.updateHost("host_c", (current) => ({ ...current, lastSeenAt: Date.now() }));
+		const settled = await backend.settleCreate?.("sbx_mixed_c", 0);
+		expect(settled).toMatchObject({
+			state: "running",
+			placement: { hostId: "host_c", templateSnapshotId: "tsn_old", templateImage: "kantel/sandbox@sha256:old" },
+		});
+		// Even when the machine exited before settlement, ended outcome still carries secondary snapshot provenance.
+		const cSandbox = hostC.sandboxes.get("sbx_mixed_c");
+		if (cSandbox !== undefined) hostC.sandboxes.set("sbx_mixed_c", { ...cSandbox, state: "stopped" });
+		const settledEnded = await backend.settleCreate?.("sbx_mixed_c", 0);
+		expect(settledEnded).toMatchObject({
+			state: "ended",
+			placement: { hostId: "host_c", templateSnapshotId: "tsn_old", templateImage: "kantel/sandbox@sha256:old" },
+		});
+
+		// When host_c and host_b refuse capacity, fallback to host_a sends host_a's snapshot (tsn_new).
+		for (const host of [hostB, hostC]) {
+			host.refuse = (method) => (method === "sandbox.create" ? { code: "capacity", message: "full" } : undefined);
+		}
+		const onA = await backend.create({ ...spec, sandboxId: "sbx_mixed_a" });
+		expect(onA.hostId).toBe("host_a");
+		expect(onA.bootedFresh).toBeUndefined();
+		expect(onA.templateSnapshotId).toBeUndefined();
+		const paramsA = hostA.calls.find((call) => call.params.sandboxId === "sbx_mixed_a")?.params as {
+			template?: { snapshot?: string };
+		};
+		expect(paramsA.template?.snapshot).toBe("tsn_new");
+	});
+
 	describe("while a pool's other hosts lack the snapshot", () => {
 		/**
 		 * A create from a template snapshot `host_b` holds, which `host_a` may boot fresh: right after a build, before the

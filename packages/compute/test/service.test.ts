@@ -1423,10 +1423,41 @@ describe("sandboxes", () => {
 		const [opened] = (await opener.forkSandbox(source.id, { wait: true })).items;
 		expect((await tom.listPorts(opened?.id ?? "")).items.map((port) => port.port).sort()).toEqual([3000, 8080]);
 
-		// A stopped sandbox has no exposed ports (they end when it stops), so a fork of one has none either.
+		// A stopped sandbox keeps its exposed ports, so a fork of one gets them too.
 		await tom.stopSandbox(source.id, { wait: true });
 		const [fromStopped] = (await tom.forkSandbox(source.id, { wait: true })).items;
-		expect((await tom.listPorts(fromStopped?.id ?? "")).items).toEqual([]);
+		expect((await tom.listPorts(fromStopped?.id ?? "")).items.map((port) => port.port).sort()).toEqual([3000, 8080]);
+	});
+
+	it("keeps a sandbox's exposed ports through a stop, and boots it again with them, as they were", async () => {
+		const backend = createStubBackend();
+		const resume = vi.spyOn(backend, "resume");
+		const start = vi.spyOn(backend, "start");
+		const { tom } = setup(backend);
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.exposePort(sandbox.id, { port: 8080, public: true });
+		await tom.exposePort(sandbox.id, { port: 3000 });
+		const before = (await tom.listPorts(sandbox.id)).items;
+
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		await tom.resumeSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
+
+		// A pause and a start from its disk keep them too.
+		await tom.stopSandbox(sandbox.id, { keepMemory: true, wait: true });
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("paused");
+		await tom.startSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		expect(start).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
+
+		// A port hidden while it is stopped isn't booted again.
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		await tom.hidePort(sandbox.id, "3000");
+		await tom.resumeSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
+		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080] }));
 	});
 
 	it("keeps a port exposed on a fork by hand while its source's ports are copied, whichever lands first", async () => {
@@ -3561,15 +3592,25 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const personal = (await ann.getCaller()).accountId;
 		const sandbox = await ann.createSandbox({ wait: true });
 		// The first entry lands and the account closes; the second write fails.
-		const put = store.egress.put.bind(store.egress);
-		let writes = 0;
-		store.egress.put = async (entry) => {
-			writes++;
-			if (writes === 2) throw new Error("the database went away");
-			const written = await put(entry);
-			await close(store, personal);
-			return written;
-		};
+		if (store.egressWrites !== undefined) {
+			const append = store.egressWrites.append.bind(store.egressWrites);
+			store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
+				const first = entries[0];
+				if (first !== undefined) await append(sandboxId, [first], maxEntries);
+				await close(store, personal);
+				throw new Error("the database went away");
+			};
+		} else {
+			const put = store.egress.put.bind(store.egress);
+			let writes = 0;
+			store.egress.put = async (entry) => {
+				writes++;
+				if (writes === 2) throw new Error("the database went away");
+				const written = await put(entry);
+				await close(store, personal);
+				return written;
+			};
+		}
 		await expect(
 			api.service.recordEgress(STUB_HOST_ID, [report(sandbox.id, 1), report(sandbox.id, 2)]),
 		).rejects.toThrow("the database went away");

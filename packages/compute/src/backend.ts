@@ -172,7 +172,8 @@ export type StartOutcome =
  * A move of a microVM to another host (`SandboxBackend.move`): a boot's options on its new host (its egress, revision,
  * mounts, the hosts it may go to), its account, the host asked for, and whether it runs.
  */
-export interface MoveSpec extends Omit<BootOptions, "fromSnapshot" | "rebase" | "rebaseTo" | "size" | "shape"> {
+export interface MoveSpec
+	extends Omit<BootOptions, "fromSnapshot" | "rebase" | "rebaseTo" | "size" | "shape" | "ports"> {
 	readonly accountId: string;
 	/** The one host asked for (`POST /sandboxes/{id}/move`'s `hostId`), among `eligibleHosts`. */
 	readonly to?: string;
@@ -329,6 +330,7 @@ export interface BackendHost {
 	 */
 	readonly meshAddress?: string;
 	readonly lastSeenAt?: number;
+	readonly drainedAt?: number;
 }
 
 /** A host's isolate runtime, as `BackendHost.isolate` says it. */
@@ -575,6 +577,18 @@ export interface SandboxTemplateBoot {
 	 * `snapshot`'s host. Never kept for a retry (`StoredSandbox.templateBoot`), which boots fresh.
 	 */
 	readonly snapshotHosts?: readonly string[];
+	/**
+	 * Per-host template snapshot refs (`BuiltTemplate.ref`) when a pool spans multiple runtimes (for example during a
+	 * rolling kernel or host-image update). Present only when more than one distinct snapshot ref covers `snapshotHosts`;
+	 * a backend uses the chosen host's ref instead of `snapshot`. Never kept for a retry (`StoredSandbox.templateBoot`).
+	 */
+	readonly hostSnapshots?: Readonly<Record<string, string>>;
+	/**
+	 * Per-host resolved image provenance (`templateBootImage(entry.builtFrom)`) matching `hostSnapshots` for base-image
+	 * templates, so restoring a secondary snapshot records that snapshot's own base digest even if the template is retired
+	 * before settlement. Never kept for a retry (`StoredSandbox.templateBoot`).
+	 */
+	readonly hostSnapshotImages?: Readonly<Record<string, string>>;
 }
 
 /** A machine's vCPUs, memory and disk, as its host gave them. */
@@ -796,6 +810,13 @@ export interface Placement {
 	 */
 	readonly bootedFresh?: boolean;
 	/**
+	 * When a multi-runtime template create restored a host-specific snapshot (`SandboxTemplateBoot.hostSnapshots`) whose
+	 * snapshot ID differs from the primary `snapshot`, the backend reports the snapshot ID that host actually restored.
+	 */
+	readonly templateSnapshotId?: string;
+	/** Resolved base image provenance of `templateSnapshotId`, when restoring a secondary runtime snapshot. */
+	readonly templateImage?: string;
+	/**
 	 * With `mounts`: when the backend set them (its own clock, later with each change), which orders them against its
 	 * later reports (`ComputeService.reportMounts`). Absent where the backend doesn't say.
 	 */
@@ -844,6 +865,11 @@ export interface BootOptions {
 	readonly signingVersion?: number;
 	/** The sandbox's mounts, mounted again on the new machine. */
 	readonly mounts?: readonly BackendMount[];
+	/**
+	 * The ports the sandbox's record still lists as exposed (kept through its stop): they reach the new machine as they
+	 * were, with the same URL and token. Any other exposure of the sandbox ends as it boots. Absent: none is kept.
+	 */
+	readonly ports?: readonly number[];
 	/**
 	 * The revision of the sandbox's egress the boot carries, with no egress too: the boot states its egress (none is the
 	 * host's default), and an update read before it is refused as older.

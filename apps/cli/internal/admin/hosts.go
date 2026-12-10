@@ -75,7 +75,11 @@ func hostTable(c *cli.Context, hosts []api.Host) string {
 		if h.LastSeenAt != nil {
 			seen = cli.Ago(*h.LastSeenAt, now(c))
 		}
-		rows = append(rows, []string{h.ID, h.Name, c.Style.State(string(h.State)), hostVersion(h), tiers(h, ","),
+		state := string(h.State)
+		if h.State == api.HostStateDraining && h.DrainedAt != nil {
+			state = fmt.Sprintf("%s (%s)", h.State, cli.Ago(*h.DrainedAt, now(c)))
+		}
+		rows = append(rows, []string{h.ID, h.Name, c.Style.State(state), hostVersion(h), tiers(h, ","),
 			strconv.FormatInt(h.Allocated.Sandboxes, 10), seen})
 	}
 	return cli.Table(c.Style, []string{"ID", "NAME", "STATE", "VERSION", "TYPES", "SANDBOXES", "SEEN"}, rows)
@@ -105,10 +109,15 @@ func describeHost(c *cli.Context, h api.Host) string {
 	if h.LastSeenAt != nil {
 		seen = cli.Ago(*h.LastSeenAt, now(c))
 	}
+	drained := ""
+	if h.State == api.HostStateDraining && h.DrainedAt != nil {
+		drained = cli.Timestamp(*h.DrainedAt) + " (" + cli.Ago(*h.DrainedAt, now(c)) + ")"
+	}
 	return cli.Fields(c.Style, []cli.Field{
 		{"id", h.ID},
 		{"name", h.Name},
 		{"state", c.Style.State(string(h.State))},
+		{"drained", drained},
 		{"version", deref(h.Version)},
 		{"machine", strings.Join(machine, " ")},
 		{"runs", tiers(h, ", ")},

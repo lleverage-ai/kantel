@@ -107,6 +107,47 @@ impl Workspace for HostFirst {
     }
 }
 
+/// The reference provider, whose failed commits say a quota refused them: the embedder's detail beside the error.
+struct OverQuota {
+    inner: Arc<dyn Workspace>,
+    detail: serde_json::Map<String, Value>,
+}
+
+impl Workspace for OverQuota {
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+    fn view(&self) -> BoxFuture<'_, anyhow::Result<View>> {
+        self.inner.view()
+    }
+    fn read<'a>(
+        &'a self,
+        file: &'a str,
+        cap: usize,
+        charge: Option<&'a mut kantel_isolate::bridges::Charge>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ReadError>> {
+        self.inner.read(file, cap, charge)
+    }
+    fn stage<'a>(&'a self, path: &'a str, bytes: Vec<u8>) -> BoxFuture<'a, anyhow::Result<Staged>> {
+        self.inner.stage(path, bytes)
+    }
+    fn commit(&self, commit: Commit) -> BoxFuture<'_, anyhow::Result<CommitReply>> {
+        Box::pin(async move {
+            Ok(match self.inner.commit(commit).await? {
+                CommitReply::Failed { catch_up, .. } => CommitReply::Failed {
+                    error: "ENOSPC: over the quota".into(),
+                    catch_up,
+                    quota_exceeded: Some(self.detail.clone()),
+                },
+                other => other,
+            })
+        })
+    }
+    fn sync<'a>(&'a self, base: &'a str) -> BoxFuture<'a, anyhow::Result<CatchUp>> {
+        self.inner.sync(base)
+    }
+}
+
 async fn run(
     shell: &kantel_isolate::isolate::ShellHandle,
     workspace: Arc<dyn Workspace>,
@@ -237,6 +278,32 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
     assert_eq!(reply["changed"], json!([]), "{reply}");
     assert!(reply["manifest"].get("a.txt").is_some(), "{reply}");
     assert!(records.files("s").contains_key("a.txt"));
+    // A refusal without a quota's detail has none in the reply.
+    assert!(reply["commit"].get("quotaExceeded").is_none(), "{reply}");
+
+    // Refused by the provider's quota: its detail reaches the reply as it came, beside the unchanged message.
+    let detail =
+        json!({ "code": "workspace_quota_exceeded", "after": { "entries": 3, "bytes": 30 } });
+    let over: Arc<dyn Workspace> = Arc::new(OverQuota {
+        inner: open(),
+        detail: detail.as_object().unwrap().clone(),
+    });
+    records.inject("s", Fault::Fail);
+    let reply = io.block_on(run(&shell, over, "echo full > full.txt"));
+    assert_eq!(reply["exitCode"], 1, "{reply}");
+    assert_eq!(reply["commit"]["status"], "failed", "{reply}");
+    assert_eq!(
+        reply["commit"]["error"], "ENOSPC: over the quota",
+        "{reply}"
+    );
+    assert_eq!(reply["commit"]["quotaExceeded"], detail, "{reply}");
+    assert!(
+        reply["stderr"].as_str().unwrap().ends_with(
+            "kantel: the command's file changes weren't saved: ENOSPC: over the quota\n"
+        ),
+        "{reply}"
+    );
+    assert!(!records.files("s").contains_key("full.txt"));
 
     // Refused after the host wrote too: the command's change isn't saved, but the reply has the host's file.
     let host_first: Arc<dyn Workspace> = Arc::new(HostFirst {
@@ -272,6 +339,26 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
     assert_eq!(reply["changed"], json!(["late.txt", "empty"]), "{reply}");
     assert!(reply.get("commit").is_none(), "{reply}");
     assert_eq!(records.files("s")["late.txt"], b"late\n");
+    // Stopped while a commit its quota refuses is in flight: the reply keeps the detail.
+    let slow_over: Arc<dyn Workspace> = Arc::new(Slow {
+        inner: Arc::new(OverQuota {
+            inner: open(),
+            detail: detail.as_object().unwrap().clone(),
+        }),
+        delay: Duration::from_millis(400),
+    });
+    records.inject("s", Fault::Fail);
+    let reply = io.block_on(run_for(
+        &shell,
+        slow_over,
+        "echo over > over.txt",
+        Duration::from_millis(150),
+        json!({}),
+    ));
+    assert_eq!(reply["terminated"], "wall", "{reply}");
+    assert_eq!(reply["commit"]["status"], "failed", "{reply}");
+    assert_eq!(reply["commit"]["quotaExceeded"], detail, "{reply}");
+    assert!(!records.files("s").contains_key("over.txt"));
 
     // Unchanged files aren't commits, whatever the provider's ids are: written over with the same bytes (unread, and
     // read first), nothing is committed, so a host write made since the command's base stands.

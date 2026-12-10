@@ -301,3 +301,41 @@ func TestTemplateBuildCallsHoldTheRuntimesReconnect(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// Flipping the kernel symlink (as image patching does on activation) updates Facts().GuestKernel without restarting the
+// daemon, so reconnecting hosts advertise the active guest kernel rather than the startup one.
+func TestFactsGuestKernelFollowsSymlinkFlip(t *testing.T) {
+	dir := t.TempDir()
+	k1 := filepath.Join(dir, "vmlinux-1")
+	k2 := filepath.Join(dir, "vmlinux-2")
+	if err := os.WriteFile(k1, []byte("Linux version 6.1.158 (k1@build) #1 SMP\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(k2, []byte("Linux version 6.1.158 (k2@build) #2 SMP\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "vmlinux")
+	if err := os.Symlink(k1, link); err != nil {
+		t.Fatal(err)
+	}
+	tier := &fakeTemplateTier{fakeTier: fakeTier{running: map[string]bool{}}}
+	h := templateHost(t, map[string]Tier{microvm.Tier: tier}, []string{microvm.Tier})
+	h.cfg.Kernel = link
+	h.facts = h.withRuntime(h.facts)
+	first := h.Facts().GuestKernel
+	if !strings.HasPrefix(first, "6.1.158+") {
+		t.Fatalf("initial GuestKernel %q, want 6.1.158+...", first)
+	}
+	// Flip the symlink atomically as image patching does.
+	tmp := filepath.Join(dir, "vmlinux.next")
+	if err := os.Symlink(k2, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		t.Fatal(err)
+	}
+	second := h.Facts().GuestKernel
+	if !strings.HasPrefix(second, "6.1.158+") || second == first {
+		t.Fatalf("after symlink flip: GuestKernel %q (was %q)", second, first)
+	}
+}

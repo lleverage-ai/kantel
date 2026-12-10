@@ -18,6 +18,8 @@ export interface HostRecord {
 	readonly credentialHash: string;
 	readonly revoked: boolean;
 	readonly draining: boolean;
+	/** When the host entered draining state; absent when not draining. */
+	readonly drainedAt?: number;
 	readonly joinedAt: number;
 	readonly lastSeenAt?: number;
 	/** As it last said in its hello. */
@@ -108,6 +110,18 @@ export interface PlacementRecord {
 	 * before it was kept), which settles nothing.
 	 */
 	readonly attempt?: number;
+	/**
+	 * The template snapshot ID (`tsn_…`) sent to the host on this create attempt (`HostTemplateBoot.snapshot`), so a
+	 * lost create settled after a disconnect or gateway restart still knows which runtime's snapshot was restored.
+	 */
+	readonly templateSnapshotId?: string;
+	/** Resolved base image provenance of `templateSnapshotId`, persisted alongside it for lost-create settlement. */
+	readonly templateImage?: string;
+	/**
+	 * True when this create attempt had a template snapshot but placement chose a fresh host instead (`bootsFreshInstead`),
+	 * so a lost create settles as a fresh boot rather than claiming the primary snapshot.
+	 */
+	readonly templateBootedFresh?: true;
 	/**
 	 * An isolate's upgrade to a microVM under way, kept before anything is sent: its operation ID, the host its microVM
 	 * is (or may be) on and at what size, and whether that host does it itself (`host`) or Kantel copies the files to it

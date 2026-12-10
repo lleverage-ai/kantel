@@ -248,8 +248,16 @@ fn stopped_files(
         Ok(CommitReply::Unknown { error, .. }) => {
             Some(json!({ "status": "unknown", "error": error }))
         }
-        Ok(CommitReply::Failed { error, .. }) => {
-            Some(json!({ "status": "failed", "error": error }))
+        Ok(CommitReply::Failed {
+            error,
+            quota_exceeded,
+            ..
+        }) => {
+            let mut failed = json!({ "status": "failed", "error": error });
+            if let Some(detail) = quota_exceeded {
+                failed["quotaExceeded"] = Value::Object(detail.clone());
+            }
+            Some(failed)
         }
         Ok(CommitReply::Fenced { error }) => Some(json!({ "status": "fenced", "error": error })),
         Err(error) => Some(json!({ "status": "unknown", "error": error })),
