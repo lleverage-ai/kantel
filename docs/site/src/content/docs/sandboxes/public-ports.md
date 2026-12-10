@@ -47,7 +47,7 @@ The cookie works for the app's own pages, for a link followed to it, and for the
 
 A token-gated port's answers go out with `Cache-Control: private, no-cache`, whatever the app sets, so the browser checks with Kantel before reusing anything it cached; an `ETag` or `Last-Modified` still saves downloading it again. A public port keeps the app's own caching.
 
-To end a token, hide the port: exposing it afterwards gives it a new one. Stopping or deleting the sandbox ends its ports too.
+To end a token, hide the port: exposing it afterwards gives it a new one. Deleting the sandbox ends its ports too. Stopping it doesn't: see [When the sandbox stops](#when-the-sandbox-stops).
 
 To let anyone open it with no token, such as a preview you want to post in a pull request, expose it with `public`:
 
@@ -78,7 +78,9 @@ await kantel.hidePort("sbx_4kq9x2mt", "3000");
 
 ## When the sandbox stops
 
-A request to a hosted port of a sandbox that has stopped, by its auto-stop, its [idle stop](/sandboxes/lifecycle/#idle-stop) or a call, gets `503` with a page saying the sandbox is stopped, why, and how to resume it, once the port's token lets it in. A WebSocket to it is closed with `4503`. The request doesn't wake the sandbox: whoever runs it resumes it. Its ports' URLs end once it starts again, so expose the port again after a resume.
+A request to a hosted port of a sandbox that has stopped, by its auto-stop, its [idle stop](/sandboxes/lifecycle/#idle-stop) or a call, gets `503` with a page saying the sandbox is stopped, why, and how to resume it, once the port's token lets it in. A WebSocket to it is closed with `4503`. The request doesn't wake the sandbox: whoever runs it resumes it.
+
+A stop keeps its exposed ports: they are still listed while it is stopped, and when it is started or resumed each comes back as it was, at the same URL, public or behind the same token. Only the programs serving them need starting again after a stop, unless they run as services that start with the machine; a pause keeps them running. Ports end when the sandbox ends in `error` (its machine exited or its host went away), is moved to another host, or is restarted onto the latest image: expose them again then.
 
 ## Dev servers that check the host name
 

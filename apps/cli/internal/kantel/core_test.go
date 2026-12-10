@@ -71,6 +71,24 @@ func TestNewSendsWhatWasAsked(t *testing.T) {
 
 	r = run(t, []string{"new", "--disk", "60"}, opts{})
 	eq(t, "disk without microvm", r.Code, 2)
+
+	// From a snapshot (its type the snapshot's), --disk grows the snapshot's disk, beside --vcpus and --memory or alone.
+	created := routes{"POST /v1/sandboxes": func(c call) any { return sandbox(map[string]any{"type": "microvm"}) }}
+	r = run(t, []string{"new", "--from", "monorepo-dev", "--vcpus", "16", "--memory", "32", "--disk", "100"}, opts{routes: created})
+	eq(t, "grown exit", r.Code, 0)
+	got, _ = json.Marshal(r.Calls[0].Body)
+	eq(t, "grown body", string(got), `{"from":"monorepo-dev","resources":{"diskGb":100,"memoryMb":32768,"vcpus":16},"wait":true}`)
+	r = run(t, []string{"new", "--from", "monorepo-dev", "--disk", "100"}, opts{routes: created})
+	eq(t, "grown alone exit", r.Code, 0)
+	got, _ = json.Marshal(r.Calls[0].Body)
+	eq(t, "grown alone body", string(got), `{"from":"monorepo-dev","resources":{"diskGb":100},"wait":true}`)
+	r = run(t, []string{"new", "--type", "isolate", "--from", "snap_1", "--disk", "60"}, opts{})
+	eq(t, "isolate disk from a snapshot", r.Code, 2)
+
+	r = run(t, []string{"new", "--type", "microvm", "--pool", "ci"},
+		opts{routes: routes{"POST /v1/sandboxes": func(c call) any { return sandbox(map[string]any{"type": "microvm", "poolId": "pool_ci"}) }}})
+	eq(t, "pool exit", r.Code, 0)
+	eq(t, "pool", r.Calls[0].Body["pool"], "ci")
 }
 
 func TestDeleteNeedsYes(t *testing.T) {

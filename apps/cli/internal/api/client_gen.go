@@ -14,6 +14,24 @@ var (
 	_ io.Reader
 )
 
+// AbortFilePartsQuery is AbortFileParts's query.
+type AbortFilePartsQuery struct {
+	// The file's path: absolute, or relative to a microVM's `/home/user`. Not in or over a mount.
+	Path *string
+	// Your name for this upload, 8 to 64 letters, digits, `-` or `_`, such as a UUID: the same on each of its parts and its completion. A new one for each upload.
+	Upload *string
+}
+
+func (q *AbortFilePartsQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "path", q.Path)
+	setQuery(v, "upload", q.Upload)
+	return v
+}
+
 // DeleteBundleQuery is DeleteBundle's query.
 type DeleteBundleQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
@@ -187,6 +205,8 @@ type GetSandboxShapesQuery struct {
 	Account *string
 	// The shapes a sandbox pinned to this host (`CreateSandboxBody.host`, its ID or name) may be, from that host alone. Default: from every host the account's sandboxes may use.
 	Host *string
+	// The shapes a sandbox in this pool (`CreateSandboxBody.pool`, its ID or name) may be, from its hosts. Default: from the hosts a create naming no pool may use, in the default pools.
+	Pool *string
 }
 
 func (q *GetSandboxShapesQuery) values() url.Values {
@@ -196,6 +216,7 @@ func (q *GetSandboxShapesQuery) values() url.Values {
 	}
 	setQuery(v, "account", q.Account)
 	setQuery(v, "host", q.Host)
+	setQuery(v, "pool", q.Pool)
 	return v
 }
 
@@ -254,6 +275,21 @@ type ListAccountHostsQuery struct {
 }
 
 func (q *ListAccountHostsQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "account", q.Account)
+	return v
+}
+
+// ListAccountPoolsQuery is ListAccountPools's query.
+type ListAccountPoolsQuery struct {
+	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
+	Account *string
+}
+
+func (q *ListAccountPoolsQuery) values() url.Values {
 	v := url.Values{}
 	if q == nil {
 		return v
@@ -330,7 +366,7 @@ type ListEventsQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
 	Account   *string
 	SandboxID *string
-	// `sandbox.created`: made, before it runs. `sandbox.running`: it runs commands now, after a create, resume, fork or recovery. `sandbox.stopped`, `sandbox.paused`: it stopped (by a call, its auto-stop or its idle stop), or paused. `sandbox.error`: it entered `error`. `sandbox.degraded`, `sandbox.recovered`: its host lost and regained it; `sandbox.degraded` also when its environment's secret file or repository couldn't be set up (its reason says which), which leaves it running, and when its guest agent stops answering (its `health` `unresponsive`), with `sandbox.recovered` once it answers again. `sandbox.environments_changed`: an environment was attached to it or detached from it (`data.attached` or `data.detached`, and `data.environmentIds`, in order). `sandbox.oom_kill`: a microVM ran out of memory and its kernel killed processes (`data.oomKills` of them since its last reading); it keeps running. `sandbox.upgraded`: an isolate became a microVM with the same ID (`upgradeSandbox`, or its `autoUpgrade`): `data.from` and `data.to` the types, `data.previousState`, `data.path` (`host` when its own host made the microVM, `control-plane` when its files were moved to another host), `data.files`, `data.bytes` and `data.durationMs`. `sandbox.deleted`: erased. `snapshot.saved`, `snapshot.deleted`: a saved snapshot was made or deleted.
+	// `sandbox.created`: made, before it runs. `sandbox.running`: it runs commands now, after a create, resume, fork or recovery. `sandbox.stopped`, `sandbox.paused`: it stopped (by a call, its auto-stop or its idle stop), or paused. `sandbox.error`: it entered `error`. `sandbox.degraded`, `sandbox.recovered`: its host lost and regained it; `sandbox.degraded` also when its environment's secret file or repository couldn't be set up (its reason says which), which leaves it running, and when its guest agent stops answering (its `health` `unresponsive`), with `sandbox.recovered` once it answers again. `sandbox.environments_changed`: an environment was attached to it or detached from it (`data.attached` or `data.detached`, and `data.environmentIds`, in order). `sandbox.git_signed`, `sandbox.git_sign_refused`: the host signed or refused a Git commit/tag object for the sandbox (`data.format`, `data.keyId`, `data.fingerprint`, `data.objectType`, `data.committer`, `data.object`, `data.reason`). `sandbox.oom_kill`: a microVM ran out of memory and its kernel killed processes (`data.oomKills` of them since its last reading); it keeps running. `sandbox.upgraded`: an isolate became a microVM with the same ID (`upgradeSandbox`, or its `autoUpgrade`): `data.from` and `data.to` the types, `data.previousState`, `data.path` (`host` when its own host made the microVM, `control-plane` when its files were moved to another host), `data.files`, `data.bytes` and `data.durationMs`. `sandbox.lost`: its host stayed disconnected past the deployment's deadline, so it moved to `lost` (`data.previousState`, and `data.reason`); it can only be deleted now. `sandbox.recreated`: its host was lost, and it was made again on another host in its pool (its `onHostLost` `recreate`), from the saved snapshot `snapshotId` names (`data.previousState`, the state it was lost in). `sandbox.deleted`: erased. `snapshot.saved`, `snapshot.deleted`: a saved snapshot was made or deleted.
 	Type  *EventType
 	Since *int64
 	// At most this many; default 50.
@@ -408,7 +444,7 @@ func (q *ListSandboxProcessesQuery) values() url.Values {
 type ListSandboxesQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
 	Account *string
-	// `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `deleting`, `deleted`: erased for good, with its snapshots.
+	// `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.
 	State *SandboxState
 	// Include stopped, paused and errored sandboxes. Default: only active ones.
 	All *bool
@@ -487,6 +523,21 @@ func (q *ListSnapshotsQuery) values() url.Values {
 	return v
 }
 
+// ListStickyDisksQuery is ListStickyDisks's query.
+type ListStickyDisksQuery struct {
+	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
+	Account *string
+}
+
+func (q *ListStickyDisksQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "account", q.Account)
+	return v
+}
+
 // ListTemplatesQuery is ListTemplates's query.
 type ListTemplatesQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
@@ -535,6 +586,29 @@ func (q *ListWebhooksQuery) values() url.Values {
 		return v
 	}
 	setQuery(v, "account", q.Account)
+	return v
+}
+
+// ReadCommandOutputQuery is ReadCommandOutput's query.
+type ReadCommandOutputQuery struct {
+	// One of a command's output streams. Reading, `stdout` is the default.
+	Stream   *CommandStream
+	Encoding *FileEncoding
+	// Read from this byte (default 0).
+	Offset *int64
+	// Read at most this many bytes: default, and at most, 1 MiB (1048576).
+	Length *int64
+}
+
+func (q *ReadCommandOutputQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "stream", q.Stream)
+	setQuery(v, "encoding", q.Encoding)
+	setQuery(v, "offset", q.Offset)
+	setQuery(v, "length", q.Length)
 	return v
 }
 
@@ -606,6 +680,27 @@ func (q *WatchEventsQuery) values() url.Values {
 		return v
 	}
 	setQuery(v, "account", q.Account)
+	return v
+}
+
+// WriteFilePartQuery is WriteFilePart's query.
+type WriteFilePartQuery struct {
+	// The file's path: absolute, or relative to a microVM's `/home/user`. Not in or over a mount.
+	Path *string
+	// Your name for this upload, 8 to 64 letters, digits, `-` or `_`, such as a UUID: the same on each of its parts and its completion. A new one for each upload.
+	Upload *string
+	// The byte of the file this part starts at.
+	Offset *int64
+}
+
+func (q *WriteFilePartQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "path", q.Path)
+	setQuery(v, "upload", q.Upload)
+	setQuery(v, "offset", q.Offset)
 	return v
 }
 
@@ -714,6 +809,24 @@ func (c *Client) GetAccountUsage(ctx context.Context, accountID string, query *G
 	return &out, nil
 }
 
+// GetGrantKeys GET /admin/grant-key: Get the grant keys. The Ed25519 key the control plane signs hosts' fetch grants with, made on first use; the key a rotation made, until it begins signing; and the keys rotated out that hosts still accept. Only public keys: private keys are kept sealed and never shown. `not_supported` when the deployment has no grant key: sticky disks are off, or there is no secrets key (`KANTEL_SECRETS_KEY`) to keep one. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) GetGrantKeys(ctx context.Context, opts ...CallOption) (*GrantKeys, error) {
+	var out GrantKeys
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/admin/grant-key", Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RotateGrantKey POST /admin/grant-key/rotate: Rotate the grant key. Makes a new grant key and sends connected hosts their welcome again with it (`next`). It signs grants from 3 minutes on, once every connected host has it, and the key it replaces is still accepted for 16 minutes after that, a grant's lifetime and a minute, so fetches under way finish. Hosts too old to hold more than one key take the new one when it begins signing, and fetch again with a new grant one the old key signed. Each call rotates again: a key published and not yet signing is replaced. `not_supported` when the deployment has no grant key: sticky disks are off, or there is no secrets key (`KANTEL_SECRETS_KEY`) to keep one. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) RotateGrantKey(ctx context.Context, opts ...CallOption) (*GrantKeys, error) {
+	var out GrantKeys
+	if err := c.Do(ctx, Call{Method: "POST", Path: "/admin/grant-key/rotate", Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListHosts GET /admin/hosts: List hosts. Every host that has joined, revoked ones included. A deployment super-admin only (a key needs `hosts:admin`).
 func (c *Client) ListHosts(ctx context.Context, opts ...CallOption) (*HostList, error) {
 	var out HostList
@@ -768,13 +881,41 @@ func (c *Client) GetHost(ctx context.Context, hostID string, opts ...CallOption)
 	return &out, nil
 }
 
-// UpdateHost PATCH /admin/hosts/{hostId}: Change a host. Renames it, replaces its labels, drains it, or sets its limit on each account's saved snapshots. A deployment super-admin only (a key needs `hosts:admin`).
+// UpdateHost PATCH /admin/hosts/{hostId}: Change a host. Renames it, replaces its labels, drains it, moves it to another pool (a drained host with no sandboxes), or sets its limit on each account's saved snapshots. A deployment super-admin only (a key needs `hosts:admin`).
 func (c *Client) UpdateHost(ctx context.Context, hostID string, body UpdateHostBody, opts ...CallOption) (*Host, error) {
 	var out Host
 	if err := c.Do(ctx, Call{Method: "PATCH", Path: fmt.Sprintf("/admin/hosts/%s", url.PathEscape(hostID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// GetHostEvacuation GET /admin/hosts/{hostId}/evacuation: Get a host's evacuation. How far its last evacuation has got: each sandbox's state, where it went, and why one was skipped or failed. `not_found` when it has had none. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) GetHostEvacuation(ctx context.Context, hostID string, opts ...CallOption) (*HostEvacuation, error) {
+	var out HostEvacuation
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/admin/hosts/%s/evacuation", url.PathEscape(hostID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StartHostEvacuation POST /admin/hosts/{hostId}/evacuation: Move every sandbox off a host. It drains the host first, where it isn't draining yet, then moves each running, stopped and paused sandbox on it to another host in its pool, two at a time, each as `POST /sandboxes/{sandboxId}/move` does by default: its memory kept where the hosts' CPU and runtime match, restarted otherwise. A stopped sandbox boots on its new host, as a moved one does. Those that can't move (an isolate, one kept to its host by its create, one in error, one no other host in its pool can take) are skipped with the reason; a move that fails leaves its sandbox where it was, with the reason. It carries on across a control plane restart. Undrain the host to stop it: a move under way finishes. Asked again while one is running, it answers that one; after one has ended, it begins again with the sandboxes still there. `conflict` when the host is revoked, `unavailable` while it isn't connected, `not_supported` where the deployment's hosts don't move sandboxes. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) StartHostEvacuation(ctx context.Context, hostID string, opts ...CallOption) (*HostEvacuation, error) {
+	var out HostEvacuation
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/admin/hosts/%s/evacuation", url.PathEscape(hostID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FetchHostSnapshot POST /admin/hosts/{hostId}/snapshot-fetches: Fetch a saved snapshot onto a host. Has the host fetch a copy of a saved snapshot from the hosts in its pool that hold it, over the pool's mesh (its pool needs sync on). The host first makes sure it has the root image the snapshot's disk is a layer over (the host image version, downloaded from its release, or the template's root filesystem, fetched from a peer), then fetches the disk, and the memory too only when its CPU and runtime match the ones the snapshot was made on; otherwise its copy boots on its disk. It lists the snapshot among its holdings once it has it. Answers once the fetch has started. `not_found` for a snapshot that isn't a saved one, or one the host may not hold (another account's, or of another pool); `conflict` when no other host in its pool holds it, or the host is revoked; `not_supported` when the host doesn't fetch snapshots from its peers (an older kantel-host) or the deployment can't sign fetch grants; `unavailable` while it's away. Experimental. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) FetchHostSnapshot(ctx context.Context, hostID string, body FetchHostSnapshotBody, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/admin/hosts/%s/snapshot-fetches", url.PathEscape(hostID)), Query: nil, Body: body}, opts...)
+}
+
+// FetchHostStickyDisk POST /admin/hosts/{hostId}/sticky-disk-fetches: Fetch a sticky disk version onto a host. Has the host fetch a version of a sticky disk from the hosts in its pool that hold it, over the pool's mesh (its pool needs sync on). The host moves only the blocks that differ from the newest version of the disk it holds, and lists the version among its sticky disks once it has it. Answers once the fetch has started. `not_found` for a disk or version the catalogue doesn't have, or one the host may not hold (another account's, or a disk of another pool); `conflict` when no other host in its pool holds it, or the host is revoked; `not_supported` when the host doesn't fetch from its peers (an older kantel-host) or the deployment can't sign fetch grants; `unavailable` while it's away. Experimental. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) FetchHostStickyDisk(ctx context.Context, hostID string, body FetchHostStickyDiskBody, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/admin/hosts/%s/sticky-disk-fetches", url.PathEscape(hostID)), Query: nil, Body: body}, opts...)
 }
 
 // UpdateHostAgent POST /admin/hosts/{hostId}/update: Update a host's agent. Asks the host to update its host agent to `latestVersion`, which it does when `updateAvailable` says so: it fetches that release's `kantel-host`, checks it against the release's `SHA256SUMS` and restarts into it. Its sandboxes keep running, but connections to them through Kantel (SSH, terminals, ports) drop for the few seconds it takes to connect again. Answers once the host has the new binary, with `updating` set until it connects on it. `conflict` when it's revoked or already up to date, `unavailable` when it isn't connected or the latest release can't be read, and `not_supported` when the host refuses. A deployment super-admin only (a key needs `hosts:admin`).
@@ -790,6 +931,38 @@ func (c *Client) UpdateHostAgent(ctx context.Context, hostID string, opts ...Cal
 func (c *Client) GetHostUsage(ctx context.Context, hostID string, query *GetHostUsageQuery, opts ...CallOption) (*HostUsage, error) {
 	var out HostUsage
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/admin/hosts/%s/usage", url.PathEscape(hostID)), Query: query.values(), Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListPools GET /admin/pools: List the deployment's pools. The pools the deployment's shared hosts are in, the default first made if there is none yet. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) ListPools(ctx context.Context, opts ...CallOption) (*PoolList, error) {
+	var out PoolList
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/admin/pools", Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreatePool POST /admin/pools: Make a pool of shared hosts. An empty pool, for join tokens and moves to put shared hosts in. `conflict` when the name is taken. A host is moved between pools with `pool` on a host's change, once it is drained and has no sandboxes. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) CreatePool(ctx context.Context, body CreatePoolBody, opts ...CallOption) (*Pool, error) {
+	var out Pool
+	if err := c.Do(ctx, Call{Method: "POST", Path: "/admin/pools", Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeletePool DELETE /admin/pools/{poolId}: Delete a pool of shared hosts. Only an empty pool that isn't the default: `conflict` while a host is in it. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) DeletePool(ctx context.Context, poolID string, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/admin/pools/%s", url.PathEscape(poolID)), Query: nil}, opts...)
+}
+
+// UpdatePool PATCH /admin/pools/{poolId}: Change a pool of shared hosts. Renames it, or makes it the deployment's default pool. A deployment super-admin only (a key needs `hosts:admin`).
+func (c *Client) UpdatePool(ctx context.Context, poolID string, body UpdatePoolBody, opts ...CallOption) (*Pool, error) {
+	var out Pool
+	if err := c.Do(ctx, Call{Method: "PATCH", Path: fmt.Sprintf("/admin/pools/%s", url.PathEscape(poolID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -912,7 +1085,7 @@ func (c *Client) ListBucketSources(ctx context.Context, query *ListBucketSources
 	return &out, nil
 }
 
-// CreateBucketSource POST /bucket-sources: Create a bucket source. A bucket the account's sandboxes may mount prefixes of (`mounts` on create), with the credentials that read it. The credentials are kept encrypted and never shown again; only the host of a sandbox that mounts the bucket is given them, and never the sandbox. Credentials need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
+// CreateBucketSource POST /bucket-sources: Create a bucket source. A bucket the account's sandboxes may mount prefixes or manifests of (`mounts` on create), with the credentials that read it. The credentials are kept encrypted and never shown again; only the host of a sandbox that mounts the bucket is given them, and never the sandbox. Credentials need the deployment's secrets key (`not_supported` without one). A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
 func (c *Client) CreateBucketSource(ctx context.Context, body CreateBucketSourceBody, opts ...CallOption) (*BucketSource, error) {
 	var out BucketSource
 	if err := c.Do(ctx, Call{Method: "POST", Path: "/bucket-sources", Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
@@ -930,6 +1103,15 @@ func (c *Client) DeleteBucketSource(ctx context.Context, bucketSourceID string, 
 func (c *Client) GetBucketSource(ctx context.Context, bucketSourceID string, opts ...CallOption) (*BucketSource, error) {
 	var out BucketSource
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/bucket-sources/%s", url.PathEscape(bucketSourceID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetBucketSourceCredentials PUT /bucket-sources/{bucketSourceId}/credentials: Replace a bucket source's credentials. Replaces the credentials that read the bucket, such as a short-lived token before it expires: hosts take the new ones the next time they ask for the source, which is within ten minutes, and from a minute before the old ones' `expiresAt`. Files already read stay in the host's cache. Credentials already past their `expiresAt` are `invalid`, and an access token is for a `gcs` source only. Needs the deployment's secrets key (`not_supported` without one). A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
+func (c *Client) SetBucketSourceCredentials(ctx context.Context, bucketSourceID string, body SetBucketSourceCredentialsBody, opts ...CallOption) (*BucketSource, error) {
+	var out BucketSource
+	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/bucket-sources/%s/credentials", url.PathEscape(bucketSourceID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1026,6 +1208,24 @@ func (c *Client) SetEnvironmentFile(ctx context.Context, environmentID string, b
 	return &out, nil
 }
 
+// DeleteEnvironmentGitSigning DELETE /environments/{environmentId}/git-signing: Remove an environment's host-side Git signing key. Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`.
+func (c *Client) DeleteEnvironmentGitSigning(ctx context.Context, environmentID string, opts ...CallOption) (*Environment, error) {
+	var out Environment
+	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/environments/%s/git-signing", url.PathEscape(environmentID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetEnvironmentGitSigning PUT /environments/{environmentId}/git-signing: Set an environment's host-side Git signing key. Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host. The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key. Needs the deployment's secrets key (`not_supported` without one). Running sandboxes made from it pick the change up at once. A key needs `account:admin`.
+func (c *Client) SetEnvironmentGitSigning(ctx context.Context, environmentID string, body SetEnvironmentGitSigningBody, opts ...CallOption) (*Environment, error) {
+	var out Environment
+	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/environments/%s/git-signing", url.PathEscape(environmentID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PutEnvironmentGrants PUT /environments/{environmentId}/grants: Set an environment's egress grants. Replaces them. Running sandboxes made from it pick the change up at once. A key needs `account:admin`.
 func (c *Client) PutEnvironmentGrants(ctx context.Context, environmentID string, body PutEgressGrantsBody, opts ...CallOption) (*Environment, error) {
 	var out Environment
@@ -1112,7 +1312,7 @@ func (c *Client) UpdateGithubRunners(ctx context.Context, githubRunnersID string
 	return &out, nil
 }
 
-// ListGithubRunnerJobs GET /github-runners/{githubRunnersId}/jobs: List a GitHub runner integration's jobs. The jobs its webhook told it of, newest first, and why any still waits. A key needs `account:admin`.
+// ListGithubRunnerJobs GET /github-runners/{githubRunnersId}/jobs: List a GitHub runner integration's jobs. The jobs it knows of (those its webhook told it of, and those it found queued on GitHub when it compared queues), newest first, and why any still waits. A key needs `account:admin`.
 func (c *Client) ListGithubRunnerJobs(ctx context.Context, githubRunnersID string, opts ...CallOption) (*GithubRunnerJobList, error) {
 	var out GithubRunnerJobList
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/github-runners/%s/jobs", url.PathEscape(githubRunnersID)), Query: nil, Out: &out}, opts...); err != nil {
@@ -1157,10 +1357,28 @@ func (c *Client) GetAccountHost(ctx context.Context, hostID string, opts ...Call
 	return &out, nil
 }
 
-// UpdateAccountHost PATCH /hosts/{hostId}: Change one of an account's hosts. Renames it, replaces its labels, drains it, or sets its limit on each account's saved snapshots. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+// UpdateAccountHost PATCH /hosts/{hostId}: Change one of an account's hosts. Renames it, replaces its labels, drains it, moves it to another pool (a drained host with no sandboxes), or sets its limit on each account's saved snapshots. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
 func (c *Client) UpdateAccountHost(ctx context.Context, hostID string, body UpdateHostBody, opts ...CallOption) (*Host, error) {
 	var out Host
 	if err := c.Do(ctx, Call{Method: "PATCH", Path: fmt.Sprintf("/hosts/%s", url.PathEscape(hostID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetAccountHostEvacuation GET /hosts/{hostId}/evacuation: Get the evacuation of one of an account's hosts. How far its last evacuation has got: each sandbox's state, where it went, and why one was skipped or failed. `not_found` when it has had none. A key needs `account:read`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+func (c *Client) GetAccountHostEvacuation(ctx context.Context, hostID string, opts ...CallOption) (*HostEvacuation, error) {
+	var out HostEvacuation
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/hosts/%s/evacuation", url.PathEscape(hostID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StartAccountHostEvacuation POST /hosts/{hostId}/evacuation: Move every sandbox off one of an account's hosts. It drains the host first, where it isn't draining yet, then moves each running, stopped and paused sandbox on it to another host in its pool, two at a time, each as `POST /sandboxes/{sandboxId}/move` does by default: its memory kept where the hosts' CPU and runtime match, restarted otherwise. A stopped sandbox boots on its new host, as a moved one does. Those that can't move (an isolate, one kept to its host by its create, one in error, one no other host in its pool can take) are skipped with the reason; a move that fails leaves its sandbox where it was, with the reason. It carries on across a control plane restart. Undrain the host to stop it: a move under way finishes. Asked again while one is running, it answers that one; after one has ended, it begins again with the sandboxes still there. `conflict` when the host is revoked, `unavailable` while it isn't connected, `not_supported` where the deployment's hosts don't move sandboxes. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+func (c *Client) StartAccountHostEvacuation(ctx context.Context, hostID string, opts ...CallOption) (*HostEvacuation, error) {
+	var out HostEvacuation
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/hosts/%s/evacuation", url.PathEscape(hostID)), Query: nil, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1206,6 +1424,38 @@ func (c *Client) CreatePersonalToken(ctx context.Context, body CreatePersonalTok
 func (c *Client) RevokePersonalToken(ctx context.Context, tokenID string, opts ...CallOption) (*PersonalToken, error) {
 	var out PersonalToken
 	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/personal-tokens/%s", url.PathEscape(tokenID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListAccountPools GET /pools: List an account's pools. The pools the account's own hosts are in, the default first made if there is none yet. A key needs `account:read`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+func (c *Client) ListAccountPools(ctx context.Context, query *ListAccountPoolsQuery, opts ...CallOption) (*PoolList, error) {
+	var out PoolList
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/pools", Query: query.values(), Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateAccountPool POST /pools: Make a pool of an account's hosts. An empty pool, for join tokens and moves to put the account's hosts in. `conflict` when the account has a pool of that name. A host is moved between pools with `pool` on a host's change, once it is drained and has no sandboxes. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+func (c *Client) CreateAccountPool(ctx context.Context, body CreateAccountPoolBody, opts ...CallOption) (*Pool, error) {
+	var out Pool
+	if err := c.Do(ctx, Call{Method: "POST", Path: "/pools", Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteAccountPool DELETE /pools/{poolId}: Delete one of an account's pools. Only an empty pool that isn't the default: `conflict` while a host is in it. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+func (c *Client) DeleteAccountPool(ctx context.Context, poolID string, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/pools/%s", url.PathEscape(poolID)), Query: nil}, opts...)
+}
+
+// UpdateAccountPool PATCH /pools/{poolId}: Change one of an account's pools. Renames it, or makes it the account's default pool. A name is looked for in the caller's own account (its personal account, or an API key's). A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`).
+func (c *Client) UpdateAccountPool(ctx context.Context, poolID string, body UpdatePoolBody, opts ...CallOption) (*Pool, error) {
+	var out Pool
+	if err := c.Do(ctx, Call{Method: "PATCH", Path: fmt.Sprintf("/pools/%s", url.PathEscape(poolID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1265,7 +1515,7 @@ func (c *Client) CreateSandbox(ctx context.Context, body CreateSandboxBody, opts
 	return &out, nil
 }
 
-// DeleteSandbox DELETE /sandboxes/{sandboxId}: Delete a sandbox permanently. Erases it and its automatic snapshots for good; saved snapshots of it stay. It can't be undone. A key needs `sandboxes:delete`.
+// DeleteSandbox DELETE /sandboxes/{sandboxId}: Delete a sandbox permanently. Erases it and its automatic snapshots for good; saved snapshots of it stay. It can't be undone. One on an account's own host is deleted there, even after the host has lost track of it (its earlier delete's answer lost): while that host is offline the delete is refused (`unavailable`) and the sandbox is kept, and once the host is revoked the sandbox is written off. A key needs `sandboxes:delete`.
 func (c *Client) DeleteSandbox(ctx context.Context, sandboxID string, opts ...CallOption) (*Sandbox, error) {
 	var out Sandbox
 	if err := c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/sandboxes/%s", url.PathEscape(sandboxID)), Query: nil, Idempotent: true, Out: &out}, opts...); err != nil {
@@ -1332,6 +1582,15 @@ func (c *Client) KillCommand(ctx context.Context, sandboxID string, commandID st
 func (c *Client) GetCommand(ctx context.Context, sandboxID string, commandID string, opts ...CallOption) (*Command, error) {
 	var out Command
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/commands/%s", url.PathEscape(sandboxID), url.PathEscape(commandID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReadCommandOutput GET /sandboxes/{sandboxId}/commands/{commandId}/output: Read a command's output. Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a `SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8). Elsewhere it reads what the command holds: its first 1 MiB. A key needs `exec`.
+func (c *Client) ReadCommandOutput(ctx context.Context, sandboxID string, commandID string, query *ReadCommandOutputQuery, opts ...CallOption) (*CommandOutput, error) {
+	var out CommandOutput
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/commands/%s/output", url.PathEscape(sandboxID), url.PathEscape(commandID)), Query: query.values(), Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1432,6 +1691,29 @@ func (c *Client) ListFiles(ctx context.Context, sandboxID string, query *ListFil
 	return &out, nil
 }
 
+// AbortFileParts DELETE /sandboxes/{sandboxId}/files/parts: Abort a file written in parts. Discards an upload's parts. What is at `path` is untouched. An upload that isn't known is fine too. A key needs `files`.
+func (c *Client) AbortFileParts(ctx context.Context, sandboxID string, query *AbortFilePartsQuery, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/sandboxes/%s/files/parts", url.PathEscape(sandboxID)), Query: query.values()}, opts...)
+}
+
+// WriteFilePart PUT /sandboxes/{sandboxId}/files/parts: Write a part of a file. A file goes up in parts, in any order and at once if you like, each the raw bytes from its `offset`, under an `upload` ID of yours; then one completion with its size and SHA-256. Nothing is at `path` until the completion has checked both, and then the file replaces what was there in one step. microVMs only. A part is the request's raw body, at most 64 MiB (67108864 bytes); the file is at most 64 GiB, and no more than the sandbox's disk has free (`exhausted`). Sending a part again writes it again. The parts are kept beside the file, on the sandbox's disk, until the upload is completed or aborted; an upload with no part for an hour, and every upload of a sandbox that stops without its memory, is discarded. A key needs `files`.
+func (c *Client) WriteFilePart(ctx context.Context, sandboxID string, query *WriteFilePartQuery, body io.Reader, contentType string, opts ...CallOption) (*FilePart, error) {
+	var out FilePart
+	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/sandboxes/%s/files/parts", url.PathEscape(sandboxID)), Query: query.values(), Raw: body, ContentType: contentType, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CompleteFileParts POST /sandboxes/{sandboxId}/files/parts/complete: Complete a file written in parts. Checks that the parts written come to `size` bytes with the SHA-256 `sha256`, then moves the file into place with `mode` (default `0644`), owned by the sandbox's user, replacing what was at `path`. A check that fails is `invalid`, and the upload is discarded with nothing at `path`: send it again under a new `upload` ID. Completing again answers as the first time while `path` still has that size and SHA-256, so a lost answer can be asked for again; an upload that isn't known is `conflict`. A key needs `files`.
+func (c *Client) CompleteFileParts(ctx context.Context, sandboxID string, body CompleteFilePartsBody, opts ...CallOption) (*FileEntry, error) {
+	var out FileEntry
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/files/parts/complete", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreateUploadURL POST /sandboxes/{sandboxId}/files/upload-url: Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A key needs `files`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
 func (c *Client) CreateUploadURL(ctx context.Context, sandboxID string, body FileURLBody, opts ...CallOption) (*FileURL, error) {
 	var out FileURL
@@ -1459,10 +1741,28 @@ func (c *Client) PutSandboxGrants(ctx context.Context, sandboxID string, body Pu
 	return &out, nil
 }
 
-// RefreshSandboxMounts POST /sandboxes/{sandboxId}/mounts/refresh: Bring a sandbox's bucket mounts up to date. Lists each bucket mount's prefix again (just the one at `path` with it) and answers once the sandbox shows that listing: anything in the bucket before the call is there for the next file the sandbox opens, and anything deleted is gone. Call it after changing a bucket a sandbox mounts, such as publishing a new version of a skill, before the sandbox uses it. A file already open keeps reading the version it opened. Each `listedAt` is when the listing began. A listing that fails, or a sandbox that doesn't take it, is `unavailable`, naming the mount: the mount carries on with what it showed before. A bundle at `path` is `invalid` (it never changes: mount another digest), and a `path` with no mount `not_found`. A sandbox that is starting is waited for; one that is stopped or paused is `conflict`: resume it first. A sandbox with no bucket mounts answers no items. A key needs `sandboxes:write`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
+// RefreshSandboxMounts POST /sandboxes/{sandboxId}/mounts/refresh: Bring a sandbox's bucket mounts up to date. Lists each bucket mount's prefix again (just the one at `path` with it) and answers once the sandbox shows that listing: anything in the bucket before the call is there for the next file the sandbox opens, and anything deleted is gone. Call it after changing a bucket a sandbox mounts, such as publishing a new version of a skill, before the sandbox uses it. A file already open keeps reading the version it opened. Each `listedAt` is when the listing began. A listing that fails, or a sandbox that doesn't take it, is `unavailable`, naming the mount: the mount carries on with what it showed before. A bundle or manifest mount at `path` is `invalid` (it never changes: mount another digest or manifest), and a `path` with no mount `not_found`. A sandbox that is starting is waited for; one that is stopped or paused is `conflict`: resume it first. A sandbox with no bucket mounts answers no items. A key needs `sandboxes:write`. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
 func (c *Client) RefreshSandboxMounts(ctx context.Context, sandboxID string, body RefreshMountsBody, opts ...CallOption) (*RefreshedMountList, error) {
 	var out RefreshedMountList
 	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/mounts/refresh", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlanSandboxMove GET /sandboxes/{sandboxId}/move: Plan a sandbox's move. A move's dry run: moves nothing, and answers each host in its pool a move may take it to now (as the scheduler would place it, room and all), whether a move there keeps its memory (both hosts' CPU and runtime match) or restarts it, and why, and the pause expected where it keeps it: its memory (a running sandbox's resident memory, a paused one's memory file) over the rate the hosts last measured their link at, else 1 Gbit/s. Refused as a move would be when it can't move. A key needs `sandboxes:write`.
+func (c *Client) PlanSandboxMove(ctx context.Context, sandboxID string, opts ...CallOption) (*SandboxMovePlan, error) {
+	var out SandboxMovePlan
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/move", url.PathEscape(sandboxID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MoveSandbox POST /sandboxes/{sandboxId}/move: Move a sandbox to another host. Moves a microVM to another host in its pool, with the same ID, name, settings and URLs: its disk and its sticky disks' copies (their uncommitted writes too) are copied to that host, it is started there, and only then is it placed there and its copy on the old host deleted. It never leaves its pool. A running or paused one keeps its memory (`keepMemory`, default true) where both hosts' CPU and runtime match: a running one is copied as it runs, then stopped keeping its memory, what it wrote since and its memory are copied, and it is restored there, its programs carrying on after a pause of about its memory's copy. Between hosts that don't match, or with `keepMemory` `false`, it restarts: it is copied as it runs, stopped (its processes end), what it wrote since is copied, and it boots on the new host, unavailable for seconds rather than for the whole copy; its `move` says why before anything is copied (`restartReason`), and its `moved` after; `GET /sandboxes/{sandboxId}/move` says beforehand, for each host it may move to, whether its memory is kept there and the pause expected. `hostId` picks the host; else the scheduler does, among the pool's hosts that can take it, one that keeps its memory first. While it moves its `state` is `moving`, and `move` says how far. Answers once it runs on the new host (unless `wait` is `false`). If it can't be moved, the call fails and it is left where it was: a running sandbox that was stopped for the move is started there again (from its memory, where the move kept it). Its automatic snapshots from before stay on the old host. A key needs `sandboxes:write`.
+func (c *Client) MoveSandbox(ctx context.Context, sandboxID string, body MoveSandboxBody, opts ...CallOption) (*Sandbox, error) {
+	var out Sandbox
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/move", url.PathEscape(sandboxID)), Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1554,6 +1854,15 @@ func (c *Client) StartSandbox(ctx context.Context, sandboxID string, body Resume
 	return &out, nil
 }
 
+// CommitStickyDisk POST /sandboxes/{sandboxId}/sticky-disks/{stickyDiskId}/commit: Commit a sandbox's copy of a sticky disk. Makes the sandbox's copy, as it is now, the disk's next version: later sandboxes on its host start from it. The sandbox must be running; its filesystem is frozen for the moment the copy takes. Commit only from sandboxes you trust: every later sandbox reads what this one wrote. A key needs `snapshots:write`.
+func (c *Client) CommitStickyDisk(ctx context.Context, sandboxID string, stickyDiskID string, opts ...CallOption) (*StickyDiskVersion, error) {
+	var out StickyDiskVersion
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/sticky-disks/%s/commit", url.PathEscape(sandboxID), url.PathEscape(stickyDiskID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // StopSandbox POST /sandboxes/{sandboxId}/stop: Stop or pause a sandbox. Saves its disk as a snapshot and lets the machine go; running programs end. With `keepMemory`, pauses it instead, keeping its memory too (microVMs only; `not_supported` on an isolate). A stopped sandbox costs nothing to run. A key needs `sandboxes:write`.
 func (c *Client) StopSandbox(ctx context.Context, sandboxID string, body StopSandboxBody, opts ...CallOption) (*Sandbox, error) {
 	var out Sandbox
@@ -1635,6 +1944,38 @@ func (c *Client) ReadSnapshotFile(ctx context.Context, snapshotID string, query 
 func (c *Client) ListSnapshotFiles(ctx context.Context, snapshotID string, query *ListSnapshotFilesQuery, opts ...CallOption) (*FileList, error) {
 	var out FileList
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/snapshots/%s/files", url.PathEscape(snapshotID)), Query: query.values(), Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListStickyDisks GET /sticky-disks: List sticky disks. `not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`). A key needs `account:read`.
+func (c *Client) ListStickyDisks(ctx context.Context, query *ListStickyDisksQuery, opts ...CallOption) (*StickyDiskList, error) {
+	var out StickyDiskList
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/sticky-disks", Query: query.values(), Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateStickyDisk POST /sticky-disks: Create a sticky disk. An empty disk until its first commit. Attach it to a microVM with `stickyDisks` in a create. `not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`). A key needs `account:admin`.
+func (c *Client) CreateStickyDisk(ctx context.Context, body CreateStickyDiskBody, opts ...CallOption) (*StickyDisk, error) {
+	var out StickyDisk
+	if err := c.Do(ctx, Call{Method: "POST", Path: "/sticky-disks", Query: nil, Body: body, Idempotent: true, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteStickyDisk DELETE /sticky-disks/{stickyDiskId}: Delete a sticky disk. Its versions go from every host. Sandboxes with a copy keep it until they are deleted. A key needs `account:admin`.
+func (c *Client) DeleteStickyDisk(ctx context.Context, stickyDiskID string, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/sticky-disks/%s", url.PathEscape(stickyDiskID)), Query: nil}, opts...)
+}
+
+// GetStickyDisk GET /sticky-disks/{stickyDiskId}: Get a sticky disk. With its newest versions. A key needs `account:read`.
+func (c *Client) GetStickyDisk(ctx context.Context, stickyDiskID string, opts ...CallOption) (*StickyDisk, error) {
+	var out StickyDisk
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sticky-disks/%s", url.PathEscape(stickyDiskID)), Query: nil, Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil

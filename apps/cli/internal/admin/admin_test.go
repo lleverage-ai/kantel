@@ -153,6 +153,31 @@ func TestComputeEnableAndApply(t *testing.T) {
 	contains(t, "failed", failed.Err, "the stack didn't start")
 }
 
+// With a Postgres of the operator's own, every docker compose call takes external-postgres.yaml too, as the installer
+// does, so the bundled Postgres doesn't start; the URL is a secret.
+func TestExternalPostgres(t *testing.T) {
+	tt := newTester(t)
+	dir := filepath.Join(tt.home, ".kantel", "src", "deploy", "compose")
+	base := "compose -f " + filepath.Join(dir, "compose.yaml")
+	with := base + " -f " + filepath.Join(dir, "external-postgres.yaml")
+	tt.install("KANTEL_GATEWAY_PORT=58123\nKANTEL_DATABASE_URL='postgres://kantel:pa$$@db.example.com/kantel'\n")
+
+	applied := tt.run([]string{"apply"}, opts{})
+	eq(t, "exit", applied.Code, 0)
+	eq(t, "files", strings.Join(applied.Spawned[0].Args, " "), with+" up -d --wait")
+
+	list := tt.run([]string{"config", "list"}, opts{})
+	contains(t, "list", list.Out, "KANTEL_DATABASE_URL")
+	lacks(t, "list", list.Out, "pa$$")
+
+	// Set in the environment only, as Compose reads it first.
+	tt.install("KANTEL_GATEWAY_PORT=58123\n")
+	bare := tt.run([]string{"apply"}, opts{})
+	eq(t, "bundled", strings.Join(bare.Spawned[0].Args, " "), base+" up -d --wait")
+	fromEnv := tt.run([]string{"apply"}, opts{env: cli.Env{"KANTEL_DATABASE_URL": "postgres://db/kantel"}})
+	eq(t, "from env", strings.Join(fromEnv.Spawned[0].Args, " "), with+" up -d --wait")
+}
+
 func TestBootstrapKey(t *testing.T) {
 	tt := newTester(t)
 	tt.install(defaultEnv)
@@ -329,6 +354,135 @@ func TestHostDrainUpdateRevoke(t *testing.T) {
 	if got := out("host", "check-for-updates"); got != "checked in the last 30 seconds; latest kantel-host: 0.5.0" {
 		t.Errorf("check-for-updates: %q (%v)", got, tt.run([]string{"host", "check-for-updates"}, opts{routes: r}).Err)
 	}
+}
+
+func TestPoolsAndHostMove(t *testing.T) {
+	tt := newTester(t)
+	pool := func(id, name string, def bool, hosts int) map[string]any {
+		return map[string]any{"id": id, "name": name, "default": def, "hosts": hosts, "createdAt": 1}
+	}
+	var calls []string
+	r := routes{
+		"GET /v1/admin/pools": func(call) any {
+			return map[string]any{"items": []any{pool("pool_operator", "default", true, 2), pool("pool_ci", "ci", false, 0)}}
+		},
+		"POST /v1/admin/pools": func(c call) any {
+			calls = append(calls, "POST "+jsonOf(t, c.Body))
+			return pool("pool_ci", "ci", false, 0)
+		},
+		"PATCH /v1/admin/pools/ci": func(c call) any {
+			calls = append(calls, "PATCH "+jsonOf(t, c.Body))
+			p := pool("pool_ci", "builds", true, 0)
+			body, _ := c.Body.(map[string]any)
+			p["sync"] = body["sync"] == true
+			return p
+		},
+		"DELETE /v1/admin/pools/ci": func(c call) any {
+			calls = append(calls, "DELETE")
+			return reply{Status: 204}
+		},
+		"PATCH /v1/admin/hosts/host_6t5r4e": func(c call) any {
+			calls = append(calls, "PATCH host "+jsonOf(t, c.Body))
+			return host(map[string]any{"state": "draining", "poolId": "pool_ci"})
+		},
+		"GET /v1/admin/hosts/host_6t5r4e": func(call) any {
+			return host(map[string]any{"poolId": "pool_ci"})
+		},
+	}
+	out := func(argv ...string) string { return strings.TrimSpace(tt.run(argv, opts{routes: r}).Out) }
+	listed := out("pool", "list")
+	if !regexp.MustCompile(`pool_operator\s+default\s+yes\s+2`).MatchString(listed) {
+		t.Errorf("list: %q", listed)
+	}
+	eq(t, "add", out("pool", "add", "ci"), "pool_ci ci")
+	eq(t, "rename", out("pool", "rename", "ci", "builds"), "pool_ci builds")
+	eq(t, "default", out("pool", "default", "ci"), "pool_ci builds is the default")
+	eq(t, "sync", out("pool", "sync", "ci", "on"), "pool_ci builds syncs: its hosts join its mesh")
+	eq(t, "unsync", out("pool", "sync", "ci", "off"), "pool_ci builds doesn't sync")
+	eq(t, "rm", out("pool", "rm", "ci"), "deleted ci")
+	eq(t, "move", out("host", "move", "host_6t5r4e", "ci"), "host_6t5r4e in pool_ci draining")
+	eq(t, "calls", strings.Join(calls, ", "),
+		`POST {"name":"ci"}, PATCH {"name":"builds"}, PATCH {"default":true}, PATCH {"sync":true}, PATCH {"sync":false}, DELETE, PATCH host {"pool":"ci"}`)
+	contains(t, "info", out("host", "info", "host_6t5r4e"), "pool       pool_ci")
+
+	token := map[string]any{"id": "hjt_1", "token": "kth_secret", "expiresAt": 0, "command": "install kth_secret"}
+	added := tt.run([]string{"host", "add", "--pool", "ci"},
+		opts{routes: routes{"POST /v1/admin/hosts/join-tokens": func(call) any { return token }}})
+	eq(t, "add body", jsonOf(t, added.Calls[0].Body), `{"pool":"ci"}`)
+}
+
+func TestHostEvacuate(t *testing.T) {
+	tt := newTester(t)
+	evacuation := func(state string, moved, remaining int) map[string]any {
+		return map[string]any{
+			"hostId": "host_6t5r4e", "state": state, "startedAt": 1, "moved": moved, "remaining": remaining,
+			"skipped": 1, "failed": 0,
+			"sandboxes": []any{
+				map[string]any{"sandboxId": "sbx_1", "name": "web", "type": "microvm", "state": "moved", "hostId": "host_b",
+					"keptMemory": true},
+				map[string]any{"sandboxId": "sbx_2", "type": "microvm", "state": "skipped",
+					"reason": "It's kept to this host: its create named the host"},
+			},
+		}
+	}
+	reads := 0
+	r := routes{
+		"POST /v1/admin/hosts/host_6t5r4e/evacuation": func(call) any { return evacuation("running", 0, 1) },
+		"GET /v1/admin/hosts/host_6t5r4e/evacuation": func(call) any {
+			reads++
+			if reads < 2 {
+				return evacuation("running", 0, 1)
+			}
+			return evacuation("done", 1, 0)
+		},
+	}
+	started := tt.run([]string{"host", "evacuate", "host_6t5r4e"}, opts{routes: r})
+	eq(t, "start exit", started.Code, 0)
+	contains(t, "start", started.Out, "running: 0 moved, 1 to go, 1 skipped")
+	contains(t, "start row", started.Out, "kept to this host")
+	followed := tt.run([]string{"host", "evacuate", "host_6t5r4e", "--wait"}, opts{routes: r})
+	eq(t, "wait exit", followed.Code, 0)
+	contains(t, "wait progress", followed.Err, "kantel-admin: running: 0 moved, 1 to go, 1 skipped")
+	contains(t, "wait end", followed.Out, "done: 1 moved, 1 skipped")
+	contains(t, "wait row", followed.Out, "host_b, memory kept")
+	shown := tt.run([]string{"host", "evacuation", "host_6t5r4e"}, opts{routes: r})
+	contains(t, "show", shown.Out, "done: 1 moved, 1 skipped")
+	failing := routes{
+		"POST /v1/admin/hosts/host_6t5r4e/evacuation": func(call) any { return evacuation("failed", 0, 0) },
+	}
+	eq(t, "failed exit", tt.run([]string{"host", "evacuate", "host_6t5r4e", "--wait"}, opts{routes: failing}).Code, 1)
+}
+
+func TestGrantKey(t *testing.T) {
+	tt := newTester(t)
+	until := time.Now().Add(16 * time.Minute).UnixMilli()
+	from := time.Now().Add(3 * time.Minute).UnixMilli()
+	keys := func(retired ...any) map[string]any {
+		return map[string]any{
+			"current": map[string]any{"id": "k2", "publicKey": "NEW", "since": 1794528000000},
+			"retired": retired,
+		}
+	}
+	var calls []string
+	r := routes{
+		"GET /v1/admin/grant-key": func(call) any {
+			calls = append(calls, "GET")
+			return keys()
+		},
+		"POST /v1/admin/grant-key/rotate": func(call) any {
+			calls = append(calls, "POST")
+			rotated := keys(map[string]any{"id": "k1", "publicKey": "OLD", "until": until})
+			rotated["next"] = map[string]any{"id": "k3", "publicKey": "NEXT", "from": from}
+			return rotated
+		},
+	}
+	out := func(argv ...string) string { return strings.TrimSpace(tt.run(argv, opts{routes: r}).Out) }
+	eq(t, "show", out("grant-key", "show"), "Signing with k2 (NEW), since 2026-11-13 00:00 UTC")
+	rotated := out("grant-key", "rotate")
+	contains(t, "rotate", rotated, "Signing with k2 (NEW)")
+	contains(t, "rotate", rotated, "Signing with k3 (NEXT) from "+cli.Timestamp(from)+", in 3m: hosts accept it already")
+	contains(t, "rotate", rotated, "Still accepting k1 (OLD) until "+cli.Timestamp(until)+", in 16m")
+	eq(t, "calls", strings.Join(calls, ", "), "GET, POST")
 }
 
 func TestErrors(t *testing.T) {

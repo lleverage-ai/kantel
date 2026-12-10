@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/images"
 	"github.com/lleverage-ai/kantel/apps/host/internal/memplan"
@@ -119,6 +120,20 @@ type Config struct {
 	// only (default DefaultControlSocket; "off" serves none).
 	ControlSocket string `json:"controlSocket,omitempty"`
 
+	// MeshPort is the UDP port of the host's WireGuard mesh with the other hosts of its pool (default 51820; -1 turns
+	// the mesh off, and the host doesn't offer it). The mesh comes up only once the control plane puts the host in one,
+	// when its pool has sync on.
+	MeshPort int `json:"meshPort,omitempty"`
+	// MeshEndpoints are where the host's peers reach it besides its interface addresses: "host:port", or a host with
+	// MeshPort, such as a forwarded port or a name. Peers try them first.
+	MeshEndpoints []string `json:"meshEndpoints,omitempty"`
+	// SyncRateMbit is the most peer sync may move over the mesh, in Mbit/s, each way: what the host serves its peers, and
+	// what it fetches from them (default 0: half the link of its default route, or of 1 Gbit/s when that isn't known;
+	// -1: no limit).
+	SyncRateMbit int `json:"syncRateMbit,omitempty"`
+	// SyncFetches is how many disk versions the host fetches from its peers at once (default 2); others wait their turn.
+	SyncFetches int `json:"syncFetches,omitempty"`
+
 	// ImagePatching is the switch for versioned host images (experimental, default off): the host keeps each version
 	// of the kernel and images side by side under ImagesDir, takes new ones from the control plane's image channel,
 	// checks their signatures, and keeps every sandbox on the images it was made on until it is restarted on the
@@ -135,10 +150,41 @@ type Config struct {
 	// ImageKey is a cosign public key to check signatures with instead of the identity (an install that builds and
 	// signs its own images).
 	ImageKey string `json:"imageKey,omitempty"`
+	// ImageSource, with image patching on, is a private source of host images the host follows instead of the
+	// control plane's image channel (experimental; unset: off). See ImageSourceConfig.
+	ImageSource *ImageSourceConfig `json:"imageSource,omitempty"`
 	// Cosign is the cosign binary signatures are checked with (default Root/bin/cosign, fetched at start).
 	Cosign string `json:"cosign,omitempty"`
 	// ImagesDir holds the versioned images (default Root/images).
 	ImagesDir string `json:"imagesDir,omitempty"`
+}
+
+// ImageSourceConfig is a private source of host images (images.Source): images Kantel doesn't publish, such as a
+// sandbox image with Chrome for Testing, for the operator's own hosts. Its versions are checked like the channel's:
+// the manifest's signature (against ImageKey, for images the operator signs), every file's digest, then one rename
+// makes the version current for new sandboxes, and every sandbox stays on the version it was made on.
+type ImageSourceConfig struct {
+	// Type is "http" (the default: a directory, local or over HTTPS, with channel.json naming the version) or
+	// "github-release" (a repository's API URL: its latest release is the version).
+	Type string `json:"type,omitempty"`
+	URL  string `json:"url"`
+	// HeadersFile holds the headers every request to URL's origin carries (`Name: value` lines), such as
+	// `Authorization: Bearer …` or a Cloudflare Access service token. Only its owner may read it (mode 600 or 400), and it must belong to the user the
+	// host runs as; otherwise the source isn't followed. Its values are never logged.
+	HeadersFile string `json:"headersFile,omitempty"`
+	// IntervalMinutes is how often the host asks the source for its version (default 60, at least 5).
+	IntervalMinutes int `json:"intervalMinutes,omitempty"`
+}
+
+// interval is how often the source is checked.
+func (c ImageSourceConfig) interval() time.Duration {
+	switch {
+	case c.IntervalMinutes == 0:
+		return time.Hour
+	case c.IntervalMinutes < 5:
+		return 5 * time.Minute
+	}
+	return time.Duration(c.IntervalMinutes) * time.Minute
 }
 
 // MicroVMConfig is the microVM tier's template settings.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
 	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
@@ -33,6 +34,8 @@ type fakeTemplateTier struct {
 	held map[string]proto.Size
 	// builder: it builds custom images in a build microVM.
 	builder bool
+	// gate, when set, holds every build until it is closed.
+	gate chan struct{}
 }
 
 func (f *fakeTemplateTier) CanBuildTemplates(context.Context) error { return f.noDocker }
@@ -52,6 +55,9 @@ func (f *fakeTemplateTier) TemplateBuildMachine(p proto.TemplateBuildParams) (pr
 }
 
 func (f *fakeTemplateTier) BuildTemplate(_ context.Context, p proto.TemplateBuildParams) (proto.TemplateBuildResult, error) {
+	if f.gate != nil {
+		<-f.gate
+	}
 	f.buildMu.Lock()
 	f.builds = append(f.builds, p)
 	f.buildMu.Unlock()
@@ -266,5 +272,70 @@ func TestTemplateRegistryIsTheSettingsFiles(t *testing.T) {
 		if err != nil || cfg.TemplateRegistry != want {
 			t.Fatalf("%s: templateRegistry %q %v, want %q", raw, cfg.TemplateRegistry, err, want)
 		}
+	}
+}
+
+// A template.build call counts as building from its arrival until its answer is sent, so a reconnect to report new
+// runtimes (reconnectOnRuntimes) waits for it.
+func TestTemplateBuildCallsHoldTheRuntimesReconnect(t *testing.T) {
+	tier := &fakeTemplateTier{fakeTier: fakeTier{running: map[string]bool{}}, gate: make(chan struct{})}
+	h := templateHost(t, map[string]Tier{microvm.Tier: tier}, []string{microvm.Tier})
+	_, c := connectSession(t, h)
+	raw, _ := json.Marshal(proto.TemplateBuildParams{SnapshotID: "tsn_1", BaseImage: "kantel/sandbox", VCPUs: 2, MemoryMiB: 2048, KeyHash: "k"})
+	c.send(proto.Message{Type: "call", ID: "1", Method: proto.MethodTemplateBuild, Params: raw})
+	deadline := time.Now().Add(5 * time.Second)
+	for !h.buildingTemplates() {
+		if time.Now().After(deadline) {
+			t.Fatal("a template.build call under way doesn't count")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(tier.gate)
+	if m := c.result("1"); m.Error != nil {
+		t.Fatalf("build: %+v", m.Error)
+	}
+	for h.buildingTemplates() {
+		if time.Now().After(deadline) {
+			t.Fatal("an answered template.build call still counts")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Flipping the kernel symlink (as image patching does on activation) updates Facts().GuestKernel without restarting the
+// daemon, so reconnecting hosts advertise the active guest kernel rather than the startup one.
+func TestFactsGuestKernelFollowsSymlinkFlip(t *testing.T) {
+	dir := t.TempDir()
+	k1 := filepath.Join(dir, "vmlinux-1")
+	k2 := filepath.Join(dir, "vmlinux-2")
+	if err := os.WriteFile(k1, []byte("Linux version 6.1.158 (k1@build) #1 SMP\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(k2, []byte("Linux version 6.1.158 (k2@build) #2 SMP\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "vmlinux")
+	if err := os.Symlink(k1, link); err != nil {
+		t.Fatal(err)
+	}
+	tier := &fakeTemplateTier{fakeTier: fakeTier{running: map[string]bool{}}}
+	h := templateHost(t, map[string]Tier{microvm.Tier: tier}, []string{microvm.Tier})
+	h.cfg.Kernel = link
+	h.facts = h.withRuntime(h.facts)
+	first := h.Facts().GuestKernel
+	if !strings.HasPrefix(first, "6.1.158+") {
+		t.Fatalf("initial GuestKernel %q, want 6.1.158+...", first)
+	}
+	// Flip the symlink atomically as image patching does.
+	tmp := filepath.Join(dir, "vmlinux.next")
+	if err := os.Symlink(k2, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		t.Fatal(err)
+	}
+	second := h.Facts().GuestKernel
+	if !strings.HasPrefix(second, "6.1.158+") || second == first {
+		t.Fatalf("after symlink flip: GuestKernel %q (was %q)", second, first)
 	}
 }

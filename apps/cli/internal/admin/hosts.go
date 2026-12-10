@@ -75,7 +75,11 @@ func hostTable(c *cli.Context, hosts []api.Host) string {
 		if h.LastSeenAt != nil {
 			seen = cli.Ago(*h.LastSeenAt, now(c))
 		}
-		rows = append(rows, []string{h.ID, h.Name, c.Style.State(string(h.State)), hostVersion(h), tiers(h, ","),
+		state := string(h.State)
+		if h.State == api.HostStateDraining && h.DrainedAt != nil {
+			state = fmt.Sprintf("%s (%s)", h.State, cli.Ago(*h.DrainedAt, now(c)))
+		}
+		rows = append(rows, []string{h.ID, h.Name, c.Style.State(state), hostVersion(h), tiers(h, ","),
 			strconv.FormatInt(h.Allocated.Sandboxes, 10), seen})
 	}
 	return cli.Table(c.Style, []string{"ID", "NAME", "STATE", "VERSION", "TYPES", "SANDBOXES", "SEEN"}, rows)
@@ -105,15 +109,21 @@ func describeHost(c *cli.Context, h api.Host) string {
 	if h.LastSeenAt != nil {
 		seen = cli.Ago(*h.LastSeenAt, now(c))
 	}
+	drained := ""
+	if h.State == api.HostStateDraining && h.DrainedAt != nil {
+		drained = cli.Timestamp(*h.DrainedAt) + " (" + cli.Ago(*h.DrainedAt, now(c)) + ")"
+	}
 	return cli.Fields(c.Style, []cli.Field{
 		{"id", h.ID},
 		{"name", h.Name},
 		{"state", c.Style.State(string(h.State))},
+		{"drained", drained},
 		{"version", deref(h.Version)},
 		{"machine", strings.Join(machine, " ")},
 		{"runs", tiers(h, ", ")},
 		{"kvm", kvm},
 		{"sandboxes", strconv.FormatInt(h.Allocated.Sandboxes, 10)},
+		{"pool", deref(h.PoolID)},
 		{"labels", strings.Join(labels, ", ")},
 		{"joined", cli.Timestamp(h.JoinedAt)},
 		{"seen", seen},
@@ -149,7 +159,7 @@ func hostState(c *cli.Context) func(api.Host) string {
 }
 
 func hosts(sys System) cli.Section {
-	return cli.Section{Title: "Hosts", Commands: []*cli.Command{
+	commands := []*cli.Command{
 		{
 			Name:    "host list",
 			Summary: "The machines that run sandboxes",
@@ -183,6 +193,7 @@ func hosts(sys System) cli.Section {
 			Flags: []cli.Flag{
 				{Name: "name", Type: cli.String, Value: "<name>", Description: "The host's name"},
 				{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "A label; repeat for more"},
+				{Name: "pool", Type: cli.String, Value: "<pool>", Description: "The pool it joins, an ID or name; default the default pool"},
 				{Name: "expires-minutes", Type: cli.String, Value: "<n>", Description: "How long the token works (default 60)"},
 				{Name: "ssh", Type: cli.String, Value: "<user@machine>", Description: "Run the join command on that machine now, over ssh"},
 			},
@@ -243,6 +254,19 @@ func hosts(sys System) cli.Section {
 				return hostCall(c, func(client *api.Client, raw *json.RawMessage) (*api.Host, error) {
 					return client.UpdateHost(c.Ctx, c.Arg(0), api.UpdateHostBody{Draining: api.Ptr(!off)}, api.Raw(raw))
 				}, hostState(c))
+			},
+		},
+		{
+			Name:    "host move",
+			Summary: "Move a drained host with no sandboxes to another pool",
+			Args:    []cli.Arg{{Name: "hostId"}, {Name: "pool"}},
+			Details: "Drain it first (host drain <hostId>) and let its sandboxes go; it stays draining in its new pool (an ID or\n" +
+				"name) until host drain <hostId> --off.",
+			Run: func(c *cli.Context) error {
+				pool := c.Arg(1)
+				return hostCall(c, func(client *api.Client, raw *json.RawMessage) (*api.Host, error) {
+					return client.UpdateHost(c.Ctx, c.Arg(0), api.UpdateHostBody{Pool: &pool}, api.Raw(raw))
+				}, func(h api.Host) string { return h.ID + " in " + deref(h.PoolID) + " " + c.Style.State(string(h.State)) })
 			},
 		},
 		{
@@ -311,7 +335,16 @@ func hosts(sys System) cli.Section {
 				}, hostState(c))
 			},
 		},
-	}}
+	}
+	// Moving a host's sandboxes off, after its drain and move to a pool.
+	at := 0
+	for i, command := range commands {
+		if command.Name == "host move" {
+			at = i + 1
+		}
+	}
+	commands = append(commands[:at], append(evacuationCommands(), commands[at:]...)...)
+	return cli.Section{Title: "Hosts", Commands: commands}
 }
 
 func hostAdd(c *cli.Context, sys System) error {
@@ -326,6 +359,9 @@ func hostAdd(c *cli.Context, sys System) error {
 	body := api.CreateHostJoinTokenBody{}
 	if name, ok := c.Str("name"); ok {
 		body.Name = &name
+	}
+	if pool, ok := c.Str("pool"); ok {
+		body.Pool = &pool
 	}
 	if len(labels) > 0 {
 		body.Labels = labels

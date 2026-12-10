@@ -77,6 +77,8 @@ export interface ComputeApiOptions {
 	readonly templates?: boolean;
 	/** GitHub Actions runners (`/v1/github-runners`, experimental; `ComputeServiceOptions.githubRunners`). Default off. */
 	readonly githubRunners?: GithubRunnersSettings;
+	/** Sticky disks (`/v1/sticky-disks`, experimental; `ComputeServiceOptions.stickyDisks`). Default off. */
+	readonly stickyDisks?: boolean;
 	/** The console page where a person approves a device sign-in, with `{url}`. Default `{url}/device`. */
 	readonly deviceLoginUrl?: string;
 	readonly rates?: RateTable;
@@ -115,6 +117,8 @@ export interface ComputeApiOptions {
 	readonly snapshotExpiry?: boolean;
 	/** How long after it starts the service first expires snapshots (`ComputeServiceOptions.snapshotExpiryDelayMs`). */
 	readonly snapshotExpiryDelayMs?: number;
+	/** How long a host may stay disconnected before it is lost (`ComputeServiceOptions.hostLostAfterMs`). Default 5 minutes. */
+	readonly hostLostAfterMs?: number;
 }
 
 export interface ComputeApi {
@@ -186,6 +190,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
 		...(options.templates === undefined ? {} : { templates: options.templates }),
 		...(options.githubRunners === undefined ? {} : { githubRunners: options.githubRunners }),
+		...(options.stickyDisks === undefined ? {} : { stickyDisks: options.stickyDisks }),
 		...(options.deviceLoginUrl === undefined ? {} : { deviceLoginUrl: options.deviceLoginUrl }),
 		...(options.rates === undefined ? {} : { rates: options.rates }),
 		...(options.limits === undefined ? {} : { limits: options.limits }),
@@ -203,6 +208,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		...(options.startPollMs === undefined ? {} : { startPollMs: options.startPollMs }),
 		...(options.snapshotExpiry === undefined ? {} : { snapshotExpiry: options.snapshotExpiry }),
 		...(options.snapshotExpiryDelayMs === undefined ? {} : { snapshotExpiryDelayMs: options.snapshotExpiryDelayMs }),
+		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 	});
 	service = created;
 	const publicIds = new Set<string>(Object.keys(publicComputeRoutes));

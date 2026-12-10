@@ -3,12 +3,52 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/hostinfo"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
+
+type cachedGuestKernel struct {
+	resolved string
+	size     int64
+	modTime  int64
+	value    string
+}
+
+// guestKernel returns the current guest kernel's version+hash, cached by the resolved kernel path, size and mtime so
+// Facts() picks up symlink flips from image patching without re-hashing unchanged kernel images.
+func (h *Host) guestKernel() string {
+	if h.cfg.Kernel == "" {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(h.cfg.Kernel)
+	if err != nil {
+		resolved = h.cfg.Kernel
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return ""
+	}
+	size, modTime := st.Size(), st.ModTime().UnixNano()
+	if cached := h.guestKernelCache.Load(); cached != nil &&
+		cached.resolved == resolved && cached.size == size && cached.modTime == modTime {
+		return cached.value
+	}
+	value := hostinfo.GuestKernel(resolved)
+	if value != "" {
+		h.guestKernelCache.Store(&cachedGuestKernel{
+			resolved: resolved,
+			size:     size,
+			modTime:  modTime,
+			value:    value,
+		})
+	}
+	return value
+}
 
 // templateTier is a tier that builds templates' snapshots: the microVM tier.
 type templateTier interface {
@@ -28,13 +68,37 @@ type templateTier interface {
 }
 
 // withRuntime adds the microVM tier's Firecracker and guest kernel to the host's facts: a template snapshot restores
-// only onto the same two, so the control plane keys its template snapshots by them.
+// only onto the same two, so the control plane keys its template snapshots by them. And the host's CPU fingerprint:
+// a snapshot's memory restores only onto the same CPU.
 func (h *Host) withRuntime(f proto.Facts) proto.Facts {
-	if _, ok := h.tiers[microvm.Tier]; ok {
+	if t, ok := h.tiers[microvm.Tier]; ok {
 		f.Firecracker = hostinfo.FirecrackerVersion(h.cfg.Firecracker)
-		f.GuestKernel = hostinfo.GuestKernel(h.cfg.Kernel)
+		f.GuestKernel = h.guestKernel()
+		if mv, ok := t.(*microvm.Manager); ok {
+			f.CPU = mv.CPU()
+		}
 	}
 	return f
+}
+
+// buildingTemplates says whether template.build calls are being answered (from their arrival, through the checks
+// before a build is admitted, until their answer is sent), which end with the connection.
+func (h *Host) buildingTemplates() bool {
+	return h.templateBuilds.Load() > 0
+}
+
+// runtimes are the microVM tier's runtime fingerprints (Facts.Runtimes), for the host image versions it has now: an
+// update adds one, and a prune takes one away. None without the tier.
+func (h *Host) runtimes() []proto.HostRuntime {
+	mv, ok := h.tiers[microvm.Tier].(*microvm.Manager)
+	if !ok {
+		return nil
+	}
+	var versions []string
+	if h.cfg.ImagePatching {
+		versions = imageStore(h.cfg).SandboxImages()
+	}
+	return mv.Runtimes(versions)
 }
 
 // canBuildTemplates says whether the host can build templates now: it runs the microVM tier and that can build their

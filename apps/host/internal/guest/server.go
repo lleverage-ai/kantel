@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -45,6 +47,11 @@ type Server struct {
 	Trampoline string
 	// Mounts are the sandbox's read-only bucket mounts (POST /mounts); nil refuses them.
 	Mounts *Mounts
+	// UploadsDir is where uploads in parts are recorded (UploadsStateDir), so a later run of the agent removes their
+	// staged files (RestoreUploads); "" records none.
+	UploadsDir string
+	// OutputDir is where commands run with an ID keep their whole output (OutputDir, output.go); empty keeps none.
+	OutputDir string
 
 	sshOnce    sync.Once
 	ssh        *SSHServer
@@ -59,13 +66,21 @@ type Server struct {
 	upstream atomic.Value
 	// commands are those run with an ID (commands.go).
 	commands commands
-	// trimming is held while a trim of the disk runs (trimDisk): one at a time.
-	trimming sync.Mutex
+	// uploads are files being written in parts (parts.go).
+	uploads uploads
+	// outputs orders the pruning of their kept output (output.go).
+	outputs outputs
+	// trimming is held while a trim of the disk runs (trimDisk): one at a time. stickyTrimming is held while a trim of a
+	// sticky disk runs (trimSticky), likewise.
+	trimming       sync.Mutex
+	stickyTrimming sync.Mutex
 }
 
 func (s *Server) Handler() http.Handler {
 	// Read at start, so a service left running with nothing connected (by an agent before this one) is stopped too.
 	s.onDemand()
+	// A sticky disk an earlier run of the agent left frozen: its lease ended with that run.
+	thawLeftoverFreezes()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /capabilities", s.capabilities)
@@ -76,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /exec/start", s.startCommand)
 	mux.HandleFunc("GET /exec/{id}", s.commandStatus)
 	mux.HandleFunc("POST /exec/{id}/kill", s.killCommand)
+	mux.HandleFunc("GET /exec/{id}/output", s.commandOutput)
 	mux.HandleFunc("POST /sync", s.sync)
 	mux.HandleFunc("POST /disk/grow", s.growDisk)
 	mux.HandleFunc("POST /disk/trim", s.trimDisk)
@@ -84,9 +100,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /files", s.deleteFile)
 	mux.HandleFunc("GET /files/list", s.listFiles)
 	mux.HandleFunc("POST /files/extract", s.extractArchive)
+	mux.HandleFunc("PUT /files/part", s.writePart)
+	mux.HandleFunc("DELETE /files/part", s.abortUpload)
+	mux.HandleFunc("POST /files/complete", s.completeUpload)
 	mux.HandleFunc("GET /ports/{port}", s.port)
 	mux.HandleFunc("POST /mounts", s.mounts)
 	mux.HandleFunc("POST /bundles", s.mountBundles)
+	mux.HandleFunc("POST /sticky", s.mountSticky)
+	mux.HandleFunc("POST /sticky/freeze", s.freezeSticky)
+	mux.HandleFunc("POST /sticky/thaw", s.thawSticky)
+	mux.HandleFunc("POST /sticky/trim", s.trimSticky)
+	mux.HandleFunc("POST /signing", s.setSigning)
 	return mux
 }
 
@@ -144,8 +168,11 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 		id = s.identity.SandboxID
 	}
 	s.mu.Unlock()
-	writeJSON(w, 200, Health{OK: true, BootID: strings.TrimSpace(string(boot)), Uptime: uptime, Identity: id, Version: s.Version, Ready: ready, Expect: expect})
+	writeJSON(w, 200, Health{OK: true, BootID: strings.TrimSpace(string(boot)), Uptime: uptime, Identity: id, Version: s.Version, Ready: ready, Expect: expect, Features: Features})
 }
+
+// Features is what this agent reports in Health.Features.
+var Features = []string{proto.GuestFeatureRealTarget, proto.GuestFeatureFileParts}
 
 // expected is what an injected agent's image runs, from what it has, so a template of a plain image (no ReadyFile)
 // doesn't wait for a desktop it will never have. Always ssh: the agent's own, so never empty (which would mean "the
@@ -356,6 +383,11 @@ func (s *Server) applyIdentity(id *Identity, steps map[string]float64) error {
 		}
 	}
 	writeEnv(EnvFile, id.Env)
+	// Every boot, resume and fork matches the sandbox's key as it is now, none included. A failure leaves Git
+	// unsigned rather than the sandbox unbooted (kantel-doctor reports it).
+	if err := s.applyGitSigning(id.GitSigning); err != nil {
+		log.Printf("git signing: %v", err)
+	}
 	// dockerd and Chromium use LocalProxyAddr, which follows the identity's proxy, so nothing restarts here: a restart
 	// would stop a resumed or forked sandbox's containers and close its tabs (and, as a restored sandbox's monotonic
 	// clock carries on from its template's, soon trips systemd's start limit).
@@ -705,9 +737,15 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		timeout = 120 * time.Second
 	}
 	// The rest of the body read, so the server notices the host closing the request (its context ends, and with it
-	// the command): a host stops a command of an older guest, which has no kill route, that way.
+	// the command): a host stops a command of an older guest, which has no kill route, that way. One kept past its
+	// connection (Keep, with an ID, not streamed) runs on instead, to its own limit or a kill.
 	_, _ = io.Copy(io.Discard, r.Body)
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	keep := req.Keep && req.ID != "" && !req.Stream
+	base := r.Context()
+	if keep {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 	cmd, err := s.buildCommand(ctx, &req)
 	if err != nil {
@@ -722,6 +760,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	// With an ID it can be killed (POST /exec/{id}/kill) while it runs, and its status (GET /exec/{id}) has its output
 	// so far, as a detached one's has: what attach shows of a command whose call outlived its host's connection.
 	var run *command
+	var output *commandOutput
 	if req.ID != "" {
 		if !validCommandID(req.ID) {
 			fail(w, 400, errors.New("a command's id is letters, digits, _, - and ."))
@@ -732,15 +771,20 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 			run.stdout, run.stderr = stdout, stderr
 		}
 		if !s.commands.add(req.ID, run) {
-			fail(w, 409, errors.New("a command with this id is already known"))
+			fail(w, 409, errors.New("a command with this id is already known, or was killed before it started"))
 			return
 		}
+		// Its whole output kept on the disk too, past what its answer holds (output.go), and ended there before it reads
+		// as ended.
+		output = s.openOutput(req.ID)
 		defer func() {
+			output.finish()
 			if run != nil {
-				s.commands.end(req.ID, run, ExecResult{})
+				s.commands.end(req.ID, run, ExecResult{}, false)
 			}
 		}()
 	}
+	outLog, errLog := output.streams()
 	killed := func() bool {
 		if run == nil {
 			return false
@@ -751,22 +795,37 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 	oomBefore := OOMKills()
 	if req.Stream {
-		s.execStream(ctx, w, cmd, killed, oomBefore)
+		s.execStream(ctx, w, cmd, killed, oomBefore, outLog, errLog)
 		return
 	}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdout, cmd.Stderr = tee(stdout, outLog), tee(stderr, errLog)
 	err = cmd.Run()
 	if note := OOMNote(oomBefore); note != "" {
-		_, _ = stderr.Write([]byte(note))
+		_, _ = cmd.Stderr.Write([]byte(note))
 	}
+	output.finish()
 	result := ExecResult{Stdout: string(stdout.buf), Stderr: string(stderr.buf), Truncated: stdout.truncated || stderr.truncated, DurationMs: time.Since(started).Milliseconds()}
 	result.ExitCode = exitCode(err)
+	failed := false
 	if killed() {
 		result.ExitCode = 137
 	} else if ctx.Err() == context.DeadlineExceeded {
 		result.TimedOut = true
 		result.ExitCode = 124
 	} else if err != nil && result.ExitCode == -1 {
+		failed = true
+	}
+	if run != nil && keep {
+		// Kept before it is answered: its answer may never reach the host (the sandbox pausing or moving with its memory
+		// as it is sent), so its result is there for whichever host asks for it by its ID.
+		kept := result
+		if failed {
+			kept.ExitCode, kept.Stderr = 1, kept.Stderr+err.Error()+"\n"
+		}
+		s.commands.end(req.ID, run, kept, true)
+		run = nil
+	}
+	if failed {
 		fail(w, 500, err)
 		return
 	}
@@ -819,15 +878,18 @@ func (p *streamPipe) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (s *Server) execStream(ctx context.Context, w http.ResponseWriter, cmd *exec.Cmd, killed func() bool, oomBefore int64) {
+// execStream runs cmd, its output streamed as it comes, and kept on the disk too in outLog and errLog where they are
+// set (a command with an ID).
+func (s *Server) execStream(ctx context.Context, w http.ResponseWriter, cmd *exec.Cmd, killed func() bool, oomBefore int64, outLog, errLog *outputLog) {
 	w.Header().Set("content-type", "application/x-ndjson")
 	w.WriteHeader(200)
 	flusher, _ := w.(http.Flusher)
 	events := &eventWriter{w: w, flush: flusher}
-	cmd.Stdout = &streamPipe{events: events}
-	cmd.Stderr = &streamPipe{events: events, stderr: true}
+	cmd.Stdout = tee(&streamPipe{events: events}, outLog)
+	cmd.Stderr = tee(&streamPipe{events: events, stderr: true}, errLog)
 	err := cmd.Run()
 	if note := OOMNote(oomBefore); note != "" {
+		_, _ = errLog.Write([]byte(note))
 		events.emit(ExecEvent{Stderr: base64.StdEncoding.EncodeToString([]byte(note))})
 	}
 	code := exitCode(err)

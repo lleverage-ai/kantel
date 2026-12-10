@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -70,6 +73,14 @@ func (s *session) sendBinary(ctx context.Context, stream uint32, payload []byte)
 	return s.ws.Write(wctx, websocket.MessageBinary, frame)
 }
 
+// reconnectBackoffReset reports whether a connection lasted long enough to reset reconnect backoff to 1 s:
+// any welcomed session that stayed up at least 10 s (e.g. a control-plane deploy or Durable Object restart),
+// or any session longer than a minute. Repeated dial/handshake failures or instant post-welcome crashes keep
+// backing off exponentially to protect the control plane from reconnect storms.
+func reconnectBackoffReset(elapsed time.Duration, welcomed bool) bool {
+	return elapsed > time.Minute || (welcomed && elapsed >= 10*time.Second)
+}
+
 // Run keeps the host connected to the control plane until ctx ends or the credential is revoked, reconnecting with
 // backoff (1 s doubling to 30 s, with jitter).
 func (h *Host) Run(ctx context.Context, update Updater) error {
@@ -84,11 +95,11 @@ func (h *Host) Run(ctx context.Context, update Updater) error {
 	backoff := time.Second
 	for {
 		started := time.Now()
-		err := h.connectOnce(ctx, update)
+		welcomed, err := h.connectOnce(ctx, update)
 		if errors.Is(err, ErrRevoked) || ctx.Err() != nil {
 			return err
 		}
-		if time.Since(started) > time.Minute {
+		if reconnectBackoffReset(time.Since(started), welcomed) {
 			backoff = time.Second
 		}
 		wait := backoff + time.Duration(rand.Int64N(int64(backoff/2)+1))
@@ -152,6 +163,49 @@ func (h *Host) reconnectOnIsolateRuntime(ctx context.Context, sent *proto.Isolat
 	}
 }
 
+// runtimesCheck is how often a connection checks whether its hello's microVM runtimes still hold.
+const runtimesCheck = time.Minute
+
+// runtimesBusyWait is the longest a reconnect to report new runtimes waits for the template builds under way: longer
+// than a build with a custom image may take (Kantel's TEMPLATE_IMAGE_BUILD_TIMEOUT_MS, 100 minutes).
+const runtimesBusyWait = 2 * time.Hour
+
+// reconnectOnRuntimes ends the connection (Run connects again, with a new hello) once the microVM runtimes the host
+// would report now (current: Facts.Runtimes) differ from what the hello said (sent): an image update adds one, a prune
+// takes one away, and a new Firecracker changes them all. Facts go only in a hello, so the control plane would
+// otherwise go on with the old ones until the next reconnect. A reconnect ends the calls under way, so it waits while
+// busy says template builds are (whose calls run for many minutes, and fail with the connection), up to busyWait.
+func reconnectOnRuntimes(ctx context.Context, log *slog.Logger, sent []proto.HostRuntime, every time.Duration, current func() []proto.HostRuntime, busy func() bool, reconnect func()) {
+	reconnectOnRuntimesWithin(ctx, log, sent, every, runtimesBusyWait, current, busy, reconnect)
+}
+
+func reconnectOnRuntimesWithin(ctx context.Context, log *slog.Logger, sent []proto.HostRuntime, every, busyWait time.Duration, current func() []proto.HostRuntime, busy func() bool, reconnect func()) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	var changedAt time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := current()
+		if slices.Equal(now, sent) {
+			changedAt = time.Time{}
+			continue
+		}
+		if changedAt.IsZero() {
+			changedAt = time.Now()
+		}
+		if busy() && time.Since(changedAt) < busyWait {
+			continue
+		}
+		log.Info("the microVM runtimes changed: reconnecting to report them", "had", len(sent), "have", len(now))
+		reconnect()
+		return
+	}
+}
+
 func connectURL(origin string) string {
 	u := strings.TrimRight(origin, "/") + "/v1/hosts/connect"
 	if strings.HasPrefix(u, "https://") {
@@ -160,7 +214,7 @@ func connectURL(origin string) string {
 	return "ws://" + strings.TrimPrefix(u, "http://")
 }
 
-func (h *Host) connectOnce(parent context.Context, update Updater) error {
+func (h *Host) connectOnce(parent context.Context, update Updater) (welcomed bool, err error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialCtx, dialCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -170,9 +224,9 @@ func (h *Host) connectOnce(parent context.Context, update Updater) error {
 	dialCancel()
 	if err != nil {
 		if res != nil && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) {
-			return fmt.Errorf("%w (%d)", ErrRevoked, res.StatusCode)
+			return false, fmt.Errorf("%w (%d)", ErrRevoked, res.StatusCode)
 		}
-		return err
+		return false, err
 	}
 	ws.SetReadLimit(64 << 20)
 	s := &session{host: h, ws: ws, streams: map[uint32]net.Conn{}, cancel: cancel}
@@ -196,20 +250,24 @@ func (h *Host) connectOnce(parent context.Context, update Updater) error {
 	facts := h.Facts()
 	hello := proto.Message{Type: "hello", Hello: &proto.Hello{HostID: h.cfg.HostID, Facts: facts, Sandboxes: h.List(), Capacity: h.Capacity()}}
 	if err := s.send(ctx, hello); err != nil {
-		return err
+		return false, err
 	}
 	go h.reconnectOnIsolateRuntime(ctx, facts.Isolate, isolateRuntimeCheck, cancel)
+	if _, ok := h.tiers[microvm.Tier].(*microvm.Manager); ok {
+		go reconnectOnRuntimes(ctx, h.log, facts.Runtimes, runtimesCheck, h.runtimes, h.buildingTemplates, cancel)
+	}
 	kind, raw, err := ws.Read(ctx)
 	if err != nil {
 		if ce, revoked := revokedClose(err); revoked {
-			return fmt.Errorf("%w: %s", ErrRevoked, ce.Reason)
+			return false, fmt.Errorf("%w: %s", ErrRevoked, ce.Reason)
 		}
-		return err
+		return false, err
 	}
 	var welcome proto.Message
 	if kind != websocket.MessageText || json.Unmarshal(raw, &welcome) != nil || welcome.Type != "welcome" || welcome.Welcome == nil {
-		return errors.New("the control plane didn't welcome the host")
+		return false, errors.New("the control plane didn't welcome the host")
 	}
+	welcomed = true
 	h.log.Info("connected to the control plane", "url", h.cfg.ControlPlane, "host", welcome.Welcome.HostID)
 	h.applyWelcome(ctx, welcome.Welcome, update)
 	h.mu.Lock()
@@ -224,6 +282,8 @@ func (h *Host) connectOnce(parent context.Context, update Updater) error {
 	h.mu.Unlock()
 	// Mounts of sandboxes adopted at start can resolve their bucket sources now.
 	go h.reconcileMounts(ctx)
+	// Fetches a previous run left unfinished go on, now disk.locate can be asked.
+	go h.resumeFetches()
 	// Mounts that settled while no connection carried their event. In the background: a sandbox's lock can be held
 	// for a while (one mounting its bundles), and the connection's messages mustn't wait for it.
 	go h.replayMounts()
@@ -252,9 +312,9 @@ func (h *Host) connectOnce(parent context.Context, update Updater) error {
 		kind, raw, err := ws.Read(ctx)
 		if err != nil {
 			if ce, revoked := revokedClose(err); revoked {
-				return fmt.Errorf("%w: %s", ErrRevoked, ce.Reason)
+				return welcomed, fmt.Errorf("%w: %s", ErrRevoked, ce.Reason)
 			}
-			return err
+			return welcomed, err
 		}
 		if kind == websocket.MessageBinary {
 			s.binary(raw)
@@ -280,6 +340,11 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 		if m.Welcome != nil {
 			s.host.applyWelcome(ctx, m.Welcome, update)
 		}
+	case "mesh.peers":
+		// The pool's hosts now: the mesh's peers made to match.
+		if s.host.mesh != nil {
+			s.host.mesh.SetPeers(m.Peers)
+		}
 	case "usage.ack":
 		// Kantel has taken the usage ticks up to this one: the backlog lets them go.
 		s.host.usageAcked(uint64(max(m.Acked, 0)))
@@ -297,7 +362,20 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 }
 
 func (h *Host) applyWelcome(ctx context.Context, w *proto.Welcome, update Updater) {
+	if h.signing != nil {
+		h.signing.Store().InvalidateAll()
+	}
 	h.followImages(ctx, w.Images)
+	// The mesh and the peer sync server follow one welcome at a time: the server listens where the mesh is now.
+	h.welcomeMu.Lock()
+	if h.mesh != nil {
+		// Up with the welcome's mesh, or down without one (the host's pool has sync off).
+		if err := h.mesh.Apply(w.Mesh); err != nil {
+			h.log.Error("the mesh couldn't be brought up", "error", err)
+		}
+	}
+	h.followPeerSync(w)
+	h.welcomeMu.Unlock()
 	if update != nil && h.cfg.autoUpdate() && w.DesiredVersion != "" && w.DesiredVersion != h.version && w.UpdateURL != "" {
 		h.log.Info("updating", "from", h.version, "to", w.DesiredVersion)
 		go func() {
@@ -317,6 +395,18 @@ func (h *Host) gatewayUpdate(ctx context.Context, p proto.UpdateParams, update U
 }
 
 func toError(err error) *proto.Error {
+	pe := protoError(err)
+	// A start that let go of the sandbox's memory before it failed says so (FeatureStartMemoryDropped).
+	var dropped *proto.MemoryDroppedError
+	if errors.As(err, &dropped) && !pe.MemoryDropped {
+		out := *pe
+		out.MemoryDropped = true
+		return &out
+	}
+	return pe
+}
+
+func protoError(err error) *proto.Error {
 	var pe *proto.Error
 	if errors.As(err, &pe) {
 		return pe
@@ -328,6 +418,10 @@ func toError(err error) *proto.Error {
 }
 
 func (s *session) call(ctx context.Context, m proto.Message, update Updater) {
+	if m.Method == proto.MethodTemplateBuild {
+		s.host.templateBuilds.Add(1)
+		defer s.host.templateBuilds.Add(-1)
+	}
 	reply := proto.Message{Type: "result", ID: m.ID}
 	var result any
 	var err error

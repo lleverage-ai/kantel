@@ -209,6 +209,16 @@ func (c *Client) SetIdentitySteps(ctx context.Context, id Identity) (map[string]
 	return out.StepsMs, err
 }
 
+// SetSigning makes a running guest's Git sign with cfg's key through the host, or not at all for nil (POST /signing).
+// An agent from before it answers 404 (IsNotFound).
+func (c *Client) SetSigning(ctx context.Context, cfg *GitSigningConfig) error {
+	body := struct {
+		GitSigning *GitSigningConfig `json:"gitSigning"`
+	}{cfg}
+	_, err := c.do(ctx, http.MethodPost, "/signing", jsonBody(body), &map[string]any{})
+	return err
+}
+
 // GrowDisk grows the file system on the sandbox's disk (/dev/vdb) to fill the device, online, after the host made the
 // device bytes long: the agent first waits until the guest kernel sees that capacity. An older agent answers 404
 // (IsNotFound).
@@ -401,10 +411,14 @@ func (c *Client) WriteFileStream(ctx context.Context, path string, r io.Reader, 
 }
 
 // ExtractArchive has the agent extract the tar at archive into the directory target with its own code (ExtractTar),
-// then delete the tar. An archive it won't extract is the agent's 400 (IsRefused); an agent from before it, 404 or
-// 405 (IsUnknownRoute).
-func (c *Client) ExtractArchive(ctx context.Context, archive, target string) error {
+// then delete the tar; with realTarget, into a target with no link at or above it (ExtractTarIntoRealDir), which only
+// an agent reporting proto.GuestFeatureRealTarget in its Health does: an older one ignores it. An archive it won't extract is the agent's 400 (IsRefused); an agent from before it,
+// 404 or 405 (IsUnknownRoute).
+func (c *Client) ExtractArchive(ctx context.Context, archive, target string, realTarget bool) error {
 	q := url.Values{"archive": {archive}, "target": {target}}
+	if realTarget {
+		q.Set("realTarget", "1")
+	}
 	res, err := c.do(ctx, http.MethodPost, "/files/extract?"+q.Encode(), nil, nil)
 	if err != nil {
 		return err
@@ -467,6 +481,45 @@ func (c *Client) MountBundles(ctx context.Context, mounts []BundleMount) (Bundle
 	var out BundlesAnswer
 	_, err := c.do(ctx, http.MethodPost, "/bundles", jsonBody(map[string]any{"mounts": mounts}), &out)
 	return out, err
+}
+
+// MountSticky has the guest mount these sticky disks read-write, answering how each went. A guest agent from before
+// sticky disks answers 404 (IsNotFound).
+func (c *Client) MountSticky(ctx context.Context, mounts []StickyMount) ([]StickyResult, error) {
+	if mounts == nil {
+		mounts = []StickyMount{}
+	}
+	var out struct {
+		Mounts []StickyResult `json:"mounts"`
+	}
+	_, err := c.do(ctx, http.MethodPost, "/sticky", jsonBody(map[string]any{"mounts": mounts}), &out)
+	return out.Mounts, err
+}
+
+// FreezeSticky has the guest write back and freeze (FIFREEZE) the sticky disk mounted at path, so its drive's file
+// holds still until ThawSticky or until lease lapses, when the guest thaws it by itself. Freezing it again within the
+// lease renews it.
+func (c *Client) FreezeSticky(ctx context.Context, path string, lease time.Duration) error {
+	body := map[string]any{"path": path, "leaseMs": lease.Milliseconds()}
+	_, err := c.do(ctx, http.MethodPost, "/sticky/freeze", jsonBody(body), &map[string]any{})
+	return err
+}
+
+// TrimSticky discards the free blocks of the sticky disk mounted at path (fstrim) and answers how many bytes the guest
+// trimmed. An older agent, or a path with no sticky disk, answers 404 (IsNotFound), a drive without discard 501, and
+// 409 while an earlier trim of a sticky disk still runs.
+func (c *Client) TrimSticky(ctx context.Context, path string) (uint64, error) {
+	var out struct {
+		Trimmed uint64 `json:"trimmed"`
+	}
+	_, err := c.do(ctx, http.MethodPost, "/sticky/trim", jsonBody(map[string]string{"path": path}), &out)
+	return out.Trimmed, err
+}
+
+// ThawSticky thaws (FITHAW) the sticky disk mounted at path; one that isn't frozen is fine.
+func (c *Client) ThawSticky(ctx context.Context, path string) error {
+	_, err := c.do(ctx, http.MethodPost, "/sticky/thaw", jsonBody(map[string]string{"path": path}), &map[string]any{})
+	return err
 }
 
 // DialPort opens a byte stream to a TCP port on the guest's loopback.
@@ -537,6 +590,15 @@ func (c *Client) CommandStatus(ctx context.Context, id string, wait time.Duratio
 	return out, err
 }
 
+// CommandOutput reads a part of a command's kept output (GET /exec/{id}/output): at most length bytes (at most
+// MaxOutputRead) of stream from offset. A guest from before kept output answers IsUnknownRoute.
+func (c *Client) CommandOutput(ctx context.Context, id, stream string, offset, length int64) (CommandOutput, error) {
+	var out CommandOutput
+	q := url.Values{"stream": {stream}, "offset": {strconv.FormatInt(offset, 10)}, "length": {strconv.FormatInt(length, 10)}}
+	_, err := c.do(ctx, http.MethodGet, "/exec/"+url.PathEscape(id)+"/output?"+q.Encode(), nil, &out)
+	return out, err
+}
+
 // KillCommand kills a command by its ID and its process group (POST /exec/{id}/kill), saying whether it was running.
 // A command the guest doesn't know is IsNotFound; a guest from before kills answers IsUnknownRoute.
 func (c *Client) KillCommand(ctx context.Context, id string) (bool, error) {
@@ -545,4 +607,72 @@ func (c *Client) KillCommand(ctx context.Context, id string) (bool, error) {
 	}
 	_, err := c.do(ctx, http.MethodPost, "/exec/"+url.PathEscape(id)+"/kill", nil, &out)
 	return out.Killed, err
+}
+
+// partQuery is an upload in parts' path and upload ID as the agent's query.
+func partQuery(path, upload string) url.Values {
+	return url.Values{"path": {path}, "upload": {upload}}
+}
+
+// WritePart writes data at offset into the staged file of the upload named upload of path (PUT /files/part). An agent
+// from before uploads in parts answers 404 or 405 (IsUnknownRoute); a full disk, 507 (IsFull).
+func (c *Client) WritePart(ctx context.Context, path, upload string, offset int64, data []byte) (int64, error) {
+	q := partQuery(path, upload)
+	q.Set("offset", strconv.FormatInt(offset, 10))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://guest/files/part?"+q.Encode(), bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	if res.StatusCode >= 300 {
+		return 0, refusal(res)
+	}
+	defer res.Body.Close()
+	var out struct {
+		Size int64 `json:"size"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return 0, fmt.Errorf("guest agent: a part's answer: %w", err)
+	}
+	return out.Size, nil
+}
+
+// CompleteUpload moves the upload's staged file over path once it is size bytes with that SHA-256 (POST
+// /files/complete), with mode (0 is 0644). A failed check is the agent's 400 (IsRefused); an upload it doesn't have,
+// 409 (IsConflict). It answers the file's size and mode.
+func (c *Client) CompleteUpload(ctx context.Context, path, upload string, size int64, sha256 string, mode uint32) (int64, uint32, error) {
+	q := partQuery(path, upload)
+	q.Set("size", strconv.FormatInt(size, 10))
+	q.Set("sha256", sha256)
+	if mode != 0 {
+		q.Set("mode", strconv.FormatUint(uint64(mode), 8))
+	}
+	var out struct {
+		Size int64  `json:"size"`
+		Mode string `json:"mode"`
+	}
+	if _, err := c.do(ctx, http.MethodPost, "/files/complete?"+q.Encode(), nil, &out); err != nil {
+		return 0, 0, err
+	}
+	m, _ := strconv.ParseUint(out.Mode, 8, 32)
+	return out.Size, uint32(m), nil
+}
+
+// AbortUpload discards the upload's staged file (DELETE /files/part).
+func (c *Client) AbortUpload(ctx context.Context, path, upload string) error {
+	res, err := c.do(ctx, http.MethodDelete, "/files/part?"+partQuery(path, upload).Encode(), nil, nil)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	return nil
+}
+
+// IsFull reports a 507 from the agent: the sandbox's disk is full.
+func IsFull(err error) bool {
+	var api *apiError
+	return errors.As(err, &api) && api.Status == 507
 }

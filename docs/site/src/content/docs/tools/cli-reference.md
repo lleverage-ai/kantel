@@ -12,15 +12,15 @@ sidebar:
 Every command of `kantel` as `kantel help <command>` shows it. [Command line](/tools/cli/) explains signing in and how the commands fit together. `kantel help --json` prints the same as JSON, for a script or a coding agent, and needs no sign-in.
 
 - **Signing in:** [`login`](#kantel-login), [`logout`](#kantel-logout), [`whoami`](#kantel-whoami)
-- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
+- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
 - **Commands and files:** [`exec`](#kantel-exec), [`attach`](#kantel-attach), [`ps`](#kantel-ps), [`kill`](#kantel-kill), [`files ls`](#kantel-files-ls), [`files cat`](#kantel-files-cat), [`files put`](#kantel-files-put), [`files get`](#kantel-files-get), [`files rm`](#kantel-files-rm), [`scp`](#kantel-scp), [`push`](#kantel-push), [`sync`](#kantel-sync)
 - **Ports, SSH, desktop and browser:** [`host`](#kantel-host), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
-- **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
+- **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env signing`](#kantel-env-signing), [`env signing rm`](#kantel-env-signing-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
 - **API keys and personal tokens:** [`key list`](#kantel-key-list), [`key create`](#kantel-key-create), [`key rotate`](#kantel-key-rotate), [`key revoke`](#kantel-key-revoke), [`token list`](#kantel-token-list), [`token create`](#kantel-token-create), [`token revoke`](#kantel-token-revoke)
 - **Accounts and organisations:** [`org list`](#kantel-org-list), [`org use`](#kantel-org-use), [`org show`](#kantel-org-show), [`org create`](#kantel-org-create), [`org join`](#kantel-org-join), [`org set`](#kantel-org-set), [`org usage`](#kantel-org-usage), [`org leave`](#kantel-org-leave), [`org delete`](#kantel-org-delete), [`member list`](#kantel-member-list), [`member role`](#kantel-member-role), [`member rm`](#kantel-member-rm), [`invite list`](#kantel-invite-list), [`invite create`](#kantel-invite-create), [`invite revoke`](#kantel-invite-revoke)
 - **Webhooks, events and telemetry:** [`webhook list`](#kantel-webhook-list), [`webhook create`](#kantel-webhook-create), [`webhook rm`](#kantel-webhook-rm), [`webhook test`](#kantel-webhook-test), [`events`](#kantel-events), [`telemetry get`](#kantel-telemetry-get), [`telemetry set`](#kantel-telemetry-set), [`telemetry rm`](#kantel-telemetry-rm)
-- **Your own hosts (experimental):** [`hosts add`](#kantel-hosts-add), [`hosts list`](#kantel-hosts-list), [`hosts info`](#kantel-hosts-info), [`hosts drain`](#kantel-hosts-drain), [`hosts rm`](#kantel-hosts-rm)
+- **Your own hosts (experimental):** [`hosts add`](#kantel-hosts-add), [`hosts list`](#kantel-hosts-list), [`hosts info`](#kantel-hosts-info), [`hosts drain`](#kantel-hosts-drain), [`hosts move`](#kantel-hosts-move), [`hosts rm`](#kantel-hosts-rm), [`pools list`](#kantel-pools-list), [`pools add`](#kantel-pools-add), [`pools rename`](#kantel-pools-rename), [`pools default`](#kantel-pools-default), [`pools sync`](#kantel-pools-sync), [`pools placement`](#kantel-pools-placement), [`pools vcpus`](#kantel-pools-vcpus), [`pools rm`](#kantel-pools-rm)
 - **Coding agents:** [`init`](#kantel-init), [`mcp`](#kantel-mcp), [`agents`](#kantel-agents), [`agent setup`](#kantel-agent-setup)
 - **Help:** [`help`](#kantel-help), [`version`](#kantel-version), [`completion`](#kantel-completion), [`update`](#kantel-update)
 
@@ -112,13 +112,13 @@ kantel new [flags]
 
 Also: `kantel create`, `kantel sandbox create`, `kantel sandbox new`.
 
---auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and run that command again there, once. Without it the command says it needs a microVM, and the isolate stays one.
+--auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and run that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
 
 --env takes a variable (K=V) or an environment (its name or env_… ID; kantel env list shows them). An environment gives the sandbox its variables, secret files, repos and grants: a protected variable arrives as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.
 
 Give --env &lt;env&gt; more than once for several environments, in order (up to 10): where two set the same variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their grants add up. kantel env attach and kantel env detach change a sandbox's environments later.
 
---disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large --disk 60). A sandbox made from a snapshot keeps the snapshot's disk.
+--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large --disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.
 
 --size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and --memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --type microvm --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests about 32.
 
@@ -144,8 +144,11 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 | `-e, --env <K=V\|env>` | K=V: a variable every command sees (not a secret); or an environment to start from. Repeat it for more |
 | `--host <port[:public]>` | Give this port an HTTPS URL once it runs; repeat it |
 | `--on <host>` | Run it on this host, its name or ID (kantel hosts list shows them) |
+| `--pool <pool>` | Run it in this pool, its name or ID (kantel pools list shows them); default the account's default pool |
 | `--host-label <k=v>` | Run it only on a host with this label; repeat for more |
 | `--auto-upgrade` | An isolate that becomes a microVM by itself when a command needs one, and runs it again |
+| `--auto-upgrade-from <snapshot>` | With --auto-upgrade (which it implies), become a microVM from this snapshot, its ID or a saved one's name |
+| `--on-host-lost <recreate\|lost>` | If its host is lost: recreate makes a microVM again on another host in its pool from its newest saved snapshot; lost (default) leaves it lost |
 | `--no-wait` | Answer at once rather than once it runs |
 
 ```sh
@@ -285,6 +288,8 @@ kantel upgrade <id> [flags]
 
 Upgrade when a command says it needs a microVM, or before work an isolate can't do: git, npm or pip packages, a build, a server, Docker. The sandbox keeps its ID, name, labels, env, environments, grants and protected variables. Its /workspace files are in the microVM at /home/user/workspace, and /workspace links there, so its paths still work. A stopped isolate comes back as a running microVM. If the microVM can't be made, the isolate is left as it was. Commands sent meanwhile wait for it.
 
+--from starts the microVM from a snapshot of a microVM, as kantel new --from does, such as one with a repository cloned and its dependencies installed. The isolate's files are laid over what the snapshot has in /home/user/workspace: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with --disk. A snapshot saved with an older guest agent is refused: save it again from a sandbox started afresh on a current host, and upgrade into that.
+
 | Flag | What it does |
 | --- | --- |
 | `--size <size>` | A microVM's named size, such as small, default or large (kantel sizes lists the hosts') |
@@ -292,6 +297,7 @@ Upgrade when a command says it needs a microVM, or before work an isolate can't 
 | `--memory <GB>` | The microVM's memory in GB, in place of --size; with --vcpus |
 | `--disk <GB>` | The microVM's disk in GB (default: its size's) |
 | `--image <image>` | The microVM's base image |
+| `--from <snapshot>` | Start the microVM from a microVM's snapshot, its ID or a saved one's name |
 | `--wait` | Answer once the microVM runs (the default) |
 | `--no-wait` | Answer at once rather than once it runs |
 
@@ -301,6 +307,43 @@ kantel upgrade sbx_4kq9x2mt
 
 # A bigger one
 kantel upgrade sbx_4kq9x2mt --vcpus 8 --memory 16
+
+# One from a saved snapshot with the project in it
+kantel upgrade sbx_4kq9x2mt --from monorepo-ci
+```
+
+### kantel move
+
+Move a sandbox to another host in its pool, and start it there.
+
+```sh
+kantel move <id> [flags]
+```
+
+Its disk and its sticky disks' copies (their uncommitted writes too) are copied to the new host, it starts there, and only then is it placed there and its copy on the old host deleted. It keeps its ID, name, settings and URLs, and never leaves its pool. If it can't be moved, it is left where it was.
+
+A running or paused one keeps its memory where both hosts' CPU and runtime match, and a host where it can is picked first: a running one is copied as it runs, stopped keeping its memory, and what it wrote since and its memory are copied and restored there, its programs carrying on after a pause of about its memory's copy. Elsewhere, or with --drop-memory, it restarts: copied as it runs, stopped (its processes end), what it wrote since copied, and booted on the new host, unavailable for seconds. --dry-run says which each host does before you move it. If a move fails after the stop, it starts again where it was. Its automatic snapshots from before stay on the old host.
+
+| Flag | What it does |
+| --- | --- |
+| `--to <host>` | The host to move it to, by ID (default: the scheduler's pick) |
+| `--drop-memory` | Restart a running or paused sandbox on the new host, booting it on its disk (its memory is lost) |
+| `--dry-run` | Move nothing: list the hosts it may move to, whether each keeps its memory, and the pause expected |
+| `--wait` | Answer once it runs on the new host (the default) |
+| `--no-wait` | Answer at once rather than once it runs |
+
+```sh
+# Move a sandbox to whichever host the scheduler picks, with its memory where it can
+kantel move sbx_4kq9x2mt
+
+# See where it may go, and whether each keeps its memory
+kantel move sbx_4kq9x2mt --dry-run
+
+# To a host of your choosing
+kantel move sbx_4kq9x2mt --to hst_7c2m9q4k
+
+# Move a running sandbox, restarting it on the new host
+kantel move sbx_4kq9x2mt --drop-memory
 ```
 
 ### kantel fork
@@ -926,6 +969,40 @@ Remove a secret file from an environment.
 kantel env file rm <env> <path> [flags]
 ```
 
+### kantel env signing
+
+Set or rotate a host-side Git signing key (OpenPGP or OpenSSH) for commits and tags.
+
+```sh
+kantel env signing <env> [flags]
+```
+
+Private signing keys are sealed at rest, held in kantel-host memory only, and never written into sandboxes, snapshots or forks. Only validated Git commits and annotated tags whose committer or tagger email is in --allow-email are signed.
+
+```sh
+gpg --armor --export-secret-keys KEYID | kantel env signing work --allow-email dev@example.com
+kantel env signing work --from ~/.ssh/id_ed25519 --allow-email dev@example.com
+```
+
+kantel env signing rm &lt;env&gt; removes it.
+
+| Flag | What it does |
+| --- | --- |
+| `--from <file>` | Read the private key from this local file; default stdin |
+| `--format <gpg\|ssh>` | Key format (gpg or ssh); auto-detected from the key if omitted |
+| `--allow-email <email>` | Committer/tagger email allowed to sign with this key; repeat for multiple |
+| `--passphrase-file <file>` | Read the key's passphrase from this local file |
+| `--passphrase-stdin` | Read the key's passphrase from stdin (use with --from or --keep-key) |
+| `--keep-key` | Keep the stored private key and update --allow-email or passphrase only |
+
+### kantel env signing rm
+
+Remove an environment's host-side Git signing key.
+
+```sh
+kantel env signing rm <env> [flags]
+```
+
 ### kantel env repo add
 
 Clone a git repository into each new sandbox once it runs.
@@ -1163,7 +1240,7 @@ kantel org join <code> [flags]
 
 ### kantel org set
 
-Change the account's name, default visibility, or whether personal tokens work in it.
+Change the account's name, default visibility, whether personal tokens work in it, or its snapshot copies.
 
 ```sh
 kantel org set [flags]
@@ -1176,6 +1253,7 @@ It changes the account commands act in (--account or kantel org use); it needs a
 | `--name <name>` | Rename it |
 | `--visibility <organisation\|private>` | Who sees new sandboxes by default |
 | `--personal-tokens <allowed\|blocked>` | blocked: members' personal tokens can't act in it (an organisation's) |
+| `--snapshot-copies <on\|off>` | on: keep each saved snapshot on two hosts of its pool (the default) |
 
 ### kantel org usage
 
@@ -1293,7 +1371,7 @@ Send the account's events to a URL; its signing secret is shown once.
 kantel webhook create <url> [flags]
 ```
 
-Events: sandbox.created, sandbox.running, sandbox.stopped, sandbox.paused, sandbox.error, sandbox.degraded, sandbox.recovered, sandbox.environments_changed, sandbox.oom_kill, sandbox.upgraded, sandbox.deleted, snapshot.saved, snapshot.deleted.
+Events: sandbox.created, sandbox.running, sandbox.stopped, sandbox.paused, sandbox.error, sandbox.degraded, sandbox.recovered, sandbox.environments_changed, sandbox.oom_kill, sandbox.upgraded, sandbox.lost, sandbox.recreated, sandbox.deleted, snapshot.saved, snapshot.deleted.
 
 | Flag | What it does |
 | --- | --- |
@@ -1374,6 +1452,7 @@ It prints a one-line command to run on the machine, as root. kantel-host install
 | Flag | What it does |
 | --- | --- |
 | `--label <K=V>` | A label for the host; repeat it |
+| `--pool <pool>` | The pool it joins, an ID or name; default the account's default pool |
 | `--expires <minutes>` | How long the token lasts, 5 to 10080; default 60 |
 
 ### kantel hosts list
@@ -1404,6 +1483,16 @@ kantel hosts drain <id> [flags]
 | --- | --- |
 | `--off` | Take new sandboxes again |
 
+### kantel hosts move
+
+Move one of your hosts to another of your pools: a drained host with no sandboxes.
+
+```sh
+kantel hosts move <id> <pool> [flags]
+```
+
+Drain it first (kantel hosts drain &lt;id&gt;) and let its sandboxes go; it stays draining in its new pool until you take it out of the drain with kantel hosts drain &lt;id&gt; --off.
+
 ### kantel hosts rm
 
 Remove one of your hosts: revoke its credential and close its connection (needs --yes).
@@ -1417,6 +1506,80 @@ Its sandboxes keep their disks on the machine but can't be reached. To take kant
 | Flag | What it does |
 | --- | --- |
 | `-y, --yes` | Yes, remove it: it can't join again |
+
+### kantel pools list
+
+Your account's pools: sets of its hosts, each host in one.
+
+```sh
+kantel pools list [flags]
+```
+
+A sandbox goes on a host of a pool, and a host joins the default pool unless its token names another.
+
+### kantel pools add
+
+Make an empty pool in your account.
+
+```sh
+kantel pools add <name> [flags]
+```
+
+Put hosts in it with kantel hosts add --pool &lt;name&gt;, or kantel hosts move &lt;id&gt; &lt;name&gt;.
+
+### kantel pools rename
+
+Rename one of your pools.
+
+```sh
+kantel pools rename <pool> <name> [flags]
+```
+
+### kantel pools default
+
+Make one of your pools the default: where hosts join and sandboxes go, naming none.
+
+```sh
+kantel pools default <pool> [flags]
+```
+
+### kantel pools sync
+
+Turn one of your pools' sync on or off: its hosts that can join the pool's mesh.
+
+```sh
+kantel pools sync <pool> <on|off> [flags]
+```
+
+The mesh is a WireGuard network between a pool's hosts alone. Off by default; turned off, its hosts leave it.
+
+### kantel pools placement
+
+Choose how one of your pools places sandboxes: warm (the default) or balanced.
+
+```sh
+kantel pools placement <pool> <warm|balanced> [flags]
+```
+
+warm prefers a host that already holds what a create needs (its sticky disks' newest versions, its template's snapshot) until it is half full and a quarter fuller than the emptiest. balanced spreads sandboxes evenly over the pool's hosts: such a host wins only over hosts as full as it. Choose balanced for work whose time is set by the CPUs it shares more than by a warm cache.
+
+### kantel pools vcpus
+
+Cap the vCPUs each host in one of your pools may book for each of its CPUs, or remove the cap.
+
+```sh
+kantel pools vcpus <pool> <vcpus-per-cpu|off> [flags]
+```
+
+A microVM that would take a host past the cap goes on another host of the pool, or waits for room, as one that doesn't fit its memory does: a GitHub runner's job waits for it. A host with no microVM booked always takes one. 1 books no more vCPUs than a host has threads; from 0.25 to 16. Off by default: vCPUs then only decide which host is emptiest.
+
+### kantel pools rm
+
+Delete one of your pools: an empty one that isn't the default.
+
+```sh
+kantel pools rm <pool> [flags]
+```
 
 ## Coding agents
 

@@ -37,11 +37,13 @@ const OLD_GUEST_LIMIT_MS = 120_000;
 
 interface Running {
 	readonly params: { [key: string]: unknown };
-	ended?: { exitCode: number; stdout: string; stderr: string; timedOut?: boolean };
+	ended?: { exitCode: number; stdout: string; stderr: string; timedOut?: boolean; truncated?: boolean };
 	/** What it has written so far, as a host that reports a running command's output answers a get with it. */
 	output?: { stdout: string; stderr: string };
 	/** Answers waiting for its end: a foreground call's, or held gets. */
 	readonly waiting: ((ended: NonNullable<Running["ended"]>) => void)[];
+	/** A foreground call's answer with an error instead (its sandbox paused under it): undefined once answered. */
+	refuseCall?: (code: string, message: string) => void;
 }
 
 /** kantel-host as the backend sees it for commands: with `controls`, one with `exec-control`. */
@@ -57,6 +59,10 @@ class CommandHost {
 	refuseGets?: { code: string; message: string };
 	/** A detached start answered unconfirmed (its guest didn't answer): `started` once the guest has it, `lost` not. */
 	unconfirmStart?: "started" | "lost";
+	/** Features beyond `exec-control` it reports, such as `exec-output`. */
+	features: string[] = [];
+	/** Each command's whole stdout as its sandbox keeps it (`sandbox.exec.output`, with `exec-output`). */
+	readonly kept = new Map<string, string>();
 	private receive?: (text: string) => void;
 	private closed?: (code: number, reason: string) => void;
 
@@ -74,7 +80,7 @@ class CommandHost {
 		});
 		this.receive = (text) => held.receive(text);
 		this.closed = (code, reason) => held.closed(code, reason);
-		const facts = this.controls ? { ...baseFacts, features: [HOST_FEATURES.execControl] } : baseFacts;
+		const facts = this.controls ? { ...baseFacts, features: [HOST_FEATURES.execControl, ...this.features] } : baseFacts;
 		const capacity = { freeMemoryMiB: 14_000, freeDiskGiB: 150, running: 1, stopped: 0, load1: 0 };
 		this.receive(JSON.stringify({ type: "hello", hello: { hostId: this.hostId, facts, sandboxes, capacity } }));
 		// Every 15 s, as kantel-host's heartbeat: a host that stops is taken as gone.
@@ -105,6 +111,25 @@ class CommandHost {
 	/** Forgets a command, as a host or sandbox that restarted has. */
 	forget(commandId: string) {
 		this.commands.delete(commandId);
+	}
+
+	/**
+	 * Its sandbox paused, keeping its memory: each foreground call waiting is answered `suspended`, its command carrying
+	 * on in that memory, and every get is refused (`conflict`) until it resumes.
+	 */
+	pause() {
+		this.refuseGets = { code: "conflict", message: "the sandbox is stopped, not running" };
+		for (const command of this.commands.values()) {
+			if (command.refuseCall === undefined) continue;
+			const refuse = command.refuseCall;
+			command.refuseCall = undefined;
+			command.waiting.splice(0);
+			refuse("suspended", "the sandbox was stopped keeping its memory");
+		}
+	}
+
+	resume() {
+		this.refuseGets = undefined;
 	}
 
 	/** A running command's output so far. */
@@ -159,7 +184,11 @@ class CommandHost {
 				if (this.controls && p.detached === true) {
 					return answer({ commandId: id, state: "running", pid: 4242 });
 				}
-				command.waiting.push((ended) => answer(ended));
+				command.waiting.push((ended) => {
+					command.refuseCall = undefined;
+					answer(ended);
+				});
+				if (this.controls) command.refuseCall = fail;
 				if (!this.controls && p.timeoutMs === undefined) {
 					setTimeout(() => this.end(id, { exitCode: 124, stdout: "", stderr: "", timedOut: true }), OLD_GUEST_LIMIT_MS);
 				}
@@ -197,6 +226,16 @@ class CommandHost {
 				this.end(String(p.commandId), { exitCode: 137, stdout: "", stderr: "" });
 				return answer({ killed });
 			}
+			case "sandbox.exec.output": {
+				if (!this.features.includes(HOST_FEATURES.execOutput)) {
+					return fail("unsupported", "unknown method sandbox.exec.output");
+				}
+				const kept = this.kept.get(String(p.commandId));
+				if (kept === undefined || p.stream !== "stdout") return fail("not_found", "no output kept");
+				const offset = Math.min(Number(p.offset ?? 0), kept.length);
+				const data = btoa(kept.slice(offset, offset + Number(p.length)));
+				return answer({ data, offset, size: kept.length, ended: true, limit: 64 * 1024 * 1024 });
+			}
 			default:
 				return fail("unsupported", `unknown method ${message.method}`);
 		}
@@ -212,7 +251,7 @@ afterEach(async () => {
 
 type SandboxCall = ReturnType<typeof createHostsService>["sandboxes"]["call"];
 
-async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => SandboxCall) {
+async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => SandboxCall, features: string[] = []) {
 	const service = createHostsService({ store: createMemoryHostStore(), publicUrl: "https://kantel.test" });
 	const call = service.sandboxes.call.bind(service.sandboxes);
 	const hosts =
@@ -246,6 +285,7 @@ async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => Sandbo
 	const token = await root.createHostJoinToken({ name: "box-1" });
 	const { hostId } = await service.register({ token: token.token, facts: baseFacts });
 	const host = new CommandHost(service, hostId, controls);
+	host.features = features;
 	host.connect();
 	closers.push(() => host.stop());
 	await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
@@ -274,6 +314,33 @@ async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => Sandbo
 const callsOf = (host: CommandHost, method: string) => host.calls.filter((call) => call.method === method);
 
 describe("commands on kantel-host hosts", () => {
+	it("reads a command's output past 1 MiB from a host that keeps it, and its record's from one that doesn't", async () => {
+		const MiB = 1024 * 1024;
+		for (const keeps of [true, false]) {
+			const { root, host, sandbox } = await setup(true, undefined, keeps ? [HOST_FEATURES.execOutput] : []);
+			const started = await root.runCommand(sandbox.id, { command: "seq 1 1000000", detached: true });
+			await vi.waitFor(() => expect(host.commands.has(started.id)).toBe(true));
+			host.kept.set(started.id, "y".repeat(3 * MiB));
+			// Its guest cut its result at 1 MiB, which fits the compute API's own cap: recorded cut all the same.
+			host.end(started.id, { exitCode: 0, stdout: "y".repeat(MiB), stderr: "", truncated: true });
+			await vi.waitFor(async () => expect((await root.getCommand(sandbox.id, started.id)).state).toBe("exited"));
+			expect((await root.getCommand(sandbox.id, started.id)).truncated).toBe(true);
+			const part = await root.readCommandOutput(sandbox.id, started.id, { offset: 2 * MiB, length: 4 });
+			if (keeps) {
+				expect(part).toMatchObject({ content: "yyyy", offset: 2 * MiB, size: 3 * MiB, ended: true, limit: 64 * MiB });
+				expect(callsOf(host, "sandbox.exec.output").at(-1)?.params).toMatchObject({
+					commandId: started.id,
+					stream: "stdout",
+					offset: 2 * MiB,
+					length: 4,
+				});
+			} else {
+				expect(part).toMatchObject({ content: "", offset: MiB, size: MiB, truncated: true, limit: MiB });
+				expect(callsOf(host, "sandbox.exec.output")).toEqual([]);
+			}
+		}
+	});
+
 	it("runs a detached command past the guest's limit and the call's hour, and records its end", async () => {
 		const { root, host, sandbox } = await setup(true);
 		vi.useFakeTimers();
@@ -456,6 +523,22 @@ describe("commands on kantel-host hosts", () => {
 		const ended = await running;
 		expect(ended).toMatchObject({ state: "exited", exitCode: 1 });
 		expect(ended.stderr).toMatch(/disconnected.*didn't come back/s);
+	});
+
+	it("waits on a foreground command through a pause longer than its limit, and answers with its real end", async () => {
+		const { root, host, sandbox } = await setup(true);
+		vi.useFakeTimers();
+		const running = root.runCommand(sandbox.id, { command: "make", timeoutMs: 30_000 });
+		await vi.waitFor(() => expect(callsOf(host, "sandbox.exec")).toHaveLength(1));
+		const commandId = String(callsOf(host, "sandbox.exec")[0]?.params.commandId);
+		host.pause();
+		// Paused for an hour, far past its limit and the grace after it: the command is held in the paused memory.
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect((await root.getCommand(sandbox.id, commandId)).state).toBe("running");
+		host.resume();
+		host.end(commandId, { exitCode: 0, stdout: "built\n", stderr: "" });
+		await vi.advanceTimersByTimeAsync(31_000);
+		expect(await running).toMatchObject({ id: commandId, state: "exited", exitCode: 0, stdout: "built\n" });
 	});
 
 	it("says why a host from before exec-control loses a command when a newer connection takes over", async () => {
@@ -756,7 +839,11 @@ describe("kantel exec on kantel-host hosts", () => {
 			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
 			configDir: attachDir,
 			home: attachDir,
-			stdout: { isTTY: false, write: (chunk: string | Uint8Array) => out.push(String(chunk)) > 0 },
+			stdout: {
+				isTTY: false,
+				write: (chunk: string | Uint8Array) =>
+					out.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)) > 0,
+			},
 			stderr: { isTTY: false, write: () => true },
 			sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 20))),
 		});

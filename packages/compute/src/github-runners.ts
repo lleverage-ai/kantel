@@ -15,15 +15,24 @@
  * of its runners goes before it tries again, one runner at a time. GitHub keeps a job queued for a day and sends its
  * webhook once, so this queue is what remembers that the job needs a runner.
  *
+ * A webhook can still go missing: the control plane was restarting or busy when GitHub sent it, or no kind had the job's
+ * labels at that moment (a kind moved between pools by removing it from one and then adding it to another). So every
+ * `RECONCILE_EVERY_MS`, in the background after a pass, the broker reconciles with GitHub (`startReconcile`): it lists
+ * the queued jobs of each repository the integration serves, through the App installation's token, and records any a
+ * kind takes that it doesn't know of yet, as the `queued` webhook would have. It reads conditionally, so a list that
+ * hasn't changed costs no rate limit, and it leaves a quarter of the installation's hourly limit for registering and
+ * removing runners. It also asks GitHub to send again, once each, the App's failed `workflow_job` deliveries.
+ *
  * The rules that keep runners from leaking or doubling up:
  *
  * - One gateway at a time runs an integration's pass: it holds a lease on the integration record (`lease`), taken and
- *   renewed with a conditional update, and on one gateway passes run one after another. So two never count the same
- *   queue and both make its runners, nor register one sandbox twice.
+ *   renewed with a conditional update, and on one gateway passes run one after another, merged (`serialPass`). So two
+ *   never count the same queue and both make its runners, nor register one sandbox twice. A webhook only records, and
+ *   answers without waiting for the pass it starts.
  * - A runner's record goes only once its sandbox is confirmed gone and its runner on GitHub is confirmed gone or never
- *   made (`end`). A step that fails leaves the record `ending`, and the next pass tries again. A runner that GitHub may
- *   have registered without the broker learning its ID (`registering`, then a failure or a crash) is looked up by its
- *   name, which is its sandbox's ID.
+ *   made (`end`). A step that fails leaves the record `ending`, and a later pass tries again, after a wait that doubles
+ *   with each failure (`endRetryDelay`). A runner that GitHub may have registered without the broker learning its ID
+ *   (`registering`, then a failure or a crash) is looked up by its name, which is its sandbox's ID.
  * - Ending a runner uses the integration's key whether or not it is still live (`cleanupPrincipalOf`): revoking the key
  *   stops new runners, never the deletion of the ones it made.
  * - A sandbox read that fails for any reason but its absence changes nothing: the runner is looked at again next pass.
@@ -70,6 +79,12 @@ export const JOB_CHECK_EVERY_MS = 5 * 60_000;
 export const QUEUED_JOB_TTL_MS = 24 * 3_600_000;
 /** How long an ended job's record is kept, for the list. */
 export const ENDED_JOB_TTL_MS = 3 * 24 * 3_600_000;
+/** Job states a live runner pass or reconcile acts on: ended jobs (`completed`, `ignored`) are never scanned per pass. */
+const ACTIVE_JOB_STATES: readonly computeSchema.GithubRunnerJobState[] = ["queued", "in_progress"];
+const ENDED_JOB_STATES: readonly computeSchema.GithubRunnerJobState[] = ["completed", "ignored"];
+/** How often expired ended jobs are pruned per integration, and how many each pass deletes at most. */
+const JOB_PRUNE_EVERY_MS = 5 * 60_000;
+const JOB_PRUNE_BATCH = 500;
 /**
  * How long taking an unused runner off GitHub is tried for before it is left to GitHub, which removes a just-in-time
  * runner that never ran a job, and an ephemeral one that hasn't connected for a day, by itself. A runner's sandbox is
@@ -80,6 +95,18 @@ export const END_GIVE_UP_MS = 24 * 3_600_000;
 export const ACTIVE_TICK_MS = 5_000;
 /** How long a pass leaves between them when nothing is waiting: runners running jobs are checked on this often. */
 export const IDLE_TICK_MS = 60_000;
+/** How long a runner's end waits after its first failed step (its sandbox's delete, say) before it is tried again. */
+export const END_RETRY_FIRST_MS = 30_000;
+/** How often a pass reconciles the integration's queue with GitHub's (`reconcile`). */
+export const RECONCILE_EVERY_MS = 5 * 60_000;
+/** How old a stored `queued` job must be before reconciling checks GitHub when it is absent from the queued list. */
+export const STALE_QUEUED_CHECK_MS = 2 * 60_000;
+/** The most missing `queued` jobs one reconcile checks individually against GitHub. */
+const STALE_QUEUED_CHECKS_PER_RECONCILE = 25;
+/** The most failed deliveries one reconcile asks GitHub to send again. */
+const REDELIVERIES_PER_RECONCILE = 20;
+/** The longest an end waits between tries: each failure doubles the wait, up to this. */
+export const END_RETRY_MAX_MS = 30 * 60_000;
 /** How long a pass's lease on an integration lasts: longer than any pass (GitHub's calls time out at 15 s each). */
 export const LEASE_MS = 2 * 60_000;
 /** The largest webhook body read: a `workflow_job` delivery is a few kilobytes. */
@@ -104,8 +131,16 @@ const JOB_ORDER: { readonly [state in computeSchema.GithubRunnerJobState]: numbe
 	completed: 3,
 };
 
-/** A pool as it is kept and read: `computeSchema.GithubRunnerPool`, read-only through and through. */
+/**
+ * A runner kind as it is kept and read: `computeSchema.GithubRunnerPool` (the API's runner pool, its name before kinds
+ * lived in pools), with the pool it is in, read-only through and through.
+ */
 export interface RunnerPool {
+	/**
+	 * The pool its runners are made in: an account's pool, or for an account on the deployment's shared hosts one of
+	 * the deployment's. Absent from one kept before kinds were in pools, until it is placed (`GithubRunnersOptions.place`).
+	 */
+	readonly poolId?: string;
 	readonly label: string;
 	readonly template: string;
 	readonly resources: { readonly vcpus: number; readonly memoryMb: number; readonly diskGb?: number };
@@ -114,9 +149,33 @@ export interface RunnerPool {
 	readonly maxRunners?: number;
 	readonly timeoutMinutes?: number;
 	readonly runnerCommand?: string;
+	readonly stickyDisks?: readonly RunnerStickyDisk[];
+	/** Only jobs of these repositories (`owner/name`) get its runners. Absent: any the integration serves. */
+	readonly repositories?: readonly string[];
 }
 
-/** A pool as the API answers it. */
+/** A pool's sticky disk, and when a runner's copy of it is committed. */
+export interface RunnerStickyDisk {
+	readonly disk: string;
+	readonly path: string;
+	readonly commit?: { readonly branches: readonly string[]; readonly beforeCommit?: string };
+}
+
+/**
+ * The run events whose jobs may commit. Only `schedule`: GitHub runs a scheduled workflow on the latest commit of the
+ * repository's default branch and nowhere else, so its run's `head_branch` names that branch. A `push` or
+ * `workflow_dispatch` run may be of a tag, whose name GitHub gives in the same unqualified `head_branch`, and neither
+ * the run nor its job says which kind of ref it was (no full ref or ref type in either), so a tag named after a branch
+ * would pass for it: those runs never commit until there is evidence of the ref tied to the run. A pull request's
+ * never commit.
+ */
+const COMMITTING_EVENTS: ReadonlySet<string> = new Set(["schedule"]);
+/** How long a pool's `beforeCommit` may run. */
+const BEFORE_COMMIT_TIMEOUT_MS = 10 * 60_000;
+/** How often a pass renews its lease while it waits on a long step (`beforeCommit`): well within `LEASE_MS`. */
+export const LEASE_RENEW_MS = LEASE_MS / 4;
+
+/** A kind as the integration's `pools` answer it: as a runner pool was answered, without its pool. */
 export const poolView = (pool: RunnerPool): computeSchema.GithubRunnerPool => ({
 	label: pool.label,
 	template: pool.template,
@@ -126,6 +185,29 @@ export const poolView = (pool: RunnerPool): computeSchema.GithubRunnerPool => ({
 	...(pool.maxRunners === undefined ? {} : { maxRunners: pool.maxRunners }),
 	...(pool.timeoutMinutes === undefined ? {} : { timeoutMinutes: pool.timeoutMinutes }),
 	...(pool.runnerCommand === undefined ? {} : { runnerCommand: pool.runnerCommand }),
+	...(pool.repositories === undefined ? {} : { repositories: [...pool.repositories] }),
+	...(pool.stickyDisks === undefined
+		? {}
+		: {
+				stickyDisks: pool.stickyDisks.map((sticky) => ({
+					disk: sticky.disk,
+					path: sticky.path,
+					...(sticky.commit === undefined
+						? {}
+						: {
+								commit: {
+									branches: [...sticky.commit.branches],
+									...(sticky.commit.beforeCommit === undefined ? {} : { beforeCommit: sticky.commit.beforeCommit }),
+								},
+							}),
+				})),
+			}),
+});
+
+/** A kind of `integrationId` as its pool's `runners` answer it. */
+export const kindView = (integrationId: string, kind: RunnerPool): computeSchema.GithubRunnerKind => ({
+	integration: integrationId,
+	...poolView(kind),
 });
 
 export interface StoredGithubRunners {
@@ -137,6 +219,7 @@ export interface StoredGithubRunners {
 	readonly scope: computeSchema.GithubRunnersScope;
 	readonly runnerGroupId?: number;
 	readonly repositories?: readonly string[];
+	/** Its runner kinds, in whichever of the account's pools each is. */
 	readonly pools: readonly RunnerPool[];
 	readonly enabled: boolean;
 	/** The API key its runners act through. */
@@ -152,6 +235,10 @@ export interface StoredGithubRunners {
 	readonly backoff?: { readonly [key: string]: { readonly until: number; readonly reason: string } };
 	/** The gateway running its pass, until when. */
 	readonly lease?: { readonly owner: string; readonly until: number };
+	/** When its queue is next reconciled with GitHub's (`startReconcile`); absent, after the next pass. */
+	readonly reconcileAt?: number;
+	/** Failed deliveries a reconcile asked GitHub to send again, by GUID, with when: each is asked once. */
+	readonly redelivered?: { readonly [guid: string]: number };
 	/** When it was deleted: hidden from then, and kept until its runners have ended. */
 	readonly retiringAt?: number;
 	readonly createdAt: number;
@@ -177,6 +264,8 @@ export interface StoredGithubRunnerJob {
 	readonly queuedAt: number;
 	readonly startedAt?: number;
 	readonly completedAt?: number;
+	/** When reconciling last checked this job individually against GitHub (`app.getJob`), for fair scheduling across repos. */
+	readonly reconciledAt?: number;
 	readonly reason?: string;
 	readonly updatedAt: number;
 }
@@ -220,9 +309,20 @@ export interface StoredGithubRunnerMachine {
 	readonly checkedAt?: number;
 	/** It took a job: GitHub removes an ephemeral runner itself once its job ends. */
 	readonly tookJob?: boolean;
+	/**
+	 * Its job succeeded on it (GitHub's runner ID for the job is `runnerId`) and its pool commits sticky disks: the run to
+	 * check before its copies are committed, once.
+	 */
+	readonly commit?: { readonly runId: number; readonly repository: string; readonly done?: boolean };
 	/** Ending: since when, why, whether its runner is gone from GitHub, and whether the pool keeps its backoff. */
 	readonly endingAt?: number;
 	readonly endReason?: string;
+	/**
+	 * Ending, and a step of it failed (its sandbox on a host that can't be reached, say): how many times in a row, and
+	 * when it is tried again. Passes leave it until then (`endRetryDelay`).
+	 */
+	readonly endFailures?: number;
+	readonly endRetryAt?: number;
 	readonly unregistered?: boolean;
 	readonly keepBackoff?: boolean;
 	readonly expiresAt: number;
@@ -248,6 +348,10 @@ export interface RunnerSandboxes {
 	): Promise<{ readonly state: string; readonly placementReason?: string; readonly reason?: string } | undefined>;
 	/** Deletes it; one already gone is no error. */
 	delete(principal: KeyPrincipal, sandboxId: string): Promise<void>;
+	/** Runs `command` and waits for it, at most `timeoutMs`: its exit code. */
+	exec(principal: KeyPrincipal, sandboxId: string, command: string, timeoutMs: number): Promise<number>;
+	/** Commits the sandbox's copy of a sticky disk (`commitStickyDisk`). */
+	commit(principal: KeyPrincipal, sandboxId: string, disk: string): Promise<void>;
 	/** Starts `command` detached, with `env`: its command's ID. */
 	run(
 		principal: KeyPrincipal,
@@ -269,7 +373,14 @@ export interface RunnerSandboxes {
 }
 
 export interface GithubRunnersOptions {
-	readonly store: Pick<ComputeStore, "githubRunners" | "githubRunnerJobs" | "githubRunnerMachines">;
+	readonly store: Pick<
+		ComputeStore,
+		| "githubRunners"
+		| "githubRunnerJobs"
+		| "githubRunnerMachines"
+		| "listRecentGithubRunnerJobs"
+		| "pruneGithubRunnerJobs"
+	>;
 	readonly now: () => number;
 	readonly sealer: () => Sealer;
 	readonly sandboxes: RunnerSandboxes;
@@ -281,12 +392,26 @@ export interface GithubRunnersOptions {
 	/** Asks the deployment to run a pass at `at` (`ComputeServiceOptions.wakeAt`). */
 	readonly wakeAt?: (at: number) => Promise<void> | void;
 	readonly log?: (message: string) => void;
+	/**
+	 * Puts the integration's kinds that have no pool (kept before kinds were in pools, or whose pool has gone) in one,
+	 * and answers the record as it is then. Absent, they stay without one, and their runners go where a create naming no
+	 * pool goes.
+	 */
+	readonly place?: (record: StoredGithubRunners) => Promise<StoredGithubRunners>;
 	/** This gateway's name in leases. Default a random one per process. */
 	readonly gatewayId?: string;
+	/**
+	 * Keeps work going after the request that started it has been answered (a webhook's pass). Default: it runs
+	 * untracked, its failure logged.
+	 */
+	readonly background?: (work: Promise<unknown>) => void;
 }
 
 export interface GithubRunners {
-	/** Answers a webhook to `/github-runners/{id}/webhook`: checks its signature, records the job, and runs a pass. */
+	/**
+	 * Answers a webhook to `/github-runners/{id}/webhook`: checks its signature and records the job, then answers, with a
+	 * pass started (or joined) in the background (`serialPass`) and the deployment woken soon for another.
+	 */
 	receive(integrationId: string, request: Request): Promise<Response>;
 	/** One pass over every integration; answers when the next is due. */
 	tick(): Promise<number | undefined>;
@@ -320,11 +445,22 @@ export function poolFor(pools: readonly RunnerPool[], labels: readonly string[])
 	});
 }
 
+/**
+ * Whether `pool` takes jobs of `repository` (`owner/name`): any, unless it names its repositories, compared without case
+ * as GitHub compares them. A pool that is gone takes what it took before.
+ */
+export const poolServes = (pool: Pick<RunnerPool, "repositories"> | undefined, repository: string): boolean =>
+	pool?.repositories === undefined || pool.repositories.some((name) => name.toLowerCase() === repository.toLowerCase());
+
 /** The labels a pool's runner is registered with. */
 export const runnerLabels = (pool: RunnerPool): string[] => [...DEFAULT_RUNNER_LABELS, pool.label];
 
 const jobRecordId = (integrationId: string, jobId: number) => `${integrationId}:${jobId}`;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** How long an end waits before its next try, after `failures` failed tries in a row: doubling, up to a limit. */
+export const endRetryDelay = (failures: number): number =>
+	Math.min(END_RETRY_MAX_MS, END_RETRY_FIRST_MS * 2 ** Math.max(0, Math.min(failures - 1, 16)));
 
 /**
  * What a runner is counted against: its pool, and for a repository-scoped integration its repository too, as a runner
@@ -343,6 +479,8 @@ interface WorkflowJobEvent {
 		readonly labels: readonly string[];
 		readonly conclusion?: string;
 		readonly runnerName?: string;
+		/** GitHub's ID of the runner that took it: what binds it to one registered runner, which a name can't. */
+		readonly runnerId?: number;
 	};
 	readonly repository: string;
 }
@@ -360,6 +498,7 @@ function parseWorkflowJob(body: unknown): WorkflowJobEvent | undefined {
 			labels?: unknown;
 			conclusion?: unknown;
 			runner_name?: unknown;
+			runner_id?: unknown;
 		};
 		repository?: { full_name?: unknown };
 	};
@@ -384,9 +523,16 @@ function parseWorkflowJob(body: unknown): WorkflowJobEvent | undefined {
 			labels: job.labels.filter((label): label is string => typeof label === "string"),
 			...(typeof job.conclusion === "string" ? { conclusion: job.conclusion } : {}),
 			...(typeof job.runner_name === "string" && job.runner_name !== "" ? { runnerName: job.runner_name } : {}),
+			...(typeof job.runner_id === "number" && job.runner_id > 0 ? { runnerId: job.runner_id } : {}),
 		},
 		repository: record.repository.full_name,
 	};
+}
+
+/** A runner without the wait of an end it is no longer in: a new end starts with its first try. */
+function withoutEndWait(machine: StoredGithubRunnerMachine): StoredGithubRunnerMachine {
+	const { endFailures: _failures, endRetryAt: _retry, ...rest } = machine;
+	return rest;
 }
 
 /** A pass's hold on an integration: its token is its own, and is what every effect renews. */
@@ -455,9 +601,21 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	const { store, now } = options;
 	const log = options.log ?? (() => {});
 	const gatewayId = options.gatewayId ?? randomId("gw");
+	const background =
+		options.background ??
+		((work: Promise<unknown>) => {
+			work.catch((error: unknown) => log(`[github-runners] background work failed: ${messageOf(error)}`));
+		});
 	const apps = new Map<string, { readonly appId: number; readonly sealed: string; readonly app: GithubApp }>();
-	/** Each integration's pass under way on this gateway: a webhook's pass and the sweep's run one after the other. */
-	const passing = new Map<string, Promise<boolean>>();
+	/**
+	 * Each integration's passes on this gateway: the one running, and at most one waiting for it to finish. Every caller
+	 * while one waits joins it, as it starts after their work was recorded and so does it too (`serialPass`).
+	 */
+	const passing = new Map<string, { running: Promise<boolean>; queued?: Promise<boolean> }>();
+	/** Integrations whose reconcile with GitHub runs on this gateway now (`startReconcile`). */
+	const reconciling = new Set<string>();
+	/** When each integration last finished pruning expired ended jobs (`pruneEndedJobs`). */
+	const prunedJobsAt = new Map<string, number>();
 
 	/** The integration's GitHub App, made again when its App or key changes. */
 	async function appOf(record: StoredGithubRunners): Promise<GithubApp> {
@@ -508,7 +666,12 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	async function markEnding(
 		machineId: string,
 		why: string,
-		extra: { readonly keepBackoff?: boolean; readonly tookJob?: boolean; readonly unused?: boolean } = {},
+		extra: {
+			readonly keepBackoff?: boolean;
+			readonly tookJob?: boolean;
+			readonly unused?: boolean;
+			readonly commit?: StoredGithubRunnerMachine["commit"];
+		} = {},
 		/** The state the decision to end it was made on: one that has moved on since is left as it is. */
 		from?: StoredGithubRunnerMachine["state"],
 	): Promise<StoredGithubRunnerMachine | undefined> {
@@ -524,13 +687,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 						extra.unused === true && current.state !== "idle"
 						? undefined
 						: {
-								...current,
+								...withoutEndWait(current),
 								state: "ending",
 								endingAt: t,
 								endReason: why,
 								...(extra.keepBackoff === true ? { keepBackoff: true } : {}),
 								...(extra.tookJob === true ? { tookJob: true } : {}),
 								...(extra.unused === true ? { unused: true } : {}),
+								...(extra.commit === undefined ? {} : { commit: extra.commit }),
 								updatedAt: t,
 							},
 		);
@@ -556,14 +720,29 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		// Not ending after all: it took a job before it could be ended for want of one.
 		if (machine.state !== "ending") return false;
 		if (machine.endingAt === t) log(`[github-runners] ending runner ${machine.id}: ${why}`);
+		// A step failed lately: left until its next try is due.
+		if (machine.endRetryAt !== undefined && machine.endRetryAt > t) return false;
+		// Its sticky disks first, while its sandbox runs: once, whatever the outcome, and only while this pass holds the
+		// lease (a pass that lost it stops before it publishes or records anything).
+		if (machine.commit !== undefined && machine.commit.done !== true) {
+			await commitCopies(lease, record, machine);
+			await hold(lease);
+			await store.githubRunnerMachines.update(machine.id, (current) =>
+				current.commit === undefined ? undefined : { ...current, commit: { ...current.commit, done: true } },
+			);
+		}
 		// Its runner on GitHub: one that took a job, GitHub removes once the job ends.
 		if (machine.unregistered !== true && machine.tookJob !== true) {
+			let failure: unknown;
 			const removed = await unregister(lease, record, machine).catch((error: unknown) => {
 				if (error instanceof LeaseLost) throw error;
-				log(`[github-runners] runner ${machine.id} not taken off GitHub yet: ${messageOf(error)}`);
+				failure = error;
 				return false;
 			});
-			if (!removed && t - (machine.endingAt ?? t) <= END_GIVE_UP_MS) return false;
+			if (!removed && t - (machine.endingAt ?? t) <= END_GIVE_UP_MS) {
+				await endFailed(machine, `not taken off GitHub yet: ${messageOf(failure)}`);
+				return false;
+			}
 			if (!removed) await noteError(record, `left runner ${machine.id} for GitHub to remove: it never ran a job`);
 			const unregistered = await store.githubRunnerMachines.update(machine.id, (current) => ({
 				...current,
@@ -579,7 +758,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				await options.sandboxes.delete(principal, machine.id);
 			} catch (error) {
 				if (!isKantelError(error, "not_found")) {
-					log(`[github-runners] sandbox ${machine.id} not deleted yet: ${messageOf(error)}`);
+					await endFailed(machine, `sandbox not deleted yet: ${messageOf(error)}`);
 					return false;
 				}
 			}
@@ -591,6 +770,78 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			await setBackoff(record.id, demandKey(record, machine.pool, machine.repository), undefined);
 		}
 		return true;
+	}
+
+	/**
+	 * Notes that a step of a runner's end failed: it is tried again after `endRetryDelay`, which grows with each failure
+	 * in a row, so a runner whose host can't be reached isn't tried (and logged) on every pass.
+	 */
+	async function endFailed(machine: StoredGithubRunnerMachine, why: string): Promise<void> {
+		const t = now();
+		const updated = await store.githubRunnerMachines
+			.update(machine.id, (current) => {
+				if (current.state !== "ending") return undefined;
+				const failures = (current.endFailures ?? 0) + 1;
+				return { ...current, endFailures: failures, endRetryAt: t + endRetryDelay(failures) };
+			})
+			.catch(() => undefined);
+		const wait =
+			updated?.endRetryAt === undefined ? "" : `; trying again in ${Math.round((updated.endRetryAt - t) / 1000)} s`;
+		log(`[github-runners] runner ${machine.id} ${why}${wait}`);
+	}
+
+	/**
+	 * Commits a runner's copies of its pool's sticky disks, for a job that succeeded on it, when GitHub says its run is a
+	 * scheduled run (`COMMITTING_EVENTS`) of a branch the disk commits from, in the job's own repository. Each step holds
+	 * the lease, and `beforeCommit`, which may run for minutes, renews it as it runs (`holding`). A failure is logged,
+	 * never thrown: the runner ends either way, and the disk keeps the version it had. A lost lease is thrown: the pass
+	 * stops before its next effect.
+	 */
+	async function commitCopies(
+		lease: Lease,
+		record: StoredGithubRunners,
+		machine: StoredGithubRunnerMachine,
+	): Promise<void> {
+		const commit = machine.commit;
+		const pool = machine.poolConfig ?? record.pools.find((candidate) => candidate.label === machine.pool);
+		const rules = (pool?.stickyDisks ?? []).filter((sticky) => sticky.commit !== undefined);
+		// The run is asked of the installation the runner was registered with: the one its job came through.
+		const installationId = machine.registration?.installationId;
+		if (commit === undefined || rules.length === 0 || installationId === undefined) return;
+		const principal = await options.principalOf(record.keyId);
+		if (principal === undefined) return;
+		try {
+			const run = await (await appOf(record)).getRun(installationId, commit.repository, commit.runId);
+			if (
+				run === undefined ||
+				!COMMITTING_EVENTS.has(run.event) ||
+				run.headRepository !== commit.repository ||
+				run.headBranch === undefined
+			) {
+				return;
+			}
+			const branch = run.headBranch;
+			for (const sticky of rules) {
+				const beforeCommit = sticky.commit?.beforeCommit;
+				if (sticky.commit?.branches.includes(branch) !== true) continue;
+				await hold(lease);
+				if (beforeCommit !== undefined) {
+					const code = await holding(lease, () =>
+						options.sandboxes.exec(principal, machine.id, beforeCommit, BEFORE_COMMIT_TIMEOUT_MS),
+					);
+					if (code !== 0) {
+						log(`[github-runners] ${machine.id}: beforeCommit for ${sticky.disk} exited ${code}; not committed`);
+						continue;
+					}
+				}
+				await hold(lease);
+				await options.sandboxes.commit(principal, machine.id, sticky.disk);
+				log(`[github-runners] ${machine.id}: committed ${sticky.disk} from ${commit.repository}@${branch}`);
+			}
+		} catch (error) {
+			if (error instanceof LeaseLost) throw error;
+			await noteError(record, `committing runner ${machine.id}'s sticky disks: ${messageOf(error)}`);
+		}
 	}
 
 	/**
@@ -704,6 +955,33 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	}
 
 	/**
+	 * Runs `work`, a step that may outlast `LEASE_MS`, renewing this pass's lease every `LEASE_RENEW_MS` while it runs,
+	 * then holds the lease once more: so no other gateway takes the lease from a pass still at work, and a pass whose
+	 * lease was lost meanwhile (taken over by account cleanup, or gone with its integration) throws `LeaseLost` before
+	 * anything it would do next. `work` itself can't be stopped: what it did stands, and nothing follows from it.
+	 */
+	async function holding<T>(lease: Lease, work: () => Promise<T>): Promise<T> {
+		let lost: LeaseLost | undefined;
+		const renew = setInterval(() => {
+			hold(lease).catch((error: unknown) => {
+				if (error instanceof LeaseLost) lost ??= error;
+			});
+		}, LEASE_RENEW_MS);
+		(renew as { unref?: () => void }).unref?.();
+		let result: T;
+		try {
+			result = await work();
+		} catch (error) {
+			throw lost ?? error;
+		} finally {
+			clearInterval(renew);
+		}
+		if (lost !== undefined) throw lost;
+		await hold(lease);
+		return result;
+	}
+
+	/**
 	 * Takes the integration's lease for a new pass (`force`: whoever holds it, for account cleanup); undefined when another
 	 * pass holds it.
 	 */
@@ -747,7 +1025,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 	}
 
-	async function passHolding(lease: Lease, record: StoredGithubRunners): Promise<boolean> {
+	async function passHolding(lease: Lease, taken: StoredGithubRunners): Promise<boolean> {
+		// Its kinds with no pool (kept before kinds were in pools, or whose pool went) are put in one first, so their
+		// runners are made there.
+		const record = taken.retiringAt === undefined && options.place !== undefined ? await options.place(taken) : taken;
 		const machines = await store.githubRunnerMachines.list({ integrationId: record.id });
 		const t = now();
 
@@ -767,10 +1048,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 
 		const principal = await options.principalOf(record.keyId);
-		const jobs = await store.githubRunnerJobs.list({ integrationId: record.id });
+		const jobs = await store.githubRunnerJobs.list({ integrationId: record.id }, { state: ACTIVE_JOB_STATES });
 		let active = false;
 
-		// Jobs: forget ended ones after a while, and give up on queued ones GitHub has cancelled by now.
+		// Jobs: give up on queued ones GitHub has cancelled by now, and prune expired ended ones periodically in SQL.
 		for (const job of jobs) {
 			if (job.state === "queued" && t - job.queuedAt > QUEUED_JOB_TTL_MS) {
 				await store.githubRunnerJobs.update(job.id, (current) =>
@@ -784,8 +1065,19 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 							}
 						: undefined,
 				);
-			} else if ((job.state === "completed" || job.state === "ignored") && t - job.updatedAt > ENDED_JOB_TTL_MS) {
-				await store.githubRunnerJobs.delete(job.id);
+			}
+		}
+		if (t - (prunedJobsAt.get(record.id) ?? Number.NEGATIVE_INFINITY) >= JOB_PRUNE_EVERY_MS) {
+			const cutoff = t - ENDED_JOB_TTL_MS;
+			if (store.pruneGithubRunnerJobs !== undefined) {
+				const removed = await store.pruneGithubRunnerJobs(record.id, cutoff, JOB_PRUNE_BATCH).catch(() => 0);
+				if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(record.id, t);
+			} else {
+				const ended = await store.githubRunnerJobs.list({ integrationId: record.id }, { state: ENDED_JOB_STATES });
+				for (const job of ended) {
+					if (job.updatedAt < cutoff) await store.githubRunnerJobs.delete(job.id);
+				}
+				prunedJobsAt.set(record.id, t);
 			}
 		}
 		const queued = (key: string) =>
@@ -799,6 +1091,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			// Its own pool as it was made (one from before runners kept it: the pool of that label now).
 			const pool = machine.poolConfig ?? record.pools.find((candidate) => candidate.label === machine.pool);
 			if (machine.state === "ending") {
+				// Waiting out a failed step: the idle pass tries it again once it is due, without keeping passes frequent.
+				if (machine.endRetryAt !== undefined && machine.endRetryAt > t) continue;
 				if (!(await end(lease, record, machine, machine.endReason ?? "ending"))) active = true;
 				continue;
 			}
@@ -868,15 +1162,41 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				continue;
 			}
 			if (machine.state === "busy" && t - (machine.checkedAt ?? machine.busyAt ?? t) > JOB_CHECK_EVERY_MS) {
-				const job = jobs.find((candidate) => candidate.jobId === machine.jobId);
+				const job =
+					jobs.find((candidate) => candidate.jobId === machine.jobId) ??
+					(machine.jobId === undefined
+						? undefined
+						: await store.githubRunnerJobs.get(jobRecordId(record.id, machine.jobId)));
 				await store.githubRunnerMachines.update(machine.id, (current) => ({ ...current, checkedAt: t }));
+				// Its sandbox failed under its job (its host lost it, say): its runner can't finish the job, and the sandbox is
+				// deleted now rather than left in error until GitHub gives up on the job.
+				const failed = await failedSandbox(principal, machine);
+				if (failed !== undefined) {
+					await noteError(record, `runner ${machine.id} failed while busy: ${failed}`);
+					await end(lease, record, machine, failed);
+					continue;
+				}
 				// The installation it was registered with: the integration's may have moved to another owner since.
 				const installationId = machine.registration?.installationId ?? record.installationId;
 				if (job !== undefined && installationId !== undefined) {
 					try {
 						const status = await (await appOf(record)).getJob(installationId, job.repository, job.jobId);
 						if (status === undefined || status.status === "completed") {
-							await completeJob(record, job.jobId, status?.conclusion, machine.id);
+							// As its webhook would: the job's run, and GitHub's word on the runner that took it.
+							await completeJob(
+								record,
+								job.jobId,
+								status?.conclusion,
+								machine.id,
+								undefined,
+								status === undefined
+									? undefined
+									: {
+											runId: status.runId ?? job.runId,
+											repository: job.repository,
+											...(status.runnerId === undefined ? {} : { runnerId: status.runnerId }),
+										},
+							);
 						}
 					} catch (error) {
 						log(`[github-runners] checking job ${job.jobId} failed: ${messageOf(error)}`);
@@ -927,7 +1247,272 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 
 		await sweepOrphans(lease, record, 60_000);
+		if (fresh !== undefined && principal !== undefined) await startReconcile(fresh);
 		return active;
+	}
+
+	/**
+	 * Starts a reconcile of the integration's queue with GitHub's (`reconcileNow`) in the background, when one is due: at
+	 * most one every `RECONCILE_EVERY_MS` across gateways (claimed on the record, `reconcileAt`), and one at a time here.
+	 * It holds no lease and never delays a pass: it only records jobs, as a webhook does, then asks for a pass.
+	 */
+	async function startReconcile(record: StoredGithubRunners): Promise<void> {
+		if (!record.enabled || record.retiringAt !== undefined || record.pools.length === 0) return;
+		if (reconciling.has(record.id)) return;
+		const t = now();
+		if ((record.reconcileAt ?? 0) > t) return;
+		// Due again in `RECONCILE_EVERY_MS` however this one ends, so a failing one isn't tried on every pass.
+		const claimed = await store.githubRunners
+			.update(record.id, (current) =>
+				(current.reconcileAt ?? 0) > t ? undefined : { ...current, reconcileAt: t + RECONCILE_EVERY_MS },
+			)
+			.catch(() => undefined);
+		if (claimed === undefined) return;
+		reconciling.add(record.id);
+		background(
+			reconcileNow(claimed)
+				.then(async (recorded) => {
+					if (recorded === 0) return;
+					await options.wakeAt?.(now() + ACTIVE_TICK_MS);
+					await serialPass(record.id);
+				})
+				.catch((error: unknown) =>
+					log(`[github-runners] ${record.id}: reconciling with GitHub failed: ${messageOf(error)}`),
+				)
+				.finally(() => reconciling.delete(record.id)),
+		);
+	}
+
+	/**
+	 * Reconciles the integration's queue with GitHub's: records each job GitHub has queued in a repository it serves, that
+	 * one of its kinds takes, and that it has no record of, as the job's `queued` webhook would have; then asks GitHub to
+	 * send again the App's failed `workflow_job` deliveries of its installation, each once. The installation, until a
+	 * webhook has bound it, is the configured owner's, as GitHub's App API says. Answers how many jobs it recorded. A
+	 * failure (GitHub away, its rate limit low) is logged, and waits for the next.
+	 */
+	async function reconcileNow(record: StoredGithubRunners): Promise<number> {
+		const app = await appOf(record);
+		let installationId = record.installationId;
+		if (installationId === undefined) {
+			const found = await app.findInstallation(record.owner);
+			if (found === undefined) return 0;
+			// Bound as the owner's own delivery binds it, unless one did meanwhile, and only while the App and owner are
+			// still those it was found through: changing either clears the installation, and this one isn't theirs.
+			const unchanged = (current: StoredGithubRunners) =>
+				current.retiringAt === undefined &&
+				current.appId === record.appId &&
+				current.owner.toLowerCase() === record.owner.toLowerCase();
+			const bound = await store.githubRunners.update(record.id, (current) =>
+				current.installationId === undefined && unchanged(current) ? { ...current, installationId: found } : undefined,
+			);
+			const latest = bound ?? (await store.githubRunners.get(record.id));
+			if (latest === undefined || !unchanged(latest) || latest.installationId === undefined) return 0;
+			installationId = latest.installationId;
+			log(`[github-runners] ${record.id}: its App's installation on ${record.owner} is ${installationId}`);
+		}
+		const installation = installationId;
+		let recorded = 0;
+		const queuedByRepo = new Map<string, Set<number>>();
+		try {
+			const served = (repository: string) =>
+				ownedBy(record, repository) &&
+				(record.repositories === undefined ||
+					record.repositories.some((name) => name.toLowerCase() === repository.toLowerCase())) &&
+				record.pools.some((kind) => poolServes(kind, repository));
+			const repositories = (record.repositories ?? (await app.listRepositories(installation))).filter(served);
+			for (const repository of repositories) {
+				const githubQueued = await app.queuedJobs(installation, repository);
+				const githubQueuedIds = new Set<number>();
+				for (const job of githubQueued) {
+					githubQueuedIds.add(job.id);
+					// As a `queued` delivery is judged: a kind with its labels that serves its repository.
+					const kind = poolFor(record.pools, job.labels);
+					if (kind === undefined || !poolServes(kind, repository)) continue;
+					const id = jobRecordId(record.id, job.id);
+					if ((await store.githubRunnerJobs.get(id)) !== undefined) continue;
+					const at = now();
+					const inserted = await store.githubRunnerJobs.insert({
+						id,
+						integrationId: record.id,
+						accountId: record.accountId,
+						jobId: job.id,
+						runId: job.runId,
+						repository,
+						name: job.name,
+						labels: job.labels,
+						pool: kind.label,
+						installationId: installation,
+						state: "queued",
+						reason: "No webhook told of it: found queued on GitHub",
+						// When GitHub queued it, so it is served in its turn and given up on when GitHub gives up on it.
+						queuedAt: Math.min(at, job.createdAt ?? at),
+						updatedAt: at,
+					});
+					if (!inserted) continue;
+					// Retired while it was recorded: its retirement may have deleted the jobs before this one landed.
+					const after = await store.githubRunners.get(record.id);
+					if (after === undefined || after.retiringAt !== undefined) {
+						await store.githubRunnerJobs.delete(id);
+						return recorded;
+					}
+					recorded++;
+					log(
+						`[github-runners] ${record.id}: job ${job.id} of ${repository} is queued on GitHub with no webhook; recorded`,
+					);
+				}
+				queuedByRepo.set(repository.toLowerCase(), githubQueuedIds);
+			}
+		} catch (error) {
+			log(`[github-runners] ${record.id}: reconciling with GitHub stopped: ${messageOf(error)}`);
+		}
+		// Verify stored `queued` jobs absent from GitHub's queued list (e.g. missed `in_progress`/`completed` webhooks) and
+		// `in_progress` jobs with no busy Kantel machine across all served repositories that were read cleanly, ordered
+		// globally by least-recently checked (`reconciledAt`) so no repository can starve another of the shared budget.
+		if (queuedByRepo.size > 0) {
+			try {
+				const [allJobs, allMachines] = await Promise.all([
+					store.githubRunnerJobs.list({ integrationId: record.id }, { state: ACTIVE_JOB_STATES }),
+					store.githubRunnerMachines.list({ integrationId: record.id }),
+				]);
+				const busyMachines = new Set(
+					allMachines.filter((machine) => machine.state === "busy").map((machine) => machine.id),
+				);
+				const checkAt = now();
+				const checkedAt = (job: StoredGithubRunnerJob) =>
+					job.reconciledAt ?? (job.state === "in_progress" ? job.updatedAt : job.queuedAt);
+				const candidates = allJobs
+					.filter((job) => {
+						const githubQueuedIds = queuedByRepo.get(job.repository.toLowerCase());
+						if (githubQueuedIds === undefined) return false;
+						if (job.installationId !== undefined && job.installationId !== installation) return false;
+						if (job.state === "queued") {
+							return !githubQueuedIds.has(job.jobId) && checkAt - job.queuedAt >= STALE_QUEUED_CHECK_MS;
+						}
+						if (job.state === "in_progress") {
+							return (
+								(job.sandboxId === undefined || !busyMachines.has(job.sandboxId)) &&
+								checkAt - (job.reconciledAt ?? job.updatedAt) >= JOB_CHECK_EVERY_MS
+							);
+						}
+						return false;
+					})
+					.sort((a, b) => checkedAt(a) - checkedAt(b) || a.jobId - b.jobId)
+					.slice(0, STALE_QUEUED_CHECKS_PER_RECONCILE);
+				for (const candidate of candidates) {
+					const status = await app.getJob(installation, candidate.repository, candidate.jobId);
+					const at = now();
+					if (status !== undefined && status.status === "queued") {
+						await store.githubRunnerJobs.update(candidate.id, (current) =>
+							current.state === "queued" ? { ...current, reconciledAt: at } : undefined,
+						);
+						continue;
+					}
+					const found =
+						status?.runnerName === undefined ? undefined : await store.githubRunnerMachines.get(status.runnerName);
+					const machine =
+						found !== undefined &&
+						registeredBy(found, record.id, installation, candidate.repository) &&
+						(status?.runnerId === undefined || found.runnerId === undefined || status.runnerId === found.runnerId)
+							? found
+							: undefined;
+					if (status === undefined || status.status === "completed") {
+						const completed = await completeJob(
+							record,
+							candidate.jobId,
+							status?.conclusion,
+							machine?.id,
+							installation,
+							status === undefined
+								? undefined
+								: {
+										runId: status.runId ?? candidate.runId,
+										repository: candidate.repository,
+										...(status.runnerId === undefined ? {} : { runnerId: status.runnerId }),
+									},
+							status === undefined
+								? "No longer exists on GitHub (missed webhook)"
+								: "Completed on GitHub (missed webhook)",
+						);
+						if (completed) {
+							recorded++;
+							log(
+								`[github-runners] ${record.id}: stale ${candidate.state} job ${candidate.jobId} of ${candidate.repository} is ${status?.status ?? "gone"} on GitHub; marked completed`,
+							);
+						}
+					} else if (status.status === "in_progress") {
+						const updated = await store.githubRunnerJobs.update(candidate.id, (current) => {
+							if (current.installationId !== undefined && current.installationId !== installation) return undefined;
+							if (current.state === "queued") {
+								return {
+									...current,
+									state: "in_progress",
+									...(machine === undefined ? {} : { sandboxId: machine.id }),
+									startedAt: at,
+									reconciledAt: at,
+									reason: "Started on GitHub (missed webhook)",
+									updatedAt: at,
+								};
+							}
+							if (current.state === "in_progress") {
+								return {
+									...current,
+									...(machine !== undefined && current.sandboxId === undefined ? { sandboxId: machine.id } : {}),
+									reconciledAt: at,
+									updatedAt: at,
+								};
+							}
+							return undefined;
+						});
+						if (machine !== undefined && updated?.state === "in_progress") {
+							await markMachineBusy(machine.id, candidate.jobId, at);
+							busyMachines.add(machine.id);
+						}
+						if (updated !== undefined && (candidate.state === "queued" || machine !== undefined)) {
+							recorded++;
+							log(
+								`[github-runners] ${record.id}: stale ${candidate.state} job ${candidate.jobId} of ${candidate.repository} is in_progress on GitHub${machine === undefined ? "" : ` (runner ${machine.id})`}`,
+							);
+						}
+					} else {
+						await store.githubRunnerJobs.update(candidate.id, (current) =>
+							current.state === candidate.state ? { ...current, reconciledAt: at } : undefined,
+						);
+					}
+				}
+			} catch (error) {
+				log(`[github-runners] ${record.id}: reconciling stale jobs stopped: ${messageOf(error)}`);
+			}
+		}
+		try {
+			const t = now();
+			const asked = record.redelivered ?? {};
+			const failed = (await app.failedDeliveries(t - QUEUED_JOB_TTL_MS))
+				.filter(
+					(delivery) =>
+						delivery.event === "workflow_job" &&
+						delivery.installationId === installation &&
+						asked[delivery.guid] === undefined,
+				)
+				.slice(0, REDELIVERIES_PER_RECONCILE);
+			if (failed.length > 0) {
+				for (const delivery of failed) {
+					// Noted just before it is asked, so each is sent again once (a redelivery that fails too is left, and its job
+					// is found queued on GitHub instead), and one never asked, as an earlier ask failed, stays due.
+					await store.githubRunners.update(record.id, (current) => {
+						const kept = Object.fromEntries(
+							Object.entries(current.redelivered ?? {}).filter(([, at]) => t - at < QUEUED_JOB_TTL_MS),
+						);
+						kept[delivery.guid] = t;
+						return { ...current, redelivered: kept };
+					});
+					await app.redeliver(delivery.id);
+					log(`[github-runners] ${record.id}: asked GitHub to send failed delivery ${delivery.guid} again`);
+				}
+			}
+		} catch (error) {
+			log(`[github-runners] ${record.id}: sending failed deliveries again stopped: ${messageOf(error)}`);
+		}
+		return recorded;
 	}
 
 	/**
@@ -980,6 +1565,29 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 	}
 
+	/**
+	 * Why a busy runner's sandbox can't run its job, when it is known that it can't: it is gone, or in error. A read that
+	 * fails says nothing, and it is looked at again at the next check.
+	 */
+	async function failedSandbox(
+		principal: KeyPrincipal,
+		machine: StoredGithubRunnerMachine,
+	): Promise<string | undefined> {
+		try {
+			const sandbox = await options.sandboxes.get(principal, machine.id);
+			if (sandbox === undefined || sandbox.state === "deleted") return "its sandbox is gone";
+			if (sandbox.state === "error")
+				return `its sandbox is in error${sandbox.reason === undefined ? "" : `: ${sandbox.reason}`}`;
+			// Its host was lost with it: it never finishes, and its machine is deleted when the host is back.
+			if (sandbox.state === "lost")
+				return `its sandbox was lost${sandbox.reason === undefined ? "" : `: ${sandbox.reason}`}`;
+			return undefined;
+		} catch (error) {
+			log(`[github-runners] reading runner ${machine.id} failed: ${messageOf(error)}`);
+			return undefined;
+		}
+	}
+
 	/** Makes one runner; undefined when there was no room (the key now backs off) or the create failed. */
 	async function makeRunner(
 		lease: Lease,
@@ -997,12 +1605,17 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				name: `gh-${pool.label}`.slice(0, 63),
 				type: "microvm",
 				template: pool.template,
+				// Its kind's pool, whose hosts alone it runs on; labels then choose among them.
+				...(pool.poolId === undefined ? {} : { pool: pool.poolId }),
 				resources: { ...pool.resources },
 				...(pool.hostLabels === undefined ? {} : { hostLabels: { ...pool.hostLabels } }),
 				...(pool.environments === undefined || pool.environments.length === 0
 					? {}
 					: { environments: [...pool.environments] }),
 				labels: { [RUNNER_LABEL]: record.id, [RUNNER_POOL_LABEL]: pool.label },
+				...(pool.stickyDisks === undefined || pool.stickyDisks.length === 0
+					? {}
+					: { stickyDisks: pool.stickyDisks.map((sticky) => ({ disk: sticky.disk, path: sticky.path })) }),
 				autoStopMinutes: (pool.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) + 5,
 			});
 		} catch (error) {
@@ -1031,7 +1644,33 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		return machine;
 	}
 
-	/** Marks a job ended, and its runner to end (which the next pass does). */
+	/** Marks a registered runner busy with `jobId`, rescuing one being ended only for want of a job. */
+	async function markMachineBusy(machineId: string, jobId: number, at: number): Promise<void> {
+		await store.githubRunnerMachines.update(machineId, (current) => {
+			const busy = { state: "busy" as const, tookJob: true, jobId, busyAt: at, updatedAt: at };
+			if (current.state !== "ending") return { ...current, ...busy };
+			// Being ended only for want of a job, and not yet off GitHub: the job keeps it, and the end's waits go with it.
+			if (current.unused === true && current.unregistered !== true) {
+				const {
+					unused: _unused,
+					endingAt: _at,
+					endReason: _why,
+					endFailures: _failures,
+					endRetryAt: _retry,
+					...rest
+				} = current;
+				return { ...rest, ...busy };
+			}
+			return { ...current, tookJob: true };
+		});
+	}
+
+	/**
+	 * Marks a job ended, and its runner to end (which the next pass does). Its sticky disks are to be committed only for
+	 * a job that succeeded on that very runner: GitHub's ID for the runner that ran it (`run.runnerId`, from a signed
+	 * delivery or GitHub's API) is the one it registered, since anyone able to register a runner where the job could run
+	 * may give theirs the same name.
+	 */
 	async function completeJob(
 		record: StoredGithubRunners,
 		jobId: number,
@@ -1039,9 +1678,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		runnerName: string | undefined,
 		/** The installation a delivery came from: a job another installation recorded is left as it is. */
 		installationId?: number,
-	): Promise<void> {
+		run?: { readonly runId: number; readonly repository: string; readonly runnerId?: number },
+		reason?: string,
+	): Promise<boolean> {
 		const t = now();
-		await store.githubRunnerJobs.update(jobRecordId(record.id, jobId), (current) =>
+		const updated = await store.githubRunnerJobs.update(jobRecordId(record.id, jobId), (current) =>
 			current.state === "completed" ||
 			(installationId !== undefined &&
 				current.installationId !== undefined &&
@@ -1052,13 +1693,26 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 						state: "completed",
 						...(conclusion === undefined ? {} : { conclusion }),
 						...(runnerName === undefined ? {} : { sandboxId: runnerName }),
+						...(reason === undefined ? {} : { reason }),
 						completedAt: t,
 						updatedAt: t,
 					},
 		);
-		if (runnerName === undefined) return;
+		if (runnerName === undefined) return updated !== undefined;
 		const machine = await store.githubRunnerMachines.get(runnerName);
-		if (machine?.integrationId === record.id) await markEnding(machine.id, "its job ended", { tookJob: true });
+		if (machine?.integrationId !== record.id) return updated !== undefined;
+		const pool = machine.poolConfig ?? record.pools.find((candidate) => candidate.label === machine.pool);
+		const commits =
+			conclusion === "success" &&
+			run !== undefined &&
+			run.runnerId !== undefined &&
+			run.runnerId === machine.runnerId &&
+			pool?.stickyDisks?.some((sticky) => sticky.commit !== undefined) === true;
+		await markEnding(machine.id, "its job ended", {
+			tookJob: true,
+			...(commits ? { commit: { runId: run.runId, repository: run.repository } } : {}),
+		});
+		return updated !== undefined;
 	}
 
 	async function onWorkflowJob(
@@ -1081,7 +1735,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			(admission === "new" ? poolFor(record.pools, event.job.labels)?.label : undefined) ?? known ?? machine?.pool;
 		if (label === undefined) return;
 		const pool = { label };
-		const allowed = record.repositories === undefined || record.repositories.includes(event.repository);
+		const ofIntegration = record.repositories === undefined || record.repositories.includes(event.repository);
+		// A pool that names its repositories makes runners for their jobs only. Its label alone picks it, so without this
+		// any repository the App is installed on (a public one's fork included) could ask for its runners and its disks.
+		const ofPool = poolServes(
+			record.pools.find((candidate) => candidate.label === label),
+			event.repository,
+		);
+		const allowed = ofIntegration && ofPool;
 		const state: computeSchema.GithubRunnerJobState = !allowed
 			? "ignored"
 			: event.action === "queued"
@@ -1099,11 +1760,13 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			...(state === "in_progress" ? { startedAt: t } : {}),
 			...(state === "completed" ? { completedAt: t } : {}),
 		};
-		const reason = !allowed
+		const reason = !ofIntegration
 			? `${event.repository} isn't one of the integration's repositories`
-			: event.action === "waiting"
-				? "Waiting for an approval or a concurrency group"
-				: undefined;
+			: !ofPool
+				? `${event.repository} isn't one of pool ${label}'s repositories`
+				: event.action === "waiting"
+					? "Waiting for an approval or a concurrency group"
+					: undefined;
 		// Once, and only forward: a delivery sent again, or one arriving after a later one, changes nothing. Only the
 		// installation that recorded a job moves it on; only a delivery admitted as `new` records one.
 		// A runner it registered through this installation may record the job it took (never a queued one), so a missed
@@ -1139,18 +1802,15 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			});
 		}
 		if (state === "in_progress" && ours) {
-			await store.githubRunnerMachines.update(machine.id, (current) => {
-				const busy = { state: "busy" as const, tookJob: true, jobId: event.job.id, busyAt: t, updatedAt: t };
-				if (current.state !== "ending") return { ...current, ...busy };
-				// Being ended only for want of a job, and not yet off GitHub: the job keeps it.
-				if (current.unused === true && current.unregistered !== true) {
-					const { unused: _unused, endingAt: _at, endReason: _why, ...rest } = current;
-					return { ...rest, ...busy };
-				}
-				return { ...current, tookJob: true };
+			await markMachineBusy(machine.id, event.job.id, t);
+		}
+		if (state === "completed") {
+			await completeJob(record, event.job.id, event.job.conclusion, runner, installationId, {
+				runId: event.job.runId,
+				repository: event.repository,
+				...(event.job.runnerId === undefined ? {} : { runnerId: event.job.runnerId }),
 			});
 		}
-		if (state === "completed") await completeJob(record, event.job.id, event.job.conclusion, runner, installationId);
 	}
 
 	/**
@@ -1182,15 +1842,39 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	const answer = (status: number, message: string) =>
 		new Response(JSON.stringify({ message }), { status, headers: { "content-type": "application/json" } });
 
+	/**
+	 * A pass over the integration, one at a time on this gateway, merged: with none running it starts at once; with one
+	 * running, the caller gets the pass queued to start once that one ends, made by the first such caller and joined by
+	 * the rest. A queued pass reads the jobs and runners when it starts, after every caller's work was recorded, so it
+	 * does all of theirs: a burst of webhooks makes at most one pass running and one waiting, not one each.
+	 */
 	function serialPass(integrationId: string): Promise<boolean> {
-		const before = passing.get(integrationId) ?? Promise.resolve(false);
-		const next = before.catch(() => false).then(() => pass(integrationId));
-		passing.set(integrationId, next);
-		const clear = () => {
-			if (passing.get(integrationId) === next) passing.delete(integrationId);
+		const slot = passing.get(integrationId);
+		if (slot === undefined) {
+			const fresh: { running: Promise<boolean>; queued?: Promise<boolean> } = { running: Promise.resolve(false) };
+			passing.set(integrationId, fresh);
+			return runIn(fresh, integrationId);
+		}
+		slot.queued ??= slot.running
+			.catch(() => false)
+			.then(() => {
+				slot.queued = undefined;
+				return runIn(slot, integrationId);
+			});
+		return slot.queued;
+	}
+
+	/** Starts a pass as `slot`'s running one, and forgets the slot once it ends with none queued after it. */
+	function runIn(slot: { running: Promise<boolean>; queued?: Promise<boolean> }, integrationId: string) {
+		const running = pass(integrationId);
+		slot.running = running;
+		const settle = () => {
+			if (slot.running === running && slot.queued === undefined && passing.get(integrationId) === slot) {
+				passing.delete(integrationId);
+			}
 		};
-		next.then(clear, clear);
-		return next;
+		running.then(settle, settle);
+		return running;
 	}
 
 	/** Ends every runner of an integration once, and forgets it when they have all gone. */
@@ -1248,15 +1932,16 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				if (after === undefined) await store.githubRunnerJobs.delete(jobRecordId(record.id, parsed.job.id));
 				return answer(404, "No such integration");
 			}
-			// A pass now, so a queued job's runner starts at once: a create only places the sandbox, well inside
-			// GitHub's 10 s.
-			let active = true;
-			try {
-				active = await serialPass(record.id);
-			} catch (error) {
-				await noteError(current, `a pass after a webhook failed: ${messageOf(error)}`);
-			}
-			await options.wakeAt?.(now() + (active ? ACTIVE_TICK_MS : IDLE_TICK_MS));
+			// The job is recorded: a pass now, so a queued job's runner starts at once, but in the background, as GitHub
+			// waits only 10 s and a pass may take longer. One under way or waiting already is joined, not added to, so a
+			// burst of deliveries makes a pass or two, not one each. The deployment is woken soon too, for a pass should
+			// this one never run (the gateway went first).
+			background(
+				serialPass(record.id).catch((error: unknown) =>
+					noteError(current, `a pass after a webhook failed: ${messageOf(error)}`),
+				),
+			);
+			await options.wakeAt?.(now() + ACTIVE_TICK_MS);
 			return answer(200, "ok");
 		},
 
@@ -1279,7 +1964,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			const pools = status
 				? await (async () => {
 						const [jobs, machines] = await Promise.all([
-							store.githubRunnerJobs.list({ integrationId: record.id }),
+							store.githubRunnerJobs.list({ integrationId: record.id, state: "queued" }),
 							store.githubRunnerMachines.list({ integrationId: record.id }),
 						]);
 						return record.pools.map((pool) => {
@@ -1376,25 +2061,27 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		},
 
 		async jobs(integrationId) {
-			const jobs = await store.githubRunnerJobs.list({ integrationId });
-			return jobs
-				.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
-				.slice(0, JOBS_LISTED)
-				.map((job) => ({
-					id: String(job.jobId),
-					runId: job.runId,
-					repository: job.repository,
-					name: job.name,
-					labels: [...job.labels],
-					...(job.pool === undefined ? {} : { pool: job.pool }),
-					state: job.state,
-					...(job.conclusion === undefined ? {} : { conclusion: job.conclusion }),
-					...(job.sandboxId === undefined ? {} : { sandboxId: job.sandboxId }),
-					queuedAt: job.queuedAt,
-					...(job.startedAt === undefined ? {} : { startedAt: job.startedAt }),
-					...(job.completedAt === undefined ? {} : { completedAt: job.completedAt }),
-					...(job.reason === undefined ? {} : { reason: job.reason }),
-				}));
+			const jobs =
+				store.listRecentGithubRunnerJobs !== undefined
+					? await store.listRecentGithubRunnerJobs(integrationId, JOBS_LISTED)
+					: (await store.githubRunnerJobs.list({ integrationId }))
+							.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
+							.slice(0, JOBS_LISTED);
+			return jobs.map((job) => ({
+				id: String(job.jobId),
+				runId: job.runId,
+				repository: job.repository,
+				name: job.name,
+				labels: [...job.labels],
+				...(job.pool === undefined ? {} : { pool: job.pool }),
+				state: job.state,
+				...(job.conclusion === undefined ? {} : { conclusion: job.conclusion }),
+				...(job.sandboxId === undefined ? {} : { sandboxId: job.sandboxId }),
+				queuedAt: job.queuedAt,
+				...(job.startedAt === undefined ? {} : { startedAt: job.startedAt }),
+				...(job.completedAt === undefined ? {} : { completedAt: job.completedAt }),
+				...(job.reason === undefined ? {} : { reason: job.reason }),
+			}));
 		},
 	};
 }

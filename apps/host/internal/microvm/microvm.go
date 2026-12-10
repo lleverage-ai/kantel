@@ -19,7 +19,9 @@
 //	sandboxes/<id>/vm/                        Firecracker's working directory: rootfs.ext4 (a link to the image),
 //	                                          disk.ext4 (the sandbox's own disk), state and mem after a stop
 //	                                          bundle<n>.erofs (its bundle drives: an empty file, or a link to a bundle's
-//	                                          image in the host's bundle cache; bundles.go)
+//	                                          image in the host's bundle cache; bundles.go), sticky<n>.ext4 (its
+//	                                          sticky drives: an empty file, or its clone of a sticky disk; sticky.go)
+//	sticky/<disk>/<version>.img               the sticky disk versions the host holds (sticky.go)
 //	snapshots/<id>/{meta.json,disk.ext4,...}  automatic and saved snapshots, with links to the bundle images attached
 //	images/templates/<key>.ext4               templates' root filesystems, made from their pulled bases (rootfs.go)
 //	template-snapshots/<id>/                  templates' snapshots (templates.go), never under snapshots/
@@ -62,7 +64,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/mounts"
 	"github.com/lleverage-ai/kantel/apps/host/internal/network"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
-	"golang.org/x/sys/unix"
+	"github.com/lleverage-ai/kantel/apps/host/internal/signing"
 )
 
 // Tier is the microVM tier's name.
@@ -226,12 +228,22 @@ type Config struct {
 	// FreePageReporting boots every microVM's balloon with free page reporting: the guest hands the pages it frees
 	// back to the host, so a VM's resident memory falls after a peak. In the templates' fingerprint.
 	FreePageReporting bool
+	// CPU is the host's CPU fingerprint, which snapshots record (fingerprint.go); nil reads it (hostinfo.CPU) once,
+	// when first asked.
+	CPU *proto.CPUFingerprint
 	// ExitCause, when set, says why a VM exited that the host didn't end itself ("": not known), such as the kernel's
 	// out-of-memory killer at the host's memory limit: the error its exit is reported with. Called with the sandbox's
 	// lock held, so it mustn't call the tier.
 	ExitCause func() string
+	// OOMKilled says whether the kernel's out-of-memory killer ended a VM's Firecracker, by its PID (the kernel's log,
+	// hostinfo.OOMKilled), whatever limit it hit: its exit, or a VM a restart of the host finds gone, is reported as that
+	// (OOMExit) rather than as an exit or a restart. Nil asks the kernel's log; a test sets its own.
+	OOMKilled func(pid int) bool
 	// Mounts serves sandboxes' read-only bucket mounts; nil refuses a create with mounts.
 	Mounts *mounts.Manager
+	// Signing serves each running sandbox's Git signing (guest.SignPort) with its key in the host's memory; nil serves
+	// none, and a guest's kantel-sign finds no host to sign.
+	Signing *signing.Manager
 	// Bundles is the host's cache of bundle images, for bundle mounts (bundles.go); nil, or BundleDrives 0, refuses
 	// them. BundleDrives is how many every microVM has. FetchBundle opens a bundle's tar from the control plane for a
 	// sandbox that mounts it. BundleWait is how long a call waits for an image being built (default DefaultBundleWait).
@@ -241,9 +253,30 @@ type Config struct {
 	BundleWait   time.Duration
 	// MountEvents receives a sandbox whose mounts changed status after its call answered.
 	MountEvents func(proto.SandboxInfo)
+	// FetchSticky, when set, fetches a sticky disk version from the host's peers in the background: a create attaching
+	// a version the host doesn't hold starts on the host's newest, and asks for that one for the next.
+	FetchSticky func(diskID, version string)
+	// FetchRootfs, when set, fetches a template's root filesystem (images/templates/<key>.ext4) from a host in the pool
+	// that holds it, and answers once it is in place: ErrNoPeerRootfs when none holds it, or why the fetch failed. A
+	// template build asks it before it builds one.
+	FetchRootfs func(ctx context.Context, key string) error
+	// FetchTemplate, when set, fetches a template snapshot (template-snapshots/<id>) from a host in the pool whose copy
+	// of it restores on this host's CPU and runtime, and answers once it is in place: ErrNoPeerTemplate when none holds
+	// one, or why the fetch failed. A template build asks it once the template's root filesystem is on the host, before
+	// it boots the template (templatesync.go).
+	FetchTemplate func(ctx context.Context, snapshotID string) error
+	// Pool, when set, is the pool the host is in now, as the last welcome said ("" while none has): a template's root
+	// filesystem built or fetched is stamped with it, so it is offered only in that pool (rootfssync.go).
+	Pool func() string
+	// HostImage, when set, is the microVMs' root filesystem of a host image version (images/v/<version>/sandbox.ext4),
+	// downloaded from its release first when the host hasn't it: a snapshot fetched from a peer is a layer over the
+	// image its sandbox booted (snapshotsync.go).
+	HostImage func(ctx context.Context, version string) (string, error)
 	// Discard boots every microVM with discard on its writable disk (fc.BootConfig.Discard), for a Firecracker that
 	// can (fc.DiscardSupported): blocks the guest frees, and those a trim before a save frees (trimDisk), are holes in
-	// disk.ext4 again, so a snapshot's copy doesn't keep deleted files' bytes. It is in the templates' fingerprint.
+	// disk.ext4 again, so a snapshot's copy doesn't keep deleted files' bytes. Its sticky drives have it too, and a
+	// commit trims the disk first (trimSticky), so a version keeps none of the blocks its file system freed. It is in
+	// the templates' fingerprint.
 	Discard bool
 }
 
@@ -259,8 +292,13 @@ type meta struct {
 	Egress    *proto.Egress     `json:"egress,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
 	SSHKeys   []string          `json:"sshKeys,omitempty"`
-	Owner     string            `json:"owner,omitempty"`
-	Error     string            `json:"error,omitempty"`
+	// GitSigning is the public half of the sandbox's Git signing key, which its identity carries. The private key is
+	// never here: the host fetches it from Kantel and holds it in memory only (package signing). SigningVersion tracks
+	// the newest accepted signing revision even across clears so older notifications can't roll metadata back.
+	GitSigning     *proto.GitSigning `json:"gitSigning,omitempty"`
+	SigningVersion int64             `json:"signingVersion,omitempty"`
+	Owner          string            `json:"owner,omitempty"`
+	Error          string            `json:"error,omitempty"`
 	// HealthAt is the sandbox's healthAt as last written (FeatureExitStamps): its last machine's last health stamp, so a
 	// stopped sandbox's exit keeps naming the machine that ended across restarts of the host, and the next machine's
 	// stamps start above it.
@@ -286,6 +324,19 @@ type meta struct {
 	// BundleSlots the digest of the bundle attached to each ("" none).
 	BundleDrives int      `json:"bundleDrives,omitempty"`
 	BundleSlots  []string `json:"bundleSlots,omitempty"`
+	// StickyDrives is how many sticky drives its VM has (StickyDrives, or none for a VM made before them), and
+	// StickyDisks the sticky disks attached to it (sticky.go).
+	StickyDrives int          `json:"stickyDrives,omitempty"`
+	StickyDisks  []stickyDisk `json:"stickyDisks,omitempty"`
+	// Runtime is the portable runtime fingerprint of the machine it runs (fingerprint.go), as it was when it booted,
+	// or restored: its snapshots record it. Empty when it can't be told, such as a machine started before it was kept.
+	Runtime string `json:"runtime,omitempty"`
+	// Imported is the version of a move that made it here from another host (sandboxmove.go): a sandbox.import sent
+	// again finds it made, and a create of its ID isn't taken for it.
+	Imported string `json:"imported,omitempty"`
+	// Exported is the version of the last move that exported it from here (sandboxmove.go): only a delete of that
+	// export's copy (DeleteExported) removes it once moved.
+	Exported string `json:"exported,omitempty"`
 }
 
 type sandbox struct {
@@ -295,6 +346,9 @@ type sandbox struct {
 	machine *fc.Machine
 	guest   *guest.Client
 	link    *network.Link
+	// starting is the runtime of the machine a create or start is starting (fingerprint.go), taken as it launches:
+	// meta.Runtime once it runs, and never if its start fails, so a stopped sandbox's memory keeps its own.
+	starting string
 	// unsaved: meta differs from meta.json (a write failed). A call that would otherwise change nothing, a retried
 	// start, writes it before it answers.
 	unsaved bool
@@ -320,6 +374,9 @@ type sandbox struct {
 	killed    *fc.Machine
 	// reclaiming is a Reclaim under way (memory.go), which a stop or snapshot ends first.
 	reclaiming *reclaim
+	// suspends counts its stops that kept its memory (a pause, a move that keeps it), so a call to its guest that
+	// broke can tell whether one of them broke it (Exec): the guest's commands carry on in that memory.
+	suspends int
 }
 
 func (s *sandbox) vmDir() string { return filepath.Join(s.dir, "vm") }
@@ -357,8 +414,8 @@ type Manager struct {
 	// statfs measures the file system a stop's snapshot goes on (roomForSnapshot): syscall.Statfs when nil, tests
 	// replace it.
 	statfs func(path string, st *syscall.Statfs_t) error
-	// snapshotRoom guards snapshotReserved: the bytes stops' automatic snapshots have been let copy and haven't
-	// finished copying, which the file system's free space doesn't show yet (roomForSnapshot).
+	// snapshotRoom guards snapshotReserved: the bytes snapshots and sticky disks' full copies have been let copy and
+	// haven't finished copying, which the file system's free space doesn't show yet (reserveRoom).
 	snapshotRoom     sync.Mutex
 	snapshotReserved int64
 	spool            *spool
@@ -387,6 +444,11 @@ type Manager struct {
 	hostMemoryMiB int64
 	// tpl is templates' root filesystems and snapshots (templates.go).
 	tpl *templateCache
+	// snapshotMaps is saved snapshots' block maps (snapshotsync.go).
+	snapshotMaps snapshotMaps
+	// snapshotRetired are the snapshots deleted on this host since it started, which no fetch from a peer publishes
+	// again (snapshotsync.go); under autoMu.
+	snapshotRetired map[string]bool
 	// builds are the template builds admitted and not yet ended, by snapshot ID, with their machines: guarded by mu,
 	// with sandboxes, so a create and a build are admitted one at a time against what both hold.
 	builds map[string]proto.Size
@@ -400,6 +462,30 @@ type Manager struct {
 	ownBuildSeq int
 	// prepareOnce starts the shared templates' preparation once (PrepareTemplates).
 	prepareOnce sync.Once
+	// stickyMu guards the sticky disk versions the host holds (sticky.go): read while one is cloned, written while one
+	// is added or removed.
+	stickyMu sync.RWMutex
+	// stickyCommits are the versions being committed now, by "<disk>/<version>" (reserveStickyVersion). Guarded by
+	// stickyMu.
+	stickyCommits map[string]bool
+	// stickyMaps are the sticky disk versions' block maps being made now, by "<disk>/<version>" (startStickyMap), and
+	// stickyDigests each map's digest as last read (stickyMapDigest). Guarded by stickyMapMu.
+	stickyMapMu   sync.Mutex
+	stickyMaps    map[string]*stickyMapJob
+	stickyDigests map[string]stickyDigest
+	// stickyAnswering are the versions published whose commit isn't answered yet, by "<disk>/<version>", each until
+	// when it is kept from a prune at most (pinStickyAnswer). Guarded by stickyMu.
+	stickyAnswering map[string]time.Time
+	// holdMaps (tests), when set, holds every block map started meanwhile once its files are open.
+	holdMaps *mapHold
+	// fingerprints is the CPU and the runtime's files, as fingerprint.go reads them.
+	fingerprints fingerprints
+	// templateMaps are the template snapshots' block maps being made, and their manifests' digests; templateFetches
+	// keeps a fetch of one deleted from publishing it (templatesync.go).
+	templateMaps    templateMaps
+	templateFetches templateFetches
+	// moves are sandboxes moved to and from this host (sandboxmove.go).
+	moves sandboxMoves
 }
 
 // guestFile, in a template, is its agent's capability report. The manager's root keeps each image's too (guestPath),
@@ -411,12 +497,12 @@ const (
 )
 
 // bootConfig is a cold boot of a shape on kernel (kernelFor: its root filesystem's version's), with drives bundle
-// drives: through Kantel's initramfs when the host injects the agent, with its hotpluggable memory when it has some
+// drives and sticky sticky drives after them: through Kantel's initramfs when the host injects the agent, with its hotpluggable memory when it has some
 // (a shared template).
-func (m *Manager) bootConfig(sh shape, kernel, tap, mac string, cid uint32, drives int) fc.BootConfig {
+func (m *Manager) bootConfig(sh shape, kernel, tap, mac string, cid uint32, drives, sticky int) fc.BootConfig {
 	cfg := fc.BootConfig{
 		VCPUs: sh.VCPUs, MemoryMiB: sh.MemoryMiB, Kernel: kernel, BootArgs: bootArgs, TapDevice: tap, MAC: mac, GuestCID: cid,
-		HotplugMiB: sh.HotplugMiB, BalloonStatsSeconds: balloonStatsSeconds, Drives: bundleDrives(drives),
+		HotplugMiB: sh.HotplugMiB, BalloonStatsSeconds: balloonStatsSeconds, Drives: append(bundleDrives(drives), stickyDrives(sticky, m.cfg.Discard)...),
 		Discard: m.cfg.Discard, FreePageReporting: m.cfg.FreePageReporting,
 	}
 	if m.cfg.Initrd != "" {
@@ -617,6 +703,7 @@ func New(cfg Config) (*Manager, error) {
 	// Each image's report, a custom shape's boot's included; a host from before the root kept them has its templates'.
 	m.loadGuests()
 	m.tpl = newTemplateCache(cfg.Root, execRunner, cfg.TemplateRegistry)
+	m.tpl.rootfs.pool = cfg.Pool
 	for _, size := range cfg.Sizes {
 		m.templates[size.Name] = &sync.Mutex{}
 		m.inUse[size.Name] = &sync.RWMutex{}
@@ -659,6 +746,13 @@ func New(cfg Config) (*Manager, error) {
 	}
 	// Memory files a previous run spooled and hadn't yet moved to disk.
 	m.spool.adopt(spoolLinks(cfg.Root))
+	// Block maps of the sticky disk versions committed before them, and of templates' root filesystems made before them.
+	m.mapOldSticky(m.bg)
+	m.mapOldRootfs()
+	// And of template snapshots, for peers to fetch (templatesync.go).
+	m.mapOldTemplates()
+	// And of saved snapshots.
+	m.mapOldSnapshots()
 	return m, nil
 }
 
@@ -744,6 +838,7 @@ func (m *Manager) info(s *sandbox) proto.SandboxInfo {
 	// Its machine's last health stamp, from its start on, kept once it stops: with the error of an exit the host didn't
 	// cause by a call, it names the machine that ended, so Kantel never takes a late report of it for a later run's.
 	info.HealthAt = s.healthAt
+	info.StickyDisks = stickyStatus(s.meta.StickyDisks)
 	return info
 }
 
@@ -789,11 +884,12 @@ func (m *Manager) mountStatus(s *sandbox) ([]proto.MountStatus, int64) {
 	return out, s.meta.MountsAt
 }
 
-// bucketMounts are the sandbox's bucket mounts: the part of its one list of mounts the host's mounts.Manager serves.
+// bucketMounts are the sandbox's bucket and manifest mounts: the part of its one list of mounts the host's
+// mounts.Manager serves.
 func bucketMounts(s *sandbox) []proto.Mount {
 	var out []proto.Mount
 	for _, mt := range s.meta.Mounts {
-		if mt.Kind == proto.MountBucket {
+		if mt.Kind == proto.MountBucket || mt.Kind == proto.MountManifest {
 			out = append(out, mt)
 		}
 	}
@@ -834,6 +930,56 @@ func (m *Manager) applyMounts(ctx context.Context, s *sandbox, fromSnapshot bool
 	}
 	mt.Load(ctx)
 	mt.Applied(s.guest.Mount(ctx, mt.GuestSpecs()))
+}
+
+// listenSigning serves a running sandbox's guest its Git signing (with or without a key: kantel-sign and the doctor
+// ask). A socket that can't be made leaves Git in it unable to sign; the sandbox runs.
+func (m *Manager) listenSigning(s *sandbox) {
+	if m.cfg.Signing == nil {
+		return
+	}
+	if err := m.cfg.Signing.Listen(s.meta.ID, s.vmDir(), fc.VsockSocket); err != nil {
+		m.log.Warn("git signing socket", "sandbox", s.meta.ID, "error", err)
+	}
+}
+
+// closeSigning stops serving a sandbox whose VM has gone, and drops its key from the host's memory.
+func (m *Manager) closeSigning(s *sandbox) {
+	if m.cfg.Signing != nil {
+		m.cfg.Signing.Close(s.meta.ID)
+	}
+}
+
+// nextGitSigning is a resume's or fork's signing key: none when it clears it, else the one it gives, else the one the
+// sandbox (or the fork's source) has.
+func nextGitSigning(current, given *proto.GitSigning, clear bool) *proto.GitSigning {
+	switch {
+	case clear:
+		return nil
+	case given != nil:
+		return given
+	default:
+		return current
+	}
+}
+
+// guestSigning is the guest's form of a sandbox's signing key (nil for none).
+func guestSigning(g *proto.GitSigning) *guest.GitSigningConfig {
+	if g == nil {
+		return nil
+	}
+	return &guest.GitSigningConfig{Format: g.Format, KeyID: g.KeyID, Fingerprint: g.Fingerprint, PublicKey: g.PublicKey}
+}
+
+func signingVersionOf(g *proto.GitSigning, version int64) int64 {
+	if g != nil && g.Version > version {
+		return g.Version
+	}
+	return version
+}
+
+func (s *sandbox) signingVersion() int64 {
+	return signingVersionOf(s.meta.GitSigning, s.meta.SigningVersion)
 }
 
 // RefreshMounts lists a running sandbox's bucket mounts again now (path: just that one) and shows the guest the new
@@ -888,6 +1034,9 @@ func (m *Manager) syncMounts(ctx context.Context, s *sandbox, path string, since
 		for _, mount := range s.meta.Mounts {
 			if mount.Path == path && mount.Kind == proto.MountBundle {
 				return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the mount at %s is a bundle, which never changes: mount another digest for other files", path)}
+			}
+			if mount.Path == path && mount.Kind == proto.MountManifest {
+				return nil, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("the mount at %s is a manifest, which never changes: mount another manifest for other files", path)}
 			}
 		}
 	}
@@ -995,12 +1144,12 @@ func (m *Manager) reconcileMounts(ctx context.Context, s *sandbox) (done bool) {
 }
 
 // SupportsMount says which mounts this tier takes on this host: bundles while the host can build their images and its
-// microVMs have drives for them, buckets while it has a mounts.Manager.
+// microVMs have drives for them, buckets and manifests while it has a mounts.Manager.
 func (m *Manager) SupportsMount(kind string) bool {
 	switch kind {
 	case proto.MountBundle:
 		return m.cfg.Bundles != nil && m.cfg.BundleDrives > 0
-	case proto.MountBucket:
+	case proto.MountBucket, proto.MountManifest:
 		return m.cfg.Mounts != nil
 	}
 	return false
@@ -1070,6 +1219,12 @@ func (m *Manager) adopt() error {
 				s.guest = guest.NewClient(filepath.Join(s.vmDir(), fc.VsockSocket))
 				m.attach(s, link.Slot)
 				m.watch(s, machine)
+				if m.cfg.Signing != nil {
+					if v := s.signingVersion(); v > 0 {
+						m.cfg.Signing.Store().Require(s.meta.ID, v)
+					}
+				}
+				m.listenSigning(s)
 				if mt := m.mountsOf(s); mt != nil {
 					// The guest's mounts are still up: serve them again (each lists its prefix when first asked). Their
 					// status is pending until ReconcileMounts confirms them with the guest, once the host is connected.
@@ -1081,6 +1236,8 @@ func (m *Manager) adopt() error {
 				m.sandboxes[s.meta.ID] = s
 				// A bundle still being built when the host stopped: build it again, and attach it then.
 				m.finishBundles(s)
+				// A commit the previous run had under way may have left a sticky disk frozen.
+				m.thawStickyAfterRestart(s)
 				m.log.Info("adopted running sandbox", "sandbox", s.meta.ID, "pid", s.meta.Pid)
 				if s.meta.GrowDisk {
 					// The previous run answered its create but restarted before growing its disk.
@@ -1094,6 +1251,11 @@ func (m *Manager) adopt() error {
 		if s.meta.State != proto.StateStopped {
 			s.meta.State = proto.StateStopped
 			s.meta.Error = "the host restarted while it ran"
+			// The kernel's out-of-memory killer ended it, which, before kantel-host's unit kept running past such a kill
+			// (OOMPolicy=continue), also restarted the host: that is the cause to report.
+			if s.meta.Pid > 0 && m.oomKilled(s.meta.Pid) {
+				s.meta.Error = OOMExit
+			}
 			// Stamped now: after its machine's start, before any later machine's, so Kantel takes the report of this exit
 			// (the hello's) only for the run that machine was. One already stopped keeps the stamp its exit had.
 			s.healthAt = max(time.Now().UnixMilli(), s.healthAt+1)
@@ -1102,6 +1264,17 @@ func (m *Manager) adopt() error {
 		m.sandboxes[s.meta.ID] = s
 	}
 	return nil
+}
+
+// OOMExit is what a microVM's exit is reported with when the kernel's out-of-memory killer ended its VM.
+const OOMExit = "the host ran out of memory, and the kernel stopped this sandbox's VM to free it"
+
+// oomKilled says whether the kernel's out-of-memory killer ended Firecracker process pid (Config.OOMKilled).
+func (m *Manager) oomKilled(pid int) bool {
+	if m.cfg.OOMKilled != nil {
+		return m.cfg.OOMKilled(pid)
+	}
+	return hostinfo.OOMKilled(pid, "firecracker")
 }
 
 func processAlive(pid int) bool {
@@ -1148,14 +1321,23 @@ func (m *Manager) watch(s *sandbox, machine *fc.Machine) {
 		if mt := m.mountsOf(s); mt != nil {
 			mt.Close()
 		}
+		m.closeSigning(s)
 		s.meta.State = proto.StateStopped
 		s.meta.Memory = false
 		s.meta.Error = "the VM exited"
 		if killedFor != "" {
 			s.meta.Error = killedFor
-		} else if m.cfg.ExitCause != nil {
-			if why := m.cfg.ExitCause(); why != "" {
-				s.meta.Error = why
+		} else {
+			// The counted cause is read for every exit the host didn't cause, so a kill the kernel's log names for this VM
+			// is also counted as explained, and doesn't explain another VM's exit later.
+			counted := ""
+			if m.cfg.ExitCause != nil {
+				counted = m.cfg.ExitCause()
+			}
+			if m.oomKilled(machine.Pid()) {
+				s.meta.Error = OOMExit
+			} else if counted != "" {
+				s.meta.Error = counted
 			}
 		}
 		s.meta.Pid = 0
@@ -1197,6 +1379,7 @@ func (m *Manager) identity(s *sandbox, fresh bool) guest.Identity {
 		UnixTimeMs: time.Now().UnixMilli(),
 		Fresh:      fresh,
 		Env:        s.meta.Env,
+		GitSigning: guestSigning(s.meta.GitSigning),
 	}
 	if fresh {
 		id.SSHAuthorizedKeys = append([]string{}, s.meta.SSHKeys...)
@@ -1254,7 +1437,7 @@ func copySparse(src, dst string) error {
 // cloneDisk is copySparse, saying how the copy was made: proto.DiskReflink or proto.DiskCopy. The clone is FICLONE
 // itself, so a file system without reflinks answers at once and the copy is the only time spent.
 func cloneDisk(src, dst string) (string, error) {
-	if reflink(src, dst) == nil {
+	if fsutil.Reflink(src, dst) == nil {
 		return proto.DiskReflink, nil
 	}
 	// The failed reflink may have made dst (empty): the sparse copy starts from none.
@@ -1281,29 +1464,7 @@ func canReflink(dir string) bool {
 	}
 	dst := src + ".clone"
 	defer os.Remove(dst)
-	return reflink(src, dst) == nil
-}
-
-// reflink makes dst a clone of src (FICLONE), with src's permissions: its blocks shared until either is written.
-func reflink(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	if err := unix.IoctlFileClone(int(out.Fd()), int(in.Fd())); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+	return fsutil.Reflink(src, dst) == nil
 }
 
 // unchanged says whether the file at path looks as it did when before was taken, by its size, inode, and modification
@@ -1427,16 +1588,17 @@ func templateShape(size proto.Size) string {
 	return fmt.Sprintf(" size=%d/%d/%d", size.VCPUs, size.MemoryMiB, size.DiskGiB)
 }
 
-// shapeKey is a shape's part of its template's fingerprint: the size's, its bundle drives (a VM restored from it has
-// the drives it was made with, so a template with another number is rebuilt, not reused while a background rebuild
-// runs), and a shared template's hotpluggable memory and the boot arguments its guest needs to plug it.
+// shapeKey is a shape's part of its template's fingerprint: the size's, its bundle and sticky drives (a VM restored
+// from it has the drives it was made with, so a template with another number, or one made before sticky drives, is
+// rebuilt, not reused while a background rebuild runs), and a shared template's hotpluggable memory and the boot arguments its guest needs to plug it.
 func (m *Manager) shapeKey(sh shape) string {
-	key := templateShape(sh.Size)
+	// The sticky drives before the size, which tests and older keys have at the end of a shape without bundle drives.
+	key := fmt.Sprintf(" sticky=%d", StickyDrives) + templateShape(sh.Size)
 	if m.cfg.BundleDrives > 0 {
 		key += fmt.Sprintf(" bundles=%d", m.cfg.BundleDrives)
 	}
 	if sh.HotplugMiB > 0 {
-		key += fmt.Sprintf(" hotplug=%d args=%q", sh.HotplugMiB, m.bootConfig(sh, "", "", "", 0, 0).BootArgs)
+		key += fmt.Sprintf(" hotplug=%d args=%q", sh.HotplugMiB, m.bootConfig(sh, "", "", "", 0, 0, 0).BootArgs)
 	}
 	return key
 }
@@ -1452,8 +1614,10 @@ func (m *Manager) templateFingerprint(sh shape) string {
 	}
 	devices := templateDevices
 	if m.cfg.Discard {
-		// A template from before keeps a disk without discard, and so would every sandbox restored from it.
-		devices += ",discard"
+		// A template from before keeps a disk without discard, and so would every sandbox restored from it; and one
+		// from before discard on its sticky drives keeps those without it, so a sticky disk's freed blocks would stay
+		// in every version committed from it.
+		devices += ",discard,sticky-discard"
 	}
 	if m.cfg.FreePageReporting {
 		// The balloon is a device the snapshot keeps: one made without reporting never reports.
@@ -1515,7 +1679,11 @@ func (m *Manager) buildTemplate(ctx context.Context, sh shape, dir string) (timi
 	_ = os.RemoveAll(dir)
 	t, caps, _, err := m.bootSnapshot(ctx, snapshotBoot{
 		dir: dir, name: size.Name, rootfs: m.cfg.Rootfs, size: size, hotplugMiB: sh.HotplugMiB, egress: network.EgressNone,
-		record: func(building, rootfs string) error {
+		record: func(building, rootfs, runtime string) error {
+			// And its runtime as it boots (fingerprint.go), which the sandboxes restored from it run.
+			if err := os.WriteFile(filepath.Join(building, templateRuntimeFile), []byte(runtime), 0o600); err != nil {
+				return err
+			}
 			return os.WriteFile(filepath.Join(building, "rootfs"), []byte(rootfs), 0o600)
 		},
 	})
@@ -1550,8 +1718,9 @@ type snapshotBoot struct {
 	// egress is the boot's network mode.
 	egress string
 	// record writes, in the building directory, the snapshot's own reference to the root filesystem it boots, which
-	// moves with it to dir: a prune finds the base there once the VM directory has gone.
-	record func(building, rootfs string) error
+	// moves with it to dir: a prune finds the base there once the VM directory has gone. runtime is the portable
+	// runtime it boots with (fingerprint.go).
+	record func(building, rootfs, runtime string) error
 	// prepare, when set, runs once the guest's services are up and before the snapshot (a template build's setup).
 	prepare func(ctx context.Context, client *guest.Client, link network.Link) error
 }
@@ -1577,20 +1746,25 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	// prune finds it in the building directory, then in the snapshot, from here on.
 	unhold := m.holdBases()
 	rootfs := m.pinRootfs(b.rootfs)
+	// The kernel it boots, and the runtime that makes it (fingerprint.go), which the snapshot keeps.
+	kernel := m.bootKernel(rootfs)
 	err := m.linkRootfs(vm, rootfs)
 	if err == nil && b.record != nil {
-		err = b.record(building, rootfs)
+		err = b.record(building, rootfs, m.runtimeOf(rootfs, kernel, StickyDrives))
 	}
 	unhold()
 	if err != nil {
 		return nil, nil, "", err
 	}
-	kernel := m.kernelFor(rootfs)
 	if err := newDisk(filepath.Join(vm, fc.DiskFile), b.size.DiskGiB); err != nil {
 		return nil, nil, "", err
 	}
 	// Every snapshot has the host's bundle drives, empty: a VM restored from it has the devices it was made with.
 	if err := emptyDrives(vm, m.cfg.BundleDrives); err != nil {
+		return nil, nil, "", err
+	}
+	// And the sticky drives, empty: a sandbox restored from it attaches its sticky disks to them.
+	if err := emptyStickyDrives(vm, StickyDrives); err != nil {
 		return nil, nil, "", err
 	}
 	t.step("disk", &start)
@@ -1613,7 +1787,7 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 		<-machine.Done()
 	}()
 	t.step("launch", &start)
-	if err := machine.Boot(ctx, m.bootConfig(shape{Size: b.size, HotplugMiB: b.hotplugMiB}, kernel, link.Tap, link.MAC, m.cid(), m.cfg.BundleDrives)); err != nil {
+	if err := machine.Boot(ctx, m.bootConfig(shape{Size: b.size, HotplugMiB: b.hotplugMiB}, kernel, link.Tap, link.MAC, m.cid(), m.cfg.BundleDrives, StickyDrives)); err != nil {
 		return nil, nil, "", err
 	}
 	client := guest.NewClient(filepath.Join(vm, fc.VsockSocket))
@@ -1665,6 +1839,9 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	_ = os.RemoveAll(vm)
 	// How many bundle drives it was made with: a VM restored from it has those (startMachine).
 	if err := writeSnapshotDriveCount(building, m.cfg.BundleDrives); err != nil {
+		return nil, nil, "", err
+	}
+	if err := writeSnapshotStickyCount(building, StickyDrives); err != nil {
 		return nil, nil, "", err
 	}
 	// Its record of its base moves with it: not while a prune walks the references.
@@ -2146,7 +2323,7 @@ func (m *Manager) unregister(id string) {
 }
 
 func validID(id string) bool {
-	if id == "" || len(id) > 100 {
+	if id == "" || len(id) > 100 || strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) {
 		return false
 	}
 	for _, r := range id {
@@ -2155,6 +2332,20 @@ func validID(id string) bool {
 		}
 	}
 	return true
+}
+
+// sandboxDir returns the sandbox directory under Root/sandboxes, anchored to Root so path traversal is rejected.
+func (m *Manager) sandboxDir(id string) (string, error) {
+	if !validID(id) || strings.Contains(id, "..") || strings.Contains(id, "/") || strings.Contains(id, `\`) {
+		return "", &proto.Error{Code: proto.ErrInvalid, Message: "bad sandbox ID"}
+	}
+	base := filepath.Clean(filepath.Join(m.cfg.Root, "sandboxes"))
+	dir := filepath.Clean(filepath.Join(base, id))
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		return "", &proto.Error{Code: proto.ErrInvalid, Message: "bad sandbox ID"}
+	}
+	return dir, nil
 }
 
 // sandboxOrigin is where a new sandbox's machine comes from: the root filesystem it reads,
@@ -2189,9 +2380,18 @@ type sandboxOrigin struct {
 	snapshotDir  string
 	bundleDrives int
 	bundleSlots  []string
+	// stickyDir and stickyDisks are a sandbox snapshot's sticky disks (p.From, with its memory or not), whose files are
+	// cloned onto the same drives (sticky.go); stickyDrives is how many sticky drives the snapshot's VM has when it
+	// restores its memory.
+	stickyDir    string
+	stickyDisks  []stickyDisk
+	stickyDrives int
 	// takeDisk moves the snapshot's disk into the new sandbox rather than copying it: a live fork's own snapshot, which
 	// nothing else uses and which is deleted once the fork has started (Fork).
 	takeDisk bool
+	// runtime is the portable runtime the memory it restores was made on (fingerprint.go): the snapshot's or template
+	// snapshot's own record, "" when that has none.
+	runtime string
 }
 
 // startOf is a new sandbox's origin as a machine of size: p.From, a snapshot; p.Template, a template's snapshot or its
@@ -2207,17 +2407,23 @@ func (m *Manager) startOf(ctx context.Context, p proto.CreateParams, size proto.
 			unhold()
 			return sandboxOrigin{}, err
 		}
-		if snap.Size != size.Name && snap.Memory {
+		// A copy's memory only over every file its guest had on its drives (snapshotsync.go), which it gets before its
+		// memory: else it boots on its disk.
+		memory := snap.Memory && (!snap.Fetched || m.snapshotDrivesHere(snap))
+		if snap.Size != size.Name && memory {
 			unhold()
 			return sandboxOrigin{}, &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("snapshot %s holds the memory of a %s sandbox, so a sandbox made from it has to be that machine too, not %s (%d vCPU, %d MiB)", p.From, snap.Size, size.Name, size.VCPUs, size.MemoryMiB)}
 		}
 		sdir := m.snapshotDir(p.From)
 		origin := sandboxOrigin{rootfs: m.snapshotRootfs(snap), disk: filepath.Join(sdir, fc.DiskFile), source: "snapshot", guest: snap.Guest, unhold: unhold}
-		if snap.Memory {
+		origin.stickyDir, origin.stickyDisks = sdir, append([]stickyDisk(nil), snap.StickyDisks...)
+		if memory {
+			origin.stickyDrives = snap.StickyDrives
 			origin.state, origin.mem = filepath.Join(sdir, "state"), filepath.Join(sdir, "mem")
 			// Its memory holds the guest's mounts of the bundles on its drives then: the same images, on the same drives.
 			origin.snapshotDir, origin.bundleDrives = sdir, snap.BundleDrives
 			origin.bundleSlots = append([]string(nil), snap.BundleSlots...)
+			origin.runtime = snap.Runtime
 		}
 		return origin, nil
 	}
@@ -2234,7 +2440,7 @@ func (m *Manager) startOf(ctx context.Context, p proto.CreateParams, size proto.
 			return sandboxOrigin{}, err
 		}
 		unhold := m.holdBases()
-		return sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold, reshape: &sh}, nil
+		return sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold, reshape: &sh, runtime: sizeTemplateRuntime(tpl)}, nil
 	}
 	if isCustom(size.Name) || fits || m.sharedOn() {
 		// No template: a fresh disk, then a cold boot (and, when it fits, its shared template is being made), on the
@@ -2250,7 +2456,7 @@ func (m *Manager) startOf(ctx context.Context, p proto.CreateParams, size proto.
 		return sandboxOrigin{}, err
 	}
 	unhold := m.holdBases()
-	origin := sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold}
+	origin := sandboxOrigin{rootfs: m.sizeTemplateRootfs(tpl), state: filepath.Join(tpl, "state"), mem: filepath.Join(tpl, "mem"), disk: filepath.Join(tpl, fc.DiskFile), source: "snapshot", timings: tt, release: unuse, unhold: unhold, runtime: sizeTemplateRuntime(tpl)}
 	if tt != nil {
 		origin.source = "boot"
 	}
@@ -2279,12 +2485,21 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 	if err := m.validateMounts(p.Mounts); err != nil {
 		return proto.SandboxInfo{}, err
 	}
+	if err := validateStickyDisks(p.StickyDisks, p.Mounts); err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	if err := m.validateInheritedSticky(p); err != nil {
+		return proto.SandboxInfo{}, err
+	}
 	t := timings{}
 	ph := &proto.StartPhases{}
 	start := time.Now()
 	began := start
-	dir := filepath.Join(m.cfg.Root, "sandboxes", p.SandboxID)
-	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Size: size.Name, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Egress: p.Egress, Env: p.Env, SSHKeys: p.SSHAuthorizedKeys, Owner: p.Owner, Mounts: p.Mounts}}
+	dir, err := m.sandboxDir(p.SandboxID)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Size: size.Name, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Egress: p.Egress, Env: p.Env, SSHKeys: p.SSHAuthorizedKeys, GitSigning: p.GitSigning, SigningVersion: signingVersionOf(p.GitSigning, p.SigningVersion), Owner: p.Owner, Mounts: p.Mounts}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := m.register(s, size); err != nil {
@@ -2299,6 +2514,9 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		}
 		if m.cfg.Mounts != nil {
 			m.cfg.Mounts.Forget(p.SandboxID)
+		}
+		if m.cfg.Signing != nil {
+			m.cfg.Signing.Forget(p.SandboxID)
 		}
 		if s.link != nil {
 			m.cfg.Network.Remove(*s.link)
@@ -2345,6 +2563,7 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		machine := s.machine
 		go func() { reshaped <- m.reshape(ctx, machine, size, *reshape) }()
 	}
+	m.listenSigning(s)
 	steps, err := s.guest.SetIdentitySteps(ctx, m.identity(s, true))
 	for k, v := range steps {
 		t["identity."+k] = v
@@ -2388,6 +2607,13 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		pending = m.attachBundles(ctx, s, m.bundleWait())
 		t.step("bundles", &start)
 	}
+	// Its sticky disks: those its snapshot had, on the same drives, then those it asks for. One that fails says so in
+	// its status; the sandbox runs without it.
+	if len(p.StickyDisks) > 0 || len(s.meta.StickyDisks) > 0 {
+		m.attachSticky(ctx, s, p.StickyDisks)
+		m.mountSticky(ctx, s)
+		t.step("sticky", &start)
+	}
 	if len(s.meta.Mounts) > 0 || p.From != "" {
 		m.applyMounts(ctx, s, p.From != "")
 		t.step("mounts", &start)
@@ -2395,6 +2621,7 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 	s.meta.State = proto.StateRunning
 	s.meta.Slot = s.link.Slot
 	s.meta.Pid = s.machine.Pid()
+	s.meta.Runtime = s.starting
 	if err := m.writeMeta(s); err != nil {
 		return fail(err)
 	}
@@ -2455,6 +2682,22 @@ func (m *Manager) restoreSize(from string, size proto.Size) proto.Size {
 	return own
 }
 
+// validateInheritedSticky checks a create's sticky disks with those of the snapshot it is made from (p.From), whose
+// clones it inherits on the same drives, and its mounts (validateEffectiveSticky). A snapshot that can't be read is
+// startOf's to refuse.
+func (m *Manager) validateInheritedSticky(p proto.CreateParams) error {
+	if p.From == "" {
+		return nil
+	}
+	unhold := m.holdBases()
+	snap, err := m.readSnapshot(p.From)
+	unhold()
+	if err != nil {
+		return nil
+	}
+	return validateEffectiveSticky(snap.StickyDisks, p.StickyDisks, p.Mounts)
+}
+
 // DiskLimits are the disk a create may ask for a custom shape on this host.
 func (m *Manager) DiskLimits() proto.DiskLimits {
 	return DiskLimits(m.cfg.Sizes, m.cfg.MinDiskGiB, m.cfg.MaxDiskGiB)
@@ -2502,6 +2745,9 @@ func (m *Manager) keepAskedGuest(s *sandbox, fromTemplate bool, origin sandboxOr
 // restore its drives as they were, its images linked from the snapshot (bundles.go); a template snapshot's as many as
 // it was made with, empty.
 func (m *Manager) makeDrives(s *sandbox, origin sandboxOrigin) error {
+	if err := m.makeStickyDrives(s, origin); err != nil {
+		return err
+	}
 	vm := s.vmDir()
 	switch {
 	case origin.state == "":
@@ -2560,6 +2806,11 @@ func (m *Manager) startSandbox(ctx context.Context, p proto.CreateParams, size p
 // failure it leaves no machine, link or vm directory behind; the record goes with s's directory (Create's fail).
 func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOrigin, size proto.Size, e *proto.Egress, t timings, ph *proto.StartPhases) (err error) {
 	vm := s.vmDir()
+	// A restore runs the memory's kernel and image under the Firecracker it launches; a boot sets its own (boot).
+	s.starting = ""
+	if origin.state != "" {
+		s.starting = m.restoredRuntime(origin.runtime)
+	}
 	defer func() {
 		if err == nil {
 			return
@@ -2655,7 +2906,10 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 func (m *Manager) boot(ctx context.Context, s *sandbox, size proto.Size, ph *proto.StartPhases) error {
 	start := time.Now()
 	vm := s.vmDir()
-	kernel := m.kernelFor(vmRootfs(vm))
+	// The kernel it boots, and its runtime as it launches with that kernel and the sticky drives it has (none for a
+	// sandbox from before them).
+	kernel := m.bootKernel(vmRootfs(vm))
+	s.starting = m.runtimeOf(vmRootfs(vm), kernel, s.meta.StickyDrives)
 	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
 	if err != nil {
 		return err
@@ -2673,7 +2927,12 @@ func (m *Manager) boot(ctx context.Context, s *sandbox, size proto.Size, ph *pro
 			}
 		}
 	}
-	if err := machine.Boot(ctx, m.bootConfig(shape{Size: size}, kernel, s.link.Tap, s.link.MAC, s.meta.CID, s.meta.BundleDrives)); err != nil {
+	// Its sticky drives as they are: the guest mounts them again once it's up (mountSticky).
+	if err := keepStickyFiles(s); err != nil {
+		machine.Kill()
+		return err
+	}
+	if err := machine.Boot(ctx, m.bootConfig(shape{Size: size}, kernel, s.link.Tap, s.link.MAC, s.meta.CID, s.meta.BundleDrives, s.meta.StickyDrives)); err != nil {
 		machine.Kill()
 		return err
 	}
@@ -2700,6 +2959,24 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotI
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	keepMemory := p.Memory == nil || *p.Memory
+	if p.Export != "" {
+		// A running sandbox's move's stop: only while its first copy is here, which its rollback deletes first.
+		if !m.exportWhole(p.SandboxID, p.Export) {
+			return proto.SnapshotInfo{}, conflict("sandbox %s's move %s was undone here", s.meta.ID, p.Export)
+		}
+		if s.meta.State == proto.StateStopped && p.SnapshotID == "" {
+			// Stopped by it already (a move sent again): done, its memory let go as it asked.
+			if !keepMemory && s.meta.Memory {
+				_ = os.Remove(filepath.Join(s.vmDir(), "state"))
+				_ = os.Remove(filepath.Join(s.vmDir(), "mem"))
+				s.meta.Memory = false
+				if err := m.writeMeta(s); err != nil {
+					return proto.SnapshotInfo{}, err
+				}
+			}
+			return proto.SnapshotInfo{SandboxID: s.meta.ID, Kind: "auto", Tier: Tier}, nil
+		}
+	}
 	if s.meta.State == proto.StateStopped && p.SnapshotID != "" {
 		// Stopped already (its VM exited or was reset, or an earlier stop the control plane never heard back from): the
 		// stop is done, and answers a snapshot of its disk as it is, so a sandbox the control plane has in error can be
@@ -2779,6 +3056,7 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotI
 	if mt := m.mountsOf(s); mt != nil {
 		mt.Close()
 	}
+	m.closeSigning(s)
 	t.step("kill", &start)
 	_ = os.Remove(filepath.Join(vm, "state"))
 	_ = os.Remove(filepath.Join(vm, "mem"))
@@ -2799,6 +3077,9 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotI
 	// A bundle it was still waiting for is waited for again by its next start, which reserves it again.
 	m.releaseBundles(s, nil)
 	s.meta.Memory = keepMemory
+	if keepMemory {
+		s.suspends++
+	}
 	s.meta.Pid = 0
 	s.meta.Error = ""
 	if err := m.writeMeta(s); err != nil {
@@ -2820,7 +3101,10 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotI
 }
 
 // Resume restores a stopped sandbox from its memory snapshot, or boots it from its disk when it has none.
-func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot bool) (proto.SandboxInfo, error) {
+//
+// A start that fails after it let go of the memory the sandbox was stopped with (a rebase clears it) says so, as a
+// proto.MemoryDroppedError (FeatureStartMemoryDropped).
+func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot bool) (_ proto.SandboxInfo, err error) {
 	s, err := m.get(p.SandboxID)
 	if err != nil {
 		return proto.SandboxInfo{}, err
@@ -2886,6 +3170,24 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 		s.meta.Egress = p.Egress
 		s.unsaved = true
 	}
+	if p.ClearGitSigning || p.GitSigning != nil {
+		ver := signingVersionOf(p.GitSigning, p.SigningVersion)
+		if ver == 0 || ver >= s.signingVersion() {
+			s.meta.GitSigning = nextGitSigning(s.meta.GitSigning, p.GitSigning, p.ClearGitSigning)
+			if ver > s.meta.SigningVersion {
+				s.meta.SigningVersion = ver
+			}
+			s.unsaved = true
+		}
+	}
+	// Its memory as it was stopped: one this start lets go of, and then fails, is said gone, so Kantel ends the commands
+	// that ran in it rather than wait for them to come back.
+	hadMemory := s.meta.Memory
+	defer func() {
+		if err != nil && hadMemory && !s.meta.Memory {
+			err = &proto.MemoryDroppedError{Err: err}
+		}
+	}()
 	if coldBoot && p.Rebase {
 		if err := m.rebase(s, p.RebaseTo); err != nil {
 			return proto.SandboxInfo{}, err
@@ -2905,6 +3207,7 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	source := "snapshot"
 	_, statErr := os.Stat(filepath.Join(vm, "mem"))
 	if s.meta.Memory && statErr == nil && !coldBoot {
+		s.starting = m.restoredRuntime(s.meta.Runtime)
 		machine, client, err := m.restore(ctx, vm, filepath.Join(vm, "state"), filepath.Join(vm, "mem"), link, ph)
 		if err != nil {
 			m.cfg.Network.Remove(link)
@@ -2932,8 +3235,10 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 		}
 	}
 	m.attach(s, link.Slot)
+	m.listenSigning(s)
 	// A cold boot needs the sandbox's identity like a fresh one, but keeps its SSH host keys.
 	if err := s.guest.SetIdentity(ctx, m.identity(s, false)); err != nil {
+		m.closeSigning(s)
 		s.machine.Kill()
 		m.cfg.Network.Remove(link)
 		s.machine, s.link = nil, nil
@@ -2946,6 +3251,11 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 		pending = m.attachBundles(ctx, s, m.bundleWait())
 		t.step("bundles", &start)
 	}
+	if len(s.meta.StickyDisks) > 0 {
+		// Restored, they are mounted still; cold-booted (a recovery too), they are mounted anew from the same files.
+		m.mountSticky(ctx, s)
+		t.step("sticky", &start)
+	}
 	if len(s.meta.Mounts) > 0 {
 		// Restored, its FUSE mounts are still there and reach the host again; cold-booted, it mounts them anew.
 		m.applyMounts(ctx, s, false)
@@ -2954,6 +3264,7 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	s.meta.State = proto.StateRunning
 	s.meta.Slot = link.Slot
 	s.meta.Pid = s.machine.Pid()
+	s.meta.Runtime = s.starting
 	s.meta.Error = ""
 	if err := m.writeMeta(s); err != nil {
 		m.releaseBundles(s, nil)
@@ -3028,6 +3339,12 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 	params := proto.CreateParams{SandboxID: p.NewID, Size: src.meta.Size, From: snapID, Env: env, SSHAuthorizedKeys: src.meta.SSHKeys, Egress: p.Egress, Owner: src.meta.Owner, Mounts: src.meta.Mounts}
 	if params.Egress == nil {
 		params.Egress = src.meta.Egress
+	}
+	params.GitSigning = nextGitSigning(src.meta.GitSigning, p.GitSigning, p.ClearGitSigning)
+	if p.ClearGitSigning || p.GitSigning != nil {
+		params.SigningVersion = signingVersionOf(params.GitSigning, p.SigningVersion)
+	} else {
+		params.SigningVersion = src.signingVersion()
 	}
 	src.mu.Unlock()
 	start = time.Now()
@@ -3187,13 +3504,22 @@ func (m *Manager) liveSnapshot(ctx context.Context, s *sandbox, snap *proto.Snap
 		diskErr = copySparse(disk, filepath.Join(sdir, fc.DiskFile))
 		t.step("disk.again", &again)
 	}
+	if memErr == nil && diskErr == nil && len(s.meta.StickyDisks) > 0 {
+		// Still paused: once no write is in flight, its sticky drives are as its memory has them.
+		if diskErr = s.machine.Barrier(ctx); diskErr == nil {
+			// A save reserved their room with its disk; a live fork reserves nothing for its disk, which its create
+			// counts, so each sticky drive's full copy reserves its own.
+			diskErr = m.keepSticky(s.vmDir(), sdir, s.meta.StickyDisks, reserve != nil)
+		}
+		t.step("sticky", &start)
+	}
 	t.step("capture", &start)
 	if err := errors.Join(memErr, diskErr); err != nil {
 		os.RemoveAll(sdir)
 		m.spool.cancel(spooled)
 		return "", err
 	}
-	snap.SizeBytes = snapshotBytes(sdir)
+	snap.SizeBytes = m.snapshotBytes(sdir)
 	// Transient before the fork can take its disk: a host restarting in between must find it is no snapshot to keep.
 	if err := m.writeSnapshotMetaAs(s, snap, transient); err != nil {
 		os.RemoveAll(sdir)
@@ -3275,6 +3601,10 @@ func (m *Manager) liveDiskSnapshot(ctx context.Context, s *sandbox, snap *proto.
 		return s.machine.Barrier(bctx)
 	}
 	err = copyQuietDisk(filepath.Join(s.vmDir(), fc.DiskFile), filepath.Join(sdir, fc.DiskFile), diskCopies, barrier)
+	if err == nil {
+		// Paused, with no write in flight (copyQuietDisk's last barrier): its sticky drives as they are with its disk.
+		err = m.keepSticky(s.vmDir(), sdir, s.meta.StickyDisks, reserve != nil)
+	}
 	if rerr := resume(); rerr != nil {
 		err = errors.Join(err, rerr)
 	}
@@ -3283,7 +3613,7 @@ func (m *Manager) liveDiskSnapshot(ctx context.Context, s *sandbox, snap *proto.
 		return err
 	}
 	snap.Memory = false
-	snap.SizeBytes = snapshotBytes(sdir)
+	snap.SizeBytes = m.snapshotBytes(sdir)
 	if err := m.writeSnapshotMeta(s, snap); err != nil {
 		os.RemoveAll(sdir)
 		return err
@@ -3400,10 +3730,24 @@ type snapshotMeta struct {
 	// restored from it gets the same, from the links in the snapshot's directory.
 	BundleDrives int      `json:"bundleDrives,omitempty"`
 	BundleSlots  []string `json:"bundleSlots,omitempty"`
+	// StickyDisks are the sandbox's sticky disks, their clones kept in the snapshot's directory on the same drives
+	// (sticky.go), memory or not; StickyDrives is how many sticky drives its VM had when its memory was taken.
+	StickyDisks  []stickyDisk `json:"stickyDisks,omitempty"`
+	StickyDrives int          `json:"stickyDrives,omitempty"`
 	// Transient is a live fork's own snapshot (Fork): its disk is moved into the fork and it is deleted once the fork
 	// has started. It is in no sandbox's history (snapshotsOf), and one a previous run left is deleted when the host
 	// starts (reapTransientSnapshots), since its disk may be gone.
 	Transient bool `json:"transient,omitempty"`
+	// ColdBoot marks a copy fetched from another host (snapshotsync.go) of a snapshot with memory, whose memory isn't
+	// here (Memory false): this host's CPU or runtime isn't the one it was made on, or its memory hasn't come yet. A
+	// sandbox made from it boots on its disk.
+	ColdBoot bool `json:"coldBoot,omitempty"`
+	// RootfsDigest, for a snapshot over a template's root filesystem, is that file's block map digest on the host it is
+	// fetched from (ReadSnapshotFile adds it): two hosts may each have built one under its key, with other bytes, and a
+	// copy goes only over the same build (snapshotsync.go).
+	RootfsDigest string `json:"rootfsDigest,omitempty"`
+	// Fetched marks a copy fetched from another host (snapshotsync.go), not one saved here: its holdings say so.
+	Fetched bool `json:"fetched,omitempty"`
 }
 
 func (m *Manager) snapshotDir(id string) string {
@@ -3420,10 +3764,13 @@ func (m *Manager) writeSnapshotMetaAs(s *sandbox, snap *proto.SnapshotInfo, tran
 	defer m.holdBases()()
 	rootfs, base := rootfsOf(s.vmDir())
 	snap.Base = base
+	snap.CPU, snap.Runtime = m.CPU(), s.meta.Runtime
 	sm := snapshotMeta{SnapshotInfo: *snap, Size: s.meta.Size, Rootfs: rootfs, Guest: s.meta.Guest, Transient: transient}
 	if snap.Memory {
 		sm.BundleDrives, sm.BundleSlots = s.meta.BundleDrives, s.meta.BundleSlots
+		sm.StickyDrives = s.meta.StickyDrives
 	}
+	sm.StickyDisks = attachedSticky(s.meta.StickyDisks)
 	raw, _ := json.MarshalIndent(sm, "", "  ")
 	// Durably, by a rename, so a published snapshot's record is never left half written.
 	return fsutil.WriteFileDurably(filepath.Join(m.snapshotDir(snap.ID), "meta.json"), raw, 0o600)
@@ -3462,6 +3809,9 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo, fromStop bo
 		return err
 	}
 	err := copySparse(filepath.Join(vm, fc.DiskFile), filepath.Join(sdir, fc.DiskFile))
+	if err == nil {
+		err = m.keepSticky(vm, sdir, s.meta.StickyDisks, true)
+	}
 	// Copied (its blocks now show in the free space) or not: the reservation has done its job either way.
 	release()
 	if err != nil {
@@ -3478,7 +3828,7 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo, fromStop bo
 			snap.Memory = false
 		}
 	}
-	snap.SizeBytes = snapshotBytes(sdir)
+	snap.SizeBytes = m.snapshotBytes(sdir)
 	if err := m.writeSnapshotMeta(s, snap); err != nil {
 		// Unpublished (a full disk, say): the copy is no snapshot, and nothing that lists snapshots would ever find it.
 		os.RemoveAll(sdir)
@@ -3497,7 +3847,8 @@ const snapshotHeadroom = 10 << 30
 // through, its copy's size is reserved until release is called, once the copy is done or has failed. A file system
 // that can't be measured is let through.
 func (m *Manager) roomForSnapshot(s *sandbox, disk string) (release func(), err error) {
-	return m.reserveSnapshotRoom(disk, 0, func(free, size int64) error {
+	// Its sticky drives are copied with its disk (keepSticky), so their room is reserved with it.
+	return m.reserveSnapshotRoom(disk, stickyUsage(s), func(free, size int64) error {
 		m.log.Warn("no automatic snapshot on a stop: the host's disk is nearly full", "sandbox", s.meta.ID, "freeBytes", free, "needBytes", size+snapshotHeadroom)
 		return &proto.Error{Code: proto.ErrCapacity, Message: fmt.Sprintf("sandbox %s is stopped, with its disk, but no snapshot was taken of it: the host has %d GiB of disk free, and a copy of its disk needs %d GiB and %d GiB to spare", s.meta.ID, max(free, 0)>>30, size>>30, snapshotHeadroom>>30)}
 	})
@@ -3514,7 +3865,8 @@ func (m *Manager) roomToSave(s *sandbox, withMemory bool) (release func(), err e
 			memory = int64(size.MemoryMiB) << 20
 		}
 	}
-	return m.reserveSnapshotRoom(filepath.Join(s.vmDir(), fc.DiskFile), memory, func(free, size int64) error {
+	// Its sticky drives are copied with its disk (keepSticky), so their room is reserved with it.
+	return m.reserveSnapshotRoom(filepath.Join(s.vmDir(), fc.DiskFile), memory+stickyUsage(s), func(free, size int64) error {
 		return &proto.Error{Code: proto.ErrCapacity, Message: fmt.Sprintf(
 			"This host has %s of disk free, and a snapshot of this sandbox needs about %s and must leave %s free. Delete snapshots you no longer need, or free space on the host, and try again.",
 			gibText(max(free, 0)), gibText(size), gibText(snapshotHeadroom))}
@@ -3557,11 +3909,18 @@ func gibText(n int64) string {
 // release, when the file system has that and snapshotHeadroom free beside what other copies have reserved; else it
 // answers refuse's error, given the free bytes and the size. A file system that can't be measured is let through.
 func (m *Manager) reserveSnapshotRoom(disk string, extra int64, refuse func(free, size int64) error) (release func(), err error) {
+	return m.reserveRoom(diskUsage(disk)+extra, refuse)
+}
+
+// reserveRoom reserves size bytes of the host's disk for a copy until release, when the file system has that and
+// snapshotHeadroom free beside what other copies have reserved; else it answers refuse's error, given the free bytes
+// and the size. Every copy the host makes of a disk on its own initiative (snapshots, and sticky disks' full copies)
+// reserves here, so two never count the same free space. A file system that can't be measured is let through.
+func (m *Manager) reserveRoom(size int64, refuse func(free, size int64) error) (release func(), err error) {
 	statfs := m.statfs
 	if statfs == nil {
 		statfs = syscall.Statfs
 	}
-	size := diskUsage(disk) + extra
 	m.snapshotRoom.Lock()
 	defer m.snapshotRoom.Unlock()
 	// Memory still in the RAM spool reaches this disk once it is flushed: counted as taken already. Read before the
@@ -3635,6 +3994,8 @@ func (m *Manager) pruneAuto(sandboxID string) {
 			// Without its memory it needs no bundle images: a sandbox made from it boots and mounts its own.
 			dropDrives(dir)
 			snap.BundleDrives, snap.BundleSlots = 0, nil
+			// Its sticky disks stay: a sandbox made from its disk gets them too, on a VM of the host's sticky drives.
+			snap.StickyDrives = 0
 			snap.Memory = false
 			raw, _ := json.MarshalIndent(snap, "", "  ")
 			_ = fsutil.WriteFileDurably(filepath.Join(dir, "meta.json"), raw, 0o600)
@@ -3691,9 +4052,10 @@ func (m *Manager) measureSnapshots(snaps []snapshotMeta) (held, unique map[strin
 	}
 	files := map[fileID]*file{}
 	held, unique = map[string]int64{}, map[string]int64{}
+	cached := m.cachedImages()
 	for _, snap := range snaps {
 		held[snap.ID], unique[snap.ID] = 0, 0
-		snapshotFiles(m.snapshotDir(snap.ID), func(id fileID, bytes int64) {
+		snapshotFiles(m.snapshotDir(snap.ID), cached, func(id fileID, bytes int64) {
 			held[snap.ID] += bytes
 			f := files[id]
 			if f == nil {
@@ -3732,11 +4094,13 @@ type fileID struct{ dev, ino uint64 }
 
 // snapshotFiles calls each with every file a snapshot's directory has on the disk now, and the blocks it has allocated
 // (a sparse disk's holes take none), each file once. Left out: a memory file still in RAM, a symlink into the spool
-// until it is flushed to the disk; and its bundle drives, links to the bundle cache's images, which are the cache's.
-func snapshotFiles(dir string, each func(id fileID, bytes int64)) {
+// until it is flushed to the disk; and any of the bundle cache's images (cached, by file: its bundle drives' links to
+// them), which are the cache's. A bundle image that is no link to the cache, such as one a copy fetched from a peer
+// (snapshotsync.go) and every snapshot later linking it, is the snapshot's own and counts.
+func snapshotFiles(dir string, cached map[fileID]bool, each func(id fileID, bytes int64)) {
 	seen := map[fileID]bool{}
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() || strings.HasPrefix(d.Name(), "bundle") {
+		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
 		var st syscall.Stat_t
@@ -3744,7 +4108,7 @@ func snapshotFiles(dir string, each func(id fileID, bytes int64)) {
 			return nil
 		}
 		id := fileID{uint64(st.Dev), st.Ino}
-		if seen[id] {
+		if seen[id] || cached[id] {
 			return nil
 		}
 		seen[id] = true
@@ -3753,10 +4117,25 @@ func snapshotFiles(dir string, each func(id fileID, bytes int64)) {
 	})
 }
 
+// cachedImages are the bundle cache's images now, by file: none without a cache.
+func (m *Manager) cachedImages() map[fileID]bool {
+	if m.cfg.Bundles == nil {
+		return nil
+	}
+	out := map[fileID]bool{}
+	for _, path := range m.cfg.Bundles.Images() {
+		var st syscall.Stat_t
+		if syscall.Stat(path, &st) == nil {
+			out[fileID{uint64(st.Dev), st.Ino}] = true
+		}
+	}
+	return out
+}
+
 // snapshotBytes is all a snapshot's directory takes on the disk now (snapshotFiles), shared files included.
-func snapshotBytes(dir string) int64 {
+func (m *Manager) snapshotBytes(dir string) int64 {
 	var total int64
-	snapshotFiles(dir, func(_ fileID, bytes int64) { total += bytes })
+	snapshotFiles(dir, m.cachedImages(), func(_ fileID, bytes int64) { total += bytes })
 	return total
 }
 
@@ -3766,8 +4145,17 @@ func snapshotBytes(dir string) int64 {
 // SaveSnapshot keeps a sandbox's current state under a name, until it is deleted: live for a running sandbox, from its
 // newest snapshot for a stopped one. A running sandbox's save keeps its disk only, unless p.Memory asks for its
 // memory too: a memory file is as big as the machine's memory, and ties a sandbox made from the snapshot to the same
-// machine size. A stopped one's keeps what its stop kept, memory or not, whatever p.Memory says.
+// machine size. A stopped one's keeps what its stop kept, memory or not, whatever p.Memory says. Saved, its files get
+// their block maps in the background (snapshotsync.go).
 func (m *Manager) SaveSnapshot(ctx context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error) {
+	snap, err := m.saveSnapshotNow(ctx, p)
+	if err == nil {
+		m.mapSnapshotLater(snap.ID)
+	}
+	return snap, err
+}
+
+func (m *Manager) saveSnapshotNow(ctx context.Context, p proto.SnapshotParams) (proto.SnapshotInfo, error) {
 	s, err := m.get(p.SandboxID)
 	if err != nil {
 		return proto.SnapshotInfo{}, err
@@ -3848,12 +4236,22 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 		os.RemoveAll(sdir)
 		return proto.SnapshotInfo{}, err
 	}
+	// The same disk has the same map, when its source has one (a saved snapshot's): the rest are made after.
+	_ = os.Link(filepath.Join(from, "disk.map"), filepath.Join(sdir, "disk.map"))
+	// Its sticky disks' clones, which no one writes once in a snapshot, as its disk is.
+	if err := linkSticky(from, sdir, src.StickyDisks); err != nil {
+		os.RemoveAll(sdir)
+		return proto.SnapshotInfo{}, err
+	}
 	kept := src
 	// Its own save time, and its source's state's time (TakenAt).
-	kept.SnapshotInfo = proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: src.SandboxID, Kind: "saved", Name: p.Name, CreatedAt: time.Now().UnixMilli(), TakenAt: src.TakenAtOrCreated(), Memory: src.Memory, Base: src.Base, Tier: Tier}
+	kept.SnapshotInfo = proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: src.SandboxID, Kind: "saved", Name: p.Name, CreatedAt: time.Now().UnixMilli(), TakenAt: src.TakenAtOrCreated(), Memory: src.Memory, Base: src.Base, Tier: Tier, CPU: src.CPU, Runtime: src.Runtime}
 	if kept.Memory {
 		ok := os.Link(filepath.Join(from, "state"), filepath.Join(sdir, "state")) == nil &&
 			m.spool.link(filepath.Join(from, "mem"), filepath.Join(sdir, "mem")) == nil
+		if ok {
+			_ = os.Link(filepath.Join(from, "mem.map"), filepath.Join(sdir, "mem.map"))
+		}
 		for i, digest := range src.BundleSlots {
 			if ok && digest != "" {
 				ok = os.Link(filepath.Join(from, bundleDriveFile(i)), filepath.Join(sdir, bundleDriveFile(i))) == nil
@@ -3863,20 +4261,28 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 			// Its disk alone, as pruneAuto leaves an older snapshot: a sandbox made from it boots.
 			_ = os.Remove(filepath.Join(sdir, "state"))
 			_ = os.Remove(filepath.Join(sdir, "mem"))
+			_ = os.Remove(filepath.Join(sdir, "mem.map"))
 			dropDrives(sdir)
 			kept.Memory = false
 		}
 	}
 	if !kept.Memory {
-		kept.BundleDrives, kept.BundleSlots = 0, nil
+		kept.BundleDrives, kept.BundleSlots, kept.StickyDrives = 0, nil, 0
+	}
+	// Its drives' files are its source's, and so are their maps, where its source has them.
+	for _, version := range snapshotDriveVersions(kept) {
+		_, mapFile := snapshotFile(version)
+		_ = os.Link(filepath.Join(from, mapFile), filepath.Join(sdir, mapFile))
 	}
 	// Its own files in full: it shares them with its source, but it is the one kept (snapshotSizes counts them for it).
-	kept.SizeBytes = snapshotBytes(sdir)
+	kept.SizeBytes = m.snapshotBytes(sdir)
 	raw, _ := json.MarshalIndent(kept, "", "  ")
 	if err := fsutil.WriteFileDurably(filepath.Join(sdir, "meta.json"), raw, 0o600); err != nil {
 		os.RemoveAll(sdir)
 		return proto.SnapshotInfo{}, err
 	}
+	// Its files' maps, those it didn't link from its source, in the background.
+	m.mapSnapshotLater(p.SnapshotID)
 	// What of it is its own, and what it shares (with its source, at least): the control plane counts the shared files
 	// for one of their holders, as it does from snapshot.list, so the size it records now is the one a refresh gives.
 	answer := kept.SnapshotInfo
@@ -3891,23 +4297,50 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 	return answer, nil
 }
 
-// DeleteSnapshot removes a snapshot.
+// DeleteSnapshot removes a snapshot. A copy being fetched from a peer (snapshotsync.go), published or not, goes too, and
+// its fetch never publishes it.
 func (m *Manager) DeleteSnapshot(id string) error {
+	// Not while a keep links it (KeepSnapshot), or a fetch of it publishes it (snapshotsync.go): read under the same
+	// lock, so a fetch that publishes it just now is either seen or never publishes.
+	m.autoMu.Lock()
+	defer m.autoMu.Unlock()
 	if _, err := m.readSnapshot(id); err != nil {
+		if validID(id) && m.dropSnapshotFetch(id) {
+			return nil
+		}
 		return err
 	}
 	defer m.evictBundles()
-	// Not while a keep links it (KeepSnapshot).
-	m.autoMu.Lock()
-	defer m.autoMu.Unlock()
+	// A fetch of its memory under way, if any, has nothing to go into.
+	m.dropSnapshotFetch(id)
 	return os.RemoveAll(m.snapshotDir(id))
 }
 
 // Delete ends a sandbox and removes its disk and automatic snapshots. Saved snapshots stay, kept ones too
-// (KeepSnapshot): their links hold the files.
+// (KeepSnapshot): their links hold the files. Its exports for a move go too, and an import of it under way here ends
+// (sandboxmove.go): a delete of an ID the host has only an import of is done once that is gone.
 func (m *Manager) Delete(ctx context.Context, id string) error {
+	return m.deleteSandbox(id, false)
+}
+
+// DeleteMoved removes a sandbox moved to another host (sandbox.delete with KeepSnapshots): as Delete, but its
+// automatic snapshots stay here, as the history Kantel keeps for it.
+func (m *Manager) DeleteMoved(id string) error {
+	return m.deleteSandbox(id, true)
+}
+
+func (m *Manager) deleteSandbox(id string, keepSnapshots bool) error {
+	imported := validID(id) && m.dropSandboxImport(id)
+	if validID(id) {
+		if err := m.DeleteSandboxExport(id, ""); err != nil {
+			m.log.Warn("removing a sandbox's exports", "sandbox", id, "error", err)
+		}
+	}
 	s, err := m.get(id)
 	if err != nil {
+		if imported {
+			return nil
+		}
 		return err
 	}
 	s.mu.Lock()
@@ -3927,13 +4360,16 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	}
 	m.autoMu.Lock()
 	for _, snap := range m.snapshotsOf(id) {
-		if snap.Kind == "auto" {
+		if snap.Kind == "auto" && !keepSnapshots {
 			_ = os.RemoveAll(m.snapshotDir(snap.ID))
 		}
 	}
 	m.autoMu.Unlock()
 	if m.cfg.Mounts != nil {
 		m.cfg.Mounts.Forget(id)
+	}
+	if m.cfg.Signing != nil {
+		m.cfg.Signing.Forget(id)
 	}
 	// A bundle it waited for is no longer its to keep.
 	m.releaseBundles(s, nil)
@@ -3977,28 +4413,56 @@ func (m *Manager) List() []proto.SandboxInfo {
 }
 
 func (m *Manager) running(id string) (*guest.Client, error) {
+	client, _, err := m.runningSince(id)
+	return client, err
+}
+
+// runningSince is a running sandbox's guest, and how many of its stops kept its memory so far (sandbox.suspends).
+func (m *Manager) runningSince(id string) (*guest.Client, int, error) {
 	s, err := m.get(id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.meta.State != proto.StateRunning || s.guest == nil {
-		return nil, conflict("sandbox %s is %s, not running", id, s.meta.State)
+		return nil, 0, conflict("sandbox %s is %s, not running", id, s.meta.State)
 	}
-	return s.guest, nil
+	return s.guest, s.suspends, nil
+}
+
+// suspendedSince is whether a stop that kept the sandbox's memory came after suspends (runningSince's count), once
+// any stop under way has finished.
+func (m *Manager) suspendedSince(id string, suspends int) bool {
+	s, err := m.get(id)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.suspends > suspends
 }
 
 // Exec runs a command in a running sandbox. With onOutput, output is streamed to it as it comes.
+//
+// A command with an ID that isn't streamed is kept past its connection to the guest (guest.ExecRequest.Keep): a stop
+// that keeps the sandbox's memory (a pause, or a move to another host that keeps it) breaks that connection, and the
+// command carries on in the memory. Its call then fails suspended (proto.ErrSuspended), so Kantel follows it by its ID
+// (sandbox.exec.get) wherever the sandbox runs next.
 func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(stdout, stderr string)) (proto.ExecResult, error) {
-	client, err := m.running(p.SandboxID)
+	client, suspends, err := m.runningSince(p.SandboxID)
 	if err != nil {
 		return proto.ExecResult{}, err
 	}
 	req := execRequest(p)
 	req.Detached = p.Detached
 	if !p.Stream || onOutput == nil {
+		req.Keep = p.CommandID != "" && !p.Detached
 		res, err := client.Exec(ctx, req)
+		// Only a call that broke with no answer from the guest: a refusal the guest answered is the command's own.
+		if err != nil && guest.StatusOf(err) == 0 && req.Keep && ctx.Err() == nil && m.suspendedSince(p.SandboxID, suspends) {
+			return proto.ExecResult{}, &proto.Error{Code: proto.ErrSuspended, Message: fmt.Sprintf("sandbox %s was stopped keeping its memory as command %s ran (a pause, or a move to another host): the command carries on in it", p.SandboxID, p.CommandID)}
+		}
 		return execResultOf(res), err
 	}
 	started := time.Now()
@@ -4080,6 +4544,27 @@ func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string
 	return out, nil
 }
 
+// CommandOutput is a part of a command's output as the guest keeps it on the sandbox's disk (guest.OutputDir). One whose
+// output the guest doesn't keep is not_found; a guest from before kept output is unsupported.
+func (m *Manager) CommandOutput(ctx context.Context, p proto.ExecOutputParams) (proto.ExecOutput, error) {
+	client, err := m.running(p.SandboxID)
+	if err != nil {
+		return proto.ExecOutput{}, err
+	}
+	out, err := client.CommandOutput(ctx, p.CommandID, p.Stream, p.Offset, p.Length)
+	switch {
+	case guest.IsUnknownRoute(err):
+		return proto.ExecOutput{}, &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's guest agent keeps no command output; it is kept from its next boot on a current image"}
+	case guest.IsRefused(err):
+		return proto.ExecOutput{}, &proto.Error{Code: proto.ErrInvalid, Message: guest.RefusalMessage(err)}
+	case err != nil:
+		return proto.ExecOutput{}, err
+	case !out.Known:
+		return proto.ExecOutput{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s keeps no output of command %s", p.SandboxID, p.CommandID)}
+	}
+	return proto.ExecOutput{Data: out.Data, Offset: out.Offset, Size: out.Size, Ended: out.Ended, Truncated: out.Cut, Limit: out.Limit}, nil
+}
+
 // KillCommand kills a command the guest knows by its ID, and its process group, saying whether it was running. One the
 // guest doesn't know, or a guest from before, is not killed.
 func (m *Manager) KillCommand(ctx context.Context, sandboxID, commandID string) (bool, error) {
@@ -4159,7 +4644,7 @@ func (m *Manager) ExtractArchive(ctx context.Context, p proto.FileExtractParams)
 	if err != nil {
 		return err
 	}
-	err = client.ExtractArchive(ctx, p.Archive, p.Target)
+	err = client.ExtractArchive(ctx, p.Archive, p.Target, p.RealTarget)
 	switch {
 	case err == nil:
 		return nil
@@ -4169,6 +4654,66 @@ func (m *Manager) ExtractArchive(ctx context.Context, p proto.FileExtractParams)
 		return &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's image predates archive extraction; make it from a newer image"}
 	}
 	return err
+}
+
+// filePartError is a guest agent's refusal of an upload in parts as the host's error.
+func filePartError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case guest.IsUnknownRoute(err):
+		return &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's image predates writing files in parts; make it from a newer image"}
+	case guest.IsRefused(err):
+		return &proto.Error{Code: proto.ErrInvalid, Message: guest.RefusalMessage(err)}
+	case guest.IsConflict(err):
+		return &proto.Error{Code: proto.ErrConflict, Message: guest.RefusalMessage(err)}
+	case guest.IsFull(err):
+		return &proto.Error{Code: proto.ErrCapacity, Message: "the sandbox's disk is full: " + guest.RefusalMessage(err)}
+	}
+	return err
+}
+
+// WriteFilePart writes data at p.Offset into the staged file of upload p.Upload of p.Path (sandbox.files.part).
+func (m *Manager) WriteFilePart(ctx context.Context, p proto.FilePartParams, data []byte) (int64, error) {
+	client, err := m.running(p.SandboxID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := client.WritePart(ctx, p.Path, p.Upload, p.Offset, data)
+	return n, filePartError(err)
+}
+
+// CompleteFileParts moves upload p.Upload over p.Path once its size and SHA-256 are p's (sandbox.files.complete).
+func (m *Manager) CompleteFileParts(ctx context.Context, p proto.FilePartParams) (int64, uint32, error) {
+	client, err := m.running(p.SandboxID)
+	if err != nil {
+		return 0, 0, err
+	}
+	size, mode, err := client.CompleteUpload(ctx, p.Path, p.Upload, p.Size, p.SHA256, p.Mode)
+	return size, mode, filePartError(err)
+}
+
+// AbortFileParts discards upload p.Upload of p.Path (sandbox.files.abort).
+func (m *Manager) AbortFileParts(ctx context.Context, p proto.FilePartParams) error {
+	client, err := m.running(p.SandboxID)
+	if err != nil {
+		return err
+	}
+	return filePartError(client.AbortUpload(ctx, p.Path, p.Upload))
+}
+
+// GuestFeatures is what a running sandbox's guest agent reports it can do (guest.Health.Features), asked now: after a
+// restore, the agent the snapshot's memory held. An agent too old to say reports none.
+func (m *Manager) GuestFeatures(ctx context.Context, id string) ([]string, error) {
+	client, err := m.running(id)
+	if err != nil {
+		return nil, err
+	}
+	h, err := client.Health(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return h.Features, nil
 }
 
 func (m *Manager) DeleteFile(ctx context.Context, p proto.FileParams) error {
@@ -4337,6 +4882,53 @@ func (m *Manager) SetEnv(id string, env map[string]string) error {
 		s.meta.Env = maps.Clone(env)
 	}
 	return m.writeMeta(s)
+}
+
+// SigningVersion is the newest Git signing revision accepted for sandbox id (0 when none has been accepted).
+func (m *Manager) SigningVersion(id string) int64 {
+	s, err := m.get(id)
+	if err != nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.signingVersion()
+}
+
+// SetSigning replaces a sandbox's Git signing key (its public half: nil for none) in meta.json, and in its guest
+// when it runs. Notifications older than the sandbox's accepted SigningVersion are ignored; equal-version retries are
+// applied so a partial guest update can finish. A guest agent from before POST /signing keeps its configuration until
+// its next boot, resume or fork.
+func (m *Manager) SetSigning(ctx context.Context, id string, cfg *proto.GitSigning, version int64) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	incoming := signingVersionOf(cfg, version)
+	if incoming > 0 && incoming < s.signingVersion() {
+		return nil
+	}
+	s.meta.GitSigning = cfg
+	if incoming > s.meta.SigningVersion {
+		s.meta.SigningVersion = incoming
+	}
+	if err := m.writeMeta(s); err != nil {
+		return err
+	}
+	if s.meta.State != proto.StateRunning || s.guest == nil {
+		return nil
+	}
+	m.listenSigning(s)
+	if err := s.guest.SetSigning(ctx, guestSigning(cfg)); err != nil {
+		if guest.IsNotFound(err) {
+			m.log.Warn("the guest agent predates git signing; its configuration changes at its next boot", "sandbox", id)
+			return nil
+		}
+		return fmt.Errorf("git signing: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) SetEgress(id string, e *proto.Egress) error {

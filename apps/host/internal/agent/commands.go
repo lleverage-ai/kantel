@@ -30,6 +30,14 @@ type CommandRunner interface {
 	KillCommand(ctx context.Context, sandboxID, commandID string) (bool, error)
 }
 
+// OutputReader is a tier whose sandboxes keep their commands' output past what a result holds (the microVM tier's
+// guest agent, on the sandbox's disk), for sandbox.exec.output.
+type OutputReader interface {
+	// CommandOutput is a part of one of a command's streams; not_found when the sandbox keeps none of it, unsupported
+	// when the sandbox keeps no command's (a guest agent from before).
+	CommandOutput(ctx context.Context, p proto.ExecOutputParams) (proto.ExecOutput, error)
+}
+
 // noLimitMs is the timeout a detached command with no limit of its own is given when the host runs it on a guest agent
 // from before (which has a default of 120 s, and honours a timeout): about 35 years.
 const noLimitMs = 1 << 40
@@ -51,6 +59,9 @@ type commandRun struct {
 	// reserved: a guest's start in flight (startDetached). A get answers it running; a kill waits for the start to
 	// settle (done closes), then kills what it left: the guest's command, or a host-run fallback.
 	reserved bool
+	// suspended: its call broke as its sandbox was stopped keeping its memory, and it was let go (suspend). Its done
+	// closing is never its end: a get waiting on it asks the sandbox instead.
+	suspended bool
 }
 
 // addResult is what add made of a run.
@@ -213,16 +224,32 @@ func (c *commandRuns) kill(key string) (bool, <-chan struct{}) {
 	return true, nil
 }
 
-// status is a run's status now.
-func (c *commandRuns) status(commandID string, run *commandRun) proto.ExecStatus {
+// status is a run's status now; false for one let go as its sandbox was suspended, which the sandbox answers for.
+func (c *commandRuns) status(commandID string, run *commandRun) (proto.ExecStatus, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if run.suspended {
+		return proto.ExecStatus{}, false
+	}
 	// A reservation's done closing is its start settling, never the command ending: it is running (or starting).
 	if run.reserved || !ended(run) {
-		return proto.ExecStatus{CommandID: commandID, State: proto.ExecRunning}
+		return proto.ExecStatus{CommandID: commandID, State: proto.ExecRunning}, true
 	}
 	result := run.result
-	return proto.ExecStatus{CommandID: commandID, State: proto.ExecEnded, Result: &result}
+	return proto.ExecStatus{CommandID: commandID, State: proto.ExecEnded, Result: &result}, true
+}
+
+// suspend lets go of a foreground run whose call broke as its sandbox was stopped keeping its memory
+// (proto.ErrSuspended): the command carries on there, where the sandbox keeps it by its ID, so a get asks the sandbox
+// (once it runs again, on this host or another) rather than answer the broken call's end.
+func (c *commandRuns) suspend(key string, run *commandRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byKey[key] == run {
+		delete(c.byKey, key)
+	}
+	run.suspended = true
+	close(run.done)
 }
 
 // forget ends a sandbox's runs and drops them (its delete).
@@ -261,6 +288,11 @@ func conflictf(format string, args ...any) error {
 	return &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf(format, args...)}
 }
 
+func isSuspended(err error) bool {
+	var pe *proto.Error
+	return errors.As(err, &pe) && pe.Code == proto.ErrSuspended
+}
+
 func isUnsupported(err error) bool {
 	var pe *proto.Error
 	return errors.As(err, &pe) && pe.Code == proto.ErrUnsupported
@@ -271,7 +303,9 @@ func isUnsupported(err error) bool {
 // A foreground one runs on when the connection its call came on goes (a reconnect, a newer connection taking over):
 // its call's context outlives the session (keptExec), so it ends at its own limit or a kill.
 // Its result is kept, as a detached one's is, for the control plane to fetch by its ID (sandbox.exec.get) on the next
-// connection when its answer had nowhere to go.
+// connection when its answer had nowhere to go. One whose call broke as its sandbox was stopped keeping its memory
+// (proto.ErrSuspended) carries on in that memory: it is let go here, answered suspended, and a get then asks the
+// sandbox, wherever it runs next.
 func (h *Host) runCommand(ctx context.Context, t Tier, p proto.ExecParams, onOutput func(stdout, stderr string)) (any, error) {
 	if !validCommandID(p.CommandID) {
 		return nil, invalid("a command's ID is up to %d letters, digits, _, - and .", maxCommandID)
@@ -287,6 +321,10 @@ func (h *Host) runCommand(ctx context.Context, t Tier, p proto.ExecParams, onOut
 		return nil, r.refusal(p.CommandID)
 	}
 	result, err := t.Exec(runCtx, p, onOutput)
+	if isSuspended(err) {
+		h.runs.suspend(key, run)
+		return nil, err
+	}
 	answer, killed := h.runs.end(key, run, result, err)
 	if err != nil && !killed {
 		return nil, err
@@ -413,11 +451,13 @@ func (h *Host) commandStatus(ctx context.Context, p proto.ExecRef) (any, error) 
 			}
 			timer.Stop()
 		}
-		status := h.runs.status(p.CommandID, run)
-		if status.State == proto.ExecRunning && !run.reserved {
-			status = h.outputSoFar(ctx, p, status)
+		// One let go as it waited (its sandbox stopped keeping its memory) is the sandbox's to answer, as below.
+		if status, ok := h.runs.status(p.CommandID, run); ok {
+			if status.State == proto.ExecRunning && !run.reserved {
+				status = h.outputSoFar(ctx, p, status)
+			}
+			return status, nil
 		}
-		return status, nil
 	}
 	t, err := h.tierOf(p.SandboxID)
 	if err != nil {
@@ -427,6 +467,31 @@ func (h *Host) commandStatus(ctx context.Context, p proto.ExecRef) (any, error) 
 		return runner.CommandStatus(ctx, p.SandboxID, p.CommandID, wait)
 	}
 	return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no command %s in sandbox %s on this host", p.CommandID, p.SandboxID)}
+}
+
+// commandOutput is sandbox.exec.output: a part of a command's output, as its sandbox keeps it.
+func (h *Host) commandOutput(ctx context.Context, p proto.ExecOutputParams) (any, error) {
+	if !validCommandID(p.CommandID) {
+		return nil, invalid("a command's ID is up to %d letters, digits, _, - and .", maxCommandID)
+	}
+	if p.Stream != proto.ExecStdout && p.Stream != proto.ExecStderr {
+		return nil, invalid("stream is %s or %s, not %q", proto.ExecStdout, proto.ExecStderr, p.Stream)
+	}
+	if p.Offset < 0 || p.Length < 0 {
+		return nil, invalid("offset and length can't be negative")
+	}
+	if p.Length == 0 || p.Length > proto.ExecOutputMaxRead {
+		p.Length = proto.ExecOutputMaxRead
+	}
+	t, err := h.tierOf(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := t.(OutputReader)
+	if !ok {
+		return nil, &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox keeps no command output past its result"}
+	}
+	return reader.CommandOutput(ctx, p)
 }
 
 // guestStatusTimeout bounds asking a guest for a running command's output so far.
@@ -480,8 +545,10 @@ func (h *Host) killCommand(ctx context.Context, p proto.ExecRef) (any, error) {
 		return nil, err
 	}
 	if runner, ok := t.(CommandRunner); ok {
+		// Its guest's kill failing is the answer even when a run here was ended: a foreground command the guest keeps past
+		// its call (guest.ExecRequest.Keep) runs on when that call is cancelled, so only the guest's kill stops it.
 		inGuest, err := runner.KillCommand(ctx, p.SandboxID, p.CommandID)
-		if err != nil && !killed {
+		if err != nil {
 			return nil, err
 		}
 		killed = killed || inGuest

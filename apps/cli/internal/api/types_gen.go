@@ -70,6 +70,8 @@ type Account struct {
 	Name           string               `json:"name"`
 	PersonalTokens *PersonalTokenPolicy `json:"personalTokens,omitempty"`
 	Role           MemberRole           `json:"role"`
+	// Whether Kantel keeps each saved snapshot on two hosts of its pool, where the pool has two or more that can hold it, so losing one host loses none of the account's saved snapshots. Default true. Absent from a gateway before it.
+	SnapshotCopies *bool `json:"snapshotCopies,omitempty"`
 }
 
 type AccountJoinToken struct {
@@ -294,11 +296,20 @@ const (
 	BrowserEmbedModeReplay BrowserEmbedMode = "replay"
 )
 
-// An S3 access key, or a GCS HMAC key.
+// An S3 access key (temporary ones with `sessionToken` and `expiresAt`), or a GCS HMAC key.
 type BucketAccessKey struct {
-	AccessKeyID     string  `json:"accessKeyId"`
+	AccessKeyID string `json:"accessKeyId"`
+	// When they stop working (ms since the epoch). Hosts use them no later, and from a minute before ask for the source again, so replace them ahead of time (`setBucketSourceCredentials`). Once they have expired, a read of a file not already in the host's cache fails (EIO) until they are replaced.
+	ExpiresAt       *int64  `json:"expiresAt,omitempty"`
 	SecretAccessKey string  `json:"secretAccessKey"`
 	SessionToken    *string `json:"sessionToken,omitempty"`
+}
+
+// A Cloud Storage OAuth access token, such as a down-scoped one for the objects the sandboxes may read (`gcs` only). Short-lived: replace it before `expiresAt`. Experimental, as mounts are.
+type BucketAccessToken struct {
+	AccessToken string `json:"accessToken"`
+	// When they stop working (ms since the epoch). Hosts use them no later, and from a minute before ask for the source again, so replace them ahead of time (`setBucketSourceCredentials`). Once they have expired, a read of a file not already in the host's cache fails (EIO) until they are replaced.
+	ExpiresAt int64 `json:"expiresAt"`
 }
 
 // Write-only: kept encrypted, given only to the host of a sandbox that mounts the bucket, never answered.
@@ -334,7 +345,7 @@ type BucketServiceAccountKey struct {
 	ServiceAccountKey string `json:"serviceAccountKey"`
 }
 
-// A bucket an account's sandboxes may mount prefixes of, with the credentials that read it. The credentials are write-only.
+// A bucket an account's sandboxes may mount prefixes or manifests of, with the credentials that read it. The credentials are write-only.
 type BucketSource struct {
 	AccountID string `json:"accountId"`
 	// The bucket's name.
@@ -465,6 +476,25 @@ type CommandNeedsMicrovm struct {
 	Reason string `json:"reason"`
 }
 
+// A part of at most 1 MiB of a command's stdout or stderr. Use `encoding=base64` for parts, as a cut can fall inside a UTF-8 character.
+type CommandOutput struct {
+	CommandID string `json:"commandId"`
+	// The part read: at most `length` bytes from `offset`.
+	Content  string       `json:"content"`
+	Encoding FileEncoding `json:"encoding"`
+	// The command has ended, so `size` is the whole of what is kept.
+	Ended bool `json:"ended"`
+	// The most of each stream Kantel keeps for this command: 64 MiB in a microVM on a current kantel-host, and 1 MiB (the command's own `stdout` and `stderr`) elsewhere.
+	Limit int64 `json:"limit"`
+	// The byte `content` starts at. At `size`, it's empty.
+	Offset int64 `json:"offset"`
+	// How many bytes of the stream Kantel keeps now. While the command runs it grows: read again from `offset` plus the part's length.
+	Size   int64         `json:"size"`
+	Stream CommandStream `json:"stream"`
+	// Some of the stream may be missing past what is kept: it went past `limit` (or past what its sandbox keeps in all), or the command ended with its machine, whose last output may not have reached the disk.
+	Truncated bool `json:"truncated"`
+}
+
 type CommandPage struct {
 	Items []Command `json:"items"`
 	// Present when more items follow.
@@ -480,6 +510,14 @@ const (
 	CommandStateTimedOut CommandState = "timed_out"
 )
 
+// One of a command's output streams. Reading, `stdout` is the default.
+type CommandStream string
+
+const (
+	CommandStreamStdout CommandStream = "stdout"
+	CommandStreamStderr CommandStream = "stderr"
+)
+
 // In an isolate: its runtime stopped the command for using too much CPU time (`cpu`), memory (`memory`) or wall time (`wall`).
 type CommandTermination string
 
@@ -488,6 +526,19 @@ const (
 	CommandTerminationMemory CommandTermination = "memory"
 	CommandTerminationWall   CommandTermination = "wall"
 )
+
+type CompleteFilePartsBody struct {
+	// Octal permissions, such as `0755` (default `0644`); not `0000`.
+	Mode *string `json:"mode,omitempty"`
+	// The file's path: absolute, or relative to a microVM's `/home/user`. Not in or over a mount.
+	Path string `json:"path"`
+	// The whole file's SHA-256, in hex.
+	SHA256 string `json:"sha256"`
+	// The whole file's size in bytes.
+	Size int64 `json:"size"`
+	// Your name for this upload, 8 to 64 letters, digits, `-` or `_`, such as a UUID: the same on each of its parts and its completion. A new one for each upload.
+	Upload string `json:"upload"`
+}
 
 // What a sandbox costs at the deployment's rates. A self-hosted install's rates are 0 unless its operator sets them.
 type Cost struct {
@@ -519,7 +570,29 @@ type CreateAccountJoinTokenBody struct {
 	Labels           map[string]string `json:"labels,omitzero"`
 	// The host's name. Default: the machine's hostname.
 	Name *string `json:"name,omitempty"`
+	// The pool the host joins, an ID or name. Default: the account's default pool.
+	Pool *string `json:"pool,omitempty"`
 }
+
+type CreateAccountPoolBody struct {
+	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
+	Account *string `json:"account,omitempty"`
+	Name    string  `json:"name"`
+	// How placement chooses among its hosts: `warm` (the default) prefers a host that already holds what a create needs, its sticky disks' newest versions or its template's snapshot, until it is half full and a quarter fuller than the emptiest; `balanced` spreads sandboxes evenly, such a host winning only over hosts as full as it (within a twentieth of a host). For work whose time is set by the CPUs it shares more than by a warm cache.
+	Placement *CreateAccountPoolBodyPlacement `json:"placement,omitempty"`
+	// Whether its hosts sync with each other: each that can joins the pool's mesh, a WireGuard network between the pool's hosts alone. Turned off, they leave it.
+	Sync *bool `json:"sync,omitempty"`
+	// The most vCPUs each of its hosts may book for each of its CPUs (threads), from 0.25 to 16: `1` books no more vCPUs than a host has threads. A microVM that would take a host past it goes on another, or waits for room. `null` removes the cap.
+	VCPUsPerCPU Nullable[float64] `json:"vcpusPerCpu,omitzero"`
+}
+
+// How placement chooses among its hosts: `warm` (the default) prefers a host that already holds what a create needs, its sticky disks' newest versions or its template's snapshot, until it is half full and a quarter fuller than the emptiest; `balanced` spreads sandboxes evenly, such a host winning only over hosts as full as it (within a twentieth of a host). For work whose time is set by the CPUs it shares more than by a warm cache.
+type CreateAccountPoolBodyPlacement string
+
+const (
+	CreateAccountPoolBodyPlacementWarm     CreateAccountPoolBodyPlacement = "warm"
+	CreateAccountPoolBodyPlacementBalanced CreateAccountPoolBodyPlacement = "balanced"
+)
 
 type CreateBucketSourceBody struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
@@ -546,11 +619,12 @@ type CreateEnvironmentBody struct {
 
 type CreateGithubRunnersBody struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
-	Account *string            `json:"account,omitempty"`
-	AppID   int64              `json:"appId"`
-	Name    string             `json:"name"`
-	Owner   string             `json:"owner"`
-	Pools   []GithubRunnerPool `json:"pools"`
+	Account *string `json:"account,omitempty"`
+	AppID   int64   `json:"appId"`
+	Name    string  `json:"name"`
+	Owner   string  `json:"owner"`
+	// Its runner kinds, as runner pools. Absent: none yet, for a pool's `runners` to name it.
+	Pools []GithubRunnerPool `json:"pools,omitzero"`
 	// The GitHub App's private key, as GitHub gives it (PEM). Kept sealed; never answered.
 	PrivateKey    string   `json:"privateKey"`
 	Repositories  []string `json:"repositories,omitzero"`
@@ -572,6 +646,8 @@ type CreateHostJoinTokenBody struct {
 	ExpiresInMinutes *int64            `json:"expiresInMinutes,omitempty"`
 	Labels           map[string]string `json:"labels,omitzero"`
 	Name             *string           `json:"name,omitempty"`
+	// The pool the host joins, an ID or name among the deployment's pools. Default: its default pool.
+	Pool *string `json:"pool,omitempty"`
 }
 
 type CreateInviteBody struct {
@@ -598,6 +674,24 @@ type CreatePersonalTokenBody struct {
 	Scopes        []APIKeyScope `json:"scopes,omitzero"`
 }
 
+type CreatePoolBody struct {
+	Name string `json:"name"`
+	// How placement chooses among its hosts: `warm` (the default) prefers a host that already holds what a create needs, its sticky disks' newest versions or its template's snapshot, until it is half full and a quarter fuller than the emptiest; `balanced` spreads sandboxes evenly, such a host winning only over hosts as full as it (within a twentieth of a host). For work whose time is set by the CPUs it shares more than by a warm cache.
+	Placement *CreatePoolBodyPlacement `json:"placement,omitempty"`
+	// Whether its hosts sync with each other: each that can joins the pool's mesh, a WireGuard network between the pool's hosts alone. Turned off, they leave it.
+	Sync *bool `json:"sync,omitempty"`
+	// The most vCPUs each of its hosts may book for each of its CPUs (threads), from 0.25 to 16: `1` books no more vCPUs than a host has threads. A microVM that would take a host past it goes on another, or waits for room. `null` removes the cap.
+	VCPUsPerCPU Nullable[float64] `json:"vcpusPerCpu,omitzero"`
+}
+
+// How placement chooses among its hosts: `warm` (the default) prefers a host that already holds what a create needs, its sticky disks' newest versions or its template's snapshot, until it is half full and a quarter fuller than the emptiest; `balanced` spreads sandboxes evenly, such a host winning only over hosts as full as it (within a twentieth of a host). For work whose time is set by the CPUs it shares more than by a warm cache.
+type CreatePoolBodyPlacement string
+
+const (
+	CreatePoolBodyPlacementWarm     CreatePoolBodyPlacement = "warm"
+	CreatePoolBodyPlacementBalanced CreatePoolBodyPlacement = "balanced"
+)
+
 // Any other field is refused as `invalid`.
 type CreateProjectBody struct {
 	// The project's name, trimmed: not empty, and at most 100 characters.
@@ -612,6 +706,8 @@ type CreateSandboxBody struct {
 	AutoStopMinutes Nullable[int64] `json:"autoStopMinutes,omitzero"`
 	// For an isolate: when its runtime says a command needs something an isolate lacks (a program such as `tar`, a package manager, Docker), upgrade it to a microVM (`upgradeSandbox`, the deployment's default size) and run the whole command again there, once: what it did before the step that failed is done again. Setting it needs `sandboxes:write`, and with it any caller that may run commands in the sandbox (`exec`) may cause the upgrade. Only a `needsMicrovm` the runtime says counts, never one read from the command's output (`inferred`). Default false: the command answers `needsMicrovm` and the isolate stays as it is.
 	AutoUpgrade *bool `json:"autoUpgrade,omitempty"`
+	// What its `autoUpgrade` makes the microVM from: a microVM's snapshot, a snapshot's ID or a saved snapshot's name in the account, as `upgradeSandbox`'s `from` takes it. Checked now and read again at the upgrade, so a saved snapshot saved again under the name gives its newest; one gone by then fails the upgrade, and the command's answer stands. Default: the deployment's default microVM. An isolate's only.
+	AutoUpgradeFrom *string `json:"autoUpgradeFrom,omitempty"`
 	// Environment variables every command sees, after its environments'. Not secrets: they are shown to anyone who may exec. Kantel's own names (`KANTEL_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, in any case) are refused.
 	Env map[string]string `json:"env,omitzero"`
 	// Start with this environment, an environment's ID or name in the account: its plain variables, a placeholder for each protected one, its secret files and repositories, and its grants. `env` may not name one of its protected variables. Give `environments` for more than one.
@@ -632,15 +728,31 @@ type CreateSandboxBody struct {
 	// Files from outside the sandbox, read-only inside it: at most 16, at paths that don't overlap. A bundle or bucket source it names must be the account's. microVMs only: an isolate is refused (`not_supported`). A host that can't mount a source marks that mount `failed`, and the sandbox runs without it. A fork keeps its source's mounts. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
 	Mounts []Mount `json:"mounts,omitzero"`
 	// Default: a generated name, such as `brave-otter`.
-	Name      *string            `json:"name,omitempty"`
+	Name       *string            `json:"name,omitempty"`
+	OnHostLost *SandboxOnHostLost `json:"onHostLost,omitempty"`
+	// Place it in this pool, an ID or name: one of the account's pools, else (where the caller may use shared hosts) one of the deployment's. Its host is that pool's, and `hostLabels` choose among the pool's hosts. `unavailable` saying which pool when none of its hosts can take it now. Default: the account's default pool when the account has hosts of its own, else the deployment's default pool, as before pools.
+	Pool      *string            `json:"pool,omitempty"`
 	Resources *SandboxShapeInput `json:"resources,omitempty"`
 	Size      *SandboxSizeName   `json:"size,omitempty"`
+	// Sticky disks to attach (experimental, a microVM's): each a copy of the newest version its host has, mounted at its path. Needs a host that runs them.
+	StickyDisks []SandboxStickyDiskInput `json:"stickyDisks,omitzero"`
 	// Make a microVM from this template, a template's ID or name in the account (experimental, `KANTEL_TEMPLATES`): from its newest built snapshot when one is ready, else by booting its image and running its setup. A Dockerfile or image reference boots only once its current version's image is built (`unavailable` until then), on the host that built it. Its variables go under the environment's and `env`, its grants with the sandbox's own, and with `size` left out its resources are the machine's, exactly (`resources`), named by the smallest size with them. Not with `from` or `image`. A template with setup needs a key with `exec` too: a host may boot it fresh whatever its snapshot, running the setup with the sandbox's variables.
 	Template   *string            `json:"template,omitempty"`
 	Type       *SandboxType       `json:"type,omitempty"`
 	Visibility *SandboxVisibility `json:"visibility,omitempty"`
 	// Answer once it is `running` (or `error`) rather than as soon as it is placed.
 	Wait *bool `json:"wait,omitempty"`
+}
+
+type CreateStickyDiskBody struct {
+	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
+	Account     *string `json:"account,omitempty"`
+	Description *string `json:"description,omitempty"`
+	// Lower-case letters, digits and hyphens, unique in the account.
+	Name string `json:"name"`
+	// The pool it belongs to, an ID or name, as a sandbox's create names one: it is attached only to sandboxes in that pool. Default: the pool of the first sandbox it is attached to.
+	Pool   *string `json:"pool,omitempty"`
+	SizeGb int64   `json:"sizeGb"`
 }
 
 type CreateTemplateBody struct {
@@ -839,14 +951,15 @@ const (
 	EmbedBrowserBodyModeReplay EmbedBrowserBodyMode = "replay"
 )
 
-// What a sandbox starts with: variables, secret files, repositories and egress grants. A change reaches sandboxes made after it, except a protected variable's value, bindings and the grants, which reach running ones at once.
+// What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones at once.
 type Environment struct {
 	AccountID string `json:"accountId"`
 	// Epoch milliseconds, UTC.
-	CreatedAt   int64             `json:"createdAt"`
-	Description *string           `json:"description,omitempty"`
-	Files       []EnvironmentFile `json:"files"`
-	Grants      []EgressGrant     `json:"grants"`
+	CreatedAt   int64                  `json:"createdAt"`
+	Description *string                `json:"description,omitempty"`
+	Files       []EnvironmentFile      `json:"files"`
+	GitSigning  *EnvironmentGitSigning `json:"gitSigning,omitempty"`
+	Grants      []EgressGrant          `json:"grants"`
 	// The environment's ID, such as `env_4kq9x2mt`.
 	ID    string            `json:"id"`
 	Name  string            `json:"name"`
@@ -865,6 +978,21 @@ type EnvironmentFile struct {
 	// Absolute, such as `/home/user/.npmrc`.
 	Path      string `json:"path"`
 	SizeBytes int64  `json:"sizeBytes"`
+	// Epoch milliseconds, UTC.
+	UpdatedAt int64 `json:"updatedAt"`
+}
+
+// Host-side Git commit and tag signing key attached to an environment. The private key stays sealed in Kantel and in host memory only; sandboxes never see it.
+type EnvironmentGitSigning struct {
+	// Lower-case committer/tagger email addresses this key may sign for.
+	AllowedEmails []string `json:"allowedEmails"`
+	// Full key fingerprint: 40-character uppercase OpenPGP fingerprint, or `SHA256:...` for SSH.
+	Fingerprint string           `json:"fingerprint"`
+	Format      GitSigningFormat `json:"format"`
+	// Short identifier for the key: the 16-character OpenPGP key ID, or the SSH key's SHA-256 fingerprint prefix.
+	KeyID string `json:"keyId"`
+	// Public key material: ASCII-armored OpenPGP public key, or OpenSSH `authorized_keys` line.
+	PublicKey string `json:"publicKey"`
 	// Epoch milliseconds, UTC.
 	UpdatedAt int64 `json:"updatedAt"`
 }
@@ -947,6 +1075,8 @@ type EventData struct {
 	Attached *string `json:"attached,omitempty"`
 	// `sandbox.upgraded`: the files' bytes.
 	Bytes *int64 `json:"bytes,omitempty"`
+	// `sandbox.git_signed` / `sandbox.git_sign_refused`: the committer or tagger email.
+	Committer *string `json:"committer,omitempty"`
 	// `sandbox.environments_changed`: the environment detached.
 	Detached *string `json:"detached,omitempty"`
 	// `sandbox.upgraded`: how long the upgrade took.
@@ -954,9 +1084,18 @@ type EventData struct {
 	// `sandbox.environments_changed`: the sandbox's environments now, in order.
 	EnvironmentIds []string `json:"environmentIds,omitzero"`
 	// `sandbox.upgraded`: the files, links and directories moved.
-	Files *int64       `json:"files,omitempty"`
-	From  *SandboxType `json:"from,omitempty"`
-	Name  *string      `json:"name,omitempty"`
+	Files *int64 `json:"files,omitempty"`
+	// `sandbox.git_signed` / `sandbox.git_sign_refused`: the signing key fingerprint.
+	Fingerprint *string           `json:"fingerprint,omitempty"`
+	Format      *GitSigningFormat `json:"format,omitempty"`
+	From        *SandboxType      `json:"from,omitempty"`
+	// `sandbox.git_signed` / `sandbox.git_sign_refused`: the signing key ID.
+	KeyID *string `json:"keyId,omitempty"`
+	Name  *string `json:"name,omitempty"`
+	// `sandbox.git_signed` / `sandbox.git_sign_refused`: the commit tree or tag target object hash.
+	Object *string `json:"object,omitempty"`
+	// `sandbox.git_signed` / `sandbox.git_sign_refused`: the Git object kind.
+	ObjectType *EventDataObjectType `json:"objectType,omitempty"`
 	// `sandbox.oom_kill`: how many processes its kernel killed for memory since its last reading.
 	OOMKills *int64 `json:"oomKills,omitempty"`
 	// `sandbox.upgraded`: `host` when the isolate's own host made the microVM and moved its files, `control-plane` when the microVM went on another host and Kantel moved them.
@@ -968,6 +1107,15 @@ type EventData struct {
 	State           *SandboxState    `json:"state,omitempty"`
 	To              *SandboxType     `json:"to,omitempty"`
 }
+
+// `sandbox.git_signed` / `sandbox.git_sign_refused`: the Git object kind.
+type EventDataObjectType string
+
+const (
+	EventDataObjectTypeCommit  EventDataObjectType = "commit"
+	EventDataObjectTypeTag     EventDataObjectType = "tag"
+	EventDataObjectTypeUnknown EventDataObjectType = "unknown"
+)
 
 // `sandbox.upgraded`: `host` when the isolate's own host made the microVM and moved its files, `control-plane` when the microVM went on another host and Kantel moved them.
 type EventDataPath string
@@ -983,7 +1131,7 @@ type EventPage struct {
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
-// `sandbox.created`: made, before it runs. `sandbox.running`: it runs commands now, after a create, resume, fork or recovery. `sandbox.stopped`, `sandbox.paused`: it stopped (by a call, its auto-stop or its idle stop), or paused. `sandbox.error`: it entered `error`. `sandbox.degraded`, `sandbox.recovered`: its host lost and regained it; `sandbox.degraded` also when its environment's secret file or repository couldn't be set up (its reason says which), which leaves it running, and when its guest agent stops answering (its `health` `unresponsive`), with `sandbox.recovered` once it answers again. `sandbox.environments_changed`: an environment was attached to it or detached from it (`data.attached` or `data.detached`, and `data.environmentIds`, in order). `sandbox.oom_kill`: a microVM ran out of memory and its kernel killed processes (`data.oomKills` of them since its last reading); it keeps running. `sandbox.upgraded`: an isolate became a microVM with the same ID (`upgradeSandbox`, or its `autoUpgrade`): `data.from` and `data.to` the types, `data.previousState`, `data.path` (`host` when its own host made the microVM, `control-plane` when its files were moved to another host), `data.files`, `data.bytes` and `data.durationMs`. `sandbox.deleted`: erased. `snapshot.saved`, `snapshot.deleted`: a saved snapshot was made or deleted.
+// `sandbox.created`: made, before it runs. `sandbox.running`: it runs commands now, after a create, resume, fork or recovery. `sandbox.stopped`, `sandbox.paused`: it stopped (by a call, its auto-stop or its idle stop), or paused. `sandbox.error`: it entered `error`. `sandbox.degraded`, `sandbox.recovered`: its host lost and regained it; `sandbox.degraded` also when its environment's secret file or repository couldn't be set up (its reason says which), which leaves it running, and when its guest agent stops answering (its `health` `unresponsive`), with `sandbox.recovered` once it answers again. `sandbox.environments_changed`: an environment was attached to it or detached from it (`data.attached` or `data.detached`, and `data.environmentIds`, in order). `sandbox.git_signed`, `sandbox.git_sign_refused`: the host signed or refused a Git commit/tag object for the sandbox (`data.format`, `data.keyId`, `data.fingerprint`, `data.objectType`, `data.committer`, `data.object`, `data.reason`). `sandbox.oom_kill`: a microVM ran out of memory and its kernel killed processes (`data.oomKills` of them since its last reading); it keeps running. `sandbox.upgraded`: an isolate became a microVM with the same ID (`upgradeSandbox`, or its `autoUpgrade`): `data.from` and `data.to` the types, `data.previousState`, `data.path` (`host` when its own host made the microVM, `control-plane` when its files were moved to another host), `data.files`, `data.bytes` and `data.durationMs`. `sandbox.lost`: its host stayed disconnected past the deployment's deadline, so it moved to `lost` (`data.previousState`, and `data.reason`); it can only be deleted now. `sandbox.recreated`: its host was lost, and it was made again on another host in its pool (its `onHostLost` `recreate`), from the saved snapshot `snapshotId` names (`data.previousState`, the state it was lost in). `sandbox.deleted`: erased. `snapshot.saved`, `snapshot.deleted`: a saved snapshot was made or deleted.
 type EventType string
 
 const (
@@ -995,8 +1143,12 @@ const (
 	EventTypeSandboxDegraded            EventType = "sandbox.degraded"
 	EventTypeSandboxRecovered           EventType = "sandbox.recovered"
 	EventTypeSandboxEnvironmentsChanged EventType = "sandbox.environments_changed"
+	EventTypeSandboxGitSigned           EventType = "sandbox.git_signed"
+	EventTypeSandboxGitSignRefused      EventType = "sandbox.git_sign_refused"
 	EventTypeSandboxOOMKill             EventType = "sandbox.oom_kill"
 	EventTypeSandboxUpgraded            EventType = "sandbox.upgraded"
+	EventTypeSandboxLost                EventType = "sandbox.lost"
+	EventTypeSandboxRecreated           EventType = "sandbox.recreated"
 	EventTypeSandboxDeleted             EventType = "sandbox.deleted"
 	EventTypeSnapshotSaved              EventType = "snapshot.saved"
 	EventTypeSnapshotDeleted            EventType = "snapshot.deleted"
@@ -1032,6 +1184,18 @@ type ExtractedArchive struct {
 	Path string `json:"path"`
 	// Symbolic links made.
 	Symlinks int64 `json:"symlinks"`
+}
+
+type FetchHostSnapshotBody struct {
+	// The saved snapshot's ID.
+	SnapshotID string `json:"snapshotId"`
+}
+
+type FetchHostStickyDiskBody struct {
+	// The sticky disk's ID.
+	StickyDiskID string `json:"stickyDiskId"`
+	// The version to fetch: one a host in the same pool holds.
+	Version string `json:"version"`
 }
 
 // A file of at most 1 MiB, or a part of at most 1 MiB of a larger one, read with `offset` and `length`.
@@ -1077,6 +1241,16 @@ type FileList struct {
 	Path       string  `json:"path"`
 }
 
+// A part written. Nothing is at `path` until the upload is completed.
+type FilePart struct {
+	Offset int64 `json:"offset"`
+	// The file's absolute path.
+	Path string `json:"path"`
+	// The bytes of this part written.
+	Size   int64  `json:"size"`
+	Upload string `json:"upload"`
+}
+
 // A short-lived URL for one file of one sandbox, streamed to or from the sandbox's host, so a file of any size moves without base64.
 type FileURL struct {
 	// Epoch milliseconds, UTC.
@@ -1120,6 +1294,14 @@ type ForkedSandboxes struct {
 	Items []Sandbox `json:"items"`
 }
 
+// OpenPGP (`gpg`) or OpenSSH (`ssh`, SSHSIG with the `git` namespace).
+type GitSigningFormat string
+
+const (
+	GitSigningFormatGpg GitSigningFormat = "gpg"
+	GitSigningFormatSSH GitSigningFormat = "ssh"
+)
+
 type GithubRunnerJob struct {
 	// Epoch milliseconds, UTC.
 	CompletedAt *int64  `json:"completedAt,omitempty"`
@@ -1140,7 +1322,7 @@ type GithubRunnerJob struct {
 	SandboxID *string `json:"sandboxId,omitempty"`
 	// Epoch milliseconds, UTC.
 	StartedAt *int64 `json:"startedAt,omitempty"`
-	// `queued` until a runner takes it, `in_progress` while one runs it, then `completed`. `ignored`: no pool's label matches it, or its repository isn't one this runs jobs for.
+	// `queued` until a runner takes it, `in_progress` while one runs it, then `completed`. `ignored`: no pool's label matches it, or its repository isn't one the integration, or the pool its label picks, runs jobs for.
 	State GithubRunnerJobState `json:"state"`
 }
 
@@ -1149,7 +1331,7 @@ type GithubRunnerJobList struct {
 	Items []GithubRunnerJob `json:"items"`
 }
 
-// `queued` until a runner takes it, `in_progress` while one runs it, then `completed`. `ignored`: no pool's label matches it, or its repository isn't one this runs jobs for.
+// `queued` until a runner takes it, `in_progress` while one runs it, then `completed`. `ignored`: no pool's label matches it, or its repository isn't one the integration, or the pool its label picks, runs jobs for.
 type GithubRunnerJobState string
 
 const (
@@ -1159,19 +1341,48 @@ const (
 	GithubRunnerJobStateIgnored    GithubRunnerJobState = "ignored"
 )
 
-// Runners of one shape, picked by a `runs-on` label.
+// Runners of one shape in a pool, picked by a `runs-on` label: made only on the pool's hosts, with sticky disks of the pool. An integration's labels are unique across its pools.
+type GithubRunnerKind struct {
+	// Environments each runner starts with, IDs or names in the account, such as one holding a cache token.
+	Environments []string `json:"environments,omitzero"`
+	// Of the pool's hosts, run only on those with each of these labels.
+	HostLabels map[string]string `json:"hostLabels,omitzero"`
+	// The GitHub runner integration whose App registers its runners, such as `ghr_3m4n5b`.
+	Integration string `json:"integration"`
+	// The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case.
+	Label string `json:"label"`
+	// The most runners the pool has at once, starting or running. Default 20.
+	MaxRunners *int64 `json:"maxRunners,omitempty"`
+	// Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels.
+	Repositories []string              `json:"repositories,omitzero"`
+	Resources    GithubRunnerResources `json:"resources"`
+	// The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig "$KANTEL_RUNNER_JITCONFIG"`.
+	RunnerCommand *string `json:"runnerCommand,omitempty"`
+	// Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`).
+	StickyDisks []GithubRunnerStickyDisk `json:"stickyDisks,omitzero"`
+	// The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path.
+	Template string `json:"template"`
+	// How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360.
+	TimeoutMinutes *int64 `json:"timeoutMinutes,omitempty"`
+}
+
+// Runners of one shape, picked by a `runs-on` label: a runner kind, as the integration's `pools` read and write it until callers move to the pools' `runners`. A kind written here stays in the pool it is in; a new one goes in the pool its sticky disks are in, else the one pool whose hosts `hostLabels` select, else the account's default pool.
 type GithubRunnerPool struct {
 	// Environments each runner starts with, IDs or names in the account, such as one holding a cache token.
 	Environments []string `json:"environments,omitzero"`
-	// Run only on hosts with each of these labels.
+	// Run only on hosts with each of these labels, among the hosts of the pool the kind is in. A new kind goes in the pool whose hosts they select.
 	HostLabels map[string]string `json:"hostLabels,omitzero"`
 	// The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case.
 	Label string `json:"label"`
 	// The most runners the pool has at once, starting or running. Default 20.
-	MaxRunners *int64                `json:"maxRunners,omitempty"`
-	Resources  GithubRunnerResources `json:"resources"`
+	MaxRunners *int64 `json:"maxRunners,omitempty"`
+	// Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels.
+	Repositories []string              `json:"repositories,omitzero"`
+	Resources    GithubRunnerResources `json:"resources"`
 	// The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig "$KANTEL_RUNNER_JITCONFIG"`.
 	RunnerCommand *string `json:"runnerCommand,omitempty"`
+	// Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`).
+	StickyDisks []GithubRunnerStickyDisk `json:"stickyDisks,omitzero"`
 	// The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path.
 	Template string `json:"template"`
 	// How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360.
@@ -1199,6 +1410,22 @@ type GithubRunnerResources struct {
 	DiskGb   *int64 `json:"diskGb,omitempty"`
 	MemoryMb int64  `json:"memoryMb"`
 	VCPUs    int64  `json:"vcpus"`
+}
+
+// When a runner's copy becomes the disk's next version: after a job that succeeded on that runner, on a run GitHub says is a scheduled run of one of `branches` in the job's own repository. Push and manual runs don't commit for now: GitHub gives a tag's run the tag's name as its branch, and says nothing that tells them apart. Pull requests never commit.
+type GithubRunnerStickyCommit struct {
+	// A shell command run as root in the runner before its copy is committed, such as one that prunes the cache and stops Docker. A commit is skipped when it fails.
+	BeforeCommit *string `json:"beforeCommit,omitempty"`
+	// Branches whose successful scheduled jobs commit the runner's copy: the repository's default branch, such as `main`.
+	Branches []string `json:"branches"`
+}
+
+type GithubRunnerStickyDisk struct {
+	Commit *GithubRunnerStickyCommit `json:"commit,omitempty"`
+	// A sticky disk of the account, by ID or name.
+	Disk string `json:"disk"`
+	// Where each runner mounts it.
+	Path string `json:"path"`
 }
 
 // A GitHub App whose `workflow_job` webhooks Kantel answers with ephemeral runners: one microVM per job, made from a pool's template on the account's hosts, given a just-in-time runner configuration, and deleted once the job ends. Jobs that find no room wait in a queue until there is.
@@ -1257,6 +1484,44 @@ type GithubRunnersWithSecret struct {
 	GithubRunners GithubRunners `json:"githubRunners"`
 	// The secret to give the GitHub App's webhook. Shown once.
 	WebhookSecret string `json:"webhookSecret"`
+}
+
+type GrantKeys struct {
+	// The key that signs grants now.
+	Current GrantKeysCurrent `json:"current"`
+	// The key a rotation made, which hosts already accept and which signs from `from`, 3 minutes after the rotation, once every connected host has it. Absent between rotations.
+	Next *GrantKeysNext `json:"next,omitempty"`
+	// Keys rotated out that hosts still accept, oldest first.
+	Retired []GrantKeysRetiredItem `json:"retired"`
+}
+
+// The key that signs grants now.
+type GrantKeysCurrent struct {
+	// The key's ID, which each grant it signs names as `kid`.
+	ID string `json:"id"`
+	// The Ed25519 public key, its 32 raw bytes in base64url.
+	PublicKey string `json:"publicKey"`
+	// When it was made, on first use or by a rotation: epoch milliseconds, UTC.
+	Since int64 `json:"since"`
+}
+
+// The key a rotation made, which hosts already accept and which signs from `from`, 3 minutes after the rotation, once every connected host has it. Absent between rotations.
+type GrantKeysNext struct {
+	// When it begins signing: epoch milliseconds, UTC.
+	From int64 `json:"from"`
+	// The key's ID, which each grant it signs names as `kid`.
+	ID string `json:"id"`
+	// The Ed25519 public key, its 32 raw bytes in base64url.
+	PublicKey string `json:"publicKey"`
+}
+
+type GrantKeysRetiredItem struct {
+	// The key's ID, which each grant it signs names as `kid`.
+	ID string `json:"id"`
+	// The Ed25519 public key, its 32 raw bytes in base64url.
+	PublicKey string `json:"publicKey"`
+	// When hosts stop accepting grants it signed, a grant's lifetime and a minute after the next key began signing: epoch milliseconds, UTC.
+	Until int64 `json:"until"`
 }
 
 type GuestAgent struct {
@@ -1345,11 +1610,16 @@ type GuestOS struct {
 // A machine that runs sandboxes. It dials out to the control plane; it takes no inbound ports.
 type Host struct {
 	// The account the host belongs to, when it was added to one by its people: only that account's sandboxes run on it. Absent for a host the deployment's super-admin joined, which any account's sandboxes may use.
-	AccountID *string        `json:"accountId,omitempty"`
-	Allocated HostAllocated  `json:"allocated"`
-	Arch      *HostArch      `json:"arch,omitempty"`
-	Capacity  HostCapacity   `json:"capacity"`
-	DiskUsage *HostDiskUsage `json:"diskUsage,omitempty"`
+	AccountID *string       `json:"accountId,omitempty"`
+	Allocated HostAllocated `json:"allocated"`
+	Arch      *HostArch     `json:"arch,omitempty"`
+	Capacity  HostCapacity  `json:"capacity"`
+	// Its CPU as a microVM sees it: vendor, family, model and a hash of the CPUID features it offers a guest, such as `AuthenticAMD family 25 model 97, features sha256:0123456789abcdef`. A snapshot's memory restores only onto a host with the same. Absent for a host without microVMs, or one from before it said.
+	CPUFingerprint *string        `json:"cpuFingerprint,omitempty"`
+	DiskUsage      *HostDiskUsage `json:"diskUsage,omitempty"`
+	// Unix timestamp in ms when the host entered draining state. Absent when not draining.
+	DrainedAt  *int64                  `json:"drainedAt,omitempty"`
+	Evacuation *HostEvacuationProgress `json:"evacuation,omitempty"`
 	// The host's ID, such as `host_6t5r4e`.
 	ID string `json:"id"`
 	// Epoch milliseconds, UTC.
@@ -1361,9 +1631,14 @@ type Host struct {
 	// The version hosts should run: the deployment's `KANTEL_HOST_VERSION` when it sets one, otherwise Kantel's latest release. Absent when neither is known.
 	LatestVersion        *string     `json:"latestVersion,omitempty"`
 	Memory               *HostMemory `json:"memory,omitempty"`
+	Mesh                 *HostMesh   `json:"mesh,omitempty"`
 	Name                 string      `json:"name"`
 	NestedVirtualisation bool        `json:"nestedVirtualisation"`
 	OS                   *string     `json:"os,omitempty"`
+	// The pool it is in (`Pool`): one of its account's pools, or of the deployment's for a shared host. Absent only from a host this control plane hasn't seen since pools came in.
+	PoolID *string `json:"poolId,omitempty"`
+	// The microVM runtimes it restores snapshots with, one for each host image it has: Firecracker, guest kernel, image, sticky drives and balloon, such as `firecracker=v1.17.0;kernel=6.1.102+0123456789ab;image=host-images-20261103;sticky=4`. A snapshot's memory restores only onto a host with its runtime among these and the same CPU. Absent for a host without microVMs, or one from before it said.
+	RuntimeFingerprints []string `json:"runtimeFingerprints,omitzero"`
 	// The most bytes of saved snapshots each account may keep on this host. Each saved snapshot counts at its full size, the files it shares with other snapshots included, so copies that share files count separately. A save past it answers `exhausted`. Absent: no limit.
 	SavedSnapshotBytesLimit *int64    `json:"savedSnapshotBytesLimit,omitempty"`
 	State                   HostState `json:"state"`
@@ -1420,6 +1695,98 @@ type HostDiskUsage struct {
 	// What is used on it, by anything.
 	UsedBytes int64 `json:"usedBytes"`
 }
+
+// Moving every sandbox off a draining host, each to another host in its pool, so it can be updated, resized or retired: two at a time, each as a move does by default (keeping its memory where the hosts match, restarting it otherwise). It carries on across a control plane restart.
+type HostEvacuation struct {
+	// Epoch milliseconds, UTC.
+	EndedAt *int64 `json:"endedAt,omitempty"`
+	// Those whose move failed: each is where it was, as it was.
+	Failed int64 `json:"failed"`
+	// The host's ID.
+	HostID string `json:"hostId"`
+	// The sandboxes moved to another host.
+	Moved int64 `json:"moved"`
+	// Why it failed or stopped, where that wasn't a sandbox's move (each says its own).
+	Reason *string `json:"reason,omitempty"`
+	// Those still to move, or moving now.
+	Remaining int64 `json:"remaining"`
+	// Each sandbox that was on the host when it began, or came onto it since, in the order taken.
+	Sandboxes []HostEvacuationSandbox `json:"sandboxes"`
+	// Those that can't move, each with its reason.
+	Skipped int64 `json:"skipped"`
+	// Epoch milliseconds, UTC.
+	StartedAt int64               `json:"startedAt"`
+	State     HostEvacuationState `json:"state"`
+}
+
+// How far the host's last evacuation (`POST /hosts/{hostId}/evacuation`) has got.
+type HostEvacuationProgress struct {
+	// Epoch milliseconds, UTC.
+	EndedAt *int64 `json:"endedAt,omitempty"`
+	// Those whose move failed: each is where it was, as it was.
+	Failed int64 `json:"failed"`
+	// The sandboxes moved to another host.
+	Moved int64 `json:"moved"`
+	// Why it failed or stopped, where that wasn't a sandbox's move (each says its own).
+	Reason *string `json:"reason,omitempty"`
+	// Those still to move, or moving now.
+	Remaining int64 `json:"remaining"`
+	// Those that can't move, each with its reason.
+	Skipped int64 `json:"skipped"`
+	// Epoch milliseconds, UTC.
+	StartedAt int64               `json:"startedAt"`
+	State     HostEvacuationState `json:"state"`
+}
+
+// One sandbox of a host's evacuation.
+type HostEvacuationSandbox struct {
+	// The host it moved to.
+	HostID *string `json:"hostId,omitempty"`
+	// Moved, whether its memory went with it, so its programs carried on; `false`, it restarted there.
+	KeptMemory *bool `json:"keptMemory,omitempty"`
+	// Its name, where the caller may see the sandbox.
+	Name *string `json:"name,omitempty"`
+	// Where its move has got, while it moves: as its own `move.phase`.
+	Phase *HostEvacuationSandboxPhase `json:"phase,omitempty"`
+	// Why it was skipped, why its move failed, or why it restarted where it moved.
+	Reason *string `json:"reason,omitempty"`
+	// The sandbox's ID.
+	SandboxID string `json:"sandboxId"`
+	// `waiting`: its turn hasn't come (or it is starting or stopping, and is taken once it has). `moving`: its move is under way (`phase`). `moved`: it is on `hostId` now. `skipped`: it can't move (`reason`): an isolate, kept to its host by its create, in error, or no other host in its pool can take it. `failed`: its move failed (`reason`), and it is where it was.
+	State HostEvacuationSandboxState `json:"state"`
+	Type  SandboxType                `json:"type"`
+}
+
+// Where its move has got, while it moves: as its own `move.phase`.
+type HostEvacuationSandboxPhase string
+
+const (
+	HostEvacuationSandboxPhaseCopying   HostEvacuationSandboxPhase = "copying"
+	HostEvacuationSandboxPhaseStopping  HostEvacuationSandboxPhase = "stopping"
+	HostEvacuationSandboxPhaseFinalCopy HostEvacuationSandboxPhase = "final-copy"
+	HostEvacuationSandboxPhaseStarting  HostEvacuationSandboxPhase = "starting"
+)
+
+// `waiting`: its turn hasn't come (or it is starting or stopping, and is taken once it has). `moving`: its move is under way (`phase`). `moved`: it is on `hostId` now. `skipped`: it can't move (`reason`): an isolate, kept to its host by its create, in error, or no other host in its pool can take it. `failed`: its move failed (`reason`), and it is where it was.
+type HostEvacuationSandboxState string
+
+const (
+	HostEvacuationSandboxStateWaiting HostEvacuationSandboxState = "waiting"
+	HostEvacuationSandboxStateMoving  HostEvacuationSandboxState = "moving"
+	HostEvacuationSandboxStateMoved   HostEvacuationSandboxState = "moved"
+	HostEvacuationSandboxStateSkipped HostEvacuationSandboxState = "skipped"
+	HostEvacuationSandboxStateFailed  HostEvacuationSandboxState = "failed"
+)
+
+// `running`: its sandboxes are being moved off, at most two at a time. `done`: each has moved, or was skipped with its reason. `failed`: it ended with a move that failed, or it couldn't carry on (`reason`). `stopped`: the host was undrained, which ends it; a move under way then finishes.
+type HostEvacuationState string
+
+const (
+	HostEvacuationStateRunning HostEvacuationState = "running"
+	HostEvacuationStateDone    HostEvacuationState = "done"
+	HostEvacuationStateFailed  HostEvacuationState = "failed"
+	HostEvacuationStateStopped HostEvacuationState = "stopped"
+)
 
 type HostJoinToken struct {
 	// The one-line command that installs and registers a host with it.
@@ -1487,6 +1854,28 @@ const (
 	HostMemoryStateRefusing HostMemoryState = "refusing"
 	HostMemoryStateCritical HostMemoryState = "critical"
 )
+
+// How a host reaches the other hosts of its pool over the pool's WireGuard mesh, as it last reported it (every heartbeat). Absent from a host without a mesh (its pool's sync is off, or its host agent is older) and from one that isn't connected.
+type HostMesh struct {
+	// The host's own address on its pool's mesh, an IPv6 address.
+	Address string `json:"address"`
+	// The other hosts of its pool, each as it reaches it.
+	Peers []HostMeshPeer `json:"peers"`
+}
+
+// One mesh peer as a host reaches it, as the host last reported it.
+type HostMeshPeer struct {
+	// The address and UDP port it reaches the peer on now, such as `203.0.113.7:51820`.
+	Endpoint *string `json:"endpoint,omitempty"`
+	// The peer's host ID: another host of the same pool.
+	HostID string `json:"hostId"`
+	// When it last completed a handshake with the peer, epoch milliseconds, UTC. Absent before the first.
+	LastHandshake *int64 `json:"lastHandshake,omitempty"`
+	// How the host reaches it. `direct`: straight to one of its endpoints, with a handshake in the last 3 minutes. `none`: no handshake in the last 3 minutes, so it can't reach it now. A newer host may say another.
+	Path string `json:"path"`
+	// The round trip of its last probe of the peer's mesh address, in milliseconds. Absent when that got no answer.
+	RttMs *float64 `json:"rttMs,omitempty"`
+}
 
 type HostReleaseCheck struct {
 	// True when this call read Kantel's latest release again. False when another check was made in the last 30 seconds, whose answer stands: nothing more was read.
@@ -1612,6 +2001,23 @@ const (
 	LiveSandboxChangeTypeSandbox LiveSandboxChangeType = "sandbox"
 )
 
+// Exactly the files a manifest lists, from objects anywhere in a bucket source: for a set of files chosen per sandbox, which a prefix can't express. The manifest is a JSON object the account writes to the bucket, `{"version":1,"entries":[...]}`, one entry per file: `path` (relative to the mount), `key` (the object with its bytes), `size`, and the object's `generation` (Cloud Storage) or `etag`, or both, so a file never reads another version's bytes; optionally `mtimeMs`. An entry `{path, dir: true}` makes an empty directory. At most 200,000 files and 64 MiB. An entry that can't be shown as written fails the mount, naming it. A file whose object changed since reads as a stale file handle. The host reads bytes only as they are read, and the manifest never changes: mount another one for other files. The host must offer manifest mounts; on one that doesn't, the mount is `failed`.
+type ManifestMountSource struct {
+	// A bucket source of the sandbox's account: it holds the manifest and every file's bytes.
+	BucketSourceID string                  `json:"bucketSourceId"`
+	Kind           ManifestMountSourceKind `json:"kind"`
+	// The manifest object's SHA-256, `sha256:` and 64 hex digits: a manifest that doesn't match isn't mounted.
+	ManifestDigest string `json:"manifestDigest"`
+	// The object holding the manifest, such as `manifests/session-42.json`.
+	ManifestKey string `json:"manifestKey"`
+}
+
+type ManifestMountSourceKind string
+
+const (
+	ManifestMountSourceKindManifest ManifestMountSourceKind = "manifest"
+)
+
 type Member struct {
 	Email *string `json:"email,omitempty"`
 	// Epoch milliseconds, UTC.
@@ -1671,6 +2077,16 @@ const (
 	MountStatusFailed  MountStatus = "failed"
 )
 
+// Where to move it, and whether its memory goes with it. Every field is optional.
+type MoveSandboxBody struct {
+	// The host to move it to: another host in its pool that it may use. Default: the one the scheduler picks, as for a create, among the pool's hosts that can take a moved sandbox.
+	HostID *string `json:"hostId,omitempty"`
+	// Keep its memory, so a running or paused sandbox carries on where it left off (default true). Its memory moves where both hosts' CPU and runtime fingerprints match: a running one is copied as it runs, then stopped keeping its memory, and what it wrote since and its memory are copied and restored there, so it is paused for about its memory's copy. Kantel picks a host where it can be kept first; on one where it can't (`hostId` names one, or there is no other), it restarts there instead, and its `move` says why (`restartReason`) before anything is copied; `GET /sandboxes/{sandboxId}/move` says which beforehand. `false` restarts it: it boots on its disk on the new host, a running one copied as it runs, stopped, copied again (only what it wrote since) and started, unavailable only for that stop, the last copy and its boot. A stopped sandbox has no memory.
+	KeepMemory *bool `json:"keepMemory,omitempty"`
+	// Answer once it runs on the new host (the default), or `false` as soon as the move has begun (`moving`). Either way a failed move leaves it where and as it was.
+	Wait *bool `json:"wait,omitempty"`
+}
+
 // A personal access token (`kpt_…`). Its secret is never stored or shown after it is made.
 type PersonalToken struct {
 	// Only these accounts. Absent: every account its person belongs to, ones they join later included.
@@ -1722,6 +2138,42 @@ const (
 type PollDeviceLoginBody struct {
 	DeviceCode string `json:"deviceCode"`
 }
+
+// A set of an account's hosts (or of the deployment's shared hosts), each host in exactly one. Every account and the deployment start with a pool named `default`, which their hosts are in until moved.
+type Pool struct {
+	// The account whose pool it is. Absent for one of the deployment's pools, which hold its shared hosts.
+	AccountID *string `json:"accountId,omitempty"`
+	// Epoch milliseconds, UTC.
+	CreatedAt int64 `json:"createdAt"`
+	// Whether it is its owner's default pool: where a host joins, and a sandbox goes, naming no pool.
+	Default bool `json:"default"`
+	// How many hosts are in it, revoked ones not counted.
+	Hosts int64 `json:"hosts"`
+	// The pool's ID, such as `pool_6t5r4e`.
+	ID string `json:"id"`
+	// Its name, unique among its owner's pools.
+	Name string `json:"name"`
+	// How placement chooses among its hosts. `warm` (the default): a host that already holds what a create needs (the newest version of each sticky disk it attaches, its template's snapshot) is preferred until it would be half full and a quarter fuller than the emptiest. `balanced`: such a host wins only over hosts as full as it, so sandboxes spread evenly over the pool's hosts whatever each holds.
+	Placement PoolPlacement `json:"placement"`
+	// Its GitHub runner kinds, one for each `runs-on` label of an integration: an account's pool, where the deployment runs GitHub runners.
+	Runners []GithubRunnerKind `json:"runners,omitzero"`
+	// Whether its hosts sync with each other: each that can joins the pool's mesh, a WireGuard network between the pool's hosts alone. Off by default.
+	Sync bool `json:"sync"`
+	// The most vCPUs each of its hosts may book for each of its CPUs (threads), such as `1` for no more vCPUs than threads: a microVM that would take a host past it goes on another, or waits for room, as one that doesn't fit its memory does. A host with no microVM booked always takes one. Absent: no cap, and vCPUs only decide which host is emptiest.
+	VCPUsPerCPU *float64 `json:"vcpusPerCpu,omitempty"`
+}
+
+type PoolList struct {
+	Items []Pool `json:"items"`
+}
+
+// How placement chooses among its hosts. `warm` (the default): a host that already holds what a create needs (the newest version of each sticky disk it attaches, its template's snapshot) is preferred until it would be half full and a quarter fuller than the emptiest. `balanced`: such a host wins only over hosts as full as it, so sandboxes spread evenly over the pool's hosts whatever each holds.
+type PoolPlacement string
+
+const (
+	PoolPlacementWarm     PoolPlacement = "warm"
+	PoolPlacementBalanced PoolPlacement = "balanced"
+)
 
 type Project struct {
 	// Epoch milliseconds, UTC.
@@ -1939,10 +2391,12 @@ type Sandbox struct {
 	// How long after a start or resume it stops by itself; `null` never.
 	AutoStopMinutes Nullable[int64] `json:"autoStopMinutes"`
 	// An isolate that becomes a microVM by itself when a command needs one (the command's `needsMicrovm`): Kantel upgrades it (`upgradeSandbox`) and runs the command again there, once. Absent: false.
-	AutoUpgrade  *bool               `json:"autoUpgrade,omitempty"`
-	Base         *SandboxBase        `json:"base,omitempty"`
-	Capabilities SandboxCapabilities `json:"capabilities"`
-	Cost         Cost                `json:"cost"`
+	AutoUpgrade *bool `json:"autoUpgrade,omitempty"`
+	// The snapshot its `autoUpgrade` starts the microVM from, as it was named (a snapshot's ID or a saved snapshot's name), read again at the upgrade: a saved snapshot saved again under the name gives its newest. Absent: the deployment's default microVM.
+	AutoUpgradeFrom *string             `json:"autoUpgradeFrom,omitempty"`
+	Base            *SandboxBase        `json:"base,omitempty"`
+	Capabilities    SandboxCapabilities `json:"capabilities"`
+	Cost            Cost                `json:"cost"`
 	// Epoch milliseconds, UTC.
 	CreatedAt int64     `json:"createdAt"`
 	CreatedBy CreatedBy `json:"createdBy"`
@@ -1976,9 +2430,14 @@ type Sandbox struct {
 	// The snapshot a resume or fork would use.
 	LatestSnapshotID *string `json:"latestSnapshotId,omitempty"`
 	// Its read-only mounts, as its create named them, each with its status. Absent: none. Experimental: `not_supported` unless the deployment has turned mounts on (`KANTEL_MOUNTS=experimental`).
-	Mounts          []SandboxMount   `json:"mounts,omitzero"`
-	Name            string           `json:"name"`
-	PlacementReason *PlacementReason `json:"placementReason,omitempty"`
+	Mounts          []SandboxMount     `json:"mounts,omitzero"`
+	Move            *SandboxMove       `json:"move,omitempty"`
+	Moved           *SandboxMoved      `json:"moved,omitempty"`
+	Name            string             `json:"name"`
+	OnHostLost      *SandboxOnHostLost `json:"onHostLost,omitempty"`
+	PlacementReason *PlacementReason   `json:"placementReason,omitempty"`
+	// The pool it was placed in (`Pool`): its hosts are that pool's. Absent for a sandbox made before pools.
+	PoolID *string `json:"poolId,omitempty"`
 	// Why it is in `error` or `degraded`, in words; or why Kantel stopped or paused it: `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, or a rule's reason. A stop someone asked for has none.
 	Reason    *string           `json:"reason,omitempty"`
 	Resources *SandboxResources `json:"resources,omitempty"`
@@ -1989,6 +2448,8 @@ type Sandbox struct {
 	StartedAt *int64          `json:"startedAt,omitempty"`
 	Startup   *SandboxStartup `json:"startup,omitempty"`
 	State     SandboxState    `json:"state"`
+	// Its sticky disks, each with the version its copy came from and its state. Absent: none.
+	StickyDisks []SandboxStickyDisk `json:"stickyDisks,omitzero"`
 	// Epoch milliseconds, UTC.
 	StoppedAt *int64 `json:"stoppedAt,omitempty"`
 	// When it will stop by itself, while running; the console's stops-in.
@@ -2094,6 +2555,8 @@ type SandboxEnvironment struct {
 type SandboxEnvironmentShadowed struct {
 	// Its secret files' paths a later environment writes instead.
 	Files []string `json:"files"`
+	// True when a later environment's Git signing key shadows this one's.
+	GitSigning *bool `json:"gitSigning,omitempty"`
 	// Its repositories' paths a later environment clones into instead.
 	Repos []string `json:"repos"`
 	// Its variables a later environment, or the sandbox's own env, sets instead.
@@ -2102,9 +2565,20 @@ type SandboxEnvironmentShadowed struct {
 
 // A sandbox's environments, and what each gives it.
 type SandboxEnvironments struct {
-	// In order: where two set the same variable, file or repository path, the later one wins.
+	// In order: where two set the same variable, file, repository path or Git signing key, the later one wins.
 	Environments []SandboxEnvironment `json:"environments"`
+	GitSigning   *SandboxGitSigning   `json:"gitSigning,omitempty"`
 	SandboxID    string               `json:"sandboxId"`
+}
+
+// The host-side Git signing key active on a sandbox.
+type SandboxGitSigning struct {
+	AllowedEmails []string `json:"allowedEmails"`
+	// The environment supplying the active signing key.
+	EnvironmentID string           `json:"environmentId"`
+	Fingerprint   string           `json:"fingerprint"`
+	Format        GitSigningFormat `json:"format"`
+	KeyID         string           `json:"keyId"`
 }
 
 // `degraded`: the machine is up but its host can't fully reach it; it keeps running. `unresponsive`: it is running, but its guest agent has stopped answering its host (out of memory, say; its `reason` says why), so its commands and files are refused at once (`sandbox_unresponsive`) rather than left to hang. Recover it (a restart that keeps its disk), or stop and start it; it is `ok` again by itself should its agent answer first.
@@ -2125,6 +2599,63 @@ type SandboxMount struct {
 	Status MountStatus `json:"status"`
 }
 
+// A move to another host under way (its `state` is `moving`).
+type SandboxMove struct {
+	// The host it is moving to, where the caller may know it, once chosen.
+	HostID *string `json:"hostId,omitempty"`
+	// Whether its memory moves too, so it carries on where it left off on the new host: asked for (the default), and the hosts' CPU and runtime match. `false`: it boots on its disk there, its running programs ending (`restartReason` says why, where it had memory that might have moved). Said once its new host is chosen, before anything is copied.
+	KeepMemory bool `json:"keepMemory"`
+	// `copying`: its disk and sticky disks are being copied to the new host (a running sandbox's as it runs, so it still runs commands). `stopping`: a running sandbox is being stopped, its processes ending. `final-copy`: what it wrote since its first copy is being copied. `starting`: they are there, and it is starting on it.
+	Phase SandboxMovePhase `json:"phase"`
+	// Why its memory doesn't move with it although it was asked to: the new host's CPU or runtime differs from its host's, or a host can't move memory yet.
+	RestartReason *string `json:"restartReason,omitempty"`
+	// Epoch milliseconds, UTC.
+	StartedAt int64 `json:"startedAt"`
+}
+
+// `copying`: its disk and sticky disks are being copied to the new host (a running sandbox's as it runs, so it still runs commands). `stopping`: a running sandbox is being stopped, its processes ending. `final-copy`: what it wrote since its first copy is being copied. `starting`: they are there, and it is starting on it.
+type SandboxMovePhase string
+
+const (
+	SandboxMovePhaseCopying   SandboxMovePhase = "copying"
+	SandboxMovePhaseStopping  SandboxMovePhase = "stopping"
+	SandboxMovePhaseFinalCopy SandboxMovePhase = "final-copy"
+	SandboxMovePhaseStarting  SandboxMovePhase = "starting"
+)
+
+// A move's dry run (`GET /sandboxes/{sandboxId}/move`): where a move may take it, and what each way does with its memory.
+type SandboxMovePlan struct {
+	// Each host it may move to now, as the scheduler would place it (room and all), with what a move there does with its memory and the pause it takes. Absent where its hosts can't say, or the caller may not know its host.
+	Targets []SandboxMoveTarget `json:"targets,omitzero"`
+}
+
+type SandboxMoveTarget struct {
+	// The rate `pauseMs` is estimated at: the rate the new host's last fetch from its host ran at (or the other way), as the hosts measure it, else 1 Gbit/s (`rateMeasured` false).
+	BytesPerSecond *int64 `json:"bytesPerSecond,omitempty"`
+	// A host it may move to now.
+	HostID string `json:"hostId"`
+	// A move there keeps its memory (the hosts' CPU and runtime match), so it carries on there; `false`, it restarts there, booting on its disk.
+	KeepsMemory bool `json:"keepsMemory"`
+	// Where it keeps its memory, the memory a move copies: a running sandbox's resident memory (what its guest has touched; the rest is zero, and costs nothing), a paused one's memory file.
+	MemoryBytes *int64 `json:"memoryBytes,omitempty"`
+	// Where it keeps its memory, about how long it is paused for it: its memory's size (`memoryBytes`) over the link's rate (`bytesPerSecond`), in milliseconds. A restart's pause is only its stop, the blocks it wrote since its first copy and its boot.
+	PauseMs *int64 `json:"pauseMs,omitempty"`
+	// `bytesPerSecond` was measured by the hosts, rather than assumed.
+	RateMeasured *bool `json:"rateMeasured,omitempty"`
+	// Why a move there restarts it, where it has memory that might have moved.
+	RestartReason *string `json:"restartReason,omitempty"`
+}
+
+// Its last move to another host: when it ran there (`at`), and whether its memory went with it. Absent from a sandbox never moved, and from one moved before Kantel kept it.
+type SandboxMoved struct {
+	// Epoch milliseconds, UTC.
+	At int64 `json:"at"`
+	// Its memory moved with it, so its programs carried on; `false`, it booted on its disk there.
+	KeptMemory bool `json:"keptMemory"`
+	// Why its memory didn't move with it although that was asked for, as its `move` said.
+	RestartReason *string `json:"restartReason,omitempty"`
+}
+
 // The `details` of the `conflict` (409) a call that needs a running sandbox (commands, files, ports, file URLs, archives) answers when the sandbox isn't running. A call made while it is starting waits for it, up to 60 seconds, before it answers `sandbox_starting`. Kantel never resumes a stopped sandbox for such a call.
 type SandboxNotRunning struct {
 	Code SandboxNotRunningCode `json:"code"`
@@ -2136,7 +2667,7 @@ type SandboxNotRunning struct {
 	StopReason *string `json:"stopReason,omitempty"`
 }
 
-// Why a call that needs a running sandbox was refused. `sandbox_starting`: it was still starting when the call's wait for it ran out; send the call again. `sandbox_stopping`, `sandbox_stopped`, `sandbox_paused`, `sandbox_error`: resume it (`POST /sandboxes/{sandboxId}/resume`), then send the call again. `sandbox_deleting`: it is being deleted. `sandbox_unresponsive`: it is running, but its guest agent doesn't answer (its `health` is `unresponsive`; `stopReason` says why, such as out of memory): recover it (`POST /sandboxes/{sandboxId}/recover`, a restart that keeps its disk), or wait for the agent to answer again.
+// Why a call that needs a running sandbox was refused. `sandbox_starting`: it was still starting when the call's wait for it ran out; send the call again. `sandbox_stopping`, `sandbox_stopped`, `sandbox_paused`, `sandbox_error`: resume it (`POST /sandboxes/{sandboxId}/resume`), then send the call again. `sandbox_deleting`: it is being deleted. `sandbox_unresponsive`: it is running, but its guest agent doesn't answer (its `health` is `unresponsive`; `stopReason` says why, such as out of memory): recover it (`POST /sandboxes/{sandboxId}/recover`, a restart that keeps its disk), or wait for the agent to answer again. `sandbox_lost`: its host was lost (its state is `lost`); it can only be deleted.
 type SandboxNotRunningCode string
 
 const (
@@ -2147,6 +2678,15 @@ const (
 	SandboxNotRunningCodeSandboxError        SandboxNotRunningCode = "sandbox_error"
 	SandboxNotRunningCodeSandboxDeleting     SandboxNotRunningCode = "sandbox_deleting"
 	SandboxNotRunningCodeSandboxUnresponsive SandboxNotRunningCode = "sandbox_unresponsive"
+	SandboxNotRunningCodeSandboxLost         SandboxNotRunningCode = "sandbox_lost"
+)
+
+// What becomes of a sandbox when its host stays disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`). `lost` (the default): it moves to `lost`, with a `sandbox.lost` event, and can only be deleted. `recreate`: it is made again under the same ID on another connected host in its pool, from its newest saved snapshot, and comes back running if it was running or starting, and stopped otherwise, with a `sandbox.recreated` event naming the snapshot. What it did since that snapshot is gone with its host. It is lost instead (`sandbox.lost`, its `reason` saying why) when it has no saved snapshot another host in its pool holds or can fetch, when no other host in its pool can take it, or when it is an isolate or kept to its host (its create named one). Its old host deletes its copy if it comes back, before it is used.
+type SandboxOnHostLost string
+
+const (
+	SandboxOnHostLostRecreate SandboxOnHostLost = "recreate"
+	SandboxOnHostLostLost     SandboxOnHostLost = "lost"
 )
 
 type SandboxPage struct {
@@ -2216,7 +2756,7 @@ type SandboxShape struct {
 
 // What a new sandbox gets. A microVM restores a template snapshot on its host: by default the one its host keeps for its vCPU count, whatever its memory and disk, so a shape off the presets is as fast as a preset once that count's template is made. A host with shared templates turned off keeps one per preset, and a shape off the presets boots from scratch.
 type SandboxShapeInput struct {
-	// A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate, or with `from`: a sandbox made from a snapshot keeps the snapshot's disk.
+	// A microVM's disk in GB, chosen apart from its vCPUs and memory, within `getSandboxShapes`' `microvm.diskGb`. Alone (with `size` or neither), the vCPUs and memory are that size's or the default's. Default: the disk its host gives the shape. Not for an isolate. With `from`, the snapshot's disk grown to this once the sandbox runs: at least the snapshot's disk (`resources.diskGb`), and only from a snapshot of the disk alone, since one that holds its sandbox's memory keeps that machine's disk. Without it, a sandbox made from a snapshot has the snapshot's disk.
 	DiskGb *int64 `json:"diskGb,omitempty"`
 	// Memory in MB. An isolate takes 128 to 512 in steps of 64; a microVM up to what a host offers (`getSandboxShapes`). Needed unless `diskGb` is given alone.
 	MemoryMb *int64 `json:"memoryMb,omitempty"`
@@ -2258,11 +2798,15 @@ type SandboxStartup struct {
 	Disk *SandboxStartupDisk `json:"disk,omitempty"`
 	// Making its disk, in milliseconds.
 	DiskMs float64 `json:"diskMs"`
+	// For a sandbox made from a saved snapshot on a host that didn't hold it: its host fetching the snapshot's disk from another host in its pool first, in milliseconds, until the host reported it (each 15 seconds or so). Not in `hostMs`.
+	FetchMs *float64 `json:"fetchMs,omitempty"`
 	// The whole start on its host, in milliseconds: these phases and the rest (its network, identity and mounts).
 	HostMs float64 `json:"hostMs"`
+	// For a sandbox made from a snapshot that holds memory: whether its memory was restored, its processes carrying on (`true`), or it booted on the snapshot's disk alone (`false`), on a host whose copy of the snapshot has no memory it can restore (another CPU or runtime, or its memory not fetched yet).
+	RestoredMemory *bool `json:"restoredMemory,omitempty"`
 	// For a fork of a running sandbox: the live snapshot of its source it was made from.
 	SnapshotMs *float64 `json:"snapshotMs,omitempty"`
-	// From Kantel's call to its host until the host answered, in milliseconds. Well over `hostMs` is time on the way to and from the host, not on it.
+	// From Kantel's call to its host until the host answered, in milliseconds, its fetch (`fetchMs`) included. Well over `hostMs` and `fetchMs` is time on the way to and from the host, not on it.
 	TotalMs float64 `json:"totalMs"`
 }
 
@@ -2276,7 +2820,7 @@ const (
 	SandboxStartupDiskNew     SandboxStartupDisk = "new"
 )
 
-// `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `deleting`, `deleted`: erased for good, with its snapshots.
+// `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.
 type SandboxState string
 
 const (
@@ -2285,9 +2829,36 @@ const (
 	SandboxStateStopping SandboxState = "stopping"
 	SandboxStateStopped  SandboxState = "stopped"
 	SandboxStatePaused   SandboxState = "paused"
+	SandboxStateMoving   SandboxState = "moving"
 	SandboxStateError    SandboxState = "error"
+	SandboxStateLost     SandboxState = "lost"
 	SandboxStateDeleting SandboxState = "deleting"
 	SandboxStateDeleted  SandboxState = "deleted"
+)
+
+type SandboxStickyDisk struct {
+	DiskID string                 `json:"diskId"`
+	Name   string                 `json:"name"`
+	Path   string                 `json:"path"`
+	Reason *string                `json:"reason,omitempty"`
+	State  SandboxStickyDiskState `json:"state"`
+	// The version its copy was cloned from; absent for an empty disk.
+	Version *string `json:"version,omitempty"`
+}
+
+type SandboxStickyDiskInput struct {
+	// The sticky disk, by ID or name.
+	Disk string `json:"disk"`
+	// Where it is mounted in the sandbox, such as `/var/lib/ci`: absolute, not `/` or a system directory.
+	Path string `json:"path"`
+}
+
+type SandboxStickyDiskState string
+
+const (
+	SandboxStickyDiskStatePending SandboxStickyDiskState = "pending"
+	SandboxStickyDiskStateMounted SandboxStickyDiskState = "mounted"
+	SandboxStickyDiskStateFailed  SandboxStickyDiskState = "failed"
 )
 
 // The template a sandbox was made from.
@@ -2322,8 +2893,10 @@ const (
 // A microVM that was an isolate until `at`, when it was upgraded with its ID, files and settings.
 type SandboxUpgrade struct {
 	// Epoch milliseconds, UTC.
-	At   int64       `json:"at"`
-	Type SandboxType `json:"type"`
+	At int64 `json:"at"`
+	// The snapshot its microVM was started from (`upgradeSandbox`'s `from`).
+	SnapshotID *string     `json:"snapshotId,omitempty"`
+	Type       SandboxType `json:"type"`
 }
 
 type SandboxUsage struct {
@@ -2415,6 +2988,10 @@ const (
 	ScanSeverityUnknown  ScanSeverity = "unknown"
 )
 
+type SetBucketSourceCredentialsBody struct {
+	Credentials BucketCredentials `json:"credentials"`
+}
+
 // `encoding` says how `content` is written: `utf8` (the default) or `base64`.
 type SetEnvironmentFileBody struct {
 	// At most 1 MiB, in `encoding`. Required for a new file; left out, the file keeps its contents.
@@ -2424,6 +3001,17 @@ type SetEnvironmentFileBody struct {
 	Mode *int64 `json:"mode,omitempty"`
 	// Absolute, or relative to `/home/user`.
 	Path string `json:"path"`
+}
+
+// Sets or rotates an environment's host-side Git signing key, or updates its allowed emails.
+type SetEnvironmentGitSigningBody struct {
+	// Committer/tagger email addresses permitted to sign with this key. For GPG keys, defaults to the key's User ID email addresses if omitted.
+	AllowedEmails []string          `json:"allowedEmails,omitzero"`
+	Format        *GitSigningFormat `json:"format,omitempty"`
+	// Passphrase to unlock the private key, if encrypted. Sealed at rest and never shown again.
+	Passphrase *string `json:"passphrase,omitempty"`
+	// ASCII-armored OpenPGP secret key or OpenSSH private key. Sealed at rest and never shown again. Leave out to update `allowedEmails` while keeping the stored key.
+	PrivateKey *string `json:"privateKey,omitempty"`
 }
 
 type SetEnvironmentVariableBody struct {
@@ -2441,7 +3029,7 @@ type SetPublicURLBody struct {
 }
 
 type ShapePreset struct {
-	// The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk.
+	// The disk the host gives a fresh sandbox of this size. One made from a snapshot keeps that snapshot's disk, or a bigger one asked for with `resources.diskGb`.
 	DiskGb   int64           `json:"diskGb"`
 	MemoryMb int64           `json:"memoryMb"`
 	Name     SandboxSizeName `json:"name"`
@@ -2472,6 +3060,8 @@ type Snapshot struct {
 	Description *string    `json:"description,omitempty"`
 	// Epoch milliseconds, UTC.
 	ExpiresAt *int64 `json:"expiresAt,omitempty"`
+	// Only in a saved snapshot's details (`getSnapshot`): the hosts it is on, the one it was taken on first, then each with a copy, or fetching one, as they last reported: none until its host has reported it, usually within a minute of the save. An isolate's is listed on the host it was taken on. Kantel keeps a saved snapshot on two hosts of its pool where the account's `snapshotCopies` is on and the pool has two or more that can hold it.
+	Hosts []SnapshotHost `json:"hosts,omitzero"`
 	// The snapshot's ID, such as `snap_2h8d6f`.
 	ID   string       `json:"id"`
 	Kind SnapshotKind `json:"kind"`
@@ -2482,7 +3072,9 @@ type Snapshot struct {
 	// A saved microVM snapshot's least memory, in MB, as its save gave it (`SaveSnapshotBody.minMemoryMb`): a create or fork from it with less is refused (`invalid`) before anything is made, rather than started on a machine its work can't run in. Absent: any.
 	MinMemoryMb *int64 `json:"minMemoryMb,omitempty"`
 	// A saved snapshot's name, unique in its account.
-	Name      *string           `json:"name,omitempty"`
+	Name *string `json:"name,omitempty"`
+	// The pool it belongs to (`Pool`): its host's when it was taken. A sandbox made or forked from it goes only in that pool. Absent for one taken before pools, which is in the pool of the host holding it.
+	PoolID    *string           `json:"poolId,omitempty"`
 	Resources *SandboxResources `json:"resources,omitempty"`
 	// The sandbox it was taken of; absent once that is deleted.
 	SandboxID   *string          `json:"sandboxId,omitempty"`
@@ -2495,9 +3087,29 @@ type Snapshot struct {
 	TakenAt *int64 `json:"takenAt,omitempty"`
 	// What took it.
 	Trigger *SnapshotTrigger `json:"trigger,omitempty"`
-	// How many sandboxes were made or forked from it, deleted ones included. Absent from a gateway before it.
+	// How many sandboxes were made or forked from it, or upgraded into it, deleted ones included. Absent from a gateway before it.
 	Uses *int64 `json:"uses,omitempty"`
 }
+
+// A host a saved snapshot is on (`Snapshot.hosts`).
+type SnapshotHost struct {
+	// The host; absent where the caller may not be told it (a shared host).
+	HostID *string `json:"hostId,omitempty"`
+	// Its name, where `hostId` is given.
+	HostName *string `json:"hostName,omitempty"`
+	// Whether a sandbox made from it there restores its memory: on the host it was taken on, or a copy whose memory came too, which a host fetches only where it restores. Always false for a snapshot without memory.
+	Memory bool `json:"memory"`
+	// `held`: the host has the snapshot's disk. `fetching`: it is copying it from another host.
+	State SnapshotHostState `json:"state"`
+}
+
+// `held`: the host has the snapshot's disk. `fetching`: it is copying it from another host.
+type SnapshotHostState string
+
+const (
+	SnapshotHostStateHeld     SnapshotHostState = "held"
+	SnapshotHostStateFetching SnapshotHostState = "fetching"
+)
 
 // `automatic`: one of a sandbox's own history, taken as it runs and at each stop; the newest is what a resume or fork uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
 type SnapshotKind string
@@ -2537,6 +3149,48 @@ type StartDeviceLoginBody struct {
 	ClientName *string `json:"clientName,omitempty"`
 	// Ask for a personal access token, which acts in every account its approver belongs to, rather than an API key in one account. Default false, for a device from before personal tokens.
 	Personal *bool `json:"personal,omitempty"`
+}
+
+// A named, versioned disk, attached to microVMs at a path. Each sandbox gets its own copy-on-write copy of the newest version its host has (an empty disk at first), writes what it likes, and its writes go when it does unless it is committed: a commit makes that sandbox's copy the disk's next version. For caches that jobs warm and reuse, such as a pnpm store, Docker's images or a git mirror. Experimental.
+type StickyDisk struct {
+	AccountID string `json:"accountId"`
+	// Epoch milliseconds, UTC.
+	CreatedAt   int64   `json:"createdAt"`
+	Description *string `json:"description,omitempty"`
+	// The newest committed version; absent until one is.
+	Head *string `json:"head,omitempty"`
+	// The sticky disk's ID, such as `sdk_3m4n5b`.
+	ID string `json:"id"`
+	// Lower-case letters, digits and hyphens, unique in the account.
+	Name string `json:"name"`
+	// The pool it belongs to (`Pool`): the one its create named, else the pool of the first sandbox it was attached to. It is attached only to sandboxes in that pool. Absent until then.
+	PoolID *string `json:"poolId,omitempty"`
+	// Each copy's size: what a sandbox can fill.
+	SizeGb int64 `json:"sizeGb"`
+	// Epoch milliseconds, UTC.
+	UpdatedAt int64 `json:"updatedAt"`
+	// The newest 20, newest first, on a get.
+	Versions []StickyDiskVersion `json:"versions,omitzero"`
+}
+
+type StickyDiskList struct {
+	Items []StickyDisk `json:"items"`
+}
+
+type StickyDiskVersion struct {
+	// What it takes on its host's disk, blocks it shares included.
+	AllocatedBytes int64 `json:"allocatedBytes"`
+	// Epoch milliseconds, UTC.
+	CreatedAt int64 `json:"createdAt"`
+	// The host it was committed on.
+	HostID string `json:"hostId"`
+	// The version's ID, such as `sdv_3m4n5b`.
+	ID string `json:"id"`
+	// The version it was cloned from; absent for one made empty.
+	Parent *string `json:"parent,omitempty"`
+	// The sandbox it was committed from.
+	SandboxID string `json:"sandboxId"`
+	SizeBytes int64  `json:"sizeBytes"`
 }
 
 type StopSandboxBody struct {
@@ -2722,6 +3376,8 @@ type TemplateCacheKey struct {
 	Kernel      string  `json:"kernel"`
 	// With `vcpus`, the machine it was built as: the template's resources, which a fresh boot from it gets too.
 	MemoryMb int64 `json:"memoryMb"`
+	// The pool it was built in (`Pool`), whose hosts share it: a template is built once in each pool it is used in. Absent for one built before pools.
+	PoolID *string `json:"poolId,omitempty"`
 	// A custom image's source: `dockerfile:sha256:…` (the Dockerfile's digest) or `image:<ref>`. Absent for `kantel-base`.
 	Source *string `json:"source,omitempty"`
 	// `<templateId>@<version>`.
@@ -2852,6 +3508,8 @@ type UpdateAccountBody struct {
 	DefaultVisibility *SandboxVisibility   `json:"defaultVisibility,omitempty"`
 	Name              *string              `json:"name,omitempty"`
 	PersonalTokens    *PersonalTokenPolicy `json:"personalTokens,omitempty"`
+	// Keep each saved snapshot on two hosts of its pool (`Account.snapshotCopies`). Off, no new copies are made; those there are stay until their snapshots are deleted.
+	SnapshotCopies *bool `json:"snapshotCopies,omitempty"`
 }
 
 type UpdateEnvironmentBody struct {
@@ -2861,10 +3519,11 @@ type UpdateEnvironmentBody struct {
 }
 
 type UpdateGithubRunnersBody struct {
-	AppID         *int64             `json:"appId,omitempty"`
-	Enabled       *bool              `json:"enabled,omitempty"`
-	Name          *string            `json:"name,omitempty"`
-	Owner         *string            `json:"owner,omitempty"`
+	AppID   *int64  `json:"appId,omitempty"`
+	Enabled *bool   `json:"enabled,omitempty"`
+	Name    *string `json:"name,omitempty"`
+	Owner   *string `json:"owner,omitempty"`
+	// Its runner kinds, as runner pools, in place of those it has, in whichever pools they are. Empty: none.
 	Pools         []GithubRunnerPool `json:"pools,omitzero"`
 	PrivateKey    *string            `json:"privateKey,omitempty"`
 	Repositories  Nullable[[]string] `json:"repositories,omitzero"`
@@ -2886,6 +3545,8 @@ type UpdateHostBody struct {
 	Draining *bool             `json:"draining,omitempty"`
 	Labels   map[string]string `json:"labels,omitzero"`
 	Name     *string           `json:"name,omitempty"`
+	// Moves it to this pool, an ID or name among its owner's pools (its account's, or the deployment's for a shared host), on its own with no other change. Only a draining host with no sandboxes moves (`conflict` otherwise): drain it, let its sandboxes go, move it, then undrain it.
+	Pool *string `json:"pool,omitempty"`
 	// The most bytes of saved snapshots each account may keep on this host (`Host.savedSnapshotBytesLimit`); `null` removes the limit.
 	SavedSnapshotBytesLimit Nullable[int64] `json:"savedSnapshotBytesLimit,omitzero"`
 }
@@ -2894,10 +3555,34 @@ type UpdateMemberBody struct {
 	Role MemberRole `json:"role"`
 }
 
+type UpdatePoolBody struct {
+	// Makes it its owner's default pool, in place of the one that was. Another pool is made the default to change it again.
+	Default *bool   `json:"default,omitempty"`
+	Name    *string `json:"name,omitempty"`
+	// How placement chooses among its hosts: `warm` (the default) prefers a host that already holds what a create needs, its sticky disks' newest versions or its template's snapshot, until it is half full and a quarter fuller than the emptiest; `balanced` spreads sandboxes evenly, such a host winning only over hosts as full as it (within a twentieth of a host). For work whose time is set by the CPUs it shares more than by a warm cache.
+	Placement *UpdatePoolBodyPlacement `json:"placement,omitempty"`
+	// Its GitHub runner kinds, in place of those it has: an account's pool only. A kind whose integration has its label in another pool moves here; runners already made finish where they are.
+	Runners []GithubRunnerKind `json:"runners,omitzero"`
+	// Whether its hosts sync with each other: each that can joins the pool's mesh, a WireGuard network between the pool's hosts alone. Turned off, they leave it.
+	Sync *bool `json:"sync,omitempty"`
+	// The most vCPUs each of its hosts may book for each of its CPUs (threads), from 0.25 to 16: `1` books no more vCPUs than a host has threads. A microVM that would take a host past it goes on another, or waits for room. `null` removes the cap.
+	VCPUsPerCPU Nullable[float64] `json:"vcpusPerCpu,omitzero"`
+}
+
+// How placement chooses among its hosts: `warm` (the default) prefers a host that already holds what a create needs, its sticky disks' newest versions or its template's snapshot, until it is half full and a quarter fuller than the emptiest; `balanced` spreads sandboxes evenly, such a host winning only over hosts as full as it (within a twentieth of a host). For work whose time is set by the CPUs it shares more than by a warm cache.
+type UpdatePoolBodyPlacement string
+
+const (
+	UpdatePoolBodyPlacementWarm     UpdatePoolBodyPlacement = "warm"
+	UpdatePoolBodyPlacementBalanced UpdatePoolBodyPlacement = "balanced"
+)
+
 type UpdateSandboxBody struct {
 	AutoStopMinutes Nullable[int64] `json:"autoStopMinutes,omitzero"`
 	// Turns its `autoUpgrade` on or off: an isolate that becomes a microVM by itself when its runtime says a command needs one, and runs the whole command again there. Once on, any caller that may run commands in it may cause the upgrade.
 	AutoUpgrade *bool `json:"autoUpgrade,omitempty"`
+	// Sets what its `autoUpgrade` makes the microVM from, as a create's `autoUpgradeFrom` takes it; `null` goes back to the deployment's default microVM.
+	AutoUpgradeFrom Nullable[string] `json:"autoUpgradeFrom,omitzero"`
 	// Move `stopsAt` to this long from now.
 	ExtendMinutes *int64 `json:"extendMinutes,omitempty"`
 	// Its idle stop; `null` turns it off. A running sandbox's idle time counts from now.
@@ -2905,6 +3590,7 @@ type UpdateSandboxBody struct {
 	// Replaces its labels.
 	Labels     map[string]string  `json:"labels,omitzero"`
 	Name       *string            `json:"name,omitempty"`
+	OnHostLost *SandboxOnHostLost `json:"onHostLost,omitempty"`
 	Visibility *SandboxVisibility `json:"visibility,omitempty"`
 }
 
@@ -2923,8 +3609,10 @@ type UpdateWebhookBody struct {
 	URL     *string     `json:"url,omitempty"`
 }
 
-// The microVM to make: `size` or `resources`, and `image`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM.
+// The microVM to make: `size` or `resources`, and `image` or `from`, as a create takes them. Every field is optional: `{}` makes the deployment's default microVM.
 type UpgradeSandboxBody struct {
+	// Start the microVM from this snapshot of a microVM, a snapshot's ID or a saved snapshot's name in the account, as a create from it does: its disk, its memory where it holds it (and then its machine), on the host that holds it. The isolate's `/workspace` files are laid over what it has in `/home/user/workspace`: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with `resources.diskGb`. Only a snapshot whose guest agent lays files into a real directory alone (saved from a sandbox on a current host) can be upgraded into; one older is refused, `not_supported`. Default: a new microVM of `image`.
+	From *string `json:"from,omitempty"`
 	// The microVM's base image. Default: the deployment's.
 	Image     *string            `json:"image,omitempty"`
 	Resources *SandboxShapeInput `json:"resources,omitempty"`

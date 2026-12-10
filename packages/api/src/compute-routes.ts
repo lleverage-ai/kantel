@@ -30,9 +30,13 @@ import {
 	BundlePath,
 	Caller,
 	Command,
+	CommandOutput,
 	CommandPage,
 	CommandPath,
+	CommitStickyDiskPath,
+	CompleteFilePartsBody,
 	CreateAccountJoinTokenBody,
+	CreateAccountPoolBody,
 	CreateApiKeyBody,
 	CreateBucketSourceBody,
 	CreateEnvironmentBody,
@@ -41,7 +45,9 @@ import {
 	CreateInviteBody,
 	CreateOrganisationBody,
 	CreatePersonalTokenBody,
+	CreatePoolBody,
 	CreateSandboxBody,
+	CreateStickyDiskBody,
 	CreateTemplateBody,
 	CreateWebhookBody,
 	DesktopAccess,
@@ -60,9 +66,13 @@ import {
 	ExposePortBody,
 	ExtractArchiveQuery,
 	ExtractedArchive,
+	FetchHostSnapshotBody,
+	FetchHostStickyDiskBody,
 	FileContent,
 	FileEntry,
 	FileList,
+	FilePart,
+	FilePartsQuery,
 	FilePathQuery,
 	FileUrl,
 	FileUrlBody,
@@ -73,7 +83,9 @@ import {
 	GithubRunnersList,
 	GithubRunnersPath,
 	GithubRunnersWithSecret,
+	GrantKeys,
 	Host,
+	HostEvacuation,
 	HostJoinToken,
 	HostList,
 	HostPath,
@@ -95,11 +107,15 @@ import {
 	Member,
 	MemberList,
 	MemberPath,
+	MoveSandboxBody,
 	PageQueryCompute,
 	PersonalToken,
 	PersonalTokenList,
 	PersonalTokenPath,
 	PollDeviceLoginBody,
+	Pool,
+	PoolList,
+	PoolPath,
 	PortPath,
 	ProxySettings,
 	PublicUrl,
@@ -108,6 +124,7 @@ import {
 	PutEnvironmentReposBody,
 	PutProxySettingsBody,
 	PutTelemetryBody,
+	ReadCommandOutputQuery,
 	ReadFileQuery,
 	ReadSnapshotFileQuery,
 	RefreshedMountList,
@@ -119,6 +136,7 @@ import {
 	SandboxEgressQuery,
 	SandboxEnvironmentPath,
 	SandboxEnvironments,
+	SandboxMovePlan,
 	SandboxPage,
 	SandboxPath,
 	SandboxProcessesQuery,
@@ -127,7 +145,9 @@ import {
 	SandboxShapesQuery,
 	SandboxUsage,
 	SaveSnapshotBody,
+	SetBucketSourceCredentialsBody,
 	SetEnvironmentFileBody,
+	SetEnvironmentGitSigningBody,
 	SetEnvironmentVariableBody,
 	SetPublicUrlBody,
 	Snapshot,
@@ -137,6 +157,10 @@ import {
 	SshAccess,
 	SshAccessBody,
 	StartDeviceLoginBody,
+	StickyDisk,
+	StickyDiskList,
+	StickyDiskPath,
+	StickyDiskVersion,
 	StopSandboxBody,
 	TakeSnapshotBody,
 	TelemetryExport,
@@ -153,6 +177,7 @@ import {
 	UpdateGithubRunnersBody,
 	UpdateHostBody,
 	UpdateMemberBody,
+	UpdatePoolBody,
 	UpdateSandboxBody,
 	UpdateTemplateBody,
 	UpdateWebhookBody,
@@ -167,6 +192,7 @@ import {
 	WebhookPath,
 	WebhookWithSecret,
 	WriteFileBody,
+	WriteFilePartQuery,
 } from "./compute-schema.ts";
 import { defineRoute } from "./route.ts";
 
@@ -595,6 +621,56 @@ export const upgradeSandbox = defineRoute({
 	errors: [...lifecycleErrors, "exhausted"],
 });
 
+export const moveSandbox = defineRoute({
+	operationId: "moveSandbox",
+	method: "POST",
+	path: "/sandboxes/{sandboxId}/move",
+	tag: "sandboxes",
+	summary: "Move a sandbox to another host",
+	description: describe(
+		"Moves a microVM to another host in its pool, with the same ID, name, settings and URLs: its disk and its sticky",
+		"disks' copies (their uncommitted writes too) are copied to that host, it is started there, and only then is it",
+		"placed there and its copy on the old host deleted. It never leaves its pool. A running or paused one keeps its",
+		"memory (`keepMemory`, default true) where both hosts' CPU and runtime match: a running one is copied as it runs,",
+		"then stopped keeping its memory, what it wrote since and its memory are copied, and it is restored there, its",
+		"programs carrying on after a pause of about its memory's copy. Between hosts that don't match, or with",
+		"`keepMemory` `false`, it restarts: it is copied as it runs, stopped (its processes end), what it wrote since is",
+		"copied, and it boots on the new host, unavailable for seconds rather than for the whole copy; its `move` says",
+		"why before anything is copied (`restartReason`), and its `moved` after; `GET /sandboxes/{sandboxId}/move` says",
+		"beforehand, for each host it may move to, whether its memory is kept there and the pause expected. `hostId` picks",
+		"the host; else the scheduler does, among the pool's hosts that can take it, one that keeps its memory first.",
+		"While it moves its `state` is `moving`, and `move` says how far. Answers once it runs on the new host (unless",
+		"`wait` is `false`). If it can't be moved, the call fails and it is left where it was: a running sandbox that was",
+		"stopped for the move is started there again (from its memory, where the move kept it). Its automatic snapshots",
+		"from before stay on the old host.",
+		scope("sandboxes:write"),
+	),
+	params: SandboxPath,
+	body: MoveSandboxBody,
+	idempotent: true,
+	answer: { status: 200, description: "The sandbox, running on its new host (or `moving`).", schema: Sandbox },
+	errors: [...lifecycleErrors, "exhausted"],
+});
+
+export const planSandboxMove = defineRoute({
+	operationId: "planSandboxMove",
+	method: "GET",
+	path: "/sandboxes/{sandboxId}/move",
+	tag: "sandboxes",
+	summary: "Plan a sandbox's move",
+	description: describe(
+		"A move's dry run: moves nothing, and answers each host in its pool a move may take it to now (as the scheduler",
+		"would place it, room and all), whether a move there keeps its memory (both hosts' CPU and runtime match) or",
+		"restarts it, and why, and the pause expected where it keeps it: its memory (a running sandbox's resident",
+		"memory, a paused one's memory file) over the rate the hosts last measured their link at, else 1 Gbit/s. Refused",
+		"as a move would be when it can't move.",
+		scope("sandboxes:write"),
+	),
+	params: SandboxPath,
+	answer: { status: 200, description: "Where it may move, and what each way does.", schema: SandboxMovePlan },
+	errors: [...lifecycleErrors],
+});
+
 export const recoverSandbox = defineRoute({
 	operationId: "recoverSandbox",
 	method: "POST",
@@ -643,7 +719,7 @@ export const deleteSandbox = defineRoute({
 	tag: "sandboxes",
 	summary: "Delete a sandbox permanently",
 	description: describe(
-		"Erases it and its automatic snapshots for good; saved snapshots of it stay. It can't be undone.",
+		"Erases it and its automatic snapshots for good; saved snapshots of it stay. It can't be undone. One on an account's own host is deleted there, even after the host has lost track of it (its earlier delete's answer lost): while that host is offline the delete is refused (`unavailable`) and the sandbox is kept, and once the host is revoked the sandbox is written off.",
 		scope("sandboxes:delete"),
 	),
 	params: SandboxPath,
@@ -701,6 +777,8 @@ export const sandboxRoutes = {
 	resumeSandbox,
 	forkSandbox,
 	upgradeSandbox,
+	moveSandbox,
+	planSandboxMove,
 	recoverSandbox,
 	restartSandboxOnLatest,
 	deleteSandbox,
@@ -758,6 +836,26 @@ export const getCommand = defineRoute({
 	params: CommandPath,
 	answer: { status: 200, description: "The command.", schema: Command },
 	errors: readErrors,
+});
+
+export const readCommandOutput = defineRoute({
+	operationId: "readCommandOutput",
+	method: "GET",
+	path: "/sandboxes/{sandboxId}/commands/{commandId}/output",
+	tag: "commands",
+	summary: "Read a command's output",
+	description: describe(
+		"Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after",
+		"it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its",
+		"machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a",
+		"`SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8).",
+		"Elsewhere it reads what the command holds: its first 1 MiB.",
+		scope("exec"),
+	),
+	params: CommandPath,
+	query: ReadCommandOutputQuery,
+	answer: { status: 200, description: "The part read.", schema: CommandOutput },
+	errors: ["invalid", "forbidden", "not_found", "conflict"],
 });
 
 export const killCommand = defineRoute({
@@ -902,12 +1000,79 @@ export const extractArchive = defineRoute({
 	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
 });
 
-export const commandRoutes = { runCommand, listCommands, getCommand, killCommand } as const;
+// Files in parts: any size, without base64.
+
+const PARTS =
+	"A file goes up in parts, in any order and at once if you like, each the raw bytes from its `offset`, under an " +
+	"`upload` ID of yours; then one completion with its size and SHA-256. Nothing is at `path` until the completion " +
+	"has checked both, and then the file replaces what was there in one step. microVMs only.";
+
+export const writeFilePart = defineRoute({
+	operationId: "writeFilePart",
+	method: "PUT",
+	path: "/sandboxes/{sandboxId}/files/parts",
+	tag: "files",
+	summary: "Write a part of a file",
+	description: describe(
+		PARTS,
+		"A part is the request's raw body, at most 64 MiB (67108864 bytes); the file is at most 64 GiB, and no more than",
+		"the sandbox's disk has free (`exhausted`). Sending a part again writes it again. The parts are kept beside the",
+		"file, on the sandbox's disk, until the upload is completed or aborted; an upload with no part for an hour, and",
+		"every upload of a sandbox that stops without its memory, is discarded.",
+		scope("files"),
+	),
+	params: SandboxPath,
+	query: WriteFilePartQuery,
+	rawBody: { media: ["application/octet-stream"], description: "The part's bytes, at most 64 MiB." },
+	answer: { status: 200, description: "The part written.", schema: FilePart },
+	errors: ["invalid", "forbidden", "not_found", "conflict", "exhausted", "not_supported", "unavailable"],
+});
+
+export const completeFileParts = defineRoute({
+	operationId: "completeFileParts",
+	method: "POST",
+	path: "/sandboxes/{sandboxId}/files/parts/complete",
+	tag: "files",
+	summary: "Complete a file written in parts",
+	description: describe(
+		"Checks that the parts written come to `size` bytes with the SHA-256 `sha256`, then moves the file into place",
+		"with `mode` (default `0644`), owned by the sandbox's user, replacing what was at `path`. A check that fails is",
+		"`invalid`, and the upload is discarded with nothing at `path`: send it again under a new `upload` ID. Completing",
+		"again answers as the first time while `path` still has that size and SHA-256, so a lost answer can be asked",
+		"for again; an upload that isn't known is `conflict`.",
+		scope("files"),
+	),
+	params: SandboxPath,
+	body: CompleteFilePartsBody,
+	answer: { status: 200, description: "The file written.", schema: FileEntry },
+	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
+});
+
+export const abortFileParts = defineRoute({
+	operationId: "abortFileParts",
+	method: "DELETE",
+	path: "/sandboxes/{sandboxId}/files/parts",
+	tag: "files",
+	summary: "Abort a file written in parts",
+	description: describe(
+		"Discards an upload's parts. What is at `path` is untouched. An upload that isn't known is fine too.",
+		scope("files"),
+	),
+	params: SandboxPath,
+	query: FilePartsQuery,
+	answer: { status: 204, description: "Discarded." },
+	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
+});
+
+export const commandRoutes = { runCommand, listCommands, getCommand, readCommandOutput, killCommand } as const;
 export const fileRoutes = {
 	readFile,
 	writeFile,
 	deleteFile,
 	listFiles,
+	writeFilePart,
+	completeFileParts,
+	abortFileParts,
 	createUploadUrl,
 	createDownloadUrl,
 	extractArchive,
@@ -1530,6 +1695,41 @@ export const putEnvironmentGrants = defineRoute({
 	errors: changeErrors,
 });
 
+export const setEnvironmentGitSigning = defineRoute({
+	operationId: "setEnvironmentGitSigning",
+	method: "PUT",
+	path: "/environments/{environmentId}/git-signing",
+	tag: "environments",
+	summary: "Set an environment's host-side Git signing key",
+	description: describe(
+		"Sets or rotates an OpenPGP or OpenSSH private key used to sign Git commits and annotated tags on the host.",
+		"The private key and optional passphrase are sealed at rest, held in host memory only, and never exposed to",
+		"sandboxes, snapshots or forks. Leave `privateKey` out to update `allowedEmails` while keeping the stored key.",
+		"Needs the deployment's secrets key (`not_supported` without one).",
+		RUNNING_AT_ONCE,
+		scope("account:admin"),
+	),
+	params: EnvironmentPath,
+	body: SetEnvironmentGitSigningBody,
+	answer: { status: 200, description: "The environment.", schema: Environment },
+	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
+});
+
+export const deleteEnvironmentGitSigning = defineRoute({
+	operationId: "deleteEnvironmentGitSigning",
+	method: "DELETE",
+	path: "/environments/{environmentId}/git-signing",
+	tag: "environments",
+	summary: "Remove an environment's host-side Git signing key",
+	description: describe(
+		"Removes the environment's Git signing key and clears it from running sandboxes immediately.",
+		scope("account:admin"),
+	),
+	params: EnvironmentPath,
+	answer: { status: 200, description: "The environment.", schema: Environment },
+	errors: readErrors,
+});
+
 export const getSandboxEgress = defineRoute({
 	operationId: "getSandboxEgress",
 	method: "GET",
@@ -1627,6 +1827,8 @@ export const environmentComputeRoutes = {
 	deleteEnvironmentFile,
 	putEnvironmentRepos,
 	putEnvironmentGrants,
+	setEnvironmentGitSigning,
+	deleteEnvironmentGitSigning,
 	getSandboxEgress,
 	putSandboxGrants,
 	listSandboxEnvironments,
@@ -1994,6 +2196,91 @@ export const watchEvents = defineRoute({
 });
 
 export const eventRoutes = { listEvents, watchEvents } as const;
+// Sticky disks.
+
+const STICKY_OFF = "`not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`).";
+
+export const listStickyDisks = defineRoute({
+	operationId: "listStickyDisks",
+	method: "GET",
+	path: "/sticky-disks",
+	tag: "sticky-disks",
+	summary: "List sticky disks",
+	description: describe(STICKY_OFF, scope("account:read")),
+	query: AccountScopedQuery,
+	answer: { status: 200, description: "The account's sticky disks.", schema: StickyDiskList },
+	errors: ["invalid", "forbidden", "not_supported"],
+});
+
+export const createStickyDisk = defineRoute({
+	operationId: "createStickyDisk",
+	method: "POST",
+	path: "/sticky-disks",
+	tag: "sticky-disks",
+	summary: "Create a sticky disk",
+	description: describe(
+		"An empty disk until its first commit. Attach it to a microVM with `stickyDisks` in a create.",
+		STICKY_OFF,
+		scope("account:admin"),
+	),
+	body: CreateStickyDiskBody,
+	idempotent: true,
+	answer: { status: 201, description: "The sticky disk.", schema: StickyDisk },
+	errors: ["invalid", "forbidden", "conflict", "not_supported"],
+});
+
+export const getStickyDisk = defineRoute({
+	operationId: "getStickyDisk",
+	method: "GET",
+	path: "/sticky-disks/{stickyDiskId}",
+	tag: "sticky-disks",
+	summary: "Get a sticky disk",
+	description: describe("With its newest versions.", scope("account:read")),
+	params: StickyDiskPath,
+	answer: { status: 200, description: "The sticky disk.", schema: StickyDisk },
+	errors: [...readErrors, "not_supported"],
+});
+
+export const deleteStickyDisk = defineRoute({
+	operationId: "deleteStickyDisk",
+	method: "DELETE",
+	path: "/sticky-disks/{stickyDiskId}",
+	tag: "sticky-disks",
+	summary: "Delete a sticky disk",
+	description: describe(
+		"Its versions go from every host. Sandboxes with a copy keep it until they are deleted.",
+		scope("account:admin"),
+	),
+	params: StickyDiskPath,
+	answer: { status: 204, description: "Deleted." },
+	errors: [...readErrors, "not_supported"],
+});
+
+export const commitStickyDisk = defineRoute({
+	operationId: "commitStickyDisk",
+	method: "POST",
+	path: "/sandboxes/{sandboxId}/sticky-disks/{stickyDiskId}/commit",
+	tag: "sticky-disks",
+	summary: "Commit a sandbox's copy of a sticky disk",
+	description: describe(
+		"Makes the sandbox's copy, as it is now, the disk's next version: later sandboxes on its host start from it. The",
+		"sandbox must be running; its filesystem is frozen for the moment the copy takes. Commit only from sandboxes you",
+		"trust: every later sandbox reads what this one wrote.",
+		scope("snapshots:write"),
+	),
+	params: CommitStickyDiskPath,
+	answer: { status: 201, description: "The new version.", schema: StickyDiskVersion },
+	errors: [...lifecycleErrors],
+});
+
+export const stickyDiskRoutes = {
+	listStickyDisks,
+	createStickyDisk,
+	getStickyDisk,
+	deleteStickyDisk,
+	commitStickyDisk,
+} as const;
+
 // GitHub Actions runners.
 
 const GITHUB_RUNNERS_OFF = "`not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`).";
@@ -2081,7 +2368,7 @@ export const listGithubRunnerJobs = defineRoute({
 	tag: "github-runners",
 	summary: "List a GitHub runner integration's jobs",
 	description: describe(
-		"The jobs its webhook told it of, newest first, and why any still waits.",
+		"The jobs it knows of (those its webhook told it of, and those it found queued on GitHub when it compared queues), newest first, and why any still waits.",
 		scope("account:admin"),
 	),
 	params: GithubRunnersPath,
@@ -2142,7 +2429,8 @@ export const updateHost = defineRoute({
 	tag: "hosts",
 	summary: "Change a host",
 	description: describe(
-		"Renames it, replaces its labels, drains it, or sets its limit on each account's saved snapshots.",
+		"Renames it, replaces its labels, drains it, moves it to another pool (a drained host with no sandboxes), or sets",
+		"its limit on each account's saved snapshots.",
 		SUPER_ADMIN,
 	),
 	params: HostPath,
@@ -2186,6 +2474,92 @@ export const updateHostAgent = defineRoute({
 	params: HostPath,
 	answer: { status: 200, description: "The host, updating.", schema: Host },
 	errors: [...readErrors, "conflict", "unavailable", "not_supported"],
+});
+
+export const startHostEvacuation = defineRoute({
+	operationId: "startHostEvacuation",
+	method: "POST",
+	path: "/admin/hosts/{hostId}/evacuation",
+	tag: "hosts",
+	summary: "Move every sandbox off a host",
+	description: describe(
+		"It drains the host first, where it isn't draining yet, then moves each running, stopped and paused sandbox on it",
+		"to another host in its pool, two at a time, each as `POST /sandboxes/{sandboxId}/move` does by default: its memory",
+		"kept where the hosts' CPU and runtime match, restarted otherwise. A stopped sandbox boots on its new host, as a moved",
+		"one does. Those that can't move (an isolate, one kept to its host by its create, one in error, one no other host in",
+		"its pool can take) are skipped with the reason; a move that fails leaves its sandbox where it was, with the reason.",
+		"It carries on across a control plane restart. Undrain the host to stop it: a move under way finishes. Asked again",
+		"while one is running, it answers that one; after one has ended, it begins again with the sandboxes still there.",
+		"`conflict` when the host is revoked, `unavailable` while it isn't connected, `not_supported` where the",
+		"deployment's hosts don't move sandboxes.",
+		SUPER_ADMIN,
+	),
+	params: HostPath,
+	answer: { status: 200, description: "The evacuation, under way.", schema: HostEvacuation },
+	errors: lifecycleErrors,
+});
+
+export const getHostEvacuation = defineRoute({
+	operationId: "getHostEvacuation",
+	method: "GET",
+	path: "/admin/hosts/{hostId}/evacuation",
+	tag: "hosts",
+	summary: "Get a host's evacuation",
+	description: describe(
+		"How far its last evacuation has got: each sandbox's state, where it went, and why one was skipped or failed.",
+		"`not_found` when it has had none.",
+		SUPER_ADMIN,
+	),
+	params: HostPath,
+	answer: { status: 200, description: "The evacuation.", schema: HostEvacuation },
+	errors: readErrors,
+});
+
+export const fetchHostStickyDisk = defineRoute({
+	operationId: "fetchHostStickyDisk",
+	method: "POST",
+	path: "/admin/hosts/{hostId}/sticky-disk-fetches",
+	tag: "hosts",
+	summary: "Fetch a sticky disk version onto a host",
+	description: describe(
+		"Has the host fetch a version of a sticky disk from the hosts in its pool that hold it, over the pool's mesh",
+		"(its pool needs sync on). The host moves only the blocks that differ from the newest version of the disk it",
+		"holds, and lists the version among its sticky disks once it has it. Answers once the fetch has started.",
+		"`not_found` for a disk or version the catalogue doesn't have, or one the host may not hold (another account's, or",
+		"a disk of another pool);",
+		"`conflict` when no other host in its pool holds it, or the host is revoked; `not_supported` when the host doesn't",
+		"fetch from its peers (an older kantel-host) or the deployment can't sign fetch grants; `unavailable` while it's",
+		"away. Experimental.",
+		SUPER_ADMIN,
+	),
+	params: HostPath,
+	body: FetchHostStickyDiskBody,
+	answer: { status: 204, description: "The fetch has started." },
+	errors: lifecycleErrors,
+});
+
+export const fetchHostSnapshot = defineRoute({
+	operationId: "fetchHostSnapshot",
+	method: "POST",
+	path: "/admin/hosts/{hostId}/snapshot-fetches",
+	tag: "hosts",
+	summary: "Fetch a saved snapshot onto a host",
+	description: describe(
+		"Has the host fetch a copy of a saved snapshot from the hosts in its pool that hold it, over the pool's mesh (its",
+		"pool needs sync on). The host first makes sure it has the root image the snapshot's disk is a layer over (the host",
+		"image version, downloaded from its release, or the template's root filesystem, fetched from a peer), then fetches",
+		"the disk, and the memory too only when its CPU and runtime match the ones the snapshot was made on; otherwise its",
+		"copy boots on its disk. It lists the snapshot among its holdings once it has it. Answers once the fetch has started.",
+		"`not_found` for a snapshot that isn't a saved one, or one the host may not hold (another account's, or of another",
+		"pool); `conflict` when no other host in its pool holds it, or the host is revoked; `not_supported` when the host",
+		"doesn't fetch snapshots from its peers (an older kantel-host) or the deployment can't sign fetch grants;",
+		"`unavailable` while it's away. Experimental.",
+		SUPER_ADMIN,
+	),
+	params: HostPath,
+	body: FetchHostSnapshotBody,
+	answer: { status: 204, description: "The fetch has started." },
+	errors: lifecycleErrors,
 });
 
 export const checkHostUpdates = defineRoute({
@@ -2272,6 +2646,109 @@ export const setPublicUrl = defineRoute({
 	errors: ["invalid", "forbidden"],
 });
 
+// The grant key: what the control plane signs fetch grants with (docs/design/disk-store.md, 2c).
+
+const GRANT_KEYS =
+	"`not_supported` when the deployment has no grant key: sticky disks are off, or there is no secrets key " +
+	"(`KANTEL_SECRETS_KEY`) to keep one.";
+
+export const getGrantKeys = defineRoute({
+	operationId: "getGrantKeys",
+	method: "GET",
+	path: "/admin/grant-key",
+	tag: "hosts",
+	summary: "Get the grant keys",
+	description: describe(
+		"The Ed25519 key the control plane signs hosts' fetch grants with, made on first use; the key a rotation made, until",
+		"it begins signing; and the keys rotated out that hosts still accept. Only public keys: private keys are kept sealed",
+		"and never shown.",
+		GRANT_KEYS,
+		SUPER_ADMIN,
+	),
+	answer: { status: 200, description: "The grant keys.", schema: GrantKeys },
+	errors: ["forbidden", "unavailable", "not_supported"],
+});
+
+export const rotateGrantKey = defineRoute({
+	operationId: "rotateGrantKey",
+	method: "POST",
+	path: "/admin/grant-key/rotate",
+	tag: "hosts",
+	summary: "Rotate the grant key",
+	description: describe(
+		"Makes a new grant key and sends connected hosts their welcome again with it (`next`). It signs grants from 3",
+		"minutes on, once every connected host has it, and the key it replaces is still accepted for 16 minutes after that,",
+		"a grant's lifetime and a minute, so fetches under way finish. Hosts too old to hold more than one key take the new",
+		"one when it begins signing, and fetch again with a new grant one the old key signed. Each call rotates again: a",
+		"key published and not yet signing is replaced.",
+		GRANT_KEYS,
+		SUPER_ADMIN,
+	),
+	answer: { status: 200, description: "The grant keys after the rotation.", schema: GrantKeys },
+	errors: ["forbidden", "unavailable", "not_supported"],
+});
+
+// Pools: sets of hosts, each host in exactly one, where sandboxes are placed (docs/design/disk-store.md, "Pools").
+
+const POOL_MOVE =
+	"A host is moved between pools with `pool` on a host's change, once it is drained and has no sandboxes.";
+
+export const listPools = defineRoute({
+	operationId: "listPools",
+	method: "GET",
+	path: "/admin/pools",
+	tag: "hosts",
+	summary: "List the deployment's pools",
+	description: describe(
+		"The pools the deployment's shared hosts are in, the default first made if there is none yet.",
+		SUPER_ADMIN,
+	),
+	answer: { status: 200, description: "The pools.", schema: PoolList },
+	errors: ["forbidden"],
+});
+
+export const createPool = defineRoute({
+	operationId: "createPool",
+	method: "POST",
+	path: "/admin/pools",
+	tag: "hosts",
+	summary: "Make a pool of shared hosts",
+	description: describe(
+		"An empty pool, for join tokens and moves to put shared hosts in. `conflict` when the name is taken.",
+		POOL_MOVE,
+		SUPER_ADMIN,
+	),
+	body: CreatePoolBody,
+	idempotent: true,
+	answer: { status: 201, description: "The pool.", schema: Pool },
+	errors: ["invalid", "forbidden", "conflict"],
+});
+
+export const updatePool = defineRoute({
+	operationId: "updatePool",
+	method: "PATCH",
+	path: "/admin/pools/{poolId}",
+	tag: "hosts",
+	summary: "Change a pool of shared hosts",
+	description: describe("Renames it, or makes it the deployment's default pool.", SUPER_ADMIN),
+	params: PoolPath,
+	body: UpdatePoolBody,
+	answer: { status: 200, description: "The pool.", schema: Pool },
+	errors: changeErrors,
+});
+
+export const deletePool = defineRoute({
+	operationId: "deletePool",
+	method: "DELETE",
+	path: "/admin/pools/{poolId}",
+	tag: "hosts",
+	summary: "Delete a pool of shared hosts",
+	description: describe("Only an empty pool that isn't the default: `conflict` while a host is in it.", SUPER_ADMIN),
+	params: PoolPath,
+	answer: { status: 204, description: "Deleted." },
+	errors: changeErrors,
+});
+
 export const hostRoutes = {
 	listHosts,
 	createHostJoinToken,
@@ -2279,10 +2756,20 @@ export const hostRoutes = {
 	getHostUsage,
 	updateHost,
 	updateHostAgent,
+	startHostEvacuation,
+	getHostEvacuation,
+	fetchHostStickyDisk,
+	fetchHostSnapshot,
 	checkHostUpdates,
 	revokeHost,
 	getPublicUrl,
 	setPublicUrl,
+	getGrantKeys,
+	rotateGrantKey,
+	listPools,
+	createPool,
+	updatePool,
+	deletePool,
 } as const;
 
 // Kantel's base images and how far behind each is (image patching, experimental): the deployment's super-admins only.
@@ -2386,7 +2873,8 @@ export const updateAccountHost = defineRoute({
 	tag: "account-hosts",
 	summary: "Change one of an account's hosts",
 	description: describe(
-		"Renames it, replaces its labels, drains it, or sets its limit on each account's saved snapshots.",
+		"Renames it, replaces its labels, drains it, moves it to another pool (a drained host with no sandboxes), or sets",
+		"its limit on each account's saved snapshots.",
 		scope("account:admin"),
 		ACCOUNT_HOSTS,
 	),
@@ -2417,6 +2905,47 @@ export const updateAccountHostAgent = defineRoute({
 	errors: [...readErrors, "conflict", "unavailable", "not_supported"],
 });
 
+export const startAccountHostEvacuation = defineRoute({
+	operationId: "startAccountHostEvacuation",
+	method: "POST",
+	path: "/hosts/{hostId}/evacuation",
+	tag: "account-hosts",
+	summary: "Move every sandbox off one of an account's hosts",
+	description: describe(
+		"It drains the host first, where it isn't draining yet, then moves each running, stopped and paused sandbox on it",
+		"to another host in its pool, two at a time, each as `POST /sandboxes/{sandboxId}/move` does by default: its memory",
+		"kept where the hosts' CPU and runtime match, restarted otherwise. A stopped sandbox boots on its new host, as a moved",
+		"one does. Those that can't move (an isolate, one kept to its host by its create, one in error, one no other host in",
+		"its pool can take) are skipped with the reason; a move that fails leaves its sandbox where it was, with the reason.",
+		"It carries on across a control plane restart. Undrain the host to stop it: a move under way finishes. Asked again",
+		"while one is running, it answers that one; after one has ended, it begins again with the sandboxes still there.",
+		"`conflict` when the host is revoked, `unavailable` while it isn't connected, `not_supported` where the",
+		"deployment's hosts don't move sandboxes.",
+		scope("account:admin"),
+		ACCOUNT_HOSTS,
+	),
+	params: HostPath,
+	answer: { status: 200, description: "The evacuation, under way.", schema: HostEvacuation },
+	errors: lifecycleErrors,
+});
+
+export const getAccountHostEvacuation = defineRoute({
+	operationId: "getAccountHostEvacuation",
+	method: "GET",
+	path: "/hosts/{hostId}/evacuation",
+	tag: "account-hosts",
+	summary: "Get the evacuation of one of an account's hosts",
+	description: describe(
+		"How far its last evacuation has got: each sandbox's state, where it went, and why one was skipped or failed.",
+		"`not_found` when it has had none.",
+		scope("account:read"),
+		ACCOUNT_HOSTS,
+	),
+	params: HostPath,
+	answer: { status: 200, description: "The evacuation.", schema: HostEvacuation },
+	errors: [...readErrors, "not_supported"],
+});
+
 export const removeAccountHost = defineRoute({
 	operationId: "removeAccountHost",
 	method: "DELETE",
@@ -2432,6 +2961,75 @@ export const removeAccountHost = defineRoute({
 	params: HostPath,
 	answer: { status: 200, description: "The host, revoked.", schema: Host },
 	errors: [...readErrors, "not_supported"],
+});
+
+export const listAccountPools = defineRoute({
+	operationId: "listAccountPools",
+	method: "GET",
+	path: "/pools",
+	tag: "account-hosts",
+	summary: "List an account's pools",
+	description: describe(
+		"The pools the account's own hosts are in, the default first made if there is none yet.",
+		scope("account:read"),
+		ACCOUNT_HOSTS,
+	),
+	query: AccountScopedQuery,
+	answer: { status: 200, description: "The pools.", schema: PoolList },
+	errors: ["invalid", "forbidden", "not_supported"],
+});
+
+export const createAccountPool = defineRoute({
+	operationId: "createAccountPool",
+	method: "POST",
+	path: "/pools",
+	tag: "account-hosts",
+	summary: "Make a pool of an account's hosts",
+	description: describe(
+		"An empty pool, for join tokens and moves to put the account's hosts in. `conflict` when the account has a pool",
+		"of that name.",
+		POOL_MOVE,
+		scope("account:admin"),
+		ACCOUNT_HOSTS,
+	),
+	body: CreateAccountPoolBody,
+	idempotent: true,
+	answer: { status: 201, description: "The pool.", schema: Pool },
+	errors: ["invalid", "forbidden", "conflict", "not_supported"],
+});
+
+export const updateAccountPool = defineRoute({
+	operationId: "updateAccountPool",
+	method: "PATCH",
+	path: "/pools/{poolId}",
+	tag: "account-hosts",
+	summary: "Change one of an account's pools",
+	description: describe(
+		"Renames it, or makes it the account's default pool. A name is looked for in the caller's own account (its",
+		"personal account, or an API key's).",
+		scope("account:admin"),
+		ACCOUNT_HOSTS,
+	),
+	params: PoolPath,
+	body: UpdatePoolBody,
+	answer: { status: 200, description: "The pool.", schema: Pool },
+	errors: [...changeErrors, "not_supported"],
+});
+
+export const deleteAccountPool = defineRoute({
+	operationId: "deleteAccountPool",
+	method: "DELETE",
+	path: "/pools/{poolId}",
+	tag: "account-hosts",
+	summary: "Delete one of an account's pools",
+	description: describe(
+		"Only an empty pool that isn't the default: `conflict` while a host is in it.",
+		scope("account:admin"),
+		ACCOUNT_HOSTS,
+	),
+	params: PoolPath,
+	answer: { status: 204, description: "Deleted." },
+	errors: [...changeErrors, "not_supported"],
 });
 
 // Bundles and bucket sources: what mounts are made from (experimental, behind the deployment's KANTEL_MOUNTS switch).
@@ -2507,7 +3105,8 @@ export const createBucketSource = defineRoute({
 	tag: "mounts",
 	summary: "Create a bucket source",
 	description: describe(
-		"A bucket the account's sandboxes may mount prefixes of (`mounts` on create), with the credentials that read it.",
+		"A bucket the account's sandboxes may mount prefixes or manifests of (`mounts` on create), with the credentials",
+		"that read it.",
 		"The credentials are kept encrypted and never shown again; only the host of a sandbox that mounts the bucket is",
 		"given them, and never the sandbox. Credentials need the deployment's secrets key (`not_supported` without one).",
 		scope("account:admin"),
@@ -2543,6 +3142,27 @@ export const getBucketSource = defineRoute({
 	errors: [...readErrors, "not_supported"],
 });
 
+export const setBucketSourceCredentials = defineRoute({
+	operationId: "setBucketSourceCredentials",
+	method: "PUT",
+	path: "/bucket-sources/{bucketSourceId}/credentials",
+	tag: "mounts",
+	summary: "Replace a bucket source's credentials",
+	description: describe(
+		"Replaces the credentials that read the bucket, such as a short-lived token before it expires: hosts take the",
+		"new ones the next time they ask for the source, which is within ten minutes, and from a minute before the old",
+		"ones' `expiresAt`. Files already read stay in the host's cache. Credentials already past their `expiresAt` are",
+		"`invalid`, and an access token is for a `gcs` source only. Needs the deployment's secrets key (`not_supported`",
+		"without one).",
+		scope("account:admin"),
+		MOUNTS,
+	),
+	params: BucketSourcePath,
+	body: SetBucketSourceCredentialsBody,
+	answer: { status: 200, description: "The bucket source.", schema: BucketSource },
+	errors: [...changeErrors, "not_supported"],
+});
+
 export const deleteBucketSource = defineRoute({
 	operationId: "deleteBucketSource",
 	method: "DELETE",
@@ -2572,8 +3192,8 @@ export const refreshSandboxMounts = defineRoute({
 		"deleted is gone. Call it after changing a bucket a sandbox mounts, such as publishing a new version of a skill,",
 		"before the sandbox uses it. A file already open keeps reading the version it opened. Each `listedAt` is when the",
 		"listing began. A listing that fails, or a sandbox that doesn't take it, is `unavailable`, naming the mount: the",
-		"mount carries on with what it showed before. A bundle at `path` is `invalid` (it never changes: mount another",
-		"digest), and a `path` with no mount `not_found`. A sandbox that is starting is waited for; one that is stopped",
+		"mount carries on with what it showed before. A bundle or manifest mount at `path` is `invalid` (it never changes:",
+		"mount another digest or manifest), and a `path` with no mount `not_found`. A sandbox that is starting is waited for; one that is stopped",
 		"or paused is `conflict`: resume it first. A sandbox with no bucket mounts answers no items.",
 		scope("sandboxes:write"),
 		MOUNTS,
@@ -2593,6 +3213,7 @@ export const mountRoutes = {
 	createBucketSource,
 	listBucketSources,
 	getBucketSource,
+	setBucketSourceCredentials,
 	deleteBucketSource,
 } as const;
 
@@ -2603,7 +3224,13 @@ export const accountHostRoutes = {
 	getAccountHostUsage,
 	updateAccountHost,
 	updateAccountHostAgent,
+	startAccountHostEvacuation,
+	getAccountHostEvacuation,
 	removeAccountHost,
+	listAccountPools,
+	createAccountPool,
+	updateAccountPool,
+	deleteAccountPool,
 } as const;
 
 /** Every compute-plane route, in the order the document and the SDK list them. */
@@ -2623,6 +3250,7 @@ export const computeRoutes = {
 	...eventRoutes,
 	...webhookRoutes,
 	...githubRunnerRoutes,
+	...stickyDiskRoutes,
 	...telemetryRoutes,
 	// Before the hosts' `/admin/hosts/{hostId}`, which would otherwise take `images` for a host's ID.
 	...baseImageRoutes,

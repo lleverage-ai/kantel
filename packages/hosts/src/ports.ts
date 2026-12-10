@@ -118,8 +118,11 @@ export interface PortRouter {
 		},
 	): Promise<{ url: string }>;
 	hide(sandboxId: string, port: number): Promise<void>;
-	/** Ends every port of a sandbox (deleted, stopped). */
-	forget(sandboxId: string): Promise<void>;
+	/**
+	 * Ends a sandbox's ports (deleted, booted again): every one, or every one but those in `keep`, which stay as they
+	 * are (their name, token and grantee), as a resume keeps the ports the compute API still lists.
+	 */
+	forget(sandboxId: string, keep?: readonly number[]): Promise<void>;
 	/** The answer for a request to a port's name; undefined when the request isn't for one. */
 	fetch(request: Request, client?: { readonly address?: string }): Promise<Response | undefined>;
 	/**
@@ -288,8 +291,11 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		hide(sandboxId, port) {
 			return store.removeExposures(sandboxId, port);
 		},
-		forget(sandboxId) {
-			return store.removeExposures(sandboxId);
+		async forget(sandboxId, keep) {
+			if (keep === undefined || keep.length === 0) return store.removeExposures(sandboxId);
+			for (const exposure of await store.exposuresOf(sandboxId)) {
+				if (!keep.includes(exposure.port)) await store.removeExposures(sandboxId, exposure.port);
+			}
 		},
 		async fetch(request, client) {
 			const url = new URL(request.url);

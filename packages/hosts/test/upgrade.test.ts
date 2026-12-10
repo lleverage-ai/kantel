@@ -7,7 +7,7 @@ import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { type ComputeApi, createComputeApi, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
-import { HOST_FEATURES, type HostFacts, type HostMessage } from "../src/protocol.ts";
+import { GUEST_FEATURES, HOST_FEATURES, type HostFacts, type HostMessage } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore, type PlacementRecord } from "../src/store.ts";
@@ -94,6 +94,15 @@ class Host {
 	upgradeAnswer?: "drop" | number;
 	/** `sandbox.create` makes the sandbox but its answer is dropped. */
 	dropCreateAnswer = false;
+	/** What a microVM made from a snapshot (`from`) starts with, by absolute path. */
+	snapshotFiles?: Held["files"];
+	/**
+	 * A microVM's guest agent from before `realTarget`: a create requiring `GUEST_FEATURES.extractRealTarget` is refused,
+	 * as kantel-host refuses it, and `sandbox.files.extract` goes through a link at or above its target.
+	 */
+	olderAgent = false;
+	/** A link put in the microVM as `sandbox.files.extract` starts, by what runs in a snapshot restored with its memory. */
+	linkOnExtract?: { readonly path: string; readonly target: string };
 	/** The next `sandbox.upgrade.thaw` is done, but answered only once this settles. */
 	holdThaw?: Promise<void>;
 	/** How long a file read takes to answer, in milliseconds, and the most answered at once so far. */
@@ -185,11 +194,16 @@ class Host {
 		const frozen = () => fail({ code: "conflict", message: `sandbox ${id} is being upgraded to a microVM` });
 		switch (message.method) {
 			case "sandbox.create": {
+				const required = Array.isArray(p.guestFeatures) ? p.guestFeatures : [];
+				if (this.olderAgent && required.includes(GUEST_FEATURES.extractRealTarget)) {
+					// Made, asked and deleted on the host: nothing of it is left, nothing was written into it.
+					return fail({ code: "unsupported", message: OLDER_GUEST });
+				}
 				const made: Held = {
 					tier: p.tier === "isolate" ? "isolate" : "microvm",
 					state: "running",
 					size: p.tier === "isolate" ? "isolate" : String(p.size || "default"),
-					files: new Map(),
+					files: new Map(p.from === undefined ? [] : (this.snapshotFiles ?? [])),
 				};
 				this.sandboxes.set(id, made);
 				if (this.dropCreateAnswer) return;
@@ -329,6 +343,20 @@ class Host {
 				return;
 			}
 			case "sandbox.files.list": {
+				if (sandbox?.tier === "microvm") {
+					// A directory's own entries, each as it is (a link a link).
+					const dir = key === "/" ? "" : key;
+					const entries = [...sandbox.files.entries()]
+						.filter(([name]) => name.startsWith(`${dir}/`) && !name.slice(dir.length + 1).includes("/"))
+						.map(([name, entry]) => ({
+							name: name.slice(dir.length + 1),
+							path: name,
+							type: entry.kind,
+							size: entry.data?.length ?? 0,
+							...(entry.target === undefined ? {} : { target: entry.target }),
+						}));
+					return answer({ entries });
+				}
 				const prefix = key === "" ? "" : `${key}/`;
 				const entries = [...(sandbox?.files.entries() ?? [])]
 					.filter(([name]) => name.startsWith(prefix) && !name.slice(prefix.length).includes("/"))
@@ -347,8 +375,28 @@ class Host {
 				const archive = sandbox?.files.get(String(p.archive))?.data;
 				if (sandbox === undefined || archive === undefined) return fail({ code: "not_found", message: "no archive" });
 				sandbox.files.delete(String(p.archive));
+				if (this.linkOnExtract !== undefined) {
+					sandbox.files.set(this.linkOnExtract.path, { kind: "symlink", target: this.linkOnExtract.target });
+				}
+				// A link at or above the target: refused when asked for a real one, else gone through, as the guest's
+				// extractor does.
+				let target = "";
+				for (const part of String(p.target)
+					.split("/")
+					.filter((each) => each !== "")) {
+					const at = `${target}/${part}`;
+					const there = sandbox.files.get(at);
+					if (there?.kind !== "symlink") {
+						target = at;
+						continue;
+					}
+					if (p.realTarget === true && !this.olderAgent) {
+						return fail({ code: "invalid", message: `${at} is a symbolic link; nothing is extracted through one` });
+					}
+					target = there.target ?? "";
+				}
 				for (const entry of readTar(archive)) {
-					const at = `${String(p.target)}/${entry.name.replace(/\/$/, "")}`;
+					const at = `${target}/${entry.name.replace(/\/$/, "")}`;
 					sandbox.files.set(
 						at,
 						entry.type === "5"
@@ -363,11 +411,18 @@ class Host {
 			case "sandbox.egress":
 			case "sandbox.env":
 				return answer({ ok: true });
+			case "snapshot.save":
+				if (sandbox === undefined) return fail({ code: "not_found", message: "no such sandbox" });
+				return answer({ id: String(p.snapshotId), sandboxId: id, sizeBytes: 0 });
 			default:
 				return fail({ code: "unsupported", message: `unknown method ${message.method}` });
 		}
 	}
 }
+
+/** What kantel-host answers an upgrade into a snapshot whose guest agent predates `realTarget`. */
+const OLDER_GUEST =
+	"the snapshot was saved with an older Kantel guest agent, which can't lay an isolate's files into it safely: save it again from a sandbox started afresh on a current host to upgrade into it";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
 const closers: (() => Promise<void> | void)[] = [];
@@ -524,6 +579,7 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		expect(isolates.calls.find((call) => call.method === "sandbox.delete")?.params).toEqual({
 			sandboxId: sandbox.id,
 			keepSnapshots: true,
+			tier: "isolate",
 		});
 		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "microvm", hostId: vms.hostId });
 		const event = (await root.listEvents({ sandboxId: sandbox.id })).items.find(
@@ -533,6 +589,24 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		// Its commands go to the microVM now.
 		await root.runCommand(sandbox.id, { command: "ls" });
 		expect(vms.calls.filter((call) => call.method === "sandbox.exec")).toHaveLength(2);
+	});
+
+	it("is refused on a placement a lost host's fence holds, leaving the fence its loss needs", async () => {
+		const both = factsOf(BOTH, [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateUpgrade]);
+		const store = createMemoryHostStore();
+		const { root, service, hosts } = await setup([{ name: "both", facts: both }], { store });
+		const [host] = hosts;
+		if (host === undefined) throw new Error("no host");
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		// A loss pass on another replica, which had the host lost, fenced it just before the upgrade reached its placement.
+		await store.updatePlacement(sandbox.id, (latest) => ({ ...latest, state: "lost", fenced: Date.now() }));
+		const refused = await failure(root.upgradeSandbox(sandbox.id, {}));
+		expect(refused.status).toBeGreaterThanOrEqual(400);
+		expect(host.methods()).not.toContain("sandbox.upgrade");
+		const placement = await service.sandboxes.placement(sandbox.id);
+		expect(placement).toMatchObject({ tier: "isolate", hostId: host.hostId });
+		expect(placement?.fenced).toBeTypeOf("number");
+		expect(placement?.upgrade).toBeUndefined();
 	});
 
 	it("leaves the isolate where and as it was when its own host has no room and no other can take it", async () => {
@@ -828,6 +902,12 @@ describe("an upgrade whose answer is lost, or whose isolate is busy", () => {
 		expect(upgraded).toMatchObject({ type: "microvm", hostId: vms.hostId });
 		expect(isolates.sandboxes.has(sandbox.id)).toBe(true);
 		expect((await service.sandboxes.placement(sandbox.id))?.cleanup).toMatchObject({ hostId: isolates.hostId });
+		// Its host holds the isolate still: drained, it isn't moved to another pool.
+		expect(await service.holds(isolates.hostId)).toBe(true);
+		await root.createPool({ name: "elsewhere" });
+		await root.updateHost(isolates.hostId, { draining: true });
+		expect((await failure(root.updateHost(isolates.hostId, { pool: "elsewhere" }))).code).toBe("conflict");
+		await root.updateHost(isolates.hostId, { draining: false });
 		// It comes back, still holding the isolate: welcomed, then on its heartbeat the isolate goes.
 		isolates.refuseMethod = undefined;
 		await isolates.connect();
@@ -837,7 +917,7 @@ describe("an upgrade whose answer is lost, or whose isolate is busy", () => {
 		}
 		expect(isolates.sandboxes.has(sandbox.id)).toBe(false);
 		const deletes = isolates.calls.filter((call) => call.method === "sandbox.delete");
-		expect(deletes.at(-1)?.params).toEqual({ sandboxId: sandbox.id, keepSnapshots: true });
+		expect(deletes.at(-1)?.params).toEqual({ sandboxId: sandbox.id, keepSnapshots: true, tier: "isolate" });
 		for (
 			let tries = 0;
 			tries < 100 && (await service.sandboxes.placement(sandbox.id))?.cleanup !== undefined;
@@ -847,6 +927,58 @@ describe("an upgrade whose answer is lost, or whose isolate is busy", () => {
 		}
 		expect((await service.sandboxes.placement(sandbox.id))?.cleanup).toBeUndefined();
 		expect((await service.sandboxes.placement(sandbox.id))?.hostId).toBe(vms.hostId);
+	});
+
+	it("keeps the isolate still to delete holding its host when the upgraded sandbox is deleted, until it is gone", async () => {
+		const store = createMemoryHostStore();
+		const { root, service, hosts } = await setup(
+			[
+				{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+				{ name: "vms", facts: factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]) },
+			],
+			{ store },
+		);
+		const [isolates, vms] = hosts;
+		if (isolates === undefined || vms === undefined) throw new Error("no hosts");
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		isolates.refuseMethod = (method) =>
+			method === "sandbox.delete" ? { code: "unavailable", message: "disk busy" } : undefined;
+		await root.upgradeSandbox(sandbox.id, {});
+		// The upgraded sandbox goes: its microVM on the other host, its record here; the isolate left stays owed.
+		await root.deleteSandbox(sandbox.id);
+		for (let tries = 0; tries < 100 && vms.sandboxes.has(sandbox.id); tries++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		expect(vms.sandboxes.has(sandbox.id)).toBe(false);
+		expect(isolates.sandboxes.has(sandbox.id)).toBe(true);
+		expect(await store.getPlacement(sandbox.id)).toMatchObject({
+			hostId: isolates.hostId,
+			cleanup: { hostId: isolates.hostId },
+		});
+		expect(await service.holds(isolates.hostId)).toBe(true);
+		expect(await service.holds(vms.hostId)).toBe(false);
+		// Another gateway (or this one restarted) over the same records finds it too.
+		const other = createHostsService({ store, publicUrl: "https://kantel.test" });
+		closers.push(() => other.close());
+		expect(await other.holds(isolates.hostId)).toBe(true);
+		await root.createPool({ name: "elsewhere" });
+		await root.updateHost(isolates.hostId, { draining: true });
+		expect((await failure(root.updateHost(isolates.hostId, { pool: "elsewhere" }))).code).toBe("conflict");
+
+		// Its host back, on the other gateway (which owes it nothing of its own), the isolate goes, and with it the
+		// record: the host may move.
+		const back = new Host(other, isolates.hostId, isolates.facts);
+		for (const [id, held] of isolates.sandboxes) back.sandboxes.set(id, held);
+		await back.connect();
+		back.heartbeat();
+		for (let tries = 0; tries < 100 && (await store.getPlacement(sandbox.id)) !== undefined; tries++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		expect(back.sandboxes.has(sandbox.id)).toBe(false);
+		expect(back.methods()).toContain("sandbox.delete");
+		expect(await store.getPlacement(sandbox.id)).toBeUndefined();
+		expect(await service.holds(isolates.hostId)).toBe(false);
+		expect((await root.updateHost(isolates.hostId, { pool: "elsewhere" })).state).toBe("draining");
 	});
 
 	it("counts the bytes it moves as it reads them, not as they were listed", async () => {
@@ -1203,5 +1335,472 @@ describe("a host's report racing an upgrade's handover", () => {
 		await hello;
 		const placement = await service.sandboxes.placement(sandbox.id);
 		expect(placement).toEqual(handedOver);
+	});
+});
+
+describe("upgrading an isolate into a snapshot on kantel-host hosts", () => {
+	/** A saved microVM snapshot in the isolate's account, its bytes on `hostId` as `snap_project`. */
+	async function savedOn(api: ComputeApi, accountId: string, hostId: string) {
+		await api.store.snapshots.put({
+			id: "snap_project",
+			accountId,
+			kind: "saved",
+			name: "project",
+			sandboxType: "microvm",
+			state: "ready",
+			memory: false,
+			size: "default",
+			createdAt: 1,
+			ref: `${hostId}/snap_project`,
+		});
+	}
+	const both = (more: readonly string[] = []) =>
+		factsOf(BOTH, [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateUpgrade, ...more]);
+
+	it("is done by the isolate's own host from the snapshot there, when it says it can", async () => {
+		const { root, api, service, hosts } = await setup([
+			{ name: "both", facts: both([HOST_FEATURES.isolateUpgradeFrom]) },
+		]);
+		const [host] = hosts;
+		if (host === undefined) throw new Error("no host");
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		await savedOn(api, sandbox.accountId, host.hostId);
+		const upgraded = await root.upgradeSandbox(sandbox.id, { from: "project" });
+		expect(upgraded).toMatchObject({
+			type: "microvm",
+			hostId: host.hostId,
+			upgradedFrom: { snapshotId: "snap_project" },
+		});
+		const sent = host.calls.find((call) => call.method === "sandbox.upgrade")?.params;
+		expect(sent).toMatchObject({
+			sandboxId: sandbox.id,
+			tier: "microvm",
+			from: "snap_project",
+			guestFeatures: [GUEST_FEATURES.extractRealTarget],
+		});
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "microvm", hostId: host.hostId });
+	});
+
+	it("is refused, the isolate kept, when its own host holds the snapshot but can't upgrade into one", async () => {
+		const { root, api, service, hosts } = await setup([
+			{ name: "both", facts: both() },
+			{ name: "vms", facts: factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]) },
+		]);
+		const [host, vms] = hosts;
+		if (host === undefined || vms === undefined) throw new Error("no hosts");
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		await savedOn(api, sandbox.accountId, host.hostId);
+		const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(refused.status).toBe(501);
+		expect(refused.message).toContain("can't make a microVM from a snapshot in an upgrade");
+		expect(host.methods()).not.toContain("sandbox.upgrade");
+		expect(vms.methods()).not.toContain("sandbox.create");
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "isolate", hostId: host.hostId });
+		expect((await root.getSandbox(sandbox.id)).type).toBe("isolate");
+	});
+
+	it("never moves to another host when the isolate's own host, holding the snapshot, has no room", async () => {
+		const { root, api, hosts } = await setup([
+			{ name: "both", facts: both([HOST_FEATURES.isolateUpgradeFrom]) },
+			{ name: "vms", facts: factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]) },
+		]);
+		const [host, vms] = hosts;
+		if (host === undefined || vms === undefined) throw new Error("no hosts");
+		host.refuseUpgrade = { code: "capacity", message: "no room for the microVM" };
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		await savedOn(api, sandbox.accountId, host.hostId);
+		const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(refused.status).toBe(429);
+		expect(vms.methods()).not.toContain("sandbox.create");
+		expect(host.sandboxes.get(sandbox.id)?.tier).toBe("isolate");
+	});
+
+	it("moves the files to the snapshot's host, and only that one, when another host holds it", async () => {
+		const vmFacts = factsOf(
+			["microvm"],
+			[HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, HOST_FEATURES.guestFeatures],
+		);
+		const { root, api, service, hosts } = await setup([
+			{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+			{ name: "vms", facts: vmFacts },
+			{ name: "holder", facts: vmFacts },
+		]);
+		const [isolates, vms, holder] = hosts;
+		if (isolates === undefined || vms === undefined || holder === undefined) throw new Error("no hosts");
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		isolates.sandboxes.get(sandbox.id)?.files.set("notes.md", { kind: "file", data: enc("# notes\n") });
+		await savedOn(api, sandbox.accountId, holder.hostId);
+		const upgraded = await root.upgradeSandbox(sandbox.id, { from: "snap_project" });
+		expect(upgraded).toMatchObject({ type: "microvm", hostId: holder.hostId });
+		expect(holder.calls.find((call) => call.method === "sandbox.create")?.params).toMatchObject({
+			sandboxId: sandbox.id,
+			tier: "microvm",
+			from: "snap_project",
+			guestFeatures: [GUEST_FEATURES.extractRealTarget],
+		});
+		expect(vms.methods()).not.toContain("sandbox.create");
+		expect(text(holder.sandboxes.get(sandbox.id)?.files.get("/home/user/workspace/notes.md")?.data)).toBe("# notes\n");
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "microvm", hostId: holder.hostId });
+	});
+
+	/** An isolate with `notes.md`, and a host holding `snap_project` whose microVM starts with `files`. */
+	async function movingInto(files: Held["files"], olderAgent = false) {
+		const vmFacts = factsOf(
+			["microvm"],
+			[HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, HOST_FEATURES.guestFeatures],
+		);
+		const made = await setup([
+			{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+			{ name: "holder", facts: vmFacts },
+		]);
+		const [isolates, holder] = made.hosts;
+		if (isolates === undefined || holder === undefined) throw new Error("no hosts");
+		holder.snapshotFiles = files;
+		holder.olderAgent = olderAgent;
+		const sandbox = await made.root.createSandbox({ type: "isolate", wait: true });
+		isolates.sandboxes.get(sandbox.id)?.files.set("notes.md", { kind: "file", data: enc("# notes\n") });
+		await savedOn(made.api, sandbox.accountId, holder.hostId);
+		return { ...made, isolates, holder, sandbox };
+	}
+	type HeldFile = Held["files"] extends Map<string, infer V> ? V : never;
+	const dir = { kind: "dir" } as const;
+	const theirs = { kind: "file", data: enc("theirs\n") } as const;
+
+	for (const [where, linked, files, outside] of [
+		[
+			"at /home/user/workspace",
+			"/home/user/workspace",
+			[
+				["/home", dir],
+				["/home/user", dir],
+				["/home/user/workspace", { kind: "symlink", target: "/opt/project" }],
+				["/opt", dir],
+				["/opt/project", dir],
+				["/opt/project/notes.md", theirs],
+			],
+			"/opt/project/notes.md",
+		],
+		[
+			"above it",
+			"/home/user",
+			[
+				["/home", dir],
+				["/home/user", { kind: "symlink", target: "/srv/user" }],
+				["/srv", dir],
+				["/srv/user", dir],
+				["/srv/user/workspace", dir],
+				["/srv/user/workspace/notes.md", theirs],
+			],
+			"/srv/user/workspace/notes.md",
+		],
+	] as const) {
+		it(`refuses a snapshot with a link ${where} in its guest agent's extraction, the isolate kept`, async () => {
+			const { root, service, isolates, holder, sandbox } = await movingInto(new Map<string, HeldFile>(files));
+			const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+			expect(refused.status).toBe(400);
+			expect(refused.message).toContain(`${linked} is a symbolic link; nothing is extracted through one`);
+			expect(holder.calls.find((call) => call.method === "sandbox.files.extract")?.params).toMatchObject({
+				realTarget: true,
+			});
+			expect(holder.methods()).not.toContain("sandbox.files.list");
+			expect(holder.methods()).not.toContain("sandbox.exec");
+			expect(holder.sandboxes.has(sandbox.id)).toBe(false);
+			expect(text(holder.snapshotFiles?.get(outside)?.data)).toBe("theirs\n");
+			expect(isolates.frozen.size).toBe(0);
+			expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({
+				tier: "isolate",
+				hostId: isolates.hostId,
+			});
+			expect((await root.getSandbox(sandbox.id)).type).toBe("isolate");
+			expect(text(isolates.sandboxes.get(sandbox.id)?.files.get("notes.md")?.data)).toBe("# notes\n");
+		});
+
+		it(`refuses a snapshot with a link ${where} whose guest agent is older before anything is written, the isolate kept`, async () => {
+			const { root, service, isolates, holder, sandbox } = await movingInto(new Map<string, HeldFile>(files), true);
+			const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+			expect(refused.status).toBe(501);
+			expect(refused.message).toContain(OLDER_GUEST);
+			expect(holder.methods()).toContain("sandbox.create");
+			expect(holder.methods()).not.toContain("sandbox.files.write");
+			expect(holder.methods()).not.toContain("sandbox.files.extract");
+			expect(holder.sandboxes.has(sandbox.id)).toBe(false);
+			expect(text(holder.snapshotFiles?.get(outside)?.data)).toBe("theirs\n");
+			expect(isolates.frozen.size).toBe(0);
+			expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({
+				tier: "isolate",
+				hostId: isolates.hostId,
+			});
+			expect((await root.getSandbox(sandbox.id)).type).toBe("isolate");
+		});
+	}
+
+	for (const olderAgent of [false, true]) {
+		it(`refuses a link put at /home/user/workspace as the files go in, the isolate kept${olderAgent ? ", its guest agent older" : ""}`, async () => {
+			const { root, service, isolates, holder, sandbox } = await movingInto(
+				new Map<string, HeldFile>([
+					["/home", dir],
+					["/home/user", dir],
+					["/home/user/workspace", dir],
+					["/opt", dir],
+					["/opt/project", dir],
+				]),
+				olderAgent,
+			);
+			holder.linkOnExtract = { path: "/home/user/workspace", target: "/opt/project" };
+			const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+			if (olderAgent) {
+				// Never asked to extract: refused before anything is written, so nothing can go through a link.
+				expect(refused.status).toBe(501);
+				expect(refused.message).toContain(OLDER_GUEST);
+				expect(holder.methods()).not.toContain("sandbox.files.extract");
+			} else {
+				expect(refused.status).toBe(400);
+				expect(refused.message).toContain("/home/user/workspace is a symbolic link");
+			}
+			expect(holder.sandboxes.has(sandbox.id)).toBe(false);
+			expect(holder.methods()).not.toContain("sandbox.exec");
+			expect(isolates.frozen.size).toBe(0);
+			expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({
+				tier: "isolate",
+				hostId: isolates.hostId,
+			});
+			expect(text(isolates.sandboxes.get(sandbox.id)?.files.get("notes.md")?.data)).toBe("# notes\n");
+		});
+	}
+
+	it("is refused before the isolate is held when the snapshot's host can't check its guest agent", async () => {
+		const { root, api, service, hosts } = await setup([
+			{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+			{ name: "holder", facts: factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]) },
+		]);
+		const [isolates, holder] = hosts;
+		if (isolates === undefined || holder === undefined) throw new Error("no hosts");
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		await savedOn(api, sandbox.accountId, holder.hostId);
+		const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(refused.status).toBe(501);
+		expect(refused.message).toContain(
+			"The snapshot's host can't check its guest agent before an upgrade's files go in",
+		);
+		expect(isolates.methods()).not.toContain("sandbox.upgrade.freeze");
+		expect(holder.methods()).not.toContain("sandbox.create");
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "isolate", hostId: isolates.hostId });
+	});
+
+	it("is refused, the isolate kept where it is, when its own host finds the snapshot's guest agent older", async () => {
+		const { root, api, service, hosts } = await setup([
+			{ name: "both", facts: both([HOST_FEATURES.isolateUpgradeFrom]) },
+			{
+				name: "vms",
+				facts: factsOf(
+					["microvm"],
+					[HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, HOST_FEATURES.guestFeatures],
+				),
+			},
+		]);
+		const [host, vms] = hosts;
+		if (host === undefined || vms === undefined) throw new Error("no hosts");
+		host.refuseUpgrade = { code: "unsupported", message: OLDER_GUEST };
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		await savedOn(api, sandbox.accountId, host.hostId);
+		const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(refused.status).toBe(501);
+		expect(refused.message).toContain(OLDER_GUEST);
+		expect(vms.methods()).not.toContain("sandbox.create");
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "isolate", hostId: host.hostId });
+		expect((await root.getSandbox(sandbox.id)).type).toBe("isolate");
+	});
+
+	it("lays the files over a real /home/user/workspace the snapshot has, asking its host for a real target", async () => {
+		const { root, holder, sandbox } = await movingInto(
+			new Map<string, HeldFile>([
+				["/home", dir],
+				["/home/user", dir],
+				["/home/user/workspace", dir],
+				["/home/user/workspace/package.json", { kind: "file", data: enc("{}\n") }],
+			]),
+		);
+		expect(await root.upgradeSandbox(sandbox.id, { from: "project" })).toMatchObject({ type: "microvm" });
+		const files = holder.sandboxes.get(sandbox.id)?.files;
+		expect(text(files?.get("/home/user/workspace/notes.md")?.data)).toBe("# notes\n");
+		expect(text(files?.get("/home/user/workspace/package.json")?.data)).toBe("{}\n");
+		expect(holder.calls.find((call) => call.method === "sandbox.files.extract")?.params).toMatchObject({
+			target: "/home/user/workspace",
+			realTarget: true,
+		});
+	});
+
+	it("is refused before anything is sent when the snapshot's host is not one the sandbox may use", async () => {
+		const vmFacts = factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]);
+		const { root, api, service, hosts } = await setup([
+			{
+				name: "isolates",
+				facts: {
+					...factsOf(BOTH, [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]),
+					labels: { site: "home" },
+				},
+			},
+			{ name: "holder", facts: vmFacts },
+		]);
+		const [isolates, holder] = hosts;
+		if (isolates === undefined || holder === undefined) throw new Error("no hosts");
+		const sandbox = await root.createSandbox({ type: "isolate", hostLabels: { site: "home" }, wait: true });
+		// Held in the sandbox's pool, by a host outside its labels.
+		await savedOn(api, sandbox.accountId, holder.hostId);
+		const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(refused.status).toBe(503);
+		expect(refused.message).toContain("on a host this sandbox can't use now");
+		// Held by a host Kantel doesn't know: its pool can't be told, refused as a create naming a pool is.
+		await savedOn(api, sandbox.accountId, "hst_elsewhere");
+		const unknown = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(unknown.status).toBe(503);
+		expect(unknown.message).toContain("The snapshot's pool can't be told");
+		expect(isolates.methods()).not.toContain("sandbox.upgrade.freeze");
+		expect(holder.methods()).not.toContain("sandbox.create");
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "isolate", hostId: isolates.hostId });
+	});
+
+	it("is refused before anything is sent when the snapshot's host is in another pool, as a create naming the sandbox's is", async () => {
+		const vmFacts = factsOf(
+			["microvm"],
+			[HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, HOST_FEATURES.guestFeatures],
+		);
+		const { root, api, service, hosts } = await setup([
+			{ name: "isolates", facts: factsOf(BOTH, [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+			{ name: "holder", facts: vmFacts },
+		]);
+		const [isolates, holder] = hosts;
+		if (isolates === undefined || holder === undefined) throw new Error("no hosts");
+		await root.createPool({ name: "ci" });
+		await root.updateHost(holder.hostId, { draining: true });
+		await root.updateHost(holder.hostId, { pool: "ci" });
+		await root.updateHost(holder.hostId, { draining: false });
+		const sandbox = await root.createSandbox({ type: "isolate", wait: true });
+		await savedOn(api, sandbox.accountId, holder.hostId);
+		const created = await failure(root.createSandbox({ from: "project", pool: "default" }));
+		const refused = await failure(root.upgradeSandbox(sandbox.id, { from: "project" }));
+		expect(refused.status).toBe(503);
+		expect(refused.message).toBe(created.message);
+		expect(refused.message).toContain("The snapshot is in pool ci, not default");
+		expect(isolates.methods()).not.toContain("sandbox.upgrade.freeze");
+		expect(holder.methods()).not.toContain("sandbox.create");
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ tier: "isolate", hostId: isolates.hostId });
+	});
+});
+
+describe("whether a host holds a sandbox, as an upgrade hands over", () => {
+	it("finds the upgrade's microVM on its target, and its isolate on its source, whenever the handover lands", async () => {
+		const upgrading: PlacementRecord = {
+			sandboxId: "sbx_up",
+			hostId: "host_isolates",
+			tier: "isolate",
+			size: "default",
+			vcpus: 0,
+			memoryMiB: 512,
+			diskGiB: 1,
+			state: "running",
+			createdAt: 1,
+			updatedAt: 1,
+			upgrade: { operationId: "op1", target: "host_vms", phase: "copy" },
+		};
+		const handOver = (store: HostStore) =>
+			store.updatePlacement("sbx_up", ({ upgrade: _done, ...rest }) => ({
+				...rest,
+				hostId: "host_vms",
+				tier: "microvm",
+				cleanup: { hostId: "host_isolates", operationId: "op1" },
+			}));
+		for (const host of ["host_vms", "host_isolates"]) {
+			for (const when of ["before the read", "after the read"]) {
+				const store = createMemoryHostStore();
+				await store.putPlacement(upgrading);
+				const occupying = store.occupying.bind(store);
+				const watched: HostStore = {
+					...store,
+					occupying: async (hostId) => {
+						if (when === "before the read") await handOver(store);
+						const read = await occupying(hostId);
+						if (when === "after the read") await handOver(store);
+						return read;
+					},
+				};
+				const service = createHostsService({ store: watched, publicUrl: "https://kantel.test" });
+				closers.push(() => service.close());
+				expect(await service.holds(host), `${host}, handed over ${when}`).toBe(true);
+			}
+		}
+	});
+});
+
+describe("a fork from an upgraded sandbox's snapshot, its host since moved to another pool", () => {
+	const twoHosts = [
+		{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+		{
+			name: "vms",
+			facts: factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract, HOST_FEATURES.fileStreams]),
+		},
+	];
+
+	it("is refused, or kept to the snapshot's pool, never recorded in one pool while it runs in another", async () => {
+		const { root, service, hosts } = await setup(twoHosts);
+		const [isolates, vms] = hosts;
+		if (isolates === undefined || vms === undefined) throw new Error("no hosts");
+		// An isolate, its snapshot on its host, then upgraded to a microVM on the other: the first host is left empty,
+		// holding the snapshot.
+		const source = await root.createSandbox({ type: "isolate", wait: true });
+		expect(isolates.sandboxes.has(source.id)).toBe(true);
+		const snapshot = await root.takeSnapshot(source.id, {});
+		await root.upgradeSandbox(source.id, {});
+		expect(vms.sandboxes.has(source.id)).toBe(true);
+		expect(isolates.sandboxes.size).toBe(0);
+		const pool = snapshot.poolId;
+		expect(pool).toBeDefined();
+		const other = await root.createPool({ name: "b" });
+		const move = async (to: string) => {
+			await root.updateHost(isolates.hostId, { draining: true });
+			await root.updateHost(isolates.hostId, { pool: to });
+			await root.updateHost(isolates.hostId, { draining: false });
+		};
+
+		// Moved before the fork is asked for: refused, saying both pools, nothing made.
+		await move(other.id);
+		const refused = await failure(root.forkSandbox(source.id, { snapshotId: snapshot.id }));
+		expect(refused.code).toBe("unavailable");
+		expect(refused.message).toContain("and the host holding it is in pool b now");
+		expect(isolates.sandboxes.size).toBe(0);
+
+		// Moved after the fork read the snapshot's host, before its host admits it: the registry's admission refuses it,
+		// so it isn't made there, and it isn't recorded as running.
+		await move(pool ?? "");
+		const create = service.sandboxes.create.bind(service.sandboxes);
+		let racing = true;
+		service.sandboxes.create = async (input) => {
+			if (racing && input.from !== undefined) {
+				racing = false;
+				await move(other.id);
+			}
+			return create(input);
+		};
+		const [fork] = (await root.forkSandbox(source.id, { snapshotId: snapshot.id, wait: true })).items ?? [];
+		expect(racing).toBe(false);
+		expect(fork?.state).toBe("error");
+		expect(fork?.poolId).toBe(pool);
+		expect(isolates.sandboxes.size).toBe(0);
+		expect(await service.sandboxes.placement(fork?.id ?? "")).toBeUndefined();
+
+		// A live fork, on its source's host, is admitted only in the pool it is kept to, and not while that host drains:
+		// nothing is asked of the host, and nothing is placed.
+		const before = vms.methods().length;
+		await expect(service.sandboxes.fork(source.id, { newId: "sbx_otherpool", poolId: other.id })).rejects.toMatchObject(
+			{ code: "unavailable", details: { reason: "host_unavailable" } },
+		);
+		await root.updateHost(vms.hostId, { draining: true });
+		await expect(service.sandboxes.fork(source.id, { newId: "sbx_drained", poolId: pool })).rejects.toMatchObject({
+			code: "unavailable",
+			details: { reason: "host_unavailable" },
+		});
+		expect(vms.methods().length).toBe(before);
+		expect(await service.sandboxes.placement("sbx_otherpool")).toBeUndefined();
+		expect(await service.sandboxes.placement("sbx_drained")).toBeUndefined();
 	});
 });

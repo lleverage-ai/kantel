@@ -41,11 +41,13 @@ import {
 } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
+	type AnyOf,
 	type ComputeStore,
 	createMemoryStore,
 	fenceClosedAccounts,
 	joinTokenSpender,
 	type StoredCommand,
+	type StoredSandbox,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
@@ -241,6 +243,141 @@ describe("sandboxes", () => {
 		expect(await tom.readFile(sandbox.id, { path: "a.txt", length: 3 })).toMatchObject({ content: "aaa", offset: 0 });
 		expect(await tom.readFile(sandbox.id, { path: "a.txt" })).not.toHaveProperty("offset");
 		expect((await failure(tom.readFile(sandbox.id, { path: "a.txt", length: 1024 * 1024 + 1 }))).code).toBe("invalid");
+	});
+
+	it("reads a command's output past 1 MiB from its sandbox, and from its record where the sandbox keeps none", async () => {
+		const stub = createStubBackend();
+		const kept = new TextEncoder().encode("x".repeat(3 * MiB));
+		const asked: { commandId: string; stream: string; offset: number; length: number }[] = [];
+		let keeps = true;
+		const backend: SandboxBackend = {
+			...stub,
+			exec: async (id, request) =>
+				request.command === "big"
+					? { exitCode: 0, stdout: "x".repeat(MiB + 10), stderr: "", timedOut: false }
+					: stub.exec(id, request),
+			commandOutput: async (_id, commandId, stream, range) => {
+				if (!keeps) throw new KantelError("not_supported", "This sandbox's host keeps no command output");
+				asked.push({ commandId, stream, ...range });
+				const offset = Math.min(range.offset, kept.byteLength);
+				return {
+					bytes: kept.subarray(offset, offset + range.length),
+					offset,
+					size: kept.byteLength,
+					ended: true,
+					truncated: false,
+					limit: 64 * MiB,
+				};
+			},
+		};
+		const { api, tom } = setup(backend);
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const big = await tom.runCommand(sandbox.id, { command: "big" });
+		expect(big).toMatchObject({ truncated: true });
+		expect(big.stdout.length).toBe(MiB);
+
+		// Past its record's 1 MiB, from its sandbox.
+		const part = await tom.readCommandOutput(sandbox.id, big.id, { offset: 2 * MiB, length: 5, encoding: "base64" });
+		expect(part).toMatchObject({ commandId: big.id, stream: "stdout", offset: 2 * MiB, size: 3 * MiB, ended: true });
+		expect(part).toMatchObject({ truncated: false, limit: 64 * MiB, encoding: "base64" });
+		expect(atob(part.content)).toBe("xxxxx");
+		expect(asked).toEqual([{ commandId: big.id, stream: "stdout", offset: 2 * MiB, length: 5 }]);
+		// No length is a read's most, 1 MiB.
+		expect((await tom.readCommandOutput(sandbox.id, big.id, { stream: "stderr" })).content.length).toBe(MiB);
+		expect(asked.at(-1)).toMatchObject({ stream: "stderr", offset: 0, length: MiB });
+
+		// A sandbox that keeps none (an older kantel-host): its record's first 1 MiB, cut.
+		keeps = false;
+		const recorded = await tom.readCommandOutput(sandbox.id, big.id, { offset: MiB - 2 });
+		expect(recorded).toMatchObject({
+			content: "xx",
+			offset: MiB - 2,
+			size: MiB,
+			ended: true,
+			truncated: true,
+			limit: MiB,
+		});
+		expect(await tom.readCommandOutput(sandbox.id, big.id, { stream: "stderr" })).toMatchObject({
+			content: "",
+			size: 0,
+			truncated: false,
+		});
+
+		// Running, the sandbox answers even for one its record holds whole, so a reader's offsets are always its bytes.
+		keeps = true;
+		const small = await tom.runCommand(sandbox.id, { command: "echo small" });
+		asked.length = 0;
+		await tom.readCommandOutput(sandbox.id, small.id);
+		expect(asked).toHaveLength(1);
+		// Killed: its record may lack what it wrote as it was killed, so a stopped sandbox doesn't answer from it.
+		const held = await tom.runCommand(sandbox.id, { command: "sleep 600", detached: true });
+		await tom.killCommand(sandbox.id, held.id);
+		// Stopped: one its record holds whole is read from there; one cut, or killed, needs the sandbox running.
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		expect((await failure(tom.readCommandOutput(sandbox.id, held.id))).code).toBe("conflict");
+		expect(await tom.readCommandOutput(sandbox.id, small.id)).toMatchObject({ content: "small\n", ended: true });
+		const stopped = await failure(tom.readCommandOutput(sandbox.id, big.id, { offset: 2 * MiB }));
+		expect(stopped.code).toBe("conflict");
+		expect(stopped.details).toMatchObject({ code: "sandbox_stopped" });
+		expect((await failure(tom.readCommandOutput(sandbox.id, "cmd_none"))).code).toBe("not_found");
+		// A record with U+FFFD may stand for bytes that weren't UTF-8: it doesn't answer for the sandbox's own.
+		await api.store.commands.update(small.id, (command) => ({ ...command, stdout: "\uFFFDsmall\n" }));
+		expect((await failure(tom.readCommandOutput(sandbox.id, small.id))).code).toBe("conflict");
+	});
+
+	it("writes a file in parts through a backend that takes them, and refuses where none does", async () => {
+		// The stub keeps files in the gateway's memory and takes no parts; a host's guest stages and checks them
+		// (apps/host/internal/guest/parts.go). This one records what the service asks of it.
+		const asked: unknown[][] = [];
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			async writeFilePart(_sandboxId, path, upload, offset, body) {
+				const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+				asked.push(["part", path, upload, offset, new TextDecoder().decode(bytes)]);
+				return { size: bytes.byteLength };
+			},
+			async completeFileParts(_sandboxId, path, upload, size, sha256, mode) {
+				asked.push(["complete", path, upload, size, sha256, mode]);
+				return { name: "f.bin", path, kind: "file", size, modifiedAt: 1 };
+			},
+			async abortFileParts(_sandboxId, path, upload) {
+				asked.push(["abort", path, upload]);
+			},
+		};
+		const { tom } = setup(backend);
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const content = new TextEncoder().encode("the first part");
+		const query = { path: "big/f.bin", upload: "upload-one", offset: 30 };
+		expect(await tom.writeFilePart(sandbox.id, content, query)).toEqual({
+			path: "/home/user/big/f.bin",
+			upload: "upload-one",
+			offset: 30,
+			size: 14,
+		});
+		const sha256 = "AB".repeat(32);
+		const done = { path: "big/f.bin", upload: "upload-one", size: 44, sha256, mode: "0640" };
+		expect(await tom.completeFileParts(sandbox.id, done)).toMatchObject({ path: "/home/user/big/f.bin", size: 44 });
+		await tom.abortFileParts(sandbox.id, { path: "/tmp/x", upload: "upload-two" });
+		expect(asked).toEqual([
+			["part", "/home/user/big/f.bin", "upload-one", 30, "the first part"],
+			["complete", "/home/user/big/f.bin", "upload-one", 44, "ab".repeat(32), 0o640],
+			["abort", "/tmp/x", "upload-two"],
+		]);
+
+		// No permissions at all is refused rather than read as none given; past the largest file, refused.
+		expect((await failure(tom.completeFileParts(sandbox.id, { ...done, mode: "0000" }))).code).toBe("invalid");
+		const past = { ...query, offset: 64 * 1024 * MiB - 2 };
+		expect((await failure(tom.writeFilePart(sandbox.id, content, past))).code).toBe("invalid");
+		expect(asked).toHaveLength(3);
+
+		// An isolate, and a deployment whose backend takes no parts (the stub's stand-ins): not_supported.
+		const isolate = await tom.createSandbox({ wait: true });
+		expect((await failure(tom.writeFilePart(isolate.id, content, query))).code).toBe("not_supported");
+		const plain = setup().tom;
+		const standIn = await plain.createSandbox({ type: "microvm", wait: true });
+		expect((await failure(plain.writeFilePart(standIn.id, content, query))).code).toBe("not_supported");
+		expect((await failure(plain.completeFileParts(standIn.id, done))).code).toBe("not_supported");
 	});
 
 	it("runs a detached command in the background and records how it ended", async () => {
@@ -1286,10 +1423,41 @@ describe("sandboxes", () => {
 		const [opened] = (await opener.forkSandbox(source.id, { wait: true })).items;
 		expect((await tom.listPorts(opened?.id ?? "")).items.map((port) => port.port).sort()).toEqual([3000, 8080]);
 
-		// A stopped sandbox has no exposed ports (they end when it stops), so a fork of one has none either.
+		// A stopped sandbox keeps its exposed ports, so a fork of one gets them too.
 		await tom.stopSandbox(source.id, { wait: true });
 		const [fromStopped] = (await tom.forkSandbox(source.id, { wait: true })).items;
-		expect((await tom.listPorts(fromStopped?.id ?? "")).items).toEqual([]);
+		expect((await tom.listPorts(fromStopped?.id ?? "")).items.map((port) => port.port).sort()).toEqual([3000, 8080]);
+	});
+
+	it("keeps a sandbox's exposed ports through a stop, and boots it again with them, as they were", async () => {
+		const backend = createStubBackend();
+		const resume = vi.spyOn(backend, "resume");
+		const start = vi.spyOn(backend, "start");
+		const { tom } = setup(backend);
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.exposePort(sandbox.id, { port: 8080, public: true });
+		await tom.exposePort(sandbox.id, { port: 3000 });
+		const before = (await tom.listPorts(sandbox.id)).items;
+
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		await tom.resumeSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
+
+		// A pause and a start from its disk keep them too.
+		await tom.stopSandbox(sandbox.id, { keepMemory: true, wait: true });
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("paused");
+		await tom.startSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items).toEqual(before);
+		expect(start).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080, 3000] }));
+
+		// A port hidden while it is stopped isn't booted again.
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		await tom.hidePort(sandbox.id, "3000");
+		await tom.resumeSandbox(sandbox.id, { wait: true });
+		expect((await tom.listPorts(sandbox.id)).items.map((entry) => entry.port)).toEqual([8080]);
+		expect(resume).toHaveBeenLastCalledWith(sandbox.id, expect.objectContaining({ ports: [8080] }));
 	});
 
 	it("keeps a port exposed on a fork by hand while its source's ports are copied, whichever lands first", async () => {
@@ -1536,12 +1704,90 @@ describe("sandboxes", () => {
 		const [defaultFork] = (await tom.forkSandbox(small.id, { snapshotId: smallKept.id, size: "default", wait: true }))
 			.items;
 		expect(defaultFork?.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 40 });
-		// One from a snapshot keeps the snapshot's disk: none may be asked for.
+	});
+
+	it("grows a snapshot's disk to the disk a create from it asks for, never shrinking it", async () => {
+		const backend = createStubBackend();
+		const create = vi.spyOn(backend, "create");
+		const { tom } = setup(backend);
+		const custom = await tom.createSandbox({
+			type: "microvm",
+			resources: { vcpus: 2, memoryMb: 4096, diskGb: 64 },
+			wait: true,
+		});
+		const saved = await tom.saveSnapshot({ name: "disk", sandboxId: custom.id });
+		expect(saved.resources).toMatchObject({ diskGb: 64 });
+		const sentShape = () => create.mock.calls.at(-1)?.[0].shape;
+
+		// A disk alone: the snapshot's machine, its disk grown; the host is asked for that disk.
+		const alone = await tom.createSandbox({ type: "microvm", from: saved.id, resources: { diskGb: 200 }, wait: true });
+		expect(alone.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 200 });
+		expect(sentShape()).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 200 });
+		// Beside its own vCPUs and memory, as rebuild scripts send them, or others.
+		const own = await tom.createSandbox({
+			from: saved.id,
+			resources: { vcpus: 2, memoryMb: 4096, diskGb: 100 },
+			wait: true,
+		});
+		expect(own.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 100 });
+		const wider = await tom.createSandbox({
+			from: saved.id,
+			resources: { vcpus: 4, memoryMb: 8192, diskGb: 100 },
+			wait: true,
+		});
+		expect(wider.resources).toEqual({ vcpus: 4, memoryMb: 8192, diskGb: 100 });
+		expect(sentShape()).toEqual({ vcpus: 4, memoryMb: 8192, diskGb: 100 });
+		// Beside a size: that size's vCPUs and memory, the disk asked for.
+		const sized = await tom.createSandbox({
+			from: saved.id,
+			size: "xlarge",
+			resources: { diskGb: 120 },
+			wait: true,
+		});
+		expect(sized.resources).toEqual({ vcpus: 8, memoryMb: 16_384, diskGb: 120 });
+		// Its own disk changes nothing.
+		const same = await tom.createSandbox({ from: saved.id, resources: { diskGb: 64 }, wait: true });
+		expect(same.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 64 });
+		// A fork of the grown one, and a snapshot of it, keep the grown disk.
+		const regrown = await tom.saveSnapshot({ name: "grown", sandboxId: alone.id });
+		expect(regrown.resources).toMatchObject({ diskGb: 200 });
+		const fromGrown = await tom.createSandbox({ from: regrown.id, wait: true });
+		expect(fromGrown.resources).toEqual({ vcpus: 2, memoryMb: 4096, diskGb: 200 });
+
+		const before = (await tom.listSandboxes({ all: true })).items.length;
+		// Smaller than the snapshot's, or out of range: refused, nothing stored.
+		const smaller = await failure(tom.createSandbox({ from: saved.id, resources: { diskGb: 32 } }));
+		expect(smaller.code).toBe("invalid");
+		expect(smaller.message).toBe(
+			"Snapshot disk has a 64 GB disk, and a sandbox made from it can't have less: ask for diskGb of at least 64, or leave it out",
+		);
+		for (const diskGb of [0, 70.5, 5000]) {
+			expect((await failure(tom.createSandbox({ from: saved.id, resources: { diskGb } }))).code).toBe("invalid");
+		}
+		// More than any host gives a fresh custom disk (getSandboxShapes' microvm.diskGb.max): not_supported, as for one.
+		const shapes = await tom.getSandboxShapes();
+		const max = shapes.microvm?.diskGb?.max ?? 0;
+		const big = await failure(tom.createSandbox({ from: saved.id, resources: { diskGb: max + 1 } }));
+		expect(big.code).toBe("not_supported");
+		expect(big.message).toContain(`a ${max + 1} GB disk`);
+		expect((await tom.listSandboxes({ all: true })).items).toHaveLength(before);
+	});
+
+	it("refuses a grown disk from a snapshot that holds memory, which restores into its own machine", async () => {
+		const { tom } = setup();
+		const vm = await tom.createSandbox({ type: "microvm", size: "large", wait: true });
+		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+		const [paused] = (await tom.listSnapshots({ sandboxId: vm.id })).items;
+		expect(paused).toMatchObject({ memory: true, size: "large" });
+		const own = paused?.resources?.diskGb ?? 0;
 		const refused = await failure(
-			tom.createSandbox({ type: "microvm", from: saved.id, resources: { diskGb: 200 }, wait: true }),
+			tom.createSandbox({ type: "microvm", from: paused?.id ?? "", resources: { diskGb: own + 10 } }),
 		);
 		expect(refused.code).toBe("invalid");
-		expect(refused.message).toMatch(/keeps the snapshot's disk/);
+		expect(refused.message).toContain("holds its sandbox's memory, so a sandbox made from it keeps its");
+		// Its own disk is that machine's: allowed.
+		const same = await tom.createSandbox({ from: paused?.id ?? "", resources: { diskGb: own }, wait: true });
+		expect(same.resources).toMatchObject({ vcpus: 4, memoryMb: 8192, diskGb: own });
 	});
 
 	it("refuses a disk out of range, on an isolate, or beside a size's vCPUs and memory", async () => {
@@ -2883,6 +3129,56 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		await vi.waitFor(async () => expect(await store.events.list({ accountId: account.id })).toEqual([]));
 	});
 
+	it("takes out an event and its outbox record whose write was under way as its account closed and went", async () => {
+		const store = await make();
+		const fenced = fenceClosedAccounts(store);
+		const account = {
+			id: "acc_o",
+			kind: "personal" as const,
+			name: "O",
+			defaultVisibility: "private" as const,
+			createdAt: 0,
+		};
+		await store.accounts.put(account);
+		// A webhook that wants the event, so its outbox record is written with it.
+		await store.webhooks.put({
+			id: "whk_o",
+			accountId: account.id,
+			name: "hook",
+			url: "https://hooks.example/in",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: 0,
+			secret: "whsec_AAAA",
+			consecutiveFailures: 0,
+		});
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const put = store.eventWrites.put.bind(store.eventWrites);
+		store.eventWrites.put = async (event) => {
+			await held;
+			return put(event);
+		};
+		const event = {
+			id: "evt_late",
+			type: "sandbox.running",
+			accountId: account.id,
+			createdAt: 0,
+			data: {},
+		} as Parameters<typeof store.eventWrites.put>[0];
+		const writing = fenced.eventWrites.put(event);
+		await close(store, account.id);
+		await store.accounts.delete(account.id);
+		release();
+		await writing;
+		await vi.waitFor(async () => {
+			expect(await store.events.list({ accountId: account.id })).toEqual([]);
+			expect(await store.eventOutbox.list({ accountId: account.id })).toEqual([]);
+		});
+	});
+
 	it("keeps its last pass for when it is due, and asks the deployment to wake for it", async () => {
 		const store = await make();
 		const wakes: number[] = [];
@@ -3296,15 +3592,25 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const personal = (await ann.getCaller()).accountId;
 		const sandbox = await ann.createSandbox({ wait: true });
 		// The first entry lands and the account closes; the second write fails.
-		const put = store.egress.put.bind(store.egress);
-		let writes = 0;
-		store.egress.put = async (entry) => {
-			writes++;
-			if (writes === 2) throw new Error("the database went away");
-			const written = await put(entry);
-			await close(store, personal);
-			return written;
-		};
+		if (store.egressWrites !== undefined) {
+			const append = store.egressWrites.append.bind(store.egressWrites);
+			store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
+				const first = entries[0];
+				if (first !== undefined) await append(sandboxId, [first], maxEntries);
+				await close(store, personal);
+				throw new Error("the database went away");
+			};
+		} else {
+			const put = store.egress.put.bind(store.egress);
+			let writes = 0;
+			store.egress.put = async (entry) => {
+				writes++;
+				if (writes === 2) throw new Error("the database went away");
+				const written = await put(entry);
+				await close(store, personal);
+				return written;
+			};
+		}
 		await expect(
 			api.service.recordEgress(STUB_HOST_ID, [report(sandbox.id, 1), report(sandbox.id, 2)]),
 		).rejects.toThrow("the database went away");
@@ -3354,6 +3660,27 @@ describe("organisations", () => {
 		expect((await failure(tom.removeMember(org.id, "usr_tom"))).code).toBe("conflict");
 		await ann.removeMember(org.id, "usr_ann");
 		expect((await failure(ann.listSandboxes({ account: org.id }))).code).toBe("forbidden");
+	});
+
+	it("revokes a leaving member's keys while their private sandbox moves, and owes the sandbox its stop", async () => {
+		const { api, client, tom, ann } = setup();
+		const org = await tom.createOrganisation({ name: "Acme" });
+		const invite = await tom.createInvite(org.id, { role: "admin" });
+		await ann.joinOrganisation({ code: invite.code ?? "" });
+		const key = client((await ann.createApiKey({ name: "theirs", preset: "read-only", account: org.id })).secret);
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		// A running sandbox's move under way (on any gateway): its stop is its move's.
+		const at = Date.now();
+		await api.store.sandboxes.update(theirs.id, (latest) => ({
+			...latest,
+			moving: { operationId: "mov_1", at, heartbeatAt: at, phase: "copying", from: "running", before: {} },
+		}));
+		await tom.removeMember(org.id, "usr_ann");
+		expect((await failure(key.listSandboxes({ account: org.id }))).code).toBe("unauthenticated");
+		expect(await api.store.sandboxes.get(theirs.id)).toMatchObject({
+			state: "running",
+			moving: { operationId: "mov_1", stopAfter: "Its person left the organisation" },
+		});
 	});
 
 	it("lets only the person an emailed invite is for join, whatever case either email is in, and says who it's for (#657)", async () => {
@@ -3951,6 +4278,51 @@ describe("hosts", () => {
 		// A host that stops saying has none.
 		memory = undefined;
 		expect((await root.listHosts()).items[0]?.memory).toBeUndefined();
+	});
+
+	it("shows how a host reaches its mesh peers as the backend last said, without writing it to the host's record", async () => {
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		const report: computeSchema.HostMesh = {
+			address: "fd4b:91c2:7e10:0:5a1e:3f20:9c4d:1b07",
+			peers: [
+				{
+					hostId: "host_b",
+					path: "direct",
+					endpoint: "203.0.113.24:51820",
+					lastHandshake: 1_700_000_000_000,
+					rttMs: 0.4,
+				},
+				{ hostId: "host_c", path: "none" },
+			],
+		};
+		let mesh: computeSchema.HostMesh | undefined;
+		const backend: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				const read = await stub.capabilities();
+				return {
+					...read,
+					hosts: (read.hosts ?? []).map((host) => (mesh === undefined ? host : { ...host, mesh })),
+				};
+			},
+		};
+		const { root } = setup(backend, { store });
+		expect((await root.getHost(STUB_HOST_ID)).mesh).toBeUndefined();
+		mesh = report;
+		expect((await root.getHost(STUB_HOST_ID)).mesh).toEqual(report);
+		expect((await root.listHosts()).items[0]?.mesh).toEqual(report);
+		const written = await store.hosts.get(STUB_HOST_ID);
+		expect(written).not.toHaveProperty("mesh");
+		// A host whose mesh went down (its pool's sync off) has none.
+		mesh = undefined;
+		expect((await root.listHosts()).items[0]?.mesh).toBeUndefined();
+		// Nor has a revoked one, though its last report is still read.
+		mesh = report;
+		expect((await root.listHosts()).items[0]?.mesh).toEqual(report);
+		const revoked = await root.revokeHost(STUB_HOST_ID);
+		expect(revoked.state).toBe("revoked");
+		expect(revoked.mesh).toBeUndefined();
 	});
 
 	it("shows what takes a host's disk as the host last measured it, its snapshots split by their records", async () => {
@@ -4661,10 +5033,11 @@ describe("hosts", () => {
 		let revokeMeanwhile: (() => Promise<unknown>) | undefined;
 		const { client, root } = setup({
 			...stub,
-			// Between the drain reading the host and writing it, another call revokes it.
+			// Between the drain reading the host and writing it, another call revokes it. (The registry is also told the
+			// host's pool, which is no drain.)
 			async updateHost(hostId, change) {
-				const revoke = revokeMeanwhile;
-				revokeMeanwhile = undefined;
+				const revoke = change.draining === undefined ? undefined : revokeMeanwhile;
+				if (revoke !== undefined) revokeMeanwhile = undefined;
 				await revoke?.();
 				return stub.updateHost?.(hostId, change);
 			},
@@ -4922,8 +5295,11 @@ describe("snapshot expiry", () => {
 			sandboxes: {
 				...base.sandboxes,
 				// Every read of what depends on it, the mark is put back and made again (another token) while it reads.
-				list: async (where?: Parameters<typeof base.sandboxes.list>[0]) => {
-					const read = await base.sandboxes.list(where);
+				list: async (
+					where?: Parameters<typeof base.sandboxes.list>[0],
+					anyOf?: Parameters<typeof base.sandboxes.list>[1],
+				) => {
+					const read = await base.sandboxes.list(where, anyOf);
 					if (where === undefined && target !== undefined) {
 						remarks += 1;
 						const token = `ret_again_${remarks}`;
@@ -5097,11 +5473,11 @@ describe("snapshot expiry", () => {
 				sandboxes: {
 					...sandboxes,
 					// Expiry's read of every sandbox, once its snapshots are marked: the fork lands just before or just after it.
-					list: async (where?: Parameters<typeof sandboxes.list>[0]) => {
+					list: async (where?: Parameters<typeof sandboxes.list>[0], anyOf?: Parameters<typeof sandboxes.list>[1]) => {
 						const run = where === undefined ? hook : undefined;
 						if (run !== undefined) hook = undefined;
 						if (run !== undefined && when === "before") await run();
-						const read = await sandboxes.list(where);
+						const read = await sandboxes.list(where, anyOf);
 						if (run !== undefined && when === "after") await run();
 						return read;
 					},
@@ -5651,5 +6027,148 @@ describe.each(STORES)("saves at once against a host's limit, stored $name", sqlT
 		// Each refused one's new bytes went again, and its record with them.
 		expect(released).toHaveLength(refused.length);
 		expect(await store.snapshots.list({ state: "deleting" })).toEqual([]);
+	});
+});
+
+describe("listing sandboxes", () => {
+	it("reads the states it shows from the store in one read, never the account's deleted sandboxes, newest first", async () => {
+		const store = createMemoryStore();
+		const asked: { where: Partial<StoredSandbox>; anyOf?: AnyOf<StoredSandbox> }[] = [];
+		const watched: ComputeStore = {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				list: (where, anyOf) => {
+					asked.push({ where: { ...where }, ...(anyOf === undefined ? {} : { anyOf }) });
+					return store.sandboxes.list(where, anyOf);
+				},
+			},
+		};
+		const { tom } = setup(createStubBackend(), { store: watched });
+		const gone = await tom.createSandbox({ wait: true, name: "gone" });
+		await tom.deleteSandbox(gone.id);
+		const stopped = await tom.createSandbox({ wait: true, name: "stopped" });
+		await tom.stopSandbox(stopped.id, { wait: true });
+		const running = await tom.createSandbox({ wait: true, name: "running" });
+		expect((await store.sandboxes.get(gone.id))?.state).toBe("deleted");
+
+		asked.splice(0);
+		expect((await tom.listSandboxes()).items.map((item) => item.id)).toEqual([running.id]);
+		expect((await tom.listSandboxes({ all: true })).items.map((item) => item.id)).toEqual([running.id, stopped.id]);
+		expect((await tom.listSandboxes({ state: "stopped" })).items.map((item) => item.id)).toEqual([stopped.id]);
+		// One read per list, each naming the states it shows, never `deleted`.
+		const lists = asked.filter(({ where }) => where.accountId !== undefined && where.ownerUserId === undefined);
+		expect(lists).toHaveLength(3);
+		for (const { anyOf } of lists) {
+			expect(anyOf?.state?.length).toBeGreaterThan(0);
+			expect(anyOf?.state).not.toContain("deleted");
+		}
+	});
+
+	it("records an owed delete when a host is unreachable, counts it in allocated, and finishes it on host reconnect (#967)", async () => {
+		const store = createMemoryStore();
+		const base = createStubBackend();
+		let hostUp = true;
+		let destroyCalls = 0;
+		const backend: SandboxBackend = {
+			...base,
+			hostConnected: async () => hostUp,
+			destroy: async (sandboxId, opts) => {
+				destroyCalls++;
+				if (!hostUp) throw new KantelError("unavailable", "Host is not connected");
+				await base.destroy(sandboxId, opts);
+			},
+		};
+		const { tom, root, api } = setup(backend, { store });
+		const sbx = await tom.createSandbox({ wait: true, name: "owed-delete" });
+		const hostId = (await store.sandboxes.get(sbx.id))?.hostId ?? STUB_HOST_ID;
+
+		// Host drops before DELETE arrives: delete fails with unavailable, marks deleteOwed, and keeps it counted in allocated.
+		hostUp = false;
+		await expect(tom.deleteSandbox(sbx.id)).rejects.toThrow(/not connected/);
+		expect(destroyCalls).toBe(1);
+		const errored = await store.sandboxes.get(sbx.id);
+		expect(errored?.state).toBe("error");
+		expect(errored?.deleteOwed).toBeDefined();
+
+		const hostsBefore = await root.listHosts();
+		const stubBefore = hostsBefore.items.find((h) => h.id === hostId);
+		expect(stubBefore?.allocated.sandboxes).toBe(1);
+
+		// Host reconnects: reportHostConnection triggers finishOwedDelete automatically without a second DELETE call.
+		hostUp = true;
+		await api.service.reportHostConnection(hostId, true);
+		await api.service.idle();
+		expect(destroyCalls).toBe(2);
+		const gone = await store.sandboxes.get(sbx.id);
+		expect(gone?.state).toBe("deleted");
+		expect(gone?.deleteOwed).toBeUndefined();
+
+		const hostsAfter = await root.listHosts();
+		const stubAfter = hostsAfter.items.find((h) => h.id === hostId);
+		expect(stubAfter?.allocated.sandboxes).toBe(0);
+	});
+
+	it("reclaims an owed delete abandoned in deleting after its lease expires, respects a live claim, and clears intent on recovery", async () => {
+		const store = createMemoryStore();
+		const base = createStubBackend();
+		let destroyCalls = 0;
+		const backend: SandboxBackend = {
+			...base,
+			hostConnected: async () => true,
+			destroy: async (sandboxId, opts) => {
+				destroyCalls++;
+				await base.destroy(sandboxId, opts);
+			},
+		};
+		let clock = 1_700_000_000_000;
+		const first = setup(backend, { store, now: () => clock });
+		const sbx = await first.tom.createSandbox({ wait: true, name: "abandoned-delete" });
+		const saved = await first.tom.saveSnapshot({ name: "kept-save", sandboxId: sbx.id });
+		const autoSnap = await first.tom.takeSnapshot(sbx.id, {});
+		const stored = await store.sandboxes.get(sbx.id);
+		if (stored === undefined) throw new Error("missing sandbox");
+
+		// Simulate a gateway/DO crash right after finishOwedDelete claimed `error` -> `deleting`.
+		await store.sandboxes.put({
+			...stored,
+			state: "deleting",
+			deleteOwed: { at: clock, previousState: "running", actor: stored.createdBy, claimedAt: clock },
+		});
+
+		// Fresh service over the same store: while the claim lease is still live, sweep must NOT steal it.
+		const restarted = setup(backend, { store, now: () => clock });
+		await restarted.api.service.sweep();
+		await restarted.api.service.idle();
+		expect(destroyCalls).toBe(0);
+		expect((await store.sandboxes.get(sbx.id))?.state).toBe("deleting");
+
+		// Once the lease expires (past STOP_LEASE_MS), sweep reclaims it, deletes VM + auto snapshot, keeps saved snapshot.
+		clock += 10 * 60_000;
+		await restarted.api.service.sweep();
+		await restarted.api.service.idle();
+		expect(destroyCalls).toBe(1);
+		const gone = await store.sandboxes.get(sbx.id);
+		expect(gone?.state).toBe("deleted");
+		expect(gone?.deleteOwed).toBeUndefined();
+		expect(await store.snapshots.get(autoSnap.id)).toBeUndefined();
+		expect((await store.snapshots.get(saved.id))?.sandboxId).toBeUndefined();
+
+		// Explicit recovery from `error` clears an old deleteOwed marker so a later sweep does not delete it.
+		const sbx2 = await restarted.tom.createSandbox({ wait: true, name: "recovered-not-deleted" });
+		const stored2 = await store.sandboxes.get(sbx2.id);
+		if (stored2 === undefined) throw new Error("missing sandbox 2");
+		await store.sandboxes.put({
+			...stored2,
+			state: "error",
+			deleteOwed: { at: clock, previousState: "running", actor: stored2.createdBy },
+		});
+		await restarted.tom.recoverSandbox(sbx2.id);
+		await restarted.api.service.idle();
+		expect((await store.sandboxes.get(sbx2.id))?.state).toBe("running");
+		expect((await store.sandboxes.get(sbx2.id))?.deleteOwed).toBeUndefined();
+		await restarted.api.service.sweep();
+		await restarted.api.service.idle();
+		expect((await store.sandboxes.get(sbx2.id))?.state).toBe("running");
 	});
 });

@@ -145,12 +145,35 @@ The same goes for a start, resume or fork, and for a create from a snapshot. The
 | `stopping` | Its disk is being saved |
 | `stopped` | It has no machine. Its disk is kept, and its running programs are gone |
 | `paused` | Like `stopped`, but its memory is kept too (microVMs only) |
+| `moving` | Being moved to another host, then started there; its `move` says how far (`copying`, `stopping`, `final-copy`, `starting`) |
 | `error` | The last operation failed or its machine was lost |
+| `lost` | Its host stayed disconnected past the deadline, so Kantel no longer counts on its machine or disk. It can only be deleted |
 | `deleting`, `deleted` | Erased for good |
 
 A running sandbox can also report `health: "degraded"` when its host can't fully reach it. It keeps running, and `reason` says why.
 
 A microVM whose host ends it without being asked goes from `running` to `error`, with a `sandbox.error` event. That happens when the host runs short of memory and stops it, when the kernel kills it at the host's memory limit, when it crashes, or when the host restarts. Its `reason` gives the host's words, such as `Out of memory: …`. Its disk is kept on its host, so a start or a recovery boots it from there. Anything that was in memory is lost.
+
+### When its host is lost
+
+While a sandbox's host is disconnected, the sandbox keeps its last state, with `hostReachable: false`. If the host connects again within 5 minutes, nothing changes. If it stays away longer, the host counts as lost: each sandbox on it moves to `lost`, with a `sandbox.lost` event (`data.previousState` says what it was), and its running commands are ended. A self-hosted install sets the deadline with `KANTEL_HOST_LOST_AFTER_MINUTES` ([Install](/self-hosting/install/)). The time counts from when the host was last seen, and never from before the control plane started, so restarting the control plane doesn't lose anything.
+
+A lost sandbox can only be deleted. Any other call answers `409` `conflict`, with `details.code` `sandbox_lost`. If the lost host connects again, it deletes those sandboxes before Kantel uses it for anything else, so none of them comes back running.
+
+#### Make it again on another host
+
+A microVM can ask to be made again instead, with `onHostLost: "recreate"` on its create or a later update (`kantel new --on-host-lost recreate`). When its host is lost, it is made again under the same ID on another connected host in its pool, from its newest saved snapshot, and the event is `sandbox.recreated` (`snapshotId` names the snapshot, `data.previousState` the state it was lost in) rather than `sandbox.lost`. It comes back running if it was running or starting, and stopped otherwise. Anything it did after that snapshot was on the lost host and is gone, its memory too. When the old host connects again, it deletes its copy before Kantel uses it for anything else.
+
+It is lost as usual, its `reason` saying why, when it can't be made again: it has no saved snapshot, no other host in its pool can take it or holds the snapshot (or can fetch it), or it is an isolate or was made on a named host (`host`). The default, `onHostLost: "lost"`, always leaves it lost.
+
+If the host it is being made again on is lost too before it runs, it is lost with that host, and made again on another host the same way, or lost with one `sandbox.lost` event saying why (`data.previousState` is the state its first loss found it in). It is also lost, rather than made again, while the first lost host is still away and owed the removal of its copy. Each host deletes its copy when it connects again.
+
+```bash
+curl -X PATCH "$KANTEL_URL/v1/sandboxes/$SANDBOX_ID" \
+  -H "Authorization: Bearer $KANTEL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"onHostLost": "recreate"}'
+```
 
 ## List and find sandboxes
 
@@ -198,7 +221,18 @@ curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/resume" \
   -d '{"size": "large", "wait": true}'
 ```
 
-Give `size` to come back bigger or smaller. A start (`POST /v1/sandboxes/{sandboxId}/start`, `startSandbox`) takes the same body but always boots fresh from the newest disk snapshot: a paused sandbox's memory is let go, and its programs start again. Use it when a paused sandbox's programs are in a state you don't want back. Starting a sandbox that's already running answers it as it is.
+Give `size` to come back bigger or smaller. A start (`POST /v1/sandboxes/{sandboxId}/start`, `startSandbox`) takes the same body but always boots fresh from the newest disk snapshot: a paused sandbox's memory is let go, and its programs start again (the commands it was running are killed, saying so). Use it when a paused sandbox's programs are in a state you don't want back. Starting a sandbox that's already running answers it as it is.
+
+If a start or resume is never seen through (its host's answer is lost, or the Kantel gateway handling it stops), Kantel doesn't guess what happened. The sandbox stays `starting` while the gateway is still at it, and about two minutes after it goes quiet Kantel asks the host what it has:
+
+- **Running**: the sandbox is `running`.
+- **Stopped, and the host has checked that the memory it was paused with is still there**: the sandbox is `paused` again, as it was, with `reason` saying why, and a resume carries on from that memory.
+- **Failed, stopped without that memory, or gone**: the sandbox is `error` with the host's reason. If it was paused, the commands it was running are killed, saying their memory was lost. Start it to boot it again.
+- **Stopped on a host too old to check its memory**: the sandbox is `error` with the host's reason, and its commands are left as they were. A resume carries on from that memory if the host still has it, and boots it fresh if not.
+
+The sandbox's gateway keeps it marked as being worked on from the moment it becomes `starting`, through any preparation, until the host answers, so another gateway never settles a start that is still under way.
+
+While the host is away or still booting it, the sandbox stays `starting`, and Kantel asks again later.
 
 ## Auto-stop and extending
 
@@ -255,7 +289,7 @@ await Promise.all(forks.items.map((fork) => kantel.runCommand(fork.id, { command
 
 A microVM fork is its source's machine: the same vCPUs, memory and disk, a custom shape included, unless you name another `size` (only from a snapshot of the disk alone). Its `resources` say so from the moment it's made, while it is still `starting`.
 
-A fork also gets the ports its source has exposed when it's forked, once the fork runs: each the same port, public or behind a token as it was, at the fork's own URL (`https://<port>-<fork's subdomain>.<domain>`). A token-gated port's token is new and isn't shown; expose the port again on the fork to get its URL with a token. The ports are exposed as whoever forked, so they work only while that person or key may open the fork's ports: an API key without the `access` scope still forks, but its forks get no ports. A port someone exposes on the fork by hand while they are being copied is kept as they exposed it. A stopped source has no exposed ports, so a fork of one has none.
+A fork also gets the ports its source has exposed when it's forked, once the fork runs: each the same port, public or behind a token as it was, at the fork's own URL (`https://<port>-<fork's subdomain>.<domain>`). A token-gated port's token is new and isn't shown; expose the port again on the fork to get its URL with a token. The ports are exposed as whoever forked, so they work only while that person or key may open the fork's ports: an API key without the `access` scope still forks, but its forks get no ports. A port someone exposes on the fork by hand while they are being copied is kept as they exposed it. A stopped source keeps its exposed ports, so a fork of one gets them too.
 
 ## Recover
 
@@ -272,7 +306,33 @@ A running sandbox is recovered too, so a retry would restart it again and end wh
 
 ## Upgrade an isolate
 
-`POST /v1/sandboxes/{id}/upgrade` (`kantel upgrade <id>`) turns a running or stopped isolate into a microVM with the same ID, files and settings: see [Upgrade an isolate to a microVM](/sandboxes/types/#upgrade-an-isolate-to-a-microvm). `autoUpgrade` on a create or a `PATCH` has an isolate do it by itself when a command needs a microVM.
+`POST /v1/sandboxes/{id}/upgrade` (`kantel upgrade <id>`) turns a running or stopped isolate into a microVM with the same ID, files and settings: see [Upgrade an isolate to a microVM](/sandboxes/types/#upgrade-an-isolate-to-a-microvm). With `from` (`kantel upgrade <id> --from <snapshot>`) the microVM starts from a snapshot of a microVM, as a create from it would, with the isolate's files laid over it: see [Upgrade into a snapshot](/sandboxes/types/#upgrade-into-a-snapshot). `autoUpgrade` on a create or a `PATCH` has an isolate do it by itself when a command needs a microVM, into the snapshot `autoUpgradeFrom` names, if any.
+
+## Move to another host
+
+`POST /v1/sandboxes/{id}/move` (`kantel move <id>`) moves a microVM to another host in its pool and starts it there. It keeps its ID, name, settings and URLs. Its disk and its sticky disks' copies go with it, including writes to them that weren't committed. Only once it runs on the new host is it placed there and its copy on the old host deleted. If it can't be moved, it is left where it was. A move never leaves the sandbox's pool, and it needs the pool's sync on and hosts with a kantel-host that moves sandboxes.
+
+`hostId` (`--to <host>`) picks the host. Otherwise the scheduler picks one, as for a create. While it moves, its state is `moving`.
+
+In the console, **Move to host** in the sandbox's menu lists the other hosts of its pool that can run it, with whether each keeps its memory and the pause expected, and offers a restart instead. While it moves, the sandbox shows **Moving** and how far it has got. If the move fails, the console says why.
+
+A running or paused sandbox keeps its memory, so its programs carry on, where both hosts' CPU and runtime (Firecracker, guest kernel and image) match. The scheduler picks such a host first. Between hosts that don't match, the move restarts it instead: its `move` says so with a `restartReason` before anything is copied, and its `moved` says what became of its memory once it runs there. `keepMemory: false` (`--drop-memory`) always restarts it. Where its memory moves, the processes it runs carry on, and so do commands sent through Kantel and still running: each keeps its ID, a detached one's status, output and kill work on the new host, and a call waiting on a foreground one (and `kantel exec`) waits through the move and gets its real output and exit code. A foreground one carries on only where its old host's kantel-host and the sandbox's guest image are recent enough to keep it past the move; otherwise it ends with the move, and its `stderr` says why. A move that restarts the sandbox kills its running commands, and each one's `stderr` says the move restarted it and why. Its automatic snapshots from before stay on the old host.
+
+`GET /v1/sandboxes/{id}/move` (`kantel move <id> --dry-run`) is a move's dry run: it moves nothing, and answers `targets`, each host it may move to now, whether a move there keeps its memory (and why not), and the expected pause. The pause estimated is its memory's copy over the link: a running sandbox's resident memory (the rest is zero and costs nothing to copy), at the rate the new host's last copy from its host ran at, or 1 Gbit/s before the hosts have measured one. About 70 seconds for 8 GiB over 1 Gbit/s, less where much of it is unused. Writing the memory to disk on the old host and reading it to find what changed add to that, most on hosts without reflinks.
+
+A running sandbox moves in four steps, so it is unavailable only from its stop:
+
+1. `copying`: its disk and sticky disks are copied as it runs. It still runs commands and serves its ports.
+2. `stopping`: it is stopped, keeping its memory where it moves with it, and its running commands with it. Otherwise its processes end, and running commands are killed.
+3. `final-copy`: only what it wrote since the first copy is copied, and its memory with it.
+4. `starting`: it is restored on the new host from its memory, or boots there from its disk.
+
+From `stopping` on, commands and file calls wait for it as they do for a start. If the move fails after the stop, the sandbox is started again where it was, from its memory where it was kept. While it moves, a stop, pause, recover or delete is refused until the move ends. Both hosts need a kantel-host that moves running sandboxes, and one that moves memory for it to be kept.
+
+```sh
+curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/move" \
+  -H "authorization: Bearer $KANTEL_API_KEY" -H 'content-type: application/json' -d '{}'
+```
 
 ## Delete permanently
 

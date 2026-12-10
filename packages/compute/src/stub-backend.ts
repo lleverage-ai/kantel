@@ -34,6 +34,7 @@ import {
 	type TemplateRuntime,
 	UPGRADE_WORKSPACE,
 	type UpgradedPlacement,
+	type UpgradeSpec,
 	type UsageSample,
 } from "./backend.ts";
 import { needsMicrovmOf } from "./needs-microvm.ts";
@@ -59,7 +60,16 @@ export interface StubBackendOptions {
 	readonly sandboxDomain?: string;
 	/** For its usage readings' times. Default `Date.now`. */
 	readonly now?: () => number;
+	/**
+	 * Refs of snapshots saved with a guest agent from before it extracted into a real directory alone (`realTarget`):
+	 * an upgrade into one is refused, as kantel-host refuses it, before anything is written. It may change as it runs.
+	 */
+	readonly olderGuestSnapshots?: ReadonlySet<string>;
 }
+
+/** What kantel-host answers an upgrade into a snapshot whose guest agent predates `realTarget`. */
+const OLDER_GUEST_AGENT =
+	"the snapshot was saved with an older Kantel guest agent, which can't lay an isolate's files into it safely: save it again from a sandbox started afresh on a current host to upgrade into it";
 
 /** The stub host's memory and disk, as its usage reports them. */
 const STUB_HOST_MEMORY_BYTES = 256 * 1024 ** 3;
@@ -278,6 +288,9 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 	const killers = new Map<string, () => void>();
 	const commandKey = (sandboxId: string, commandId: string) => `${sandboxId}\u0000${commandId}`;
 	const snapshots = new Map<string, Tree>();
+	/** Sticky disks, as a host would hold them: each disk's newest version here, and each sandbox's disks. */
+	const stickyHeads = new Map<string, string>();
+	const stickyAttached = new Map<string, readonly string[]>();
 	/** Each sandbox's latest upgrade by its operation ID: its microVM, or why it failed. */
 	const upgrades = new Map<string, { operationId: string; placement?: UpgradedPlacement; reason?: string }>();
 	/** Template snapshots by ref: a cache apart from `snapshots`, which `deleteSnapshot` never touches. */
@@ -296,6 +309,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		// It enforces what its sandboxes get however they run, makes any shape, and keeps no warm machines.
 		features: [
 			"egress-policy",
+			"git-signing",
 			CUSTOM_SHAPES_FEATURE,
 			SNAPSHOT_KEEP_FEATURE,
 			SANDBOX_ENV_FEATURE,
@@ -439,16 +453,33 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			await runSetup((machine as LiveMachine).bash, template.setup, machine.env);
 		}
 		machines.set(spec.sandboxId, machine);
-		const placed = placement(machine);
+		// Its sticky disks: a copy of each one's newest version here, or a new disk. The stub keeps no disk bytes.
+		const sticky = spec.stickyDisks ?? [];
+		if (sticky.length > 0)
+			stickyAttached.set(
+				spec.sandboxId,
+				sticky.map((disk) => disk.diskId),
+			);
+		const statuses = sticky.map((disk) => {
+			const version = stickyHeads.get(disk.diskId);
+			return {
+				diskId: disk.diskId,
+				path: disk.path,
+				...(version === undefined ? {} : { version }),
+				state: "mounted" as const,
+			};
+		});
+		const placed = { ...placement(machine), ...(statuses.length === 0 ? {} : { stickyDisks: statuses }) };
 		return template?.snapshot !== undefined && prepared === undefined ? { ...placed, bootedFresh: true } : placed;
 	};
 
 	/**
 	 * An isolate made a microVM, as kantel-host's `sandbox.upgrade` does: a new machine with the same ID whose disk has the
 	 * isolate's `/workspace` (its live files, or a stopped one's stop snapshot) under `UPGRADE_WORKSPACE`, and `/workspace`
-	 * a link to it. The isolate is replaced only once the microVM is made, so a failure leaves it as it was.
+	 * a link to it; one from a snapshot (`intoSnapshot`) starts with that snapshot's disk, the isolate's files laid over
+	 * it. The isolate is replaced only once the microVM is made, so a failure leaves it as it was.
 	 */
-	const upgrade = async (sandboxId: string, spec: SandboxSpec, operationId: string): Promise<UpgradedPlacement> => {
+	const upgrade = async (sandboxId: string, spec: UpgradeSpec, operationId: string): Promise<UpgradedPlacement> => {
 		// Sent again: the first's outcome, as a host keeps it.
 		const done = upgrades.get(sandboxId);
 		if (done?.operationId === operationId) {
@@ -469,35 +500,91 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 					: spec.fromSnapshot === undefined
 						? undefined
 						: snapshotTree(spec.fromSnapshot);
-			const fs = await restore(undefined);
-			await fs.mkdir(UPGRADE_WORKSPACE, { recursive: true });
+			// From a microVM's snapshot, as a create from it, the isolate's files laid over what it has, only by a guest agent
+			// that extracts into a real directory alone: one older is refused once the machine is made, before anything is
+			// written into it.
+			const fs = await restore(spec.intoSnapshot === undefined ? undefined : snapshotTree(spec.intoSnapshot));
+			if (spec.intoSnapshot !== undefined && options.olderGuestSnapshots?.has(spec.intoSnapshot) === true) {
+				throw new KantelError("not_supported", OLDER_GUEST_AGENT);
+			}
 			const moved = (path: string) =>
 				path === WORKSPACE || path.startsWith(`${WORKSPACE}/`)
 					? `${UPGRADE_WORKSPACE}${path.slice(WORKSPACE.length)}`
 					: undefined;
+			// Each entry is laid over what is there as the guest's extractor lays it: a directory replaces a file or link
+			// and merges with a directory; a file or link replaces a file or link, never written through; a file or link
+			// where a directory is, or anything under a link, fails the upgrade, so no directory's files are lost.
+			const clear = async (path: string, to: string, kind: "directory" | "file" | "link") => {
+				let at = UPGRADE_WORKSPACE;
+				const parts = to.slice(UPGRADE_WORKSPACE.length + 1).split("/");
+				for (const part of parts.slice(0, -1)) {
+					at = `${at}/${part}`;
+					const parent = await fs.lstat(at).catch(() => undefined);
+					if (parent === undefined) await fs.mkdir(at);
+					else if (parent.isSymbolicLink || !parent.isDirectory)
+						throw new KantelError("invalid", `${path} can't be laid over ${at}, which isn't a directory`);
+				}
+				const there = await fs.lstat(to).catch(() => undefined);
+				if (there === undefined) return true;
+				if (there.isDirectory && !there.isSymbolicLink) {
+					if (kind === "directory") return false;
+					throw new KantelError("invalid", `${path} can't be laid over the directory ${to}`);
+				}
+				await fs.rm(to);
+				return true;
+			};
 			let files = 0;
 			let bytes = 0;
-			for (const dir of [...(tree?.dirs.keys() ?? [])].sort()) {
-				const to = moved(dir);
-				if (to === undefined || to === UPGRADE_WORKSPACE) continue;
-				await fs.mkdir(to, { recursive: true });
-				files += 1;
+			try {
+				// A link at UPGRADE_WORKSPACE or above it (a snapshot's) is refused before anything goes in, as the guest agent's
+				// extraction into a real directory refuses it: the files would land wherever it points.
+				let at = "";
+				for (const part of UPGRADE_WORKSPACE.split("/").filter((each) => each !== "")) {
+					at = `${at}/${part}`;
+					const there = await fs.lstat(at).catch(() => undefined);
+					if (there === undefined) break;
+					if (there.isSymbolicLink) {
+						throw new KantelError("invalid", `${at} is a symbolic link; nothing is extracted through one`);
+					}
+					if (!there.isDirectory) throw new KantelError("invalid", `${at} isn't a directory`);
+				}
+				await fs.mkdir(UPGRADE_WORKSPACE, { recursive: true });
+				for (const dir of [...(tree?.dirs.keys() ?? [])].sort()) {
+					const to = moved(dir);
+					if (to === undefined || to === UPGRADE_WORKSPACE) continue;
+					if (await clear(dir, to, "directory")) await fs.mkdir(to);
+					files += 1;
+				}
+				for (const [path, file] of tree?.files ?? []) {
+					const to = moved(path);
+					if (to === undefined) continue;
+					await clear(path, to, "file");
+					await fs.writeFile(to, new Uint8Array(file.bytes));
+					await fs.chmod(to, file.mode).catch(() => undefined);
+					await fs.utimes(to, new Date(file.mtime), new Date(file.mtime)).catch(() => undefined);
+					files += 1;
+					bytes += file.bytes.byteLength;
+				}
+				for (const [path, target] of tree?.links ?? []) {
+					const to = moved(path);
+					if (to === undefined) continue;
+					await clear(path, to, "link");
+					await fs.symlink(target, to);
+					files += 1;
+				}
+			} catch (error) {
+				fsError(error, UPGRADE_WORKSPACE);
 			}
-			for (const [path, file] of tree?.files ?? []) {
-				const to = moved(path);
-				if (to === undefined) continue;
-				await fs.mkdir(to.slice(0, to.lastIndexOf("/")), { recursive: true });
-				await fs.writeFile(to, new Uint8Array(file.bytes));
-				await fs.chmod(to, file.mode).catch(() => undefined);
-				await fs.utimes(to, new Date(file.mtime), new Date(file.mtime)).catch(() => undefined);
-				files += 1;
-				bytes += file.bytes.byteLength;
-			}
-			for (const [path, target] of tree?.links ?? []) {
-				const to = moved(path);
-				if (to === undefined) continue;
-				await fs.symlink(target, to).catch(() => undefined);
-				files += 1;
+			// A link or an empty directory there is replaced (a snapshot's own), anything else refused, as a host does.
+			const there = await fs.lstat(WORKSPACE).catch(() => undefined);
+			if (there !== undefined) {
+				if (there.isDirectory && (await fs.readdir(WORKSPACE)).length > 0) {
+					throw new KantelError(
+						"unavailable",
+						`${WORKSPACE} is a directory of files; it can't be linked to ${UPGRADE_WORKSPACE}`,
+					);
+				}
+				await fs.rm(WORKSPACE, { recursive: true, force: true });
 			}
 			await fs.symlink(UPGRADE_WORKSPACE, WORKSPACE);
 			const microvm: Machine = {
@@ -533,6 +620,8 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		if (machine.type === "microvm") machine.shape = options.shape;
 		machine.size = options.size ?? machine.size;
 		machine.env = { ...options.env };
+		// The ports its record still lists stay exposed through the boot, as a host's do; any other ends.
+		for (const port of machine.ports.keys()) if (!(options.ports ?? []).includes(port)) machine.ports.delete(port);
 		if (keepMemory && machine.state === "paused" && machine.fs !== undefined) await boot(machine, machine.fs);
 		else await boot(machine, await fromSnapshot(options.fromSnapshot));
 		return placement(machine);
@@ -545,6 +634,20 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 
 		create,
 
+		async commitStickyDisk(sandboxId, diskId, version) {
+			const machine = machineOf(sandboxId);
+			if (machine.state !== "running") throw new KantelError("conflict", "The sandbox isn't running");
+			if (!(stickyAttached.get(sandboxId) ?? []).includes(diskId)) {
+				throw new KantelError("not_found", "The sandbox has no such sticky disk");
+			}
+			stickyHeads.set(diskId, version);
+			return { hostId: STUB_HOST_ID, sizeBytes: 0, allocatedBytes: 0 };
+		},
+
+		async deleteStickyDisk(diskId) {
+			stickyHeads.delete(diskId);
+		},
+
 		start: (sandboxId, options) => reboot(sandboxId, options, false),
 
 		async stop(sandboxId, { keepMemory }) {
@@ -553,7 +656,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			if (machine.fs === undefined) throw new KantelError("conflict", `${sandboxId} has no machine to stop`);
 			const taken = { ...keep(await capture(machine.fs)), memory: keepMemory };
 			machine.bash = undefined;
-			machine.ports.clear();
+			// Its ports' exposures outlast the stop; its next boot keeps those still listed (`BootOptions.ports`).
 			if (keepMemory) machine.state = "paused";
 			else {
 				machine.fs = undefined;
@@ -589,6 +692,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		},
 
 		async destroy(sandboxId) {
+			stickyAttached.delete(sandboxId);
 			machines.delete(sandboxId);
 		},
 
