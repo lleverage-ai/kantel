@@ -22,9 +22,9 @@
 
 # Base images are pinned by digest (Node 22.24.0, the December 2026 Node.js
 # security release, published 9 Dec 2026), so the same Dockerfile always starts
-# from the same image. To update, replace the digest (docker buildx imagetools inspect node:22-bookworm-slim).
-# apt-get below still installs Debian's current packages whenever the image is
-# rebuilt.
+# from the same image. To update, replace the digest (docker buildx imagetools
+# inspect node:22-bookworm-slim). apt-get below still installs Debian's current
+# packages whenever the image is rebuilt.
 
 FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
