@@ -620,6 +620,8 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		if (machine.type === "microvm") machine.shape = options.shape;
 		machine.size = options.size ?? machine.size;
 		machine.env = { ...options.env };
+		// The ports its record still lists stay exposed through the boot, as a host's do; any other ends.
+		for (const port of machine.ports.keys()) if (!(options.ports ?? []).includes(port)) machine.ports.delete(port);
 		if (keepMemory && machine.state === "paused" && machine.fs !== undefined) await boot(machine, machine.fs);
 		else await boot(machine, await fromSnapshot(options.fromSnapshot));
 		return placement(machine);
@@ -654,7 +656,7 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			if (machine.fs === undefined) throw new KantelError("conflict", `${sandboxId} has no machine to stop`);
 			const taken = { ...keep(await capture(machine.fs)), memory: keepMemory };
 			machine.bash = undefined;
-			machine.ports.clear();
+			// Its ports' exposures outlast the stop; its next boot keeps those still listed (`BootOptions.ports`).
 			if (keepMemory) machine.state = "paused";
 			else {
 				machine.fs = undefined;

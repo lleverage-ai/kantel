@@ -256,6 +256,8 @@ export function manifestFilesystem(ops) {
 				if (reply.status === "committed") saved = holds(reply.catchUp, commit.removes);
 				else {
 					unsaved = { status: reply.status, error: reply.error };
+					// The embedder's account of a quota that refused it, passed on as it came (CommitReply).
+					if (reply.quotaExceeded) unsaved.quotaExceeded = reply.quotaExceeded;
 					// Unknown: the workspace holds what its catch-up says, which may or may not have the changes.
 					// Failed: nothing of this command's was saved, but the workspace may have changed since its base
 					// (the host's own writes). Fenced: no catch-up.

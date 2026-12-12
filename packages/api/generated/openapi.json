@@ -19128,6 +19128,10 @@
 						"type": "integer",
 						"description": "Epoch milliseconds, UTC."
 					},
+					"drainedAt": {
+						"type": "integer",
+						"description": "Unix timestamp in ms when the host entered draining state. Absent when not draining."
+					},
 					"usage": {
 						"$ref": "#/components/schemas/UsageSparklines"
 					},

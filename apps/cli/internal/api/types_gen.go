@@ -1615,9 +1615,11 @@ type Host struct {
 	Arch      *HostArch     `json:"arch,omitempty"`
 	Capacity  HostCapacity  `json:"capacity"`
 	// Its CPU as a microVM sees it: vendor, family, model and a hash of the CPUID features it offers a guest, such as `AuthenticAMD family 25 model 97, features sha256:0123456789abcdef`. A snapshot's memory restores only onto a host with the same. Absent for a host without microVMs, or one from before it said.
-	CPUFingerprint *string                 `json:"cpuFingerprint,omitempty"`
-	DiskUsage      *HostDiskUsage          `json:"diskUsage,omitempty"`
-	Evacuation     *HostEvacuationProgress `json:"evacuation,omitempty"`
+	CPUFingerprint *string        `json:"cpuFingerprint,omitempty"`
+	DiskUsage      *HostDiskUsage `json:"diskUsage,omitempty"`
+	// Unix timestamp in ms when the host entered draining state. Absent when not draining.
+	DrainedAt  *int64                  `json:"drainedAt,omitempty"`
+	Evacuation *HostEvacuationProgress `json:"evacuation,omitempty"`
 	// The host's ID, such as `host_6t5r4e`.
 	ID string `json:"id"`
 	// Epoch milliseconds, UTC.

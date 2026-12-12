@@ -163,7 +163,7 @@ describe("hosts service", () => {
 	});
 
 	it("spreads by free memory, skips a draining host and refuses when none can take it", async () => {
-		const { service, join } = await setup();
+		const { service, join, store } = await setup();
 		const a = await join("a");
 		const b = await join("b");
 		const hostA = new FakeHost(service, a.hostId);
@@ -191,13 +191,30 @@ describe("hosts service", () => {
 		await tick();
 		// Its view says the free disk it last reported, apart from what it had when it started.
 		expect(await service.get(b.hostId)).toMatchObject({ freeDiskGb: 120 });
+		expect((await service.get(a.hostId)).drainedAt).toBeUndefined();
 		await service.update(a.hostId, { draining: true });
 		expect(hostA.sent.filter((message) => message.type === "welcome").at(-1)?.welcome).toMatchObject({
 			draining: true,
 			pools: {},
 		});
-		expect((await service.get(a.hostId)).state).toBe("draining");
+		const drainedView = await service.get(a.hostId);
+		expect(drainedView.state).toBe("draining");
+		expect(typeof drainedView.drainedAt).toBe("number");
+		// Re-draining an already draining host keeps the original drainedAt timestamp.
+		await service.update(a.hostId, { draining: true });
+		expect((await service.get(a.hostId)).drainedAt).toBe(drainedView.drainedAt);
+		// A legacy draining record without drainedAt must not have a fake start time invented on unrelated updates or re-drains.
+		await store.updateHost(a.hostId, ({ drainedAt: _drop, ...rest }) => rest);
+		await service.update(a.hostId, { name: "a-renamed" });
+		expect((await service.get(a.hostId)).drainedAt).toBeUndefined();
+		await service.update(a.hostId, { draining: true });
+		expect((await service.get(a.hostId)).drainedAt).toBeUndefined();
 		expect((await service.sandboxes.create({ tier: "microvm" })).hostId).toBe(b.hostId);
+		// Undraining clears drainedAt.
+		await service.update(a.hostId, { draining: false });
+		const undrainedView = await service.get(a.hostId);
+		expect(undrainedView.state).toBe("online");
+		expect(undrainedView.drainedAt).toBeUndefined();
 	});
 
 	it("shows what takes a host's disk as its latest heartbeat measured it, and drops a measure that isn't one", async () => {

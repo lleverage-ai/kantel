@@ -200,14 +200,16 @@ A commit's reply is one of:
 - `committed`: the changes are in `catchUp.generation`;
 - `unknown`: the write may or may not have landed. `catchUp` is what the workspace holds now; the guest takes it and
   drops the changes it sent, and nothing replays them;
-- `failed`: nothing was written, and the changes stand (a bad path, a blob nobody staged, a write the store refused);
+- `failed`: nothing was written, and the changes stand (a bad path, a blob nobody staged, a write the store refused).
+  A provider whose quota refused the write may add `quotaExceeded`, a JSON object of its own: Kantel never reads it and
+  passes it to the command's reply unchanged (`commit.quotaExceeded`), beside the unchanged `error`;
 - `fenced`: the workspace takes no more commits (another owner has the record, or the commit named a base the workspace
   never gave).
 
 Every reply but `fenced` carries a catch-up from the commit's base, and `fenced` is for good. Kantel's guest shell
 reports the files as the workspace holds them: its manifest with the catch-up applied, so the reply names the
 provider's own file ids. A command whose commit wasn't `committed` fails (exit 1, a line on stderr, and
-`commit: {status, error}` in its reply); after `failed` the reply still has the workspace's own changes since the
+`commit: {status, error, quotaExceeded?}` in its reply); after `failed` the reply still has the workspace's own changes since the
 command's base (the host's writes), from the catch-up. It commits only what the workspace keeps
 (`op_kt_workspace_capabilities`): in a files-only workspace, directories are implied by paths and aren't committed, and
 a file or link a directory replaced is removed. A command commits once at a time (a second `op_kt_commit` while one is
