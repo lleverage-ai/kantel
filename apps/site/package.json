@@ -13,7 +13,10 @@
 		"ignoredBuiltDependencies": [
 			"esbuild",
 			"workerd"
-		]
+		],
+		"overrides": {
+			"astro@7.4.4>vite": "8.3.8"
+		}
 	},
 	"scripts": {
 		"sync-docs": "node scripts/sync-docs.mjs",
