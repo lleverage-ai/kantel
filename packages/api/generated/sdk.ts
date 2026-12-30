@@ -3771,8 +3771,31 @@ async function errorOf(response: Response): Promise<KantelApiError> {
 }
 
 /**
+ * How many times a call is sent again to a Kantel that answers it is restarting or busy (a 503 with `Retry-After`), and
+ * the longest wait it may ask for, in seconds. A restart is over in a second or two; one overloaded is given no more.
+ */
+const BUSY_RETRIES = 2;
+const LONGEST_RETRY_AFTER = 30;
+
+/** Waits, or rejects with the signal's reason once it aborts, as `fetch` does. */
+const pause = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
+	new Promise((resolve, reject) => {
+		const abort = () => {
+			clearTimeout(timer);
+			reject(signal?.reason);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", abort);
+			resolve();
+		}, ms);
+		if (signal?.aborted === true) abort();
+		else signal?.addEventListener("abort", abort, { once: true });
+	});
+
+/**
  * Sends one call and reads its JSON answer, or its bytes as a `Blob` for a `binary` call; a 204 resolves undefined.
- * Rejects with a `KantelApiError`.
+ * Rejects with a `KantelApiError`. A read, or a call with an `Idempotency-Key`, that Kantel answers it is too busy for is
+ * sent again when it says to, at most twice.
  */
 export async function send<T>(options: KantelClientOptions, call: ApiCall, callOptions: CallOptions = {}): Promise<T> {
 	const headers: { [name: string]: string } = { accept: call.binary === true ? "*/*" : "application/json" };
@@ -3788,7 +3811,8 @@ export async function send<T>(options: KantelClientOptions, call: ApiCall, callO
 	for (const [name, value] of Object.entries(call.headers ?? {})) if (value !== undefined) headers[name] = value;
 	Object.assign(headers, callOptions.headers ?? {});
 	const doFetch = options.fetch ?? fetch;
-	const response = await doFetch(`${options.baseUrl.replace(/\/+$/, "")}${call.path}${queryString(call.query)}`, {
+	const url = `${options.baseUrl.replace(/\/+$/, "")}${call.path}${queryString(call.query)}`;
+	const init: RequestInit = {
 		method: call.method,
 		headers,
 		...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
@@ -3799,8 +3823,20 @@ export async function send<T>(options: KantelClientOptions, call: ApiCall, callO
 				? { body: call.raw.body, duplex: "half" }
 				: { body: call.raw.body }),
 		...(callOptions.signal === undefined ? {} : { signal: callOptions.signal }),
-	});
-	if (!response.ok) throw await errorOf(response);
+	};
+	// A key only makes a call safe to send again on a route that takes one, and a stream's body is spent once sent.
+	const repeatable =
+		(call.method === "GET" || (call.idempotent === true && idempotencyKey !== undefined)) &&
+		!(call.raw?.body instanceof ReadableStream);
+	let response = await doFetch(url, init);
+	for (let retries = 0; !response.ok; retries++) {
+		const error = await errorOf(response);
+		const wait = Number(response.headers.get("retry-after") ?? Number.NaN);
+		const busy = response.status === 503 && error.code === "unavailable" && wait > 0 && wait <= LONGEST_RETRY_AFTER;
+		if (!repeatable || !busy || retries === BUSY_RETRIES) throw error;
+		await pause(wait * 1000, callOptions.signal);
+		response = await doFetch(url, init);
+	}
 	if (response.status === 204) return undefined as T;
 	if (call.binary === true) return (await response.blob()) as T;
 	return (await response.json()) as T;
