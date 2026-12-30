@@ -58,8 +58,8 @@ export interface TelemetryExporterOptions {
 	readonly now?: () => number;
 	/** Default 10 000. */
 	readonly timeoutMs?: number;
-	/** Reads the running sandboxes' usage at each flush for accounts exporting metrics. */
-	readonly collect?: (accountIds?: ReadonlySet<string>) => Promise<readonly TelemetryUsageSample[]>;
+	/** Reads the running sandboxes' usage at each flush, and answers that of the accounts whose metrics are exported. */
+	readonly collect?: (accountIds: ReadonlySet<string>) => Promise<readonly TelemetryUsageSample[]>;
 }
 
 export interface TelemetryExporter {
@@ -277,12 +277,9 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 
 		async flush() {
 			if (options.collect !== undefined) {
-				// Avoid collecting and writing usage claims when no account has a metrics export configured.
-				const configs = await store.telemetry.list();
-				const metricAccounts = new Set(
-					configs.filter((config) => config.signals.includes("metrics")).map((config) => config.accountId),
-				);
-				if (metricAccounts.size > 0) usage.push(...(await options.collect(metricAccounts)));
+				// With no account taking metrics too: collecting is also what keeps the last means of sandboxes that stopped.
+				const metrics = (await store.telemetry.list()).filter((config) => config.signals.includes("metrics"));
+				usage.push(...(await options.collect(new Set(metrics.map((config) => config.accountId)))));
 			}
 			const takenLogs = logs;
 			const takenUsage = usage;

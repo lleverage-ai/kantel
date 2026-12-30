@@ -17951,18 +17951,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					exportedUntil.set(id, last.at);
 					continue;
 				}
-				let advancedTo: number | undefined;
+				let until = last.at;
 				for (const point of taken) {
 					if (point.claim !== undefined) {
-						let mine = claimedInPass.get(point.claim.id);
+						// Not known whose it is, as the store failed: it and what follows are left for the next export.
+						const mine =
+							claimedInPass.get(point.claim.id) ?? (await claimUsageTick(point.claim).catch(() => undefined));
 						if (mine === undefined) {
-							mine = await claimUsageTick(point.claim);
-							claimedInPass.set(point.claim.id, mine);
+							until = point.at - 1;
+							break;
 						}
-						if (!mine) {
-							advancedTo = point.at;
-							continue;
-						}
+						claimedInPass.set(point.claim.id, mine);
+						if (!mine) continue;
 					}
 					samples.push({
 						accountId: sandbox.accountId,
@@ -17974,9 +17974,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						at: point.at,
 						startedAt: sandbox.startedAt,
 					});
-					advancedTo = point.at;
 				}
-				if (advancedTo !== undefined) exportedUntil.set(id, Math.max(advancedTo, last.at));
+				exportedUntil.set(id, until);
 			}
 			await settleUsage();
 			if (claimedInPass.size > 0) sweepUsageClaims();

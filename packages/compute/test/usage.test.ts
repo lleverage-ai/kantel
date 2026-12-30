@@ -1204,20 +1204,21 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 
 	/**
 	 * One Postgres (PGlite) under any number of replicas' SQL stores. While `lose` is set, the next claim a replica writes
-	 * (`usageClaims`) is committed and its answer lost: the statement runs, then the call fails, as when a connection
+	 * (`usageClaims`), past `after` of them, is committed and its answer lost: the statement runs, then the call fails, as when a connection
 	 * dies with the reply on its way.
 	 */
 	async function sqlStores() {
 		const database = await pgliteDatabase.open();
 		databases.push(database);
 		await migrateComputeStore(database.driver);
-		const state = { lose: false };
+		const state = { lose: false, after: 0 };
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			batch: (statements) => database.driver.batch(statements),
 			async query(text, params) {
 				const rows = await database.driver.query(text, params);
-				if (state.lose && text.startsWith("INSERT") && params?.[0] === "usageClaims") {
+				if (state.lose && text.startsWith("INSERT") && params?.[0] === "usageClaims" && state.after-- <= 0) {
+					state.after = 0;
 					state.lose = false;
 					throw new Error("connection lost");
 				}
@@ -1251,7 +1252,7 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4));
 		await b.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4));
 		state.lose = true;
-		await expect(a.api.service.sampleUsage()).rejects.toThrow("connection lost");
+		expect(await a.api.service.sampleUsage()).toEqual([]);
 		// B sees A's committed claim on 4 (and 2) and exports only 3; A's retry sees its own claim and exports 4.
 		const fromB = (await b.api.service.sampleUsage()).map((each) => each.at);
 		const fromA = (await a.api.service.sampleUsage()).map((each) => each.at);
@@ -1270,11 +1271,18 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 1));
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 2));
 		state.lose = true;
-		await expect(a.api.service.sampleUsage()).rejects.toThrow("connection lost");
+		expect(await a.api.service.sampleUsage()).toEqual([]);
 		expect((await a.api.service.sampleUsage()).map((each) => each.at)).toEqual(
 			[1, 2].map((seq) => T0 + seq * USAGE_INTERVAL_MS),
 		);
 		expect(await a.api.service.sampleUsage()).toEqual([]);
+		// One claimed before the store failed is exported then, and the rest once it answers.
+		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 3));
+		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4));
+		state.after = 1;
+		state.lose = true;
+		expect((await a.api.service.sampleUsage()).map((each) => each.at)).toEqual([T0 + 3 * USAGE_INTERVAL_MS]);
+		expect((await a.api.service.sampleUsage()).map((each) => each.at)).toEqual([T0 + 4 * USAGE_INTERVAL_MS]);
 	});
 
 	it("of a restarted host's new run aren't exported twice when an old run's tick comes late to another replica", async () => {

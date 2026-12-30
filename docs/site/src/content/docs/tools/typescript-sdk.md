@@ -101,6 +101,8 @@ To send a key with every call that takes one, give the client a maker. It makes 
 const kantel = createKantelClient({ baseUrl, token, idempotencyKey: () => crypto.randomUUID() });
 ```
 
+Kantel keeps a call's answer under its key for 24 hours. After that the same key makes a new call.
+
 ## Errors
 
 When Kantel answers with an error, the method rejects with a `KantelApiError`, which has the HTTP `status`, Kantel's error `code` and its `message`:

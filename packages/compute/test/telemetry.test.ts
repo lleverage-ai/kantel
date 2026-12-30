@@ -139,7 +139,7 @@ describe("the exporter", () => {
 		expect(accepting.sent[0]?.url).toBe("https://otel.example/v1/metrics");
 	});
 
-	it("skips metrics collection when no account enables the metrics signal, and scopes collection to accounts that do", async () => {
+	it("collects at every flush, for the accounts that take metrics", async () => {
 		const store = createMemoryStore();
 		const calls: (readonly string[])[] = [];
 		const { fakeFetch, sent } = fakeCollector(200);
@@ -152,11 +152,11 @@ describe("the exporter", () => {
 			},
 		});
 
-		// No targets at all: collect is not called.
+		// For no one's export, but it keeps the last means of sandboxes that stopped.
 		await exporter.flush();
-		expect(calls).toEqual([]);
+		expect(calls).toEqual([[]]);
 
-		// Logs-only target: collect is still not called.
+		// One that takes only logs.
 		await store.telemetry.put({
 			id: "acc_logs",
 			accountId: "acc_logs",
@@ -167,9 +167,8 @@ describe("the exporter", () => {
 			updatedAt: 0,
 		});
 		await exporter.flush();
-		expect(calls).toEqual([]);
+		expect(calls).toEqual([[], []]);
 
-		// Metrics target added: collect is called with only that account ID.
 		await store.telemetry.put({
 			id: "acc_metrics",
 			accountId: "acc_metrics",
@@ -180,7 +179,7 @@ describe("the exporter", () => {
 			updatedAt: 0,
 		});
 		await exporter.flush();
-		expect(calls).toEqual([["acc_metrics"]]);
+		expect(calls).toEqual([[], [], ["acc_metrics"]]);
 		expect(sent).toHaveLength(0);
 	});
 });
