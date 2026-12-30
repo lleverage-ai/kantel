@@ -144,7 +144,7 @@ export function CopyButton({
 /** What every labelled field takes on top of its element's own props. See FormField. */
 type FieldProps = {
 	label: string;
-	hint?: string;
+	hint?: ReactNode;
 	error?: string;
 	layout?: FormFieldLayout;
 	hideLabel?: boolean;
@@ -249,6 +249,37 @@ export function TextAreaField({
 				id={id}
 				rows={rows}
 				className={fieldClass("textarea", "full", mono)}
+				aria-invalid={error !== undefined || undefined}
+				aria-describedby={describedBy(id, hint, error)}
+				{...rest}
+			/>
+		</FormField>
+	);
+}
+
+/**
+ * A labelled file to choose: a private key, a certificate. The browser's own control, so choosing, the name of what was
+ * chosen and the keyboard are its own; only its button is drawn as a control. The page reads the file when it needs it.
+ */
+export function FileField({
+	label,
+	hint,
+	error,
+	layout,
+	hideLabel,
+	extra,
+	className,
+	id: suppliedId,
+	...rest
+}: Omit<ComponentProps<"input">, "type"> & Omit<FieldProps, "width" | "mono">) {
+	const generatedId = useId();
+	const id = suppliedId ?? generatedId;
+	return (
+		<FormField id={id} label={label} htmlFor={id} {...{ hint, error, layout, hideLabel, extra, className }}>
+			<input
+				id={id}
+				type="file"
+				className="kt-file kt-focusable w-full min-w-0 cursor-pointer rounded-control text-sm text-muted file:mr-3 file:h-control-md file:cursor-pointer file:rounded-control file:border file:border-solid file:border-border-input file:bg-canvas file:px-2.5 file:text-sm file:text-fg hover:file:border-muted"
 				aria-invalid={error !== undefined || undefined}
 				aria-describedby={describedBy(id, hint, error)}
 				{...rest}

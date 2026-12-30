@@ -5661,7 +5661,9 @@ export const GithubRunnersCheck = Type.Object(
 		problems: Type.Array(Type.String(), {
 			description: "What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found.",
 		}),
-		installUrl: Type.Optional(Type.String({ description: "Where to install the App, when it isn't on `owner`." })),
+		installUrl: Type.Optional(
+			Type.String({ description: "Where to install the App: it isn't on `owner` yet, so nothing runs." }),
+		),
 		runnerGroups: Type.Optional(
 			Type.Array(
 				Type.Object(

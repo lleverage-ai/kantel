@@ -19562,7 +19562,7 @@
 					},
 					"installUrl": {
 						"type": "string",
-						"description": "Where to install the App, when it isn't on `owner`."
+						"description": "Where to install the App: it isn't on `owner` yet, so nothing runs."
 					},
 					"runnerGroups": {
 						"type": "array",

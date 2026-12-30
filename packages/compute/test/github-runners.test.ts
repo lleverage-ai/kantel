@@ -435,7 +435,7 @@ describe("GitHub runners", () => {
 		await store.githubRunners.update("ghr_one", (current) => ({ ...current, pools: [POOL] }));
 		expect(await status()).toMatchObject({ waitingFor: "A runner is starting" });
 		await store.githubRunners.update("ghr_one", (current) => ({ ...current, enabled: false }));
-		expect(await status()).toMatchObject({ waitingFor: "Runners are off" });
+		expect(await status()).toMatchObject({ waitingFor: "Runners are paused" });
 		sandboxes.boot();
 		await runners.tick();
 		await job("in_progress", 1, { runner_name: [...sandboxes.sandboxes.keys()][0], runner_id: 1 });

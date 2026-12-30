@@ -67,6 +67,11 @@ export const Billing: Story = () => <Scenario page="billing" hosting="hosted" />
 export const Mounts: Story = () => <Scenario page="mounts" />;
 /** Mounts off: no Mounts in Settings, and its address opens Sandboxes. */
 export const MountsOff: Story = () => <Scenario page="mounts" options={{ noMounts: true }} />;
+/** Settings' Runners, where the deployment offers GitHub runners. */
+export const Runners: Story = () => <Scenario page="runners" options={{ runners: "working", templates: true }} />;
+export const RunnersEmpty: Story = () => (
+	<Scenario page="runners" account="acc_tom" options={{ runners: "working", templates: true }} />
+);
 export const Hosts: Story = () => <Scenario page="hosts" />;
 /** Admin's Install: the public URL, a default install's loopback until one is set here. */
 export const Install: Story = () => <Scenario page="install" />;
@@ -105,6 +110,11 @@ Mobile.meta = { width: 390 };
 /** Settings on a phone: its pages in a row over the page. */
 export const MobileSettings: Story = () => <Scenario page="keys" narrow />;
 MobileSettings.meta = { width: 390 };
+/** Runners on a phone. */
+export const MobileRunners: Story = () => (
+	<Scenario page="runners" options={{ runners: "working", templates: true }} narrow />
+);
+MobileRunners.meta = { width: 420 };
 /** Egress on a phone: the log as two-line rows over the tab bar. */
 export const MobileEgress: Story = () => <Scenario page="egress" narrow />;
 MobileEgress.meta = { width: 390 };

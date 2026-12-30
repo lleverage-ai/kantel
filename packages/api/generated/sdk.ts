@@ -1380,7 +1380,7 @@ export interface GithubRunners {
 export interface GithubRunnersCheck {
 	/** What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found. */
 	readonly problems: readonly string[];
-	/** Where to install the App, when it isn't on `owner`. */
+	/** Where to install the App: it isn't on `owner` yet, so nothing runs. */
 	readonly installUrl?: string;
 	/** The organization's runner groups, once the App is installed there. */
 	readonly runnerGroups?: readonly GithubRunnerGroup[];

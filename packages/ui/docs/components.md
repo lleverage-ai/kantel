@@ -248,6 +248,13 @@ hint and error as `TextField`; its height follows `rows` and the person can drag
 
 **Not for** the composer, which sends on Enter and has attachments.
 
+### FileField
+
+**For** a labelled file to choose, such as a GitHub App's private key: the browser's own control with its button drawn
+as ours. Pass `accept`; read the file only when it is sent, so nothing of it is held in the page.
+
+**Not for** dropping files on a page, or a file a person could paste as easily (use `TextAreaField`).
+
 ### PageTabs
 
 **For** a page's own views, one shown at a time, each with its address: Egress's Log, Rules and Settings. Each tab is

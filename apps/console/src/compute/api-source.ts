@@ -44,6 +44,7 @@ import {
 	type EgressGrantInput,
 	type ExposedPort,
 	type FileEntry,
+	type GithubRunners,
 	type Host,
 	type HostEvacuation,
 	type Invite,
@@ -86,6 +87,7 @@ import type {
 	HostsSource,
 	PersonalTokensSource,
 	ProxySource,
+	RunnersSource,
 	SandboxesSource,
 	SnapshotsSource,
 	TelemetrySource,
@@ -2533,6 +2535,100 @@ function stickyDisksSource(context: Context): UiStickyDisks {
 	};
 }
 
+const DEFAULT_MAX_RUNNERS = 20;
+
+function connectionOf(found: GithubRunners): Awaited<ReturnType<RunnersSource["finishApp"]>> {
+	const { id, accountId, owner, enabled, webhookUrl, lastWebhookAt, lastError } = found;
+	return {
+		id,
+		accountId,
+		owner,
+		enabled,
+		webhookUrl,
+		...(found.scope === "organization" && found.runnerGroupId !== undefined
+			? { runnerGroupId: found.runnerGroupId }
+			: {}),
+		...(lastWebhookAt === undefined ? {} : { lastWebhookAt }),
+		...(lastError === undefined ? {} : { lastError }),
+		kinds: found.pools.map(({ label, template, resources, maxRunners }) => {
+			const now = found.status?.find((each) => each.label === label);
+			return {
+				queued: 0,
+				starting: 0,
+				idle: 0,
+				busy: 0,
+				...now,
+				label,
+				template,
+				...resources,
+				maxRunners: maxRunners ?? DEFAULT_MAX_RUNNERS,
+			};
+		}),
+	};
+}
+
+/** Posts GitHub's form from this page, as making an App from a manifest asks: the browser goes to GitHub. */
+function postForm({ url, manifest }: { readonly url: string; readonly manifest: string }): void {
+	const form = document.createElement("form");
+	form.method = "post";
+	form.action = url;
+	const field = document.createElement("input");
+	field.type = "hidden";
+	field.name = "manifest";
+	field.value = manifest;
+	form.append(field);
+	document.body.append(form);
+	form.submit();
+}
+
+function runnersSource({ api }: Context): RunnersSource {
+	return {
+		// The list has no queues, which each connection's own read does.
+		list: async (accountId) => {
+			const { items } = await api.listGithubRunners({ account: accountId });
+			return Promise.all(items.map(async ({ id }) => connectionOf(await api.getGithubRunners(id))));
+		},
+		jobs: async (id) =>
+			(await api.listGithubRunnerJobs(id)).items.map(({ pool, ...job }) => ({
+				...job,
+				...(pool === undefined ? {} : { kind: pool }),
+			})),
+		check: (id) => api.checkGithubRunners(id),
+		makeApp: async ({ accountId, owner }) =>
+			postForm(await api.startGithubApp({ account: accountId, ...(owner === undefined ? {} : { owner }) })),
+		finishApp: async (back) => connectionOf(await api.finishGithubApp(back)),
+		connect: async ({ accountId, privateKey, runnerGroupId, ...app }) => {
+			const { githubRunners, webhookSecret } = await api.createGithubRunners({
+				account: accountId,
+				name: app.owner,
+				...app,
+				privateKey: await privateKey.text(),
+				...(runnerGroupId === undefined ? { scope: "repository" } : { runnerGroupId }),
+			});
+			return { connection: connectionOf(githubRunners), webhookSecret };
+		},
+		update: async (id, change) => {
+			await api.updateGithubRunners(id, change);
+		},
+		disconnect: (id) => api.deleteGithubRunners(id),
+		// What the page doesn't show of the kind (its sticky disks, repositories, command) stays as it is now.
+		setKind: async (id, label, { vcpus, memoryMb, diskGb, poolId, ...input }) => {
+			const known = (await api.getGithubRunners(id)).pools.find((kind) => kind.label === label);
+			const { label: _label, ...kept } = known ?? {};
+			await api.putGithubRunnerKind(id, label, {
+				...kept,
+				...input,
+				resources: { vcpus, memoryMb, ...(diskGb === undefined ? {} : { diskGb }) },
+				...(poolId === undefined ? {} : { pool: poolId }),
+			});
+		},
+		removeKind: (id, label) => api.deleteGithubRunnerKind(id, label),
+		pools: async (accountId) =>
+			unlessRefused(async () => (await api.listAccountPools({ account: accountId })).items.map(poolOf), []),
+		templates: async (accountId) => (await api.listTemplates({ account: accountId })).items.map(templateOf),
+	};
+}
+
 /**
  * Whether the deployment has turned sticky disks on: it answers `not_supported` when it hasn't, and a gateway from
  * before them answers 404. Any other answer leaves them on, as with mounts.
@@ -2659,6 +2755,8 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		...(mountsOffered ? { mounts: mountsSource(context) } : {}),
 		// Sticky disks, where the deployment has turned them on; absent, there is no Disks page.
 		...(stickyDisksOffered ? { stickyDisks: stickyDisksSource(context) } : {}),
+		// GitHub runners, where a gateway that has the page's routes says it offers them.
+		...(caller.features?.githubRunners === true ? { runners: runnersSource(context) } : {}),
 		// Only a person approves a device; a console signed in with a key or a personal token has nothing to approve with.
 		...(caller.apiKey === undefined && caller.personalToken === undefined ? { devices: devicesSource(context) } : {}),
 		// A person's own tokens, which a key has none of.

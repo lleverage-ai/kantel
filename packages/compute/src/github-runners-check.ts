@@ -49,7 +49,6 @@ export async function checkGithubApp(
 
 	const installationId = await app.findInstallation(record.owner);
 	if (installationId === undefined) {
-		problems.push(`The App isn't installed on ${record.owner}.`);
 		return { problems, installUrl: `${registration.url}/installations/new` };
 	}
 	// Deliveries from before Kantel had the App (its first ping comes as it is made) say nothing of now.

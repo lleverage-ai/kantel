@@ -609,7 +609,7 @@ function whyWaiting(
 	kind: RunnerPool,
 	now: { readonly live: boolean; readonly runners: number; readonly starting: number },
 ): string | undefined {
-	if (!record.enabled) return "Runners are off";
+	if (!record.enabled) return "Runners are paused";
 	if (!now.live) return "The API key its runners act through was revoked: disconnect GitHub and connect it again";
 	if (record.installationId === undefined) return `The App isn't installed on ${record.owner} yet`;
 	const hosts = record.backoff?.[hostsKey(kind)];

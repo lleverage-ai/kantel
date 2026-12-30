@@ -190,7 +190,7 @@ describe("checking an integration with GitHub", () => {
 		const { check, github } = await healthy();
 		github["GET /app/installations"] = [];
 		expect(await check()).toEqual({
-			problems: ["The App isn't installed on octo-org."],
+			problems: [],
 			installUrl: "https://github.com/apps/kantel-runners/installations/new",
 		});
 	});

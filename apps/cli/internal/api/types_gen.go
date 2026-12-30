@@ -407,6 +407,7 @@ type Caller struct {
 	AccountID     string               `json:"accountId"`
 	Accounts      []Account            `json:"accounts"`
 	APIKey        *CallerAPIKey        `json:"apiKey,omitempty"`
+	Features      *CallerFeatures      `json:"features,omitempty"`
 	Mode          DeploymentMode       `json:"mode"`
 	PersonalToken *CallerPersonalToken `json:"personalToken,omitempty"`
 	// Whether the deployment keeps environments' protected variables and secret files (and bucket sources' credentials). `false`: setting one is refused with `not_supported`, and plain variables still work. Absent from a deployment older than this field: try, and read the error.
@@ -423,6 +424,22 @@ type CallerAPIKey struct {
 	ID     string        `json:"id"`
 	Name   string        `json:"name"`
 	Scopes []APIKeyScope `json:"scopes"`
+}
+
+// Which optional deployment features are turned on, so a console or client doesn't have to probe each route. Absent from a gateway older than this field: probe the route and check for `not_supported` or 404.
+type CallerFeatures struct {
+	// Whether accounts may add their own hosts (`/v1/hosts`).
+	AccountHosts *bool `json:"accountHosts,omitempty"`
+	// Whether GitHub Actions runners (`/v1/github-runners`) are on.
+	GithubRunners *bool `json:"githubRunners,omitempty"`
+	// Whether base image patching (`/v1/admin/hosts/images`) is on.
+	Images *bool `json:"images,omitempty"`
+	// Whether read-only mounts, bundles and bucket sources are on.
+	Mounts *bool `json:"mounts,omitempty"`
+	// Whether sticky disks (`/v1/sticky-disks`) are on.
+	StickyDisks *bool `json:"stickyDisks,omitempty"`
+	// Whether templates (`/v1/templates`) are on.
+	Templates *bool `json:"templates,omitempty"`
 }
 
 // The personal access token the call was signed in with, when it was one, and its limits.
@@ -1307,6 +1324,13 @@ const (
 	FileURLMethodPUT FileURLMethod = "PUT"
 )
 
+type FinishGithubAppBody struct {
+	// The `code` GitHub sent the browser back with.
+	Code string `json:"code"`
+	// The `state` it sent back with it.
+	State string `json:"state"`
+}
+
 type ForkSandboxBody struct {
 	// How many copies; default 1.
 	Count  *int64            `json:"count,omitempty"`
@@ -1330,6 +1354,20 @@ const (
 	GitSigningFormatGpg GitSigningFormat = "gpg"
 	GitSigningFormatSSH GitSigningFormat = "ssh"
 )
+
+type GithubAppForm struct {
+	// The form's one field, `manifest`: the App to make, as JSON.
+	Manifest string `json:"manifest"`
+	// GitHub's page to post the form to, from the person's browser.
+	URL string `json:"url"`
+}
+
+type GithubRunnerGroup struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// Whether public repositories may use it.
+	PublicRepositories bool `json:"publicRepositories"`
+}
 
 type GithubRunnerJob struct {
 	// Epoch milliseconds, UTC.
@@ -1424,6 +1462,8 @@ type GithubRunnerPoolStatus struct {
 	// Runners up and waiting for GitHub to give them a job.
 	Idle  int64  `json:"idle"`
 	Label string `json:"label"`
+	// The pool whose hosts its runners are made on.
+	PoolID *string `json:"poolId,omitempty"`
 	// Jobs waiting for a runner.
 	Queued int64 `json:"queued"`
 	// Runners being made or booting.
@@ -1470,7 +1510,7 @@ type GithubRunners struct {
 	// The App's installation, as the first webhook from it named it.
 	InstallationID *int64              `json:"installationId,omitempty"`
 	LastError      *GithubRunnersError `json:"lastError,omitempty"`
-	// Epoch milliseconds, UTC.
+	// When a webhook with the right signature last came, to the minute.
 	LastWebhookAt *int64 `json:"lastWebhookAt,omitempty"`
 	Name          string `json:"name"`
 	// The GitHub organization (or user) the App is installed on, such as `octo-org`.
@@ -1488,6 +1528,15 @@ type GithubRunners struct {
 	UpdatedAt int64 `json:"updatedAt"`
 	// Where the GitHub App sends its webhooks: subscribe it to `workflow_job`, with the webhook secret this answered.
 	WebhookURL string `json:"webhookUrl"`
+}
+
+type GithubRunnersCheck struct {
+	// Where to install the App: it isn't on `owner` yet, so nothing runs.
+	InstallURL *string `json:"installUrl,omitempty"`
+	// What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found.
+	Problems []string `json:"problems"`
+	// The organization's runner groups, once the App is installed there.
+	RunnerGroups []GithubRunnerGroup `json:"runnerGroups,omitzero"`
 }
 
 // The last failure talking to GitHub or making a runner.
@@ -1944,6 +1993,10 @@ type HostUsage struct {
 	Points []HostUsagePoint `json:"points"`
 }
 
+type HostUsageList struct {
+	Items []HostUsage `json:"items"`
+}
+
 type HostUsagePoint struct {
 	// Epoch milliseconds, UTC.
 	At int64 `json:"at"`
@@ -2307,6 +2360,28 @@ type PutEnvironmentReposBody struct {
 	// The list as you last read it. Given, the write is refused with `conflict` if the list has changed since, so an edit made from an older read can't undo someone else's: read it again and redo the edit. Left out, the list is replaced whatever it holds.
 	Expected []EnvironmentRepo `json:"expected,omitzero"`
 	Repos    []EnvironmentRepo `json:"repos"`
+}
+
+type PutGithubRunnerKindBody struct {
+	// Environments each runner starts with, IDs or names in the account, such as one holding a cache token.
+	Environments []string `json:"environments,omitzero"`
+	// Run only on hosts with each of these labels, among the hosts of the pool the kind is in. A new kind goes in the pool whose hosts they select.
+	HostLabels map[string]string `json:"hostLabels,omitzero"`
+	// The most runners the pool has at once, starting or running. Default 20.
+	MaxRunners *int64 `json:"maxRunners,omitempty"`
+	// The account's pool to make its runners on, by ID or name. Absent: the pool it is in; for a new kind, the pool its sticky disks are in, else the one pool whose hosts `hostLabels` select, else the default pool.
+	Pool *string `json:"pool,omitempty"`
+	// Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels.
+	Repositories []string              `json:"repositories,omitzero"`
+	Resources    GithubRunnerResources `json:"resources"`
+	// The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig "$KANTEL_RUNNER_JITCONFIG"`.
+	RunnerCommand *string `json:"runnerCommand,omitempty"`
+	// Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`).
+	StickyDisks []GithubRunnerStickyDisk `json:"stickyDisks,omitzero"`
+	// The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path.
+	Template string `json:"template"`
+	// How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360.
+	TimeoutMinutes *int64 `json:"timeoutMinutes,omitempty"`
 }
 
 type PutProxySettingsBody struct {
@@ -2751,6 +2826,19 @@ type SandboxProtectedVariable struct {
 	PlaceholderPrefix string `json:"placeholderPrefix"`
 }
 
+type SandboxReadings struct {
+	// As `SandboxUsage`'s.
+	DiskTotalBytes *int64 `json:"diskTotalBytes,omitempty"`
+	// As `SandboxUsage`'s.
+	MemLimitBytes *int64             `json:"memLimitBytes,omitempty"`
+	SandboxID     string             `json:"sandboxId"`
+	Series        SandboxUsageSeries `json:"series"`
+}
+
+type SandboxReadingsList struct {
+	Items []SandboxReadings `json:"items"`
+}
+
 type SandboxResources struct {
 	DiskGb   int64 `json:"diskGb"`
 	MemoryMb int64 `json:"memoryMb"`
@@ -3180,6 +3268,13 @@ type StartDeviceLoginBody struct {
 	Personal *bool `json:"personal,omitempty"`
 }
 
+type StartGithubAppBody struct {
+	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
+	Account *string `json:"account,omitempty"`
+	// The GitHub organization to make the App on, whose runners join its default runner group. Absent: the person's own GitHub account, with runners on each job's repository.
+	Owner *string `json:"owner,omitempty"`
+}
+
 // A named, versioned disk, attached to microVMs at a path. Each sandbox gets its own copy-on-write copy of the newest version its host has (an empty disk at first), writes what it likes, and its writes go when it does unless it is committed: a commit makes that sandbox's copy the disk's next version. For caches that jobs warm and reuse, such as a pnpm store, Docker's images or a git mirror. Experimental.
 type StickyDisk struct {
 	AccountID string `json:"accountId"`
@@ -3198,7 +3293,7 @@ type StickyDisk struct {
 	SizeGb int64 `json:"sizeGb"`
 	// Epoch milliseconds, UTC.
 	UpdatedAt int64 `json:"updatedAt"`
-	// The newest 20, newest first, on a get.
+	// The newest 20, newest first; an older gateway has them only on a get.
 	Versions []StickyDiskVersion `json:"versions,omitzero"`
 }
 

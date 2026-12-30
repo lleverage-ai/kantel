@@ -63,21 +63,31 @@ Kantel places each microVM on the host that will be least full once it is there.
 
 ## Set it up
 
-### 1. Make a GitHub App
+You need a [template with GitHub's runner in it](#the-runner-template), and to be an owner of the GitHub organisation and an admin of the Kantel one.
 
-Make an App on your GitHub organisation (**Settings > Developer settings > GitHub Apps > New GitHub App**):
+1. In the console, open **Settings > Runners** and press **Connect GitHub**. Give the GitHub organisation's name.
+2. GitHub opens with an App filled in: its webhook, permissions and event. Press **Create GitHub App**. GitHub gives Kantel the App's private key and webhook secret directly, so there is nothing to copy.
+3. Back in the console, press **Install**, and choose the repositories that will use it.
+4. Press **Add runner**: a label, the template, a size, a pool and how many at once.
+5. Set a job's `runs-on` to the label.
 
-- **Webhook**: on. Leave the URL and secret for now; Kantel gives you both in step 3.
+The page shows the last webhook GitHub sent, what GitHub says is wrong with the App, each runner's queue and why it waits, and the jobs. An App made on your own GitHub account registers its runners on each job's repository, as a personal account has no runner groups.
+
+Whoever makes the App must finish within the hour, as GitHub gives its details once and only for so long. If that fails, delete the App on GitHub and start again.
+
+### Runner groups
+
+Runners join the organisation's **Default** runner group. To keep them to some repositories, make a group on GitHub (**Settings > Actions > Runner groups**), then choose it with **Runner group** in the connection's menu. Don't let a public repository use the group: anyone could open a pull request that runs on your hosts. The page warns when the group allows it.
+
+### With an App you made
+
+Choose **Use an App you made** under **Connect GitHub**, or call the API. The App needs:
+
 - **Permissions**: Organization **Self-hosted runners**: read and write. Repository **Actions**: read-only, so Kantel can list queued jobs and check a job whose webhook went missing.
 - **Subscribe to events**: **Workflow job**.
+- **Webhook**: on, with the URL and secret Kantel gives you once it is connected, and content type `application/json`.
 
-Make a private key on the App's page, and install the App on the organisation, for the repositories that will use it.
-
-### 2. Make a runner group
-
-Make a runner group on the organisation (**Settings > Actions > Runner groups**) and limit it to the repositories that should use Kantel's runners. Note its ID: it's in the group's URL, and `gh api orgs/<org>/actions/runner-groups` lists it. Don't let a public repository use the group: anyone could open a pull request that runs on your hosts.
-
-### 3. Connect it to Kantel
+Make a private key on the App's page, and install the App on the organisation.
 
 ```sh
 curl -X POST https://<your-kantel>/v1/github-runners \
@@ -96,17 +106,33 @@ curl -X POST https://<your-kantel>/v1/github-runners \
 EOF
 ```
 
-It answers the integration, with its `webhookUrl`, and the `webhookSecret`, which is shown once. Put both on the App's webhook settings. GitHub sends a `ping` straight away; Kantel answers it.
+It answers the integration, with its `webhookUrl`, and the `webhookSecret`, which is shown once. Put both on the App's webhook settings. `GET /v1/github-runners/{id}/check` asks GitHub what is still missing, as the console's page does.
 
-It needs an organisation admin (a key with `account:admin`). It makes an API key of its own, named **GitHub runners: ci**, with the scopes runners need (`sandboxes:read`, `sandboxes:write`, `sandboxes:delete` and `exec`). The runners are that key's sandboxes, so they show in the console as made by it. Revoke the key and the integration makes no more runners, and ends the ones it has.
+Either way it needs an organisation admin (a key with `account:admin`). Kantel makes an API key of its own, named **GitHub runners: ci**, with the scopes runners need (`sandboxes:read`, `sandboxes:write`, `sandboxes:delete` and `exec`). The runners are that key's sandboxes, so they show in the console as made by it. Revoke the key and the integration makes no more runners, and ends the ones it has.
 
 Deleting the integration (`DELETE /v1/github-runners/{id}`) revokes its key, deletes its runners' sandboxes and takes their runners off GitHub. It is hidden at once and kept until every runner has gone, so a host or GitHub that is away doesn't leave one behind.
 
 `scope` is `organization` by default, which needs `runnerGroupId`. With `repository`, runners are registered on each job's repository instead, and the App needs the repository **Administration** permission (read and write).
 
-### 4. Give a pool runner kinds
+### Runner kinds over the API
 
-A pool's `runners` are its kinds. Each names its integration, and setting them replaces the pool's kinds (`PATCH /v1/pools/{pool}`, with the pool's ID or name, by an organisation admin):
+A runner in the console is a runner kind in the API. Set one, whole, without touching the others:
+
+```sh
+curl -X PUT https://<your-kantel>/v1/github-runners/<integration id>/kinds/kantel-8vcpu \
+  -H "authorization: Bearer $KANTEL_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{
+    "pool": "ci",
+    "template": "github-runner",
+    "resources": { "vcpus": 8, "memoryMb": 24576, "diskGb": 100 },
+    "maxRunners": 10
+  }'
+```
+
+`DELETE` on the same address removes it. Without `pool`, a kind stays in the pool it is in, and a new one goes in one [as Kantel chooses](#the-integrations-pools).
+
+A pool's `runners` are its kinds too. Each names its integration, and setting them replaces the pool's kinds (`PATCH /v1/pools/{pool}`, with the pool's ID or name, by an organisation admin):
 
 ```sh
 curl -X PATCH https://<your-kantel>/v1/pools/ci \
@@ -151,9 +177,9 @@ A new job of any other repository that asks for the kind's label is listed as `i
 
 This keeps one repository's jobs off another's runners only with `scope: repository`, where each runner is registered on the repository of the job it was made for. With `scope: organization`, a runner joins the runner group, and GitHub may give it any queued job with its labels from any repository in the group, so keep the runner group to the repositories that may share the kinds too.
 
-### 5. Use it
+### The jobs
 
-Change a job's `runs-on` to the kind's label. `GET /v1/github-runners/{id}/jobs` lists the jobs Kantel knows of, newest first, with the sandbox that ran each: those the webhook told it of, and those it found queued on GitHub.
+`GET /v1/github-runners/{id}/jobs` lists the jobs Kantel knows of, newest first, with the sandbox that ran each: those the webhook told it of, and those it found queued on GitHub.
 
 ## The runner template
 
@@ -200,6 +226,8 @@ Push and manual (`workflow_dispatch`) runs don't commit for now. GitHub gives a 
 | `KANTEL_TEMPLATES` | `experimental`: kinds make their runners from templates |
 | `KANTEL_SECRETS_KEY` | Seals the App's private key and the webhook's secret |
 
-The webhook URL is under the control plane's public URL, so GitHub must reach it. A self-hosted control plane runs the broker in its compute sweep, every five seconds. The hosted service runs it on its alarm while jobs are queued or runners are starting, and once a minute otherwise.
+The webhook URL is under the control plane's public URL, so GitHub must reach it. While jobs wait, the control plane logs a JSON line a minute for each integration, beside its `api.request` lines: `{"event":"github_runners.queue","integration":"ghr_…","queued":3,"waitedMs":840000}`. `waitedMs` is how long the oldest job has waited: alert on it to hear of a stuck queue.
 
-<!-- Sources: packages/compute/src/github-runners.ts, packages/compute/src/runner-room.ts, packages/compute/src/github-app.ts, packages/compute/src/service.ts (createGithubRunners, githubWebhook, tickGithubRunners, kindPool, poolRunners), packages/compute/src/pools.ts, packages/compute/src/http.ts (GITHUB_WEBHOOK), packages/hosts/src/scheduler.ts (fullness), packages/api/src/compute-routes.ts (githubRunnerRoutes), apps/cloudflare/src/stack-object.ts (alarm) -->
+A self-hosted control plane runs the broker in its compute sweep, every five seconds. The hosted service runs it on its alarm while jobs are queued or runners are starting, and once a minute otherwise.
+
+<!-- Sources: packages/compute/src/github-runners.ts, packages/compute/src/runner-room.ts, packages/compute/src/github-app.ts, packages/compute/src/github-manifest.ts, packages/compute/src/github-runners-check.ts, packages/ui/src/compute/runners-page.tsx, packages/compute/src/service.ts (createGithubRunners, githubWebhook, tickGithubRunners, kindPool, poolRunners), packages/compute/src/pools.ts, packages/compute/src/http.ts (GITHUB_WEBHOOK), packages/hosts/src/scheduler.ts (fullness), packages/api/src/compute-routes.ts (githubRunnerRoutes), apps/cloudflare/src/stack-object.ts (alarm) -->

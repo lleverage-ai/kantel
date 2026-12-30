@@ -84,6 +84,7 @@ import {
 	startingSnapshot,
 } from "./compute-model.ts";
 import { inUseText } from "./mounts.ts";
+import { createRunnerFixtures, type RunnerScenario } from "./runner-fixtures.ts";
 import { createTemplateFixtures } from "./template-fixtures.ts";
 import { stubUsage } from "./usage-stub.ts";
 
@@ -1917,6 +1918,8 @@ export interface ComputeFixtureOptions {
 	readonly noMounts?: boolean;
 	/** The deployment hasn't turned sticky disks on: no Disks page. */
 	readonly noStickyDisks?: boolean;
+	/** The deployment offers GitHub runners (experimental), as they are in this scenario: the Runners page. */
+	readonly runners?: RunnerScenario;
 	/** How long a sandbox takes to start or stop, in milliseconds. Default 1200. */
 	readonly settleMs?: number;
 	/** The viewer is not a super-admin. */
@@ -3428,6 +3431,19 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					},
 				}
 			: {}),
+		...(options.runners === undefined
+			? {}
+			: {
+					runners: createRunnerFixtures({
+						scenario: options.runners,
+						empty,
+						now,
+						accountId: LLEVERAGE.id,
+						gate,
+						pools: () => [...pools.values()].map(poolView),
+						templates: async () => (await templates?.list(LLEVERAGE.id)) ?? [],
+					}),
+				}),
 		...(options.notSuperAdmin === true
 			? {}
 			: {
