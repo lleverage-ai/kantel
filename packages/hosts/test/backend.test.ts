@@ -635,7 +635,7 @@ describe("the compute API on kantel-host hosts", () => {
 		const older = await root.createHostJoinToken({});
 		const second = await service.register({ token: older.token, facts });
 		new FakeHost(service, second.hostId).connect();
-		expect((await root.getSandboxShapes()).isolate.enforced).toBe(false);
+		await expect.poll(async () => (await root.getSandboxShapes()).isolate.enforced).toBe(false);
 	});
 
 	it("shows a host's CPU and runtime fingerprints, and keeps what each snapshot's memory was made on", async () => {
