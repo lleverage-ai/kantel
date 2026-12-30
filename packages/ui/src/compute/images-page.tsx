@@ -129,7 +129,7 @@ export function ImagesPage({ source, now: fixedNow, open: initiallyOpen = [] }: 
 		<div className={computePage}>
 			<PageHeader
 				title="Images"
-				lede="Kantel rebuilds its base images every day and whenever a scan finds a fixable High or Critical vulnerability. Sandboxes never change underneath anyone: they move on restart."
+				lede="Rebuilt daily, and when a scan finds something fixable. Sandboxes move to a new one when they restart."
 				actions={<Badge tone="accent">Super-admin</Badge>}
 			/>
 			{state.status === "error" ? (

@@ -52,6 +52,7 @@ import {
 	table,
 	tableFrame,
 	td,
+	tdName,
 	th,
 } from "./parts.tsx";
 
@@ -107,8 +108,8 @@ export function EnvironmentsPage({
 				title="Environments"
 				lede={
 					canProtect
-						? "What a sandbox using one gets: variables, secret files and repositories, and where it may connect. A sandbox can use several. Mark a variable protected and sandboxes only ever see a placeholder for it."
-						: "What a sandbox using one gets: variables and repositories, and where it may connect. A sandbox can use several."
+						? "The variables, files and repositories a sandbox starts with."
+						: "The variables and repositories a sandbox starts with."
 				}
 				actions={addButton}
 			/>
@@ -128,8 +129,7 @@ export function EnvironmentsPage({
 				<ListSkeleton />
 			) : state.value.length === 0 ? (
 				<EmptyState title="No environments yet" action={addButton}>
-					An environment holds the variables, files and repositories a sandbox using it gets, such as a GitHub token the
-					sandbox can use but never read.
+					Give sandboxes a GitHub token they can use but never read, a config file or a repository.
 				</EmptyState>
 			) : (
 				<TableFrame fill>
@@ -142,13 +142,13 @@ export function EnvironmentsPage({
 								<th className={th} scope="col">
 									Variables
 								</th>
-								<th className={th} scope="col">
+								<th className={th} scope="col" data-from="half">
 									Files
 								</th>
-								<th className={th} scope="col">
+								<th className={th} scope="col" data-from="half">
 									Repositories
 								</th>
-								<th className={th} scope="col">
+								<th className={th} scope="col" data-from="half">
 									Grants
 								</th>
 								<th className={th} scope="col">
@@ -164,7 +164,7 @@ export function EnvironmentsPage({
 								const protectedCount = env.variables.filter((variable) => variable.protected).length;
 								return (
 									<tr key={env.id} data-environment={env.id} className="hover:bg-hover">
-										<td className={td}>
+										<td className={tdName}>
 											<a
 												className="block max-w-(--kt-card-width) truncate font-medium text-fg underline decoration-border-strong underline-offset-2"
 												href={environmentHref(env.id)}
@@ -179,9 +179,15 @@ export function EnvironmentsPage({
 											<span className="tabular-nums">{env.variables.length}</span>
 											{protectedCount === 0 ? null : <span className={cellSub}>{protectedCount} protected</span>}
 										</td>
-										<td className={`${td} tabular-nums`}>{env.files.length}</td>
-										<td className={`${td} tabular-nums`}>{env.repos.length}</td>
-										<td className={`${td} tabular-nums`}>{env.grants.length}</td>
+										<td className={`${td} tabular-nums`} data-from="half">
+											{env.files.length}
+										</td>
+										<td className={`${td} tabular-nums`} data-from="half">
+											{env.repos.length}
+										</td>
+										<td className={`${td} tabular-nums`} data-from="half">
+											{env.grants.length}
+										</td>
 										<td className={`${td} tabular-nums`}>{env.sandboxCount}</td>
 										<td className={td}>
 											<span className="text-muted" title={new Date(env.updatedAt).toLocaleString("en-GB")}>
@@ -506,10 +512,8 @@ export function EnvironmentPage({
 			<GrantsSection
 				id="environment-grants-title"
 				title="Egress grants"
-				description={`Hosts sandboxes may or may not reach, on top of the account's proxy settings, with no one asked. Deny wins. ${
-					inspected.length === 0
-						? "Everything else is tunnelled without being decrypted."
-						: `The proxy looks inside HTTPS to ${inspected.join(", ")}; everything else is tunnelled without being decrypted.`
+				description={`On top of the account's proxy settings. Deny wins.${
+					inspected.length === 0 ? "" : ` The proxy decrypts HTTPS only to ${inspected.join(", ")}.`
 				}`}
 				grants={env.grants}
 				onSave={(grants) => apply(source.setGrants(env.id, grants), "Saved the grants.")}
@@ -1026,9 +1030,8 @@ export function VariableDialog({
 				) : null}
 				{isProtected ? (
 					<p className="m-0 text-sm text-muted">
-						Protected suits a token sent in a header or a request body: GitHub, npm, OpenAI, Anthropic and most HTTP
-						APIs. It can't work for a value that signs requests (AWS SigV4), a database password or an SSH key: give
-						those as plain or short-lived values. A client that pins certificates refuses the proxy.
+						For a token sent in a header or a body, as most HTTP APIs take. Not for one that signs requests (AWS), a
+						database password or an SSH key.
 					</p>
 				) : null}
 			</div>
@@ -1132,7 +1135,7 @@ export function FilesSection({
 			/>
 			<p className="m-0 text-sm text-muted">
 				{canAdd
-					? "Written to the disk of each sandbox using it, so anything in the sandbox can read them. Kantel keeps them encrypted and never shows them again."
+					? "On each sandbox's disk, where anything in it can read them. Never shown here again."
 					: "This deployment doesn't support secret files."}
 			</p>
 			{env.files.length === 0 ? null : (
@@ -1320,8 +1323,7 @@ function ReposSection({
 				}
 			/>
 			<p className="m-0 text-sm text-muted">
-				Cloned into each sandbox using it, through the egress proxy: a private one needs a protected token bound to its
-				host.
+				Cloned into each sandbox. A private one needs a protected token bound to its host.
 			</p>
 			{env.repos.length === 0 ? null : (
 				<TableFrame>

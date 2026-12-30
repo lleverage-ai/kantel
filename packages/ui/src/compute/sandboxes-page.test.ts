@@ -34,8 +34,10 @@ import {
 } from "./sandbox-filters.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
 import { filesShown, type SandboxTab, sandboxViewShown } from "./sandbox-page.tsx";
+import { filtersOffered } from "./sandbox-toolbar.tsx";
 import {
 	countdownText,
+	failureOf,
 	hostOptions,
 	hostProblem,
 	hostsInPool,
@@ -440,6 +442,32 @@ describe("the sandboxes list", () => {
 		for (const each of [custom, fork, box("named", "starting"), unnamed]) {
 			expect(sandboxMachineText(each)).not.toContain("2 vCPU, 4 GB");
 		}
+	});
+
+	it("says what went wrong under a failed or unresponsive row, and leaves a host that's away to its state", () => {
+		expect(failureOf({ state: "error", error: "Out of disk." })).toBe("Out of disk.");
+		// An error with no words still has a line to put Recover on.
+		expect(failureOf({ state: "error" })).toBe("It stopped working.");
+		expect(failureOf({ state: "running", unresponsive: "No answer." })).toBe("No answer.");
+		expect(failureOf({ state: "running", unresponsive: "No answer.", hostUnreachable: true })).toBeUndefined();
+		expect(failureOf({ state: "running" })).toBeUndefined();
+	});
+
+	it("offers only the filters that tell sandboxes apart, and keeps a chosen one so it can be cleared", () => {
+		const offered = (sandboxes: readonly Sandbox[], filters = NO_FILTERS) =>
+			filtersOffered(sandboxes, filters, {
+				viewerId: undefined,
+				poolNames: new Map(),
+				hostNames: new Map(),
+				now: 0,
+			}).map((filter) => filter.key);
+		expect(offered([box("a", "running"), box("b", "running")])).toEqual(["state", "snapshot"]);
+		expect(offered([box("a", "running"), { ...box("b", "running"), kind: "isolate" }])).toEqual([
+			"state",
+			"type",
+			"snapshot",
+		]);
+		expect(offered([box("a", "running")], { ...NO_FILTERS, host: "gone" })).toEqual(["state", "snapshot", "host"]);
 	});
 
 	it("shortens a long ID to its start and end, and leaves a short one whole", () => {

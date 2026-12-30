@@ -33,6 +33,7 @@ import {
 	table,
 	tableFrame,
 	td,
+	tdName,
 	th,
 } from "./parts.tsx";
 
@@ -107,7 +108,7 @@ function MountedBy({ count }: { count: number }) {
 	return (
 		<>
 			<span className="block text-fg tabular-nums">{text}</span>
-			<span className={cellSub}>Delete {count === 1 ? "it" : "them"} first to delete this</span>
+			<span className="kt-phone-only text-sm">Delete {count === 1 ? "it" : "them"} first to delete this</span>
 		</>
 	);
 }
@@ -297,13 +298,13 @@ function BucketSources({
 								<th className={th} scope="col">
 									Bucket
 								</th>
-								<th className={th} scope="col">
+								<th className={th} scope="col" data-from="page">
 									Credentials
 								</th>
 								<th className={th} scope="col">
 									Mounted by
 								</th>
-								<th className={th} scope="col">
+								<th className={th} scope="col" data-from="page">
 									Created
 								</th>
 								<th className={th} scope="col">
@@ -316,17 +317,26 @@ function BucketSources({
 								const where = bucketWhereText(bucket.endpoint, bucket.region);
 								return (
 									<tr key={bucket.id} data-bucket-source={bucket.id}>
-										<td className={td}>
+										<td className={tdName}>
 											<span className="block max-w-(--kt-card-width) truncate font-medium text-fg">{bucket.name}</span>
 										</td>
 										<td className={td}>
 											<span className="text-fg">{BUCKET_PROVIDER_LABELS[bucket.provider]}</span>
 										</td>
 										<td className={td}>
-											<span className="kt-selectable block font-mono text-code text-fg">{bucket.bucket}</span>
-											{where === undefined ? null : <span className={cellSub}>{where}</span>}
+											<span
+												className="kt-selectable block max-w-48 truncate font-mono text-code text-fg"
+												title={bucket.bucket}
+											>
+												{bucket.bucket}
+											</span>
+											{where === undefined ? null : (
+												<span className={`${cellSub} max-w-48 truncate`} title={where}>
+													{where}
+												</span>
+											)}
 										</td>
-										<td className={td}>
+										<td className={td} data-from="page">
 											<span className={bucket.hasCredentials ? "text-fg" : "text-muted"}>
 												{credentialsText(bucket.hasCredentials)}
 											</span>
@@ -334,7 +344,7 @@ function BucketSources({
 										<td className={td}>
 											<MountedBy count={bucket.mountedBy} />
 										</td>
-										<td className={td}>
+										<td className={td} data-from="page">
 											<Created at={bucket.createdAt} now={now} />
 										</td>
 										<td className={`${td} w-0 text-right`}>

@@ -105,7 +105,7 @@ describe("a sandbox's metrics", () => {
 			io: true,
 		});
 		const html = renderToStaticMarkup(createElement(UsageSparkline, { name: "api", series: read, onOpen: () => {} }));
-		expect(html).toMatch(/aria-label="Metrics of api: CPU \d+%, RAM \d+%, Disk \d+%, IO (<1|\d+)%"/);
+		expect(html).toMatch(/aria-label="Metrics of api: CPU \d+%, Memory \d+%, Disk \d+%, IO (<1|\d+)%"/);
 		expect(html).toContain('aria-haspopup="dialog"');
 		const stopped = renderToStaticMarkup(
 			createElement(UsageSparkline, { name: "api", series: undefined, running: false }),

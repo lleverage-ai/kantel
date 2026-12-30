@@ -42,6 +42,9 @@ describe("token and copy lint", () => {
 		expect(lintSource("src/x.css", "  text-transform: uppercase;\n  letter-spacing: 0.06em;")).toHaveLength(2);
 		expect(lintSource("src/x.tsx", '<th className="text-xs uppercase" />')).toHaveLength(1);
 		expect(lintSource("src/x.tsx", '<th className="sm:tracking-wide text-xs" />')).toHaveLength(1);
+		for (const tracking of ["[0.06em]", "[.06em]", "(--kt-tracking-label)", "(length:--kt-tracking-label)", "0.5"]) {
+			expect(lintSource("src/x.tsx", `<th className="text-xs data-[on=yes]:tracking-${tracking}" />`)).toHaveLength(1);
+		}
 		expect(lintSource("src/x.tsx", '<th className="label-caps text-muted" />')).toEqual([]);
 		expect(lintSource("src/x.tsx", "<p>Use uppercase letters only.</p>")).toEqual([]);
 	});

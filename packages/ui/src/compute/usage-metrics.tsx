@@ -370,7 +370,7 @@ function Stat({
 	missing?: string;
 }) {
 	return (
-		<div className="kt-metrics-stat flex min-w-0 flex-col gap-1 border-border not-first:border-l not-first:pl-4 max-sm:nth-3:border-l-0 max-sm:nth-3:pl-0">
+		<div className="kt-metrics-stat flex min-w-0 flex-col gap-1 border-border pr-4 not-first:border-l not-first:pl-4 last:pr-0 max-sm:nth-3:border-l-0 max-sm:nth-3:pl-0">
 			<span className="flex items-center gap-1.5 text-sm text-muted">
 				<span
 					className={`inline-block size-dot rounded-mark ${missing === undefined ? metric.dot : "bg-status-idle"}`}
@@ -518,7 +518,7 @@ export function ProcessTable({ processes }: { processes: readonly SandboxProcess
 						CPU %
 					</th>
 					<th className={`${head} w-24 text-right`} scope="col">
-						RAM (MB)
+						Memory (MB)
 					</th>
 				</tr>
 			</thead>
@@ -707,7 +707,7 @@ function MetricsBody({
 						to={to}
 						hidden={hidden}
 						loading={loading}
-						label={`${sandbox.name}'s CPU, RAM, disk and IO over ${RANGES[range].words}`}
+						label={`${sandbox.name}'s CPU, memory, disk and IO over ${RANGES[range].words}`}
 					/>
 					{!loading && empty && load !== undefined ? (
 						<span className="pointer-events-none absolute inset-0 flex items-center justify-center pb-6 pl-11 text-sm text-muted">

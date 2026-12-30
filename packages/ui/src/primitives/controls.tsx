@@ -94,12 +94,15 @@ export function CopyButton({
 	text,
 	label = "Copy",
 	iconOnly = false,
+	copyIcon = <CopyIcon size="sm" />,
 	className,
 	...rest
 }: Omit<ButtonProps, "onClick" | "children" | "icon"> & {
 	text: string | (() => Promise<string>);
 	label?: string;
 	iconOnly?: boolean;
+	/** Its icon, where what it copies has one of its own that says more: a terminal, for a command. */
+	copyIcon?: ReactNode;
 }) {
 	const [copied, setCopied] = useState(false);
 	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -128,7 +131,7 @@ export function CopyButton({
 		<Button
 			{...rest}
 			onClick={copy}
-			icon={copied ? <CheckIcon size="sm" /> : <CopyIcon size="sm" />}
+			icon={copied ? <CheckIcon size="sm" /> : copyIcon}
 			aria-label={iconOnly ? words : undefined}
 			title={iconOnly ? words : undefined}
 			className={[iconOnly ? "kt-icon-button" : "", className ?? ""].join(" ").trim() || undefined}
@@ -377,7 +380,7 @@ const segmentTone: Record<SegmentTone, string> = {
 };
 
 /** The segments, joined: each overlaps the last by its hairline, so there is one line between two. */
-const segmentedClass = "kt-segmented inline-flex pl-px";
+const segmentedClass = "kt-segmented inline-flex max-w-full flex-wrap gap-y-1 pl-px";
 
 /**
  * A segment, a control tall: muted words inside an edge. The chosen one's edge and words take the text's colour, over

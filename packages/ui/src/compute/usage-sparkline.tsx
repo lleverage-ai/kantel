@@ -15,7 +15,7 @@ export type MetricKey = "cpu" | "memory" | "disk" | "io";
 
 export interface Metric {
 	readonly key: MetricKey;
-	/** Its name in a legend and a heading: "CPU", "RAM". */
+	/** Its name in a legend and a heading: "CPU", "Memory". */
 	readonly label: string;
 	/** Its line's colour (`currentColor`), and its legend dot's. */
 	readonly line: string;
@@ -25,7 +25,7 @@ export interface Metric {
 /** In the order a legend lists them; the row draws CPU last, on top. */
 export const METRICS: readonly Metric[] = [
 	{ key: "cpu", label: "CPU", line: "text-chart-cpu", dot: "bg-chart-cpu" },
-	{ key: "memory", label: "RAM", line: "text-chart-memory", dot: "bg-chart-memory" },
+	{ key: "memory", label: "Memory", line: "text-chart-memory", dot: "bg-chart-memory" },
 	{ key: "disk", label: "Disk", line: "text-chart-disk", dot: "bg-chart-disk" },
 	{ key: "io", label: "IO", line: "text-chart-io", dot: "bg-chart-io" },
 ];
@@ -165,7 +165,7 @@ export function Readings({
 					at === undefined || series === undefined || share === undefined ? undefined : detailOf(key, at, series);
 				return (
 					<span key={key} className="contents">
-						<span className={`inline-block size-dot -translate-y-px rounded-full ${dot}`} aria-hidden="true" />
+						<span className={`inline-block size-dot -translate-y-px rounded-mark ${dot}`} aria-hidden="true" />
 						<span className="text-muted">{label}</span>
 						<span className={share === undefined ? "text-faint" : "text-fg"}>
 							{share === undefined ? "Not measured" : percentText(share)}
@@ -282,7 +282,7 @@ export function UsageSparkline({
 	);
 	const tip = (
 		<span className="flex flex-col gap-1.5">
-			<span className="text-fg">CPU, RAM, disk and IO {running ? "over the last 10 minutes" : ""}</span>
+			<span className="text-fg">CPU, memory, disk and IO {running ? "over the last 10 minutes" : ""}</span>
 			{running ? <Readings series={series} /> : <span className="text-muted">Not running now.</span>}
 			{onOpen === undefined ? null : <span className="text-muted">Click for details.</span>}
 		</span>

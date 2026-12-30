@@ -336,8 +336,7 @@ function SandboxRates() {
 				</table>
 			</TableFrame>
 			<p className="m-0 text-sm text-muted">
-				MicroVMs are billed at these rates while they run. Isolates are billed per CPU-second instead, at a small
-				fraction of them.
+				MicroVMs, while they run. Isolates are billed per CPU-second, at a small fraction.
 			</p>
 		</section>
 	);
