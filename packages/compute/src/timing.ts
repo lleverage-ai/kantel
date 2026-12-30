@@ -17,10 +17,15 @@ export interface RequestTiming {
 	/** Matched route template (such as `/v1/sandboxes/{sandboxId}/commands/{commandId}`); never IDs, query strings, tokens or bodies. */
 	readonly route: string;
 	readonly status: number;
-	/** Handler duration until the response was returned, in milliseconds (0.1 ms precision). */
+	/**
+	 * From the request to its answer, in milliseconds (0.1 ms precision). On Workers the clock moves only when the handler
+	 * waits on something, so there this is time spent waiting, without the CPU time between waits.
+	 */
 	readonly handlerMs: number;
 	/** Cumulative time spent waiting on host RPCs during this request, in milliseconds (0.1 ms precision). */
 	readonly hostMs: number;
+	/** How long the request was held on purpose, for something to happen (a followed command's output or end). */
+	readonly heldMs: number;
 	/** Store SQL statements executed during this request. */
 	readonly statements: number;
 	/** Rows read from the store during this request. */
@@ -30,7 +35,7 @@ export interface RequestTiming {
 export interface RequestTimingLoggerOptions {
 	/** Fraction of fast, successful requests logged, in `[0, 1]`. Default `0.05` (5%). */
 	readonly sampleRate?: number;
-	/** Handler duration (ms) at or above which a request is always logged. Default `250`. */
+	/** Handler duration (ms), less what it was held on purpose, at or above which a request is always logged. Default `250`. */
 	readonly slowMs?: number;
 	/** HTTP status code at or above which a request is always logged. Default `400`. */
 	readonly errorStatus?: number;
@@ -49,6 +54,7 @@ export const DEFAULT_TIMING_ERROR_STATUS = 400;
 
 interface MutableMetrics {
 	hostMs: number;
+	heldMs: number;
 	statements: number;
 	rowsRead: number;
 }
@@ -62,6 +68,12 @@ const roundTenths = (ms: number): number => Math.round(Math.max(0, ms) * 10) / 1
 export function recordHostWait(durationMs: number): void {
 	const metrics = activeRequest.getStore();
 	if (metrics !== undefined && durationMs > 0) metrics.hostMs += durationMs;
+}
+
+/** Attributes `durationMs` the active API request, if any, was held on purpose, so it isn't taken for slow. */
+export function recordHeld(durationMs: number): void {
+	const metrics = activeRequest.getStore();
+	if (metrics !== undefined && durationMs > 0) metrics.heldMs += durationMs;
 }
 
 /** Attributes store SQL statements and rows read to the active API request, if any. */
@@ -89,7 +101,7 @@ export function instrumentSqlDriver(
 ): SqlDriver {
 	if (instrumentedDrivers.has(driver)) return driver;
 	const wrapped: SqlDriver = {
-		dialect: driver.dialect,
+		...driver,
 		async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
 			const rows = await driver.query<Row>(sql, params);
 			onQuery(1, rows.length);
@@ -116,7 +128,7 @@ export async function timeRequest(
 	run: () => Promise<Response>,
 	onRequest: (timing: RequestTiming) => void,
 ): Promise<Response> {
-	const metrics: MutableMetrics = { hostMs: 0, statements: 0, rowsRead: 0 };
+	const metrics: MutableMetrics = { hostMs: 0, heldMs: 0, statements: 0, rowsRead: 0 };
 	const started = performance.now();
 	let status = 500;
 	try {
@@ -130,6 +142,7 @@ export async function timeRequest(
 			status,
 			handlerMs: roundTenths(performance.now() - started),
 			hostMs: roundTenths(metrics.hostMs),
+			heldMs: roundTenths(metrics.heldMs),
 			statements: metrics.statements,
 			rowsRead: metrics.rowsRead,
 		};
@@ -151,7 +164,7 @@ export async function timeOptionalRequest(
 	run: () => Promise<Response | undefined>,
 	onRequest: (timing: RequestTiming) => void,
 ): Promise<Response | undefined> {
-	const metrics: MutableMetrics = { hostMs: 0, statements: 0, rowsRead: 0 };
+	const metrics: MutableMetrics = { hostMs: 0, heldMs: 0, statements: 0, rowsRead: 0 };
 	const started = performance.now();
 	let status: number | undefined;
 	let threw = false;
@@ -170,6 +183,7 @@ export async function timeOptionalRequest(
 				status: status ?? 500,
 				handlerMs: roundTenths(performance.now() - started),
 				hostMs: roundTenths(metrics.hostMs),
+				heldMs: roundTenths(metrics.heldMs),
 				statements: metrics.statements,
 				rowsRead: metrics.rowsRead,
 			};
@@ -260,7 +274,7 @@ export function createRequestTimingLogger(options: RequestTimingLoggerOptions = 
 	const log = options.log ?? ((line: string) => console.log(line));
 	return (timing) => {
 		const isError = timing.status >= errorStatus;
-		const isSlow = timing.handlerMs >= slowMs;
+		const isSlow = timing.handlerMs - timing.heldMs >= slowMs;
 		if (!isError && !isSlow && (sampleRate <= 0 || (sampleRate < 1 && random() >= sampleRate))) {
 			return;
 		}
@@ -272,6 +286,7 @@ export function createRequestTimingLogger(options: RequestTimingLoggerOptions = 
 				status: timing.status,
 				handlerMs: timing.handlerMs,
 				hostMs: timing.hostMs,
+				heldMs: timing.heldMs,
 				statements: timing.statements,
 				rowsRead: timing.rowsRead,
 			}),
