@@ -15,6 +15,7 @@ export type { HostObjectFetch, HostStickyReport } from "./holdings.ts";
 export { HOST_RETURN_WAIT_MS, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
 export { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, suspendedOnHost, unanswered } from "./host-errors.ts";
 export { MAX_SHARED_GROUPS, SNAPSHOT_SIZES_REFRESH_MS } from "./host-snapshots.ts";
+export type { HostView } from "./host-views.ts";
 export * from "./http.ts";
 export * from "./hub.ts";
 export { hashSecret } from "./ids.ts";
