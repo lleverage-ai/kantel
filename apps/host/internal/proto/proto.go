@@ -12,6 +12,7 @@ package proto
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // ProtocolVersion is bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak.
@@ -49,9 +50,10 @@ type Message struct {
 	// stream.close (either way): a port stream ended; Reason says why.
 	Stream uint32 `json:"stream,omitempty"`
 	Reason string `json:"reason,omitempty"`
-	// stream.ack, on a file stream (FeatureFileStreams): the bytes of it its receiver has taken so far. Host → Kantel on
-	// a write, the sandbox's, sent every FileStreamAckBytes or so; Kantel → host on a read, its reader's. The sender
-	// keeps within FileStreamWindowBytes of it.
+	// stream.ack, on a file stream (FeatureFileStreams) or a port's (FeaturePortAcks): the bytes of it its receiver has
+	// taken so far. Host → Kantel on a write or what a port is sent, the sandbox's, sent every FileStreamAckBytes or so
+	// and once nothing waits for it; Kantel → host on a read or what a port sends (Acks), its reader's. The sender keeps
+	// within FileStreamWindowBytes of it.
 	Acked int64 `json:"acked,omitempty"`
 
 	// usage (host → Kantel): one tick of the host's and its sandboxes' readings. Its answer, on a connection whose
@@ -65,7 +67,7 @@ type Message struct {
 	Peers []MeshPeer `json:"peers,omitempty"`
 }
 
-// FileStreamAckBytes is about how often a host sends a file write stream's stream.ack.
+// FileStreamAckBytes is about how often a host sends a stream.ack of what a sandbox has taken.
 const FileStreamAckBytes = 512 << 10
 
 // FileStreamWindowBytes is how far a file stream's sender may get ahead of its receiver's stream.ack: a read's host of
@@ -689,6 +691,11 @@ const FeatureIsolateFreeze = "isolate-freeze"
 // (Hello.Run). A control plane asks again only a host that reports it.
 const FeatureOperations = "operations"
 
+// FeaturePortAcks (HOST_FEATURES.portAcks): the host acks what a port's sandbox has taken of what Kantel sends it
+// (stream.ack), as it does a file write's, so Kantel keeps within a window of it and a slow port holds up no call. The
+// acks need no asking: a Kantel from before them ignores them.
+const FeaturePortAcks = "port-acks"
+
 // FeatureGitSigning (HOST_FEATURES.gitSigning): the host signs a microVM's Git commits and annotated tags with the
 // sandbox's signing key, which it fetches from Kantel (signing.fetch) and holds in memory only. It takes
 // sandbox.signing (SigningParams) and CreateParams', ResumeParams' and ForkParams' GitSigning, and reports its
@@ -810,6 +817,9 @@ type Welcome struct {
 	// UsageAcks says Kantel acknowledges usage ticks on this connection (usage.ack, FeatureUsageAcks). The connection's
 	// first welcome decides it; a later one doesn't change it.
 	UsageAcks bool `json:"usageAcks,omitempty"`
+	// HoldingsDelta says Kantel carries forward omitted stickyDisks, holdings and fetches from earlier reports on this
+	// connection, so heartbeats may leave them out when unchanged. The connection's first welcome decides it.
+	HoldingsDelta bool `json:"holdingsDelta,omitempty"`
 	// GrantKey is the control plane's Ed25519 public key for fetch grants, its 32 raw bytes in base64url: a host serves
 	// a peer's fetch only with a grant it signed (DiskLocateResult.Grant). Empty while the control plane has none. It is
 	// the first of GrantKeys, for hosts from before rotation.
@@ -875,6 +885,16 @@ type Capacity struct {
 	Memory *MemoryReport `json:"memory,omitempty"`
 	// Mesh is how the host reaches its mesh peers (FeatureMesh), while its mesh device is up.
 	Mesh *MeshHealth `json:"mesh,omitempty"`
+	// UpdateFailed is how the last kantel-host update Kantel asked for failed, until another begins: a check can take
+	// longer than Kantel waits for host.update's answer. Absent when none has failed since kantel-host started.
+	UpdateFailed *UpdateFailure `json:"updateFailed,omitempty"`
+}
+
+// UpdateFailure is a kantel-host update that didn't happen: the version asked for, why, and when (Unix milliseconds).
+type UpdateFailure struct {
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
+	At      int64  `json:"at"`
 }
 
 // MemoryModeReserved and MemoryModeUsed are MemoryReport.Mode: the host admits sandboxes by the memory they were
@@ -1776,7 +1796,18 @@ type ExecRef struct {
 	SandboxID string `json:"sandboxId"`
 	CommandID string `json:"commandId"`
 	WaitMs    int64  `json:"waitMs,omitempty"`
+	// Tell, on a get that waits, has the call told how much output there is (EventExecMore): at once, and then as more
+	// comes, no more often than each ExecMoreEvery. A sandbox that can't say (an isolate, a guest agent from before) has
+	// it told nothing, which is how Kantel knows.
+	Tell bool `json:"tell,omitempty"`
 }
+
+// EventExecMore is the event of a sandbox.exec.get's call (ExecRef.Tell): StdoutBytes and StderrBytes, never the output.
+const EventExecMore = "exec.more"
+
+// ExecMoreEvery is how often at most a waiting call is told there is more output: the first at once, and a command that
+// writes all the time no more often than Kantel looked at it before it was told.
+const ExecMoreEvery = time.Second
 
 // ExecOutputParams is sandbox.exec.output's (FeatureExecOutput): at most Length bytes (at most ExecOutputMaxRead) of a
 // command's Stream (ExecStdout or ExecStderr) from Offset, as its sandbox keeps it.
@@ -2036,7 +2067,10 @@ type Event struct {
 	// Stdout/Stderr (base64) and Exit, for "exec.output" events.
 	Stdout string `json:"stdout,omitempty"`
 	Stderr string `json:"stderr,omitempty"`
-	At     int64  `json:"at"`
+	// For EventExecMore: how much of each stream there is to read now.
+	StdoutBytes int64 `json:"stdoutBytes,omitempty"`
+	StderrBytes int64 `json:"stderrBytes,omitempty"`
+	At          int64 `json:"at"`
 	// Egress, for "egress" events: the proxy's decisions, at most 100 to an event.
 	Egress []EgressRecord `json:"egress,omitempty"`
 	// Signing, for "signing" events: the host's Git signing decisions (FeatureGitSigning), at most 100 to an event.

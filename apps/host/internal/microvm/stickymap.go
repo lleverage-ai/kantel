@@ -167,6 +167,7 @@ func (m *Manager) mapSticky(ctx context.Context, diskID, version, parent string,
 	if err != nil {
 		return "", err
 	}
+	m.noteHoldingsChanged()
 	m.log.Info("sticky disk version mapped", "disk", diskID, "version", version, "blocks", st.Blocks, "reused", st.Reused,
 		"empty", st.Empty, "read", st.Read, "bytesRead", st.BytesRead, "took", time.Since(start).Round(time.Millisecond))
 	return digest, nil

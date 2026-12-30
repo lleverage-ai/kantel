@@ -47,7 +47,7 @@ func (h *Host) startPeerSync() {
 	h.syncStop = stop
 	h.fetcher = &disksync.Fetcher{
 		Store: peerStore{h}, Locate: h.locateDisk, Limit: fetch, Fetches: h.cfg.SyncFetches,
-		Log: h.log.With("part", "peer-sync"), Context: ctx,
+		Log: h.log.With("part", "peer-sync"), Context: ctx, Ready: h.meshChanges.settle,
 	}
 }
 
@@ -79,11 +79,10 @@ func (h *Host) pool() string {
 	return ""
 }
 
-// followPeerSync takes a welcome's grant keys and host ID, and has the peer sync server listen on the mesh address while
-// the mesh is up, and stop while it is down. A welcome with GrantKeys replaces the keys (a rotation adds a key and,
+// keepIdentity takes a welcome's grant keys, host ID and pool. A welcome with GrantKeys replaces the keys (a rotation adds a key and,
 // once its time is up, drops the old one); one from a control plane from before rotation has GrantKey alone. A welcome
 // without either keeps the last keys: a welcome goes without them when they couldn't be read just then.
-func (h *Host) followPeerSync(w *proto.Welcome) {
+func (h *Host) keepIdentity(w *proto.Welcome) {
 	if keys := slices.Clone(w.GrantKeys); len(keys) > 0 {
 		h.grantKeys.Store(&keys)
 	} else if w.GrantKey != "" {
@@ -95,6 +94,10 @@ func (h *Host) followPeerSync(w *proto.Welcome) {
 	}
 	pool := w.PoolID
 	h.welcomePool.Store(&pool)
+}
+
+// followPeerSync has the peer sync server listen on the mesh address while the mesh is up, and stop while it is down.
+func (h *Host) followPeerSync() {
 	if h.peers == nil {
 		return
 	}
@@ -161,7 +164,7 @@ func (h *Host) fetchRootfs(ctx context.Context, key string) error {
 	if !h.fetches(proto.DiskKindRootfs) || !h.connected() {
 		return microvm.ErrNoPeerRootfs
 	}
-	if _, up := h.mesh.Address(); !up {
+	if !h.meshUp(ctx) {
 		return microvm.ErrNoPeerRootfs
 	}
 	ref := disksync.Ref{Kind: proto.DiskKindRootfs, ObjectID: key, Version: microvm.RootfsVersion}
@@ -189,7 +192,7 @@ func (h *Host) fetchTemplate(ctx context.Context, snapshotID string) error {
 	if !h.fetches(proto.DiskKindTemplate) || !h.connected() {
 		return microvm.ErrNoPeerTemplate
 	}
-	if _, up := h.mesh.Address(); !up {
+	if !h.meshUp(ctx) {
 		return microvm.ErrNoPeerTemplate
 	}
 	ref := disksync.Ref{Kind: proto.DiskKindTemplate, ObjectID: snapshotID, Version: microvm.TemplateVersion}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# An isolate's upgrade to a microVM on another host, with real hosts (packages/hosts/src/service.ts, the cross-host
+# An isolate's upgrade to a microVM on another host, with real hosts (packages/hosts/src/upgrades.ts, the cross-host
 # path; upgrade.test.ts tests it with fake ones): local-stack.sh --two-hosts starts the self-hosted control plane
 # and two kantel-host processes from this branch, host a with isolates only and host b with microVMs only. Then, over
 # the API:

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
 // Commands run with an ID (ExecRequest.ID) are known to the agent by it while they run, so the host can stop one
@@ -30,6 +34,13 @@ type ExecStatus struct {
 	Stdout    string      `json:"stdout,omitempty"`
 	Stderr    string      `json:"stderr,omitempty"`
 	Truncated bool        `json:"truncated,omitempty"`
+}
+
+// ExecMore is how much of a running command's streams there is to read, as GET /exec/{id}?tell=1 says while it waits:
+// each a line of its own, {"more": {...}}, before the line that is its answer.
+type ExecMore struct {
+	Stdout int64 `json:"stdout,omitempty"`
+	Stderr int64 `json:"stderr,omitempty"`
 }
 
 const (
@@ -63,6 +74,51 @@ type command struct {
 	// stdout and stderr are its output as it comes (its status while it runs): a detached command's, and a foreground
 	// one's that isn't streamed.
 	stdout, stderr *cappedBuffer
+	// output is what of it the disk keeps, set once that is open; more is rung on each write of either.
+	output atomic.Pointer[commandOutput]
+	more   bell
+}
+
+// sizes are how much there is to read of each stream now.
+func (c *command) sizes() ExecMore {
+	outLog, errLog := c.output.Load().streams()
+	return ExecMore{Stdout: max(c.stdout.size(), outLog.size()), Stderr: max(c.stderr.size(), errLog.size())}
+}
+
+// bell wakes whoever waits on it.
+type bell struct {
+	mu   sync.Mutex
+	rung chan struct{}
+}
+
+func (b *bell) wait() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rung == nil {
+		b.rung = make(chan struct{})
+	}
+	return b.rung
+}
+
+func (b *bell) ring() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rung != nil {
+		close(b.rung)
+		b.rung = nil
+	}
+}
+
+// ringing is w, ringing bell after each write.
+type ringing struct {
+	io.Writer
+	bell *bell
+}
+
+func (r ringing) Write(p []byte) (int, error) {
+	n, err := r.Writer.Write(p)
+	r.bell.ring()
+	return n, err
 }
 
 // commands are the agent's commands run with an ID.
@@ -226,8 +282,9 @@ func (s *Server) startCommand(w http.ResponseWriter, r *http.Request) {
 	}
 	// Its whole output kept on the disk too, past what its result holds (output.go).
 	output := s.openOutput(req.ID)
+	run.output.Store(output)
 	outLog, errLog := output.streams()
-	cmd.Stdout, cmd.Stderr = tee(stdout, outLog), tee(stderr, errLog)
+	cmd.Stdout, cmd.Stderr = ringing{tee(stdout, outLog), &run.more}, ringing{tee(stderr, errLog), &run.more}
 	started := time.Now()
 	oomBefore := OOMKills()
 	if err := cmd.Start(); err != nil {
@@ -268,7 +325,8 @@ func (s *Server) startCommand(w http.ResponseWriter, r *http.Request) {
 }
 
 // commandStatus is GET /exec/{id}: a command's state, and once it has ended its result. With waitMs it waits up to
-// that long (at most MaxExecWait) for a running one to end. 404 for an ID the agent doesn't know.
+// that long (at most MaxExecWait) for a running one to end, and with tell says meanwhile how much output there is
+// (ExecMore): at once, and as more comes, each proto.ExecMoreEvery at most. 404 for an ID the agent doesn't know.
 func (s *Server) commandStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	cmd := s.commands.get(id)
@@ -276,34 +334,70 @@ func (s *Server) commandStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("no command with this id"))
 		return
 	}
+	answer := func(status ExecStatus) { writeJSON(w, 200, status) }
 	if raw := r.URL.Query().Get("waitMs"); raw != "" {
 		ms, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || ms < 0 {
 			fail(w, 400, errors.New("waitMs is a number of milliseconds"))
 			return
 		}
-		wait := min(time.Duration(ms)*time.Millisecond, MaxExecWait)
-		timer := time.NewTimer(wait)
+		ctx, cancel := context.WithTimeout(r.Context(), min(time.Duration(ms)*time.Millisecond, MaxExecWait))
+		if r.URL.Query().Get("tell") != "" && cmd.stdout != nil && cmd.stderr != nil {
+			tellMore(ctx, w, cmd)
+			// Its header is sent: the answer is the last line.
+			answer = func(status ExecStatus) { _ = json.NewEncoder(w).Encode(status) }
+		}
 		select {
 		case <-cmd.done:
-		case <-timer.C:
-		case <-r.Context().Done():
+		case <-ctx.Done():
 		}
-		timer.Stop()
+		cancel()
 	}
 	select {
 	case <-cmd.done:
 		s.commands.mu.Lock()
 		result := cmd.result
 		s.commands.mu.Unlock()
-		writeJSON(w, 200, ExecStatus{ID: id, State: ExecEnded, Result: &result})
+		answer(ExecStatus{ID: id, State: ExecEnded, Result: &result})
 	default:
 		status := ExecStatus{ID: id, State: ExecRunning}
 		if cmd.stdout != nil && cmd.stderr != nil {
 			status.Stdout, status.Stderr = string(cmd.stdout.whole()), string(cmd.stderr.whole())
 			status.Truncated = cmd.stdout.cut() || cmd.stderr.cut()
 		}
-		writeJSON(w, 200, status)
+		answer(status)
+	}
+}
+
+// tellMore writes how much output cmd has, at once and as it grows, until cmd ends or ctx does.
+func tellMore(ctx context.Context, w http.ResponseWriter, cmd *command) {
+	w.Header().Set("content-type", "application/x-ndjson")
+	var told *ExecMore
+	for {
+		// Taken before the sizes are read, so what comes in between rings it.
+		more := cmd.more.wait()
+		if now := cmd.sizes(); told == nil || now != *told {
+			told = &now
+			_ = json.NewEncoder(w).Encode(map[string]ExecMore{"more": now})
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-cmd.done:
+				return
+			case <-ctx.Done():
+				return
+			case <-time.After(proto.ExecMoreEvery):
+			}
+			continue
+		}
+		select {
+		case <-cmd.done:
+			return
+		case <-ctx.Done():
+			return
+		case <-more:
+		}
 	}
 }
 

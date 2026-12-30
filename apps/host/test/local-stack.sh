@@ -314,7 +314,7 @@ Try it with this branch's CLI (the key is the gateway's super-admin key, in $dir
 
   export KANTEL_URL=$(url)
   export KANTEL_API_KEY=\$(jq -r .computeKey $dir/bootstrap.json)
-  alias kantel='node $here/packages/cli/src/main.ts'
+  (cd $here/apps/cli && go build -o $dir/kantel ./cmd/kantel) && alias kantel='$dir/kantel'
   kantel new --auto-upgrade
   kantel ssh <id>
     git clone https://github.com/octocat/Hello-World.git

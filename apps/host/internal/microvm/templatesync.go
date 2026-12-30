@@ -295,6 +295,7 @@ func (m *Manager) PublishFetchedTemplate(id, version string, parts map[string]di
 		}
 		return err
 	}
+	m.noteHoldingsChanged()
 	return syncDir(filepath.Join(m.cfg.Root, templateSnapshotsDir))
 }
 
@@ -318,7 +319,9 @@ func (m *Manager) forgetTemplate(id string) error {
 	}
 	f.deleted[id] = true
 	m.discardTemplateFetch(id)
-	return os.RemoveAll(m.templateSnapshotDir(id))
+	err := os.RemoveAll(m.templateSnapshotDir(id))
+	m.noteHoldingsChanged()
+	return err
 }
 
 // buildingTemplate lets a template snapshot deleted before be fetched and published again: a build of it was asked
@@ -652,6 +655,7 @@ func (m *Manager) mapTemplate(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		m.noteHoldingsChanged()
 		m.log.Info("template snapshot part mapped", "snapshot", id, "part", part, "blocks", st.Blocks, "empty", st.Empty,
 			"read", st.Read, "took", time.Since(start).Round(time.Millisecond))
 	}

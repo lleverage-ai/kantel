@@ -194,6 +194,10 @@ func TestAClosedPortGetsWhatWasSentBefore(t *testing.T) {
 	if all, err := io.ReadAll(port); err != nil || string(all) != "bye" {
 		t.Fatalf("read %q, %v", all, err)
 	}
+	// Kantel counts it as on its way until it is acked, however little it is.
+	if m, _, _ := cp.next(); m.Type != "stream.ack" || m.Stream != 3 || m.Acked != 3 {
+		t.Fatalf("got %+v", m)
+	}
 	tier.opened(t, cp, proto.PortParams{Stream: 4})
 	cp.frame(4, []byte("bye"))
 	cp.command(nil)
@@ -279,6 +283,59 @@ func TestAPortKeepsWithinItsWindow(t *testing.T) {
 	}
 	if m, _, _ := cp.next(); m.Type != "stream.close" {
 		t.Fatalf("got %+v", m)
+	}
+}
+
+// What a port's sandbox has taken is acked as it goes, and once it has it all, so Kantel is never left waiting on an ack
+// with less of its window than it may always use; a keystroke or two isn't worth one.
+func TestAPortAcksWhatItsSandboxHasTaken(t *testing.T) {
+	_, cp, tier := portSession(t)
+	port := tier.opened(t, cp, proto.PortParams{Stream: 3})
+	go func() { _, _ = io.Copy(io.Discard, port) }()
+	sent := 0
+	send := func(size int) {
+		cp.frame(3, make([]byte, size))
+		sent += size
+	}
+	acked := func() int {
+		m, _, _ := cp.next()
+		if m.Type != "stream.ack" || m.Stream != 3 {
+			t.Fatalf("got %+v", m)
+		}
+		return int(m.Acked)
+	}
+	send(100)
+	cp.command(func(m proto.Message) { t.Fatalf("acked 100 bytes: %+v", m) })
+	send(portAckIdleBytes)
+	for acked() < sent {
+	}
+	// A frame bigger than an ack's worth is acked before all of it is taken.
+	send(4 * proto.FileStreamAckBytes)
+	if n := acked(); n > sent-2*proto.FileStreamAckBytes {
+		t.Fatalf("first acked at %d of %d", n, sent)
+	}
+	for sent-acked() >= portAckIdleBytes {
+	}
+}
+
+// Tiny frames a sandbox doesn't take are joined, so what they keep is their bytes, and arrive in order.
+func TestTinyFramesAreQueuedTogether(t *testing.T) {
+	s, cp, tier := portSession(t)
+	port := tier.opened(t, cp, proto.PortParams{Stream: 3})
+	want := content(20_000)
+	for i := range want {
+		cp.frame(3, want[i:i+1])
+	}
+	cp.command(nil)
+	s.mu.Lock()
+	queued := s.queued
+	s.mu.Unlock()
+	if queued > len(want)+4*frameOverhead {
+		t.Fatalf("%d bytes counted for %d", queued, len(want))
+	}
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(port, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("not what was sent: %v", err)
 	}
 }
 

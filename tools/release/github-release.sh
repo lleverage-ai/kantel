@@ -2,7 +2,8 @@
 # github-release.sh [--dry-run] <version> [out]: makes Kantel's GitHub Release v<version>, at this checkout's commit,
 # with the files pack.sh wrote to out/github (default dist/release/github): each file SHA256SUMS lists (kantel-host for
 # Linux x86_64 and arm64, kantel and kantel-admin for Linux and macOS on x86_64 and arm64, install.sh and
-# install-cli.sh) and SHA256SUMS itself.
+# install-cli.sh), SHA256SUMS itself, and attestation.sigstore.json, the workflow's attestation of them all, which is put
+# there once they are packed (--dry-run lists it without).
 #
 # A version without a prerelease part (0.1.0) is marked the latest release, so
 # https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh, the host join command Kantel prints,
@@ -36,10 +37,10 @@ while read -r _ name; do
 	name=${name#\*}
 	[[ " ${files[*]} " == *" $name "* ]] || files+=("$name")
 done <"$out/github/SHA256SUMS"
-files+=(SHA256SUMS)
+files+=(SHA256SUMS attestation.sigstore.json)
 
 for file in "${files[@]}"; do
-	[[ -f "$out/github/$file" ]] || {
+	[[ -f "$out/github/$file" ]] || [[ "$dry_run" == 1 && "$file" == attestation.sigstore.json ]] || {
 		echo "github-release.sh: no $out/github/$file; run pack.sh first" >&2
 		exit 1
 	}
@@ -83,7 +84,7 @@ sudo chmod 755 /usr/local/bin/kantel-admin
 \`\`\`
 
 \`SHA256SUMS\` has every file's SHA-256, and GitHub has a build provenance attestation for each:
-\`gh attestation verify <file> --repo $repo\`.
+\`gh attestation verify <file> --repo $repo\`, with \`--bundle attestation.sigstore.json\` to read it from this release.
 EOF
 )
 

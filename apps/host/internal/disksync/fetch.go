@@ -132,6 +132,8 @@ type Fetcher struct {
 	Store Store
 	// Locate is disk.locate: where a version is, and a grant to fetch it.
 	Locate func(ctx context.Context, r Ref) (proto.DiskLocateResult, error)
+	// Ready, when set, waits before each request to a peer until the network it goes over is set up.
+	Ready func(ctx context.Context)
 	// Client makes requests to peers (default: HTTP/2 without TLS).
 	Client *http.Client
 	// Limit holds what the fetches read to the host's --sync-rate.
@@ -605,6 +607,9 @@ func (h *holders) get(ctx context.Context, addr netip.Addr, grant, what string, 
 	req.Header.Set("Authorization", "Bearer "+grant)
 	if end > start {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end-1))
+	}
+	if h.f.Ready != nil {
+		h.f.Ready(ctx)
 	}
 	res, err := h.f.Client.Do(req)
 	if err != nil {

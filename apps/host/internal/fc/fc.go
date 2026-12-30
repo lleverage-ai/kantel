@@ -6,6 +6,8 @@
 // Every VM runs with its own directory as the working directory, and its drives and vsock socket are given by
 // relative paths (rootfs.ext4, disk.ext4, v.sock). A snapshot records those relative paths, so any number of clones
 // restore from one snapshot side by side, each finding its own files in its own directory.
+//
+// With a Confiner (confine.go) each Firecracker runs as a user of its own, seeing only its VM's files.
 package fc
 
 import (
@@ -37,11 +39,17 @@ const (
 
 // Machine is one Firecracker process.
 type Machine struct {
-	Dir  string
-	pid  int
+	Dir string
+	// proc is held by a pidfd where the kernel has them (os.Process), so a signal never reaches a later process that was
+	// given its number.
+	proc *os.Process
 	http *http.Client
 	done chan struct{}
 	err  error
+	// id is the user and group a confined Firecracker runs as (0: the host's own), and names what the files it was given
+	// are called where it is.
+	id    uint32
+	names map[string]string
 }
 
 func apiClient(dir string) *http.Client {
@@ -65,19 +73,20 @@ func ScoreForOOM(pid int) {
 	_ = os.WriteFile(filepath.Join("/proc", strconv.Itoa(pid), "oom_score_adj"), []byte(strconv.Itoa(OOMScoreAdj)), 0o644)
 }
 
-// Attach takes over a Firecracker process a previous run of the host started (it is no longer our child, so its
-// exit is noticed by polling).
+// Attach takes over the Firecracker process a previous run of the host started in dir (it is no longer our child, so its
+// exit is noticed by polling), if pid is still it (processIn).
 func Attach(dir string, pid int) (*Machine, error) {
-	if syscall.Kill(pid, 0) != nil {
+	proc := processIn(dir, pid)
+	if proc == nil {
 		return nil, fmt.Errorf("firecracker %d is gone", pid)
 	}
 	if _, err := os.Stat(filepath.Join(dir, APISocket)); err != nil {
 		return nil, err
 	}
-	m := &Machine{Dir: dir, pid: pid, http: apiClient(dir), done: make(chan struct{})}
+	m := &Machine{Dir: dir, proc: proc, http: apiClient(dir), done: make(chan struct{}), id: vmmID(pid)}
 	ScoreForOOM(pid)
 	go func() {
-		for syscall.Kill(pid, 0) == nil {
+		for alive(proc) {
 			time.Sleep(time.Second)
 		}
 		close(m.done)
@@ -93,11 +102,26 @@ func Moved(m *Machine, dir string) *Machine {
 	return m
 }
 
-// Launch starts Firecracker in dir, with no VM configured yet. A Firecracker still working in dir (one an interrupted
+// LaunchConfig is a Firecracker to start.
+type LaunchConfig struct {
+	Binary string
+	// Dir is the VM's directory.
+	Dir string
+	// Confine starts it confined; nil, as the host's own user, seeing all the host does.
+	Confine *Confiner
+	// Reads are the files outside Dir's drives that it boots or restores from: a kernel and initramfs, or a snapshot's
+	// state and memory. Confined, it can open no others.
+	Reads []string
+	// Tap says the VM has a network device.
+	Tap bool
+}
+
+// Launch starts Firecracker in cfg.Dir, with no VM configured yet. A Firecracker still working there (one an interrupted
 // run of the host left, or a kill that hadn't finished) is ended first (KillLeftover): the sockets are about to be
 // unlinked, which would leave it running a VM on the same disk that nothing can reach, and the path refusing once the
 // new one has gone.
-func Launch(ctx context.Context, binary, dir string) (*Machine, error) {
+func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
+	dir := cfg.Dir
 	KillLeftover(dir)
 	_ = os.Remove(filepath.Join(dir, APISocket))
 	_ = os.Remove(filepath.Join(dir, VsockSocket))
@@ -105,23 +129,32 @@ func Launch(ctx context.Context, binary, dir string) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(binary, "--api-sock", APISocket, "--level", "Warning")
+	cmd := exec.Command(cfg.Binary, "--api-sock", APISocket, "--level", "Warning")
 	cmd.Dir = dir
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	// Its own process group, so stopping the host (or a restart for an update) doesn't take the VMs with it: the next
 	// run adopts them (Attach).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	m := &Machine{Dir: dir, http: apiClient(dir), done: make(chan struct{})}
+	if cfg.Confine != nil {
+		err = cfg.Confine.start(m, cmd, cfg)
+	} else {
+		err = cmd.Start()
+	}
+	if err != nil {
 		logFile.Close()
 		return nil, err
 	}
-	m := &Machine{Dir: dir, pid: cmd.Process.Pid, http: apiClient(dir), done: make(chan struct{})}
+	m.proc = cmd.Process
 	ScoreForOOM(cmd.Process.Pid)
 	_ = os.WriteFile(filepath.Join(dir, PidFile), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600)
 	go func() {
 		m.err = cmd.Wait()
 		logFile.Close()
+		if cfg.Confine != nil {
+			cfg.Confine.freeID(m.id)
+		}
 		close(m.done)
 	}()
 	socket := filepath.Join(dir, APISocket)
@@ -157,7 +190,7 @@ func (m *Machine) tailLog() string {
 }
 
 // Pid is the Firecracker process's.
-func (m *Machine) Pid() int { return m.pid }
+func (m *Machine) Pid() int { return m.proc.Pid }
 
 // Done is closed when the process exits.
 func (m *Machine) Done() <-chan struct{} { return m.done }
@@ -281,10 +314,10 @@ func balloon(statsSeconds int, freePageReporting bool) map[string]any {
 	return b
 }
 
-func bootSource(cfg BootConfig) map[string]any {
-	source := map[string]any{"kernel_image_path": cfg.Kernel, "boot_args": cfg.BootArgs}
+func (m *Machine) bootSource(cfg BootConfig) map[string]any {
+	source := map[string]any{"kernel_image_path": m.name(cfg.Kernel), "boot_args": cfg.BootArgs}
 	if cfg.Initrd != "" {
-		source["initrd_path"] = cfg.Initrd
+		source["initrd_path"] = m.name(cfg.Initrd)
 	}
 	return source
 }
@@ -295,22 +328,28 @@ const HotplugSlotMiB = 128
 // HotplugBlockMiB is the virtio-mem block size: what is plugged is a multiple of it.
 const HotplugBlockMiB = 2
 
-// UpdateDrive points a running VM's drive at another file (PATCH /drives/{id}): Firecracker opens path and tells the
+// UpdateDrive points a running VM's drive at another file (PATCH /drives/{id}): Firecracker opens its path and tells the
 // guest its size changed, which the guest's kernel picks up as a capacity change of the device.
-func (m *Machine) UpdateDrive(ctx context.Context, id, path string) error {
-	return m.call(ctx, http.MethodPatch, "/drives/"+id, map[string]any{"drive_id": id, "path_on_host": path})
+func (m *Machine) UpdateDrive(ctx context.Context, d Drive) error {
+	if err := m.giveDrive(d); err != nil {
+		return err
+	}
+	return m.call(ctx, http.MethodPatch, "/drives/"+d.ID, map[string]any{"drive_id": d.ID, "path_on_host": d.Path})
 }
 
 // Boot configures the VM (rootfs.ext4 read-only, disk.ext4 writable, any extra drives, eth0, vsock) and
 // starts it.
 func (m *Machine) Boot(ctx context.Context, cfg BootConfig) error {
+	if err := m.give(cfg.TapDevice, cfg.Drives); err != nil {
+		return err
+	}
 	type step struct {
 		path string
 		body any
 	}
 	steps := []step{
 		{"/machine-config", map[string]any{"vcpu_count": cfg.VCPUs, "mem_size_mib": cfg.MemoryMiB, "smt": false}},
-		{"/boot-source", bootSource(cfg)},
+		{"/boot-source", m.bootSource(cfg)},
 		{"/drives/rootfs", map[string]any{"drive_id": "rootfs", "path_on_host": RootfsFile, "is_root_device": true, "is_read_only": true}},
 		{"/drives/disk", diskDrive(cfg.Discard)},
 	}
@@ -337,6 +376,9 @@ func (m *Machine) Boot(ctx context.Context, cfg BootConfig) error {
 			return err
 		}
 	}
+	if err := m.closeDir(); err != nil {
+		return err
+	}
 	return m.call(ctx, http.MethodPut, "/actions", map[string]string{"action_type": "InstanceStart"})
 }
 
@@ -361,7 +403,17 @@ func (m *Machine) Barrier(ctx context.Context) error {
 }
 
 // Snapshot writes a full snapshot of a paused VM: its state and its memory. The disk is the caller's to copy.
-func (m *Machine) Snapshot(ctx context.Context, statePath, memPath string) error {
+func (m *Machine) Snapshot(ctx context.Context, statePath, memPath string) (err error) {
+	if m.id != 0 {
+		for _, path := range []*string{&statePath, &memPath} {
+			name, finish, oerr := m.output(*path)
+			if oerr != nil {
+				return errors.Join(err, oerr)
+			}
+			*path = name
+			defer func() { err = errors.Join(err, finish(err == nil)) }()
+		}
+	}
 	return m.call(ctx, http.MethodPut, "/snapshot/create", map[string]any{
 		"snapshot_type": "Full",
 		"snapshot_path": statePath,
@@ -369,7 +421,8 @@ func (m *Machine) Snapshot(ctx context.Context, statePath, memPath string) error
 	})
 }
 
-// Load restores a snapshot into this (fresh) process and resumes it. tap replaces the snapshot's eth0 device.
+// Load restores a snapshot into this (fresh) process and resumes it. tap replaces the snapshot's eth0 device; drives are
+// the snapshot's besides its root and disk.
 //
 // kvmclock resumes where it was when the snapshot was taken (clock_realtime off). Advancing it by the time since
 // (clock_realtime) moves only the guest's scheduler clock, which reads kvmclock, and not its time of day, which reads
@@ -377,10 +430,13 @@ func (m *Machine) Snapshot(ctx context.Context, statePath, memPath string) error
 // which waits behind every other task until it has caught up. On a 1-vCPU template that task is a kworker, and the
 // guest agent answered 4-20 s late, or not within a restore's wait (TASK-5137). The guest's time of day is set by its
 // agent instead, from the identity every restore sends (microvm and isolate alike).
-func (m *Machine) Load(ctx context.Context, statePath, memPath, tap string) error {
+func (m *Machine) Load(ctx context.Context, statePath, memPath, tap string, drives []Drive) error {
+	if err := m.give(tap, drives); err != nil {
+		return err
+	}
 	body := map[string]any{
-		"snapshot_path":     statePath,
-		"mem_backend":       map[string]string{"backend_type": "File", "backend_path": memPath},
+		"snapshot_path":     m.name(statePath),
+		"mem_backend":       map[string]string{"backend_type": "File", "backend_path": m.name(memPath)},
 		"resume_vm":         true,
 		"clock_realtime":    false,
 		"vsock_override":    map[string]string{"uds_path": VsockSocket},
@@ -389,7 +445,10 @@ func (m *Machine) Load(ctx context.Context, statePath, memPath, tap string) erro
 	if tap != "" {
 		body["network_overrides"] = []map[string]string{{"iface_id": "eth0", "host_dev_name": tap}}
 	}
-	return m.call(ctx, http.MethodPut, "/snapshot/load", body)
+	if err := m.call(ctx, http.MethodPut, "/snapshot/load", body); err != nil {
+		return err
+	}
+	return m.closeDir()
 }
 
 // HotplugStatus is the virtio-mem device's state (GET /hotplug/memory).
@@ -513,9 +572,12 @@ func ReadBalloonStats(ctx context.Context, dir string) (BalloonStats, error) {
 	return stats, nil
 }
 
+// End kills the process, without waiting for it to have gone (Done).
+func (m *Machine) End() error { return m.proc.Kill() }
+
 // Kill ends the process and waits for it.
 func (m *Machine) Kill() {
-	_ = syscall.Kill(m.pid, syscall.SIGKILL)
+	_ = m.End()
 	select {
 	case <-m.done:
 	case <-time.After(5 * time.Second):
@@ -546,18 +608,35 @@ func KillLeftover(dir string) {
 		return
 	}
 	var pid int
-	if _, err := fmt.Sscan(strings.TrimSpace(string(raw)), &pid); err != nil || pid <= 1 {
+	if _, err := fmt.Sscan(strings.TrimSpace(string(raw)), &pid); err != nil {
 		return
 	}
-	// Only if that PID is still a process working in dir (PIDs are reused).
-	if !workingIn(pid, dir) {
+	proc := processIn(dir, pid)
+	if proc == nil {
 		return
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	for deadline := time.Now().Add(leftoverExit); !exited(pid) && time.Now().Before(deadline); {
+	_ = proc.Kill()
+	for deadline := time.Now().Add(leftoverExit); !exited(proc) && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// processIn is process pid, if it is running and works in dir, as a VM's Firecracker does its own: a number noted by an
+// earlier run of the host may be some other process's by now. Nil otherwise. It is taken hold of before it is looked at,
+// and still running after, so what was looked at is what is held.
+func processIn(dir string, pid int) *os.Process {
+	if pid <= 1 {
+		return nil
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil || !workingIn(pid, dir) || !alive(proc) {
+		return nil
+	}
+	return proc
+}
+
+// alive says a process hasn't gone (a zombie hasn't).
+func alive(proc *os.Process) bool { return proc.Signal(syscall.Signal(0)) == nil }
 
 // workingIn says process pid's working directory is dir. They are compared as directories (device and inode), not
 // as paths: /proc gives the working directory's resolved path, so a dir reached through a symlink (the host's state
@@ -583,11 +662,11 @@ func workingIn(pid int, dir string) bool {
 }
 
 // exited says a process is gone, or a zombie (its memory freed, waiting for its parent to reap it).
-func exited(pid int) bool {
-	if syscall.Kill(pid, 0) != nil {
+func exited(proc *os.Process) bool {
+	if !alive(proc) {
 		return true
 	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", proc.Pid))
 	if err != nil {
 		return true
 	}

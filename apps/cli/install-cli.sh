@@ -12,7 +12,9 @@
 #   1. picks the binary for this machine: kantel-<os>-<arch>, for Linux or macOS on x86_64 or arm64 (one static
 #      binary, with nothing else to install);
 #   2. downloads it and SHA256SUMS from the release (kantel-admin-<os>-<arch> too, with --admin), and checks its
-#      SHA-256 and that it runs;
+#      SHA-256, that Kantel's release workflow built it, and that it runs. Who built it is its attestation's signature,
+#      checked with gh or cosign 3 where one is installed, else whether GitHub has an attestation for that SHA-256. It
+#      says which, and stops if the answer is no;
 #   3. puts it in ~/.local/bin (KANTEL_BIN_DIR, or --dir), and says how to put that on your PATH if it isn't.
 # Run it again to update (or run `kantel update`); a running command keeps its file. It replaces a kantel installed
 # by an older release of this script, when kantel was a Node.js program (a link to ~/.local/share/kantel/kantel.mjs).
@@ -24,8 +26,11 @@
 #   --version V   install release V (such as 0.1.0) rather than this script's own
 #   --dir DIR     install the commands in DIR rather than ~/.local/bin (KANTEL_BIN_DIR)
 #   --admin       install `kantel-admin` as well
+#   --require-attestation
+#                 stop, rather than go on with SHA256SUMS alone, when there is no way to check who built it
 #   --no-admin    install `kantel` only, even where kantel-admin is installed already
-# KANTEL_RELEASE_URL downloads from elsewhere: a directory URL holding the release's files, for a mirror or a test.
+# KANTEL_RELEASE_URL downloads from elsewhere: a directory URL holding the release's files, for a mirror or a test. Who
+# built those is checked only with gh or cosign, and attestation.sigstore.json beside them.
 #
 # tools/release/pack.sh stamps the release's version below; unstamped, as kantel.dev serves it, it installs the latest.
 # The whole script is read before anything runs (see the last line), so a download cut short does nothing.
@@ -72,11 +77,70 @@ platform() {
 	printf '%s-%s\n' "$os" "$arch"
 }
 
+# with_gh FILE, with_cosign FILE: whether the attestation in $work shows that Kantel's release workflow, on main, built
+# FILE: 0 it does, 1 it doesn't, 2 this machine can't tell. What the tool said is in $said.
+SIGNER="https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main"
+with_gh() {
+	command -v gh >/dev/null 2>&1 || return 2
+	# An older one doesn't have the command, or the option.
+	case "$(gh attestation verify --help 2>/dev/null)" in *--cert-identity*) ;; *) return 2 ;; esac
+	said=$(gh attestation verify "$1" --repo "$REPO" --bundle "$work/attestation.json" --cert-identity "$SIGNER" 2>&1) && return 0
+	case "$said" in *"Sigstore verifier"*) return 2 ;; esac
+	return 1
+}
+with_cosign() {
+	command -v cosign >/dev/null 2>&1 || return 2
+	# Versions before 3 don't read this kind of attestation by default.
+	case "$(cosign version 2>&1 | awk '$1 == "GitVersion:" { print $2 }')" in v[3-9].* | v[1-9][0-9].*) ;; *) return 2 ;; esac
+	said=$(cosign verify-blob-attestation --bundle "$work/attestation.json" --type slsaprovenance1 \
+		--certificate-identity "$SIGNER" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1" 2>&1) && return 0
+	case "$said" in *"trusted material"*) return 2 ;; esac
+	return 1
+}
+
+# check_builder ASSET SHA256: who built $work/ASSET, which SHA256SUMS can't show, as it comes from the same place. It says
+# what was checked, and stops the install on a no; when nothing here can tell, only with --require-attestation.
+check_builder() {
+	[ -f "$work/attestation.json" ] ||
+		curl -fsSL --retry 3 -o "$work/attestation.json" "$base/attestation.sigstore.json" 2>/dev/null ||
+		rm -f "$work/attestation.json"
+	if [ -f "$work/attestation.json" ]; then
+		for tool in gh cosign; do
+			answer=0
+			"with_$tool" "$work/$1" || answer=$?
+			case "$answer" in
+			0)
+				say "Checked with $tool that Kantel's release workflow built $1"
+				return 0
+				;;
+			1) die "$tool says $1 isn't what Kantel's release workflow built; not installing it: $said" ;;
+			esac
+		done
+	fi
+	why="no gh or cosign 3 here could check its attestation"
+	# Files from elsewhere may be someone's own build, which GitHub knows nothing of.
+	if [ -z "${KANTEL_RELEASE_URL:-}" ]; then
+		code=$(curl -sSL --connect-timeout 10 --max-time 30 -o "$work/attested" -w '%{http_code}' \
+			"https://api.github.com/repos/$REPO/attestations/sha256:$2" 2>/dev/null) || code=000
+		case "$code $(cat "$work/attested" 2>/dev/null)" in
+		200*'"bundle"'*)
+			say "Checked with GitHub that a workflow of $REPO built $1, by its SHA-256 (install gh or cosign to check the signature)"
+			return 0
+			;;
+		200* | 404*) die "GitHub has no attestation that $REPO built $1; not installing it" ;;
+		esac
+		why="$why, and GitHub couldn't be asked"
+	fi
+	[ "$require" = 0 ] || die "couldn't check who built $1: $why; not installing it, as --require-attestation says"
+	say "Not checked who built $1, only that it matches SHA256SUMS: $why"
+}
+
 main() {
 	version=$KANTEL_RELEASE_VERSION
 	bin=${KANTEL_BIN_DIR:-}
 	# kantel-admin: 1 asked for, 0 refused, empty for "only if it's installed already".
 	admin=
+	require=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version)
@@ -106,11 +170,15 @@ main() {
 			admin=0
 			shift
 			;;
+		--require-attestation)
+			require=1
+			shift
+			;;
 		-h | --help)
-			say "usage: install-cli.sh [--version V] [--dir DIR] [--admin | --no-admin]"
+			say "usage: install-cli.sh [--version V] [--dir DIR] [--admin | --no-admin] [--require-attestation]"
 			return 0
 			;;
-		*) die "unknown option $1 (--version, --dir, --admin and --no-admin are the options)" ;;
+		*) die "unknown option $1 (--version, --dir, --admin, --no-admin and --require-attestation are the options)" ;;
 		esac
 	done
 
@@ -164,6 +232,7 @@ main() {
 		curl -fsSL --retry 3 -o "$work/$asset" "$base/$asset" || die "couldn't download $base/$asset"
 		got=$(sha256 "$work/$asset")
 		[ "$got" = "$want" ] || die "$asset's SHA-256 is $got, but SHA256SUMS says $want; not installing it"
+		check_builder "$asset" "$got"
 		chmod 0755 "$work/$asset"
 		"$work/$asset" --version >/dev/null 2>&1 || die "the downloaded $asset doesn't run on this machine; not installing it"
 	done

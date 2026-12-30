@@ -159,10 +159,12 @@ func parseCustomSize(name string) (vcpus, memoryMiB, diskGiB int, ok bool) {
 type Config struct {
 	Root        string
 	Firecracker string
-	Kernel      string
-	Rootfs      string
-	Sizes       []proto.Size
-	Network     *network.Manager
+	// Confine starts every VM's Firecracker confined (fc.Confiner); nil, as the host's own user.
+	Confine *fc.Confiner
+	Kernel  string
+	Rootfs  string
+	Sizes   []proto.Size
+	Network *network.Manager
 	// ProxyPort is the host egress proxy's port on each sandbox's gateway address.
 	ProxyPort int
 	// DNS is unused: no sandbox has a route to a DNS server since the proxy became the only way out. Kept so old
@@ -468,6 +470,9 @@ type Manager struct {
 	// stickyMu guards the sticky disk versions the host holds (sticky.go): read while one is cloned, written while one
 	// is added or removed.
 	stickyMu sync.RWMutex
+	// holdingsGen advances whenever this manager publishes, maps or deletes a sticky disk version, template root
+	// filesystem, template snapshot or saved snapshot, so callers can reuse cached holdings between changes.
+	holdingsGen atomic.Uint64
 	// stickyCommits are the versions being committed now, by "<disk>/<version>" (reserveStickyVersion). Guarded by
 	// stickyMu.
 	stickyCommits map[string]bool
@@ -1206,7 +1211,7 @@ func (m *Manager) adopt() error {
 		}
 		// Its last machine's stamp: a stopped sandbox's exit keeps it, and a later machine's stamps start above it.
 		s.healthAt = s.meta.HealthAt
-		if s.meta.State == proto.StateRunning && s.meta.Pid > 0 && processAlive(s.meta.Pid) {
+		if s.meta.State == proto.StateRunning {
 			machine, err := fc.Attach(s.vmDir(), s.meta.Pid)
 			if err == nil {
 				// Its API asked once, for the log: one that doesn't answer can't be paused, so the VM runs on as it is and its
@@ -1280,10 +1285,6 @@ func (m *Manager) oomKilled(pid int) bool {
 		return m.cfg.OOMKilled(pid)
 	}
 	return hostinfo.OOMKilled(pid, "firecracker")
-}
-
-func processAlive(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
 }
 
 func egressMode(e *proto.Egress) string {
@@ -1782,7 +1783,7 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	if err := os.WriteFile(filepath.Join(building, buildSlotFile), []byte(strconv.Itoa(link.Slot)), 0o600); err != nil {
 		return nil, nil, "", err
 	}
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -2132,14 +2133,24 @@ func tail(path string) string {
 	return strings.TrimSpace(string(raw))
 }
 
+// launch starts a VM's Firecracker in vm. reads are the files it is to boot or restore from.
+func (m *Manager) launch(ctx context.Context, vm string, reads ...string) (*fc.Machine, error) {
+	return fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: reads, Tap: true})
+}
+
+// drivesOf are the bundle and sticky drives s's VM has.
+func (m *Manager) drivesOf(s *sandbox) []fc.Drive {
+	return append(bundleDrives(s.meta.BundleDrives), stickyDrives(s.meta.StickyDrives, m.cfg.Discard)...)
+}
+
 // restore starts a VM in dir/vm from a snapshot (state and memory, with dir/vm/disk.ext4 already in place).
-func (m *Manager) restore(ctx context.Context, vmDir, statePath, memPath string, link network.Link, ph *proto.StartPhases) (*fc.Machine, *guest.Client, error) {
+func (m *Manager) restore(ctx context.Context, vmDir, statePath, memPath string, drives []fc.Drive, link network.Link, ph *proto.StartPhases) (*fc.Machine, *guest.Client, error) {
 	start := time.Now()
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vmDir)
+	machine, err := m.launch(ctx, vmDir, statePath, memPath)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := machine.Load(ctx, statePath, memPath, link.Tap); err != nil {
+	if err := machine.Load(ctx, statePath, memPath, link.Tap, drives); err != nil {
 		machine.Kill()
 		return nil, nil, fmt.Errorf("%w (firecracker log: %s)", err, tail(filepath.Join(vmDir, fc.LogFile)))
 	}
@@ -2853,7 +2864,7 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 	if origin.reshape != nil {
 		// The disk, the network and the Firecracker process side by side: none needs another. Its record (meta.json,
 		// starting, with its slot) is written once the link is made, before the snapshot is loaded.
-		machine, client, link, err := m.restoreParallel(ctx, vm, origin.disk, origin.state, origin.mem, egressMode(e), t, ph, func(link network.Link) error {
+		machine, client, link, err := m.restoreParallel(ctx, vm, origin.disk, origin.state, origin.mem, m.drivesOf(s), egressMode(e), t, ph, func(link network.Link) error {
 			s.meta.Slot = link.Slot
 			return m.writeMeta(s)
 		})
@@ -2897,7 +2908,7 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 		t.step("boot", &start)
 		return nil
 	}
-	machine, client, err := m.restore(ctx, vm, origin.state, origin.mem, link, ph)
+	machine, client, err := m.restore(ctx, vm, origin.state, origin.mem, m.drivesOf(s), link, ph)
 	if err != nil {
 		return err
 	}
@@ -2916,7 +2927,7 @@ func (m *Manager) boot(ctx context.Context, s *sandbox, size proto.Size, ph *pro
 	// sandbox from before them).
 	kernel := m.bootKernel(vmRootfs(vm))
 	s.starting = m.runtimeOf(vmRootfs(vm), kernel, s.meta.StickyDrives)
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
 	if err != nil {
 		return err
 	}
@@ -3214,7 +3225,7 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	_, statErr := os.Stat(filepath.Join(vm, "mem"))
 	if s.meta.Memory && statErr == nil && !coldBoot {
 		s.starting = m.restoredRuntime(s.meta.Runtime)
-		machine, client, err := m.restore(ctx, vm, filepath.Join(vm, "state"), filepath.Join(vm, "mem"), link, ph)
+		machine, client, err := m.restore(ctx, vm, filepath.Join(vm, "state"), filepath.Join(vm, "mem"), m.drivesOf(s), link, ph)
 		if err != nil {
 			m.cfg.Network.Remove(link)
 			s.link = nil
@@ -3840,6 +3851,9 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo, fromStop bo
 		os.RemoveAll(sdir)
 		return err
 	}
+	if snap.Kind == "saved" {
+		m.noteHoldingsChanged()
+	}
 	return nil
 }
 
@@ -4287,6 +4301,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 		os.RemoveAll(sdir)
 		return proto.SnapshotInfo{}, err
 	}
+	m.noteHoldingsChanged()
 	// Its files' maps, those it didn't link from its source, in the background.
 	m.mapSnapshotLater(p.SnapshotID)
 	// What of it is its own, and what it shares (with its source, at least): the control plane counts the shared files
@@ -4319,8 +4334,16 @@ func (m *Manager) DeleteSnapshot(id string) error {
 	defer m.evictBundles()
 	// A fetch of its memory under way, if any, has nothing to go into.
 	m.dropSnapshotFetch(id)
-	return os.RemoveAll(m.snapshotDir(id))
+	err := os.RemoveAll(m.snapshotDir(id))
+	m.noteHoldingsChanged()
+	return err
 }
+
+// HoldingsGeneration advances whenever the host's sticky disks, template root filesystems, template snapshots or saved
+// snapshots change on disk.
+func (m *Manager) HoldingsGeneration() uint64 { return m.holdingsGen.Load() }
+
+func (m *Manager) noteHoldingsChanged() { m.holdingsGen.Add(1) }
 
 // Delete ends a sandbox and removes its disk and automatic snapshots. Saved snapshots stay, kept ones too
 // (KeepSnapshot): their links hold the files. Its exports for a move go too, and an import of it under way here ends
@@ -4534,13 +4557,17 @@ func (m *Manager) StartCommand(ctx context.Context, p proto.ExecParams) (int, er
 }
 
 // CommandStatus is a command the guest keeps by its ID, waiting up to wait for it to end. One the guest doesn't know
-// (or a guest from before) is not_found.
-func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration) (proto.ExecStatus, error) {
+// (or a guest from before) is not_found. more, where given, is told how much output there is as it waits.
+func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration, more func(stdout, stderr int64)) (proto.ExecStatus, error) {
 	client, err := m.running(sandboxID)
 	if err != nil {
 		return proto.ExecStatus{}, err
 	}
-	status, err := client.CommandStatus(ctx, commandID, wait)
+	var tell func(guest.ExecMore)
+	if more != nil {
+		tell = func(m guest.ExecMore) { more(m.Stdout, m.Stderr) }
+	}
+	status, err := client.WatchCommand(ctx, commandID, wait, tell)
 	if err != nil {
 		if guest.IsUnknownRoute(err) {
 			return proto.ExecStatus{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no command %s in sandbox %s", commandID, sandboxID)}

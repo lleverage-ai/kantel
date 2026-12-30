@@ -180,7 +180,7 @@ func TestDiscardSupported(t *testing.T) {
 func TestLoadDoesNotAdvanceKvmclock(t *testing.T) {
 	dir, api := serveFake(t, "")
 	m := &Machine{Dir: dir, http: apiClient(dir)}
-	if err := m.Load(context.Background(), "state", "mem", "tap0"); err != nil {
+	if err := m.Load(context.Background(), "state", "mem", "tap0", nil); err != nil {
 		t.Fatal(err)
 	}
 	body, ok := api.puts["/snapshot/load"]
@@ -265,12 +265,12 @@ func TestLaunchEndsAFirecrackerLeftInItsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	left, err := Launch(context.Background(), binary, dir)
+	left, err := Launch(context.Background(), LaunchConfig{Binary: binary, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(left.Kill)
-	next, err := Launch(context.Background(), binary, dir)
+	next, err := Launch(context.Background(), LaunchConfig{Binary: binary, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,5 +300,105 @@ func TestScoreForOOM(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(raw)); got != strconv.Itoa(OOMScoreAdj) {
 		t.Fatalf("oom_score_adj %s, want %d", got, OOMScoreAdj)
+	}
+}
+
+// attachable is a directory with an API socket's file, as a VM's has, and a process working in cwd (dir itself, or
+// somewhere else).
+func attachable(t *testing.T, elsewhere bool) (string, *exec.Cmd) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, APISocket), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.Dir = dir
+	if elsewhere {
+		cmd.Dir = t.TempDir()
+	}
+	if err := cmd.Start(); err != nil {
+		t.Skip("no sleep:", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return dir, cmd
+}
+
+// A VM's old process number that is some other process now, after a crash, isn't taken over: that process is left as it
+// was, its oom_score_adj included.
+func TestAttachLeavesAnotherProcessAlone(t *testing.T) {
+	dir, cmd := attachable(t, true)
+	score := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "oom_score_adj")
+	before, err := os.ReadFile(score)
+	if err != nil {
+		t.Skip("no /proc:", err)
+	}
+	if _, err := Attach(dir, cmd.Process.Pid); err == nil {
+		t.Error("took over a process that isn't working in the VM's directory")
+	}
+	if after, _ := os.ReadFile(score); string(after) != string(before) {
+		t.Errorf("its oom_score_adj went from %s to %s", before, after)
+	}
+}
+
+// A machine taken over whose process has gone is never confused with a later process of the same number: it is done, and
+// ending it leaves that process running. In a PID namespace of its own, where the next number can be chosen.
+func TestAttachedMachineNeverSignalsAReusedNumber(t *testing.T) {
+	const inside = "KANTEL_TEST_PID_NAMESPACE"
+	if os.Getenv(inside) == "" {
+		if err := exec.Command("unshare", "-Urpf", "--mount-proc", "true").Run(); err != nil {
+			t.Skip("no PID namespace of our own:", err)
+		}
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("unshare", "-Urpf", "--mount-proc", self, "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), inside+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	dir, cmd := attachable(t, false)
+	pid := cmd.Process.Pid
+	m, err := Attach(dir, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	// Threads take numbers too, so the next process may miss it: tried until one gets it.
+	var reused *exec.Cmd
+	for range 200 {
+		if err := os.WriteFile("/proc/sys/kernel/ns_last_pid", []byte(strconv.Itoa(pid-1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		next := exec.Command("sleep", "30")
+		if err := next.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if next.Process.Pid == pid {
+			reused = next
+			break
+		}
+		_ = next.Process.Kill()
+		_ = next.Wait()
+	}
+	if reused == nil {
+		t.Fatalf("no process was given %d again", pid)
+	}
+	exited := make(chan struct{})
+	go func() { _ = reused.Wait(); close(exited) }()
+	defer func() { _ = reused.Process.Kill(); <-exited }()
+	m.Kill()
+	select {
+	case <-exited:
+		t.Fatal("ended the process that was given the number since")
+	case <-time.After(100 * time.Millisecond):
+	}
+	select {
+	case <-m.Done():
+	default:
+		t.Fatal("the machine whose process has gone isn't done")
 	}
 }

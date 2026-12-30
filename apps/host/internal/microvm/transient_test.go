@@ -29,6 +29,7 @@ func fakeMachine(t *testing.T, vm string, cmd *exec.Cmd) (*fc.Machine, func()) {
 	if cmd == nil {
 		cmd = exec.Command("sleep", "60")
 	}
+	cmd.Dir = vm
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

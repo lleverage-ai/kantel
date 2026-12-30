@@ -27,8 +27,8 @@ const (
 	unconfirmedWarnEvery = 10 * time.Minute
 	// maxUsageSandboxes is the most sandboxes one tick names.
 	maxUsageSandboxes = 4096
-	// guestMemoryTimeout bounds asking one microVM's Firecracker for its guest's memory, which it answers from what it
-	// holds (it never waits on the guest): past it, that VM's reading is its resident memory.
+	// guestMemoryTimeout bounds asking the microVMs' Firecrackers for their guests' memory, all at once, which each
+	// answers from what it holds (it never waits on the guest): past it, a VM's reading is its resident memory.
 	guestMemoryTimeout = time.Second
 	// guestStatsTimeout bounds asking one microVM's agent for its disk and IO (a statfs and a read of
 	// /proc/pressure/io in the guest, over vsock), so a busy or paused guest can't hold up the others' readings.
@@ -168,9 +168,10 @@ func (s *usageSampler) sandboxes(procs []usage.Process, mem usage.Memory) []prot
 	for _, sh := range s.shared() {
 		out = append(out, s.isolates(mem, sh)...)
 	}
+	guests := guestMemory(procs)
 	// The guests' disk and IO, asked of their agents all at once after the loop, under one deadline for the pass.
 	var asks []statsAsk
-	for _, p := range procs {
+	for i, p := range procs {
 		if p.Held {
 			// Mid-operation, so unread: keep following it, and the memory plan its last reading.
 			s.counters.Keep("microvm/" + p.SandboxID)
@@ -183,7 +184,7 @@ func (s *usageSampler) sandboxes(procs []usage.Process, mem usage.Memory) []prot
 		}
 		// Memory is a reading of now, so the memory plan (and its guard) has every VM from its first sample, a new or
 		// resumed one too, whose CPU has no figure yet (its counter starts here).
-		used, source := s.microVMMemory(p)
+		used, source := s.microVMMemory(p, guests[i])
 		rss := used
 		if source != proto.MemSourceRSS {
 			rss, _ = s.readRSS(p.Pid)
@@ -219,18 +220,35 @@ type statsAsk struct {
 	at    time.Time
 }
 
+// guestMemory asks each microVM in procs for its guest's own memory figures: all at once under one guestMemoryTimeout,
+// as guestStats does, so the memory guard is held up that long at most however many don't answer. One that didn't, or
+// has none, is the zero Memory.
+func guestMemory(procs []usage.Process) []usage.Memory {
+	ctx, cancel := context.WithTimeout(context.Background(), guestMemoryTimeout)
+	defer cancel()
+	out := make([]usage.Memory, len(procs))
+	var wg sync.WaitGroup
+	for i, p := range procs {
+		if p.Held || p.ReadGuest == nil {
+			continue
+		}
+		wg.Go(func() {
+			if guest, err := p.ReadGuest(ctx); err == nil {
+				out[i] = guest
+			}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
 // microVMMemory is a microVM's used memory and where it came from: the guest's own MemTotal - MemAvailable (its
 // balloon statistics), so its page cache isn't counted and the figure falls when it frees memory; else, for a VM
 // without them (restored from a snapshot made before the balloon, or a kernel without virtio_balloon) or one whose
 // figures are missing or make no sense, its Firecracker process's resident memory.
-func (s *usageSampler) microVMMemory(p usage.Process) (int64, string) {
-	if p.ReadGuest != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), guestMemoryTimeout)
-		guest, err := p.ReadGuest(ctx)
-		cancel()
-		if err == nil && guest.Total > 0 && guest.Available >= 0 && guest.Available <= guest.Total {
-			return guest.Used(), proto.MemSourceGuest
-		}
+func (s *usageSampler) microVMMemory(p usage.Process, guest usage.Memory) (int64, string) {
+	if guest.Total > 0 && guest.Available >= 0 && guest.Available <= guest.Total {
+		return guest.Used(), proto.MemSourceGuest
 	}
 	rss, _ := s.readRSS(p.Pid)
 	return rss, proto.MemSourceRSS

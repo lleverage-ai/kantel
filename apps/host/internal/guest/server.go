@@ -685,6 +685,12 @@ func (b *cappedBuffer) bytes() []byte {
 	return b.buf
 }
 
+func (b *cappedBuffer) size() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return int64(len(b.buf))
+}
+
 func (b *cappedBuffer) cut() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -777,6 +783,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		// Its whole output kept on the disk too, past what its answer holds (output.go), and ended there before it reads
 		// as ended.
 		output = s.openOutput(req.ID)
+		run.output.Store(output)
 		defer func() {
 			output.finish()
 			if run != nil {
@@ -799,6 +806,9 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cmd.Stdout, cmd.Stderr = tee(stdout, outLog), tee(stderr, errLog)
+	if run != nil {
+		cmd.Stdout, cmd.Stderr = ringing{cmd.Stdout, &run.more}, ringing{cmd.Stderr, &run.more}
+	}
 	err = cmd.Run()
 	if note := OOMNote(oomBefore); note != "" {
 		_, _ = cmd.Stderr.Write([]byte(note))

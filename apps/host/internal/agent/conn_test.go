@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -44,7 +45,7 @@ func TestRevokedClose(t *testing.T) {
 // Gateway-driven updates (a welcome's version and host.update) stage the same file, so they run one at a time, and one
 // that fails lets the next go ahead.
 func TestGatewayUpdatesRunOneAtATime(t *testing.T) {
-	h := &Host{}
+	h := &Host{log: slog.New(slog.DiscardHandler)}
 	var running, most atomic.Int32
 	update := func(ctx context.Context, p proto.UpdateParams) error {
 		now := running.Add(1)
@@ -87,6 +88,35 @@ func TestGatewayUpdatesRunOneAtATime(t *testing.T) {
 	}
 	if failed != 4 {
 		t.Fatalf("%d updates failed, want 4: a failed one must still let the others run", failed)
+	}
+}
+
+// An update's failure goes out with the host's capacity until another update begins, so it is told however long after
+// Kantel stopped waiting for the answer.
+func TestAFailedUpdateIsReportedUntilTheNext(t *testing.T) {
+	h := &Host{tiers: map[string]Tier{}, log: slog.New(slog.DiscardHandler)}
+	ask := func(ctx context.Context, err error) *proto.UpdateFailure {
+		_ = h.gatewayUpdate(ctx, proto.UpdateParams{Version: "0.18.0"}, func(context.Context, proto.UpdateParams) error {
+			if h.Capacity().UpdateFailed != nil {
+				t.Error("an update under way is still reported failed")
+			}
+			return err
+		})
+		return h.Capacity().UpdateFailed
+	}
+	if h.Capacity().UpdateFailed != nil {
+		t.Fatal("a failure before any update")
+	}
+	if got := ask(context.Background(), errors.New("not built by Kantel")); got == nil || got.Version != "0.18.0" || got.Reason != "not built by Kantel" || got.At == 0 {
+		t.Fatalf("reported %+v", got)
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := ask(gone, fmt.Errorf("GET: %w", context.Canceled)); got == nil || !strings.Contains(got.Reason, "connection to Kantel ended") {
+		t.Fatalf("reported %+v", got)
+	}
+	if got := ask(context.Background(), nil); got != nil {
+		t.Fatalf("one that worked is reported %+v", got)
 	}
 }
 
