@@ -235,7 +235,7 @@ func TestTheConnectionsBudgetEndsTheStreamThatFillsIt(t *testing.T) {
 	s.mu.Lock()
 	s.queued += connectionQueueBytes - 1<<20 // the rest of the budget, as other streams would hold it
 	s.mu.Unlock()
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(streamStall * 9 / 10)
 	cp.frame(2, []byte("hello"))
 	buf := make([]byte, 5)
 	if _, err := io.ReadFull(healthy, buf); err != nil || string(buf) != "hello" {
@@ -298,13 +298,13 @@ func (f slowTier) WriteFileStream(_ context.Context, _ proto.FileParams, r io.Re
 // its queue is full and the reader waits on it.
 func TestAStreamTakingALittleIsNotStalled(t *testing.T) {
 	shorten(t, &streamStall, 500*time.Millisecond)
-	const slowly = 128 << 10
+	const slowly = 40 << 10
 	want := content(2 * (streamQueueBytes + 1))
 	trickle := func(r io.Reader) []byte {
 		var all bytes.Buffer
 		all.Grow(len(want) + bytes.MinRead) // growing it would be a stall of the test's own
 		buf := make([]byte, 8<<10)
-		// Over a stall's length for each write, then as fast as it comes.
+		// Just within each stall, and several of them for one write; then as fast as it comes.
 		for all.Len() < slowly {
 			n, err := r.Read(buf)
 			all.Write(buf[:n])

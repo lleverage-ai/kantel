@@ -64,6 +64,9 @@ type stream struct {
 	more  chan struct{}
 }
 
+// writeCheck is how often a port's write says how much of it was taken, so how late its progress may be seen.
+func writeCheck() time.Duration { return streamStall / 4 }
+
 func signal(c chan struct{}) {
 	select {
 	case c <- struct{}{}:
@@ -210,7 +213,8 @@ func (s *session) queueFrame(id uint32, payload []byte) {
 			signal(st.wake)
 			return
 		}
-		left := streamStall - time.Since(full.lastTookLocked())
+		// What it took may be seen only at its write's next check.
+		left := streamStall + writeCheck() - time.Since(full.lastTookLocked())
 		s.mu.Unlock()
 		if left <= 0 {
 			s.host.log.Warn("ending a stream that has filled its queue and stalled", "stream", full.id)
@@ -301,7 +305,7 @@ func (s *session) writeStream(st *stream) {
 		s.mu.Unlock()
 
 		// Returns in time to say how much of the part was taken, where conn can (a port's): a slow sandbox isn't a stalled one.
-		_ = st.conn.SetWriteDeadline(time.Now().Add(streamStall / 4))
+		_ = st.conn.SetWriteDeadline(time.Now().Add(writeCheck()))
 		n, err := st.conn.Write(part)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			err = nil
