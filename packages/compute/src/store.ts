@@ -134,6 +134,12 @@ export interface StoredAccount {
 	 * it and removes it.
 	 */
 	readonly closedAt?: number;
+	/**
+	 * Since when an organisation's deletion is being decided: while it is, nothing its people must delete themselves is
+	 * newly made in it (a sandbox, a saved snapshot, a bundle), so that none lands as it is checked for them. Everything
+	 * else goes on as before, as the deletion may be refused: then this goes, and else it closes (`closedAt`).
+	 */
+	readonly closingAt?: number;
 }
 
 /** A person's role in an account; its ID is `<accountId>:<userId>`. */
@@ -1086,11 +1092,6 @@ export interface StoredDeletion extends DeletionJob {
  */
 export interface StoredOrganisationDeletion extends DeletionJob {
 	readonly stage: "running";
-	/**
-	 * Set once it was found, closed, to have nothing its people must delete themselves: from then it is deleted. Until
-	 * then it may still be refused, and the organisation opened again.
-	 */
-	readonly accepted?: true;
 }
 
 /** What carrying on a deletion, pass by pass, keeps of how far it is and who has it. */

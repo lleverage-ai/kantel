@@ -6318,7 +6318,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					requireRunning,
 					requireRunningByToken,
 					granteePrincipal,
-					accountOpen,
+					accountOpen: takesNew,
 					once: (principal, operation, input, work) => once(principal, operation, input, work),
 				});
 
@@ -9282,6 +9282,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return account !== undefined && account.closedAt === undefined;
 	}
 
+	/** Whether an account takes new sandboxes, saved snapshots and bundles: open, and its deletion not being decided. */
+	async function takesNew(accountId: string): Promise<boolean> {
+		const account = await store.accounts.get(accountId);
+		return account !== undefined && account.closedAt === undefined && account.closingAt === undefined;
+	}
+
 	const accountClosed = (): KantelError => new KantelError("conflict", "This account is being deleted");
 
 	/**
@@ -9385,7 +9391,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/**
 	 * One pass of an organisation's deletion (`StoredOrganisationDeletion`), made again as a person's is. Closed first, so
-	 * nothing new is stored in it; then everyone out, and its keys with them, so nobody acts in it while the rest goes.
+	 * nothing new is stored in it (its first pass decides whether it may be); then everyone out, and its keys with them, so nobody acts in it while the rest goes.
 	 */
 	async function organisationPass(
 		job: StoredOrganisationDeletion,
@@ -9393,21 +9399,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		accepted: () => void = () => undefined,
 	): Promise<void> {
 		const accountId = job.id;
-		await closeAccount(accountId);
-		if (job.accepted !== true) {
-			// Asked once it is closed, so of this and something being made in it, one sees the other: what was made before it
-			// closed is found here, and what is stored after finds it closed and is refused (`accountOpen`).
+		// Decided once: an organisation that has closed (or gone) is one whose deletion was accepted.
+		if (await accountOpen(accountId)) {
+			await store.accounts.update(accountId, (account) =>
+				account.closedAt === undefined ? { ...account, closingAt: now() } : undefined,
+			);
+			// Asked once nothing more is made (`takesNew`), so of this and something being made, one sees the other: what was
+			// kept before is found here, and what is stored after is undone by its maker. Nothing is closed yet, as that is for
+			// good: what is written in a closed account is taken out (`fenceClosedAccounts`), what was there before included.
 			if (await holdsItsPeoples(accountId)) {
 				await hold();
-				await store.accounts.update(accountId, ({ closedAt: _closed, ...account }) => account);
-				await store.organisationDeletions.delete(accountId);
+				await store.accounts.update(accountId, ({ closingAt: _closing, ...account }) => account);
+				await store.organisationDeletions.deleteIf(accountId, (current) => current.lease?.token === job.lease?.token);
 				throw new KantelError("conflict", ORGANISATION_NOT_EMPTY);
 			}
-			const recorded = await store.organisationDeletions.update(accountId, (current) => ({
-				...current,
-				accepted: true,
-			}));
-			if (recorded === undefined) throw new KantelError("conflict", "The deletion was refused meanwhile");
+			await hold();
+			await closeAccount(accountId);
 		}
 		accepted();
 		for (const invite of await store.invites.list({ accountId })) await store.invites.delete(invite.id);
@@ -9721,7 +9728,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * account has closed or gone meanwhile, so a snapshot taken as the account was deleted never outlives it.
 	 */
 	async function holdSnapshot(snapshot: StoredSnapshot): Promise<void> {
-		if (await accountOpen(snapshot.accountId)) return;
+		// A stop's own snapshot is its sandbox's disk, and that sandbox refuses the deletion: only a new save waits on it.
+		const { accountId } = snapshot;
+		if (await (snapshot.kind === "saved" ? takesNew(accountId) : accountOpen(accountId))) return;
 		await forgetSnapshot(snapshot);
 		await releaseRef(snapshot);
 		throw accountClosed();
@@ -9729,7 +9738,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** New sandboxes, once stored: forgotten, before anything boots or anyone sees them, if their account has closed. */
 	async function holdAccount(accountId: string, sandboxIds: readonly string[]): Promise<void> {
-		if (await accountOpen(accountId)) return;
+		if (await takesNew(accountId)) return;
 		for (const id of sandboxIds) await store.sandboxes.delete(id);
 		throw accountClosed();
 	}

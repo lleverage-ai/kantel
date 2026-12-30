@@ -351,6 +351,92 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		expect((await failure(tom.getAccount(account))).code).toBe("not_found");
 	});
 
+	it.each(["refused", "accepted"] as const)(
+		"loses nothing written while it is decided, unless it is %s",
+		async (decision) => {
+			const { store, clock, account, tom, gateway } = await setup();
+			const [environment] = (await tom.listEnvironments({ account })).items;
+			const refusals: string[] = [];
+			let during = false;
+			const deciding = gateway({
+				bundles: {
+					...store.bundles,
+					// The look that decides, with other calls going on around it.
+					list: async (where, anyOf) => {
+						if (!during && (await store.organisationDeletions.get(account)) !== undefined) {
+							during = true;
+							await tom.updateEnvironment(environment?.id ?? "", { description: "changed" });
+							await tom.putProxySettings({ account, enabled: true, allow: ["example.com"] });
+							refusals.push((await failure(tom.createSandbox({ account, wait: true }))).code);
+							if (decision === "refused") {
+								await store.bundles.insert({
+									id: `${account}/sha256:00`,
+									accountId: account,
+									digest: "sha256:00",
+									sizeBytes: 1,
+									createdAt: clock.now,
+								});
+							}
+						}
+						return store.bundles.list(where, anyOf);
+					},
+				},
+			});
+			const deleting = deciding.tom.deleteOrganisation(account);
+			if (decision === "accepted") await deleting;
+			else expect((await failure(deleting)).code).toBe("conflict");
+			expect(during).toBe(true);
+			// Nothing its people would have to delete was made meanwhile.
+			expect(refusals).toEqual(["conflict"]);
+			if (decision === "accepted") {
+				await carryOn(store, clock, [deciding.api]);
+				await expectNothingLeft(store, account);
+				return;
+			}
+			expect((await tom.getEnvironment(environment?.id ?? "")).description).toBe("changed");
+			expect((await tom.getProxySettings({ account })).allow).toEqual(["example.com"]);
+			expect((await tom.getTelemetry({ account })).endpoint).toBe("https://otlp.example.com");
+			expect((await tom.listWebhooks({ account })).items).toHaveLength(1);
+			// And it takes new ones again.
+			expect(await store.accounts.get(account)).not.toHaveProperty("closingAt");
+			expect((await store.accounts.get(account))?.closedAt).toBeUndefined();
+			await store.bundles.delete(`${account}/sha256:00`);
+			await tom.createEnvironment({ account, name: "after" });
+		},
+	);
+
+	it.each(["refused", "accepted"] as const)(
+		"is decided by another gateway when the first stops as it decides: %s",
+		async (decision) => {
+			const { store, clock, account, tom, gateway } = await setup();
+			const stopped = gateway({
+				bundles: {
+					...store.bundles,
+					list: async (where, anyOf) => {
+						if ((await store.organisationDeletions.get(account)) !== undefined) throw new Error("the gateway stopped");
+						return store.bundles.list(where, anyOf);
+					},
+				},
+			});
+			await expect(stopped.tom.deleteOrganisation(account)).rejects.toThrow();
+			// Undecided, it is still its people's.
+			expect((await tom.listEnvironments({ account })).items).toHaveLength(1);
+			if (decision === "refused") {
+				await store.bundles.insert({
+					id: `${account}/sha256:00`,
+					accountId: account,
+					digest: "sha256:00",
+					sizeBytes: 1,
+					createdAt: clock.now,
+				});
+			}
+			await carryOn(store, clock, [gateway().api]);
+			if (decision === "accepted") return expectNothingLeft(store, account);
+			expect((await tom.listEnvironments({ account })).items).toHaveLength(1);
+			expect(await store.accounts.get(account)).not.toHaveProperty("closingAt");
+		},
+	);
+
 	it("never reads its whole history of sandboxes at once where the store pages", async () => {
 		const { store, account, gateway } = await setup();
 		if (store.sandboxes.listNewest === undefined) return;
