@@ -609,7 +609,8 @@ export function createSqlIdentity(options: SqlIdentityOptions): IdentityDirector
 		const adminOrganisationIds = new Set<OrganisationId>();
 		if (isTruthy(first.created_org_exists)) organisationIds.add(stored.createdInOrganisationId);
 		for (const row of rows) {
-			if (row.binding_org_id === null || row.binding_org_id === undefined) continue;
+			// One user at most has a subject, but no one is ever given another's roles.
+			if (row.id !== first.id || row.binding_org_id === null || row.binding_org_id === undefined) continue;
 			const orgId = String(row.binding_org_id);
 			organisationIds.add(orgId);
 			if (
