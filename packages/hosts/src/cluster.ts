@@ -207,7 +207,15 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 /** How a replica reaches another: the gateway's HTTP and WebSocket client, signing what it sends. */
 export interface PeerTransport {
 	call(peer: ReplicaRecord, hostId: string, method: string, params: unknown, options: CallOptions): Promise<unknown>;
-	openPort(peer: ReplicaRecord, hostId: string, sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
+	/** `timeoutMs`: how long the port may take to open. Neither `sink` failing nor its host may throw out of a socket. */
+	openPort(
+		peer: ReplicaRecord,
+		hostId: string,
+		sandboxId: string,
+		port: number,
+		sink: PortSink,
+		timeoutMs?: number,
+	): Promise<PortStream>;
 	rewelcome(peer: ReplicaRecord, hostId: string, welcome: HostWelcome): Promise<void>;
 	/**
 	 * Has the peer send a host connected there its mesh peers (`HostHub.remesh`), which it reads itself. Absent (a
@@ -531,7 +539,7 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink, timeoutMs);
 					const peer = await ownerOf(hostId);
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
-					return transport.openPort(peer, hostId, sandboxId, port, sink);
+					return transport.openPort(peer, hostId, sandboxId, port, sink, timeoutMs);
 				},
 				// A file stream isn't relayed between replicas: its host must be connected to this one.
 				async openFile(hostId, params, sink, timeoutMs) {

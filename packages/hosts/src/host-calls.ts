@@ -269,6 +269,21 @@ export function createReliableHub(
 		};
 	};
 
+	/** What `work` answers; undefined once it fails, the deadline passes or `signal` aborts, whichever is first. */
+	const within = <A>(work: Promise<A>, deadline: number, signal?: AbortSignal): Promise<A | undefined> =>
+		new Promise((resolve) => {
+			const settle = (value?: A) => {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", stop);
+				resolve(value);
+			};
+			const stop = () => settle();
+			const timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+			signal?.addEventListener("abort", stop, { once: true });
+			if (signal?.aborted) stop();
+			work.then(settle, stop);
+		});
+
 	const isGone = (error: unknown): error is HostCallError => error instanceof HostCallError && error.disconnected;
 	const outOfTime = (what: string, ms: number) =>
 		new HostCallError({ code: "timeout", message: `${what} took longer than ${ms} ms` });
@@ -300,7 +315,7 @@ export function createReliableHub(
 		for (let unanswered = 0; ; ) {
 			if (lost !== undefined) {
 				// A failure here says nothing of the call, which the host may be carrying out.
-				const wanted = await (onAskAgain?.() ?? Promise.resolve(true)).catch(() => undefined);
+				const wanted = onAskAgain === undefined ? true : await within(onAskAgain(), deadline, signal);
 				if (wanted === undefined || (!wanted && run === undefined)) throw lost;
 			}
 			const left = deadline - Date.now();
@@ -364,30 +379,29 @@ export function createReliableHub(
 	): Promise<S> => {
 		const deadline = Date.now() + OPEN_TIMEOUT_MS;
 		const again = between(hostId, deadline);
-		await reached(hostId);
+		await reached(hostId, undefined, OPEN_TIMEOUT_MS);
 		for (let unanswered = 0; ; ) {
 			const left = deadline - Date.now();
 			if (left <= 0) throw outOfTime("Opening the stream", OPEN_TIMEOUT_MS);
 			let early: ((sink: PortSink) => void)[] | undefined = [];
 			let bytes = 0;
 			let refuse: (error: HostCallError) => void = () => undefined;
-			let refused: HostCallError | undefined;
+			let refused = false;
 			const tooMuch = new Promise<never>((_, reject) => {
 				refuse = reject;
 			});
 			const pass = (size: number, deliver: (sink: PortSink) => void) => {
-				if (refused !== undefined) throw refused;
+				// Dropped: a sink never throws at whoever delivers to it, which may be a socket's callback.
+				if (refused) return;
 				if (early === undefined) return deliver(sink);
 				bytes += size + EARLY_FRAME_OVERHEAD;
 				if (size > FILE_STREAM_FRAME_MAX_BYTES || bytes > MAX_EARLY_BYTES) {
 					early = [];
-					refused = new HostCallError({
-						code: "unavailable",
-						message: "The host sent too much before the stream opened",
-					});
-					refuse(refused);
-					// The hub lets go of a stream whose sink throws.
-					throw refused;
+					refused = true;
+					refuse(
+						new HostCallError({ code: "unavailable", message: "The host sent too much before the stream opened" }),
+					);
+					return;
 				}
 				early.push(deliver);
 			};
@@ -395,9 +409,7 @@ export function createReliableHub(
 				{
 					...sink,
 					data: (data) => pass(data.byteLength, (to) => to.data(data)),
-					end: (reason) => {
-						if (refused === undefined) pass(0, (to) => to.end(reason));
-					},
+					end: (reason) => pass(0, (to) => to.end(reason)),
 				},
 				left,
 			);
@@ -409,7 +421,7 @@ export function createReliableHub(
 				return opened;
 			} catch (error) {
 				// Refused while it was still opening: closed if it opens yet.
-				if (refused !== undefined) void opening.then(close, () => undefined);
+				if (refused) void opening.then(close, () => undefined);
 				if (!isGone(error)) throw error;
 				if (error.unanswered) unanswered += 1;
 				if (unanswered >= MAX_UNANSWERED || !(await again(error.unanswered))) throw error;

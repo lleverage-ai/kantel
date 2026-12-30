@@ -6,7 +6,7 @@ import { createComputeApi, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { createReliableHub, replayOf } from "../src/host-calls.ts";
-import { HostCallError, type HostHub } from "../src/hub.ts";
+import { HostCallError, type HostHub, type PortSink } from "../src/hub.ts";
 import { encodeStreamFrame, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -356,6 +356,28 @@ describe("a call's time limit", () => {
 		expect(host.calls.filter((call) => call.method === HostMethods.stop)).toHaveLength(1);
 	});
 
+	it.each(["its time limit", "its caller"])("ends at %s while what it keeps is still being put right", async (what) => {
+		const { service, hostId, host } = await setup(NEW, 5_000);
+		cutOnce(host, HostMethods.create, "received");
+		const caller = new AbortController();
+		const began = Date.now();
+		const asked = new Promise<void>((resolve) => setTimeout(resolve, 150));
+		void asked.then(() => what === "its caller" && caller.abort());
+		await expect(
+			service.hub.call(
+				hostId,
+				HostMethods.create,
+				{ sandboxId: "sbx-1" },
+				{
+					timeoutMs: what === "its caller" ? 10_000 : 200,
+					signal: caller.signal,
+					onAskAgain: () => new Promise(() => undefined),
+				},
+			),
+		).rejects.toMatchObject({ unanswered: true });
+		expect(Date.now() - began).toBeLessThan(2_000);
+	});
+
 	it("covers what an older host is asked of a create it had made", async () => {
 		const { service, hostId, host } = await setup(OLD, 5_000);
 		host.refuse = (method) => (method === HostMethods.create ? { code: "conflict", message: "exists" } : undefined);
@@ -452,6 +474,44 @@ describe("a host that sends before its stream is open", () => {
 			),
 		).rejects.toMatchObject({ message: expect.stringMatching(/before the stream opened/) });
 		expect(taken).toEqual([]);
+	});
+
+	it("never has an error thrown at the socket that delivers it, nor at a teardown", async () => {
+		let sink: PortSink | undefined;
+		const holding = {
+			connected: () => true,
+			openPort: (_host: string, _sandbox: string, _port: number, given: PortSink) => {
+				sink = given;
+				return new Promise(() => undefined);
+			},
+		} as unknown as HostHub;
+		const { hub } = createReliableHub(holding, {
+			host: async () => undefined,
+			now: () => Date.now(),
+			callTimeoutMs: 5_000,
+			closing: new AbortController().signal,
+		});
+		const opening = hub.openPort("host_1", "sbx", 80, { data: () => undefined, end: () => undefined });
+		await vi.waitFor(() => expect(sink).toBeDefined());
+		expect(() => {
+			sink?.data(new Uint8Array(2 * 1024 * 1024));
+			sink?.data(new Uint8Array(1));
+			sink?.end("the host disconnected");
+		}).not.toThrow();
+		await expect(opening).rejects.toThrow(/before the stream opened/);
+	});
+
+	it("tells every stream its host went, though one of them fails", async () => {
+		const { root, service, host } = await setup();
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const ends: string[] = [];
+		const failing = () => {
+			throw new Error("its client is gone");
+		};
+		await service.sandboxes.openPort(id, 80, { data: () => undefined, end: failing });
+		await service.sandboxes.openPort(id, 81, { data: () => undefined, end: (why) => ends.push(why) });
+		expect(() => host.connection.closed(1006, "")).not.toThrow();
+		expect(ends).toEqual(["the host disconnected"]);
 	});
 });
 

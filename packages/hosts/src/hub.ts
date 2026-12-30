@@ -486,7 +486,12 @@ export function createHostHub(options: HostHubOptions): HostHub {
 		}
 		for (const [id, sink] of connection.streams) {
 			connection.streams.delete(id);
-			sink.end(HOST_DISCONNECTED);
+			// One that fails keeps none of the others, nor the host's going, from being told.
+			try {
+				sink.end(HOST_DISCONNECTED);
+			} catch {
+				// Its client is gone.
+			}
 		}
 		if (held.get(connection.hostId) === connection) {
 			held.delete(connection.hostId);

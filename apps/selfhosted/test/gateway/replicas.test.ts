@@ -3,7 +3,7 @@
 // replica a request lands on reaches the host; a tunnel URL either gave out works on both; revoking the host from the
 // other replica closes its connection; and in a rolling restart the host moves and the routing follows it.
 import { createReplicaKey, createSqlClusterStore } from "@kantel/hosts/cluster";
-import { HOST_CLOSE_REVOKED, HOST_FEATURES } from "@kantel/hosts/protocol";
+import { encodeStreamFrame, HOST_CLOSE_REVOKED, HOST_FEATURES } from "@kantel/hosts/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPeerTransport } from "../../src/gateway/cluster.ts";
 import {
@@ -87,6 +87,40 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 		port.write(new TextEncoder().encode("ping"));
 		await expect.poll(() => heard).toEqual(["echo:ping"]);
 		expect(ends).toEqual([]);
+	});
+
+	it("contain a stream whose host sends too much before it is open, or whose client fails, to that stream", async () => {
+		const driver = await sharedDatabase(cleanups);
+		const a = await startReplica(driver, cleanups);
+		const b = await startReplica(driver, cleanups);
+		const { hostId, credential } = await joinHost(a);
+		const host = await connectHost(a, hostId, credential, cleanups);
+		await b.cluster.cluster.tick();
+		const { sandbox } = await b.relay.service.sandboxes.create({ tier: "microvm" });
+		const quiet = { data: () => undefined, end: () => undefined };
+		let flood = true;
+		host.socket.prependListener("message", (data, binary) => {
+			if (binary || !flood) return;
+			const message = JSON.parse(data.toString()) as { method?: string; params?: { stream: number } };
+			if (message.method !== "port.open") return;
+			host.socket.send(encodeStreamFrame(message.params?.stream ?? 0, new Uint8Array(2 * 1024 * 1024)));
+		});
+		await expect(b.relay.service.sandboxes.openPort(sandbox.id, 80, quiet)).rejects.toThrow(/before the stream opened/);
+
+		flood = false;
+		const failing = () => {
+			throw new Error("its client is gone");
+		};
+		const port = await b.relay.service.sandboxes.openPort(sandbox.id, 80, { data: failing, end: failing });
+		port.write(new TextEncoder().encode("ping"));
+		// The replica, and its other streams, carry on.
+		const heard: string[] = [];
+		const other = await b.relay.service.sandboxes.openPort(sandbox.id, 81, {
+			...quiet,
+			data: (bytes) => heard.push(new TextDecoder().decode(bytes)),
+		});
+		other.write(new TextEncoder().encode("ping"));
+		await expect.poll(() => heard).toEqual(["echo:ping"]);
 	});
 
 	it("revoke a host from the replica it isn't connected to", async () => {

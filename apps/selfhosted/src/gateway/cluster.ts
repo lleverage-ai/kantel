@@ -197,21 +197,51 @@ export function createPeerTransport(options: {
 			await response.body?.cancel().catch(() => undefined);
 			if (!response.ok) throw unavailable(`Gateway replica ${peer.id} refused the usage tick (${response.status})`);
 		},
-		async openPort(peer, hostId, sandboxId, port, sink) {
-			const query = new URLSearchParams({ host: hostId, sandbox: sandboxId, port: String(port) }).toString();
+		async openPort(peer, hostId, sandboxId, port, sink, timeoutMs) {
+			const query = new URLSearchParams({
+				host: hostId,
+				sandbox: sandboxId,
+				port: String(port),
+				...(timeoutMs === undefined ? {} : { timeout: String(timeoutMs) }),
+			}).toString();
 			const signed = await signPeerRequest(options.key, { from: options.replicaId, to: peer.id }, "port", query);
 			const url = `${peer.url.replace(/^http/, "ws")}${CLUSTER_PATH}/port?${query}`;
 			const socket = new WebSocket(url, { headers: signedHeaders(signed), maxPayload: HOST_MAX_MESSAGE_BYTES });
 			return new Promise((resolve, reject) => {
 				let opened = false;
+				/** The sink failed (its client is gone): this stream ends, and nothing more reaches it. */
+				let sinkFailed = false;
+				// Never throws: it is called from the socket's events, where it would end the gateway, not the stream.
+				const deliver = (to: () => void) => {
+					if (sinkFailed) return;
+					try {
+						to();
+					} catch (error) {
+						sinkFailed = true;
+						reject(error);
+						socket.terminate();
+					}
+				};
 				const fail = (reason: string) => {
-					if (opened) sink.end(reason);
+					clearTimeout(timer);
+					if (opened) deliver(() => sink.end(reason));
 					else reject(unavailable(reason));
 				};
+				const timer =
+					timeoutMs === undefined
+						? undefined
+						: setTimeout(() => {
+								if (opened) return;
+								reject(
+									new HostCallError({ code: "timeout", message: `The port took longer than ${timeoutMs} ms to open` }),
+								);
+								socket.terminate();
+							}, timeoutMs);
 				socket.on("message", (data, binary) => {
 					if (!binary) {
 						if (!opened && data.toString() === "open") {
 							opened = true;
+							clearTimeout(timer);
 							resolve({
 								stream: 0,
 								write(bytes) {
@@ -227,9 +257,10 @@ export function createPeerTransport(options: {
 						return;
 					}
 					const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
-					sink.data(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+					deliver(() => sink.data(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)));
 				});
 				socket.on("close", (code, reason) => {
+					clearTimeout(timer);
 					const text = reason.toString();
 					if (!opened && code === 4004) reject(new HostCallError({ code: "not_found", message: text }));
 					else if (!opened && code === PEER_HOST_GONE)
@@ -398,6 +429,8 @@ export async function createGatewayCluster(options: {
 				const hostId = url.searchParams.get("host") ?? "";
 				const sandboxId = url.searchParams.get("sandbox") ?? "";
 				const port = Number(url.searchParams.get("port"));
+				const timeout = Number(url.searchParams.get("timeout"));
+				const timeoutMs = Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
 				sockets.handleUpgrade(incoming, socket, head, (accepted) => {
 					let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
 					let done = false;
@@ -414,14 +447,20 @@ export async function createGatewayCluster(options: {
 					accepted.on("error", () => accepted.terminate());
 					cluster
 						.local()
-						.openPort(hostId, sandboxId, port, {
-							data: (bytes) => accepted.send(bytes, { binary: true }),
-							// The host's reason: cut to fit and never thrown (`closeQuietly`).
-							end: (reason) => {
-								if (stream === undefined) ended = reason;
-								else closeQuietly(accepted, 1000, reason);
+						.openPort(
+							hostId,
+							sandboxId,
+							port,
+							{
+								data: (bytes) => accepted.send(bytes, { binary: true }),
+								// The host's reason: cut to fit and never thrown (`closeQuietly`).
+								end: (reason) => {
+									if (stream === undefined) ended = reason;
+									else closeQuietly(accepted, 1000, reason);
+								},
 							},
-						})
+							timeoutMs,
+						)
 						.then(
 							(opened) => {
 								stream = opened;
