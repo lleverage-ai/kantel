@@ -3,7 +3,7 @@
 // doesn't send ticks yet. The stub makes up its own ticks, so graphs move with no host.
 import { createKantelClient } from "@kantel/api/sdk";
 import type { SqlDriver } from "@kantel/sql";
-import { pgliteDatabase } from "@kantel/sql/testing";
+import { pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend, UsageSample } from "../src/backend.ts";
@@ -1743,4 +1743,133 @@ describe("a host's tick", () => {
 		const since = clock - 10 * USAGE_INTERVAL_MS;
 		expect((await tom.getSandboxUsage(box.id, { since })).series.points).toHaveLength(3);
 	});
+});
+
+describe("an account's usage", () => {
+	const HOUR = 3_600_000;
+	const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+	const SINCE = NOW - 24 * HOUR;
+
+	/** One of an account's sandboxes made into each shape its history holds, by a real one's record. */
+	function history(made: StoredSandbox): StoredSandbox[] {
+		const as = (id: string, change: Partial<StoredSandbox>): StoredSandbox => ({ ...made, id, ...change });
+		const ended = NOW - 2 * HOUR;
+		return [
+			as("sbx_open", {
+				state: "running",
+				runs: [{ from: NOW - 30 * HOUR, to: NOW - 26 * HOUR }, { from: NOW - HOUR }],
+			}),
+			as("sbx_long", { state: "running", runs: [{ from: NOW - 90 * HOUR }] }),
+			as("sbx_never", { state: "error", runs: [] }),
+			as("sbx_before", { state: "deleted", runs: [{ from: SINCE - 3 * HOUR, to: SINCE - HOUR }] }),
+			as("sbx_across", { state: "deleted", runs: [{ from: SINCE - HOUR, to: SINCE + HOUR, ratePerHour: 2 }] }),
+			// Three that ended in the same millisecond, so a page can end between them.
+			...["a", "b", "c"].map((name) =>
+				as(`sbx_${name}`, { state: "deleted", runs: [{ from: ended - HOUR, to: ended }] }),
+			),
+			as("sbx_other", { accountId: "acc_other", state: "running", runs: [{ from: SINCE }] }),
+		];
+	}
+
+	for (const kind of testDatabaseKinds()) {
+		const timeout = kind.testTimeoutMs === undefined ? {} : { timeout: kind.testTimeoutMs };
+		it(`is the memory store's on ${kind.name}, without its whole history read`, timeout, async () => {
+			const database = await kind.open();
+			databases.push(database);
+			await migrateComputeStore(database.driver);
+			const sql = createSqlComputeStore(database.driver);
+			const whole: unknown[] = [];
+			const watched: ComputeStore = {
+				...sql,
+				sandboxes: {
+					...sql.sandboxes,
+					list: (where, anyOf) => {
+						if (anyOf?.state === undefined && where?.state === undefined) whole.push(where);
+						return sql.sandboxes.list(where, anyOf);
+					},
+				},
+			};
+			const answers = [];
+			for (const store of [createMemoryStore(), watched]) {
+				const { tom } = setup(hostless(() => NOW).backend, () => NOW, store);
+				const box = await tom.createSandbox({ wait: true });
+				const made = await store.sandboxes.get(box.id);
+				if (made === undefined) throw new Error("no record");
+				await store.sandboxes.delete(box.id);
+				for (const record of history(made)) await store.sandboxes.put(record);
+				whole.splice(0);
+				const { accountId: _, ...day } = await tom.getAccountUsage(made.accountId);
+				const { accountId: __, ...all } = await tom.getAccountUsage(made.accountId, { since: 0 });
+				answers.push({ day, all });
+			}
+			expect(whole).toEqual([]);
+			expect(answers[1]).toEqual(answers[0]);
+			// An hour open, the whole day, an hour past the start, and three of an hour each.
+			expect(answers[1]?.day).toMatchObject({ running: 2, runningSeconds: (1 + 24 + 1 + 3) * 3600 });
+		});
+
+		it(`pages on ${kind.name} with each sandbox answered once`, timeout, async () => {
+			const database = await kind.open();
+			databases.push(database);
+			await migrateComputeStore(database.driver);
+			const store = createSqlComputeStore(database.driver);
+			const { tom } = setup(hostless(() => NOW).backend, () => NOW, store);
+			const box = await tom.createSandbox({ wait: true });
+			const made = await store.sandboxes.get(box.id);
+			if (made === undefined) throw new Error("no record");
+			await store.sandboxes.delete(box.id);
+			for (const record of history(made)) await store.sandboxes.put(record);
+			const read: string[] = [];
+			let page = await store.sandboxRuns?.(made.accountId, SINCE, { limit: 2 });
+			for (
+				;
+				page !== undefined;
+				page = page.next && (await store.sandboxRuns?.(made.accountId, SINCE, { limit: 2, after: page.next }))
+			) {
+				read.push(...page.items.map((item) => item.id));
+				for (const item of page.items) expect(item).not.toHaveProperty("samples");
+			}
+			// Undeleted ones whatever they ran, and of the deleted ones, none that ended before the span.
+			const undeleted = ["sbx_long", "sbx_never", "sbx_open"];
+			expect(read.sort()).toEqual(["sbx_a", "sbx_across", "sbx_b", "sbx_c", ...undeleted]);
+		});
+
+		it(`counts a sandbox on ${kind.name} that resumes, or is deleted, as the pages are read`, timeout, async () => {
+			const database = await kind.open();
+			databases.push(database);
+			await migrateComputeStore(database.driver);
+			let between: (() => Promise<void>) | undefined;
+			const store = createSqlComputeStore({
+				...database.driver,
+				async query(sql, params) {
+					const rows = await database.driver.query(sql, params);
+					const then = between;
+					// Just after the first of the two reads.
+					if (then !== undefined && /^SELECT json(b_build)?_object\(/.test(sql)) {
+						between = undefined;
+						await then();
+					}
+					return rows as never;
+				},
+			});
+			const { tom } = setup(hostless(() => NOW).backend, () => NOW, store);
+			const box = await tom.createSandbox({ wait: true });
+			const made = await store.sandboxes.get(box.id);
+			if (made === undefined) throw new Error("no record");
+			await store.sandboxes.delete(box.id);
+			const ran = { from: NOW - 3 * HOUR, to: NOW - HOUR };
+			await store.sandboxes.put({ ...made, id: "sbx_resumes", state: "stopped", runs: [ran] });
+			await store.sandboxes.put({ ...made, id: "sbx_goes", state: "stopped", runs: [ran] });
+			between = async () => {
+				await store.sandboxes.update("sbx_resumes", (now) => ({
+					...now,
+					state: "running",
+					runs: [ran, { from: NOW }],
+				}));
+				await store.sandboxes.update("sbx_goes", (now) => ({ ...now, state: "deleted" }));
+			};
+			expect((await tom.getAccountUsage(made.accountId)).runningSeconds).toBe(2 * 2 * 3600);
+			expect(between).toBeUndefined();
+		});
+	}
 });
