@@ -386,6 +386,7 @@ async function setUp(
 		jobPayload,
 		settled,
 		wakes,
+		hosts,
 	};
 }
 
@@ -1099,6 +1100,43 @@ describe("GitHub runners", () => {
 			await runners.tick();
 			await settled();
 			expect(await status()).toMatchObject({ idle: 1 });
+		});
+
+		it("takes as a sign only what a kind's hosts have, or for an account at its limit any sandbox of its own", async () => {
+			const pool = { ...GOOD, poolId: "pool_one", hostLabels: { site: "local" } };
+			const made = await setUp({ pools: [pool] });
+			const { job, runners, sandboxes, clock, settled, hosts } = made;
+			stillQueued(made, 1);
+			hosts.set("host_local", { labels: { site: "local" }, counted: true });
+			let tries = 0;
+			let reason: "insufficient_capacity" | "account_limit" = "insufficient_capacity";
+			sandboxes.hooks.refuse = () => {
+				tries++;
+				return new KantelError("exhausted", "No room", { reason });
+			};
+			await job("queued", 1, labels("good"));
+			// Past its first looks for room, so that only a sign has it tried.
+			const looks = async () => {
+				for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, 2 * ROOM_PROBE_MS, HOST_REPORT_MS]) {
+					clock.now += wait;
+					await runners.tick();
+					await settled();
+				}
+			};
+			const triedOn = async (sign: Parameters<typeof runners.freed>[0]) => {
+				const before = tries;
+				runners.freed(sign);
+				await settled();
+				return tries - before;
+			};
+			await looks();
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_one", accountId: "acc_org" })).toBe(0);
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(0);
+			reason = "account_limit";
+			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(1);
+			await looks();
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_other" })).toBe(0);
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(1);
 		});
 
 		it("costs a sign of room next to nothing while nothing waits, and nothing where no kind's hosts are", async () => {
