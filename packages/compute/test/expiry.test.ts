@@ -1,0 +1,216 @@
+/** What a store removes once nothing can read it (`ExpiryWrites`), and that it needs no scan and no index of its own. */
+import type { SqlDriver, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createComputeApi } from "../src/http.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import { type ComputeStore, createMemoryStore, type ExpiryWrites } from "../src/store.ts";
+import { createStubBackend } from "../src/stub-backend.ts";
+
+const closers: (() => unknown)[] = [];
+afterEach(async () => {
+	for (const close of closers.splice(0)) await close();
+});
+
+interface Row {
+	readonly id: string;
+	readonly [field: string]: unknown;
+}
+
+/** What a test uses of a store. */
+function using(store: ComputeStore) {
+	const put = async (kind: keyof ComputeStore, rows: readonly Row[]) => {
+		for (const row of rows) await (store[kind] as { put(row: Row): Promise<unknown> }).put(row);
+	};
+	const ids = async (kind: keyof ComputeStore) =>
+		(await (store[kind] as { list(): Promise<Row[]> }).list()).map(({ id }) => id).sort();
+	return { expiry: store.expiry, put, ids };
+}
+
+async function open(kind: typeof nodeSqliteDatabase = nodeSqliteDatabase) {
+	const database = await kind.open();
+	closers.push(() => database.close());
+	await migrateComputeStore(database.driver);
+	const seen: { sql: string; params: readonly SqlValue[] }[] = [];
+	let flushes = 0;
+	const driver: SqlDriver = {
+		...database.driver,
+		query: (sql, params = []) => {
+			seen.push({ sql, params });
+			return database.driver.query(sql, params);
+		},
+		flush: async () => {
+			flushes += 1;
+		},
+	};
+	return { ...using(createSqlComputeStore(driver)), seen, driver: database.driver, flushes: () => flushes };
+}
+
+const HOUR = 3_600_000;
+
+it("is removed by the sweep, once an hour, with nothing a caller can still read", async () => {
+	const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+	closers.push(() => log.mockRestore());
+	const database = await nodeSqliteDatabase.open();
+	closers.push(() => database.close());
+	await migrateComputeStore(database.driver);
+	const store = createSqlComputeStore(database.driver);
+	let clock = Date.UTC(2026, 11, 30, 12);
+	const api = createComputeApi({ backend: createStubBackend(), store, now: () => clock });
+	closers.push(() => api.service.close());
+	const at = clock;
+	await store.sandboxes.put({ id: "sbx_a", state: "deleted", createdAt: at, runs: [{ from: at, to: at }] } as never);
+	await store.commands.put({ id: "cmd_a", sandboxId: "sbx_a", startedAt: at } as never);
+	await store.idempotency.put({ id: "key_a", createdAt: at, body: "{}" });
+	const left = async () => [(await store.commands.list()).length, (await store.idempotency.list()).length];
+
+	clock = at + 24 * HOUR;
+	await api.service.sweep();
+	await vi.waitFor(async () => expect(await left()).toEqual([1, 1]));
+	// Within the hour of that look, nothing is looked at again.
+	clock += HOUR / 2;
+	await api.service.sweep();
+	expect(await left()).toEqual([1, 1]);
+	clock += HOUR;
+	await vi.waitFor(async () => {
+		// The look before may still be ending.
+		await api.service.sweep();
+		expect(await left()).toEqual([0, 0]);
+	});
+	expect(await store.sandboxes.get("sbx_a")).toBeDefined();
+});
+
+async function all<At>(first: At, batch: (at: At) => Promise<{ readonly removed: number; readonly next?: At }>) {
+	const batches: number[] = [];
+	for (let at: At | undefined = first; at !== undefined; ) {
+		const done: { readonly removed: number; readonly next?: At } = await batch(at);
+		batches.push(done.removed);
+		at = done.next;
+	}
+	return batches;
+}
+const commandsBefore = (expiry: ExpiryWrites, before: number) =>
+	all("", (at) => expiry.pruneCommandsOfDeleted(at, before));
+
+/** Every store there is. */
+const STORES = [
+	["memory", async () => using(createMemoryStore())],
+	["SQLite", () => open()],
+	["Postgres", () => open(pgliteDatabase)],
+] as const satisfies readonly (readonly [string, () => Promise<ReturnType<typeof using>>])[];
+
+describe("what a store removes past its time", () => {
+	it("removes old idempotency keys a batch at a time, and stops at the first that is newer", async () => {
+		const { expiry, put, ids, seen, flushes } = await open();
+		await put("idempotency", [
+			...Array.from({ length: 60 }, (_, at) => ({ id: `old_${at}`, createdAt: at, body: "{}" })),
+			...Array.from({ length: 60 }, (_, at) => ({ id: `new_${at}`, createdAt: 1_000 + at, body: "{}" })),
+		]);
+		seen.length = 0;
+		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 1_000))).toEqual([25, 25, 10]);
+		expect((await ids("idempotency")).filter((id) => id.startsWith("old"))).toEqual([]);
+		expect(await ids("idempotency")).toHaveLength(60);
+		expect(flushes()).toBe(3);
+		// With nothing old left, one look at the oldest says so.
+		seen.length = 0;
+		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 1_000))).toEqual([0]);
+		expect(seen).toHaveLength(1);
+	});
+
+	it.each(STORES)("keeps a delivery still pending, however old, and goes on past it (%s)", async (_name, make) => {
+		const { expiry, put, ids } = await make();
+		await put(
+			"deliveries",
+			Array.from({ length: 80 }, (_, at) => ({
+				id: `dlv_${String(at).padStart(2, "0")}`,
+				createdAt: at,
+				state: at < 30 ? "pending" : at % 2 === 0 ? "delivered" : "failed",
+			})),
+		);
+		const removed = await all(0, (at) => expiry.pruneOldest("deliveries", at, 70));
+		expect(removed.reduce((sum, count) => sum + count, 0)).toBe(40);
+		const kept = await ids("deliveries");
+		expect(kept).toHaveLength(40);
+		expect(kept.slice(0, 30).every((id) => Number(id.slice(4)) < 30)).toBe(true);
+	});
+
+	it.each(STORES)(
+		"removes the commands of sandboxes deleted a while ago or gone, and no other's (%s)",
+		async (_name, make) => {
+			const { expiry, put, ids } = await make();
+			await put("sandboxes", [
+				{
+					id: "sbx_long",
+					state: "deleted",
+					createdAt: 1,
+					runs: [
+						{ from: 2, to: 5 },
+						{ from: 6, to: 90 },
+					],
+				},
+				{
+					id: "sbx_lately",
+					state: "deleted",
+					createdAt: 1,
+					runs: [
+						{ from: 2, to: 5 },
+						{ from: 6, to: 150 },
+					],
+				},
+				{ id: "sbx_never_ran", state: "deleted", createdAt: 1, runs: [] },
+				{ id: "sbx_stopped", state: "stopped", createdAt: 1, runs: [{ from: 2, to: 5 }] },
+				{ id: "sbx_running", state: "running", createdAt: 1, runs: [{ from: 2 }] },
+			]);
+			const of = (sandboxId: string, count: number) =>
+				Array.from({ length: count }, (_, at) => ({ id: `${sandboxId}_${at}`, sandboxId, startedAt: 3, stdout: "x" }));
+			await put("commands", [
+				...of("sbx_long", 60),
+				...of("sbx_lately", 2),
+				...of("sbx_never_ran", 1),
+				...of("sbx_stopped", 3),
+				...of("sbx_running", 3),
+				...of("sbx_gone", 2),
+			]);
+			const removed = await commandsBefore(expiry, 100);
+			expect(removed.reduce((sum, count) => sum + count, 0)).toBe(63);
+			expect(new Set((await ids("commands")).map((id) => id.replace(/_\d+$/, "")))).toEqual(
+				new Set(["sbx_lately", "sbx_stopped", "sbx_running"]),
+			);
+		},
+	);
+
+	it("bounds a batch by its bytes too", async () => {
+		const { expiry, put, ids } = await open();
+		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
+		await put(
+			"commands",
+			Array.from({ length: 6 }, (_, at) => ({ id: `cmd_${at}`, sandboxId: "sbx_a", stdout: "x".repeat(1_500_000) })),
+		);
+		expect(await commandsBefore(expiry, 100)).toEqual([2, 2, 2, 0]);
+		expect(await ids("commands")).toEqual([]);
+		await put(
+			"idempotency",
+			Array.from({ length: 3 }, (_, at) => ({ id: `key_${at}`, createdAt: at, body: "x".repeat(3_000_000) })),
+		);
+		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 100))).toEqual([1, 1, 1]);
+	});
+
+	it("finds them all by indexes the store has, never by reading its commands' output", async () => {
+		const { expiry, put, seen, driver } = await open();
+		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
+		await put("commands", [{ id: "cmd_a", sandboxId: "sbx_a" }]);
+		seen.length = 0;
+		await commandsBefore(expiry, 100);
+		await all(0, (at) => expiry.pruneOldest("idempotency", at, 100));
+		await all(0, (at) => expiry.pruneOldest("deliveries", at, 100));
+		const plans = await Promise.all(
+			seen.map(async ({ sql, params }) =>
+				(await driver.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, params))
+					.map(({ detail }) => detail)
+					.join("; "),
+			),
+		);
+		expect(plans.filter((plan) => /SCAN (?!CONSTANT ROW)/.test(plan))).toEqual([]);
+		expect(plans[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_");
+	});
+});

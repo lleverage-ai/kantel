@@ -40,11 +40,8 @@ export const DELIVERY_RETENTION_MS = 30 * 86_400_000;
 /** Default concurrency caps during one drain: keeps overall open sockets within Cloudflare Workers' 6-connection cap. */
 export const DEFAULT_MAX_CONCURRENCY = 6;
 export const DEFAULT_MAX_PER_ENDPOINT = 2;
-/** Maximum due deliveries pulled per drain pass, and maximum expired finished deliveries pruned per pass. */
+/** Maximum due deliveries pulled per drain pass. */
 export const DEFAULT_DRAIN_BATCH = 64;
-export const DEFAULT_PRUNE_BATCH = 100;
-/** Minimum gap between idle prune checks once caught up, so 1 s ticks don't query when nothing is expired. */
-const PRUNE_INTERVAL_MS = 60_000;
 /** Deliveries in a row that fail every attempt before the webhook is disabled. */
 export const DISABLE_AFTER_FAILURES = 5;
 /** The default tolerance `verifyWebhook` allows between the timestamp and now. */
@@ -173,10 +170,6 @@ export interface WebhookDispatcherOptions {
 	readonly maxPerEndpoint?: number;
 	/** Maximum due deliveries read per drain pass. Default `DEFAULT_DRAIN_BATCH` (64). */
 	readonly batchSize?: number;
-	/** Maximum expired finished deliveries deleted per prune batch. Default `DEFAULT_PRUNE_BATCH` (100). */
-	readonly pruneBatchSize?: number;
-	/** How long finished deliveries are kept before pruning. Default `DELIVERY_RETENTION_MS` (30 days). */
-	readonly retentionMs?: number;
 }
 
 export interface WebhookDispatcher {
@@ -212,13 +205,10 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	const maxConcurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
 	const maxPerEndpoint = Math.max(1, Math.min(maxConcurrency, options.maxPerEndpoint ?? DEFAULT_MAX_PER_ENDPOINT));
 	const batchSize = Math.max(1, options.batchSize ?? DEFAULT_DRAIN_BATCH);
-	const pruneBatchSize = Math.max(1, options.pruneBatchSize ?? DEFAULT_PRUNE_BATCH);
-	const retentionMs = Math.max(0, options.retentionMs ?? DELIVERY_RETENTION_MS);
 	let started = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timerAt = NEVER;
 	let activeDrain: Promise<void> | undefined;
-	let lastPrunedAt: number | undefined;
 
 	const newDelivery = async (webhook: StoredWebhook, event: computeSchema.Event): Promise<StoredDelivery> => ({
 		id: await deliveryId(event.id, webhook.id),
@@ -379,16 +369,6 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		}
 	}
 
-	/** Prunes a small batch of finished deliveries older than `retentionMs` (past what the API shows). */
-	async function pruneExpired(): Promise<void> {
-		const at = now();
-		if (lastPrunedAt !== undefined && at - lastPrunedAt < PRUNE_INTERVAL_MS) return;
-		const before = at - retentionMs;
-		const removed = await store.pruneFinishedDeliveries(before, pruneBatchSize);
-		// Only pause between checks once caught up; a full batch means more expired rows may wait for the next drain.
-		if (removed < pruneBatchSize) lastPrunedAt = at;
-	}
-
 	/** Claims one due delivery at the current clock with a fresh claim ID, then sends it using the dispatch-time webhook. */
 	async function dispatchOne(delivery: StoredDelivery, webhook: StoredWebhook | undefined): Promise<void> {
 		try {
@@ -480,7 +460,6 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			schedule();
 			while (active.size > 0) await Promise.race(active);
 		}
-		await pruneExpired().catch(() => undefined);
 	}
 
 	/** Queues `event`'s deliveries, each unless it is queued already, and answers those it queued. */

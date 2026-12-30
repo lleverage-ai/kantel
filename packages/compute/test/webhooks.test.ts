@@ -593,16 +593,12 @@ describe("the dispatcher", () => {
 			await watched.deliveries.put(
 				make("dlv_old_pending", "pending", NOW - DELIVERY_RETENTION_MS - 10_000, NOW + 3_600_000),
 			);
-			await watched.deliveries.put(make("dlv_old_1", "delivered", NOW - DELIVERY_RETENTION_MS - 3_000));
-			await watched.deliveries.put(make("dlv_old_2", "failed", NOW - DELIVERY_RETENTION_MS - 2_000));
-			await watched.deliveries.put(make("dlv_old_3", "delivered", NOW - DELIVERY_RETENTION_MS - 1_000));
 			await watched.deliveries.put(make("dlv_recent", "delivered", NOW - 1_000));
 
 			const sentIds: string[] = [];
 			const dispatcher = createWebhookDispatcher({
 				store: watched,
 				now: () => clock.now,
-				pruneBatchSize: 2,
 				fetch: async (_input, init) => {
 					sentIds.push(new Headers(init?.headers).get("webhook-id") ?? "");
 					return new Response("", { status: 200 });
@@ -613,14 +609,6 @@ describe("the dispatcher", () => {
 			await dispatcher.drain();
 			expect(fullPendingReads).toEqual([]);
 			expect(sentIds).toEqual(["evt_dlv_due"]);
-			// First drain pruned exactly 2 expired finished rows (small batch), leaving 1 expired finished row for the next.
-			const afterFirst = (await sql.deliveries.list()).map((d) => d.id);
-			expect(afterFirst.filter((id) => id.startsWith("dlv_old_") && id !== "dlv_old_pending")).toHaveLength(1);
-
-			// Second drain finishes the remaining expired finished row immediately without waiting for the idle interval.
-			await dispatcher.drain();
-			const afterSecond = (await sql.deliveries.list()).map((d) => d.id).sort();
-			expect(afterSecond).toEqual(["dlv_due", "dlv_future", "dlv_old_pending", "dlv_recent"]);
 		}
 	});
 

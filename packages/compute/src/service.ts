@@ -122,6 +122,7 @@ import {
 import { createEnvironments, pendingWithout, workFor } from "./environments.ts";
 import { createEvacuations, MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
+import { createExpiry } from "./expiry.ts";
 import { createGithubApp } from "./github-app.ts";
 import { createGithubRunners, RUNNER_LABEL, WAITING_REASONS } from "./github-runners.ts";
 import { createGuestCalls } from "./guest-calls.ts";
@@ -830,13 +831,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const work = createGatewayWork();
 	const { pending, closed, keepGoing, track, idle } = work;
 
-	const { once, sweepIdempotency } = createIdempotency({
+	const { once } = createIdempotency({
 		store,
 		now,
 		work,
 		...(sealer === undefined ? {} : { sealer }),
 		requireSealer,
 	});
+	const { sweepExpired } = createExpiry({ store, now, work });
 	/** When `keepEverySnapshotsCopies` last began a pass. */
 	let copiesKeptAt = Number.NEGATIVE_INFINITY;
 	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
@@ -6386,7 +6388,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				keepGoing(templates.reconcileAll());
 				expireSnapshots();
 				sweepDeletedEgress();
-				sweepIdempotency();
+				sweepExpired();
 				sweepUsageClaims();
 			};
 			if (sweeping !== undefined) return sweeping;
