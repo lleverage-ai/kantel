@@ -17,6 +17,7 @@ export {
 	TURN_MS,
 	UPGRADE_STALE_MS,
 } from "./due.ts";
+export { EVACUATION_LEASE_MS } from "./evacuations.ts";
 export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";
