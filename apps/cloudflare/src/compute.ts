@@ -423,10 +423,13 @@ export interface StackComputeOptions {
  * With account hosts on, how often sandboxes past their auto-stop time are stopped, and due webhook deliveries sent,
  * compute requests or not: a sandbox on an account's host is a real machine of someone's, which may be used over SSH
  * alone. A connected host keeps the object up (its socket isn't hibernated), so this runs while there's a host to stop
- * anything on, and once more as each connects.
+ * anything on. What was due on a host while it was away is done once it is back (`SWEEP_AFTER_CONNECT_MS`).
  */
 export const HOST_SWEEP_MS = 30_000;
-/** How long after a host connects its overdue sandboxes are swept: time for its hello to land. */
+/**
+ * How long after a host connects what was due on it is done (`ComputeService.sweepHost`), with that of every other host
+ * that connects meanwhile: the object moving drops them all, and they are all back within seconds.
+ */
 const SWEEP_AFTER_CONNECT_MS = 2000;
 
 /** What someone outside the deployment's organisation is told: compute here is the stub's memory, not a host of theirs. */
@@ -625,7 +628,10 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			api.service.reportHealth(hostId, sandboxId, health, reason, healthAt),
 		// A microVM its host ended (its memory guard, an OOM kill, a crash) is in error, not left running.
 		reportExit: (...report) => api.service.reportExit(...report),
-		hostConnection: (...report) => api.service.reportHostConnection(...report),
+		hostConnection: (hostId, connected) => {
+			if (connected) sweepReturned(hostId);
+			return api.service.reportHostConnection(hostId, connected);
+		},
 		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
 		// Which pools' hosts peer in their pool's mesh.
 		poolSync: (poolId) => api.service.poolSync(poolId),
@@ -655,29 +661,29 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		void api.dispatcher.drain().catch(() => undefined);
 	};
 	const sweeper = own === undefined ? undefined : setInterval(sweep, options.hostSweepMs ?? HOST_SWEEP_MS);
-	const afterConnect = new Set<ReturnType<typeof setTimeout>>();
-	const hosts: StackHosts | undefined =
-		own === undefined
-			? undefined
-			: {
-					...own.hosts,
-					async connect(credential, socket) {
-						const held = await own.hosts.connect(credential, socket);
-						if (held !== undefined) {
-							const timer = setTimeout(() => {
-								afterConnect.delete(timer);
-								sweep();
-							}, SWEEP_AFTER_CONNECT_MS);
-							afterConnect.add(timer);
-						}
-						return held;
-					},
-				};
+	/** Hosts that connected since the last pass over those that did, and that pass once it is due or under way. */
+	const returned = new Set<string>();
+	let afterConnect: ReturnType<typeof setTimeout> | undefined;
+	let closed = false;
+	const sweepReturned = (hostId: string) => {
+		returned.add(hostId);
+		if (afterConnect !== undefined || closed) return;
+		afterConnect = setTimeout(async () => {
+			// One host at a time: each reads its own sandboxes alone. One connecting meanwhile is done in this pass too.
+			for (const id of returned) {
+				if (closed) return;
+				returned.delete(id);
+				await api.service.sweepHost(id).catch(() => undefined);
+			}
+			afterConnect = undefined;
+			void api.dispatcher.drain().catch(() => undefined);
+		}, SWEEP_AFTER_CONNECT_MS);
+	};
 	const records = options.sql === undefined ? "memory" : "the stack object's SQLite";
 	return {
 		api,
 		binding: `${records}, stub backend${own === undefined ? "" : " and account hosts"} (experimental)`,
-		...(hosts === undefined ? {} : { hosts }),
+		...(own === undefined ? {} : { hosts: own.hosts }),
 		isPortName: (hostname) => isPortName(hostname, portsDomain),
 		servePort: createPortServing(own?.hosts.ports, options.portLimits),
 		async fetch(request) {
@@ -688,7 +694,8 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		async close() {
 			timers.stop();
 			if (sweeper !== undefined) clearInterval(sweeper);
-			for (const timer of afterConnect) clearTimeout(timer);
+			closed = true;
+			if (afterConnect !== undefined) clearTimeout(afterConnect);
 			own?.access.stop();
 			own?.service.close();
 			await api.close();

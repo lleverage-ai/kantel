@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -143,5 +144,53 @@ func TestReconnectBackoffReset(t *testing.T) {
 		if got := reconnectBackoffReset(tc.elapsed, tc.welcomed); got != tc.want {
 			t.Errorf("%s: reconnectBackoffReset(%v, %v) = %v, want %v", tc.name, tc.elapsed, tc.welcomed, got, tc.want)
 		}
+	}
+}
+
+// A host whose link drops tries again at any time from reconnectSoonest to 1.5 s after, so a fleet dropped together
+// doesn't come back in one half second; and always, as before, once between 1 s and 1.5 s when it isn't back by then.
+func TestReconnectsSpreadAFleetWithoutADropHealingLater(t *testing.T) {
+	now := time.Now()
+	inHalf := 0
+	const hosts = 1000
+	for range hosts {
+		var r reconnects
+		at, giveUp := r.next(now, true, true, rand.Int64N)
+		after := at.Sub(now)
+		if after < reconnectSoonest || after > 1500*time.Millisecond {
+			t.Fatalf("tried again after %v", after)
+		}
+		if after < time.Second {
+			// An early try gives way to the backoff's own.
+			own, none := r.next(giveUp, false, false, rand.Int64N)
+			if d := own.Sub(now); own != giveUp || d < time.Second || d > 1500*time.Millisecond || !none.IsZero() {
+				t.Fatalf("the backoff's own try is %v after the drop", d)
+			}
+			if own, _ := (&reconnects{backoff: 2 * time.Second, due: giveUp}).next(now.Add(after), false, false, rand.Int64N); own != giveUp {
+				t.Fatal("refused early, it didn't wait for the backoff's own try")
+			}
+		} else {
+			inHalf++
+			if !giveUp.IsZero() {
+				t.Fatal("the backoff's own try is cut short")
+			}
+		}
+		// Then the backoff, as it was: 2 s to 3 s.
+		at, _ = r.next(now, false, false, rand.Int64N)
+		if d := at.Sub(now); d < 2*time.Second || d > 3*time.Second {
+			t.Fatalf("the next try is after %v", d)
+		}
+	}
+	if inHalf > hosts*6/10 {
+		t.Fatalf("%d of %d hosts tried in the same half second", inHalf, hosts)
+	}
+}
+
+// An early try that connected and then ended is no longer owed the backoff's own.
+func TestReconnectsForgetTheOwnTryOnceConnected(t *testing.T) {
+	now := time.Now()
+	r := reconnects{backoff: 2 * time.Second, due: now.Add(-time.Second)}
+	if at, _ := r.next(now, false, true, func(int64) int64 { return 0 }); at.Sub(now) != 2*time.Second {
+		t.Fatalf("tried again after %v", at.Sub(now))
 	}
 }
