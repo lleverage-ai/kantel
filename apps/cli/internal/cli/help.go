@@ -18,14 +18,14 @@ func argUsage(a Arg) string {
 
 // synopsis is a command's usage line without the program's name: `exec <id> [command…] -- <command…>`.
 func (p *Program) synopsis(c *Command) string {
-	line := c.Usage
-	if line == "" {
-		parts := []string{c.Name}
-		for _, a := range c.Args {
-			parts = append(parts, argUsage(a))
-		}
-		line = strings.Join(parts, " ")
+	if c.Usage != "" {
+		return c.Usage
 	}
+	parts := []string{c.Name}
+	for _, a := range c.Args {
+		parts = append(parts, argUsage(a))
+	}
+	line := strings.Join(parts, " ")
 	if c.Rest != "" {
 		if c.RestOptional {
 			line += " [-- <" + c.Rest + ">]"
@@ -34,6 +34,15 @@ func (p *Program) synopsis(c *Command) string {
 		}
 	}
 	return line
+}
+
+// usageLine is a command's usage: its synopsis, with [flags] at the end where its own usage doesn't place them.
+func (p *Program) usageLine(c *Command) string {
+	line := p.Name + " " + p.synopsis(c)
+	if strings.Contains(line, "[flags]") {
+		return line
+	}
+	return line + " [flags]"
 }
 
 func flagRows(flags []Flag) []Field {
@@ -147,7 +156,7 @@ func (p *Program) groupHelp(group string, s Styler) string {
 }
 
 func (p *Program) commandHelp(c *Command, s Styler) string {
-	lines := []string{s.Paint(Bold, "Usage:") + " " + p.Name + " " + p.synopsis(c) + " [flags]", "", c.Summary + "."}
+	lines := []string{s.Paint(Bold, "Usage:") + " " + p.usageLine(c), "", c.Summary + "."}
 	if c.Details != "" {
 		lines = append(lines, "", c.Details)
 	}
@@ -273,7 +282,7 @@ func (p *Program) CommandSchemaOf(c *Command) CommandSchema {
 	if examples == nil {
 		examples = []Example{}
 	}
-	return CommandSchema{Name: c.Name, Section: section, Summary: c.Summary, Usage: p.Name + " " + p.synopsis(c) + " [flags]",
+	return CommandSchema{Name: c.Name, Section: section, Summary: c.Summary, Usage: p.usageLine(c),
 		Args: args, Rest: rest, Flags: flagsSchema(c.Flags), Details: c.Details, Examples: examples, Aliases: aliases}
 }
 

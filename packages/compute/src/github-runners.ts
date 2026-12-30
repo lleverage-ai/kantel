@@ -54,6 +54,7 @@ import {
 	verifyGithubSignatureWithKey,
 	type WebhookKey,
 } from "./github-app.ts";
+import { checkGithubApp } from "./github-runners-check.ts";
 import {
 	asLarge,
 	hadTurn,
@@ -139,6 +140,8 @@ const REDELIVERIES_PER_RECONCILE = 20;
 export const END_RETRY_MAX_MS = 30 * 60_000;
 /** How long a pass's lease on an integration lasts: longer than any pass (GitHub's calls time out at 15 s each). */
 export const LEASE_MS = 2 * 60_000;
+/** How often a waiting queue is logged (`logQueue`). */
+export const QUEUE_LOG_EVERY_MS = 60_000;
 /** The largest webhook body read: a `workflow_job` delivery is a few kilobytes. */
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 /** The most runners a pass makes for one pool. */
@@ -431,6 +434,8 @@ export interface GithubRunnersOptions {
 	/** Asks the deployment to run a pass at `at` (`ComputeServiceOptions.wakeAt`). */
 	readonly wakeAt?: (at: number) => Promise<void> | void;
 	readonly log?: (message: string) => void;
+	/** Takes the queue's JSON lines (`logQueue`). Default `console.log`, as request timings go. */
+	readonly logLine?: (line: string) => void;
 	/**
 	 * Puts the integration's kinds that have no pool (kept before kinds were in pools, or whose pool has gone) in one,
 	 * and answers the record as it is then. Absent, they stay without one, and their runners go where a create naming no
@@ -483,6 +488,8 @@ export interface GithubRunners {
 	tick(): Promise<number | undefined>;
 	/** The integration's view, with its pools' queues and runners (`status`). */
 	view(record: StoredGithubRunners, webhookUrl: string, status: boolean): Promise<computeSchema.GithubRunners>;
+	/** What GitHub says of the integration's App (`checkGithubApp`). */
+	check(record: StoredGithubRunners, webhookUrl: string): Promise<computeSchema.GithubRunnersCheck>;
 	/** A new webhook secret, and the record's sealed values for it and `privateKey`. */
 	seal(
 		id: string,
@@ -593,6 +600,25 @@ function parseWorkflowJob(body: unknown): WorkflowJobEvent | undefined {
 		},
 		repository: record.repository.full_name,
 	};
+}
+
+/** Why a kind's oldest queued job has no runner yet, in the order a pass comes to each reason. */
+function whyWaiting(
+	record: StoredGithubRunners,
+	kind: RunnerPool,
+	now: { readonly live: boolean; readonly runners: number; readonly starting: number },
+): string | undefined {
+	if (!record.enabled) return "Runners are paused";
+	if (!now.live) return "The API key its runners act through was revoked: disconnect GitHub and connect it again";
+	if (record.installationId === undefined) return `The App isn't installed on ${record.owner} yet`;
+	const hosts = record.backoff?.[hostsKey(kind)];
+	const wait =
+		Object.entries(record.backoff ?? {}).find(([key]) => key === kind.label || key.startsWith(`${kind.label} `))?.[1] ??
+		(held(hosts, kind, record.pools) ? hosts : undefined);
+	if (wait !== undefined) return wait.reason;
+	const most = kind.maxRunners ?? DEFAULT_MAX_RUNNERS;
+	if (now.runners >= most) return `All ${most} of its runners are in use`;
+	return now.starting > 0 ? "A runner is starting" : undefined;
 }
 
 /** A runner without the wait of an end it is no longer in: a new end starts with its first try. */
@@ -711,6 +737,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	const prunedJobsAt = new Map<string, number>();
 	/** When each integration last ran an orphan sandbox sweep (`sweepOrphans`). */
 	const sweptOrphansAt = new Map<string, number>();
+	/** When each integration's queue was last logged (`logQueue`). */
+	const loggedQueueAt = new Map<string, number>();
 	/** Each integration as this gateway last read it, refreshed by every tick: whom a sign of room may concern. */
 	const seen = new Map<string, StoredGithubRunners>();
 	/** The sandboxes refused for want of room since each integration's pass on this gateway began. */
@@ -719,7 +747,21 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	const signs = new Map<string, { readonly key: string; readonly sign: RoomSign }[]>();
 	const signing = new Set<string>();
 
+	/**
+	 * One JSON line a minute while jobs wait, beside `api.request`'s (`timing.ts`): what an operator alerts on for a
+	 * stuck queue.
+	 */
+	function logQueue(integrationId: string, queued: readonly StoredGithubRunnerJob[]): void {
+		const [oldest] = queued;
+		if (oldest === undefined || now() - (loggedQueueAt.get(integrationId) ?? 0) < QUEUE_LOG_EVERY_MS) return;
+		loggedQueueAt.set(integrationId, now());
+		const waitedMs = Math.max(0, now() - oldest.queuedAt);
+		const line = { event: "github_runners.queue", integration: integrationId, queued: queued.length, waitedMs };
+		(options.logLine ?? console.log)(JSON.stringify(line));
+	}
+
 	function forgetCaches(integrationId: string): void {
+		loggedQueueAt.delete(integrationId);
 		apps.delete(integrationId);
 		webhookKeys.delete(integrationId);
 		prunedJobsAt.delete(integrationId);
@@ -1291,6 +1333,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(record.id, t);
 		}
 		activeJobs.sort((a, b) => a.queuedAt - b.queuedAt || a.jobId - b.jobId);
+		logQueue(
+			record.id,
+			activeJobs.filter((job) => job.state === "queued" && job.pool !== undefined),
+		);
 		const queued = (key: string) =>
 			activeJobs.filter(
 				(job) =>
@@ -2416,8 +2462,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				return answer(401, "The signature doesn't match the integration's webhook secret");
 			}
 			const event = request.headers.get("x-github-event");
-			if (event === "ping") return answer(200, "pong");
-			if (event !== "workflow_job") return answer(202, `${event ?? "That event"} isn't one runners need`);
+			if (event !== "workflow_job") {
+				// The App's ping, or its being installed: nothing to do, but it says the webhook works before any job is queued.
+				await store.githubRunners.update(record.id, (current) => ({ ...current, lastWebhookAt: now() }));
+				return event === "ping" ? answer(200, "pong") : answer(202, `${event ?? "That event"} isn't one runners need`);
+			}
 			let parsed: WorkflowJobEvent | undefined;
 			try {
 				parsed = parseWorkflowJob(JSON.parse(new TextDecoder().decode(body)));
@@ -2565,34 +2614,37 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		async view(record, webhookUrl, status) {
 			const pools = status
 				? await (async () => {
-						const [jobs, machines] = await Promise.all([
+						const [jobs, machines, key] = await Promise.all([
 							store.githubRunnerJobs.list({ integrationId: record.id, state: "queued" }),
 							store.githubRunnerMachines.list({ integrationId: record.id }),
+							options.principalOf(record.keyId),
 						]);
 						return record.pools.map((pool) => {
 							const queued = jobs
 								.filter((job) => job.state === "queued" && job.pool === pool.label)
 								.sort((a, b) => a.queuedAt - b.queuedAt);
 							const mine = machines.filter((machine) => machine.pool === pool.label);
-							const hosts = record.backoff?.[hostsKey(pool)];
-							const backoff =
-								Object.entries(record.backoff ?? {}).find(
-									([key]) => key === pool.label || key.startsWith(`${pool.label} `),
-								)?.[1] ?? (held(hosts, pool, record.pools) ? hosts : undefined);
+							const starting = mine.filter(
+								(machine) => machine.state === "booting" || machine.state === "registering",
+							).length;
 							const oldest = queued[0];
+							const waitingFor =
+								oldest === undefined
+									? undefined
+									: whyWaiting(record, pool, {
+											live: key !== undefined,
+											runners: mine.filter((machine) => machine.state !== "ending").length,
+											starting,
+										});
 							return {
 								label: pool.label,
+								...(pool.poolId === undefined ? {} : { poolId: pool.poolId }),
 								queued: queued.length,
-								starting: mine.filter((machine) => machine.state === "booting" || machine.state === "registering")
-									.length,
+								starting,
 								idle: mine.filter((machine) => machine.state === "idle").length,
 								busy: mine.filter((machine) => machine.state === "busy").length,
 								...(oldest === undefined ? {} : { waitingSince: oldest.queuedAt }),
-								...(oldest !== undefined && backoff !== undefined
-									? { waitingFor: backoff.reason }
-									: oldest !== undefined && !record.enabled
-										? { waitingFor: "The integration is disabled" }
-										: {}),
+								...(waitingFor === undefined ? {} : { waitingFor }),
 							};
 						});
 					})()
@@ -2616,6 +2668,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				createdAt: record.createdAt,
 				updatedAt: record.updatedAt,
 			};
+		},
+
+		async check(record, webhookUrl) {
+			return checkGithubApp(await appOf(record), record, webhookUrl);
 		},
 
 		async seal(id, privateKey, webhookSecret) {

@@ -393,6 +393,8 @@ export interface CallerFeatures {
 	readonly templates?: boolean;
 	/** Whether base image patching (`/v1/admin/hosts/images`) is on. */
 	readonly images?: boolean;
+	/** Whether GitHub Actions runners (`/v1/github-runners`) are on. */
+	readonly githubRunners?: boolean;
 }
 
 /** The personal access token the call was signed in with, when it was one, and its limits. */
@@ -1183,6 +1185,13 @@ export interface FileUrlBody {
 	readonly ttlSeconds?: number;
 }
 
+export interface FinishGithubAppBody {
+	/** The `code` GitHub sent the browser back with. */
+	readonly code: string;
+	/** The `state` it sent back with it. */
+	readonly state: string;
+}
+
 export interface FollowCommandQuery {
 	/** Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered. */
 	readonly stdoutOffset?: number;
@@ -1210,6 +1219,20 @@ export interface ForkSandboxBody {
 		readonly [key: string]: string;
 	};
 	readonly wait?: boolean;
+}
+
+export interface GithubAppForm {
+	/** GitHub's page to post the form to, from the person's browser. */
+	readonly url: string;
+	/** The form's one field, `manifest`: the App to make, as JSON. */
+	readonly manifest: string;
+}
+
+export interface GithubRunnerGroup {
+	readonly id: number;
+	readonly name: string;
+	/** Whether public repositories may use it. */
+	readonly publicRepositories: boolean;
 }
 
 export interface GithubRunnerJob {
@@ -1297,6 +1320,8 @@ export interface GithubRunnerPool {
 
 export interface GithubRunnerPoolStatus {
 	readonly label: string;
+	/** The pool whose hosts its runners are made on. */
+	readonly poolId?: string;
 	/** Jobs waiting for a runner. */
 	readonly queued: number;
 	/** Runners being made or booting. */
@@ -1340,7 +1365,7 @@ export interface GithubRunners {
 	readonly webhookUrl: string;
 	/** The App's installation, as the first webhook from it named it. */
 	readonly installationId?: number;
-	/** Epoch milliseconds, UTC. */
+	/** When a webhook with the right signature last came, to the minute. */
 	readonly lastWebhookAt?: number;
 	/** The last failure talking to GitHub or making a runner. */
 	readonly lastError?: GithubRunnersError;
@@ -1350,6 +1375,15 @@ export interface GithubRunners {
 	readonly createdAt: number;
 	/** Epoch milliseconds, UTC. */
 	readonly updatedAt: number;
+}
+
+export interface GithubRunnersCheck {
+	/** What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found. */
+	readonly problems: readonly string[];
+	/** Where to install the App: it isn't on `owner` yet, so nothing runs. */
+	readonly installUrl?: string;
+	/** The organization's runner groups, once the App is installed there. */
+	readonly runnerGroups?: readonly GithubRunnerGroup[];
 }
 
 /** The last failure talking to GitHub or making a runner. */
@@ -1856,6 +1890,8 @@ export interface ListSandboxesQuery {
 	};
 	/** Only those on this host, a host's ID or name: one of the account's own hosts, or for a super-admin any host. */
 	readonly host?: string;
+	/** Only those with exactly this name: names needn't be unique. */
+	readonly name?: string;
 	/** Only the caller's own: the ones they made, in the console or with any of their API keys. */
 	readonly mine?: boolean;
 	/** At most this many; default 50. */
@@ -2124,6 +2160,31 @@ export interface PutEnvironmentReposBody {
 	readonly expected?: readonly EnvironmentRepo[];
 }
 
+export interface PutGithubRunnerKindBody {
+	/** The account's pool to make its runners on, by ID or name. Absent: the pool it is in; for a new kind, the pool its sticky disks are in, else the one pool whose hosts `hostLabels` select, else the default pool. */
+	readonly pool?: string;
+	/** The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path. */
+	readonly template: string;
+	/** A microVM's shape, held to what a create takes (`SandboxShapeInput`): memory in its steps and per-vCPU range. */
+	readonly resources: GithubRunnerResources;
+	/** Run only on hosts with each of these labels, among the hosts of the pool the kind is in. A new kind goes in the pool whose hosts they select. */
+	readonly hostLabels?: {
+		readonly [key: string]: string;
+	};
+	/** Environments each runner starts with, IDs or names in the account, such as one holding a cache token. */
+	readonly environments?: readonly string[];
+	/** The most runners the pool has at once, starting or running. Default 20. */
+	readonly maxRunners?: number;
+	/** How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360. */
+	readonly timeoutMinutes?: number;
+	/** Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`). */
+	readonly stickyDisks?: readonly GithubRunnerStickyDisk[];
+	/** The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig "$KANTEL_RUNNER_JITCONFIG"`. */
+	readonly runnerCommand?: string;
+	/** Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels. */
+	readonly repositories?: readonly string[];
+}
+
 export interface PutProxySettingsBody {
 	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
 	readonly account?: string;
@@ -2221,6 +2282,8 @@ export interface RunCommandBody {
 	readonly timeoutMs?: number;
 	/** Start it and answer at once; it runs with no time limit unless `timeoutMs` gives one. Read it back by its ID. */
 	readonly detached?: boolean;
+	/** For a detached command: hold the answer up to this long for its end, so a short one's output comes with it. One still running then is answered `running`, to follow by its ID. */
+	readonly waitMs?: number;
 }
 
 export interface Sandbox {
@@ -2995,6 +3058,13 @@ export interface StartDeviceLoginBody {
 	readonly clientName?: string;
 	/** Ask for a personal access token, which acts in every account its approver belongs to, rather than an API key in one account. Default false, for a device from before personal tokens. */
 	readonly personal?: boolean;
+}
+
+export interface StartGithubAppBody {
+	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
+	readonly account?: string;
+	/** The GitHub organization to make the App on, whose runners join its default runner group. Absent: the person's own GitHub account, with runners on each job's repository. */
+	readonly owner?: string;
 }
 
 /** A named, versioned disk, attached to microVMs at a path. Each sandbox gets its own copy-on-write copy of the newest version its host has (an empty disk at first), writes what it likes, and its writes go when it does unless it is committed: a commit makes that sandbox's copy the disk's next version. For caches that jobs warm and reuse, such as a pnpm store, Docker's images or a git mirror. Experimental. */
@@ -4203,6 +4273,10 @@ export interface KantelClient {
 	listGithubRunners(query?: AccountScopedQuery, options?: CallOptions): Promise<GithubRunnersList>;
 	/** Connect a GitHub App for runners. From then on, each `workflow_job` the App's webhook sends whose `runs-on` labels a pool's label matches gets a runner: a microVM made from the pool's template on the account's hosts, deleted once its job ends. Answers the webhook's URL and secret (shown once) to give the App. Its runners act through an API key it makes, named for it; revoking that key stops them. Needs protected values (`KANTEL_SECRETS_KEY`), as the App's key is kept sealed. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`. Idempotent with `options.idempotencyKey`. `POST /github-runners` */
 	createGithubRunners(body: CreateGithubRunnersBody, options?: CallOptions): Promise<GithubRunnersWithSecret>;
+	/** Start making a GitHub App for runners. Answers the form that makes the App on GitHub, with its webhook, permissions and events filled in (GitHub's App manifest flow). GitHub then sends the browser to the console's Runners page with a `code` and the `state`, for `finishGithubApp` within the hour. Nothing is kept until then. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`. `POST /github-runners/app` */
+	startGithubApp(body?: StartGithubAppBody, options?: CallOptions): Promise<GithubAppForm>;
+	/** Connect the GitHub App just made. Trades GitHub's `code` for the App's private key and webhook secret, which go from GitHub to Kantel, are kept sealed and are never answered. Only for the person who started it. The App still has to be installed (`checkGithubRunners` says where). `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`. `POST /github-runners/app/finish` */
+	finishGithubApp(body: FinishGithubAppBody, options?: CallOptions): Promise<GithubRunners>;
 	/** Get a GitHub runner integration. With each pool's queue and runners (`status`). A key needs `account:admin`. `GET /github-runners/{githubRunnersId}` */
 	getGithubRunners(githubRunnersId: string, options?: CallOptions): Promise<GithubRunners>;
 	/** Change a GitHub runner integration. Runners already made keep the pool they were made for; disabling it makes no more, and leaves its queue to wait. A key needs `account:admin`. `PATCH /github-runners/{githubRunnersId}` */
@@ -4215,6 +4289,17 @@ export interface KantelClient {
 	deleteGithubRunners(githubRunnersId: string, options?: CallOptions): Promise<void>;
 	/** List a GitHub runner integration's jobs. The jobs it knows of (those its webhook told it of, and those it found queued on GitHub when it compared queues), newest first, and why any still waits. A key needs `account:admin`. `GET /github-runners/{githubRunnersId}/jobs` */
 	listGithubRunnerJobs(githubRunnersId: string, options?: CallOptions): Promise<GithubRunnerJobList>;
+	/** Check a GitHub runner integration with GitHub. Asks GitHub whether the App is installed, sends its webhooks here, may register runners and had its last webhook taken. A key needs `account:admin`. `GET /github-runners/{githubRunnersId}/check` */
+	checkGithubRunners(githubRunnersId: string, options?: CallOptions): Promise<GithubRunnersCheck>;
+	/** Add or change one runner kind. Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already made finish as they were made. A key needs `account:admin`. `PUT /github-runners/{githubRunnersId}/kinds/{label}` */
+	putGithubRunnerKind(
+		githubRunnersId: string,
+		label: string,
+		body: PutGithubRunnerKindBody,
+		options?: CallOptions,
+	): Promise<GithubRunners>;
+	/** Remove one runner kind. Its runners finish the jobs they have; its queued jobs get none. A key needs `account:admin`. `DELETE /github-runners/{githubRunnersId}/kinds/{label}` */
+	deleteGithubRunnerKind(githubRunnersId: string, label: string, options?: CallOptions): Promise<void>;
 	/** List sticky disks. `not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`). A key needs `account:read`. `GET /sticky-disks` */
 	listStickyDisks(query?: AccountScopedQuery, options?: CallOptions): Promise<StickyDiskList>;
 	/** Create a sticky disk. An empty disk until its first commit. Attach it to a microVM with `stickyDisks` in a create. `not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`). A key needs `account:admin`. Idempotent with `options.idempotencyKey`. `POST /sticky-disks` */
@@ -4779,6 +4864,10 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			send(options, { method: "GET", path: "/github-runners", query }, callOptions),
 		createGithubRunners: (body, callOptions) =>
 			send(options, { method: "POST", path: "/github-runners", body, idempotent: true }, callOptions),
+		startGithubApp: (body = {}, callOptions) =>
+			send(options, { method: "POST", path: "/github-runners/app", body }, callOptions),
+		finishGithubApp: (body, callOptions) =>
+			send(options, { method: "POST", path: "/github-runners/app/finish", body }, callOptions),
 		getGithubRunners: (githubRunnersId, callOptions) =>
 			send(options, { method: "GET", path: `/github-runners/${encodeURIComponent(githubRunnersId)}` }, callOptions),
 		updateGithubRunners: (githubRunnersId, body = {}, callOptions) =>
@@ -4793,6 +4882,31 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			send(
 				options,
 				{ method: "GET", path: `/github-runners/${encodeURIComponent(githubRunnersId)}/jobs` },
+				callOptions,
+			),
+		checkGithubRunners: (githubRunnersId, callOptions) =>
+			send(
+				options,
+				{ method: "GET", path: `/github-runners/${encodeURIComponent(githubRunnersId)}/check` },
+				callOptions,
+			),
+		putGithubRunnerKind: (githubRunnersId, label, body, callOptions) =>
+			send(
+				options,
+				{
+					method: "PUT",
+					path: `/github-runners/${encodeURIComponent(githubRunnersId)}/kinds/${encodeURIComponent(label)}`,
+					body,
+				},
+				callOptions,
+			),
+		deleteGithubRunnerKind: (githubRunnersId, label, callOptions) =>
+			send(
+				options,
+				{
+					method: "DELETE",
+					path: `/github-runners/${encodeURIComponent(githubRunnersId)}/kinds/${encodeURIComponent(label)}`,
+				},
 				callOptions,
 			),
 		listStickyDisks: (query, callOptions) =>

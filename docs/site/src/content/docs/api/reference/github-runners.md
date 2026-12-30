@@ -51,6 +51,34 @@ From then on, each `workflow_job` the App's webhook sends whose `runs-on` labels
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict, `422` refused, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
 
+## Start making a GitHub App for runners
+
+`POST /v1/github-runners/app` (SDK method `startGithubApp`)
+
+Answers the form that makes the App on GitHub, with its webhook, permissions and events filled in (GitHub's App manifest flow). GitHub then sends the browser to the console's Runners page with a `code` and the `state`, for `finishGithubApp` within the hour. Nothing is kept until then. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`.
+
+**Body**: [StartGithubAppBody](/api/reference/types/#startgithubappbody)
+
+**Answers**
+
+- `200`: [GithubAppForm](/api/reference/types/#githubappform) (`application/json`). The form.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
+## Connect the GitHub App just made
+
+`POST /v1/github-runners/app/finish` (SDK method `finishGithubApp`)
+
+Trades GitHub's `code` for the App's private key and webhook secret, which go from GitHub to Kantel, are kept sealed and are never answered. Only for the person who started it. The App still has to be installed (`checkGithubRunners` says where). `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`.
+
+**Body**: [FinishGithubAppBody](/api/reference/types/#finishgithubappbody)
+
+**Answers**
+
+- `201`: [GithubRunners](/api/reference/types/#githubrunners) (`application/json`). The integration.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
 ## Get a GitHub runner integration
 
 `GET /v1/github-runners/{githubRunnersId}` (SDK method `getGithubRunners`)
@@ -122,5 +150,63 @@ The jobs it knows of (those its webhook told it of, and those it found queued on
 **Answers**
 
 - `200`: [GithubRunnerJobList](/api/reference/types/#githubrunnerjoblist) (`application/json`). Its jobs.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
+## Check a GitHub runner integration with GitHub
+
+`GET /v1/github-runners/{githubRunnersId}/check` (SDK method `checkGithubRunners`)
+
+Asks GitHub whether the App is installed, sends its webhooks here, may register runners and had its last webhook taken. A key needs `account:admin`.
+
+**Path parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `githubRunnersId` | string | yes | The runner integration's ID. |
+
+**Answers**
+
+- `200`: [GithubRunnersCheck](/api/reference/types/#githubrunnerscheck) (`application/json`). What GitHub says.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
+## Add or change one runner kind
+
+`PUT /v1/github-runners/{githubRunnersId}/kinds/{label}` (SDK method `putGithubRunnerKind`)
+
+Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already made finish as they were made. A key needs `account:admin`.
+
+**Path parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `githubRunnersId` | string | yes | The runner integration's ID. |
+| `label` | string | yes | The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case. |
+
+**Body**: [PutGithubRunnerKindBody](/api/reference/types/#putgithubrunnerkindbody)
+
+**Answers**
+
+- `200`: [GithubRunners](/api/reference/types/#githubrunners) (`application/json`). The integration.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
+## Remove one runner kind
+
+`DELETE /v1/github-runners/{githubRunnersId}/kinds/{label}` (SDK method `deleteGithubRunnerKind`)
+
+Its runners finish the jobs they have; its queued jobs get none. A key needs `account:admin`.
+
+**Path parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `githubRunnersId` | string | yes | The runner integration's ID. |
+| `label` | string | yes | The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case. |
+
+**Answers**
+
+- `204`: no body. Removed.
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).

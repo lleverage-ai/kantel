@@ -11,7 +11,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// IDArg is a command's one argument, a sandbox's ID.
+// IDArg is a command's one argument, the ID of something other than a sandbox.
 var IDArg = []cli.Arg{{Name: "id"}}
 
 // Sizes are the API's size names, which the hosts may offer fewer of (kantel sizes).
@@ -64,7 +64,7 @@ var lifecycleDoing = map[string]string{"start": "Starting", "stop": "Stopping", 
 func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) *cli.Command {
 	return &cli.Command{
-		Name: verb, Summary: summary, Args: IDArg, Flags: flags, Examples: examples,
+		Name: verb, Summary: summary, Args: SandboxArg, Flags: flags, Examples: examples,
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {
@@ -123,7 +123,7 @@ func sandboxes() cli.Section {
 		},
 		listCommand(),
 		{
-			Name: "info", Summary: "Show a sandbox", Args: IDArg,
+			Name: "info", Summary: "Show a sandbox", Args: SandboxArg,
 			Run: func(c *cli.Context) error {
 				client, err := Client(c)
 				if err != nil {
@@ -173,7 +173,7 @@ func sandboxes() cli.Section {
 		upgradeCommand(),
 		moveCommand(),
 		{
-			Name: "fork", Summary: "Copy a sandbox into new ones", Args: IDArg,
+			Name: "fork", Summary: "Copy a sandbox into new ones", Args: SandboxArg,
 			Flags: []cli.Flag{
 				{Name: "count", Type: cli.String, Value: "<n>", Description: "How many copies (default 1)"},
 				{Name: "name", Type: cli.String, Value: "<name>", Description: "The copies' name"},
@@ -206,7 +206,7 @@ func sandboxes() cli.Section {
 			},
 		},
 		{
-			Name: "delete", Summary: "Delete a sandbox for good (needs --yes)", Args: IDArg,
+			Name: "delete", Summary: "Delete a sandbox for good (needs --yes)", Args: SandboxArg,
 			Flags:    []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
 			Details:  "It erases the sandbox and its automatic snapshots; saved snapshots of it stay.",
 			Examples: []cli.Example{{What: "Delete a sandbox for good", Line: "kantel delete sbx_4kq9x2mt --yes"}},
@@ -232,9 +232,9 @@ func sandboxes() cli.Section {
 		{
 			Name:    "extend",
 			Summary: "Move a sandbox's auto-stop to this many minutes from now, or change its idle stop",
-			Args:    []cli.Arg{{Name: "id"}, {Name: "minutes", Optional: true}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "minutes", Optional: true}},
 			Flags:   []cli.Flag{idleStop},
-			Details: "kantel extend <id> 120 moves its stop to two hours from now. kantel extend <id> --idle-stop 30 stops it\n" +
+			Details: "kantel extend <sandbox> 120 moves its stop to two hours from now. kantel extend <sandbox> --idle-stop 30 stops it\n" +
 				"once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.",
 			Run: func(c *cli.Context) error {
 				body := api.UpdateSandboxBody{}
@@ -282,7 +282,7 @@ func sandboxes() cli.Section {
 		{
 			Name:    "usage",
 			Summary: "A sandbox's running time, CPU and cost over the last day, and its peak memory and CPU",
-			Args:    IDArg,
+			Args:    SandboxArg,
 			Details: "The peaks are its highest single readings since it was made, kept after the readings themselves are gone and\n" +
 				"after it is deleted: size a sandbox from them, as a mean can be half its peak or less.",
 			Run: func(c *cli.Context) error {
@@ -355,7 +355,10 @@ func newCommand() *cli.Command {
 				Description: "If its host is lost: recreate makes a microVM again on another host in its pool from its newest saved snapshot; lost (default) leaves it lost"},
 			noWaitFlag,
 		},
-		Details: "--auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command\n" +
+		Details: "It makes an isolate unless you give --type microvm (or --from a microVM's snapshot). An isolate starts in\n" +
+			"milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager. A\n" +
+			"microVM is a whole Linux machine, which starts in seconds. kantel upgrade turns the first into the second.\n\n" +
+			"--auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command\n" +
 			"needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and run that\n" +
 			"command again there, once. Without it the command says it needs a microVM, and the isolate stays one.\n" +
 			"--auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by\n" +
@@ -566,9 +569,13 @@ func runNew(c *cli.Context) error {
 			label := fmt.Sprintf("Port %d:", p.Port)
 			lines = append(lines, "  "+s.Paint(cli.Dim, label)+strings.Repeat(" ", max(1, 16-len(label)))+p.URL)
 		}
-		lines = append(lines,
-			"  "+s.Paint(cli.Dim, "Run a command:")+"  kantel exec "+sandbox.ID+" -- echo hello",
-			"  "+s.Paint(cli.Dim, "Stop it:")+"        kantel stop "+sandbox.ID)
+		lines = append(lines, "  "+s.Paint(cli.Dim, "Run a command:")+"  kantel exec "+sandbox.ID+" -- echo hello")
+		if sandbox.Type == api.SandboxTypeMicrovm {
+			lines = append(lines, "  "+s.Paint(cli.Dim, "Open a shell:")+"   kantel ssh "+sandbox.ID)
+		} else {
+			lines = append(lines, "  "+s.Paint(cli.Dim, "Need more?")+"      An isolate has no SSH, Docker or git: kantel upgrade "+sandbox.ID+" makes it a microVM")
+		}
+		lines = append(lines, "  "+s.Paint(cli.Dim, "Stop it:")+"        kantel stop "+sandbox.ID)
 		return strings.Join(lines, "\n")
 	})
 	if sandbox.State == api.SandboxStateError {
@@ -722,7 +729,7 @@ func accountLabel(a api.Account) string {
 // moveCommand is kantel move: a microVM moved to another host in its pool, and started there.
 func moveCommand() *cli.Command {
 	return &cli.Command{
-		Name: "move", Summary: "Move a sandbox to another host in its pool, and start it there", Args: IDArg,
+		Name: "move", Summary: "Move a sandbox to another host in its pool, and start it there", Args: SandboxArg,
 		Flags: []cli.Flag{
 			{Name: "to", Type: cli.String, Value: "<host>", Description: "The host to move it to, by ID (default: the scheduler's pick)"},
 			{Name: "drop-memory", Type: cli.Bool, Description: "Restart a running or paused sandbox on the new host, booting it on its disk (its memory is lost)"},
@@ -833,7 +840,7 @@ func moveTargetsText(c *cli.Context, id string, plan api.SandboxMovePlan) string
 // upgradeCommand is kantel upgrade: an isolate made a microVM with the same ID, files and settings.
 func upgradeCommand() *cli.Command {
 	return &cli.Command{
-		Name: "upgrade", Summary: "Turn an isolate into a microVM, with the same ID, files and settings", Args: IDArg,
+		Name: "upgrade", Summary: "Turn an isolate into a microVM, with the same ID, files and settings", Args: SandboxArg,
 		Flags: []cli.Flag{
 			sizeFlag,
 			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "The microVM's vCPUs, in place of --size; with --memory"},

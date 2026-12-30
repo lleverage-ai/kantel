@@ -1,6 +1,6 @@
 package kantel
 
-// kantel sync <id> --git: brings a git checkout in a microVM to this working tree by sending one patch against the
+// kantel sync <sandbox> --git: brings a git checkout in a microVM to this working tree by sending one patch against the
 // commit the checkout started from, rather than every file as kantel push does. The sandbox's clone, its node_modules
 // and its build caches stay; only the difference goes over.
 //

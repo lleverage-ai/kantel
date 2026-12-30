@@ -148,9 +148,9 @@ func snapshots() cli.Section {
 	return cli.Section{Title: "Snapshots", Commands: []*cli.Command{
 		{
 			Name: "snapshot list", Summary: "Saved snapshots, or one sandbox's history",
-			Args: []cli.Arg{{Name: "sandboxId", Optional: true}},
+			Args: []cli.Arg{{Name: "sandbox", Optional: true}},
 			Flags: []cli.Flag{
-				{Name: "sandbox", Type: cli.String, Value: "<id>", Description: "Only this sandbox's snapshots"},
+				{Name: "sandbox", Type: cli.String, Value: "<sandbox>", Description: "Only this sandbox's snapshots"},
 				{Name: "saved", Type: cli.Bool, Description: "Only saved snapshots"},
 				cursorFlag,
 			},
@@ -158,7 +158,7 @@ func snapshots() cli.Section {
 				sandboxID, given := c.Optional(0)
 				flagged, flaggedGiven := c.Str("sandbox")
 				if given && flaggedGiven && sandboxID != flagged {
-					return cli.Usage("give the sandbox once: kantel snapshot list <id>")
+					return cli.Usage("give the sandbox once: kantel snapshot list <sandbox>")
 				}
 				client, err := Client(c)
 				if err != nil {
@@ -218,7 +218,7 @@ func snapshots() cli.Section {
 			Run:     snapshotInfo,
 		},
 		{
-			Name: "snapshot take", Summary: "Add a snapshot of a sandbox's disk to its history now", Args: IDArg,
+			Name: "snapshot take", Summary: "Add a snapshot of a sandbox's disk to its history now", Args: SandboxArg,
 			Flags: []cli.Flag{snapshotDescriptionFlag, snapshotLabelFlag, snapshotMemoryFlag},
 			Run: func(c *cli.Context) error {
 				labels, err := Pairs(c.List("label"), "--label")
@@ -243,7 +243,7 @@ func snapshots() cli.Section {
 		{
 			Name:    "snapshot save",
 			Summary: "Keep a sandbox's state under a name, to start new sandboxes from",
-			Args:    []cli.Arg{{Name: "sandboxId"}, {Name: "name"}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "name"}},
 			Flags: []cli.Flag{
 				{Name: "replace", Type: cli.Bool, Description: "Replace a saved snapshot of the same name"},
 				snapshotDescriptionFlag,
@@ -254,7 +254,7 @@ func snapshots() cli.Section {
 					Description: "The least memory a sandbox made from it may have, such as 16 (0: none; a replace keeps its own)"},
 			},
 			Details: "--min-memory makes Kantel refuse a sandbox made from it with less memory, before it starts one that\n" +
-				"would run out part of the way through: kantel snapshot save <id> monorepo-checks --min-memory 16, then\n" +
+				"would run out part of the way through: kantel snapshot save <sandbox> monorepo-checks --min-memory 16, then\n" +
 				"kantel new --from monorepo-checks --vcpus 8 --memory 16.",
 			Examples: []cli.Example{
 				{What: "Keep a sandbox's disk under a name, to start others from",
@@ -293,7 +293,7 @@ func snapshots() cli.Section {
 					name = *snapshot.Name
 				}
 				c.Emit(raw, snapshot, func() string {
-					return fmt.Sprintf("Saved %s (%s).\n  Start from it:  kantel sandbox create --from %s", name, snapshot.ID, name)
+					return fmt.Sprintf("Saved %s (%s).\n  Start from it:  kantel new --from %s", name, snapshot.ID, name)
 				})
 				return nil
 			},

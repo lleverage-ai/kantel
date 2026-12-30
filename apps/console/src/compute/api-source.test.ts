@@ -52,6 +52,7 @@ function setup(
 		sandboxDomain?: string;
 		stickyDisks?: boolean;
 		templates?: boolean;
+		githubRunners?: Parameters<typeof createComputeApi>[0]["githubRunners"];
 	} = {},
 ) {
 	const { backend = createStubBackend(), ...rest } = options;
@@ -148,6 +149,53 @@ describe("apiCompute", () => {
 		expect(memberSource.ownHosts).toBeDefined();
 		expect(memberSource.stickyDisks).toBeDefined();
 		expect(memberSource.templates).toBeDefined();
+	});
+
+	it("offers GitHub runners only where the gateway says it has them", async () => {
+		expect((await open(setup().fetchApi)).runners).toBeUndefined();
+		expect((await open(setup({ githubRunners: {}, templates: true }).fetchApi)).runners).toBeDefined();
+	});
+
+	it("changes a kind of runner without losing what the page doesn't show, or touching the others", async () => {
+		const { fetchApi } = setup({ githubRunners: {}, templates: true, accountHosts: true });
+		const ada = createKantelClient({
+			baseUrl: `${ORIGIN}/v1`,
+			fetch: fetchApi,
+			headers: () => ({ authorization: "Bearer person-ada" }),
+		});
+		const { runners, accounts } = await open(fetchApi);
+		const [account] = await accounts.list();
+		if (runners === undefined || account === undefined) throw new Error("No runners with them on");
+		await ada.createTemplate({ name: "ci", spec: { setup: "true" } });
+		const pair = await crypto.subtle.generateKey(
+			{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+			true,
+			["sign", "verify"],
+		);
+		const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+		const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`;
+		const { connection, webhookSecret } = await runners.connect({
+			accountId: account.id,
+			owner: "octo-org",
+			appId: 7,
+			privateKey: new Blob([pem]),
+			runnerGroupId: 1,
+		});
+		expect(webhookSecret).not.toBe("");
+		const hidden = { runnerCommand: "./run.sh", repositories: ["octo-org/app"] };
+		const resources = { vcpus: 2, memoryMb: 4096 };
+		await ada.putGithubRunnerKind(connection.id, "small", { template: "ci", resources, ...hidden });
+		await runners.setKind(connection.id, "large", { template: "ci", vcpus: 4, memoryMb: 8192, maxRunners: 2 });
+		await runners.setKind(connection.id, "small", { template: "ci", ...resources, maxRunners: 5 });
+
+		const [read] = await runners.list(account.id);
+		expect(read?.kinds.map((kind) => [kind.label, kind.vcpus, kind.maxRunners])).toEqual([
+			["small", 2, 5],
+			["large", 4, 2],
+		]);
+		expect((await ada.getGithubRunners(connection.id)).pools[0]).toMatchObject(hidden);
+		await runners.removeKind(connection.id, "small");
+		expect((await runners.list(account.id))[0]?.kinds.map((kind) => kind.label)).toEqual(["large"]);
 	});
 
 	it("falls back to parallel feature probes when an older gateway omits caller.features", async () => {

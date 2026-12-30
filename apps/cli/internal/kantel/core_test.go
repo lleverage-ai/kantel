@@ -43,7 +43,7 @@ func TestErrorsAndExitCodes(t *testing.T) {
 
 	r = run(t, []string{"info"}, opts{})
 	eq(t, "usage exit", r.Code, 2)
-	contains(t, "usage", r.Stderr, "kantel: info needs <id>\nUsage: kantel info <id> [flags]")
+	contains(t, "usage", r.Stderr, "kantel: info needs <sandbox>\nUsage: kantel info <sandbox> [flags]")
 
 	r = run(t, []string{"nwe"}, opts{})
 	eq(t, "typo exit", r.Code, 2)
