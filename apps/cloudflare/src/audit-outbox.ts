@@ -44,10 +44,16 @@ export interface ObjectSqlLike {
 
 /**
  * A `SqlDriver` over the object's own SQLite: `exec` for a statement, and `transactionSync` for a batch, since Durable
- * Object SQL refuses `BEGIN`.
+ * Object SQL refuses `BEGIN`. The object keeps what is written with no wait between as one transaction, all of it lost
+ * should it stop first, however many batches it was: `sync` (`storage.sync`) is what ends one (`flush`).
  */
-export function objectSqlDriver(sql: ObjectSqlLike, transactionSync: <T>(work: () => T) => T): SqlDriver {
+export function objectSqlDriver(
+	sql: ObjectSqlLike,
+	transactionSync: <T>(work: () => T) => T,
+	sync?: () => Promise<void>,
+): SqlDriver {
 	return {
+		...(sync === undefined ? {} : { flush: sync }),
 		dialect: "sqlite",
 		async query<Row extends SqlRow>(text: string, params: readonly SqlValue[] = []): Promise<Row[]> {
 			return sql.exec(text, ...params).toArray() as Row[];

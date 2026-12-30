@@ -16,6 +16,7 @@
  *
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
+import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
@@ -25,21 +26,30 @@ import {
 	type EgressWrites,
 	type EventWrites,
 	eventOutboxOf,
+	type MemberWritten,
 	matches,
+	type OwnerWrites,
 	type PersonWrites,
+	type SandboxRuns,
 	type StickyDiskWrites,
+	type StoredDeletion,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
+	type StoredMember,
 	type StoredSandbox,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
 	type StoredTemplate,
 	type StoredTemplateVersion,
 	type StoredUsageClaim,
+	SWEEP_SANDBOX_STATES,
+	type SweepSandboxSummary,
 	stickyDiskNameId,
 	stickyRunNoted,
+	sweepSummaryOf,
 	type TemplateWrites,
+	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
 } from "./store.ts";
 
@@ -57,6 +67,8 @@ function isUniqueViolation(error: unknown): boolean {
 const UPDATE_ATTEMPTS = 50;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
 const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
+/** The record whose version every write of `OwnerWrites` moves on, on Postgres: one for the whole deployment. */
+const OWNER_TURNS = "ownerTurns";
 /** A field `list` may filter on in SQL: it is written into the statement, so nothing but a plain name. */
 const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 
@@ -77,6 +89,17 @@ const DELETE_ONE = "DELETE FROM compute_api_records WHERE kind = ? AND id = ? RE
 /** Deletes only the record as it was read, its version and its data both (`UPDATE_VERSIONED`), and answers a row only when it did. */
 const DELETE_VERSIONED =
 	"DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND version = ? AND data = ? RETURNING id";
+
+/** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. A deleted one's have all ended. */
+const lastRunEnd = (postgres: boolean): string =>
+	postgres ? "(data::jsonb -> 'runs' -> -1 ->> 'to')::double precision" : "json_extract(data, '$.runs[#-1].to')";
+/** The fields of `SandboxRuns`, as one JSON object, so the rest of the record (a day of samples) is never read out. */
+const sandboxRunsObject = (postgres: boolean): string => {
+	const fields = ["id", "type", "state", "runs", "resources", "shape", "size"];
+	return postgres
+		? `jsonb_build_object(${fields.map((name) => `'${name}', data::jsonb -> '${name}'`).join(", ")})::text`
+		: `json_object(${fields.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
+};
 
 /** The store's table, sequence and index. Every statement is `IF NOT EXISTS` (or `IF EXISTS`), so migrating again is harmless. */
 export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
@@ -153,9 +176,15 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 			? []
 			: [
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
+					// A covering partial index for the sweep's single read of live sandboxes: only the states the sweep checks,
+					// ordered by `seq`, projecting its scalar fields so the sweep never reads overflow pages or parses `samples`.
+					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (kind, seq, id, json_extract(data, '$.state'), json_extract(data, '$.type'), json_extract(data, '$.hostId'), json_extract(data, '$.latestSnapshotId'), json_extract(data, '$.stopsAt'), json_extract(data, '$.stopFor'), json_extract(data, '$.stopClaimedAt'), json_extract(data, '$.idleStopMinutes'), json_extract(data, '$.lastActiveAt'), json_extract(data, '$.startedAt'), json_extract(data, '$.egressRevision'), json_extract(data, '$.egressApplied'), json_extract(data, '$.signingFloor'), json_extract(data, '$.signingApplied'), json_extract(data, '$.signingAppliedState'), json_extract(data, '$.environmentId'), json_extract(data, '$.environmentIds'), json_extract(data, '$.memoryDropped.at'), json_extract(data, '$.moving.heartbeatAt'), json_extract(data, '$.upgrading.heartbeatAt'), json_extract(data, '$.booting.heartbeatAt'), json_extract(data, '$.recreating.heartbeatAt'), json_extract(data, '$.deleteOwed.at'), json_extract(data, '$.deleteOwed.claimedAt'), json_extract(data, '$.losing') IS NOT NULL, json_extract(data, '$.lostEvent') IS NOT NULL) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.source.snapshotId'), json_extract(data, '$.upgradedFrom.snapshotId')) WHERE kind = 'sandboxes' AND (json_extract(data, '$.source.snapshotId') IS NOT NULL OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)",
+					// An account's deleted sandboxes by when their last run ended: its usage since a time (`sandboxRuns`), without
+					// those that ended before it.
+					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_deleted_by_last_run ON compute_api_records (kind, json_extract(data, '$.accountId'), ${lastRunEnd(false)}, seq) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') = 'deleted'`,
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (kind, json_extract(data, '$.ref'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (kind, json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
@@ -174,13 +203,36 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 }
 
 /**
- * Creates the store's table if it is missing, in one batch. On Postgres the batch takes an advisory lock first: two
- * `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ * Creates the store's table and indexes where they are missing. On Postgres it is one batch, which takes an advisory lock
+ * first: two `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ *
+ * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
+ * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
+ * would be undone and begun again at each start, for ever. Apart, each kept (`flush`) before the next begins, a start
+ * that is cut short loses only the one it was on, and the next goes on from there. Nothing is served until all of them
+ * are built. Those there already are passed over, so a start with none to build waits for nothing.
  */
 export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	await driver.batch(driver.dialect === "postgres" ? [{ sql: MIGRATE_LOCK }, ...statements] : statements);
+	if (driver.dialect === "postgres") return driver.batch([{ sql: MIGRATE_LOCK }, ...statements]);
+	const indexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+	await driver.batch(statements.filter(({ sql }) => indexOf(sql) === undefined));
+	const built = new Set(
+		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
+			({ name }) => name,
+		),
+	);
+	for (const statement of statements) {
+		const name = indexOf(statement.sql);
+		if (name === undefined || built.has(name)) continue;
+		await driver.batch([statement]);
+		await driver.flush?.();
+	}
 }
+
+/** A record read as a JSON object built in SQL, where a field it doesn't have comes as null. */
+const withoutNulls = <T extends object>(record: T): T =>
+	Object.fromEntries(Object.entries(record).filter(([, value]) => value !== null)) as T;
 
 const parse = <T>(row: { readonly [column: string]: unknown }): T => JSON.parse(String(row.data)) as T;
 
@@ -982,6 +1034,69 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
+	const sandboxesForSweepSql = postgres
+		? `SELECT id,
+				(data::jsonb ->> 'state') AS state,
+				(data::jsonb ->> 'type') AS type,
+				(data::jsonb ->> 'hostId') AS host_id,
+				(data::jsonb ->> 'latestSnapshotId') AS latest_snapshot_id,
+				(data::jsonb ->> 'stopsAt') AS stops_at,
+				(data::jsonb ->> 'stopFor') AS stop_for,
+				(data::jsonb ->> 'stopClaimedAt') AS stop_claimed_at,
+				(data::jsonb ->> 'idleStopMinutes') AS idle_stop_minutes,
+				(data::jsonb ->> 'lastActiveAt') AS last_active_at,
+				(data::jsonb ->> 'startedAt') AS started_at,
+				(data::jsonb ->> 'egressRevision') AS egress_revision,
+				(data::jsonb ->> 'egressApplied') AS egress_applied,
+				(data::jsonb ->> 'signingFloor') AS signing_floor,
+				(data::jsonb ->> 'signingApplied') AS signing_applied,
+				(data::jsonb ->> 'signingAppliedState') AS signing_applied_state,
+				(data::jsonb ->> 'environmentId') AS environment_id,
+				(data::jsonb ->> 'environmentIds') AS environment_ids,
+				(data::jsonb -> 'memoryDropped' ->> 'at') AS memory_dropped_at,
+				(data::jsonb -> 'moving' ->> 'heartbeatAt') AS moving_heartbeat_at,
+				(data::jsonb -> 'upgrading' ->> 'heartbeatAt') AS upgrading_heartbeat_at,
+				(data::jsonb -> 'booting' ->> 'heartbeatAt') AS booting_heartbeat_at,
+				(data::jsonb -> 'recreating' ->> 'heartbeatAt') AS recreating_heartbeat_at,
+				(data::jsonb -> 'deleteOwed' ->> 'at') AS delete_owed_at,
+				(data::jsonb -> 'deleteOwed' ->> 'claimedAt') AS delete_owed_claimed_at,
+				((data::jsonb -> 'losing') IS NOT NULL) AS has_losing,
+				((data::jsonb -> 'lostEvent') IS NOT NULL) AS has_lost_event
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (data::jsonb ->> 'state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
+			ORDER BY seq`
+		: `SELECT id,
+				json_extract(data, '$.state') AS state,
+				json_extract(data, '$.type') AS type,
+				json_extract(data, '$.hostId') AS host_id,
+				json_extract(data, '$.latestSnapshotId') AS latest_snapshot_id,
+				json_extract(data, '$.stopsAt') AS stops_at,
+				json_extract(data, '$.stopFor') AS stop_for,
+				json_extract(data, '$.stopClaimedAt') AS stop_claimed_at,
+				json_extract(data, '$.idleStopMinutes') AS idle_stop_minutes,
+				json_extract(data, '$.lastActiveAt') AS last_active_at,
+				json_extract(data, '$.startedAt') AS started_at,
+				json_extract(data, '$.egressRevision') AS egress_revision,
+				json_extract(data, '$.egressApplied') AS egress_applied,
+				json_extract(data, '$.signingFloor') AS signing_floor,
+				json_extract(data, '$.signingApplied') AS signing_applied,
+				json_extract(data, '$.signingAppliedState') AS signing_applied_state,
+				json_extract(data, '$.environmentId') AS environment_id,
+				json_extract(data, '$.environmentIds') AS environment_ids,
+				json_extract(data, '$.memoryDropped.at') AS memory_dropped_at,
+				json_extract(data, '$.moving.heartbeatAt') AS moving_heartbeat_at,
+				json_extract(data, '$.upgrading.heartbeatAt') AS upgrading_heartbeat_at,
+				json_extract(data, '$.booting.heartbeatAt') AS booting_heartbeat_at,
+				json_extract(data, '$.recreating.heartbeatAt') AS recreating_heartbeat_at,
+				json_extract(data, '$.deleteOwed.at') AS delete_owed_at,
+				json_extract(data, '$.deleteOwed.claimedAt') AS delete_owed_claimed_at,
+				(json_extract(data, '$.losing') IS NOT NULL) AS has_losing,
+				(json_extract(data, '$.lostEvent') IS NOT NULL) AS has_lost_event
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
+			ORDER BY seq`;
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -997,6 +1112,15 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				AND json_extract(data, '$.accountId') = ?
 				AND (json_extract(data, '$.source.snapshotId') IS NOT NULL
 					OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)`;
+	const accountIs = postgres ? "(data::jsonb ->> 'accountId') = ?" : "json_extract(data, '$.accountId') = ?";
+	const stateIs = postgres ? "(data::jsonb ->> 'state')" : "json_extract(data, '$.state')";
+	const runEnd = lastRunEnd(postgres);
+	const undeletedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
+	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
+	const deletedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
+			ORDER BY ${runEnd}, seq LIMIT ?`;
 	const pruneUsageClaimsSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'usageClaims' AND id IN (
@@ -1069,6 +1193,85 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		fileUrls: sqlCollection(driver, "fileUrls"),
 		settings: sqlCollection(driver, "settings"),
 		usageClaims,
+		async listSandboxesForSweep() {
+			const optString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+			const optNumber = (value: unknown): number | undefined => {
+				if (value === null || value === undefined) return undefined;
+				const parsed = typeof value === "number" ? value : Number(value);
+				return Number.isFinite(parsed) ? parsed : undefined;
+			};
+			const optStringArray = (value: unknown): string[] | undefined => {
+				if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+				if (typeof value !== "string") return undefined;
+				try {
+					const parsed: unknown = JSON.parse(value);
+					return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : undefined;
+				} catch {
+					return undefined;
+				}
+			};
+			const flag = (value: unknown): boolean => value === true || value === 1 || value === "1";
+			try {
+				const rows = await driver.query(sandboxesForSweepSql);
+				return rows.map((row): SweepSandboxSummary => {
+					const hostId = optString(row.host_id);
+					const latestSnapshotId = optString(row.latest_snapshot_id);
+					const stopsAt = optNumber(row.stops_at);
+					const stopFor = optString(row.stop_for);
+					const stopClaimedAt = optNumber(row.stop_claimed_at);
+					const idleStopMinutes = optNumber(row.idle_stop_minutes);
+					const lastActiveAt = optNumber(row.last_active_at);
+					const startedAt = optNumber(row.started_at);
+					const egressRevision = optNumber(row.egress_revision);
+					const egressApplied = optNumber(row.egress_applied);
+					const signingFloor = optNumber(row.signing_floor);
+					const signingApplied = optNumber(row.signing_applied);
+					const signingAppliedState = optString(row.signing_applied_state);
+					const environmentId = optString(row.environment_id);
+					const environmentIds = optStringArray(row.environment_ids);
+					const memoryDroppedAt = optNumber(row.memory_dropped_at);
+					const movingHeartbeatAt = optNumber(row.moving_heartbeat_at);
+					const upgradingHeartbeatAt = optNumber(row.upgrading_heartbeat_at);
+					const bootingHeartbeatAt = optNumber(row.booting_heartbeat_at);
+					const recreatingHeartbeatAt = optNumber(row.recreating_heartbeat_at);
+					const deleteOwedAt = optNumber(row.delete_owed_at);
+					const deleteOwedClaimedAt = optNumber(row.delete_owed_claimed_at);
+					return {
+						id: String(row.id),
+						state: String(row.state) as computeSchema.SandboxState,
+						type: String(row.type) as computeSchema.SandboxType,
+						...(hostId === undefined ? {} : { hostId }),
+						...(latestSnapshotId === undefined ? {} : { latestSnapshotId }),
+						...(stopsAt === undefined ? {} : { stopsAt }),
+						...(stopFor === undefined ? {} : { stopFor }),
+						...(stopClaimedAt === undefined ? {} : { stopClaimedAt }),
+						...(idleStopMinutes === undefined ? {} : { idleStopMinutes }),
+						...(lastActiveAt === undefined ? {} : { lastActiveAt }),
+						...(startedAt === undefined ? {} : { startedAt }),
+						...(egressRevision === undefined ? {} : { egressRevision }),
+						...(egressApplied === undefined ? {} : { egressApplied }),
+						...(signingFloor === undefined ? {} : { signingFloor }),
+						...(signingApplied === undefined ? {} : { signingApplied }),
+						...(signingAppliedState === undefined ? {} : { signingAppliedState }),
+						...(environmentId === undefined ? {} : { environmentId }),
+						...(environmentIds === undefined ? {} : { environmentIds }),
+						...(memoryDroppedAt === undefined ? {} : { memoryDroppedAt }),
+						...(movingHeartbeatAt === undefined ? {} : { movingHeartbeatAt }),
+						...(upgradingHeartbeatAt === undefined ? {} : { upgradingHeartbeatAt }),
+						...(bootingHeartbeatAt === undefined ? {} : { bootingHeartbeatAt }),
+						...(recreatingHeartbeatAt === undefined ? {} : { recreatingHeartbeatAt }),
+						...(deleteOwedAt === undefined ? {} : { deleteOwedAt }),
+						...(deleteOwedClaimedAt === undefined ? {} : { deleteOwedClaimedAt }),
+						...(flag(row.has_losing) ? { hasLosing: true } : {}),
+						...(flag(row.has_lost_event) ? { hasLostEvent: true } : {}),
+					};
+				});
+			} catch (error) {
+				if (!postgres) throw error;
+				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
+				return (await sandboxes.list(undefined, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
+			}
+		},
 		async snapshotUses(accountId) {
 			const uses = new Map<string, number>();
 			try {
@@ -1089,6 +1292,26 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				return uses;
 			}
 		},
+		async sandboxRuns(accountId, since, { limit, after }) {
+			try {
+				// The undeleted ones come with the first page, over its limit, and first: a sandbox may stop, resume or be deleted
+				// as the pages are read, but a deleted one never changes again, so none slips between the two reads.
+				const undeleted = after === undefined ? await driver.query(undeletedRunsSql, [accountId]) : [];
+				const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
+				const deleted = await driver.query(deletedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
+				const last = deleted.at(-1);
+				return {
+					items: [...undeleted, ...deleted].map((row) => withoutNulls(parse<SandboxRuns>(row))),
+					...(deleted.length === limit && last !== undefined
+						? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
+						: {}),
+				};
+			} catch (error) {
+				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS, all in one page.
+				if (!postgres) throw error;
+				return { items: await sandboxes.list({ accountId }) };
+			}
+		},
 		async pruneUsageClaims(before, limit) {
 			const batch = Math.max(1, limit);
 			try {
@@ -1107,6 +1330,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		departures: sqlCollection(driver, "departures"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
+		ownerWrites: sqlOwnerWrites(driver),
 		templates: sqlCollection(driver, TEMPLATES),
 		templateVersions: sqlCollection(driver, TEMPLATE_VERSIONS),
 		templateWrites: sqlTemplateWrites(driver),
@@ -1150,6 +1374,146 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
+	};
+}
+
+/**
+ * `OwnerWrites` in SQL: each write is one statement that carries its own check of who else owns the organisation, and
+ * answers a row only when it was made, so one that was is never made again. SQLite (D1 too) has one writer at a time,
+ * so that is enough. On Postgres two such statements at once would each still see the owner the other is removing: there
+ * each also takes a turn, moving one record's version on from the one read just before. Of two at once the second waits
+ * for that record, finds its version gone and writes nothing, and is made again seeing what the first did. One record
+ * serves the deployment, as these writes are rare and an account's deletion is about every organisation its person owns.
+ */
+function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
+	const postgres = driver.dialect === "postgres";
+	const field = (table: string, name: string) =>
+		postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
+	/** Whether the organisation of `member` (a table or alias) has another owner who isn't deleting their account. */
+	const ownedStill = (member: string) => `EXISTS (
+		SELECT 1 FROM compute_api_records other
+		WHERE other.kind = 'members' AND ${field("other", "accountId")} = ${field(member, "accountId")}
+			AND other.id <> ${member}.id AND ${field("other", "role")} = 'owner'
+			AND NOT EXISTS (
+				SELECT 1 FROM compute_api_records leaving
+				WHERE leaving.kind = 'deletions' AND leaving.id = ${field("other", "userId")}
+			)
+	)`;
+	const theRecord = "kind = 'members' AND id = ? AND version = ? AND data = ?";
+	const mayGo = `(${field("compute_api_records", "role")} <> 'owner' OR ${ownedStill("compute_api_records")})`;
+	const updateAny = `UPDATE compute_api_records SET data = ?, version = version + 1 WHERE ${theRecord}`;
+	const updateGuarded = `${updateAny} AND ${mayGo}`;
+	const removeGuarded = `DELETE FROM compute_api_records WHERE ${theRecord} AND ${mayGo}`;
+	// The personal account is told by its ID, and a closing one by its text: an account's name may hold what Postgres
+	// can't cast to `jsonb` (`list`), and a string field's quotes are escaped, so none can look like the field.
+	const lastOwned = `SELECT ${field("mine", "accountId")} AS account FROM compute_api_records mine
+		WHERE mine.kind = 'members' AND ${field("mine", "userId")} = ? AND ${field("mine", "role")} = 'owner'
+			AND ${field("mine", "accountId")} <> ?
+			AND EXISTS (
+				SELECT 1 FROM compute_api_records account
+				WHERE account.kind = 'accounts' AND account.id = ${field("mine", "accountId")}
+					AND account.data NOT LIKE '%"closedAt":%'
+			)
+			AND NOT ${ownedStill("mine")}`;
+	const seq = postgres
+		? "nextval('compute_api_records_seq')"
+		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'deletions')";
+	const insertDeletion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT 'deletions', CAST(? AS TEXT), ${seq}, 1, CAST(? AS TEXT)
+		WHERE NOT EXISTS (${lastOwned})`;
+	const turnVersion = async (): Promise<number> => {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const [row] = await driver.query(SELECT_VERSIONED, [OWNER_TURNS, "all"]);
+			if (row !== undefined) return sqlNumber(row.version);
+			await driver.query(
+				`INSERT INTO compute_api_records (kind, id, seq, version, data)
+					VALUES (?, 'all', nextval('compute_api_records_seq'), 1, '{"id":"all"}') ON CONFLICT (kind, id) DO NOTHING`,
+				[OWNER_TURNS],
+			);
+		}
+		throw new Error("The record owners' writes take turns on couldn't be made");
+	};
+	/** Runs `sql`, a write ending in its `WHERE`, then `end`; whether it was made. On Postgres, only on its turn. */
+	const write = async (sql: string, params: readonly SqlValue[], end = ""): Promise<boolean> => {
+		if (!postgres) return (await driver.query(`${sql} ${end} RETURNING id`, params)).length > 0;
+		// Read first, so the statement below, on that same turn, sees everything written on the turns before.
+		const version = await turnVersion();
+		const rows = await driver.query(
+			`WITH turn AS (
+				UPDATE compute_api_records SET version = version + 1
+				WHERE kind = '${OWNER_TURNS}' AND id = 'all' AND version = ? RETURNING id
+			) ${sql} AND EXISTS (SELECT 1 FROM turn) ${end} RETURNING id`,
+			[version, ...params],
+		);
+		return rows.length > 0;
+	};
+	const readMember = async (id: string) => {
+		const [row] = await driver.query(SELECT_VERSIONED, ["members", id]);
+		return row === undefined
+			? undefined
+			: { member: parse<StoredMember>(row), version: sqlNumber(row.version), data: String(row.data) };
+	};
+	const hasOtherOwner = async (id: string) =>
+		(
+			await driver.query(
+				`SELECT 1 AS yes FROM compute_api_records mine WHERE mine.kind = 'members' AND mine.id = ? AND ${ownedStill("mine")}`,
+				[id],
+			)
+		).length > 0;
+	/** Makes one change to the membership `id`: `attempt` makes it and answers what it wrote, or undefined to refuse. */
+	async function change(
+		id: string,
+		next: (current: StoredMember) => { readonly member: StoredMember; readonly gone: boolean } | undefined,
+	): Promise<MemberWritten> {
+		for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+			const read = await readMember(id);
+			if (read === undefined) return { kept: "missing" };
+			const wanted = next(read.member);
+			if (wanted === undefined) return { kept: "refused" };
+			const data = JSON.stringify(wanted.member);
+			const record = [id, read.version, read.data];
+			// Only a write that may take an owner away needs the check, and a turn.
+			const keepsOwner = !wanted.gone && wanted.member.role === "owner";
+			const made = keepsOwner
+				? (await driver.query(`${updateAny} RETURNING id`, [data, ...record])).length > 0
+				: wanted.gone
+					? await write(removeGuarded, record)
+					: await write(updateGuarded, [data, ...record]);
+			if (made) return { member: wanted.member };
+			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and there
+			// is still no other owner; else it is made again from what is there now.
+			const after = await readMember(id);
+			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
+			if (!keepsOwner && untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) {
+				return { kept: "last_owner" };
+			}
+		}
+		throw new Error(`The membership ${id} kept changing while it was written; gave up after ${UPDATE_ATTEMPTS} tries`);
+	}
+	return {
+		update: (id, to) =>
+			change(id, (current) => {
+				const member = to(current);
+				return member === undefined ? undefined : { member, gone: false };
+			}),
+		remove: (id, should) =>
+			change(id, (current) => (should?.(current) === false ? undefined : { member: current, gone: true })),
+		async recordDeletion(deletion: StoredDeletion) {
+			const asked: SqlValue[] = [deletion.id, deletion.personalAccountId];
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const made = await write(
+					insertDeletion,
+					[deletion.id, JSON.stringify(deletion), ...asked],
+					"ON CONFLICT (kind, id) DO NOTHING",
+				);
+				if (made) return undefined;
+				// Recorded already, or this person is a last owner; else another write came first, and it is made again.
+				if ((await driver.query(SELECT_DATA, ["deletions", deletion.id])).length > 0) return undefined;
+				const [last] = await driver.query(lastOwned, asked);
+				if (last !== undefined) return { lastOwnerOf: String(last.account) };
+			}
+			throw new Error(`The deletion ${deletion.id} couldn't be recorded; gave up after ${UPDATE_ATTEMPTS} tries`);
+		},
 	};
 }
 

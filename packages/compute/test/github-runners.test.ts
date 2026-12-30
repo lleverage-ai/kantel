@@ -12,9 +12,13 @@ import {
 	END_RETRY_MAX_MS,
 	endRetryDelay,
 	IDLE_GRACE_MS,
+	IDLE_TICK_MS,
 	JOB_CHECK_EVERY_MS,
+	LAST_WEBHOOK_EVERY_MS,
 	LEASE_MS,
 	LEASE_RENEW_MS,
+	ORPHAN_MIN_AGE_MS,
+	ORPHAN_SWEEP_EVERY_MS,
 	poolFor,
 	RECONCILE_EVERY_MS,
 	RUNNER_LABEL,
@@ -143,7 +147,12 @@ function fakeGithub() {
 	const registered: { name: string; labels: readonly string[]; scope: unknown }[] = [];
 	const removed: number[] = [];
 	const removedFrom: unknown[] = [];
-	const state: { failRemove: boolean; onRegister?: (name: string) => Promise<void> } = { failRemove: false };
+	const state: {
+		failRemove: boolean;
+		onRegister?: (name: string) => Promise<void>;
+		/** A webhook that lands while GitHub is asked to remove a runner. */
+		onRemove?: () => Promise<void>;
+	} = { failRemove: false };
 	const runs = new Map<number, { event: string; headBranch?: string; headRepository?: string }>();
 	/** What GitHub says of a job when it is asked (polling); absent, it is in progress. */
 	const jobs = new Map<
@@ -211,6 +220,7 @@ function fakeGithub() {
 				return index < 0 || removed.includes(index + 1) ? undefined : index + 1;
 			},
 			async removeRunner(_installation: number, scope: unknown, runnerId: number) {
+				await state.onRemove?.();
 				if (state.failRemove) throw new KantelError("unavailable", "GitHub answered 503");
 				removed.push(runnerId);
 				removedFrom.push(scope);
@@ -266,6 +276,7 @@ async function setUp(
 			await Promise.allSettled(waiting);
 		}
 	};
+	const wakes: number[] = [];
 	const broker = (gatewayId: string) =>
 		createGithubRunners({
 			store: watched,
@@ -276,6 +287,9 @@ async function setUp(
 			cleanupPrincipalOf: async (keyId) => (keyId === PRINCIPAL.keyId ? PRINCIPAL : undefined),
 			github: () => github.app(),
 			gatewayId,
+			wakeAt: (at) => {
+				wakes.push(at);
+			},
 			background: (work) => {
 				pending.add(work);
 			},
@@ -353,6 +367,7 @@ async function setUp(
 		signed,
 		jobPayload,
 		settled,
+		wakes,
 	};
 }
 
@@ -456,6 +471,70 @@ describe("GitHub runners", () => {
 		expect(github.removed).toEqual([1]);
 	});
 
+	it.each([
+		["GitHub removes it", false],
+		["GitHub refuses", true],
+	])("keeps a runner given a job as it is taken off GitHub, when %s", async (_name, failRemove) => {
+		const { job, sandboxes, runners, clock, github, store, signed, jobPayload, settled } = await setUp({
+			scope: "repository",
+			pool: { maxRunners: 1 },
+		});
+		await job("queued", 1, {}, "octo-org/a");
+		const [runner] = [...sandboxes.sandboxes.keys()];
+		if (runner === undefined) throw new Error("no runner");
+		sandboxes.boot();
+		await runners.tick();
+		await job("completed", 1, { conclusion: "cancelled" }, "octo-org/a");
+		// Another repository's job waits for the pool's one runner to go.
+		await job("queued", 2, {}, "octo-org/b");
+		expect(sandboxes.sandboxes.size).toBe(1);
+		github.state.failRemove = failRemove;
+		github.state.onRemove = async () => {
+			github.state.onRemove = undefined;
+			const taken = jobPayload("in_progress", 3, { runner_name: runner }, "octo-org/a");
+			await runners.receive("ghr_one", await signed("workflow_job", taken));
+		};
+		clock.now += IDLE_GRACE_MS + 1;
+		await runners.tick();
+		await settled();
+		// The job keeps its sandbox, and its runner still counts towards the pool's limit.
+		expect(await store.githubRunnerMachines.get(runner)).toMatchObject({ state: "busy", jobId: 3 });
+		expect([...sandboxes.sandboxes.keys()]).toEqual([runner]);
+		// Its job's end ends it, which makes the room the other repository's job waits for.
+		await job("completed", 3, { conclusion: "success", runner_name: runner }, "octo-org/a");
+		await runners.tick();
+		expect([...sandboxes.sandboxes.keys()]).not.toContain(runner);
+		expect(sandboxes.sandboxes.size).toBe(1);
+	});
+
+	it("counts a runner given a job while its end waits to be tried again", async () => {
+		const { job, sandboxes, runners, clock, github, store, signed, jobPayload, settled, afterListing } = await setUp({
+			scope: "repository",
+			pool: { maxRunners: 1 },
+		});
+		await job("queued", 1, {}, "octo-org/a");
+		const [runner] = [...sandboxes.sandboxes.keys()];
+		if (runner === undefined) throw new Error("no runner");
+		sandboxes.boot();
+		await runners.tick();
+		await job("completed", 1, { conclusion: "cancelled" }, "octo-org/a");
+		// Nothing wants it, and GitHub refuses to remove it: its end waits for its next try.
+		github.state.failRemove = true;
+		clock.now += IDLE_GRACE_MS + 1;
+		await runners.tick();
+		expect((await store.githubRunnerMachines.get(runner))?.endRetryAt).toBeGreaterThan(clock.now);
+		// Given a job just after a pass listed it as ending, a pass that has another repository's job to place.
+		afterListing.hook = async () => {
+			afterListing.hook = undefined;
+			const taken = jobPayload("in_progress", 3, { runner_name: runner }, "octo-org/a");
+			await runners.receive("ghr_one", await signed("workflow_job", taken));
+		};
+		await job("queued", 2, {}, "octo-org/b");
+		await settled();
+		expect(await store.githubRunnerMachines.get(runner)).toMatchObject({ state: "busy", jobId: 3 });
+		expect([...sandboxes.sandboxes.keys()]).toEqual([runner]);
+	});
+
 	it("moves a job only forward, whatever order its webhooks come in", async () => {
 		const { job, sandboxes, runners } = await setUp();
 		await job("completed", 1, { conclusion: "cancelled" });
@@ -507,8 +586,8 @@ describe("GitHub runners", () => {
 			room: 100,
 			pool: { maxRunners: 100 },
 		});
-		// Every pass ends by sweeping for orphaned sandboxes, once, after it has read the jobs and made runners: passes
-		// are counted there, and the first two stall there, as a pass calling a slow host would.
+		// Every pass finishes by releasing its lease, after it has read the jobs and made runners: passes are counted
+		// there, and the first two stall there while still holding the lease, as a pass calling a slow host would.
 		let passes = 0;
 		const gate = () => {
 			let resolve = () => {};
@@ -518,11 +597,14 @@ describe("GitHub runners", () => {
 			return { promise, resolve };
 		};
 		const gates = [gate(), gate()];
-		const listMadeBy = sandboxes.api.listMadeBy;
-		sandboxes.api.listMadeBy = async (...args) => {
-			const gate = gates[passes++];
-			await gate?.promise;
-			return listMadeBy(...args);
+		const updateRunners = store.githubRunners.update;
+		store.githubRunners.update = async (id, change, expected) => {
+			const before = await store.githubRunners.get(id);
+			if (before?.lease !== undefined && change(structuredClone(before))?.lease === undefined) {
+				const gate = gates[passes++];
+				await gate?.promise;
+			}
+			return updateRunners(id, change, expected);
 		};
 		const deliver = async (ids: readonly number[]) => {
 			const answers = await Promise.all(
@@ -933,7 +1015,7 @@ describe("GitHub runners", () => {
 	});
 
 	it("stops a pass at its next effect once account cleanup on the same gateway has taken its lease", async () => {
-		const { job, sandboxes, runners, store } = await setUp();
+		const { sandboxes, runners, store } = await setUp();
 		const create = sandboxes.api.create;
 		let first = true;
 		sandboxes.api.create = async (principal, body) => {
@@ -1602,6 +1684,222 @@ describe("GitHub runners", () => {
 		await expect(importAppKey(pem("RSA PRIVATE KEY", pkcs1))).resolves.toBeDefined();
 		await expect(importAppKey(pem("PRIVATE KEY", pkcs8))).resolves.toBeDefined();
 		await expect(importAppKey("not a key")).rejects.toThrow(/PEM/);
+	});
+
+	it("skips passes, wakes and redundant lastWebhookAt writes for deliveries that change nothing a pass acts on", async () => {
+		const { deliver, job, sandboxes, runners, store, clock, wakes } = await setUp({
+			repositories: ["octo-org/app"],
+		});
+		// Keep background reconcile out of the count of passes.
+		await store.githubRunners.update("ghr_one", (current) => ({
+			...current,
+			reconcileAt: clock.now + RECONCILE_EVERY_MS,
+		}));
+		// Each pass takes a lease of its own.
+		let passes = 0;
+		let holder: string | undefined;
+		let integrationWrites = 0;
+		const updateRunners = store.githubRunners.update;
+		store.githubRunners.update = async (id, change, expected) => {
+			const updated = await updateRunners(id, change, expected);
+			if (updated !== undefined) integrationWrites++;
+			if (updated?.lease !== undefined && updated.lease.owner !== holder) {
+				holder = updated.lease.owner;
+				passes++;
+			}
+			return updated;
+		};
+		let jobGets = 0;
+		const getJob = store.githubRunnerJobs.get;
+		store.githubRunnerJobs.get = async (id) => {
+			jobGets++;
+			return getJob(id);
+		};
+
+		// First delivery binds installationId and writes lastWebhookAt, but an unmatched queued job starts no pass or wake
+		// and does not even probe the jobs table.
+		expect(
+			(
+				await deliver("workflow_job", {
+					action: "queued",
+					installation: { id: 42 },
+					repository: { full_name: "octo-org/other" },
+					workflow_job: { id: 10, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
+				})
+			).status,
+		).toBe(200);
+		expect((await store.githubRunners.get("ghr_one"))?.installationId).toBe(42);
+		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
+		expect(integrationWrites).toBe(1);
+		expect(passes).toBe(0);
+		expect(wakes).toEqual([]);
+		expect(jobGets).toBe(0);
+
+		// Within LAST_WEBHOOK_EVERY_MS: unmatched queued/completed, waiting, and excluded-repo deliveries do not rewrite
+		// lastWebhookAt, do not run a pass, and do not wake the deployment.
+		clock.now += 10_000;
+		integrationWrites = 0;
+		await deliver("workflow_job", {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/other" },
+			workflow_job: { id: 11, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
+		});
+		await deliver("workflow_job", {
+			action: "completed",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/other" },
+			workflow_job: {
+				id: 11,
+				run_id: 1,
+				name: "gh-hosted",
+				labels: ["ubuntu-latest"],
+				runner_name: "GitHub Actions 4",
+				conclusion: "success",
+			},
+		});
+		await job("waiting", 12);
+		await job("queued", 13, {}, "octo-org/excluded");
+		expect(integrationWrites).toBe(0);
+		expect(passes).toBe(0);
+		expect(wakes).toEqual([]);
+
+		// Once LAST_WEBHOOK_EVERY_MS has passed, the next delivery refreshes lastWebhookAt once (still no pass or wake).
+		clock.now += LAST_WEBHOOK_EVERY_MS;
+		await deliver("workflow_job", {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/other" },
+			workflow_job: { id: 14, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
+		});
+		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
+		expect(integrationWrites).toBe(1);
+		expect(passes).toBe(0);
+		expect(wakes).toEqual([]);
+
+		// Matching queued, runner binding (in_progress), and runner end (completed) each start a pass and wake once;
+		// redelivering any of them is a no-op with no pass or wake.
+		await job("queued", 20);
+		expect(passes).toBe(1);
+		expect(wakes).toHaveLength(1);
+		await job("queued", 20);
+		expect(passes).toBe(1);
+		expect(wakes).toHaveLength(1);
+
+		sandboxes.boot();
+		await runners.tick();
+		const [sandboxId = ""] = [...sandboxes.sandboxes.keys()];
+		passes = 0;
+		wakes.length = 0;
+
+		await job("in_progress", 20, { runner_name: sandboxId });
+		expect(passes).toBe(1);
+		expect(wakes).toHaveLength(1);
+		await job("in_progress", 20, { runner_name: sandboxId });
+		expect(passes).toBe(1);
+		expect(wakes).toHaveLength(1);
+
+		await job("completed", 20, { runner_name: sandboxId, conclusion: "success" });
+		expect(passes).toBe(2);
+		expect(wakes).toHaveLength(2);
+		await job("completed", 20, { runner_name: sandboxId, conclusion: "success" });
+		expect(passes).toBe(2);
+		expect(wakes).toHaveLength(2);
+		expect(sandboxes.sandboxes.size).toBe(0);
+	});
+
+	it("rejects rotated or deleted webhook secrets at once across replicas even with cached verification keys", async () => {
+		const { deliver, broker, runners, store, signed } = await setUp();
+		const unmatched = {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/other" },
+			workflow_job: { id: 1, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
+		};
+		// Bad signature is still rejected before deciding whether a kind takes the job.
+		expect((await deliver("workflow_job", unmatched, "wrong-secret")).status).toBe(401);
+		// Warm the HMAC key cache on both replicas.
+		expect((await deliver("workflow_job", unmatched)).status).toBe(200);
+		const peer = broker("gw_two");
+		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched))).status).toBe(200);
+
+		// Rotate the webhook secret in the shared store: the old secret stops working immediately on both replicas.
+		const rotated = await runners.seal("ghr_one", "unused");
+		await store.githubRunners.update("ghr_one", (current) => ({
+			...current,
+			webhookSecret: rotated.webhookSecret,
+		}));
+		expect((await deliver("workflow_job", unmatched)).status).toBe(401);
+		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched))).status).toBe(401);
+		expect((await deliver("workflow_job", unmatched, rotated.secret)).status).toBe(200);
+		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched, rotated.secret))).status).toBe(200);
+
+		// Retiring the integration rejects even the newly cached secret at once on both replicas.
+		await store.githubRunners.update("ghr_one", (current) => ({ ...current, retiringAt: 1_234_567 }));
+		expect((await deliver("workflow_job", unmatched, rotated.secret)).status).toBe(404);
+		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched, rotated.secret))).status).toBe(404);
+	});
+
+	it("sweeps for orphans on schedule rather than on every pass, and always on retirement", async () => {
+		const { job, sandboxes, runners, clock } = await setUp();
+		let orphanScans = 0;
+		const listMadeBy = sandboxes.api.listMadeBy;
+		sandboxes.api.listMadeBy = async (...args) => {
+			orphanScans++;
+			return listMadeBy(...args);
+		};
+
+		// The first pass sweeps.
+		await job("queued", 1);
+		expect(orphanScans).toBe(1);
+
+		// Those within ORPHAN_SWEEP_EVERY_MS of it don't.
+		sandboxes.boot();
+		await runners.tick();
+		await job("queued", 2);
+		expect(orphanScans).toBe(1);
+
+		// Plant an orphaned runner sandbox (created without a machine record) older than ORPHAN_MIN_AGE_MS.
+		const orphan = await sandboxes.api.create(PRINCIPAL, { labels: { [RUNNER_LABEL]: "ghr_one" } });
+		const entry = sandboxes.sandboxes.get(orphan.id);
+		if (entry !== undefined) entry.createdAt = clock.now;
+		clock.now += ORPHAN_MIN_AGE_MS + 1;
+		// Not yet due for the periodic orphan sweep.
+		await runners.tick();
+		expect(orphanScans).toBe(1);
+		expect(sandboxes.sandboxes.has(orphan.id)).toBe(true);
+
+		// Once ORPHAN_SWEEP_EVERY_MS elapses, the next pass sweeps and deletes the orphan.
+		clock.now += ORPHAN_SWEEP_EVERY_MS;
+		await runners.tick();
+		expect(orphanScans).toBe(2);
+		expect(sandboxes.sandboxes.has(orphan.id)).toBe(false);
+
+		// Retirement sweeps unconditionally with minAgeMs = 0 even immediately after a live sweep.
+		const freshOrphan = await sandboxes.api.create(PRINCIPAL, { labels: { [RUNNER_LABEL]: "ghr_one" } });
+		const freshEntry = sandboxes.sandboxes.get(freshOrphan.id);
+		if (freshEntry !== undefined) freshEntry.createdAt = clock.now;
+		expect(await runners.retire("ghr_one")).toBe(true);
+		expect(orphanScans).toBe(3);
+		expect(sandboxes.sandboxes.has(freshOrphan.id)).toBe(false);
+	});
+
+	it("recovers a missed queued delivery on the idle tick and reconcile cadence without unrelated webhooks starting passes", async () => {
+		const { deliver, runners, github, sandboxes, clock, settled } = await setUp();
+		// An unmatched delivery binds the installation without starting a pass.
+		await deliver("workflow_job", {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/other" },
+			workflow_job: { id: 1, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
+		});
+		// A matching job's queued webhook was dropped; GitHub has it queued.
+		github.queued.set("octo-org/app", [{ id: 2, runId: 2, name: "build", labels: ["kantel-8vcpu"] }]);
+		// Idle tick schedules the next tick at IDLE_TICK_MS and kicks off reconcile when due.
+		const next = await runners.tick();
+		await settled();
+		expect(next).toBe(clock.now + IDLE_TICK_MS);
+		expect(sandboxes.sandboxes.size).toBe(1);
 	});
 });
 

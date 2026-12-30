@@ -6,6 +6,7 @@
  * set (`PutTelemetryBody`); the outcome is kept as the export's `lastExport`.
  */
 import type { computeSchema } from "@kantel/api";
+import { createOutbound, type Outbound } from "./outbound.ts";
 import type { ComputeStore } from "./store.ts";
 
 /** A reading of one running sandbox, for the metrics export. */
@@ -46,6 +47,8 @@ export interface TelemetryResult {
 
 export interface TelemetryExporterOptions {
 	readonly store: ComputeStore;
+	/** The guard exports are sent through. Default one over `fetch`. */
+	readonly outbound?: Outbound;
 	/** Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
@@ -197,31 +200,33 @@ const groupBy = <T extends { readonly accountId: string }>(items: readonly T[]):
 	return groups;
 };
 
+function withoutTrailingSlashes(url: string): string {
+	let end = url.length;
+	while (end > 0 && url[end - 1] === "/") end -= 1;
+	return url.slice(0, end);
+}
+
 /** The exporter of every account's telemetry to its OTLP endpoint. */
 export function createTelemetryExporter(options: TelemetryExporterOptions): TelemetryExporter {
 	const { store } = options;
 	const now = options.now ?? (() => Date.now());
-	const doFetch: typeof fetch = options.fetch ?? globalThis.fetch;
+	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? 10_000;
 	let logs: { readonly accountId: string; readonly entry: TelemetryLogEntry }[] = [];
 	let usage: TelemetryUsageSample[] = [];
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
-		try {
-			const response = await doFetch(`${target.endpoint.replace(/\/+$/, "")}${path}`, {
-				method: "POST",
+		const { ok, status, error } = await outbound.post(
+			`${withoutTrailingSlashes(target.endpoint)}${path}`,
+			"The collector",
+			{
 				headers: { ...target.headers, "content-type": "application/json" },
 				body: JSON.stringify(body),
-				signal: AbortSignal.timeout(timeoutMs),
-			});
-			await response.body?.cancel().catch(() => undefined);
-			return response.ok
-				? { ok: true, status: response.status }
-				: { ok: false, status: response.status, error: `The collector answered ${response.status}` };
-		} catch (error) {
-			return { ok: false, error: error instanceof Error ? error.message : String(error) };
-		}
+				timeoutMs,
+			},
+		);
+		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }) };
 	}
 
 	async function send(

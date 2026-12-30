@@ -40,6 +40,24 @@ export default defineConfig(() => ({
 		port: 5173,
 		fs: { allow: [".", ...fonts] },
 	},
+	build: {
+		rolldownOptions: {
+			output: {
+				codeSplitting: {
+					groups: [
+						// Consolidate shared UI primitives and small compute helpers used by the shell and Sandboxes
+						// into one shared chunk instead of ~15 tiny 1–6 kB files that add HTTP/1.1 round trips on 3G.
+						{
+							name: "ui-shared",
+							test: /packages\/ui\/src\/(?:primitives\/(?:button|controls|dialog|format|icons|load|lucide|menu|sidebar|side-scroll|spinner|stale-build|status|surface|tab-bar|time|tooltip|form-layout|popover-placement|clock)|compute\/(?:parts|base-outdated|pool-picker|template-summary|live-usage|sandbox-actions))\./,
+							minShareCount: 2,
+							priority: 10,
+						},
+					],
+				},
+			},
+		},
+	},
 	preview: { host: "127.0.0.1", port: 4173 },
 	test: {
 		environment: "node",
