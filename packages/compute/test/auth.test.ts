@@ -1,6 +1,7 @@
 // A key's use is recorded at most once a minute, off the call's path, and never over a newer use, a revoke or a
 // rotation (STATE-CONTRACT.md §2).
-import { pgliteDatabase } from "@kantel/sql/testing";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { describe, expect, it } from "vitest";
 import { API_KEY_PREFIX, authenticate, ensurePerson } from "../src/auth.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
@@ -227,5 +228,88 @@ describe("a person's record", () => {
 			authenticatePerson: async () => ({ userId: "usr_1", name: "usr_1", email: "ann@example.com" }),
 		});
 		expect(principal).toMatchObject({ kind: "person", name: "ann@example.com" });
+	});
+
+	it("authenticates a warm signed-in person in 1 SQLite statement while still repairing half-provisioned accounts and refusing deleted users immediately", async () => {
+		const database = await nodeSqliteDatabase.open();
+		try {
+			await migrateComputeStore(database.driver);
+			let statements = 0;
+			let writes = 0;
+			const driver: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+					statements++;
+					if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) writes++;
+					return database.driver.query<Row>(sql, params);
+				},
+				async batch(stmts) {
+					statements += stmts.length;
+					for (const stmt of stmts) if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(stmt.sql)) writes++;
+					return database.driver.batch(stmts);
+				},
+			};
+			const store = createSqlComputeStore(driver);
+			const req = () => new Request("http://compute.test/v1/whoami", { headers: { authorization: "Bearer ses_1" } });
+			const person = { userId: "usr_warm", name: "Tom", email: "tom@example.test", superAdmin: true };
+
+			// First sign-in provisions user + personal account + membership and marks `provisioned: true`.
+			const first = await authenticate(req(), { store, now: T, authenticatePerson: async () => person });
+			expect(first).toMatchObject({ kind: "person", userId: "usr_warm", superAdmin: true });
+			expect((await store.users.get("usr_warm"))?.provisioned).toBe(true);
+
+			// Warm signed-in call: 1 SQL statement (combined deletions + users point read), 0 writes.
+			statements = 0;
+			writes = 0;
+			const warm = await authenticate(req(), { store, now: T + 1000, authenticatePerson: async () => person });
+			expect(warm).toMatchObject({ kind: "person", userId: "usr_warm", superAdmin: true });
+			expect({ statements, writes }).toEqual({ statements: 1, writes: 0 });
+
+			// Half-provisioned first sign-in (user row without `provisioned: true`, missing personal account) is still repaired.
+			await store.users.put({
+				id: "usr_half",
+				name: "Half",
+				superAdmin: false,
+				personalAccountId: "acc_p_usr_half",
+				createdAt: T,
+			});
+			await authenticate(req(), {
+				store,
+				now: T + 2000,
+				authenticatePerson: async () => ({ userId: "usr_half", name: "Half", superAdmin: false }),
+			});
+			expect(await store.accounts.get("acc_p_usr_half")).toBeDefined();
+			expect(await store.members.get("acc_p_usr_half:usr_half")).toBeDefined();
+			expect((await store.users.get("usr_half"))?.provisioned).toBe(true);
+
+			// Subsequent warm call for repaired user also uses 1 SQL statement.
+			statements = 0;
+			writes = 0;
+			await authenticate(req(), {
+				store,
+				now: T + 3000,
+				authenticatePerson: async () => ({ userId: "usr_half", name: "Half", superAdmin: false }),
+			});
+			expect({ statements, writes }).toEqual({ statements: 1, writes: 0 });
+
+			// Recording a deletion refuses the very next call immediately (still in 1 statement).
+			await store.deletions.put({
+				id: "usr_warm",
+				stage: "running",
+				personalAccountId: "acc_p_usr_warm",
+				name: "Tom",
+				startedAt: T + 4000,
+				dueAt: T + 4000,
+				attempts: 0,
+				email: "tom@example.test",
+			});
+			statements = 0;
+			await expect(
+				authenticate(req(), { store, now: T + 5000, authenticatePerson: async () => person }),
+			).rejects.toThrow(/being deleted/);
+			expect(statements).toBe(1);
+		} finally {
+			await database.close();
+		}
 	});
 });

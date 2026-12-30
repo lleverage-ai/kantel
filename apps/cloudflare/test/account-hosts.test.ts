@@ -589,6 +589,8 @@ describe("Account hosts on the Worker", () => {
 			expect(started.body).not.toMatchObject({ state: "running" });
 			const recovered = await off.call("POST", `/v1/sandboxes/${id}/recover`, { wait: true });
 			expect(recovered.body).not.toMatchObject({ state: "running" });
+			// `recover` finishes its boot attempt asynchronously; wait for it to settle before reading the final state.
+			await off.compute.api.service.idle();
 			const after = (await off.call("GET", `/v1/sandboxes/${id}`)).body;
 			expect(after.state).toBe("error");
 			expect(after.hostId).toBeUndefined();

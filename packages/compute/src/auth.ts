@@ -261,21 +261,34 @@ export async function ensurePerson(
 	now: number,
 	again = true,
 ): Promise<StoredUser> {
-	const existing = await store.users.get(identity.userId);
+	return (await ensurePersonLoaded(store, identity, now, await store.users.get(identity.userId), again)).user;
+}
+
+async function ensurePersonLoaded(
+	store: ComputeStore,
+	identity: PersonIdentity,
+	now: number,
+	existing: StoredUser | undefined,
+	again = true,
+): Promise<{ readonly user: StoredUser; readonly wrote: boolean }> {
 	const superAdmin = identity.superAdmin === true;
 	const name = nameFor(identity, existing);
 	if (existing !== undefined) {
 		// Retired by their account deletion: never let in, nor made again.
 		if (existing.retiredAt !== undefined) throw new KantelError("forbidden", "This account has been deleted");
+		let wrote = false;
 		// A first sign-in that stopped after making them, before their membership or account: finished now, as it would
 		// have been (both inserts are only-if-absent and only while they are active, so this can be made any number of
-		// times).
-		if (existing.personalAccountId === personalAccountIdOf(existing.id)) {
+		// times). Once marked `provisioned`, subsequent warm calls skip these two reads.
+		const needsProvisionCheck =
+			existing.provisioned !== true && existing.personalAccountId === personalAccountIdOf(existing.id);
+		if (needsProvisionCheck) {
 			const [account, member] = await Promise.all([
 				store.accounts.get(existing.personalAccountId),
 				store.members.get(memberId(existing.personalAccountId, existing.id)),
 			]);
 			if (account === undefined || member === undefined) {
+				wrote = true;
 				await provisionPersonal(
 					store,
 					existing,
@@ -291,14 +304,22 @@ export async function ensurePerson(
 			}
 		}
 		const email = identity.email ?? existing.email;
-		if (existing.name !== name || existing.email !== email || existing.superAdmin !== superAdmin) {
+		const profileChanged = existing.name !== name || existing.email !== email || existing.superAdmin !== superAdmin;
+		if (profileChanged || needsProvisionCheck) {
 			// An update of the record as it is, never a write over a retirement that landed meanwhile.
 			const updated = await store.users.update(existing.id, (current) =>
 				current.retiredAt !== undefined
 					? undefined
-					: { ...current, name, superAdmin, ...(email === undefined ? {} : { email }) },
+					: {
+							...current,
+							name,
+							superAdmin,
+							...(needsProvisionCheck ? { provisioned: true as const } : {}),
+							...(email === undefined ? {} : { email }),
+						},
 			);
 			if (updated === undefined) throw new KantelError("forbidden", "This account has been deleted");
+			wrote = true;
 			if (existing.name !== name) {
 				// Unless they renamed it themselves, as the account is when the write lands: a name saved meanwhile stays.
 				await store.accounts.update(existing.personalAccountId, (personal) =>
@@ -307,9 +328,9 @@ export async function ensurePerson(
 						: undefined,
 				);
 			}
-			return updated;
+			return { user: updated, wrote };
 		}
-		return existing;
+		return { user: existing, wrote };
 	}
 	const account: StoredAccount = {
 		id: personalAccountIdOf(identity.userId),
@@ -329,14 +350,16 @@ export async function ensurePerson(
 	// The person first, unique by their ID: two first sign-ins make one, and the other carries on as an existing person.
 	if (!(await store.users.insert(user))) {
 		if (!again) throw new KantelError("conflict", "This person was being made by another call; try again");
-		return ensurePerson(store, identity, now, false);
+		return ensurePersonLoaded(store, identity, now, await store.users.get(identity.userId), false);
 	}
 	await provisionPersonal(store, user, account, now);
-	const current = await store.users.get(user.id);
-	if (current === undefined || current.retiredAt !== undefined) {
+	const marked = await store.users.update(user.id, (current) =>
+		current.retiredAt !== undefined ? undefined : { ...current, provisioned: true as const },
+	);
+	if (marked === undefined) {
 		throw new KantelError("forbidden", "This account has been deleted");
 	}
-	return user;
+	return { user: marked, wrote: true };
 }
 
 export interface AuthenticateOptions {
@@ -406,7 +429,7 @@ async function liveToken(
 	now: number,
 ): Promise<{ token: StoredPersonalToken; user: StoredUser } | undefined> {
 	if (token === undefined || token.revokedAt !== undefined || token.expiresAt <= now) return undefined;
-	const [user, deletion] = await Promise.all([store.users.get(token.userId), store.deletions.get(token.userId)]);
+	const { user, deletion } = await store.loadPerson(token.userId);
 	if (user === undefined || user.retiredAt !== undefined || deletion !== undefined) return undefined;
 	return { token, user };
 }
@@ -484,13 +507,15 @@ export async function authenticate(request: Request, options: AuthenticateOption
 	}
 	const identity = await options.authenticatePerson?.(request);
 	if (identity === undefined) throw new UnauthenticatedError("The credentials are not valid");
+	// Read deletion status and existing user record together in one store lookup.
 	// Someone whose account deletion is under way is never let in again, nor made afresh by `ensurePerson`.
-	if ((await store.deletions.get(identity.userId)) !== undefined) {
+	const loaded = await store.loadPerson(identity.userId);
+	if (loaded.deletion !== undefined) {
 		throw new UnauthenticatedError("This account is being deleted");
 	}
-	let user: StoredUser;
+	let ensured: { readonly user: StoredUser; readonly wrote: boolean };
 	try {
-		user = await ensurePerson(store, identity, now);
+		ensured = await ensurePersonLoaded(store, identity, now, loaded.user);
 	} catch (error) {
 		// Refused by the store's fence (`fenceClosedAccounts`): their deletion was recorded as this ran.
 		if ((await store.deletions.get(identity.userId)) !== undefined) {
@@ -498,14 +523,12 @@ export async function authenticate(request: Request, options: AuthenticateOption
 		}
 		throw error;
 	}
-	// Checked again once made: a deletion that began as this sign-in ran leaves it nothing, not even what it just made
-	// (a personal account apart from the one the deletion clears, or the user record put back).
-	// Checked again once made: a deletion that began as this sign-in ran never gets a principal back. What the sign-in
-	// wrote is no one's to clear here: a write after the deletion was recorded undid itself (`fenceClosedAccounts`), and
-	// one before it is found by the deletion's passes (`personalAccountIdOf`).
-	if ((await store.deletions.get(identity.userId)) !== undefined) {
+	// Checked again only when `ensurePerson` wrote (first sign-in, half-provision repair, or profile update): a warm
+	// read-only path already verified `deletion === undefined` atomically alongside `users` above.
+	if (ensured.wrote && (await store.deletions.get(identity.userId)) !== undefined) {
 		throw new UnauthenticatedError("This account is being deleted");
 	}
+	const { user } = ensured;
 	return {
 		kind: "person",
 		userId: user.id,

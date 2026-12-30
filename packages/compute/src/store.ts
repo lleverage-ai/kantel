@@ -185,6 +185,12 @@ export interface StoredUser {
 	 * again (`PersonWrites`) and they are never let back in.
 	 */
 	readonly retiredAt?: number;
+	/**
+	 * Set once the person's personal account and owner membership have been provisioned (`ensurePerson`), so warm
+	 * signed-in calls skip checking `accounts` and `members` on every request while still repairing half-provisioned
+	 * first sign-ins.
+	 */
+	readonly provisioned?: true;
 }
 
 /**
@@ -1434,6 +1440,11 @@ export interface ComputeStore {
 	 */
 	readonly persistent?: boolean;
 	readonly users: Collection<StoredUser>;
+	/**
+	 * Reads a user's `users` and `deletions` records together in one store lookup (`authenticate`, `liveToken`), cutting
+	 * two point reads down to one without caching.
+	 */
+	loadPerson(userId: string): Promise<{ readonly user?: StoredUser; readonly deletion?: StoredDeletion }>;
 	readonly accounts: Collection<StoredAccount>;
 	readonly members: Collection<StoredMember>;
 	readonly invites: Collection<StoredInvite>;
@@ -2258,6 +2269,13 @@ export function createMemoryStore(): ComputeStore {
 	const historyTables = { deliveries, events, eventOutbox, egress } as const;
 	return {
 		users: users.collection,
+		async loadPerson(userId) {
+			const [user, deletion] = await Promise.all([users.collection.get(userId), deletions.collection.get(userId)]);
+			return {
+				...(user === undefined ? {} : { user }),
+				...(deletion === undefined ? {} : { deletion }),
+			};
+		},
 		accounts: accounts.collection,
 		members: members.collection,
 		personWrites: {
