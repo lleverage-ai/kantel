@@ -129,7 +129,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 	const filePartsTarget = async (principal: Principal, sandboxId: string, rawPath: string) => {
 		const { sandbox } = await sandboxFor(principal, sandboxId, "files");
 		if (sandbox.type !== "microvm") throw partsUnsupported(sandbox);
-		const running = await requireRunning(principal, sandbox.id);
+		const running = await requireRunning(principal, sandbox);
 		const path = resolvePath(rawPath, homeFor(sandbox.type));
 		refuseInMount(sandbox, path);
 		return { sandbox, running, path };
@@ -197,7 +197,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 	const handlers: GuestHandlers = {
 		readFile: async (principal, { params, query }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
-			await requireRunning(principal, sandbox.id);
+			await requireRunning(principal, sandbox);
 			const path = resolvePath(query.path, homeFor(sandbox.type));
 			const ranged = query.offset !== undefined || query.length !== undefined;
 			const offset = query.offset ?? 0;
@@ -219,7 +219,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 
 		writeFile: async (principal, { params, body }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
-			await requireRunning(principal, sandbox.id);
+			await requireRunning(principal, sandbox);
 			const path = resolvePath(body.path, homeFor(sandbox.type));
 			refuseInMount(sandbox, path);
 			const bytes = body.encoding === "base64" ? base64ToBytes(body.content) : new TextEncoder().encode(body.content);
@@ -270,7 +270,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 
 		deleteFile: async (principal, { params, query }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
-			await requireRunning(principal, sandbox.id);
+			await requireRunning(principal, sandbox);
 			const path = resolvePath(query.path, homeFor(sandbox.type));
 			const touching = mountsTouching(sandbox.mounts, path);
 			if (touching.length > 0) {
@@ -282,7 +282,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 
 		listFiles: async (principal, { params, query }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
-			await requireRunning(principal, sandbox.id);
+			await requireRunning(principal, sandbox);
 			const path = resolvePath(query.path ?? homeFor(sandbox.type), homeFor(sandbox.type));
 			const page = paginate(await backend.listFiles(sandbox.id, path), query.limit, query.cursor);
 			return { path, items: page.items.map(fileEntry), nextCursor: page.nextCursor };
@@ -333,7 +333,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 				"exposePort",
 				{ params, body, idempotencyKey },
 				async () => {
-					const current = await requireRunning(principal, sandbox.id);
+					const current = await requireRunning(principal, sandbox);
 					const isPublic = body.public === true;
 					const existing = current.ports.find((entry) => entry.port === body.port);
 					// A public port's URL holds no secret, so exposing it again answers it as it is. A gated port's token is shown
@@ -379,7 +379,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		openSsh: async (principal, { params, body }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "access");
 			if (!sandbox.capabilities.ssh) throw new KantelError("not_supported", "SSH needs a microVM; this is an isolate");
-			const current = await requireRunning(principal, sandbox.id);
+			const current = await requireRunning(principal, sandbox);
 			const ttlMinutes = body.ttlMinutes ?? ACCESS_TTL_MINUTES;
 			const grant = await backend.openSsh(current.id, {
 				ttlMinutes,
@@ -401,7 +401,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		openDesktop: async (principal, { params, body }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "access");
 			requireScreen(sandbox, "desktop");
-			const current = await requireRunning(principal, sandbox.id);
+			const current = await requireRunning(principal, sandbox);
 			// Again once it's placed: a new sandbox's image reports what it has only then.
 			requireScreen(current, "desktop");
 			const ttlMinutes = body.ttlMinutes ?? ACCESS_TTL_MINUTES;
@@ -413,7 +413,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		openBrowser: async (principal, { params, body }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "access");
 			requireScreen(sandbox, "browser");
-			const current = await requireRunning(principal, sandbox.id);
+			const current = await requireRunning(principal, sandbox);
 			requireScreen(current, "browser");
 			const ttlMinutes = body.ttlMinutes ?? ACCESS_TTL_MINUTES;
 			const viewOnly = body.viewOnly === true;

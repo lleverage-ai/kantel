@@ -79,8 +79,8 @@ export interface MountsDeps {
 		sandboxId: string,
 		scope: computeSchema.ApiKeyScope,
 	) => Promise<{ readonly sandbox: StoredSandbox }>;
-	/** The sandbox once its queued work ends, refused (`conflict`) unless it is running. */
-	readonly requireRunning: (principal: Principal, sandboxId: string) => Promise<StoredSandbox>;
+	/** The sandbox, as just read, once its queued work ends, refused (`conflict`) unless it is running. */
+	readonly requireRunning: (principal: Principal, read: StoredSandbox) => Promise<StoredSandbox>;
 	/** `requireRunning` (a starting sandbox waited for) for a call a signed file URL authorises, with no principal. */
 	readonly requireRunningByToken: (sandboxId: string) => Promise<StoredSandbox>;
 	/** Whoever made a file URL (`encodeGrantee`'s text), as they are now; undefined once they may no longer act. */
@@ -604,7 +604,7 @@ export function createMounts(deps: MountsDeps) {
 		request: Request,
 	): Promise<computeSchema.FileUrl> {
 		const { sandbox } = await deps.sandboxFor(principal, sandboxId, "files");
-		const running = await deps.requireRunning(principal, sandbox.id);
+		const running = await deps.requireRunning(principal, sandbox);
 		const path = resolvePath(body.path, homeFor(sandbox.type));
 		if (path === "/") throw new KantelError("invalid", "A file URL is for a file, not /");
 		if (method === "PUT") refuseUnderMount(running, path);
@@ -679,7 +679,7 @@ export function createMounts(deps: MountsDeps) {
 			if (backend.refreshMounts === undefined) {
 				throw new KantelError("not_supported", "This deployment's sandboxes can't refresh their mounts");
 			}
-			const running = await deps.requireRunning(principal, sandbox.id);
+			const running = await deps.requireRunning(principal, sandbox);
 			const answered = new Map((await backend.refreshMounts(running.id, path)).map((status) => [status.path, status]));
 			// Every mount asked about must come back refreshed: never a stored status standing in for one the backend
 			// didn't answer (a mount its host never had, say, from before it could mount buckets).
@@ -715,7 +715,7 @@ export function createMounts(deps: MountsDeps) {
 
 		extractArchive: async (principal, { params, query }, request) => {
 			const { sandbox } = await deps.sandboxFor(principal, params.sandboxId, "files");
-			const running = await deps.requireRunning(principal, sandbox.id);
+			const running = await deps.requireRunning(principal, sandbox);
 			const target = resolvePath(query.path, homeFor(sandbox.type));
 			const touching = mountsTouching(running.mounts, target);
 			if (touching.length > 0) {

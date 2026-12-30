@@ -24,6 +24,7 @@ import {
 	type ComputeStore,
 	type HostSandboxUsageInfo,
 	type OOMPending,
+	type ReadSandbox,
 	type RunPeriod,
 	type SandboxRuns,
 	type SandboxRunsCursor,
@@ -274,7 +275,7 @@ export interface UsageOptions {
 	readonly limits: ComputeLimits;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
-	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "readableOf" | "sandboxFor">;
 	readonly emit: Events["emit"];
 	readonly hosts: Pick<HostRegistry, "accountHostFor" | "hostFor">;
 }
@@ -302,7 +303,7 @@ export function createUsage(options: UsageOptions): Usage {
 	const { store, backend, now, rates, limits, emit } = options;
 	const { closed, keepGoing } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
-	const { mayUse, sandboxFor } = options.access;
+	const { mayUse, readableOf, sandboxFor } = options.access;
 	const { accountHostFor, hostFor } = options.hosts;
 
 	/** Each sandbox's readings, and each host's, as they came (`recordUsage`); in this process's memory. */
@@ -921,7 +922,7 @@ export function createUsage(options: UsageOptions): Usage {
 	 * closed a 5-minute mean, which is written in the sandbox's record.
 	 */
 	async function readUsage(
-		sandbox: StoredSandbox,
+		sandbox: ReadSandbox,
 		minGapMs: number,
 		hosts: () => Promise<readonly BackendHost[] | undefined> = hostsOnce(),
 	): Promise<boolean> {
@@ -953,7 +954,7 @@ export function createUsage(options: UsageOptions): Usage {
 	}
 
 	/** A sandbox's kept 5-minute means, and the one under way in this process's memory, if any. */
-	function withPartial(sandbox: StoredSandbox, stored?: readonly StoredSample[]): readonly StoredSample[] {
+	function withPartial(sandbox: ReadSandbox, stored?: readonly StoredSample[]): readonly StoredSample[] {
 		const base = stored === undefined ? sandbox.samples : mergeSampleLists(stored, sandbox.samples);
 		const partial = sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id);
 		const last = base[base.length - 1];
@@ -963,7 +964,7 @@ export function createUsage(options: UsageOptions): Usage {
 
 	/** A sandbox's readings after `since` as they came, and what they are out of: its memory and its disk. */
 	function readingsView(
-		sandbox: StoredSandbox,
+		sandbox: ReadSandbox,
 		since: number | undefined,
 		stored?: readonly StoredSample[],
 	): Pick<computeSchema.SandboxReadings, "memLimitBytes" | "diskTotalBytes" | "series"> {
@@ -1174,12 +1175,14 @@ export function createUsage(options: UsageOptions): Usage {
 			requireScope(principal, "sandboxes:read");
 			await catchUpUsage();
 			const hosts = hostsOnce();
+			const readable = await readableOf(principal, Object.keys(query.since));
 			return {
-				items: await eachSeen(query.since, async (id, since) => {
-					const { sandbox } = await sandboxFor(principal, id, "sandboxes:read");
+				items: Object.entries(query.since).flatMap(([id, since]) => {
+					const sandbox = readable.get(id);
+					if (sandbox === undefined) return [];
 					// The fallback's reading runs a command in the sandbox: the next poll has it, so one slow sandbox holds up none.
 					keepGoing(readUsage(sandbox, FALLBACK_READ_GAP_MS, hosts));
-					return { sandboxId: sandbox.id, ...readingsView(sandbox, since) };
+					return [{ sandboxId: sandbox.id, ...readingsView(sandbox, since) }];
 				}),
 			};
 		},

@@ -1625,6 +1625,33 @@ describe("hosts", () => {
 		expect(reads).toBe(1);
 	});
 
+	it("shows the sandboxes without waiting for the names of their environments, which come after", async () => {
+		const { api, fetchApi } = setup();
+		const plain = await open(fetchApi);
+		const accountId = await personalAccount(plain);
+		const environment = await plain.environments?.create({ accountId, name: "web" });
+		const id = environment?.id ?? "";
+		await plain.sandboxes.create({ accountId, kind: "isolate", environmentIds: [id] });
+		await api.service.idle();
+		let answer = () => {};
+		const held = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const source = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname === "/v1/environments") await held;
+			return fetchApi(input, init);
+		});
+		const shown: Awaited<ReturnType<ComputeSource["sandboxes"]["list"]>>[] = [];
+		const listed = source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
+		await expect.poll(() => shown.map((boxes) => boxes.map((box) => box.environments))).toEqual([[[{ id, name: id }]]]);
+		answer();
+		expect((await listed)[0]?.environments).toEqual([{ id, name: "web" }]);
+		// Known from then on: nothing is shown before the list itself.
+		await source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
+		expect(shown).toHaveLength(1);
+	});
+
 	it("shows a list's pages as they come, past twenty of them, and a history's as they are asked for", async () => {
 		const { api, fetchApi } = setup();
 		const plain = await open(fetchApi);

@@ -599,10 +599,13 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			batch: (statements) => database.driver.batch(statements),
 		});
 		await store.sandboxRuns?.("acc_a", 1_000, { limit: 10 });
-		expect(reads).toHaveLength(2);
+		await store.sandboxesRead(["sbx_1", "sbx_2"]);
+		expect(reads).toHaveLength(3);
 		for (const [index, seek] of [
 			"compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
 			"compute_api_records_sandboxes_deleted_by_last_run (kind=? AND <expr>=? AND <expr>>?)",
+			// Those named, by their key.
+			"sqlite_autoindex_compute_api_records_1 (kind=? AND id=?)",
 		].entries()) {
 			const read = reads[index];
 			if (read === undefined) throw new Error("no such read");

@@ -478,12 +478,19 @@ function environmentRefsOf(sandbox: Sandbox, context: Context): { readonly envir
  * Reads the names of the environments and bucket sources these sandboxes name, where the console hasn't. They are only
  * shown: a caller that can't list them (a key without `account:read`) still gets its sandboxes, with their IDs. Each is
  * asked about once, so one that has gone, or can't be listed, doesn't have them read again with every sandbox read.
+ * `waiting` is called before any are read, to show the sandboxes meanwhile.
  */
-async function learnNames(context: Context, accountId: string, sandboxes: readonly Sandbox[]): Promise<void> {
+async function learnNames(
+	context: Context,
+	accountId: string,
+	sandboxes: readonly Sandbox[],
+	waiting?: () => void,
+): Promise<void> {
 	const { api, environmentNames, bucketSources, unnamed } = context;
 	const learn = async (ids: readonly string[], known: ReadonlyMap<string, unknown>, read: () => Promise<void>) => {
 		const unknown = ids.filter((id) => !known.has(id) && !unnamed.has(id));
 		if (unknown.length === 0) return;
+		waiting?.();
 		try {
 			await read();
 		} catch (caught) {
@@ -783,7 +790,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 				(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
 				(soFar) => show?.(soFar.map(view)),
 			);
-			await learnNames(context, accountId, sandboxes);
+			await learnNames(context, accountId, sandboxes, () => show?.(sandboxes.map(view)));
 			return sandboxes.map(view);
 		},
 		shapes: async (accountId, hostId, poolId) =>
@@ -833,7 +840,8 @@ function sandboxesSource(context: Context): SandboxesSource {
 				...(input.hostId === undefined ? {} : { host: input.hostId }),
 				...(input.poolId === undefined ? {} : { pool: input.poolId }),
 			});
-			await learnNames(context, made.accountId, [made]);
+			// Its names come with the next read of it.
+			void learnNames(context, made.accountId, [made]);
 			return view(made);
 		},
 		stop: async (id) => view(await api.stopSandbox(id, {})),
