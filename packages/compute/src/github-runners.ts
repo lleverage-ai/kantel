@@ -470,6 +470,12 @@ export interface RoomSign {
 	readonly many?: boolean;
 }
 
+/** A sign of room for the kinds on one set of hosts (`hostsKey`). */
+interface ToldSign {
+	readonly key: string;
+	readonly sign: RoomSign;
+}
+
 export interface HostRoom {
 	readonly labels: { readonly [key: string]: string };
 	readonly counted: boolean;
@@ -755,7 +761,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	/** The sandboxes refused for want of room since each integration's pass on this gateway began. */
 	const refusals = new Map<string, Set<string>>();
 	/** Signs of room not recorded yet, and the integrations whose are being: each write takes all that came meanwhile. */
-	const signs = new Map<string, { readonly key: string; readonly sign: RoomSign }[]>();
+	const signs = new Map<string, ToldSign[]>();
 	const signing = new Set<string>();
 
 	/**
@@ -2413,45 +2419,56 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		);
 	}
 
-	/**
-	 * Records the signs of room that came for an integration, one write at a time, each taking all that came meanwhile:
-	 * only while it waits for room there, or has runners starting that may yet be refused. Then a pass uses them.
-	 */
-	async function recordSigns(integrationId: string): Promise<void> {
+	/** Records the signs of room that came for an integration, a batch at a time, each all that came meanwhile. */
+	async function takeSigns(integrationId: string): Promise<void> {
+		if (signing.has(integrationId)) return;
+		signing.add(integrationId);
 		for (let batch = signs.get(integrationId); batch !== undefined; batch = signs.get(integrationId)) {
 			signs.delete(integrationId);
-			let dueAt = Number.POSITIVE_INFINITY;
-			const told = batch;
-			// Read first: most of the time nothing waits, and nothing more is read or written.
-			const latest = await store.githubRunners.get(integrationId);
-			if (latest === undefined || (latest.making !== true && !told.some(({ key }) => latest.backoff?.[key]))) continue;
-			const rooms = await Promise.all(told.map(({ sign }) => options.roomAt(sign)));
-			await store.githubRunners.update(
-				integrationId,
-				(current) => {
-					dueAt = Number.POSITIVE_INFINITY;
-					let next = current;
-					told.forEach(({ key, sign }, at) => {
-						const wait = current.backoff?.[key];
-						if (wait === undefined && current.making !== true) return;
-						const host = rooms[at];
-						const required: [string, string][] = JSON.parse(key)[1];
-						const here = host !== undefined && required.every(([name, value]) => host.labels[name] === value);
-						// An account at its limit has room for one more whichever host it left, and at once.
-						const account = wait?.room?.account === true && sign.many !== true;
-						if (!here && !account) return;
-						const counted = account || host?.counted === true;
-						next = withWait(next, key, (before) => signed(before, { many: sign.many === true, counted }, now()));
-						if (wait === undefined) return;
-						dueAt = Math.min(dueAt, ...(next.backoff?.[key]?.room?.signs.map(({ from }) => from) ?? []));
-					});
-					return next === current ? undefined : next;
-				},
-				latest,
+			await recordSigns(integrationId, batch).catch((error: unknown) =>
+				log(`[github-runners] ${integrationId}: a sign of room: ${messageOf(error)}`),
 			);
-			if (dueAt <= now()) kick(integrationId);
-			else if (dueAt < Number.POSITIVE_INFINITY) await options.wakeAt?.(dueAt);
 		}
+		// In the same turn as none were left, so a sign that comes from here on is taken by its own call.
+		signing.delete(integrationId);
+	}
+
+	/**
+	 * Records signs of room in one write: only while the integration waits for room there, or has runners starting that
+	 * may yet be refused. Then a pass uses them.
+	 */
+	async function recordSigns(integrationId: string, told: readonly ToldSign[]): Promise<void> {
+		let dueAt = Number.POSITIVE_INFINITY;
+		// Read first: most of the time nothing waits, and nothing more is read or written.
+		const latest = await store.githubRunners.get(integrationId);
+		if (latest === undefined || (latest.making !== true && !told.some(({ key }) => latest.backoff?.[key]))) return;
+		const rooms = await Promise.all(told.map(({ sign }) => options.roomAt(sign)));
+		await store.githubRunners.update(
+			integrationId,
+			(current) => {
+				dueAt = Number.POSITIVE_INFINITY;
+				let next = current;
+				told.forEach(({ key, sign }, at) => {
+					const wait = current.backoff?.[key];
+					if (wait === undefined && current.making !== true) return;
+					const host = rooms[at];
+					const required: [string, string][] = JSON.parse(key)[1];
+					const here = host !== undefined && required.every(([name, value]) => host.labels[name] === value);
+					// An account at its limit has room for one more, at once, only as a sandbox of its own goes, whichever host
+					// that left: another account's, or a host that came, takes nothing off what it runs.
+					const limited = wait?.room?.account === true;
+					if (limited ? sign.many === true || sign.accountId !== current.accountId : !here) return;
+					const counted = limited || host?.counted === true;
+					next = withWait(next, key, (before) => signed(before, { many: sign.many === true, counted }, now()));
+					if (wait === undefined) return;
+					dueAt = Math.min(dueAt, ...(next.backoff?.[key]?.room?.signs.map(({ from }) => from) ?? []));
+				});
+				return next === current ? undefined : next;
+			},
+			latest,
+		);
+		if (dueAt <= now()) kick(integrationId);
+		else if (dueAt < Number.POSITIVE_INFINITY) await options.wakeAt?.(dueAt);
 	}
 
 	/** Ends every runner of an integration once, and forgets it when they have all gone. */
@@ -2604,13 +2621,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				);
 				if (keys.size === 0) continue;
 				signs.set(record.id, [...(signs.get(record.id) ?? []), ...[...keys].map((key) => ({ key, sign }))]);
-				if (signing.has(record.id)) continue;
-				signing.add(record.id);
-				background(
-					recordSigns(record.id)
-						.catch((error: unknown) => log(`[github-runners] ${record.id}: a sign of room: ${messageOf(error)}`))
-						.finally(() => signing.delete(record.id)),
-				);
+				if (!signing.has(record.id)) background(takeSigns(record.id));
 			}
 		},
 
