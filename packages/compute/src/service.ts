@@ -2447,12 +2447,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					...(sandboxMounts === undefined ? {} : { mounts: sandboxMounts }),
 					...(sandboxSticky === undefined ? {} : { stickyDisks: sandboxSticky }),
 				};
-				// Its sticky disks with no pool yet get its pool, once every check that could refuse it has passed: a create
-				// refused never gives a disk its pool. Its account's limit is only checked as it is stored, so here first too.
-				if (sandboxSticky !== undefined && placedPool !== undefined) {
-					await requireCapacity(account.id, 1);
-					await bindStickyDisks(sandboxSticky, placedPool);
-				}
 				// The record before its event: who may see an event is decided by its sandbox, so the event is never stored
 				// (or delivered) before the sandbox is. Enforces `concurrentSandboxes` atomically so racing creates cannot
 				// exceed the account's quota.
@@ -2462,14 +2456,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					throw deletedMeanwhile();
 				}
 				await holdAccount(principal, account.id, () => store.sandboxes.delete(sandbox.id));
+				const forget = async (error: unknown): Promise<never> => {
+					await store.sandboxes.delete(sandbox.id);
+					throw error;
+				};
 				await dropDeleted(sandbox);
 				// Its mounts' sources, still there now it is stored (so a delete from now on counts it): one deleted meanwhile
 				// refuses the create, which forgets the sandbox before anything else saw it.
-				if (sandboxMounts !== undefined && mounts !== undefined) {
-					await mounts.holdSources(sandbox).catch(async (error: unknown) => {
-						await store.sandboxes.delete(sandbox.id);
-						throw error;
-					});
+				if (sandboxMounts !== undefined && mounts !== undefined) await mounts.holdSources(sandbox).catch(forget);
+				// Last of all that can refuse it, so a create refused never gives a disk its pool: its sticky disks with no pool
+				// yet get its own. Of two in different pools at once, the one refused is forgotten too.
+				if (sandboxSticky !== undefined && placedPool !== undefined) {
+					await bindStickyDisks(sandboxSticky, placedPool).catch(forget);
 				}
 				// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
 				// revision on (and its boot reconciles), which one read before couldn't promise. Read with the event's write.
