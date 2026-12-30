@@ -3809,6 +3809,12 @@ async function errorOf(response: Response): Promise<KantelApiError> {
 const BUSY_RETRIES = 2;
 const LONGEST_RETRY_AFTER = 30;
 
+/**
+ * How long to wait for a Kantel that asked for `ms`: never less, and at random up to half as much again (a second at
+ * least), so the clients a restart turned away together don't all come back in the same second.
+ */
+const spread = (ms: number): number => ms + Math.random() * Math.max(ms / 2, 1000);
+
 /** Waits, or rejects with the signal's reason once it aborts, as `fetch` does. */
 const pause = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
 	new Promise((resolve, reject) => {
@@ -3827,7 +3833,7 @@ const pause = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
 /**
  * Sends one call and reads its JSON answer, or its bytes as a `Blob` for a `binary` call; a 204 resolves undefined.
  * Rejects with a `KantelApiError`. A read, or a call with an `Idempotency-Key`, that Kantel answers it is too busy for is
- * sent again when it says to, at most twice.
+ * sent again when it says to, or a little after, at most twice.
  */
 export async function send<T>(options: KantelClientOptions, call: ApiCall, callOptions: CallOptions = {}): Promise<T> {
 	const headers: { [name: string]: string } = { accept: call.binary === true ? "*/*" : "application/json" };
@@ -3866,7 +3872,7 @@ export async function send<T>(options: KantelClientOptions, call: ApiCall, callO
 		const wait = Number(response.headers.get("retry-after") ?? Number.NaN);
 		const busy = response.status === 503 && error.code === "unavailable" && wait > 0 && wait <= LONGEST_RETRY_AFTER;
 		if (!repeatable || !busy || retries === BUSY_RETRIES) throw error;
-		await pause(wait * 1000, callOptions.signal);
+		await pause(spread(wait * 1000), callOptions.signal);
 		response = await doFetch(url, init);
 	}
 	if (response.status === 204) return undefined as T;
