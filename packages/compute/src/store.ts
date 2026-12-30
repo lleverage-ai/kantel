@@ -1357,6 +1357,31 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
+/**
+ * Removes records nothing can read any more, a small batch at a time, by the indexes every store has: no index of its
+ * own, as building one reads the whole table with the store answering nothing meanwhile. Each answers where the next
+ * batch begins, or no `next` once there is nothing more to remove for now.
+ */
+export interface ExpiryWrites {
+	/**
+	 * Of the oldest records after `afterSeq`, those made before `before`: idempotency keys, or deliveries no longer
+	 * `pending`. Records go in as they are made, so it ends at the first one that is newer.
+	 */
+	pruneOldest(
+		kind: "idempotency" | "deliveries",
+		afterSeq: number,
+		before: number,
+	): Promise<{ readonly removed: number; readonly next?: number }>;
+	/**
+	 * The commands, with their output, of the next sandbox after `afterSandboxId` (`""`: the first) that has any, if it
+	 * was deleted and last ran before `before`, or its record is gone. A deleted sandbox's commands can't be read.
+	 */
+	pruneCommandsOfDeleted(
+		afterSandboxId: string,
+		before: number,
+	): Promise<{ readonly removed: number; readonly next?: string }>;
+}
+
 /** What a sandbox's running time and its cost are worked out from. */
 export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
 
@@ -1447,6 +1472,11 @@ export interface ComputeStore {
 	 * memory; answers how many rows were removed.
 	 */
 	pruneUsageClaims?(before: number, limit: number): Promise<number>;
+	/**
+	 * Removes what a store with one writer (the hosted stack object's SQLite) would otherwise keep for ever. Absent on
+	 * Postgres and in memory.
+	 */
+	readonly expiry?: ExpiryWrites;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
 	/** Members' removals not finished yet (`StoredDeparture`). */

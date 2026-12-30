@@ -1289,6 +1289,15 @@ const DELETED_EGRESS_RETENTION_MS = 24 * 3_600_000;
 const EGRESS_PRUNE_BATCH = 500;
 const EGRESS_PRUNE_BATCHES_PER_SWEEP = 4;
 const EGRESS_PRUNE_PAUSE_MS = 25;
+/**
+ * How long what nothing needs any more is kept (`ExpiryWrites`): an idempotency key, well past any client's retries; a
+ * finished delivery, for as long as the API shows them; and a deleted sandbox's commands, from its last run.
+ */
+export const IDEMPOTENCY_KEPT_MS = 24 * 3_600_000;
+export const DELIVERIES_KEPT_MS = 30 * 24 * 3_600_000;
+const DELETED_COMMANDS_KEPT_MS = 24 * 3_600_000;
+/** Between two of its batches, for the calls waiting meanwhile. */
+const EXPIRY_PAUSE_MS = 50;
 /** How many of a placeholder's characters the API shows: `kph_` and 4 more, to tell it apart, never to use it. */
 export const PLACEHOLDER_PREFIX_CHARS = 8;
 /** An environment's limits: its variables, its secret files, and their bytes in all (one record must hold them). */
@@ -2459,6 +2468,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	let egressPruneSeq = 0;
 	let egressPrunedAt = Number.NEGATIVE_INFINITY;
 	let pruningEgress = false;
+	let expiredAt = Number.NEGATIVE_INFINITY;
+	let expiring = false;
 	/** When `expireSnapshots` last began a pass. */
 	let snapshotsExpiredAt = Number.NEGATIVE_INFINITY;
 	/** When `keepEverySnapshotsCopies` last began a pass. */
@@ -10482,6 +10493,52 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
+	 * Removes what nothing can read any more (`ExpiryWrites`), at most once an hour, in the background: batch after batch
+	 * until none is left, one kind's failure left to the next hour.
+	 */
+	function sweepExpired(): void {
+		const expiry = store.expiry;
+		if (expiry === undefined || expiring || now() - expiredAt < HOUR_MS) return;
+		expiring = true;
+		expiredAt = now();
+		const until = async <At>(
+			first: At,
+			batch: (at: At) => Promise<{ readonly removed: number; readonly next?: At }>,
+		) => {
+			let removed = 0;
+			for (let at: At | undefined = first; at !== undefined && !closing; ) {
+				const done: { readonly removed: number; readonly next?: At } = await batch(at);
+				removed += done.removed;
+				at = done.next;
+				if (at !== undefined) await pauseUnlessClosed(EXPIRY_PAUSE_MS);
+			}
+			return removed;
+		};
+		const kinds: readonly (readonly [string, () => Promise<number>])[] = [
+			["idempotency keys", () => until(0, (at) => expiry.pruneOldest("idempotency", at, now() - IDEMPOTENCY_KEPT_MS))],
+			["finished deliveries", () => until(0, (at) => expiry.pruneOldest("deliveries", at, now() - DELIVERIES_KEPT_MS))],
+			[
+				"commands of deleted sandboxes",
+				() => until("", (at) => expiry.pruneCommandsOfDeleted(at, now() - DELETED_COMMANDS_KEPT_MS)),
+			],
+		];
+		keepGoing(
+			(async () => {
+				for (const [what, prune] of kinds) {
+					try {
+						const removed = await prune();
+						if (removed > 0) console.log(`kantel: removed ${removed} ${what} past their time`);
+					} catch (error) {
+						console.error(`kantel: could not remove ${what} past their time`, error);
+					}
+				}
+			})().finally(() => {
+				expiring = false;
+			}),
+		);
+	}
+
+	/**
 	 * Removes the claims to ticks no host can send again, at most once an hour (`settleTaken`): in the background, so no
 	 * tick and no export waits for it, a batch at a time, and stopped by `close`.
 	 */
@@ -17367,6 +17424,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				keepGoing(templates.reconcileAll());
 				expireSnapshots();
 				sweepDeletedEgress();
+				sweepExpired();
 			};
 			if (sweeping !== undefined) {
 				await sweeping;
