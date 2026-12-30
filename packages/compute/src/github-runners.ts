@@ -11,9 +11,11 @@
  * sandbox's ID). The job's `completed` ends its runner.
  *
  * When no host has room (or the account is at its limit), the create is refused or the sandbox ends in `error` with that
- * placement reason: the runner is dropped, the job stays queued, and the pool waits (`CAPACITY_BACKOFF_MS`) or until one
- * of its runners goes before it tries again, one runner at a time. GitHub keeps a job queued for a day and sends its
- * webhook once, so this queue is what remembers that the job needs a runner.
+ * placement reason: the runner is dropped, the job stays queued, and the kinds that use those hosts wait for a sign of
+ * room there (`freed`) or, with none, look for it a runner at a time (`runner-room.ts`). A kind that fails for a reason
+ * of its own (its registration, its template) waits on its own, longer each time (`failed`), whatever room there is.
+ * GitHub keeps a job queued for a day and sends its webhook once, so this queue is what remembers that the job needs a
+ * runner.
  *
  * A webhook can still go missing: the control plane was restarting or busy when GitHub sent it, or no kind had the job's
  * labels at that moment (a kind moved between pools by removing it from one and then adding it to another). So every
@@ -52,6 +54,19 @@ import {
 	verifyGithubSignatureWithKey,
 	type WebhookKey,
 } from "./github-app.ts";
+import {
+	asLarge,
+	hadTurn,
+	held,
+	hostsKey,
+	ran,
+	refused,
+	type StoredWait,
+	signed,
+	spent,
+	type Turn,
+	turnOf,
+} from "./runner-room.ts";
 import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
 import type { Collection, ComputeStore } from "./store.ts";
 import { bytesToBase64, randomId } from "./util.ts";
@@ -71,8 +86,9 @@ export const DEFAULT_TIMEOUT_MINUTES = 360;
 export const DEFAULT_RUNNER_COMMAND =
 	"sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY " +
 	'runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig "$KANTEL_RUNNER_JITCONFIG"';
-/** How long a pool waits after a create found no room before it tries again, unless one of its runners goes first. */
-export const CAPACITY_BACKOFF_MS = 20_000;
+/** How long a kind that failed for a reason of its own waits before it is tried again: doubling, up to a limit. */
+export const FAILED_RETRY_FIRST_MS = 10_000;
+export const FAILED_RETRY_MAX_MS = 10 * 60_000;
 /** How long a runner may take from its create to running before it is given up on. */
 export const BOOT_TIMEOUT_MS = 15 * 60_000;
 /** How long a registration may stay unfinished before the runner is ended (its gateway died part-way). */
@@ -132,13 +148,16 @@ const CREATES_PER_PASS = 10;
 const JOBS_LISTED = 200;
 /** The labels a runner always has besides its pool's: GitHub's default self-hosted labels. */
 const DEFAULT_RUNNER_LABELS = ["self-hosted", "linux", "x64"] as const;
-/** Placement reasons that mean "no room now": the job waits, and the pool backs off. */
-const WAITING_REASONS: ReadonlySet<string> = new Set([
+/** Placement reasons that mean "no room now": the job waits, as does every kind that needs as much of those hosts. */
+export const WAITING_REASONS: ReadonlySet<string> = new Set([
 	"insufficient_capacity",
 	"account_limit",
 	"no_host",
+	"no_host_with_labels",
 	"host_unavailable",
 ]);
+/** Why an idle runner whose command is over is ended. */
+const COMMAND_ENDED = "its runner's command ended";
 const JOB_ORDER: { readonly [state in computeSchema.GithubRunnerJobState]: number } = {
 	ignored: 0,
 	queued: 1,
@@ -246,8 +265,13 @@ export interface StoredGithubRunners {
 	readonly installationId?: number;
 	readonly lastWebhookAt?: number;
 	readonly lastError?: { readonly at: number; readonly message: string };
-	/** Per demand key (`demandKey`): when it may try a create again after one found no room, and why it waits. */
-	readonly backoff?: { readonly [key: string]: { readonly until: number; readonly reason: string } };
+	/**
+	 * What waits before a runner is made again, and why: the kinds of a set of hosts with no room (`hostsKey`, with
+	 * `room`), and a kind that fails for a reason of its own (`demandKey`).
+	 */
+	readonly backoff?: { readonly [key: string]: StoredWait };
+	/** Runners it made may not be placed yet: a sign of room now is kept, as one of them may yet be refused. */
+	readonly making?: boolean;
 	/** The gateway running its pass, until when. */
 	readonly lease?: { readonly owner: string; readonly until: number };
 	/** When its queue is next reconciled with GitHub's (`startReconcile`); absent, after the next pass. */
@@ -314,6 +338,8 @@ export interface StoredGithubRunnerMachine {
 	 * the integration has changed since.
 	 */
 	readonly registration?: { readonly installationId: number; readonly scope: RunnerScope };
+	/** What it was made on, as its hosts' room was then. */
+	readonly turn?: Turn;
 	/** The repository it is for, for a repository-scoped integration: chosen when it is made. */
 	readonly repository?: string;
 	readonly jobId?: number;
@@ -329,7 +355,7 @@ export interface StoredGithubRunnerMachine {
 	 * check before its copies are committed, once.
 	 */
 	readonly commit?: { readonly runId: number; readonly repository: string; readonly done?: boolean };
-	/** Ending: since when, why, whether its runner is gone from GitHub, and whether the pool keeps its backoff. */
+	/** Ending: since when, why, and whether its runner is gone from GitHub. */
 	readonly endingAt?: number;
 	readonly endReason?: string;
 	/**
@@ -339,7 +365,6 @@ export interface StoredGithubRunnerMachine {
 	readonly endFailures?: number;
 	readonly endRetryAt?: number;
 	readonly unregistered?: boolean;
-	readonly keepBackoff?: boolean;
 	readonly expiresAt: number;
 	readonly updatedAt: number;
 }
@@ -413,6 +438,12 @@ export interface GithubRunnersOptions {
 	 * pool goes.
 	 */
 	readonly place?: (record: StoredGithubRunners) => Promise<StoredGithubRunners>;
+	/**
+	 * Of a sign of room (`freed`), asked only when an integration may be waiting for it: the host's labels, and whether
+	 * what a sandbox gave back counts there at once (vCPUs under a pool's cap) or once its host has reported (memory).
+	 * Undefined for a host that takes no sandboxes now.
+	 */
+	readonly roomAt: (sign: RoomSign) => Promise<HostRoom | undefined>;
 	/** This gateway's name in leases. Default a random one per process. */
 	readonly gatewayId?: string;
 	/**
@@ -422,12 +453,33 @@ export interface GithubRunnersOptions {
 	readonly background?: (work: Promise<unknown>) => void;
 }
 
+/** A sign of room: a sandbox left a host, or (`many`) a host connected or was undrained. */
+export interface RoomSign {
+	readonly hostId: string;
+	readonly poolId?: string;
+	/** The sandbox's account, whose limit it no longer counts against. */
+	readonly accountId?: string;
+	readonly many?: boolean;
+}
+
+export interface HostRoom {
+	readonly labels: { readonly [key: string]: string };
+	readonly counted: boolean;
+}
+
 export interface GithubRunners {
 	/**
 	 * Answers a webhook to `/github-runners/{id}/webhook`: checks its signature and records the job, then answers, with a
 	 * pass started (or joined) in the background (`serialPass`) and the deployment woken soon for another.
 	 */
 	receive(integrationId: string, request: Request): Promise<Response>;
+	/**
+	 * A sandbox made by `keyId` for an integration runs, or failed to start (`refused`: for want of room). A pass starts
+	 * at once, so the runner is registered, or no more are made that would be refused too.
+	 */
+	moved(integrationId: string, keyId: string, sandboxId: string, refused: boolean): void;
+	/** There may be room: told to the integrations waiting for it there, at the cost of one read of each that isn't. */
+	freed(sign: RoomSign): void;
 	/** One pass over every integration; answers when the next is due. */
 	tick(): Promise<number | undefined>;
 	/** The integration's view, with its pools' queues and runners (`status`). */
@@ -556,6 +608,21 @@ interface Lease {
 	readonly token: string;
 	/** The integration record as this pass last read or wrote it, for single-statement `expected` updates. */
 	record: StoredGithubRunners;
+	/** What the pass leaves on the record as it lets go of it, from what it is by then. */
+	leave?: (current: StoredGithubRunners) => StoredGithubRunners;
+	/** A sign of room came once the pass had judged whose turn it was: another pass is due now. */
+	signed?: boolean;
+}
+
+/** `record` with what waits at `key` as `change` makes it; undefined clears it. */
+function withWait(
+	record: StoredGithubRunners,
+	key: string,
+	change: (wait: StoredWait | undefined) => StoredWait | undefined,
+): StoredGithubRunners {
+	const { [key]: before, ...others } = record.backoff ?? {};
+	const after = change(before);
+	return after === before ? record : { ...record, backoff: after === undefined ? others : { ...others, [key]: after } };
 }
 
 /** Thrown when this gateway no longer holds an integration's lease: its pass stops before its next effect. */
@@ -638,19 +705,27 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	 * Each integration's passes on this gateway: the one running, and at most one waiting for it to finish. Every caller
 	 * while one waits joins it, as it starts after their work was recorded and so does it too (`serialPass`).
 	 */
-	const passing = new Map<string, { running: Promise<boolean>; queued?: Promise<boolean> }>();
+	const passing = new Map<string, { running: Promise<number>; queued?: Promise<number> }>();
 	/** Integrations whose reconcile with GitHub runs on this gateway now (`startReconcile`). */
 	const reconciling = new Set<string>();
 	/** When each integration last finished pruning expired ended jobs (`pruneEndedJobs`). */
 	const prunedJobsAt = new Map<string, number>();
 	/** When each integration last ran an orphan sandbox sweep (`sweepOrphans`). */
 	const sweptOrphansAt = new Map<string, number>();
+	/** Each integration as this gateway last read it, refreshed by every tick: whom a sign of room may concern. */
+	const seen = new Map<string, StoredGithubRunners>();
+	/** The sandboxes refused for want of room since each integration's pass on this gateway began. */
+	const refusals = new Map<string, Set<string>>();
+	/** Signs of room not recorded yet, and the integrations whose are being: each write takes all that came meanwhile. */
+	const signs = new Map<string, { readonly key: string; readonly sign: RoomSign }[]>();
+	const signing = new Set<string>();
 
 	function forgetCaches(integrationId: string): void {
 		apps.delete(integrationId);
 		webhookKeys.delete(integrationId);
 		prunedJobsAt.delete(integrationId);
 		sweptOrphansAt.delete(integrationId);
+		seen.delete(integrationId);
 	}
 
 	/** The integration's GitHub App, made again when its App or key changes. */
@@ -700,29 +775,42 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		if (lease !== undefined && updated !== undefined) lease.record = updated;
 	}
 
-	async function setBackoff(
-		integrationId: string,
+	/** Changes what waits at `key` of the integration's `backoff`, as it is now; `change` answering undefined clears it. */
+	async function setWait(
+		lease: Lease,
 		key: string,
-		reason: string | undefined,
-		lease?: Lease,
+		change: (wait: StoredWait | undefined) => StoredWait | undefined,
 	): Promise<void> {
-		if (reason === undefined && lease !== undefined && lease.record.backoff?.[key] === undefined) return;
 		const updated = await store.githubRunners
-			.update(
-				integrationId,
-				(current) => {
-					const backoff = { ...current.backoff };
-					if (reason === undefined) {
-						if (backoff[key] === undefined) return undefined;
-						delete backoff[key];
-					} else backoff[key] = { until: now() + CAPACITY_BACKOFF_MS, reason };
-					return { ...current, backoff };
-				},
-				lease?.record,
-			)
+			.update(lease.integrationId, (current) => withWait(current, key, change), lease.record)
 			.catch(() => undefined);
-		if (lease !== undefined && updated !== undefined) lease.record = updated;
+		if (updated !== undefined) lease.record = updated;
 	}
+
+	/** A runner was refused for want of room: the kinds that need as much of its hosts wait (`refused`). */
+	const noRoom = (
+		lease: Lease,
+		kind: RunnerPool,
+		made: { readonly turn?: Turn; readonly createdAt: number },
+		reason: string,
+		placementReason?: string,
+	) =>
+		setWait(lease, hostsKey(kind), (wait) => {
+			const why = { reason, account: placementReason === "account_limit" };
+			return refused(wait, kind, made.turn ?? { as: "free", round: 0 }, made.createdAt, why, now());
+		});
+
+	/**
+	 * A runner of `key` (`demandKey`) made at `madeAt` failed for a reason of its own: no more are made for it until its
+	 * wait is over, then one at a time until one takes a job. Runners made together count as one failure.
+	 */
+	const failed = (lease: Lease, key: string, madeAt: number, reason: string) =>
+		setWait(lease, key, (wait) => {
+			if (wait?.at !== undefined && madeAt <= wait.at) return wait;
+			const failures = (wait?.failures ?? 0) + 1;
+			const delay = Math.min(FAILED_RETRY_MAX_MS, FAILED_RETRY_FIRST_MS * 2 ** Math.min(failures - 1, 16));
+			return { until: now() + delay, reason, failures, at: now() };
+		});
 
 	/**
 	 * Marks a runner to end, once: all a webhook does. The pass that holds the integration's lease does the ending (`end`),
@@ -733,7 +821,6 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		machineId: string,
 		why: string,
 		extra: {
-			readonly keepBackoff?: boolean;
 			readonly tookJob?: boolean;
 			readonly unused?: boolean;
 			readonly commit?: StoredGithubRunnerMachine["commit"];
@@ -758,7 +845,6 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					state: "ending",
 					endingAt: t,
 					endReason: why,
-					...(extra.keepBackoff === true ? { keepBackoff: true } : {}),
 					...(extra.tookJob === true ? { tookJob: true } : {}),
 					...(extra.unused === true ? { unused: true } : {}),
 					...(extra.commit === undefined ? {} : { commit: extra.commit }),
@@ -780,7 +866,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		record: StoredGithubRunners,
 		observed: StoredGithubRunnerMachine,
 		why: string,
-		endOptions: { readonly keepBackoff?: boolean; readonly unused?: boolean; readonly principal?: KeyPrincipal } = {},
+		endOptions: { readonly unused?: boolean; readonly principal?: KeyPrincipal } = {},
 	): Promise<boolean> {
 		await hold(lease);
 		const t = now();
@@ -849,10 +935,6 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 		await hold(lease);
 		await store.githubRunnerMachines.delete(machine.id);
-		// A runner gone is room: its pool may try again at once, unless it went for want of room.
-		if (machine.keepBackoff !== true) {
-			await setBackoff(record.id, demandKey(record, machine.pool, machine.repository), undefined, lease);
-		}
 		return true;
 	}
 
@@ -966,13 +1048,20 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	): Promise<void> {
 		const scope = scopeOf(record, machine.repository);
 		const installationId = record.installationId;
+		const key = demandKey(record, machine.pool, machine.repository);
 		if (scope === undefined || installationId === undefined) {
+			await failed(lease, key, machine.createdAt, "no installation, runner group or repository to register it in");
 			await end(lease, record, machine, "no installation, runner group or repository to register it in", {
 				principal,
 			});
 			return;
 		}
-		await hold(lease);
+		// It runs, so there was room for it.
+		await hold(lease, (current) =>
+			withWait(current, hostsKey(pool), (wait) =>
+				wait === undefined || machine.turn === undefined ? wait : ran(wait, machine.turn),
+			),
+		);
 		const t = now();
 		const claimed = await store.githubRunnerMachines.update(
 			machine.id,
@@ -1032,6 +1121,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			);
 		} catch (error) {
 			if (error instanceof LeaseLost) throw error;
+			await failed(lease, key, machine.createdAt, `its registration failed: ${messageOf(error)}`);
 			await noteError(record, `registering runner ${machine.id}: ${messageOf(error)}`, lease);
 			const current = await store.githubRunnerMachines.get(machine.id);
 			if (current !== undefined) await end(lease, record, current, "its registration failed", { principal });
@@ -1042,15 +1132,18 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	 * Renews the lease this pass holds before an effect: only its own token's, still valid. One that lapsed, was taken
 	 * over (by another gateway, or by account cleanup on this one) or went with its integration ends the pass with
 	 * `LeaseLost`, and a new pass reads the queue again before it does anything. The token is the pass's own, handed to
-	 * every step, never looked up, so no other pass's lease can stand in for it.
+	 * every step, never looked up, so no other pass's lease can stand in for it. `change` is written with it.
 	 */
-	async function hold(lease: Lease): Promise<StoredGithubRunners> {
+	async function hold(
+		lease: Lease,
+		change: (current: StoredGithubRunners) => StoredGithubRunners = (current) => current,
+	): Promise<StoredGithubRunners> {
 		const t = now();
 		const held = await store.githubRunners.update(
 			lease.integrationId,
 			(current) =>
 				current.lease?.owner === lease.token && current.lease.until > t
-					? { ...current, lease: { owner: lease.token, until: t + LEASE_MS } }
+					? { ...change(current), lease: { owner: lease.token, until: t + LEASE_MS } }
 					: undefined,
 			lease.record,
 		);
@@ -1105,36 +1198,43 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	}
 
 	async function release(lease: Lease): Promise<void> {
-		await store.githubRunners
+		const released = await store.githubRunners
 			.update(
 				lease.integrationId,
 				(current) => {
 					if (current.lease?.owner !== lease.token) return undefined;
-					const { lease: _lease, ...rest } = current;
+					const { lease: _lease, ...rest } = lease.leave?.(current) ?? current;
 					return rest;
 				},
 				lease.record,
 			)
 			.catch(() => undefined);
+		if (released !== undefined) lease.record = released;
 	}
 
-	/** One pass over one integration, holding its lease; answers whether it wants the next pass soon. */
-	async function pass(integrationId: string): Promise<boolean> {
+	/** One pass over one integration, holding its lease; answers when it wants the next. */
+	async function pass(integrationId: string): Promise<number> {
 		const taken = await takeLease(integrationId);
 		// Another pass is under way: it does this one's work, and this one looks again soon.
-		if (taken === undefined) return (await store.githubRunners.get(integrationId)) !== undefined;
+		if (taken === undefined) {
+			return now() + ((await store.githubRunners.get(integrationId)) === undefined ? IDLE_TICK_MS : ACTIVE_TICK_MS);
+		}
+		seen.set(integrationId, taken.record);
+		refusals.set(integrationId, new Set());
 		try {
 			return await passHolding(taken.lease, taken.record);
 		} catch (error) {
 			if (!(error instanceof LeaseLost)) throw error;
 			log(`[github-runners] ${error.message}; its pass stopped`);
-			return true;
+			return now() + ACTIVE_TICK_MS;
 		} finally {
 			await release(taken.lease);
+			seen.set(integrationId, taken.lease.record);
+			if (taken.lease.signed === true) kick(integrationId);
 		}
 	}
 
-	async function passHolding(lease: Lease, taken: StoredGithubRunners): Promise<boolean> {
+	async function passHolding(lease: Lease, taken: StoredGithubRunners): Promise<number> {
 		// Its kinds with no pool (kept before kinds were in pools, or whose pool went) are put in one first, so their
 		// runners are made there.
 		const record = taken.retiringAt === undefined && options.place !== undefined ? await options.place(taken) : taken;
@@ -1150,14 +1250,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			}
 			// Always sweep orphans unconditionally with `minAgeMs = 0` before forgetting a retiring integration.
 			const orphansLeft = await sweepOrphans(lease, record, 0, remaining);
-			if (remaining.size > 0 || orphansLeft > 0) return true;
+			if (remaining.size > 0 || orphansLeft > 0) return now() + ACTIVE_TICK_MS;
 			await hold(lease);
 			for (const job of await store.githubRunnerJobs.list({ integrationId: record.id })) {
 				await store.githubRunnerJobs.delete(job.id);
 			}
 			await store.githubRunners.delete(record.id);
 			forgetCaches(record.id);
-			return false;
+			return now() + IDLE_TICK_MS;
 		}
 
 		const principal = await options.principalOf(record.keyId);
@@ -1199,6 +1299,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				prunedJobsAt.set(record.id, t);
 			}
 		}
+		activeJobs.sort((a, b) => a.queuedAt - b.queuedAt || a.jobId - b.jobId);
 		const queued = (key: string) =>
 			activeJobs.filter(
 				(job) =>
@@ -1210,7 +1311,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		const endWith = async (
 			machine: StoredGithubRunnerMachine,
 			why: string,
-			endOptions: { readonly keepBackoff?: boolean; readonly unused?: boolean } = {},
+			endOptions: { readonly unused?: boolean } = {},
 		) => {
 			const gone = await end(lease, lease.record, machine, why, {
 				...endOptions,
@@ -1219,6 +1320,9 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			recordStale = false;
 			return gone;
 		};
+
+		/** The hosts (`hostsKey`) runners are being started on, which may yet be refused there. */
+		const starting = new Set<string>();
 
 		// Runners: boot, register, time out, and notice ended jobs whose webhook never came.
 		for (const machine of machines) {
@@ -1247,8 +1351,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			}
 			if (machine.state === "registering") {
 				// A registration whose gateway died part-way: the runner may be on GitHub, which the end looks for by name.
-				if (t - (machine.claimedAt ?? t) > REGISTER_TIMEOUT_MS) await endWith(machine, "its registration stalled");
-				else active = true;
+				if (t - (machine.claimedAt ?? t) > REGISTER_TIMEOUT_MS) {
+					const key = demandKey(record, machine.pool, machine.repository);
+					await failed(lease, key, machine.createdAt, "its registration stalled");
+					await endWith(machine, "its registration stalled");
+				} else active = true;
 				continue;
 			}
 			if (machine.state === "booting") {
@@ -1260,6 +1367,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				} catch (error) {
 					// Not known to be gone: looked at again next pass.
 					log(`[github-runners] reading runner ${machine.id} failed: ${messageOf(error)}`);
+					starting.add(hostsKey(pool));
 					continue;
 				}
 				if (sandbox === undefined || sandbox.state === "deleted" || sandbox.state === "deleting") {
@@ -1268,20 +1376,17 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					await register(lease, lease.record, machine, principal, pool);
 					recordStale = false;
 				} else if (sandbox.state === "error") {
-					const reason = sandbox.placementReason;
-					const waiting = reason !== undefined && WAITING_REASONS.has(reason);
-					const key = demandKey(record, machine.pool, machine.repository);
-					if (waiting) await setBackoff(record.id, key, sandbox.reason ?? reason ?? "no room", lease);
-					else
-						await noteError(
-							record,
-							`runner ${machine.id} failed: ${sandbox.reason ?? "its sandbox is in error"}`,
-							lease,
-						);
-					await endWith(machine, waiting ? "no room" : "its sandbox failed", { keepBackoff: waiting });
+					const why = sandbox.reason ?? "its sandbox is in error";
+					const waiting = sandbox.placementReason !== undefined && WAITING_REASONS.has(sandbox.placementReason);
+					if (waiting) await noRoom(lease, pool, machine, why, sandbox.placementReason);
+					else {
+						await noteError(record, `runner ${machine.id} failed: ${why}`, lease);
+						await failed(lease, demandKey(record, machine.pool, machine.repository), machine.createdAt, why);
+					}
+					await endWith(machine, waiting ? "no room" : "its sandbox failed");
 				} else if (sandbox.state !== "starting" || t - machine.createdAt > BOOT_TIMEOUT_MS) {
 					await endWith(machine, sandbox.state === "starting" ? "boot timed out" : `its sandbox is ${sandbox.state}`);
-				}
+				} else starting.add(hostsKey(pool));
 				continue;
 			}
 			if (machine.state === "idle") {
@@ -1289,6 +1394,10 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				const dead = await deadRunner(principal, machine);
 				recordStale = true;
 				if (dead !== undefined) {
+					// One that starts only to end would be made again and again. (Or its job is done, and its webhooks are late.)
+					if (dead === COMMAND_ENDED) {
+						await failed(lease, demandKey(record, machine.pool, machine.repository), machine.createdAt, dead);
+					}
 					await endWith(machine, dead);
 					continue;
 				}
@@ -1357,55 +1466,124 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		let fresh: StoredGithubRunners | undefined = lease.record;
 		/** The runners this pass knows of, for the orphan sweep: those it listed, and those it makes. */
 		const known = new Set(machines.map((machine) => machine.id));
+		let live: StoredGithubRunnerMachine[] = machines;
+		/** What a kind that failed waits for (`failed`), until a runner of it made since has taken a job. */
+		const failureOf = (key: string): StoredWait | undefined => {
+			const wait = lease.record.backoff?.[key];
+			const works = live.some(
+				(machine) =>
+					machine.tookJob === true &&
+					(machine.busyAt ?? 0) > (wait?.at ?? 0) &&
+					demandKey(record, machine.pool, machine.repository) === key,
+			);
+			return works ? undefined : wait;
+		};
+		/** The kinds left with a job to make a runner for, and when the first of them may try again. */
+		let wanting: RunnerPool[] = [];
+		let retryAt = Number.POSITIVE_INFINITY;
 		if (hasQueued && principal !== undefined) {
 			if (recordStale) {
 				fresh = await store.githubRunners.get(record.id);
 				if (fresh !== undefined) lease.record = fresh;
 			}
-			if (fresh?.enabled && fresh.retiringAt === undefined) {
-				const activeRecord = fresh;
-				if (activeRecord.installationId !== undefined) {
-					// Read again, now this pass has ended, registered and waited on some: a webhook may have moved any of them since
-					// they were listed (a job given to one being ended, say), and each one not ending takes room in its pool.
-					const live = await store.githubRunnerMachines.list({ integrationId: activeRecord.id });
-					const keys = new Map<string, { readonly pool: RunnerPool; readonly repository: string | undefined }>();
-					for (const job of activeJobs) {
-						const pool = activeRecord.pools.find((candidate) => candidate.label === job.pool);
-						if (job.state !== "queued" || pool === undefined) continue;
-						const repository = activeRecord.scope === "repository" ? job.repository : undefined;
-						keys.set(demandKey(activeRecord, pool.label, repository), { pool, repository });
-					}
-					// The oldest queued job's key first, so a busy pool doesn't starve another of the account's room.
-					const order = [...keys].sort(([a], [b]) => (queued(a)[0]?.queuedAt ?? 0) - (queued(b)[0]?.queuedAt ?? 0));
-					for (const [key, { pool, repository }] of order) {
-						active = true;
-						const waiting = queued(key).length;
-						const ofKey = live.filter(
+			if (fresh?.enabled && fresh.retiringAt === undefined && fresh.installationId === undefined) active = true;
+			else if (fresh?.enabled && fresh.retiringAt === undefined) {
+				const { pools, scope } = fresh;
+				// Read again, now this pass has ended, registered and waited on some: a webhook may have moved any of them since
+				// they were listed (a job given to one being ended, say), and each one not ending takes room in its pool.
+				live = await store.githubRunnerMachines.list({ integrationId: record.id });
+				const demands = new Map<string, { readonly pool: RunnerPool; readonly repository: string | undefined }>();
+				for (const job of activeJobs) {
+					const pool = pools.find((candidate) => candidate.label === job.pool);
+					if (job.state !== "queued" || pool === undefined) continue;
+					const repository = scope === "repository" ? job.repository : undefined;
+					demands.set(demandKey(lease.record, pool.label, repository), { pool, repository });
+				}
+				const made = new Map<string, number>();
+				/** Those whose create was refused or failed: not tried again this pass, should their wait not be written. */
+				const gaveUp = new Set<string>();
+				const refusedNow = (pool: RunnerPool) =>
+					live.some(
+						({ id, poolConfig }) =>
+							poolConfig !== undefined &&
+							refusals.get(record.id)?.has(id) === true &&
+							hostsKey(poolConfig) === hostsKey(pool) &&
+							asLarge(pool, poolConfig),
+					);
+				/** Whose turn it is to have a runner: of those that may, the oldest job with none (`turnOf`). */
+				const next = () => {
+					wanting = [];
+					retryAt = Number.POSITIVE_INFINITY;
+					const turns: { key: string; turn: Turn; rank: number; since: number }[] = [];
+					for (const [key, { pool }] of demands) {
+						const mine = live.filter((machine) => machine.state !== "ending" && machine.pool === pool.label);
+						const supply = mine.filter(
 							(machine) =>
-								machine.state !== "ending" && demandKey(activeRecord, machine.pool, machine.repository) === key,
-						);
-						const ofPool = live.filter((machine) => machine.state !== "ending" && machine.pool === pool.label);
-						const supply = ofKey.filter(
-							(machine) => machine.state === "booting" || machine.state === "registering" || machine.state === "idle",
+								machine.state !== "busy" && demandKey(lease.record, machine.pool, machine.repository) === key,
 						).length;
-						const room = (pool.maxRunners ?? DEFAULT_MAX_RUNNERS) - ofPool.length;
-						const backoff = lease.record.backoff?.[key];
-						if (backoff !== undefined && backoff.until > t) continue;
-						// After waiting for room, one runner at a time probes for it.
-						const wanted = Math.min(waiting - supply, room, backoff === undefined ? CREATES_PER_PASS : 1);
-						for (let made = 0; made < wanted; made++) {
-							const runner = await makeRunner(lease, lease.record, pool, repository, principal);
-							if (runner === undefined) break;
-							// Counted at once, so the next key's room is the pool's room less this one.
-							live.push(runner);
-							known.add(runner.id);
+						if (supply > 0) active = true;
+						const job = queued(key)[supply];
+						if (job === undefined || mine.length >= (pool.maxRunners ?? DEFAULT_MAX_RUNNERS)) continue;
+						const own = failureOf(key);
+						if (own !== undefined && (own.until > now() || supply > 0)) {
+							if (supply === 0) retryAt = Math.min(retryAt, own.until);
+							continue;
 						}
+						wanting.push(pool);
+						// Refused a moment ago: the pass that hears of it comes next.
+						if ((made.get(key) ?? 0) >= CREATES_PER_PASS || refusedNow(pool)) {
+							active = true;
+							continue;
+						}
+						const may = turnOf(lease.record.backoff?.[hostsKey(pool)], pool, pools, now());
+						if ("until" in may) retryAt = Math.min(retryAt, may.until);
+						else if (gaveUp.has(key)) active = true;
+						else turns.push({ key, ...may, since: job.queuedAt });
 					}
-				} else {
-					active = true;
+					return turns.sort((a, b) => a.rank - b.rank || a.since - b.since)[0];
+				};
+				for (let first = next(); first !== undefined; first = next()) {
+					const demand = demands.get(first.key);
+					if (demand === undefined) break;
+					const runner = await makeRunner(lease, demand.pool, demand.repository, principal, first.turn);
+					if (runner === undefined) {
+						gaveUp.add(first.key);
+						continue;
+					}
+					// Counted at once, so the next one's room is the pool's room less this one.
+					live.push(runner);
+					known.add(runner.id);
+					starting.add(hostsKey(demand.pool));
+					made.set(first.key, (made.get(first.key) ?? 0) + 1);
 				}
 			}
 		}
+		// Waits nobody is waiting on go, so the next job is tried at once; and a sign no kind left can use is spent. A sign
+		// that came since the turns were judged is another pass's work, whichever gateway recorded it.
+		const judged = lease.record.backoff;
+		lease.leave = (current) => {
+			const backoff: { [key: string]: StoredWait } = {};
+			for (const [key, wait] of Object.entries(current.backoff ?? {})) {
+				if (wait.room === undefined) {
+					if (queued(key).length > 0 && failureOf(key) !== undefined) backoff[key] = wait;
+					continue;
+				}
+				const here = wanting.filter((kind) => hostsKey(kind) === key);
+				if (here.length === 0 && !starting.has(key)) continue;
+				const { room } = wait;
+				if (room.refused.length > 0 && room.round !== judged?.[key]?.room?.round) lease.signed = true;
+				const usable = room.signs.filter(({ round }) =>
+					here.some((kind) => !hadTurn(room, round, kind, current.pools)),
+				);
+				backoff[key] = starting.has(key) ? wait : { ...wait, room: { ...room, signs: usable } };
+			}
+			const { backoff: _backoff, making: _making, ...rest } = current;
+			return {
+				...rest,
+				...(Object.keys(backoff).length === 0 ? {} : { backoff }),
+				...(starting.size === 0 ? {} : { making: true }),
+			};
+		};
 
 		if (t - (sweptOrphansAt.get(record.id) ?? Number.NEGATIVE_INFINITY) >= ORPHAN_SWEEP_EVERY_MS) {
 			const left = await sweepOrphans(lease, lease.record, ORPHAN_MIN_AGE_MS, known, principal);
@@ -1413,7 +1591,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			sweptOrphansAt.set(record.id, left > 0 ? t - ORPHAN_SWEEP_EVERY_MS + IDLE_TICK_MS : t);
 		}
 		if (fresh !== undefined && principal !== undefined) await startReconcile(lease.record);
-		return active;
+		return Math.min(now() + (active ? ACTIVE_TICK_MS : IDLE_TICK_MS), Math.max(now(), retryAt));
 	}
 
 	/**
@@ -1733,7 +1911,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			if (sandbox.state !== "running") return `its sandbox is ${sandbox.state}`;
 			if (machine.commandId === undefined) return undefined;
 			const running = await options.sandboxes.commandRunning(principal, machine.id, machine.commandId);
-			return running === false ? "its runner's command ended" : undefined;
+			return running === false ? COMMAND_ENDED : undefined;
 		} catch (error) {
 			log(`[github-runners] reading runner ${machine.id} failed: ${messageOf(error)}`);
 			return undefined;
@@ -1763,18 +1941,20 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 	}
 
-	/** Makes one runner; undefined when there was no room (the key now backs off) or the create failed. */
+	/** Makes one runner, on its turn (`turnOf`); undefined when there was no room or the create failed (it now waits). */
 	async function makeRunner(
 		lease: Lease,
-		record: StoredGithubRunners,
 		pool: RunnerPool,
 		repository: string | undefined,
 		principal: KeyPrincipal,
+		turn: Turn,
 	): Promise<StoredGithubRunnerMachine | undefined> {
-		const held = await hold(lease);
-		if (!held.enabled || held.retiringAt !== undefined) return undefined;
 		const t = now();
-		const key = demandKey(record, pool.label, repository);
+		const record = await hold(lease, (current) => ({
+			...withWait(current, hostsKey(pool), (wait) => spent(wait, turn, t)),
+			making: true,
+		}));
+		if (!record.enabled || record.retiringAt !== undefined) return undefined;
 		let sandbox: { readonly id: string; readonly state: string };
 		try {
 			sandbox = await options.sandboxes.create(principal, {
@@ -1797,11 +1977,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		} catch (error) {
 			const reason = placementReasonOf(error);
 			if (
-				!(isKantelError(error) && (error.code === "exhausted" || (reason !== undefined && WAITING_REASONS.has(reason))))
+				isKantelError(error) &&
+				(error.code === "exhausted" || (reason !== undefined && WAITING_REASONS.has(reason)))
 			) {
+				await noRoom(lease, pool, { turn, createdAt: t }, messageOf(error), reason);
+			} else {
 				await noteError(record, `making a runner for ${pool.label}: ${messageOf(error)}`, lease);
+				await failed(lease, demandKey(record, pool.label, repository), t, messageOf(error));
 			}
-			await setBackoff(record.id, key, messageOf(error), lease);
 			return undefined;
 		}
 		const machine: StoredGithubRunnerMachine = {
@@ -1811,6 +1994,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			pool: pool.label,
 			poolConfig: pool,
 			state: "booting",
+			turn,
 			...(repository === undefined ? {} : { repository }),
 			createdAt: t,
 			expiresAt: t + (pool.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000,
@@ -2135,15 +2319,15 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	 * the rest. A queued pass reads the jobs and runners when it starts, after every caller's work was recorded, so it
 	 * does all of theirs: a burst of webhooks makes at most one pass running and one waiting, not one each.
 	 */
-	function serialPass(integrationId: string): Promise<boolean> {
+	function serialPass(integrationId: string): Promise<number> {
 		const slot = passing.get(integrationId);
 		if (slot === undefined) {
-			const fresh: { running: Promise<boolean>; queued?: Promise<boolean> } = { running: Promise.resolve(false) };
+			const fresh: { running: Promise<number>; queued?: Promise<number> } = { running: Promise.resolve(0) };
 			passing.set(integrationId, fresh);
 			return runIn(fresh, integrationId);
 		}
 		slot.queued ??= slot.running
-			.catch(() => false)
+			.catch(() => 0)
 			.then(() => {
 				slot.queued = undefined;
 				return runIn(slot, integrationId);
@@ -2152,7 +2336,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	}
 
 	/** Starts a pass as `slot`'s running one, and forgets the slot once it ends with none queued after it. */
-	function runIn(slot: { running: Promise<boolean>; queued?: Promise<boolean> }, integrationId: string) {
+	function runIn(slot: { running: Promise<number>; queued?: Promise<number> }, integrationId: string) {
 		const running = pass(integrationId);
 		slot.running = running;
 		const settle = () => {
@@ -2164,11 +2348,60 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		return running;
 	}
 
+	/** A pass in the background, for what no webhook tells of; the deployment is woken for the next, if that is soon. */
+	function kick(integrationId: string): void {
+		background(
+			serialPass(integrationId)
+				.then((due) => (due < now() + IDLE_TICK_MS ? options.wakeAt?.(due) : undefined))
+				.catch((error: unknown) => log(`[github-runners] ${integrationId}: a pass failed: ${messageOf(error)}`)),
+		);
+	}
+
+	/**
+	 * Records the signs of room that came for an integration, one write at a time, each taking all that came meanwhile:
+	 * only while it waits for room there, or has runners starting that may yet be refused. Then a pass uses them.
+	 */
+	async function recordSigns(integrationId: string): Promise<void> {
+		for (let batch = signs.get(integrationId); batch !== undefined; batch = signs.get(integrationId)) {
+			signs.delete(integrationId);
+			let dueAt = Number.POSITIVE_INFINITY;
+			const told = batch;
+			// Read first: most of the time nothing waits, and nothing more is read or written.
+			const latest = await store.githubRunners.get(integrationId);
+			if (latest === undefined || (latest.making !== true && !told.some(({ key }) => latest.backoff?.[key]))) continue;
+			const rooms = await Promise.all(told.map(({ sign }) => options.roomAt(sign)));
+			await store.githubRunners.update(
+				integrationId,
+				(current) => {
+					dueAt = Number.POSITIVE_INFINITY;
+					let next = current;
+					told.forEach(({ key, sign }, at) => {
+						const wait = current.backoff?.[key];
+						if (wait === undefined && current.making !== true) return;
+						const host = rooms[at];
+						const required: [string, string][] = JSON.parse(key)[1];
+						const here = host !== undefined && required.every(([name, value]) => host.labels[name] === value);
+						// An account at its limit has room for one more whichever host it left, and at once.
+						const account = wait?.room?.account === true && sign.many !== true;
+						if (!here && !account) return;
+						const counted = account || host?.counted === true;
+						next = withWait(next, key, (before) => signed(before, { many: sign.many === true, counted }, now()));
+						if (wait === undefined) return;
+						dueAt = Math.min(dueAt, ...(next.backoff?.[key]?.room?.signs.map(({ from }) => from) ?? []));
+					});
+					return next === current ? undefined : next;
+				},
+				latest,
+			);
+			if (dueAt <= now()) kick(integrationId);
+			else if (dueAt < Number.POSITIVE_INFINITY) await options.wakeAt?.(dueAt);
+		}
+	}
+
 	/** Ends every runner of an integration once, and forgets it when they have all gone. */
 	async function retireNow(integrationId: string): Promise<boolean> {
 		await serialPass(integrationId).catch((error: unknown) => {
 			log(`[github-runners] retiring ${integrationId}: ${messageOf(error)}`);
-			return true;
 		});
 		return (await store.githubRunners.get(integrationId)) === undefined;
 	}
@@ -2292,19 +2525,50 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			return answer(200, "ok");
 		},
 
+		moved(integrationId, keyId, sandboxId, refused) {
+			// Its label alone proves nothing: anyone who may write a sandbox may set it.
+			if (seen.get(integrationId)?.keyId !== keyId) return;
+			if (refused) refusals.get(integrationId)?.add(sandboxId);
+			kick(integrationId);
+		},
+
+		freed(sign) {
+			for (const record of seen.values()) {
+				const keys = new Set(
+					record.pools
+						.filter(
+							(kind) =>
+								kind.poolId === sign.poolId ||
+								(record.accountId === sign.accountId && record.backoff?.[hostsKey(kind)]?.room?.account === true),
+						)
+						.map(hostsKey),
+				);
+				if (keys.size === 0) continue;
+				signs.set(record.id, [...(signs.get(record.id) ?? []), ...[...keys].map((key) => ({ key, sign }))]);
+				if (signing.has(record.id)) continue;
+				signing.add(record.id);
+				background(
+					recordSigns(record.id)
+						.catch((error: unknown) => log(`[github-runners] ${record.id}: a sign of room: ${messageOf(error)}`))
+						.finally(() => signing.delete(record.id)),
+				);
+			}
+		},
+
 		async tick() {
-			let active = false;
-			let any = false;
-			for (const record of await store.githubRunners.list()) {
-				any = true;
+			const records = await store.githubRunners.list();
+			seen.clear();
+			for (const record of records) seen.set(record.id, record);
+			let due = now() + IDLE_TICK_MS;
+			for (const record of records) {
 				try {
-					if (await serialPass(record.id)) active = true;
+					due = Math.min(due, await serialPass(record.id));
 				} catch (error) {
 					await noteError(record, `a pass failed: ${messageOf(error)}`);
-					active = true;
+					due = Math.min(due, now() + ACTIVE_TICK_MS);
 				}
 			}
-			return any ? now() + (active ? ACTIVE_TICK_MS : IDLE_TICK_MS) : undefined;
+			return records.length > 0 ? due : undefined;
 		},
 
 		async view(record, webhookUrl, status) {
@@ -2319,9 +2583,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 								.filter((job) => job.state === "queued" && job.pool === pool.label)
 								.sort((a, b) => a.queuedAt - b.queuedAt);
 							const mine = machines.filter((machine) => machine.pool === pool.label);
-							const backoff = Object.entries(record.backoff ?? {}).find(
-								([key]) => key === pool.label || key.startsWith(`${pool.label} `),
-							)?.[1];
+							const hosts = record.backoff?.[hostsKey(pool)];
+							const backoff =
+								Object.entries(record.backoff ?? {}).find(
+									([key]) => key === pool.label || key.startsWith(`${pool.label} `),
+								)?.[1] ?? (held(hosts, pool, record.pools) ? hosts : undefined);
 							const oldest = queued[0];
 							return {
 								label: pool.label,
