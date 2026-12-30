@@ -426,6 +426,13 @@ describe("the dispatcher", () => {
 			for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve));
 		};
 		const { store, clock, sent, dispatcher } = await dispatcherWith([500, 200]);
+		/** Waits for the delivery's record: signing it is done off the main thread, in however many turns that takes. */
+		const recorded = async (attempts: number) => {
+			for (const end = Date.now() + 5000; Date.now() < end; await settled()) {
+				if ((await store.deliveries.list())[0]?.attempts === attempts) break;
+			}
+			await settled();
+		};
 		let reads = 0;
 		const { listDueDeliveries } = store;
 		Object.assign(store, {
@@ -443,12 +450,12 @@ describe("the dispatcher", () => {
 		expect(reads).toBe(0);
 
 		await dispatcher.enqueue(event);
-		await settled();
+		await recorded(1);
 		expect(sent).toHaveLength(1);
 		const retryIn = RETRY_DELAYS_MS[0] ?? 0;
 		clock.now += retryIn;
 		await vi.advanceTimersByTimeAsync(retryIn);
-		await settled();
+		await recorded(2);
 		expect(sent).toHaveLength(2);
 		expect((await store.deliveries.list())[0]).toMatchObject({ state: "delivered" });
 
