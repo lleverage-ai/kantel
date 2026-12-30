@@ -6,7 +6,8 @@ import { type DependencyList, useCallback, useEffect, useRef, useState } from "r
 export type Loaded<T> =
 	| { readonly status: "loading" }
 	| { readonly status: "error"; readonly error: unknown }
-	| { readonly status: "ready"; readonly value: T };
+	/** `partial`: read so far (`show`), with the rest on its way. */
+	| { readonly status: "ready"; readonly value: T; readonly partial?: true };
 
 export interface UseLoadOptions<T> {
 	/** Value already known when the hook mounts or `deps` change, avoiding a duplicate initial fetch. `reload()` still fetches. */
@@ -19,9 +20,12 @@ export interface UseLoadOptions<T> {
  * Reads `load()` when `deps` change and on `reload()`. A read that a newer one replaced, or that finishes after the
  * component unmounted, never touches the state. While a reload runs the last value stays on screen, and `pending`
  * says one is on its way, for a caller that polls and mustn't overtake it.
+ *
+ * A read that comes in parts passes `show` what it has so far, which shows until the whole does. Over a whole value
+ * already on screen it shows nothing: a reload never makes a list shorter for a moment.
  */
 export function useLoad<T>(
-	load: () => Promise<T>,
+	load: (show: (soFar: T) => void) => Promise<T>,
 	deps: DependencyList,
 	options?: UseLoadOptions<T>,
 ): { readonly state: Loaded<T>; readonly reload: () => void; readonly pending: boolean } {
@@ -55,7 +59,15 @@ export function useLoad<T>(
 		// A change of what is read shows the skeleton again; a reload of the same thing keeps the last value.
 		if (!reloading) setState({ status: "loading" });
 		setPending(true);
-		latest.current().then(
+		const show = (soFar: T) => {
+			if (!live) return;
+			setState((current) =>
+				current.status === "ready" && current.partial !== true
+					? current
+					: { status: "ready", value: soFar, partial: true },
+			);
+		};
+		latest.current(show).then(
 			(value) => {
 				if (!live) return;
 				setState({ status: "ready", value });

@@ -22,15 +22,16 @@ export class ChangeCounter {
 }
 
 /**
- * What the list does with a change's answer: shows it unless a later change came first, and reads the list again
- * either way (a new sandbox's placeholder apart), so an answer overtaken by another still ends with what's there now.
+ * What the list does with a change's answer, which is the sandbox as it is now: shows it, unless a later change came
+ * first. Then the order they were made in isn't known, so it reads the list again and ends with what's there now.
  */
 export function changeTaken(
 	changes: ChangeCounter,
 	id: string,
 	asked?: number,
 ): { readonly show: boolean; readonly reload: boolean } {
-	return { show: changes.take(id, asked), reload: !id.startsWith("pending_") };
+	const show = changes.take(id, asked);
+	return { show, reload: !show };
 }
 
 /** The ticked IDs still shown: one a search, a filter or a delete hides is dropped, not kept for when it's back. */

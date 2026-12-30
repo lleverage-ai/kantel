@@ -46,8 +46,8 @@ export interface FilesAt {
 
 /** What the browser reads, on demand. */
 export interface FilesSource {
-	/** A folder's entries, or a running sandbox's folder, which says when it has more than Kantel read. */
-	list(id: string, path: string): Promise<readonly SnapshotEntry[] | SandboxFolder>;
+	/** A folder's entries, and whether it has more than Kantel read. */
+	list(id: string, path: string): Promise<SandboxFolder>;
 	/** A part of a file. */
 	read(id: string, path: string, range: FileRange): Promise<FilePart>;
 	/** A link to download a file or folder (a tarball), or undefined where there is none. */
@@ -171,8 +171,6 @@ export function sortEntries(entries: readonly SnapshotEntry[]): SnapshotEntry[] 
 /** The folder above `path`; the root's is itself. */
 export const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
-const isFolder = (value: readonly SnapshotEntry[] | SandboxFolder): value is SandboxFolder => !Array.isArray(value);
-
 const join = (folder: string, name: string): string => (folder === "" ? name : `${folder}/${name}`);
 
 /** A primary click on a link the browser follows itself; any other is left to the browser (a new tab). */
@@ -220,8 +218,7 @@ export function SnapshotFiles({
 			throw error;
 		});
 	}, [source, snapshotId, path, readingStart]);
-	const folder: SandboxFolder | undefined =
-		state.status !== "ready" ? undefined : isFolder(state.value) ? state.value : { entries: state.value, more: false };
+	const folder = state.status === "ready" ? state.value : undefined;
 	const entries = folder === undefined ? undefined : sortEntries(folder.entries);
 	const openEntry =
 		at.file === undefined ? undefined : entries?.find((entry) => entry.kind === "file" && entry.name === at.file);

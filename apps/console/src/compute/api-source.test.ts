@@ -667,7 +667,7 @@ describe("sandboxes", () => {
 
 		await sdk.runCommand(made.id, { command: "echo fine" });
 		await sdk.runCommand(made.id, { command: "echo broken >&2; exit 2" });
-		const commands = await source.sandboxes.history(made.id);
+		const { items: commands } = await source.sandboxes.history(made.id);
 		const failed = commands.find((command) => command.exitCode !== undefined && command.exitCode !== 0);
 		const fine = commands.find((command) => command.exitCode === 0);
 		expect(fine?.output).toBeUndefined();
@@ -768,12 +768,14 @@ describe("snapshots", () => {
 
 		await source.sandboxes.stop(sandbox.id);
 		await api.service.idle();
-		const [taken, ...older] = await source.snapshots.history(sandbox.id);
+		const {
+			items: [taken, ...older],
+		} = await source.snapshots.history(sandbox.id);
 		expect(older).toEqual([]);
 		expect(taken).toMatchObject({ sandboxId: sandbox.id, reason: "stop" });
 		if (taken === undefined) throw new Error("No snapshot");
 
-		const entries = await source.snapshots.list(taken.id, "workspace/work");
+		const { entries } = await source.snapshots.list(taken.id, "workspace/work");
 		expect(entries.map((entry) => [entry.kind, entry.path])).toEqual([
 			["folder", "workspace/work/notes"],
 			["file", "workspace/work/readme.txt"],
@@ -803,7 +805,9 @@ describe("snapshots", () => {
 		await api.service.idle();
 		await source.sandboxes.stop(sandbox.id);
 		await api.service.idle();
-		const [taken] = await source.snapshots.history(sandbox.id);
+		const {
+			items: [taken],
+		} = await source.snapshots.history(sandbox.id);
 		if (taken === undefined) throw new Error("No snapshot");
 		expect(await source.snapshots.kindOf?.(taken.id)).toBe("isolate");
 		const gone = await source.snapshots.list(taken.id, "home/user/nowhere").catch((error: unknown) => error);
@@ -886,7 +890,7 @@ describe("webhooks", () => {
 
 		const sent = await source.webhooks.test(webhook.id);
 		expect(sent).toMatchObject({ event: "sandbox.created", ok: true, status: 204 });
-		expect((await source.webhooks.deliveries(webhook.id)).map((delivery) => delivery.id)).toContain(sent.id);
+		expect((await source.webhooks.deliveries(webhook.id)).items.map((delivery) => delivery.id)).toContain(sent.id);
 
 		await source.webhooks.remove(webhook.id);
 		expect(await source.webhooks.list(accountId)).toEqual([]);
@@ -1430,6 +1434,110 @@ describe("hosts", () => {
 		expect((await host(STUB_HOST_ID, newest)).points.every((point) => point.at > newest)).toBe(true);
 	});
 
+	it("reads every graph's usage in one call, and each alone from a gateway without it", async () => {
+		const { api, fetchApi } = setup({ accountHosts: true });
+		const paths: string[] = [];
+		const gateway =
+			(older: boolean): typeof fetch =>
+			async (input, init) => {
+				const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+				if (/usage/.test(pathname)) paths.push(pathname);
+				return older && /^\/v1\/(sandbox|host)-usage$/.test(pathname) ? notFound() : fetchApi(input, init);
+			};
+		const now = await open(gateway(false));
+		const accountId = await personalAccount(now);
+		const ids: string[] = [];
+		for (let at = 0; at < 3; at += 1) ids.push((await now.sandboxes.create({ accountId, kind: "microvm" })).id);
+		await api.service.idle();
+		const readAll = (source: ComputeSource) =>
+			Promise.all([
+				...ids.map((id) => source.sandboxes.usageSeries?.(id, 0)),
+				source.hosts?.usage?.(STUB_HOST_ID, Date.now() - 60_000),
+			]);
+
+		const together = await readAll(now);
+		expect(paths.sort()).toEqual(["/v1/host-usage", "/v1/sandbox-usage"]);
+		expect(together.every((series) => series !== undefined)).toBe(true);
+		await expect(now.sandboxes.usageSeries?.("sbx_gone", 0)).rejects.toThrow("no readings");
+
+		const older = await open(gateway(true));
+		paths.length = 0;
+		await readAll(older);
+		const alone = [...ids.map((id) => `/v1/sandboxes/${id}/usage`), `/v1/admin/hosts/${STUB_HOST_ID}/usage`];
+		expect(paths.sort()).toEqual(["/v1/host-usage", "/v1/sandbox-usage", ...alone].sort());
+		// Told once, it doesn't ask for them together again.
+		paths.length = 0;
+		await readAll(older);
+		expect(paths.sort()).toEqual(alone.sort());
+	});
+
+	it("asks once for the name of an environment that can't be read, however often its sandboxes are", async () => {
+		const { api, fetchApi } = setup();
+		let reads = 0;
+		const source = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			const response = await fetchApi(input, init);
+			if (url.pathname !== "/v1/environments" || (init?.method ?? "GET") !== "GET") return response;
+			reads += 1;
+			return Response.json({ items: [] });
+		});
+		const accountId = await personalAccount(source);
+		const environment = await source.environments?.create({ accountId, name: "web" });
+		const named = environment === undefined ? [] : [environment.id];
+		await source.sandboxes.create({ accountId, kind: "isolate", environmentIds: named });
+		await api.service.idle();
+		const fresh = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname !== "/v1/environments") return fetchApi(input, init);
+			reads += 1;
+			return Response.json({ items: [] });
+		});
+		reads = 0;
+		for (let at = 0; at < 3; at += 1) {
+			const [box] = await fresh.sandboxes.list(accountId);
+			expect(box?.environments).toEqual([{ id: named[0], name: named[0] }]);
+		}
+		expect(reads).toBe(1);
+	});
+
+	it("shows a list's pages as they come, past twenty of them, and a history's as they are asked for", async () => {
+		const { api, fetchApi } = setup();
+		const plain = await open(fetchApi);
+		const accountId = await personalAccount(plain);
+		const made = await plain.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		await sdk.runCommand(made.id, { command: "true" });
+		// Each list as one record a page, 25 pages of it.
+		let read = 0;
+		const paged: typeof fetch = async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (!/^\/v1\/(sandboxes|sandboxes\/[^/]+\/commands)$/.test(url.pathname)) return fetchApi(input, init);
+			read += 1;
+			const at = Number(url.searchParams.get("cursor") ?? 0);
+			url.searchParams.delete("cursor");
+			const { items } = (await (await fetchApi(url, init)).json()) as { items: { id: string }[] };
+			return Response.json({
+				items: items.slice(0, 1).map((item) => ({ ...item, id: `${item.id}_${at}` })),
+				...(at === 24 ? {} : { nextCursor: String(at + 1) }),
+			});
+		};
+		const source = await open(paged);
+		const shown: number[] = [];
+		expect(await source.sandboxes.list(accountId, (soFar) => shown.push(soFar.length))).toHaveLength(25);
+		expect(shown).toEqual(Array.from({ length: 24 }, (_, at) => at + 1));
+
+		read = 0;
+		let page = await source.sandboxes.history(made.id);
+		expect([page.items.length, read]).toEqual([1, 1]);
+		let pages = 1;
+		while (page.more !== undefined) {
+			page = await page.more();
+			pages += 1;
+		}
+		expect(pages).toBe(25);
+	});
+
 	it("reads a sandbox's metrics over an hour, a day or a week, leaving out what nothing measured", async () => {
 		const { api, fetchApi } = setup();
 		const source = await open(fetchApi);
@@ -1822,15 +1930,22 @@ describe("sticky disks", () => {
 		expect((await open(older)).stickyDisks).toBeUndefined();
 	});
 
-	it("makes one in a shared pool, refuses a name taken, names its versions' hosts and deletes it", async () => {
+	// A gateway's list has each disk's versions; one from before it did is asked for each disk.
+	it.each([
+		["the list", /^\/v1\/sticky-disks$/, 0],
+		["a read of each, from an older gateway", /^\/v1\/sticky-disks\/sdk_/, 1],
+	])("makes one in a shared pool, names its versions' hosts by %s, and deletes it", async (_, says, reads) => {
 		const { fetchApi } = setup({ stickyDisks: true });
-		// The API lists versions only once a sandbox commits, which the stub can't: a read of one gains two here, on the
-		// stub's host and on a host the caller can't see.
+		const asked: string[] = [];
+		// The API lists versions only once a sandbox commits, which the stub can't: a disk gains two here, on the stub's
+		// host and on a host the caller can't see.
 		const withVersions: typeof fetch = async (input, init) => {
 			const response = await fetchApi(input, init);
 			const request = input instanceof Request ? input : new Request(new URL(input, ORIGIN), init);
-			if (request.method !== "GET" || !/^\/v1\/sticky-disks\/sdk_/.test(new URL(request.url).pathname)) return response;
-			const disk = (await response.json()) as Record<string, unknown>;
+			const { pathname } = new URL(request.url);
+			if (request.method !== "GET" || !pathname.startsWith("/v1/sticky-disks")) return response;
+			if (pathname !== "/v1/sticky-disks") asked.push(pathname);
+			const answer = (await response.json()) as Record<string, unknown>;
 			const version = (id: string, hostId: string, allocatedBytes: number) => ({
 				id,
 				hostId,
@@ -1839,14 +1954,16 @@ describe("sticky disks", () => {
 				allocatedBytes,
 				createdAt: 1_000,
 			});
-			return new Response(
-				JSON.stringify({
-					...disk,
-					head: "sdv_2",
-					versions: [version("sdv_2", STUB_HOST_ID, 9_000), version("sdv_1", "hst_elsewhere", 8_000)],
-				}),
-				{ status: 200, headers: { "content-type": "application/json" } },
-			);
+			const view = ({ versions: _none, ...disk }: Record<string, unknown>) =>
+				says.test(pathname)
+					? {
+							...disk,
+							head: "sdv_2",
+							versions: [version("sdv_2", STUB_HOST_ID, 9_000), version("sdv_1", "hst_elsewhere", 8_000)],
+						}
+					: disk;
+			const items = answer.items as Record<string, unknown>[] | undefined;
+			return Response.json(items === undefined ? view(answer) : { items: items.map(view) });
 		};
 		const ada = await open(withVersions);
 		const disks = ada.stickyDisks;
@@ -1868,6 +1985,7 @@ describe("sticky disks", () => {
 			["hst_elsewhere", undefined, 8_000],
 		]);
 		expect(listed?.head).toBe("sdv_2");
+		expect(asked).toHaveLength(reads);
 
 		await disks.remove(made.id);
 		expect(await disks.list(accountId)).toEqual([]);

@@ -60,7 +60,8 @@ describe("liveSandboxes", () => {
 		expect(opened.map((stream) => stream.account)).toEqual(["acc_1", "acc_2"]);
 
 		opened[0]?.handlers.onFrames([hello, sandbox("sbx_1", "running")]);
-		expect(seen).toEqual(["a:all", "b:all", "a:sbx_1", "b:sbx_1"]);
+		// The first hello says nothing: whoever watches read as it began.
+		expect(seen).toEqual(["a:sbx_1", "b:sbx_1"]);
 
 		stopA();
 		stopA();

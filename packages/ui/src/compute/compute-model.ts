@@ -1030,6 +1030,12 @@ export interface SandboxProcess {
  */
 export type UsageRead = (id: string, since: number) => Promise<UsageSeries>;
 
+/** Part of a history, newest first: `more` reads the next part, and is absent from the last. */
+export interface HistoryPage<T> {
+	readonly items: readonly T[];
+	readonly more?: () => Promise<HistoryPage<T>>;
+}
+
 export interface SandboxesSource {
 	/**
 	 * What New sandbox's sliders may choose, from the hosts the account may use (with `hostId` that one host, with
@@ -1046,12 +1052,13 @@ export interface SandboxesSource {
 	 * shared ones. Absent, or none: no picker, and Kantel picks.
 	 */
 	hosts?(accountId: string): Promise<readonly HostChoice[]>;
-	list(accountId: string): Promise<readonly Sandbox[]>;
+	/** The account's sandboxes. `show` gets those read so far, where they come in parts. */
+	list(accountId: string, show?: (soFar: readonly Sandbox[]) => void): Promise<readonly Sandbox[]>;
 	/**
 	 * Follows the account's sandboxes live: `changed` with a sandbox's ID each time one changes state, whoever changed it
-	 * (the CLI, the API, an auto-stop), and `deleted` when it was deleted; with none each time the feed connects or
-	 * reconnects, when anything may have changed meanwhile. The pages read again on each. Answers a function that stops.
-	 * Absent: the pages read again only after their own changes and while a sandbox starts or stops.
+	 * (the CLI, the API, an auto-stop), and `deleted` when it was deleted; with none each time the feed reconnects, when
+	 * anything may have changed meanwhile. The pages read what changed again on each. Answers a function that stops.
+	 * Absent: the pages read again only while a sandbox starts or stops (`movingPollMs`).
 	 */
 	watch?(accountId: string, changed: (sandboxId?: string, deleted?: boolean) => void): () => void;
 	create(input: CreateSandboxInput): Promise<Sandbox>;
@@ -1090,7 +1097,8 @@ export interface SandboxesSource {
 	 * answers once. Absent: the page offers the CLI's command only.
 	 */
 	sshKey?(id: string, publicKey?: string): Promise<SandboxSshKey>;
-	history(id: string): Promise<readonly SandboxCommand[]>;
+	/** The commands run in it. */
+	history(id: string): Promise<HistoryPage<SandboxCommand>>;
 	/** One sandbox, for its page. */
 	get(id: string): Promise<Sandbox>;
 	/** Its environments, with what each loses to a later one, and attaching and detaching them. Absent: none offered. */
@@ -1290,14 +1298,15 @@ export interface SaveSnapshotOptions {
 }
 
 export interface SnapshotsSource {
-	saved(accountId: string): Promise<readonly SavedSnapshot[]>;
-	/** Each sandbox's history, newest first. */
-	history(sandboxId: string): Promise<readonly SandboxSnapshot[]>;
+	/** The account's saved snapshots. `show` gets those read so far, where they come in parts. */
+	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
+	/** Each sandbox's own snapshots. */
+	history(sandboxId: string): Promise<HistoryPage<SandboxSnapshot>>;
 	save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
 	removeSaved(id: string): Promise<void>;
 	removeSnapshot(id: string): Promise<void>;
 	/** A folder in a snapshot, saved or historical: folders first, then files, by name. */
-	list(snapshotId: string, path: string): Promise<readonly SnapshotEntry[]>;
+	list(snapshotId: string, path: string): Promise<SandboxFolder>;
 	/** A part of a file, read when it's opened. */
 	read(snapshotId: string, path: string, range: FileRange): Promise<FilePart>;
 	/** A link to download a file or folder (as a tarball), or undefined where there is none: no Download then. */
@@ -1979,7 +1988,7 @@ export interface WebhooksSource {
 	}): Promise<CreatedWebhook>;
 	update(id: string, change: Partial<Pick<Webhook, "url" | "description" | "events" | "enabled">>): Promise<Webhook>;
 	remove(id: string): Promise<void>;
-	deliveries(id: string): Promise<readonly WebhookDelivery[]>;
+	deliveries(id: string): Promise<HistoryPage<WebhookDelivery>>;
 	/** Sends a test event now. */
 	test(id: string): Promise<WebhookDelivery>;
 }
@@ -2446,6 +2455,13 @@ export const HOST_UNREACHABLE_STATUS: Status = "approval";
  * or a gateway read the sandbox before it had seen the change), so a wrong `hostUnreachable` lasts 15 seconds at most.
  */
 export const HOST_CHECK_POLL_MS = 15_000;
+
+/**
+ * How often a page reads again while a sandbox it shows is between states: a backstop to the live feed, which says when
+ * it gets there, or often where the source has none.
+ */
+export const movingPollMs = (source: Pick<SandboxesSource, "watch">): number =>
+	source.watch === undefined ? 1_000 : 5_000;
 
 /**
  * How long a page showing `sandboxes` waits before it reads them again: `movingMs` while any is between states, else

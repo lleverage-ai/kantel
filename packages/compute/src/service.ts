@@ -1792,6 +1792,8 @@ const LOSABLE: readonly computeSchema.SandboxState[] = [
 	"moving",
 	"error",
 ];
+/** How a read of one of several refuses what the caller may not see or is gone (`eachSeen`). */
+const UNSEEN: ReadonlySet<string> = new Set(["not_found", "forbidden"]);
 /** The states in which a sandbox has given back what it had of its host's memory and vCPUs. */
 const OFF_HOST: ReadonlySet<computeSchema.SandboxState> = new Set(["stopped", "paused", "error", "lost", "deleted"]);
 /** The scopes of the only calls a lost sandbox takes: reads of it, and its delete. Any other is refused (`sandboxLost`). */
@@ -3131,13 +3133,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		allocatedBytes: version.allocatedBytes,
 		createdAt: version.createdAt,
 	});
-	async function stickyDiskView(disk: StoredStickyDisk, withVersions: boolean): Promise<computeSchema.StickyDisk> {
-		const versions = withVersions
-			? (await store.stickyDiskVersions.list({ diskId: disk.id }))
-					.sort((a, b) => b.seq - a.seq)
-					.slice(0, STICKY_VERSIONS_LISTED)
-					.map(stickyVersionView)
-			: undefined;
+	/** A sticky disk as the API answers it, with the newest of `versions`, its own. */
+	function stickyDiskView(
+		disk: StoredStickyDisk,
+		versions: readonly StoredStickyDiskVersion[],
+	): computeSchema.StickyDisk {
 		return {
 			id: disk.id,
 			accountId: disk.accountId,
@@ -3145,7 +3145,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			...(disk.description === undefined ? {} : { description: disk.description }),
 			sizeGb: disk.sizeGb,
 			...(disk.head === undefined ? {} : { head: disk.head }),
-			...(versions === undefined ? {} : { versions }),
+			versions: [...versions]
+				.sort((a, b) => b.seq - a.seq)
+				.slice(0, STICKY_VERSIONS_LISTED)
+				.map(stickyVersionView),
 			...pooled(disk.poolId),
 			createdAt: disk.createdAt,
 			updatedAt: disk.updatedAt,
@@ -10972,23 +10975,24 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * the sandbox, at most once per `minGapMs`, added to its series as a host's tick would be. Never for a host that says
 	 * it sends them (`usage`), even while its ticks are late: they wait on the host while it can't reach the control plane
 	 * and come when it can, and a reading here, stamped later than they are, would keep them out of the series (it takes
-	 * only newer points). Nor when the hosts can't be read: the host may well be one that sends them.
+	 * only newer points). Nor when the hosts can't be read: the host may well be one that sends them. Answers whether it
+	 * closed a 5-minute mean, which is written in the sandbox's record.
 	 */
 	async function readUsage(
 		sandbox: StoredSandbox,
 		minGapMs: number,
 		hosts: () => Promise<readonly BackendHost[] | undefined> = hostsOnce(),
-	): Promise<void> {
-		if (sandbox.state !== "running" || hostReports(sandbox.hostId)) return;
+	): Promise<boolean> {
+		if (sandbox.state !== "running" || hostReports(sandbox.hostId)) return false;
 		const at = now();
-		if (at - (fallbackReadAt.get(sandbox.id) ?? Number.NEGATIVE_INFINITY) < minGapMs) return;
+		if (at - (fallbackReadAt.get(sandbox.id) ?? Number.NEGATIVE_INFINITY) < minGapMs) return false;
 		fallbackReadAt.set(sandbox.id, at);
 		const known = await hosts();
-		if (known === undefined) return;
+		if (known === undefined) return false;
 		const host = known.find((each) => each.id === sandbox.hostId);
-		if (host?.features?.includes(USAGE_FEATURE) === true) return;
+		if (host?.features?.includes(USAGE_FEATURE) === true) return false;
 		const reading = await backend.usage(sandbox.id).catch(() => undefined);
-		if (reading === undefined) return;
+		if (reading === undefined) return false;
 		const limit = sandbox.resources?.memoryMb === undefined ? {} : { memLimitBytes: sandbox.resources.memoryMb * MIB };
 		const closed = sandboxSeries.add(
 			sandbox.id,
@@ -10996,6 +11000,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			{ intervalMs: FALLBACK_INTERVAL_MS, ...limit },
 		);
 		if (closed !== undefined) await keepRollup(sandbox.id, closed);
+		return closed !== undefined;
 	}
 
 	/**
@@ -11015,6 +11020,56 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const last = sandbox.samples[sandbox.samples.length - 1];
 		if (partial === undefined || (last !== undefined && partial.at <= last.at)) return sandbox.samples;
 		return [...sandbox.samples, sampleOf(partial)];
+	}
+
+	/** A sandbox's readings after `since` as they came, and what they are out of: its memory and its disk. */
+	function readingsView(
+		sandbox: StoredSandbox,
+		since: number | undefined,
+	): Pick<computeSchema.SandboxReadings, "memLimitBytes" | "diskTotalBytes" | "series"> {
+		const { meta, points } = sandboxSeries.read(sandbox.id, since);
+		const { memoryMb, diskGb } = sandbox.resources ?? {};
+		const memLimit = meta?.memLimitBytes ?? (memoryMb === undefined ? undefined : memoryMb * MIB);
+		// The disk's size as its guest last counted it; else, where it has disk figures kept from before this process
+		// started, its size's.
+		const diskTotal =
+			meta?.diskTotalBytes ??
+			(diskGb !== undefined && withPartial(sandbox).some((sample) => sample.diskMb !== undefined)
+				? diskGb * 1024 * MIB
+				: undefined);
+		return {
+			...(memLimit === undefined ? {} : { memLimitBytes: Math.round(memLimit) }),
+			...(diskTotal === undefined ? {} : { diskTotalBytes: diskTotal }),
+			series: {
+				intervalMs: meta?.intervalMs ?? (hostReports(sandbox.hostId) ? USAGE_INTERVAL_MS : FALLBACK_INTERVAL_MS),
+				points: points.map((point) => ({
+					at: point.at,
+					cpu: point.cpu,
+					memUsedBytes: point.memUsedBytes,
+					...(point.noDisk === true ? {} : { diskUsedBytes: point.diskUsedBytes }),
+					...(point.ioPressure === undefined ? {} : { ioPressure: point.ioPressure }),
+					...(point.oomKills === undefined ? {} : { oomKills: point.oomKills }),
+					...(point.memPressureSome === undefined ? {} : { memPressureSome: point.memPressureSome }),
+					...(point.memPressureFull === undefined ? {} : { memPressureFull: point.memPressureFull }),
+				})),
+			},
+		};
+	}
+
+	/** `read` of each ID and its time, leaving out those the caller may not see and those that are gone. */
+	async function eachSeen<T>(
+		since: { readonly [id: string]: number },
+		read: (id: string, since: number) => Promise<T>,
+	): Promise<T[]> {
+		const items = await Promise.all(
+			Object.entries(since).map(([id, after]) =>
+				read(id, after).catch((error: unknown) => {
+					if (error instanceof KantelError && UNSEEN.has(error.code)) return undefined;
+					throw error;
+				}),
+			),
+		);
+		return items.filter((item) => item !== undefined);
 	}
 
 	/** A sandbox's peak with a 5-minute mean's highest readings in it: `peak` itself where they are no higher. */
@@ -12901,10 +12956,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}),
 
 		getSandboxUsage: async (principal, { params, query }) => {
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
 			await catchUpUsage();
-			await readUsage(sandbox, FALLBACK_READ_GAP_MS);
-			const current = await mustGetSandbox(sandbox.id);
+			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
+			// Its record moves only when the fallback's reading closed a 5-minute mean, which is kept in it.
+			const current = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;
 			const kept = withPartial(current);
 			const at = now();
 			const intervalMs = (query.intervalSeconds ?? 300) * 1000;
@@ -12930,17 +12985,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				});
 			}
 			const seconds = runningMs(current.runs, since, at) / 1000;
-			const series = sandboxSeries.read(current.id, query.since);
-			const memLimit =
-				series.meta?.memLimitBytes ??
-				(current.resources?.memoryMb === undefined ? undefined : current.resources.memoryMb * MIB);
-			// The disk's size as its guest last counted it; else, where it has disk figures kept from before this process
-			// started, its size's.
-			const diskTotal =
-				series.meta?.diskTotalBytes ??
-				(current.resources?.diskGb !== undefined && kept.some((sample) => sample.diskMb !== undefined)
-					? current.resources.diskGb * 1024 * MIB
-					: undefined);
 			return {
 				sandboxId: current.id,
 				intervalSeconds: intervalMs / 1000,
@@ -12950,24 +12994,23 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					cpuSeconds: round(seconds * meanCpu(current, since, at)),
 					cost: { currency: rates.currency, total: round(costOf(current, since, at)), ratePerHour: rate },
 				},
-				...(memLimit === undefined ? {} : { memLimitBytes: Math.round(memLimit) }),
-				...(diskTotal === undefined ? {} : { diskTotalBytes: diskTotal }),
 				...peakView(peakOf(current)),
-				series: {
-					intervalMs:
-						series.meta?.intervalMs ?? (hostReports(current.hostId) ? USAGE_INTERVAL_MS : FALLBACK_INTERVAL_MS),
-					points: series.points.map((point) => ({
-						at: point.at,
-						cpu: point.cpu,
-						memUsedBytes: point.memUsedBytes,
-						...(point.noDisk === true ? {} : { diskUsedBytes: point.diskUsedBytes }),
-						...(point.ioPressure === undefined ? {} : { ioPressure: point.ioPressure }),
-						...(point.oomKills === undefined ? {} : { oomKills: point.oomKills }),
-						...(point.memPressureSome === undefined ? {} : { memPressureSome: point.memPressureSome }),
-						...(point.memPressureFull === undefined ? {} : { memPressureFull: point.memPressureFull }),
-					})),
-				},
+				...readingsView(current, query.since),
 				...guestMemoryView(current.id),
+			};
+		},
+
+		listSandboxUsage: async (principal, { query }) => {
+			requireScope(principal, "sandboxes:read");
+			await catchUpUsage();
+			const hosts = hostsOnce();
+			return {
+				items: await eachSeen(query.since, async (id, since) => {
+					const { sandbox } = await sandboxFor(principal, id, "sandboxes:read");
+					// The fallback's reading runs a command in the sandbox: the next poll has it, so one slow sandbox holds up none.
+					keepGoing(readUsage(sandbox, FALLBACK_READ_GAP_MS, hosts));
+					return { sandboxId: sandbox.id, ...readingsView(sandbox, since) };
+				}),
 			};
 		},
 
@@ -14653,10 +14696,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireSticky();
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "account:read", role);
-			const disks = (await store.stickyDisks.list({ accountId: account.id })).filter(
-				(disk) => disk.deletedAt === undefined,
-			);
-			return { items: await Promise.all(disks.map((disk) => stickyDiskView(disk, false))) };
+			const [disks, versions] = await Promise.all([
+				store.stickyDisks.list({ accountId: account.id }),
+				store.stickyDiskVersions.list({ accountId: account.id }),
+			]);
+			return {
+				items: disks
+					.filter((disk) => disk.deletedAt === undefined)
+					.map((disk) =>
+						stickyDiskView(
+							disk,
+							versions.filter((version) => version.diskId === disk.id),
+						),
+					),
+			};
 		},
 
 		createStickyDisk: async (principal, { body, idempotencyKey }) => {
@@ -14685,14 +14738,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (!(await store.stickyDiskWrites.create(disk))) {
 					throw new KantelError("conflict", `The account has a sticky disk named ${body.name}`);
 				}
-				return stickyDiskView(disk, true);
+				return stickyDiskView(disk, []);
 			});
 		},
 
 		getStickyDisk: async (principal, { params }) => {
 			requireSticky();
 			const disk = await stickyDiskFor(principal, params.stickyDiskId, "account:read");
-			return stickyDiskView(disk, true);
+			return stickyDiskView(disk, await store.stickyDiskVersions.list({ diskId: disk.id }));
 		},
 
 		deleteStickyDisk: async (principal, { params }) => {
@@ -15200,6 +15253,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		getAccountHostUsage: async (principal, { params, query }) =>
 			hostUsage((await accountHostFor(principal, params.hostId, "account:read")).host.id, query.since),
+
+		listHostUsage: async (principal, { query }) => {
+			const anyHost = mayUse(principal, "hosts:admin", "member");
+			if (!anyHost) requireScope(principal, "account:read");
+			return {
+				items: await eachSeen(query.since, async (id, since) => {
+					const host = anyHost
+						? await hostFor(principal, id)
+						: (await accountHostFor(principal, id, "account:read")).host;
+					return hostUsage(host.id, since);
+				}),
+			};
+		},
 
 		updateAccountHost: async (principal, { params, body }) =>
 			changeHost((await accountHostFor(principal, params.hostId, "account:admin")).host, body),

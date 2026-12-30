@@ -1493,6 +1493,12 @@ A host's readings as they came, for a live graph: poll with `since` set to the l
 | `diskTotalBytes` | integer | yes | 0 until the host has sent a reading. (minimum 0) |
 | `points` | [HostUsagePoint](/api/reference/types/#hostusagepoint)[] | yes | Oldest first, at most the last hour; with `since`, only those after it. Empty for a host that doesn't send its readings yet (an older kantel-host). |
 
+### HostUsageList
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | [HostUsage](/api/reference/types/#hostusage)[] | yes |  |
+
 ### HostUsagePoint
 
 | Field | Type | Required | Description |
@@ -2144,6 +2150,21 @@ A protected variable as one sandbox has it: never its value.
 | `bindings` | [DestinationBinding](/api/reference/types/#destinationbinding)[] | yes |  |
 | `environmentId` | string | no | The environment whose value it takes. |
 
+### SandboxReadings
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sandboxId` | string | yes |  |
+| `memLimitBytes` | integer | no | As `SandboxUsage`'s. (minimum 0) |
+| `diskTotalBytes` | integer | no | As `SandboxUsage`'s. (minimum 0) |
+| `series` | [SandboxUsageSeries](/api/reference/types/#sandboxusageseries) | yes |  |
+
+### SandboxReadingsList
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | [SandboxReadings](/api/reference/types/#sandboxreadings)[] | yes |  |
+
 ### SandboxResources
 
 | Field | Type | Required | Description |
@@ -2508,7 +2529,7 @@ A named, versioned disk, attached to microVMs at a path. Each sandbox gets its o
 | `description` | string | no |  |
 | `sizeGb` | integer | yes | Each copy's size: what a sandbox can fill. |
 | `head` | string | no | The newest committed version; absent until one is. |
-| `versions` | [StickyDiskVersion](/api/reference/types/#stickydiskversion)[] | no | The newest 20, newest first, on a get. |
+| `versions` | [StickyDiskVersion](/api/reference/types/#stickydiskversion)[] | no | The newest 20, newest first; an older gateway has them only on a get. |
 | `poolId` | string | no | The pool it belongs to (`Pool`): the one its create named, else the pool of the first sandbox it was attached to. It is attached only to sandboxes in that pool. Absent until then. |
 | `createdAt` | integer | yes | Epoch milliseconds, UTC. |
 | `updatedAt` | integer | yes | Epoch milliseconds, UTC. |

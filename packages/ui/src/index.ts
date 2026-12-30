@@ -50,6 +50,7 @@ export type {
 	EnvironmentVariable,
 	FilePart,
 	FileRange,
+	HistoryPage,
 	HostChoice,
 	HostEvacuation,
 	HostEvacuationProgress,
@@ -97,6 +98,7 @@ export type {
 	TemplatesSource,
 	TemplateVersion,
 	UsageRange,
+	UsageRead,
 	UsageSeries,
 	WebhooksSource,
 } from "./compute/compute-model.ts";

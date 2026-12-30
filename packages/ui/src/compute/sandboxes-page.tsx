@@ -50,6 +50,7 @@ import {
 import { useLoad } from "../primitives/load.ts";
 import { CloseIcon, DesktopIcon, EllipsisIcon, PlayIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
+import { useOnScreen } from "../primitives/on-screen.ts";
 import { OrderedSelectField } from "../primitives/ordered-select.tsx";
 import { useShortcuts } from "../primitives/shortcuts.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
@@ -83,6 +84,7 @@ import {
 	memoryRangeFor,
 	memoryText,
 	microvmsAvailable,
+	movingPollMs,
 	onGrid,
 	type Pool,
 	presetOf,
@@ -263,7 +265,7 @@ export interface SandboxesPageProps {
 	readonly initialTicked?: readonly string[];
 	/** A fixed time, for stories. */
 	readonly now?: number;
-	/** How often the list is read again while a sandbox is starting or stopping, in milliseconds. Default 1000. */
+	/** How often the list is read again while a sandbox is starting or stopping. Default `movingPollMs`. */
 	readonly pollMs?: number;
 	/** Open New sandbox when the page opens, for a story or a `?new` link. */
 	readonly creating?: boolean;
@@ -338,7 +340,7 @@ export function SandboxesPage({
 	like: likeId,
 	initialTicked,
 	now: fixedNow,
-	pollMs = 1000,
+	pollMs = movingPollMs(source),
 	creating = false,
 	initialFilters,
 	metricsOf,
@@ -347,7 +349,10 @@ export function SandboxesPage({
 	ownHostHref,
 	firstRun,
 }: SandboxesPageProps) {
-	const { state, reload } = useLoad(() => source.list(account.id), [source, account.id]);
+	const { state, reload, pending } = useLoad<readonly Sandbox[]>(
+		(show) => source.list(account.id, show),
+		[source, account.id],
+	);
 	// The account's pools, only to name them in the Pool filter: without them it goes by ID.
 	const poolsRead = useLoad(() => source.pools?.(account.id) ?? Promise.resolve([]), [source, account.id]);
 	// Every host name the list has said, so a chosen host keeps its name once no sandbox is on it.
@@ -370,6 +375,7 @@ export function SandboxesPage({
 	const now = fixedNow ?? Date.now();
 
 	const listed = state.status === "ready" ? state.value : undefined;
+	const partial = state.status === "ready" && state.partial === true;
 	const sandboxes = useMemo(() => {
 		if (listed === undefined) return undefined;
 		const byId = new Map(listed.map((box) => [box.id, box]));
@@ -380,17 +386,15 @@ export function SandboxesPage({
 		return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 	}, [listed, local]);
 
-	// Read again while anything is between states, then forget what this page changed: the list has it now. And, less
-	// often, while any runs or has its host away: the backstop to the live feed's word of a host (`sandboxesPollMs`).
+	// Read again while anything is between states, and, less often, while any runs or has its host away: the backstop to
+	// the live feed (`sandboxesPollMs`). Then forget what this page changed: the list has it now.
 	const wait = sandboxes === undefined ? undefined : sandboxesPollMs(sandboxes, pollMs, fixedNow !== undefined);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next while something moves.
 	useEffect(() => {
-		if (wait === undefined) return;
+		if (wait === undefined || pending) return;
 		const timer = setTimeout(reload, wait);
 		return () => clearTimeout(timer);
-	}, [wait, reload, listed]);
-	// And at once when one changes elsewhere: the CLI, the API, an auto-stop, its host going or coming back.
-	useFollowSandboxes(source, account.id, reload);
+	}, [wait, pending, reload, listed]);
 	useEffect(() => {
 		if (listed === undefined) return;
 		setLocal((current) => {
@@ -400,24 +404,33 @@ export function SandboxesPage({
 				const read = listed.some((entry) => entry.id === id);
 				// A change is forgotten once a read has the sandbox (or, for a delete, no longer has it); a new one's
 				// placeholder stays until its create answers.
-				if (box === null ? !read : read) next.delete(id);
+				if (box === null ? !read && !partial : read) next.delete(id);
 			}
 			return next.size === current.size ? current : next;
 		});
-	}, [listed]);
+	}, [listed, partial]);
 
-	// What this page changed shows at once, and the list is read again behind it. A bulk stop's answer passes what it
-	// asked, so it doesn't undo a change (a delete) that came after it.
+	// What this page changed shows at once. A bulk stop's answer passes what it asked, so it doesn't undo a change (a
+	// delete) that came after it.
 	const changes = useRef(new ChangeCounter()).current;
 	const change = useCallback(
 		(box: Sandbox | null, id: string, asked?: number) => {
-			// An answer overtaken by a later change isn't shown, but the list is still read again, so it catches up.
 			const taken = changeTaken(changes, id, asked);
 			if (taken.show) setLocal((current) => new Map(current).set(id, box));
 			if (taken.reload) reload();
 		},
 		[reload, changes],
 	);
+	// One that changed elsewhere (the CLI, the API, an auto-stop, its host going or coming back) is read again by itself.
+	// Several at once, or any while the list is being read, are the list's to say.
+	useFollowSandboxes(source, account.id, (changed) => {
+		const [only, another] = changed ?? [];
+		if (only === undefined || another !== undefined || pending) return reload();
+		const [id, deleted] = only;
+		if (deleted) return change(null, id);
+		const asked = changes.ask(id);
+		source.get(id).then((box) => change(box.deleted === true ? null : box, id, asked), reload);
+	});
 
 	const openNew = (as?: Sandbox) => {
 		setLike(as);
@@ -428,10 +441,11 @@ export function SandboxesPage({
 	useEffect(() => {
 		if (listed === undefined || wantsLike.current === undefined) return;
 		const box = listed.find((each) => each.id === wantsLike.current);
+		if (box === undefined && partial) return;
 		wantsLike.current = undefined;
 		setLike(box);
 		setNewOpen(true);
-	}, [listed]);
+	}, [listed, partial]);
 	useShortcuts({
 		"/": () => searchRef.current?.focus(),
 		...(addHostHref === undefined ? { n: () => openNew() } : {}),
@@ -473,7 +487,6 @@ export function SandboxesPage({
 				next.delete(pendingId);
 				return next.set(made.id, made);
 			});
-			reload();
 		} catch (caught) {
 			change(null, pendingId);
 			setNotice({ level: "error", text: messageOf(caught, "Kantel couldn't create the sandbox. Try again.") });
@@ -601,6 +614,11 @@ export function SandboxesPage({
 					onNotice={setNotice}
 				/>
 			)}
+			{partial ? (
+				<p role="status" className="m-0 text-sm text-muted">
+					Loading more
+				</p>
+			) : null}
 			<NewSandboxDialog
 				// A form of its own for each sandbox it starts like, so nothing chosen for one is left in the next.
 				key={like?.id ?? ""}
@@ -1325,26 +1343,30 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 }
 
 /**
- * Its CPU, RAM, disk and IO over the last 10 minutes as one small chart, read again every few seconds while it runs;
- * a click opens its metrics. Without a live source it's its recent CPU as listed, which doesn't move. One that isn't
+ * Its CPU, RAM, disk and IO over the last 10 minutes as one small chart, read again every few seconds while it runs
+ * and the row is in view; a click opens its metrics. Without a live source it's its recent CPU as listed, which doesn't move. One that isn't
  * running, or a row in error, is a faint flat line, still a way into its history.
  */
 function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 	const running = showsCpu(sandbox) && sandbox.state !== "error";
+	const [ref, shown] = useOnScreen<HTMLSpanElement>();
 	const live = useLiveUsage(running ? calls.source.usageSeries : undefined, sandbox.id, {
 		keepMs: ROW_USAGE_SPAN_MS,
+		shown,
 	});
 	if (sandbox.id.startsWith("pending_")) return null;
 	const { onMetrics } = calls;
 	return (
-		<UsageSparkline
-			name={sandbox.name}
-			series={seriesOf(live)}
-			fallback={live.status === "off" ? sandbox.usage : []}
-			loading={live.status === "loading"}
-			running={running}
-			{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
-		/>
+		<span ref={ref} className="inline-flex">
+			<UsageSparkline
+				name={sandbox.name}
+				series={seriesOf(live)}
+				fallback={live.status === "off" ? sandbox.usage : []}
+				loading={live.status === "loading"}
+				running={running}
+				{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
+			/>
+		</span>
 	);
 }
 

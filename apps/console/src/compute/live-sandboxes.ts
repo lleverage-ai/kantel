@@ -1,7 +1,8 @@
 // The console's live feed of sandboxes' changes (`GET /v1/events/live`, server-sent events), behind
 // `SandboxesSource.watch`. One stream per account however many pages watch it, opened while any does and closed when
-// the last stops. A dropped stream is opened again after a pause that grows while it keeps failing; each `hello` (the
-// first and every reconnection's) tells the watchers to read again, as the feed carries nothing from while it was closed.
+// the last stops. A dropped stream is opened again after a pause that grows while it keeps failing; its `hello` then tells
+// the watchers to read again, as the feed carries nothing from while it was closed. The first stream's says nothing: the
+// watchers read as they began, at the same moment.
 
 import type { KantelClient, LiveFrame, StreamHandle } from "@kantel/api/sdk";
 
@@ -32,6 +33,8 @@ interface Feed {
 	timer?: unknown;
 	/** Failed attempts in a row. */
 	failures: number;
+	/** A stream of it has closed, so what changed until the next opened is missed. */
+	missed: boolean;
 }
 
 export function liveSandboxes(
@@ -57,13 +60,14 @@ export function liveSandboxes(
 						if (frame.type === "hello") {
 							opened = true;
 							feed.failures = 0;
-							tell(feed);
+							if (feed.missed) tell(feed);
 						} else if (frame.type === "sandbox") tell(feed, frame.sandboxId, frame.state === "deleted");
 					}
 				},
 				onClose() {
 					if (feeds.get(accountId) !== feed || feed.handle !== handle) return;
 					feed.handle = undefined;
+					feed.missed = true;
 					const wait = opened ? AFTER_END_MS : (retry[Math.min(feed.failures, retry.length - 1)] ?? AFTER_END_MS);
 					if (!opened) feed.failures += 1;
 					feed.timer = later(() => {
@@ -81,7 +85,7 @@ export function liveSandboxes(
 		watch(accountId, changed) {
 			let feed = feeds.get(accountId);
 			if (feed === undefined) {
-				feed = { watchers: new Set(), failures: 0 };
+				feed = { watchers: new Set(), failures: 0, missed: false };
 				feeds.set(accountId, feed);
 				feed.watchers.add(changed);
 				open(accountId, feed);

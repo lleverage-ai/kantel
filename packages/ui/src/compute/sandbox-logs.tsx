@@ -2,18 +2,19 @@
 // snapshots taken, stopped). A failed command opens in place with the end of its output. A table on a wide screen,
 // rows on a phone. Follow reads the commands again every few seconds while it runs.
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CopyButton, SegmentedControl } from "../primitives/controls.tsx";
 import { duration } from "../primitives/format.ts";
-import { useLoad, useReloadOn } from "../primitives/load.ts";
+import { useReloadOn } from "../primitives/load.ts";
 import { EventIcon } from "../primitives/lucide.tsx";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
-import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot } from "./compute-model.ts";
+import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
+import { ShowMore, useHistory } from "./history.tsx";
 import { CodeWell, messageOf, table, tableFrame } from "./parts.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
@@ -34,12 +35,13 @@ const FOLLOW_MS = 5000;
 
 /**
  * The timeline, newest first: the commands, the sandbox being made (from its environment, or forked), and each
- * snapshot in its history, a stop's as Stopped.
+ * snapshot in its history, a stop's as Stopped. Nothing from before `from`, where one of the two isn't read yet.
  */
 export function sandboxTimeline(
 	sandbox: Pick<Sandbox, "id" | "createdAt" | "createdBy" | "forkedFrom">,
 	commands: readonly SandboxCommand[],
 	snapshots: readonly SandboxSnapshot[],
+	from = 0,
 ): readonly LogEntry[] {
 	// Its environments aren't named: an attach or a detach changes them after it's made, and Overview lists them.
 	const made = sandbox.forkedFrom !== undefined ? `Forked from ${sandbox.forkedFrom}` : "Created";
@@ -54,7 +56,7 @@ export function sandboxTimeline(
 			by: "Kantel",
 		})),
 	];
-	return entries.sort((a, b) => b.at - a.at);
+	return entries.filter((entry) => entry.at >= from).sort((a, b) => b.at - a.at);
 }
 
 const shownIn = (entry: LogEntry, filter: LogFilter): boolean =>
@@ -83,15 +85,18 @@ export function SandboxLogs({
 	narrow = false,
 }: {
 	source: Pick<SandboxesSource, "history">;
-	snapshots: { history(sandboxId: string): Promise<readonly SandboxSnapshot[]> };
+	snapshots: Pick<SnapshotsSource, "history">;
 	sandbox: Sandbox;
 	now: number;
 	narrow?: boolean;
 }) {
-	const { state, reload, pending } = useLoad(
-		() => Promise.all([source.history(sandbox.id), snapshots.history(sandbox.id)]),
-		[source, snapshots, sandbox.id],
-	);
+	const ran = useHistory(() => source.history(sandbox.id), [source, sandbox.id]);
+	const taken = useHistory(() => snapshots.history(sandbox.id), [snapshots, sandbox.id]);
+	const reload = useCallback(() => {
+		ran.reload();
+		taken.reload();
+	}, [ran.reload, taken.reload]);
+	const pending = ran.pending || taken.pending;
 	const [filter, setFilter] = useState<LogFilter>("all");
 	const [follow, setFollow] = useState(false);
 	// Failed commands opened by the person; the newest failure starts open.
@@ -100,14 +105,15 @@ export function SandboxLogs({
 	// The next read is asked for only once none is on its way (Follow's own, a snapshot's, Try again's), so a slow one
 	// isn't overtaken and only one runs. A read starting clears a wait already set.
 	useEffect(() => {
-		if (!following || pending || state.status !== "ready") return;
+		if (!following || pending) return;
 		const timer = setTimeout(reload, FOLLOW_MS);
 		return () => clearTimeout(timer);
-	}, [following, pending, state, reload]);
+	}, [following, pending, reload]);
 	// A stop (or a save) adds a snapshot, and its event, after Follow has ended: read again when it does.
 	useReloadOn(sandbox.snapshot?.id, reload);
 
-	if (state.status === "error") {
+	const unread = ran.state.status === "error" ? ran.state : taken.state.status === "error" ? taken.state : undefined;
+	if (unread !== undefined) {
 		return (
 			<Notice
 				level="error"
@@ -117,13 +123,28 @@ export function SandboxLogs({
 					</Button>
 				}
 			>
-				{messageOf(state.error, `Kantel couldn't read ${sandbox.name}'s logs.`)}
+				{messageOf(unread.error, `Kantel couldn't read ${sandbox.name}'s logs.`)}
 			</Notice>
 		);
 	}
-	if (state.status === "loading") return <Skeleton lines={5} />;
-	const [commands, history] = state.value;
-	const timeline = sandboxTimeline(sandbox, commands, history);
+	if (ran.state.status !== "ready" || taken.state.status !== "ready") return <Skeleton lines={5} />;
+	const commands = ran.state.value;
+	const history = taken.state.value;
+	// Each is read back to a time of its own: before the later of them, one's entries would show without the other's.
+	const from = Math.max(
+		ran.more === undefined ? 0 : (commands.at(-1)?.startedAt ?? 0),
+		taken.more === undefined ? 0 : (history.at(-1)?.takenAt ?? 0),
+	);
+	const more =
+		ran.more === undefined && taken.more === undefined
+			? {}
+			: {
+					more: () => {
+						if (ran.more !== undefined && (commands.at(-1)?.startedAt ?? 0) >= from) ran.more();
+						if (taken.more !== undefined && (history.at(-1)?.takenAt ?? 0) >= from) taken.more();
+					},
+				};
+	const timeline = sandboxTimeline(sandbox, commands, history, from);
 	const entries = timeline.filter((entry) => shownIn(entry, filter));
 	const open =
 		opened ??
@@ -284,6 +305,7 @@ export function SandboxLogs({
 					</table>
 				</SideScroll>
 			)}
+			<ShowMore of={{ ...more, reading: ran.reading || taken.reading, failed: ran.failed ?? taken.failed }} />
 		</div>
 	);
 }

@@ -98,13 +98,13 @@ describe("where the browser may go", () => {
 		expect(await source.snapshots.kindOf?.(saved.id)).toBe("isolate");
 		const root = filesRoot(await source.snapshots.kindOf?.(saved.id));
 		const top = await source.snapshots.list(saved.id, folderIn(root, undefined));
-		expect(top.map((entry) => entry.path)).toContain("workspace/src");
+		expect(top.entries.map((entry) => entry.path)).toContain("workspace/src");
 		await expect(source.snapshots.list(saved.id, "")).rejects.toBeInstanceOf(FilesRefusedError);
 		// A microVM's snapshot opens at /home/user.
 		const vm = SAVED.find((entry) => entry.kind === "microvm");
 		if (vm === undefined) throw new Error("No microVM snapshot");
 		const home = await source.snapshots.list(vm.id, folderIn(filesRoot(vm.kind), undefined));
-		expect(home.map((entry) => entry.name)).toContain("notes.md");
+		expect(home.entries.map((entry) => entry.name)).toContain("notes.md");
 		// And a running isolate's files the same.
 		const live = source.sandboxes.files;
 		if (live === undefined) throw new Error("No files");

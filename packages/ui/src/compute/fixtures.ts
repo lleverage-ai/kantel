@@ -2837,9 +2837,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				gate(() => {
 					const box = find(sandboxes, id, "sandbox");
 					// Commands ran only in a sandbox that has been up: one starting for the first time has none yet.
-					return box.state === "starting" && box.snapshot === undefined
-						? []
-						: COMMANDS.map((command) => moved(command, ["startedAt"]));
+					return {
+						items:
+							box.state === "starting" && box.snapshot === undefined
+								? []
+								: COMMANDS.map((command) => moved(command, ["startedAt"])),
+					};
 				}),
 			get: (id) => gate(() => find(sandboxes, id, "sandbox")),
 			environments: {
@@ -2961,7 +2964,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						.filter((entry) => entry.accountId === accountId)
 						.sort((a, b) => b.createdAt - a.createdAt),
 				),
-			history: (sandboxId) => gate(() => [...(history.get(sandboxId) ?? [])]),
+			history: (sandboxId) => gate(() => ({ items: [...(history.get(sandboxId) ?? [])] })),
 			save: (sandboxId, name, options) =>
 				gate(() => {
 					const box = find(sandboxes, sandboxId, "sandbox");
@@ -3000,7 +3003,10 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					}
 				}),
 			list: (snapshotId, path) =>
-				gate(() => sampleFolder(snapshotKind(snapshotId), path).map((entry) => moved(entry, ["modifiedAt"]))),
+				gate(() => ({
+					entries: sampleFolder(snapshotKind(snapshotId), path).map((entry) => moved(entry, ["modifiedAt"])),
+					more: false,
+				})),
 			kindOf: (snapshotId) => gate(() => snapshotKind(snapshotId) ?? "microvm"),
 			// One saved here is on the sandbox's host alone until a copy is asked for.
 			hosts: (snapshotId) =>
@@ -3290,7 +3296,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				gate(() => {
 					webhooks.delete(id);
 				}),
-			deliveries: (id) => gate(() => deliveries.get(id) ?? []),
+			deliveries: (id) => gate(() => ({ items: deliveries.get(id) ?? [] })),
 			test: (id) =>
 				gate(() => {
 					const hook = find(webhooks, id, "webhook");

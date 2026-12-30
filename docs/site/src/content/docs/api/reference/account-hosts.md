@@ -131,6 +131,24 @@ Its CPU, memory and disk as it reported them, every 5 seconds over the last hour
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
 
+## Get several hosts' usage
+
+`GET /v1/host-usage` (SDK method `listHostUsage`)
+
+`getAccountHostUsage` for each host named, in one call; for a super-admin (scope `hosts:admin`), any host. One the caller may not see is left out. A key needs `account:read`.
+
+**Query parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `since` | Record&lt;string, integer&gt; | yes | Each host to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100. |
+
+**Answers**
+
+- `200`: [HostUsageList](/api/reference/types/#hostusagelist) (`application/json`). The hosts' readings.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
 ## Update the agent of one of an account's hosts
 
 `POST /v1/hosts/{hostId}/update` (SDK method `updateAccountHostAgent`)

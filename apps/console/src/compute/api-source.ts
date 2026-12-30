@@ -80,6 +80,7 @@ import type {
 	EnvironmentsSource,
 	FilePart,
 	FileRange,
+	HistoryPage,
 	HostChoice,
 	HostingMode,
 	HostsSource,
@@ -127,12 +128,12 @@ type UiSandboxSize = UiSandbox["size"];
 type UiSandboxState = UiSandbox["state"];
 type UiSandboxMove = NonNullable<UiSandbox["move"]>;
 type UiMoveTarget = Awaited<ReturnType<NonNullable<SandboxesSource["moveTargets"]>>>[number];
-type UiCommand = Awaited<ReturnType<SandboxesSource["history"]>>[number];
+type UiCommand = Awaited<ReturnType<SandboxesSource["history"]>>["items"][number];
 type UiPort = Awaited<ReturnType<NonNullable<SandboxesSource["ports"]>>>[number];
-type UiSandboxSnapshot = Awaited<ReturnType<SnapshotsSource["history"]>>[number];
+type UiSandboxSnapshot = Awaited<ReturnType<SnapshotsSource["history"]>>["items"][number];
 type UiSnapshotReason = UiSandboxSnapshot["reason"];
 type UiSavedSnapshot = Awaited<ReturnType<SnapshotsSource["saved"]>>[number];
-type UiSnapshotEntry = Awaited<ReturnType<SnapshotsSource["list"]>>[number];
+type UiSnapshotEntry = Awaited<ReturnType<SnapshotsSource["list"]>>["entries"][number];
 type UiApiKey = Awaited<ReturnType<ApiKeysSource["list"]>>[number];
 type UiProxySettings = Awaited<ReturnType<ProxySource["get"]>>;
 type UiProxyChange = Parameters<ProxySource["update"]>[1];
@@ -258,6 +259,8 @@ interface Context {
 	 * UI shows the name and the bucket where it knows them. Every bucket source the console reads goes in.
 	 */
 	readonly bucketSources: Map<string, { readonly name: string; readonly bucket: string }>;
+	/** Environments and bucket sources that reading them didn't name (gone, or not this caller's to list), by ID. */
+	readonly unnamed: Set<string>;
 	/** The sandboxes' live changes, one stream per account (live-sandboxes.ts). */
 	readonly live: LiveSandboxes;
 }
@@ -265,7 +268,7 @@ interface Context {
 // ---------------------------------------------------------------------------------------------------------------------
 // Shared
 
-/** The most pages a list follows before it stops: 20 of the API's default 50 is 1000 records. */
+/** The most pages a folder's listing follows before it stops, saying so: 20 of the API's default 50 is 1000 entries. */
 const MAX_PAGES = 20;
 
 /**
@@ -274,17 +277,32 @@ const MAX_PAGES = 20;
  */
 const LIST_PAGE = 500;
 
-/** Every page of a list, following `nextCursor` up to `MAX_PAGES` pages. */
-async function allPages<T>(
-	read: (cursor: string | undefined) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>,
-): Promise<T[]> {
-	return (await firstPages(read)).items;
+/** Reads one page of a list: the one at `cursor`, or the first. */
+type ReadPage<T> = (cursor?: string) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>;
+
+/** Every page of a list, `show` getting what there is so far after each but the last. */
+async function allPages<T>(read: ReadPage<T>, show?: (soFar: readonly T[]) => void): Promise<readonly T[]> {
+	let page = await read();
+	let items = page.items;
+	while (page.nextCursor !== undefined) {
+		show?.(items);
+		page = await read(page.nextCursor);
+		items = [...items, ...page.items];
+	}
+	return items;
 }
 
-/** As `allPages`, saying whether the list went on past `MAX_PAGES`, for a view that should say it's cut off. */
-async function firstPages<T>(
-	read: (cursor: string | undefined) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>,
-): Promise<{ items: T[]; more: boolean }> {
+/** One page of a history, as the UI has it, with the next to read when it's asked for. */
+async function historyPage<T, U>(read: ReadPage<T>, view: (item: T) => U, cursor?: string): Promise<HistoryPage<U>> {
+	const { items, nextCursor } = await read(cursor);
+	return {
+		items: items.map(view),
+		...(nextCursor === undefined ? {} : { more: () => historyPage(read, view, nextCursor) }),
+	};
+}
+
+/** A folder's first pages, up to `MAX_PAGES`, and whether it goes on past them. */
+async function firstPages<T>(read: ReadPage<T>): Promise<{ items: T[]; more: boolean }> {
 	const items: T[] = [];
 	let cursor: string | undefined;
 	for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -451,25 +469,40 @@ function environmentRefsOf(sandbox: Sandbox, context: Context): { readonly envir
 }
 
 /**
- * Reads the account's environments' names when a sandbox names an environment the console hasn't read. The names are
- * only shown: a caller that can't list environments (a key without `account:read`) still gets its sandboxes.
+ * Reads the names of the environments and bucket sources these sandboxes name, where the console hasn't. They are only
+ * shown: a caller that can't list them (a key without `account:read`) still gets its sandboxes, with their IDs. Each is
+ * asked about once, so one that has gone, or can't be listed, doesn't have them read again with every sandbox read.
  */
-async function learnEnvironmentNames(
-	context: Context,
-	accountId: string,
-	sandboxes: readonly Sandbox[],
-): Promise<void> {
-	const unknown = sandboxes.some((sandbox) =>
-		environmentIdsOf(sandbox).some((id) => !context.environmentNames.has(id)),
-	);
-	if (!unknown) return;
-	try {
-		for (const environment of (await context.api.listEnvironments({ account: accountId })).items) {
-			context.environmentNames.set(environment.id, environment.name);
+async function learnNames(context: Context, accountId: string, sandboxes: readonly Sandbox[]): Promise<void> {
+	const { api, environmentNames, bucketSources, unnamed } = context;
+	const learn = async (ids: readonly string[], known: ReadonlyMap<string, unknown>, read: () => Promise<void>) => {
+		const unknown = ids.filter((id) => !known.has(id) && !unnamed.has(id));
+		if (unknown.length === 0) return;
+		try {
+			await read();
+		} catch (caught) {
+			// One that failed for now is asked again with the next read.
+			if (!isCode(caught, "forbidden")) return;
 		}
-	} catch {
-		// Shown without their environment's name.
-	}
+		for (const id of unknown) if (!known.has(id)) unnamed.add(id);
+	};
+	await Promise.all([
+		learn(sandboxes.flatMap(environmentIdsOf), environmentNames, async () => {
+			for (const { id, name } of (await api.listEnvironments({ account: accountId })).items)
+				environmentNames.set(id, name);
+		}),
+		learn(
+			sandboxes
+				.flatMap((sandbox) => sandbox.mounts ?? [])
+				.flatMap(({ source }) => (source.kind === "bundle" ? [] : [source.bucketSourceId])),
+			bucketSources,
+			async () => {
+				for (const { id, name, bucket } of (await api.listBucketSources({ account: accountId })).items) {
+					bucketSources.set(id, { name, bucket });
+				}
+			},
+		),
+	]);
 }
 
 /** An ISO time as epoch milliseconds; `fallback` (default 0) for one that doesn't parse. */
@@ -495,29 +528,6 @@ function baseOf(base: ApiSandboxBase): UiSandboxBase {
 function baseFieldOf(record: object): { readonly base?: UiSandboxBase } {
 	const { base } = record as { readonly base?: ApiSandboxBase | null };
 	return base === undefined || base === null ? {} : { base: baseOf(base) };
-}
-
-/**
- * Reads the account's bucket sources' names when a sandbox mounts a bucket source the console hasn't read. Like an
- * environment's name, only shown: a caller that can't list them (a key without `account:read`) still gets its sandboxes,
- * their bucket mounts named by ID.
- */
-async function learnBucketSources(context: Context, accountId: string, sandboxes: readonly Sandbox[]): Promise<void> {
-	const unknown = sandboxes.some((sandbox) =>
-		(sandbox.mounts ?? []).some(
-			(mount) =>
-				(mount.source.kind === "bucket" || mount.source.kind === "manifest") &&
-				!context.bucketSources.has(mount.source.bucketSourceId),
-		),
-	);
-	if (!unknown) return;
-	try {
-		for (const source of (await context.api.listBucketSources({ account: accountId })).items) {
-			context.bucketSources.set(source.id, { name: source.name, bucket: source.bucket });
-		}
-	} catch {
-		// Shown by their bucket source's ID.
-	}
 }
 
 /** What a mount's files come from; a bucket source's name and bucket where the console has read them. */
@@ -758,14 +768,12 @@ function sandboxesSource(context: Context): SandboxesSource {
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
 	return {
 		watch: (accountId, changed) => context.live.watch(accountId, changed),
-		list: async (accountId) => {
-			const sandboxes = await allPages((cursor) =>
-				api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
+		list: async (accountId, show) => {
+			const sandboxes = await allPages(
+				(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
+				(soFar) => show?.(soFar.map(view)),
 			);
-			await Promise.all([
-				learnEnvironmentNames(context, accountId, sandboxes),
-				learnBucketSources(context, accountId, sandboxes),
-			]);
+			await learnNames(context, accountId, sandboxes);
 			return sandboxes.map(view);
 		},
 		shapes: async (accountId, hostId, poolId) =>
@@ -815,7 +823,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 				...(input.hostId === undefined ? {} : { host: input.hostId }),
 				...(input.poolId === undefined ? {} : { pool: input.poolId }),
 			});
-			await learnEnvironmentNames(context, made.accountId, [made]);
+			await learnNames(context, made.accountId, [made]);
 			return view(made);
 		},
 		stop: async (id) => view(await api.stopSandbox(id, {})),
@@ -917,7 +925,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 				...shown,
 			};
 		},
-		history: async (id) => (await allPages((cursor) => api.listCommands(id, after(cursor)))).map(commandOf),
+		history: (id) => historyPage((cursor) => api.listCommands(id, after(cursor)), commandOf),
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
 			attach: async (sandboxId, environmentId, position) =>
@@ -933,10 +941,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 		},
 		get: async (id) => {
 			const sandbox = await api.getSandbox(id);
-			await Promise.all([
-				learnEnvironmentNames(context, sandbox.accountId, [sandbox]),
-				learnBucketSources(context, sandbox.accountId, [sandbox]),
-			]);
+			await learnNames(context, sandbox.accountId, [sandbox]);
 			return view(sandbox);
 		},
 		// The API's `null` is always on.
@@ -1118,24 +1123,34 @@ const absolute = (path: string): string => `/${path.replace(/^\/+/, "")}`;
 
 function snapshotsSource({ api }: Context): SnapshotsSource {
 	return {
-		saved: async (accountId) => {
-			// The API names a snapshot's sandbox by ID; the account's sandboxes give the names.
+		saved: async (accountId, show) => {
+			// The API names a snapshot's sandbox by ID; the account's sandboxes give the names, as far as they are read.
+			const names = new Map<string, string>();
+			const name = (sandboxes: readonly Sandbox[]) => {
+				for (const sandbox of sandboxes) names.set(sandbox.id, sandbox.name);
+			};
+			const view = (snapshot: Snapshot) =>
+				savedSnapshotOf(snapshot, snapshot.sandboxId === undefined ? "" : (names.get(snapshot.sandboxId) ?? ""));
 			const [snapshots, sandboxes] = await Promise.all([
-				allPages((cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) })),
-				allPages((cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) })),
+				allPages(
+					(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
+					(soFar) => show?.(soFar.map(view)),
+				),
+				allPages(
+					(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
+					name,
+				),
 			]);
-			const names = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox.name]));
-			return snapshots.map((snapshot) =>
-				savedSnapshotOf(snapshot, snapshot.sandboxId === undefined ? "" : (names.get(snapshot.sandboxId) ?? "")),
-			);
+			name(sandboxes);
+			return snapshots.map(view);
 		},
 		history: async (sandboxId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.
 			const sandbox = await api.getSandbox(sandboxId);
-			const snapshots = await allPages((cursor) =>
-				api.listSnapshots({ account: sandbox.accountId, sandboxId, kind: "automatic", ...after(cursor) }),
+			return historyPage(
+				(cursor) => api.listSnapshots({ account: sandbox.accountId, sandboxId, kind: "automatic", ...after(cursor) }),
+				(snapshot) => sandboxSnapshotOf(snapshot, sandboxId),
 			);
-			return snapshots.map((snapshot) => sandboxSnapshotOf(snapshot, sandboxId));
 		},
 		save: async (sandboxId, name, options) => {
 			const [snapshot, sandbox] = await Promise.all([
@@ -1147,11 +1162,12 @@ function snapshotsSource({ api }: Context): SnapshotsSource {
 		removeSaved: (id) => api.deleteSnapshot(id),
 		removeSnapshot: (id) => api.deleteSnapshot(id),
 		list: (snapshotId, path) =>
-			refusing(async () =>
-				(await allPages((cursor) => api.listSnapshotFiles(snapshotId, { path: absolute(path), ...after(cursor) })))
-					.map(entryOf)
-					.sort(foldersFirst),
-			),
+			refusing(async () => {
+				const { items, more } = await firstPages((cursor) =>
+					api.listSnapshotFiles(snapshotId, { path: absolute(path), ...after(cursor) }),
+				);
+				return { entries: items.map(entryOf).sort(foldersFirst), more };
+			}),
 		// A snapshot's file comes whole, up to the API's 1 MiB, however little the preview asks for; a larger one is
 		// `invalid`, and shows with its name and size only. Nothing is kept: a second look reads it again.
 		read: async (snapshotId, path) => {
@@ -1673,8 +1689,7 @@ function webhooksSource({ api }: Context): WebhooksSource {
 			);
 		},
 		remove: (id) => api.deleteWebhook(id),
-		deliveries: async (id) =>
-			(await allPages((cursor) => api.listWebhookDeliveries(id, after(cursor)))).map(deliveryOf),
+		deliveries: (id) => historyPage((cursor) => api.listWebhookDeliveries(id, after(cursor)), deliveryOf),
 		test: async (id) => deliveryOf(await api.testWebhook(id)),
 	};
 }
@@ -2480,13 +2495,16 @@ function stickyDisksSource(context: Context): UiStickyDisks {
 				api.listStickyDisks({ account: accountId }),
 				readHostNames(context, accountId),
 			]);
-			// A disk deleted between the list and its read is gone.
+			// The list has each disk's versions, but from an older gateway, where each is read for them; one deleted between
+			// the two is gone.
 			const read = await Promise.all(
 				items.map((disk) =>
-					api.getStickyDisk(disk.id).catch((caught: unknown) => {
-						if (caught instanceof KantelApiError && caught.code === "not_found") return undefined;
-						throw caught;
-					}),
+					disk.versions !== undefined
+						? disk
+						: api.getStickyDisk(disk.id).catch((caught: unknown) => {
+								if (caught instanceof KantelApiError && caught.code === "not_found") return undefined;
+								throw caught;
+							}),
 				),
 			);
 			return read.flatMap((disk) => (disk === undefined ? [] : [stickyDiskOf(disk, names)]));
@@ -2595,6 +2613,7 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 			hostNames: new Map(),
 			call: <T>(call: ApiCall) => send<T>(clientOptions, call),
 			bucketSources: new Map(),
+			unnamed: new Set(),
 			live: liveSandboxes(api),
 		};
 		/** What the deployment offers beyond the core: read from `/v1/whoami` (`caller.features`) when present, with
@@ -2633,8 +2652,7 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		// Anyone else manages their accounts' own hosts, where the deployment allows it.
 		...(ownHostsOffered
 			? {
-					ownHosts: (accountId: string) =>
-						withUsage(ownHostsSource(context, accountId), "usage", usage.ownHost(accountId)),
+					ownHosts: (accountId: string) => withUsage(ownHostsSource(context, accountId), "usage", usage.ownHost),
 				}
 			: {}),
 		// Bundles and bucket sources, where the deployment has turned mounts on; absent, nothing about mounts is shown.

@@ -91,8 +91,10 @@ import {
 	HostJoinToken,
 	HostList,
 	HostPath,
+	HostReadingsQuery,
 	HostReleaseCheck,
 	HostUsage,
+	HostUsageList,
 	HostUsageQuery,
 	Invite,
 	InviteList,
@@ -143,6 +145,8 @@ import {
 	SandboxPath,
 	SandboxProcessesQuery,
 	SandboxProcessList,
+	SandboxReadingsList,
+	SandboxReadingsQuery,
 	SandboxShapes,
 	SandboxShapesQuery,
 	SandboxUsage,
@@ -748,6 +752,22 @@ export const getSandboxUsage = defineRoute({
 	errors: readErrors,
 });
 
+export const listSandboxUsage = defineRoute({
+	operationId: "listSandboxUsage",
+	method: "GET",
+	path: "/sandbox-usage",
+	tag: "sandboxes",
+	summary: "Get several sandboxes' readings",
+	description: describe(
+		"The `series` of `getSandboxUsage` for each sandbox named, in one call: for live graphs of a list. One the caller",
+		"may not see, or that is gone, is left out.",
+		scope("sandboxes:read"),
+	),
+	query: SandboxReadingsQuery,
+	answer: { status: 200, description: "Their readings.", schema: SandboxReadingsList },
+	errors: ["invalid", "forbidden"],
+});
+
 export const listSandboxProcesses = defineRoute({
 	operationId: "listSandboxProcesses",
 	method: "GET",
@@ -785,6 +805,7 @@ export const sandboxRoutes = {
 	restartSandboxOnLatest,
 	deleteSandbox,
 	getSandboxUsage,
+	listSandboxUsage,
 	listSandboxProcesses,
 } as const;
 
@@ -2896,6 +2917,22 @@ export const getAccountHostUsage = defineRoute({
 	errors: [...readErrors, "not_supported"],
 });
 
+export const listHostUsage = defineRoute({
+	operationId: "listHostUsage",
+	method: "GET",
+	path: "/host-usage",
+	tag: "account-hosts",
+	summary: "Get several hosts' usage",
+	description: describe(
+		"`getAccountHostUsage` for each host named, in one call; for a super-admin (scope `hosts:admin`), any host. One the",
+		"caller may not see is left out.",
+		scope("account:read"),
+	),
+	query: HostReadingsQuery,
+	answer: { status: 200, description: "The hosts' readings.", schema: HostUsageList },
+	errors: ["invalid", "forbidden", "not_supported"],
+});
+
 export const updateAccountHost = defineRoute({
 	operationId: "updateAccountHost",
 	method: "PATCH",
@@ -3252,6 +3289,7 @@ export const accountHostRoutes = {
 	listAccountHosts,
 	getAccountHost,
 	getAccountHostUsage,
+	listHostUsage,
 	updateAccountHost,
 	updateAccountHostAgent,
 	startAccountHostEvacuation,

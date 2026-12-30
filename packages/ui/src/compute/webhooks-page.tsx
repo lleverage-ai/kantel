@@ -28,6 +28,7 @@ import {
 	type WebhookEvent,
 	type WebhooksSource,
 } from "./compute-model.ts";
+import { ShowMore, useHistory } from "./history.tsx";
 import { cellMono, cellSub, computePage, messageOf, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 
@@ -401,7 +402,8 @@ function WebhookRow({
 
 /** An endpoint's recent deliveries, read when it opens and again after a test event. */
 function Deliveries({ webhook, source, now }: { webhook: Webhook; source: WebhooksSource; now: number }) {
-	const { state, reload } = useLoad(() => source.deliveries(webhook.id), [source, webhook.id]);
+	const read = useHistory(() => source.deliveries(webhook.id), [source, webhook.id]);
+	const { state, reload } = read;
 	// A new last delivery (a test event) means a new list.
 	const lastId = webhook.lastDelivery?.id;
 	const seenLast = useRef(lastId);
@@ -476,6 +478,7 @@ function Deliveries({ webhook, source, now }: { webhook: Webhook; source: Webhoo
 					</tbody>
 				</table>
 			</TableFrame>
+			<ShowMore of={read} />
 		</div>
 	);
 }

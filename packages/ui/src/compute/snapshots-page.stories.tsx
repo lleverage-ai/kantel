@@ -41,6 +41,43 @@ export const BaseOutdated: Story = () => <Scenario />;
 /** One sandbox's history: the regular saves while it runs, newest first. */
 export const BySandbox: Story = () => <Scenario initialView={{ name: "sandbox", sandboxId: API_SERVER.id }} />;
 
+/** A history that goes on past what was read: Show more reads its next part, which here can't be read the first time. */
+export const HistoryGoesOn: Story = () => {
+	const [source] = useState(() => {
+		const { snapshots, sandboxes } = createComputeFixtures();
+		let tries = 0;
+		return {
+			sandboxes,
+			snapshots: {
+				...snapshots,
+				history: async (id: string) => {
+					const { items } = await snapshots.history(id);
+					const older = items.map((item) => ({
+						...item,
+						id: `${item.id}_older`,
+						takenAt: item.takenAt - 3 * 86_400_000,
+					}));
+					const more = async () => {
+						tries += 1;
+						if (tries === 1) throw new Error("The gateway didn't answer.");
+						return { items: older };
+					};
+					return { items, more };
+				},
+			},
+		};
+	});
+	return (
+		<SnapshotsPage
+			source={source.snapshots}
+			sandboxes={source.sandboxes}
+			account={LLEVERAGE}
+			now={FIXTURE_NOW}
+			initialView={{ name: "sandbox", sandboxId: API_SERVER.id }}
+		/>
+	);
+};
+
 /** A saved snapshot's files, in its app's folder. */
 export const Files: Story = () => (
 	<Scenario

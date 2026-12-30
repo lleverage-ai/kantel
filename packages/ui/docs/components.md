@@ -544,6 +544,21 @@ read, an older gateway and a phone; the switch on, off, read only and refused. A
 
 **Cost:** one read of the snapshot (`getSnapshot`) each time its hosts open.
 
+### useHistory and ShowMore
+
+A history that grows for as long as it's kept (`src/compute/history.tsx`): a sandbox's commands and snapshots, a
+webhook's deliveries. `useHistory` reads its newest part when it opens, and the next each time Show more is pressed;
+read again, it keeps what was read past the newest part. `ShowMore`, under the table, is the button while there is more,
+with the reason beside it when the next part couldn't be read. A sandbox's Logs reads two, and shows neither past the
+time both are read back to.
+
+**Don't use it for** a list someone searches or picks from, which needs all of it: `useLoad`, with its `show` for the
+parts as they come.
+
+**States:** more to read, reading, a failed read and the end, in the Snapshots page's `HistoryGoesOn`.
+
+**Cost:** one read as it opens and one each press.
+
 ### MoveDialog
 
 Move to host (`src/compute/sandbox-move.tsx`), from a microVM's menu on its page and its row in the Sandboxes list,

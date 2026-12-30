@@ -23,8 +23,8 @@ const tabState = {
 export type PageTab = {
 	readonly id: string;
 	readonly label: string;
-	/** A count after the label, such as a page's nine rules. */
-	readonly count?: number;
+	/** A count after the label, such as a page's nine rules, or "50+" of what goes on. */
+	readonly count?: number | string;
 	readonly href: string;
 	readonly selected?: boolean;
 };
