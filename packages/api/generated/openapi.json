@@ -1377,6 +1377,15 @@
 						}
 					},
 					{
+						"name": "name",
+						"in": "query",
+						"required": false,
+						"description": "Only those with exactly this name: names needn't be unique.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
 						"name": "mine",
 						"in": "query",
 						"required": false,

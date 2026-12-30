@@ -53,7 +53,7 @@ func TestHelpHidesPortExposeAndHostListMoved(t *testing.T) {
 	if strings.Contains(r.Stdout, "port expose") || strings.Contains(r.Stdout, "ssh-proxy") {
 		t.Error("help shows a hidden command")
 	}
-	contains(t, "help", r.Stdout, "ssh <id> [-- <command…>]")
+	contains(t, "help", r.Stdout, "ssh <sandbox> [-- <command…>]")
 	r = run(t, []string{"host", "list"}, opts{})
 	eq(t, "moved exit", r.Code, 2)
 	contains(t, "moved", r.Stderr, "kantel-admin host list (your own hosts: kantel hosts list)")
@@ -132,7 +132,7 @@ func TestSnapshotSaveAndTakeWithLabels(t *testing.T) {
 	if r.Calls[0].Key == "" {
 		t.Error("no Idempotency-Key on save")
 	}
-	eq(t, "out", r.Stdout, "Saved checks-warm (snap_1).\n  Start from it:  kantel sandbox create --from checks-warm\n")
+	eq(t, "out", r.Stdout, "Saved checks-warm (snap_1).\n  Start from it:  kantel new --from checks-warm\n")
 
 	r = run(t, []string{"snapshot", "take", "sbx_test1", "--label", "git.base=abc"},
 		opts{routes: routes{"POST /v1/sandboxes/sbx_test1/snapshots": func(call) any { return savedSnapshot }}})

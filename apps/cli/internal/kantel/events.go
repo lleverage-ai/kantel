@@ -174,7 +174,7 @@ func events() cli.Section {
 		{
 			Name: "events", Summary: "The account's events, newest first",
 			Flags: []cli.Flag{
-				{Name: "sandbox", Type: cli.String, Value: "<id>", Description: "Only this sandbox's"},
+				{Name: "sandbox", Type: cli.String, Value: "<sandbox>", Description: "Only this sandbox's"},
 				{Name: "type", Type: cli.String, Value: "<type>", Description: "Only this type of event"},
 				cursorFlag,
 			},

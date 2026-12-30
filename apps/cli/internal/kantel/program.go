@@ -40,6 +40,7 @@ func Program() *cli.Program {
 			{Name: "invite", Summary: "Invite people to an organisation"},
 			{Name: "webhook", Summary: "Send the account's events to a URL"},
 			{Name: "telemetry", Summary: "Send the account's metrics and events to OpenTelemetry"},
+			{Name: "runners", Summary: "GitHub Actions runners: their queue, and why jobs wait (experimental)"},
 			{Name: "hosts", Summary: "Run your sandboxes on machines of your own (experimental)"},
 			{Name: "pools", Summary: "Sets of your own hosts, each host in one (experimental)"},
 			{Name: "agent", Summary: "Set up coding agents to use Kantel"},
@@ -51,10 +52,11 @@ func Program() *cli.Program {
 			"sandbox create": "new", "sandbox new": "new", "sandbox list": "list", "sandbox ls": "list",
 			"sandbox get": "info", "sandbox info": "info", "sandbox stop": "stop", "sandbox resume": "resume",
 			"sandbox fork": "fork", "sandbox delete": "delete", "sandbox rm": "delete", "sandbox extend": "extend",
-			"sandbox usage": "usage", "put": "files put",
+			"sandbox usage": "usage", "sandbox start": "start", "sandbox recover": "recover", "sandbox upgrade": "upgrade",
+			"sandbox move": "move", "put": "files put",
 		},
 		Deprecated: map[string]string{
-			"put": "kantel files put <id> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <id>:<remote> for bigger files and directories",
+			"put": "kantel files put <sandbox> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <sandbox>:<remote> for bigger files and directories",
 		},
 		Moved: map[string]string{
 			"host list":       "kantel-admin host list (your own hosts: kantel hosts list)",
@@ -67,7 +69,10 @@ func Program() *cli.Program {
 			cli.ExitUsage:  "it was used wrongly, and did nothing",
 			cli.ExitSignIn: "it needs a credential that works: kantel login, or KANTEL_API_KEY",
 		},
-		Hint:     Hint,
+		Hint:    Hint,
+		Prepare: nameSandboxes,
+		Instead: map[string]string{"shell": "ssh", "connect": "ssh", "run": "exec", "logs": "attach", "cp": "scp",
+			"commands": "ps"},
 		Complete: complete,
 		// The update notice (notice.go): a check started as a command starts, its line printed when it is done.
 		Before: beforeCommand,
@@ -83,6 +88,7 @@ func Program() *cli.Program {
 		keys(),
 		accounts(),
 		events(),
+		runners(),
 		ownHosts(),
 		codingAgents(),
 		{Title: "Help", Commands: []*cli.Command{
@@ -93,6 +99,7 @@ func Program() *cli.Program {
 		}},
 	}
 	p.Footer = []string{
+		"<sandbox> is a sandbox's ID, or its name where only one in the account has it.",
 		`Aliases: ls for list, rm for delete. "kantel help <command>" shows a command's flags and examples.`,
 		"kantel help --json describes every command for a script or an agent; kantel completion sets up your shell.",
 		"Exit codes: 0 it worked, 1 it failed, 2 it was used wrongly, 4 it needs kantel login.",
@@ -105,9 +112,7 @@ func Program() *cli.Program {
 // complete offers the sandboxes for an argument that is one: the account's, newest first, within two seconds and with
 // no retries, from the same settings the command would use, so a credential never goes to a URL it wasn't given for.
 func complete(c *cli.Context, arg cli.Arg) []cli.Candidate {
-	switch arg.Name {
-	case "id", "sandbox", "sandboxId":
-	default:
+	if arg.Name != sandboxWord {
 		return nil
 	}
 	s, err := Settings(c)

@@ -454,7 +454,7 @@ func logPath(c *cli.Context) func(string) {
 	}
 }
 
-var commandArgs = []cli.Arg{{Name: "id"}, {Name: "command"}}
+var commandArgs = []cli.Arg{{Name: "sandbox"}, {Name: "command"}}
 
 func commandsAndFiles() cli.Section {
 	return cli.Section{Title: "Commands and files", Commands: []*cli.Command{
@@ -475,7 +475,7 @@ func commandsAndFiles() cli.Section {
 		{
 			Name:    "ps",
 			Summary: "A sandbox's commands, newest first, running ones included",
-			Args:    IDArg,
+			Args:    SandboxArg,
 			Flags:   []cli.Flag{cursorFlag},
 			Run: func(c *cli.Context) error {
 				id := c.Arg(0)
@@ -534,7 +534,7 @@ func commandsAndFiles() cli.Section {
 		{
 			Name:    "files ls",
 			Summary: "List a directory in a sandbox",
-			Args:    []cli.Arg{{Name: "id"}, {Name: "path", Optional: true}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path", Optional: true}},
 			Flags:   []cli.Flag{cursorFlag},
 			Run: func(c *cli.Context) error {
 				id := c.Arg(0)
@@ -560,7 +560,7 @@ func commandsAndFiles() cli.Section {
 		{
 			Name:    "files cat",
 			Summary: "Print a file from a sandbox",
-			Args:    []cli.Arg{{Name: "id"}, {Name: "path"}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
 			Run: func(c *cli.Context) error {
 				client, err := Client(c)
 				if err != nil {
@@ -587,7 +587,7 @@ func commandsAndFiles() cli.Section {
 		{
 			Name:    "files put",
 			Summary: "Copy a local file (up to 1 MiB) into a sandbox",
-			Args:    []cli.Arg{{Name: "id"}, {Name: "local"}, {Name: "remote"}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "local"}, {Name: "remote"}},
 			Details: "A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode.",
 			Run: func(c *cli.Context) error {
 				local := c.Arg(1)
@@ -629,7 +629,7 @@ func commandsAndFiles() cli.Section {
 		{
 			Name:    "files get",
 			Summary: "Copy a file out of a sandbox",
-			Args:    []cli.Arg{{Name: "id"}, {Name: "remote"}, {Name: "local", Optional: true}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "remote"}, {Name: "local", Optional: true}},
 			Details: "The local path defaults to the file's name here; - writes it to stdout.",
 			Examples: []cli.Example{
 				{What: "Print a file", Line: "kantel files get sbx_4kq9x2mt /home/user/app/out.log -"},
@@ -682,7 +682,7 @@ func commandsAndFiles() cli.Section {
 		{
 			Name:    "files rm",
 			Summary: "Delete a file, or a directory and everything in it",
-			Args:    []cli.Arg{{Name: "id"}, {Name: "path"}},
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
 			Run: func(c *cli.Context) error {
 				p := c.Arg(1)
 				client, err := Client(c)
@@ -706,8 +706,9 @@ func execCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "exec",
 		Summary: "Run a command in a sandbox, with its output and exit code",
-		Args:    []cli.Arg{{Name: "id"}, {Name: "command", Optional: true, Variadic: true}},
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true, Variadic: true}},
 		Rest:    "command…",
+		Usage:   "exec <sandbox> [flags] -- <command…>",
 		Flags: []cli.Flag{
 			{Name: "cwd", Type: cli.String, Value: "<dir>", Description: "Run it here (default the sandbox user's home)"},
 			{Name: "env", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
@@ -718,14 +719,14 @@ func execCommand() *cli.Command {
 			{Name: "attach", Type: cli.String, Value: "<command>", Description: "Follow a detached command's output to its end"},
 			{Name: "status", Type: cli.String, Value: "<command>", Description: "Show a command: its state and output so far"},
 			{Name: "kill", Type: cli.String, Value: "<command>", Description: "Stop a detached command"},
-			{Name: "stdin", Type: cli.Bool, Description: "Send this terminal's stdin to the command"},
+			{Name: "stdin", Type: cli.Bool, Description: "Give the command our stdin, read to its end first"},
 		},
-		Details: "One word is a shell command line: kantel exec <id> 'make && make test'. Several are a command and its\n" +
+		Details: "One word is a shell command line: kantel exec <sandbox> 'make && make test'. Several are a command and its\n" +
 			"arguments, quoted for the shell; put them after -- when they have flags of their own:\n" +
-			"kantel exec <id> -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit\n" +
+			"kantel exec <sandbox> -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit\n" +
 			"code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a\n" +
 			"reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach.\n" +
-			"A server or a long job: --detach, then kantel attach <id> <command>.",
+			"A server or a long job: --detach, then kantel attach <sandbox> <command>.",
 		Examples: []cli.Example{
 			{What: "Run a shell command line", Line: "kantel exec sbx_4kq9x2mt 'cd my-app && npm test'"},
 			{What: "A command with flags of its own, after --", Line: "kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix"},
@@ -766,7 +767,7 @@ func runExec(c *cli.Context) error {
 		words = c.Rest
 	}
 	if len(words) == 0 {
-		return cli.Usage("give the command: kantel exec <id> -- <command…>")
+		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
 	}
 	seconds, err := Whole(c, "timeout", 0)
 	if err != nil {
@@ -839,7 +840,7 @@ func runExec(c *cli.Context) error {
 func scpCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "scp",
-		Summary: "Copy files to or from a sandbox: <id>:<path> names a path in it",
+		Summary: "Copy files to or from a sandbox: <sandbox>:<path> names a path in it",
 		Args:    []cli.Arg{{Name: "from"}, {Name: "to"}},
 		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Copy a directory and everything in it"}},
 		Details: "  kantel scp ./report.txt sbx_123:/home/user/      upload a file into a directory\n" +
@@ -861,6 +862,16 @@ func runScp(c *cli.Context) error {
 	target, toSandbox := parseRemote(to)
 	if fromSandbox == toSandbox {
 		return cli.Usage("name the sandbox on one side, and only one: kantel scp ./file sbx_123:/home/user/")
+	}
+	for _, spec := range []*remoteSpec{&source, &target} {
+		if spec.SandboxID == "" {
+			continue
+		}
+		id, err := sandboxID(c, spec.SandboxID)
+		if err != nil {
+			return err
+		}
+		spec.SandboxID = id
 	}
 	client, err := Client(c)
 	if err != nil {
@@ -971,7 +982,7 @@ func pushCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "push",
 		Summary: "Copy a local directory into a sandbox (in git, the files git would commit)",
-		Args:    []cli.Arg{{Name: "id"}, {Name: "dir", Optional: true}},
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
 		Flags: []cli.Flag{
 			{Name: "to", Type: cli.String, Value: "<path>", Description: "Where in the sandbox (default <dir name>, under a microVM's /home/user or an isolate's /workspace)"},
 			allowHomeFlag("Push your home directory, or one holding it, leaving Kantel's config out"),
@@ -1054,7 +1065,7 @@ func syncCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "sync",
 		Summary: "Bring a git checkout in a microVM to this working tree, sending only a patch (--git)",
-		Args:    []cli.Arg{{Name: "id"}, {Name: "dir", Optional: true}},
+		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
 		Flags: []cli.Flag{
 			{Name: "git", Type: cli.Bool, Description: "As a git patch against the checkout's base commit (the one way sync works)"},
 			{Name: "to", Type: cli.String, Value: "<path>", Description: "The checkout in the sandbox (default /home/user/<repository's directory name>)"},

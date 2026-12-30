@@ -363,11 +363,11 @@ func TestPutStillWorksAsFilesPut(t *testing.T) {
 	eq(t, "path", put.Calls[0].Body["path"], any("/home/user/notes.txt"))
 	eq(t, "content", put.Calls[0].Body["content"], any("hello\n"))
 	contains(t, "stdout", put.Stdout, "Wrote /home/user/notes.txt")
-	eq(t, "stderr", put.Stderr, `kantel: "kantel put" is going: use kantel files put <id> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <id>:<remote> for bigger files and directories`+"\n")
+	eq(t, "stderr", put.Stderr, `kantel: "kantel put" is going: use kantel files put <sandbox> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <sandbox>:<remote> for bigger files and directories`+"\n")
 	if regexp.MustCompile(`(?m)^ {2}put `).MatchString(run(t, []string{"help"}, opts{}).Stdout) {
 		t.Error("put in the help")
 	}
-	contains(t, "help put", run(t, []string{"help", "put"}, opts{}).Stdout, "Usage: kantel files put <id> <local> <remote>")
+	contains(t, "help put", run(t, []string{"help", "put"}, opts{}).Stdout, "Usage: kantel files put <sandbox> <local> <remote>")
 	missing := run(t, []string{"put", "sbx_test1"}, opts{})
 	eq(t, "missing exit", missing.Code, 2)
 	contains(t, "missing", missing.Stderr, "Usage: kantel files put")
