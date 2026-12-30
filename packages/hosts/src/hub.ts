@@ -105,6 +105,28 @@ export class HostCallError extends Error {
 	}
 }
 
+/**
+ * What `work` answers, unless `signal` aborts first: for a wait before a call is sent (finding the replica that holds its
+ * host, signing it), so one whose caller has gone or whose time is up by then never is.
+ */
+export function beforeSend<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+	if (signal === undefined) return work;
+	return new Promise((resolve, reject) => {
+		const stop = () => reject(new HostCallError({ code: "timeout", message: "The call ended before it was sent" }));
+		if (signal.aborted) return stop();
+		signal.addEventListener("abort", stop, { once: true });
+		work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+	});
+}
+
+/** How long a stream may take to open. */
+export interface OpenOptions {
+	/** Default `OPEN_TIMEOUT_MS`. */
+	readonly timeoutMs?: number;
+	/** Ends the wait for it, as `CallOptions.signal` does. */
+	readonly signal?: AbortSignal;
+}
+
 export interface CallOptions {
 	/** Default `HostHubOptions.callTimeoutMs`. */
 	readonly timeoutMs?: number;
@@ -286,12 +308,12 @@ export interface HostHub {
 	connectedHosts(): string[];
 	call<T = unknown>(hostId: string, method: string, params: unknown, options?: CallOptions): Promise<T>;
 	/** Connects a stream to a port of a sandbox on the host. */
-	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink, timeoutMs?: number): Promise<PortStream>;
+	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink, opening?: OpenOptions): Promise<PortStream>;
 	/**
 	 * Opens a file of a sandbox on the host as a stream (`sandbox.files.open`): a read's bytes arrive at `sink.data`, and
 	 * either way the host's `stream.close` reason (`ok <size>` or `error <code>: <message>`) at `sink.end`.
 	 */
-	openFile(hostId: string, params: FileOpenParams, sink: PortSink, timeoutMs?: number): Promise<OpenedFile>;
+	openFile(hostId: string, params: FileOpenParams, sink: PortSink, opening?: OpenOptions): Promise<OpenedFile>;
 	/** Sends a welcome again, such as with a drain or a desired version. */
 	rewelcome(hostId: string, welcome: HostWelcome): void;
 	/**
@@ -1071,18 +1093,23 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			return callOn<T>(connection, method, params, callOptions);
 		},
-		async openPort(hostId, sandboxId, port, sink, timeoutMs = OPEN_TIMEOUT_MS) {
+		async openPort(hostId, sandboxId, port, sink, opening) {
 			const connection = current(hostId);
 			const stream = register(connection, sink);
 			try {
-				await this.call(hostId, HostMethods.portOpen, { sandboxId, port, stream }, { timeoutMs });
+				await this.call(
+					hostId,
+					HostMethods.portOpen,
+					{ sandboxId, port, stream },
+					{ timeoutMs: OPEN_TIMEOUT_MS, ...opening },
+				);
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;
 			}
 			return portStream(connection, stream);
 		},
-		async openFile(hostId, params, sink, timeoutMs = OPEN_TIMEOUT_MS) {
+		async openFile(hostId, params, sink, opening) {
 			const connection = current(hostId);
 			// Registered before the call: a read's bytes may follow its answer before the caller has the stream.
 			const stream = register(connection, sink);
@@ -1091,7 +1118,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				// A read says its reader acks (`handle.ack`), so the host keeps within its window; one from an older Kantel,
 				// which doesn't, is sent as fast as the host can.
 				const call: HostFileOpen = { ...params, stream, ...(params.op === "read" ? { acks: true } : {}) };
-				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs });
+				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs: OPEN_TIMEOUT_MS, ...opening });
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;
