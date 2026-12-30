@@ -59,11 +59,11 @@ const largest = (of: ReadonlyMap<string, number>, whole: number): Share[] =>
 		.map(([name, bytes]) => ({ name, bytes: percent(bytes, whole) }));
 
 /**
- * A record's own fields and their sizes as stored, a text's quotes and escapes included: their names are the code's, and
+ * A record's own fields and their sizes as stored (`->` answers a field's own JSON): their names are the code's, and
  * what they hold is never read out.
  */
 const FIELDS_SQL = `SELECT field.key AS name,
-		octet_length(CASE field.type WHEN 'text' THEN json_quote(field.value) ELSE field.value END) AS size,
+		octet_length(compute_api_records.data -> field.fullkey) AS size,
 		CASE WHEN field.key = 'state' THEN field.value END AS state
 	FROM compute_api_records, json_each(compute_api_records.data) AS field WHERE compute_api_records.rowid = ?`;
 /** The longest record read for its fields, in bytes: one longer counts among its kind's bytes alone. */
