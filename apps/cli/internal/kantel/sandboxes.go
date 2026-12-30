@@ -374,37 +374,39 @@ func newCommand() *cli.Command {
 				Description: "If its host is lost: recreate makes a microVM again on another host in its pool from its newest saved snapshot; lost (default) leaves it lost"},
 			noWaitFlag,
 		},
-		Details: "It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a\n" +
-			"snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An\n" +
-			"isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or\n" +
-			"package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a microVM.\n\n" +
-			"--auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a command\n" +
-			"needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and runs that\n" +
-			"command again there, once. Without it the command says it needs a microVM, and the isolate stays one.\n" +
-			"--auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by\n" +
-			"hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so\n" +
-			"saving the snapshot again under it gives the newest.\n\n" +
+		Details: "It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From\n" +
+			"a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in\n" +
+			"seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH,\n" +
+			"Docker, git or package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a\n" +
+			"microVM.\n\n" +
+			"--auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a\n" +
+			"command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and\n" +
+			"runs that command again there, once. Without it the command says it needs a microVM, and the isolate\n" +
+			"stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does\n" +
+			"the same by hand), such as one with a project cloned and installed: a saved name is read again at the\n" +
+			"upgrade, so saving the snapshot again under it gives the newest.\n\n" +
 			"--env takes a variable (K=V) or an environment (its name or env_… ID; kantel env list shows them). An\n" +
-			"environment gives the sandbox its variables, secret files, repos and grants: a protected variable arrives\n" +
-			"as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.\n\n" +
+			"environment gives the sandbox its variables, secret files, repos and grants: a protected variable\n" +
+			"arrives as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.\n\n" +
 			"Give --env <env> more than once for several environments, in order (up to 10): where two set the same\n" +
 			"variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their\n" +
 			"grants add up. kantel env attach and kantel env detach change a sandbox's environments later.\n\n" +
 			"--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --size large --disk 60). A\n" +
-			"sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never\n" +
-			"smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.\n\n" +
+			"sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it\n" +
+			"runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the\n" +
+			"snapshot's, and one that holds its sandbox's memory keeps its disk as it is.\n\n" +
 			"--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and\n" +
-			"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new\n" +
-			"--vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about\n" +
-			"16 GB, and its tests about 32.\n\n" +
-			"--from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for\n" +
-			"kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A\n" +
-			"snapshot that holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel\n" +
-			"refuses another. Without them, a sandbox from a snapshot is the machine the snapshot was taken of.\n\n" +
+			"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --vcpus 8\n" +
+			"--memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests\n" +
+			"about 32.\n\n" +
+			"--from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel\n" +
+			"snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that\n" +
+			"holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another.\n" +
+			"Without them, a sandbox from a snapshot is the machine the snapshot was taken of.\n\n" +
 			"--idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with\n" +
-			"--auto-stop never --idle-stop 30 it runs while people use it, and stops 30 minutes after they stop.\n" +
-			"Its disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a\n" +
-			"page saying it is stopped and why: it doesn't wake it.\n\n" +
+			"--auto-stop never --idle-stop 30 it runs while people use it, and stops 30 minutes after they stop. Its\n" +
+			"disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page\n" +
+			"saying it is stopped and why: it doesn't wake it.\n\n" +
 			"--on puts it on one host: one of the account's own hosts, or for a super-admin any host. It stays there,\n" +
 			"as every sandbox stays on the host it was placed on. Without it, Kantel picks the host.",
 		Examples: []cli.Example{
