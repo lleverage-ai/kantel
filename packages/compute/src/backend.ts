@@ -1163,6 +1163,11 @@ export interface SandboxBackend {
 	 */
 	hostConnected?(hostId: string): Promise<boolean | undefined>;
 	/**
+	 * Whether one of its hosts is connected, waiting a few seconds for one whose connection has just dropped: hosts are
+	 * back in moments, and a call that needs one waits rather than fail. Absent: `hostConnected` is the answer.
+	 */
+	hostReached?(hostId: string): Promise<boolean>;
+	/**
 	 * Fences a lost host's sandboxes (`ComputeServiceOptions.hostLostAfterMs`): each of `sandboxIds` it has placed on
 	 * `hostId` is kept there as lost, and the host deletes it when it connects again, before it is used. Resolves once that
 	 * is recorded, with those fenced (now or before). Only while the host hasn't been seen since `seenAt`, the `lastSeenAt`

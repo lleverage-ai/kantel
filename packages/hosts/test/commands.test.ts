@@ -252,7 +252,12 @@ afterEach(async () => {
 type SandboxCall = ReturnType<typeof createHostsService>["sandboxes"]["call"];
 
 async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => SandboxCall, features: string[] = []) {
-	const service = createHostsService({ store: createMemoryHostStore(), publicUrl: "https://kantel.test" });
+	const service = createHostsService({
+		// A host gone here isn't back: little is waited for it.
+		reconnectWaitMs: 100,
+		store: createMemoryHostStore(),
+		publicUrl: "https://kantel.test",
+	});
 	const call = service.sandboxes.call.bind(service.sandboxes);
 	const hosts =
 		wrapCall === undefined

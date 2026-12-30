@@ -293,7 +293,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		s.mu.Unlock()
 	}()
 	facts := h.Facts()
-	hello := proto.Message{Type: "hello", Hello: &proto.Hello{HostID: h.cfg.HostID, Facts: facts, Sandboxes: h.List(), Capacity: h.Capacity()}}
+	hello := proto.Message{Type: "hello", Hello: &proto.Hello{HostID: h.cfg.HostID, Facts: facts, Sandboxes: h.List(), Capacity: h.Capacity(), Run: h.operations.run()}}
 	if err := s.send(ctx, hello); err != nil {
 		return false, err
 	}
@@ -377,6 +377,10 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 	switch m.Type {
 	case "call":
+		if operable(m) {
+			s.operation(ctx, m)
+			return
+		}
 		go s.call(ctx, m, update)
 	case "result":
 		// The answer to one of the host's own calls (secrets.fetch).
@@ -467,7 +471,6 @@ func (s *session) call(ctx context.Context, m proto.Message, update Updater) {
 		s.host.templateBuilds.Add(1)
 		defer s.host.templateBuilds.Add(-1)
 	}
-	reply := proto.Message{Type: "result", ID: m.ID}
 	var result any
 	var err error
 	// A command with Kantel's ID runs past this session: a detached one the host runs itself runs on its own context
@@ -503,22 +506,9 @@ func (s *session) call(ctx context.Context, m proto.Message, update Updater) {
 		}
 		result = map[string]bool{"ok": err == nil}
 	default:
-		result, err = s.host.Call(callCtx, m.Method, m.Params, func(e proto.Event) {
-			if callCtx.Err() != nil {
-				return
-			}
-			e.At = time.Now().UnixMilli()
-			_ = s.send(ctx, proto.Message{Type: "event", Call: m.ID, Event: &e})
-		})
+		result, err = s.host.Call(callCtx, m.Method, m.Params, s.progress(ctx, m.ID))
 	}
-	if err != nil {
-		reply.Error = toError(err)
-	} else {
-		reply.Result, _ = json.Marshal(result)
-	}
-	if err := s.send(ctx, reply); err != nil {
-		s.host.log.Warn("couldn't answer a call", "method", m.Method, "error", err)
-	}
+	s.answer(ctx, m, replyOf(result, err))
 	if start != nil {
 		start()
 	}

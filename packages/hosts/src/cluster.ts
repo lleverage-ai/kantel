@@ -207,7 +207,15 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 /** How a replica reaches another: the gateway's HTTP and WebSocket client, signing what it sends. */
 export interface PeerTransport {
 	call(peer: ReplicaRecord, hostId: string, method: string, params: unknown, options: CallOptions): Promise<unknown>;
-	openPort(peer: ReplicaRecord, hostId: string, sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
+	/** `timeoutMs`: how long the port may take to open. Neither `sink` failing nor its host may throw out of a socket. */
+	openPort(
+		peer: ReplicaRecord,
+		hostId: string,
+		sandboxId: string,
+		port: number,
+		sink: PortSink,
+		timeoutMs?: number,
+	): Promise<PortStream>;
 	rewelcome(peer: ReplicaRecord, hostId: string, welcome: HostWelcome): Promise<void>;
 	/**
 	 * Has the peer send a host connected there its mesh peers (`HostHub.remesh`), which it reads itself. Absent (a
@@ -527,15 +535,15 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
 					return (await transport.call(peer, hostId, method, params, callOptions)) as T;
 				},
-				async openPort(hostId, sandboxId, port, sink) {
-					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink);
+				async openPort(hostId, sandboxId, port, sink, timeoutMs) {
+					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink, timeoutMs);
 					const peer = await ownerOf(hostId);
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
-					return transport.openPort(peer, hostId, sandboxId, port, sink);
+					return transport.openPort(peer, hostId, sandboxId, port, sink, timeoutMs);
 				},
 				// A file stream isn't relayed between replicas: its host must be connected to this one.
-				async openFile(hostId, params, sink) {
-					if (local.connected(hostId)) return local.openFile(hostId, params, sink);
+				async openFile(hostId, params, sink, timeoutMs) {
+					if (local.connected(hostId)) return local.openFile(hostId, params, sink, timeoutMs);
 					if ((await ownerOf(hostId)) === undefined) throw NOT_CONNECTED(hostId);
 					throw new HostCallError({
 						code: "unavailable",

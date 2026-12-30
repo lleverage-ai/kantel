@@ -62,6 +62,12 @@ export function replicaUrl(env: NodeJS.ProcessEnv, port: number): string {
 	return `http://127.0.0.1:${port}`;
 }
 
+/** What a replica asks another (`POST /…/{operation}`). */
+const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "disconnect", "usage"]);
+
+/** A relayed port that didn't open because its host's link was down or dropped: it may be opened again. */
+const PEER_HOST_GONE = 4010;
+
 const SIGNATURE_HEADERS = ["x-kantel-replica", "x-kantel-at", "x-kantel-nonce", "x-kantel-signature"] as const;
 
 const signedHeaders = (signed: { replica: string; at: string; nonce: string; signature: string }) => ({
@@ -111,11 +117,15 @@ export function createPeerTransport(options: {
 		async call(peer, hostId, method, params, callOptions) {
 			const response = await post(
 				peer,
-				"call",
+				// An operation asked again goes to a route of its own: a replica from before operations would drop its ID and
+				// have the host do it again, where it answers that route 404.
+				callOptions.run === undefined ? "call" : "call-again",
 				{
 					hostId,
 					method,
 					params,
+					...(callOptions.operationId === undefined ? {} : { operationId: callOptions.operationId }),
+					...(callOptions.run === undefined ? {} : { run: callOptions.run }),
 					...(callOptions.timeoutMs === undefined ? {} : { timeoutMs: callOptions.timeoutMs }),
 				},
 				callOptions.signal,
@@ -154,13 +164,17 @@ export function createPeerTransport(options: {
 							unanswered?: boolean;
 							disconnected?: boolean;
 							memoryDropped?: boolean;
+							run?: string;
 						};
 					};
 					if (message.event !== undefined) callOptions.onEvent?.(message.event);
 					else if (message.error !== undefined) {
 						await reader.cancel().catch(() => undefined);
-						const { disconnected, ...error } = message.error;
-						throw new HostCallError(error, { disconnected: disconnected === true });
+						const { disconnected, run, ...error } = message.error;
+						throw new HostCallError(error, {
+							disconnected: disconnected === true,
+							...(typeof run === "string" ? { run } : {}),
+						});
 					} else if ("result" in message) {
 						await reader.cancel().catch(() => undefined);
 						return message.result;
@@ -183,21 +197,51 @@ export function createPeerTransport(options: {
 			await response.body?.cancel().catch(() => undefined);
 			if (!response.ok) throw unavailable(`Gateway replica ${peer.id} refused the usage tick (${response.status})`);
 		},
-		async openPort(peer, hostId, sandboxId, port, sink) {
-			const query = new URLSearchParams({ host: hostId, sandbox: sandboxId, port: String(port) }).toString();
+		async openPort(peer, hostId, sandboxId, port, sink, timeoutMs) {
+			const query = new URLSearchParams({
+				host: hostId,
+				sandbox: sandboxId,
+				port: String(port),
+				...(timeoutMs === undefined ? {} : { timeout: String(timeoutMs) }),
+			}).toString();
 			const signed = await signPeerRequest(options.key, { from: options.replicaId, to: peer.id }, "port", query);
 			const url = `${peer.url.replace(/^http/, "ws")}${CLUSTER_PATH}/port?${query}`;
 			const socket = new WebSocket(url, { headers: signedHeaders(signed), maxPayload: HOST_MAX_MESSAGE_BYTES });
 			return new Promise((resolve, reject) => {
 				let opened = false;
+				/** The sink failed (its client is gone): this stream ends, and nothing more reaches it. */
+				let sinkFailed = false;
+				// Never throws: it is called from the socket's events, where it would end the gateway, not the stream.
+				const deliver = (to: () => void) => {
+					if (sinkFailed) return;
+					try {
+						to();
+					} catch (error) {
+						sinkFailed = true;
+						reject(error);
+						socket.terminate();
+					}
+				};
 				const fail = (reason: string) => {
-					if (opened) sink.end(reason);
+					clearTimeout(timer);
+					if (opened) deliver(() => sink.end(reason));
 					else reject(unavailable(reason));
 				};
+				const timer =
+					timeoutMs === undefined
+						? undefined
+						: setTimeout(() => {
+								if (opened) return;
+								reject(
+									new HostCallError({ code: "timeout", message: `The port took longer than ${timeoutMs} ms to open` }),
+								);
+								socket.terminate();
+							}, timeoutMs);
 				socket.on("message", (data, binary) => {
 					if (!binary) {
 						if (!opened && data.toString() === "open") {
 							opened = true;
+							clearTimeout(timer);
 							resolve({
 								stream: 0,
 								write(bytes) {
@@ -213,11 +257,14 @@ export function createPeerTransport(options: {
 						return;
 					}
 					const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
-					sink.data(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+					deliver(() => sink.data(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)));
 				});
 				socket.on("close", (code, reason) => {
+					clearTimeout(timer);
 					const text = reason.toString();
 					if (!opened && code === 4004) reject(new HostCallError({ code: "not_found", message: text }));
+					else if (!opened && code === PEER_HOST_GONE)
+						reject(new HostCallError({ code: "unavailable", message: text }, { disconnected: true }));
 					else if (!opened && code === refusalCode(404))
 						fail(`Gateway replica ${peer.id} refused the port stream (${text || "not signed"})`);
 					else fail(text || `closed by gateway replica ${peer.id}`);
@@ -272,7 +319,7 @@ export async function createGatewayCluster(options: {
 			const path = new URL(request.url).pathname;
 			if (!path.startsWith(`${CLUSTER_PATH}/`)) return undefined;
 			const operation = path.slice(CLUSTER_PATH.length + 1);
-			if (request.method !== "POST" || !["call", "rewelcome", "remesh", "disconnect", "usage"].includes(operation)) {
+			if (request.method !== "POST" || !PEER_OPERATIONS.has(operation)) {
 				return notFound();
 			}
 			const body = await request.text();
@@ -298,6 +345,8 @@ export async function createGatewayCluster(options: {
 				method?: string;
 				params?: unknown;
 				timeoutMs?: number;
+				operationId?: string;
+				run?: string;
 				welcome?: HostWelcome;
 				code?: number;
 				reason?: string;
@@ -329,6 +378,8 @@ export async function createGatewayCluster(options: {
 					local
 						.call(input.hostId, String(input.method), input.params, {
 							...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+							...(input.operationId === undefined ? {} : { operationId: input.operationId }),
+							...(input.run === undefined ? {} : { run: input.run }),
 							onEvent: (event) => line({ event }),
 							signal: aborted.signal,
 						})
@@ -347,6 +398,8 @@ export async function createGatewayCluster(options: {
 													...(error.disconnected ? { disconnected: true } : {}),
 													// Whether a failed start let go of the sandbox's memory, for its commands to end with it.
 													...(error.memoryDropped ? { memoryDropped: true } : {}),
+													// The run of the host an operation was sent to, for the caller to ask it again.
+													...(error.run === undefined ? {} : { run: error.run }),
 												}
 											: { code: "internal", message: "The call failed on the replica holding the host" },
 								}),
@@ -376,9 +429,13 @@ export async function createGatewayCluster(options: {
 				const hostId = url.searchParams.get("host") ?? "";
 				const sandboxId = url.searchParams.get("sandbox") ?? "";
 				const port = Number(url.searchParams.get("port"));
+				const timeout = Number(url.searchParams.get("timeout"));
+				const timeoutMs = Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
 				sockets.handleUpgrade(incoming, socket, head, (accepted) => {
 					let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
 					let done = false;
+					/** How the host ended it, before it was known to be open: a refusal says more, so it isn't closed by this. */
+					let ended: string | undefined;
 					accepted.on("message", (data) => {
 						const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
 						stream?.write(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
@@ -390,20 +447,35 @@ export async function createGatewayCluster(options: {
 					accepted.on("error", () => accepted.terminate());
 					cluster
 						.local()
-						.openPort(hostId, sandboxId, port, {
-							data: (bytes) => accepted.send(bytes, { binary: true }),
-							// The host's reason: cut to fit and never thrown (`closeQuietly`).
-							end: (reason) => closeQuietly(accepted, 1000, reason),
-						})
+						.openPort(
+							hostId,
+							sandboxId,
+							port,
+							{
+								data: (bytes) => accepted.send(bytes, { binary: true }),
+								// The host's reason: cut to fit and never thrown (`closeQuietly`).
+								end: (reason) => {
+									if (stream === undefined) ended = reason;
+									else closeQuietly(accepted, 1000, reason);
+								},
+							},
+							timeoutMs,
+						)
 						.then(
 							(opened) => {
 								stream = opened;
 								if (done) return opened.close();
 								accepted.send("open");
+								if (ended !== undefined) closeQuietly(accepted, 1000, ended);
 							},
 							(error: unknown) => {
 								const notFound = error instanceof HostCallError && error.code === "not_found";
-								closeQuietly(accepted, notFound ? 4004 : 1011, error instanceof Error ? error.message : "");
+								const gone = error instanceof HostCallError && error.disconnected;
+								closeQuietly(
+									accepted,
+									notFound ? 4004 : gone ? PEER_HOST_GONE : 1011,
+									error instanceof Error ? error.message : "",
+								);
 							},
 						)
 						.catch(() => closeQuietly(accepted, 1011, "The stream failed"));

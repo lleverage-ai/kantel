@@ -63,7 +63,7 @@ import {
 	parseStartPhases,
 	withoutAdmission,
 } from "./facts.ts";
-import type { FileStreamHandle, PortSink } from "./hub.ts";
+import { type FileStreamHandle, HOST_DISCONNECTED, type PortSink } from "./hub.ts";
 import type { PortRouter } from "./ports.ts";
 import {
 	FILE_PART_CALL_MAX_BYTES,
@@ -1000,7 +1000,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		const { hostId } = await tierOf(sandboxId);
 		// A ticket is used later, through the gateway, which reaches the machine only through its host: refused now rather
 		// than handed out to fail when it's opened.
-		if (!hosts.hub.connected(hostId)) throw hostNotConnected();
+		if (!(await hosts.hub.reached(hostId))) throw hostNotConnected();
 		return options.tickets.issue({
 			sandboxId,
 			port,
@@ -1412,6 +1412,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				? false
 				: undefined;
 		},
+		hostReached: (hostId) => hosts.hub.reached(hostId),
 		async create(spec) {
 			try {
 				return await createOne(spec);
@@ -1938,6 +1939,41 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				{ highWaterMark: 0 },
 			);
 			let overran = false;
+			let size: number | undefined;
+			/**
+			 * The host's link dropped before the reader had any of the file: read again from its start on the host's next one,
+			 * as long as it is the size its reader was told. Once some of it is taken it can't be, as it may have changed.
+			 */
+			const readAgain = async (reason: string) => {
+				queue.chunks.length = 0;
+				received = 0;
+				// What comes of it reaches the reader only once its size is known to be the one the reader was told.
+				let early: ((to: PortSink) => void)[] | undefined = [];
+				const pass = (deliver: (to: PortSink) => void) => {
+					if (early === undefined) deliver(sink);
+					else early.push(deliver);
+				};
+				try {
+					const again = await hosts.sandboxes.openFile(
+						sandboxId,
+						{ path, op: "read" },
+						{ data: (bytes) => pass((to) => to.data(bytes)), end: (why) => pass((to) => to.end(why)) },
+					);
+					if (again.size === size && !cancelled) {
+						handle = again.stream;
+						const waiting = early;
+						early = undefined;
+						for (const deliver of waiting) deliver(sink);
+						return;
+					}
+					early = [];
+					again.stream.close();
+				} catch {
+					// The host isn't back: it ends as its link did.
+				}
+				queue.end ??= { error: fileStreamEnd(reason) as KantelError };
+				queue.wake?.();
+			};
 			const sink: PortSink = {
 				data(bytes) {
 					if (cancelled || queue.end !== undefined) return;
@@ -1958,6 +1994,11 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				},
 				end(reason) {
 					if (cancelled || queue.end !== undefined) return;
+					if (reason === HOST_DISCONNECTED && taken === 0 && handle !== undefined) {
+						handle = undefined;
+						void readAgain(reason);
+						return;
+					}
 					const end = fileStreamEnd(reason);
 					if (end instanceof KantelError) queue.end = { error: end };
 					else if (end.size !== received) {
@@ -1973,10 +2014,11 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			};
 			const opened = await hosts.sandboxes.openFile(sandboxId, { path, op: "read" }, sink);
 			handle = opened.stream;
+			size = opened.size;
 			if (overran) handle.close();
 			// What was taken before the handle came (nothing yet: no one had the body).
 			ack();
-			return { ...(opened.size === undefined ? {} : { size: opened.size }), body };
+			return { ...(size === undefined ? {} : { size }), body };
 		},
 		async extractArchive(sandboxId, archive, target) {
 			const { hostId } = await tierOf(sandboxId);

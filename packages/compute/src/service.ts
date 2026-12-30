@@ -4430,9 +4430,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return { hostReachable: (await read) ?? true };
 	}
 
-	/** Whether a call that needs the sandbox's machine can reach it: refused at once while its host isn't connected. */
+	/** Whether a host is connected now, or is back within moments of its connection dropping (`hostReached`). */
+	const hostBack = async (hostId: string): Promise<boolean> =>
+		(await backend.hostReached?.(hostId).catch(() => undefined)) ?? false;
+
+	/**
+	 * Whether a call that needs the sandbox's machine can reach it: refused while its host isn't connected, once a host
+	 * that has only just gone has had its moment to come back.
+	 */
 	async function requireHostReachable(sandbox: StoredSandbox): Promise<void> {
-		if ((await hostReachableOf(sandbox)).hostReachable === false) throw hostNotConnected();
+		if ((await hostReachableOf(sandbox)).hostReachable !== false) return;
+		if (sandbox.hostId === undefined || !(await hostBack(sandbox.hostId))) throw hostNotConnected();
 	}
 
 	/**
@@ -4442,7 +4450,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function requireSnapshotHostReachable(ref: string): Promise<void> {
 		const hostId = refHost(ref);
 		if (hostId === undefined || backend.hostConnected === undefined) return;
-		if ((await backend.hostConnected(hostId).catch(() => undefined)) === false) throw hostNotConnected();
+		if ((await backend.hostConnected(hostId).catch(() => undefined)) !== false) return;
+		if (!(await hostBack(hostId))) throw hostNotConnected();
 	}
 
 	/** The stop a move owed its sandbox (`moving.stopAfter`), as its `stopFor` once it runs again; none kept otherwise. */

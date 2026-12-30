@@ -80,4 +80,22 @@ describe("a relayed call's failure", () => {
 		expect(sent).toBe(false);
 		expect(error.unanswered).toBe(false);
 	});
+
+	it("carries the run of the host an operation was sent to, and asks it again by a route an older replica refuses", async () => {
+		const gone = {
+			error: { code: "unavailable", message: "gone", unanswered: true, disconnected: true, run: "run_1" },
+		};
+		expect((await failureOf(answering(`${JSON.stringify(gone)}\n`))).run).toBe("run_1");
+
+		const sent: { path: string; body: unknown }[] = [];
+		const spy = (async (url: string, init: RequestInit) => {
+			sent.push({ path: new URL(url).pathname, body: JSON.parse(String(init.body)) });
+			return new Response(`${JSON.stringify({ result: null })}\n`);
+		}) as unknown as typeof globalThis.fetch;
+		const transport = createPeerTransport({ replicaId: "rep_a", key: await createReplicaKey(), fetch: spy });
+		await transport.call(peer, "host_1", "sandbox.stop", {}, { operationId: "op_1" });
+		await transport.call(peer, "host_1", "sandbox.stop", {}, { operationId: "op_1", run: "run_1" });
+		expect(sent.map(({ path }) => path.split("/").pop())).toEqual(["call", "call-again"]);
+		expect(sent[1]?.body).toMatchObject({ operationId: "op_1", run: "run_1" });
+	});
 });
