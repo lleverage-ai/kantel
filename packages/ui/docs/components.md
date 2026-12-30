@@ -615,7 +615,7 @@ again every 15 seconds besides the live feed's word.
 
 **Don't use it for** a host's own state (the Hosts page's labels) or anything but a sandbox.
 
-**States:** each lifecycle state, unresponsive, host unreachable; the Sandboxes list's and Sandbox page's
+**States:** each lifecycle state (lost among them), unresponsive, host unreachable; the Sandboxes list's and Sandbox page's
 `HostUnreachable` stories, on a wide screen and a phone.
 
 **Cost:** none: it shows what the sandbox's answer says (`hostReachable`).

@@ -339,6 +339,7 @@ export const API_SERVER = sandbox({
 	state: "running",
 	createdAt: FIXTURE_NOW - 3 * HOUR - 12 * MINUTE,
 	stopsAt: FIXTURE_NOW + 52 * MINUTE,
+	autoStopMinutes: 480,
 	snapshot: { id: "snp_api_0958", takenAt: FIXTURE_NOW - 2 * MINUTE },
 	costCents: 31,
 	usage: usageSeries(4, 0.8),
@@ -1938,6 +1939,8 @@ export interface ComputeFixtureOptions {
 	 * way. Each is moving to the other host of its pool, and stays moving.
 	 */
 	readonly moving?: Readonly<Record<string, string>>;
+	/** Sample sandboxes, by ID, lost with their host. */
+	readonly lost?: readonly string[];
 	/**
 	 * Where hosts reach the control plane, as the deployment set it. Default a default install's loopback address
 	 * (`http://127.0.0.1:58090`), or Kantel's own address when hosted.
@@ -2081,7 +2084,14 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 								startedAt: at(FIXTURE_NOW - 3 * MINUTE),
 							},
 						};
-			return [box.id, withMounts(withCost(movedBase({ ...copy, ...snapshot, ...away, ...move })))];
+			const made = { ...copy, ...snapshot, ...away, ...move };
+			if (options.lost?.includes(box.id) === true) {
+				// As the console reads one: nothing of the machine that went with its host.
+				const { snapshot: _, stopsAt: __, base: ___, mounts: ____, image: _____, ...rest } = made;
+				const error = "Its host stayed disconnected past the deadline, and was counted as lost.";
+				return [box.id, withCost({ ...rest, state: "lost", error, usage: [] })];
+			}
+			return [box.id, withMounts(withCost(movedBase(made)))];
 		}),
 	);
 	// Bundles by account and digest: a digest names a bundle only within its account.
@@ -2642,6 +2652,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						createdAt: now(),
 						createdBy: VIEWER.name,
 						creator: { kind: "user", id: VIEWER.id },
+						autoStopMinutes: input.autoStopMinutes ?? null,
 						...(input.autoStopMinutes === undefined ? {} : { stopsAt: now() + input.autoStopMinutes * MINUTE }),
 						...(input.idleStopMinutes === undefined
 							? {}
@@ -2884,7 +2895,11 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 			setAutoStop: (id, minutes) =>
 				gate(() => {
 					const { stopsAt: _, ...box } = find(sandboxes, id, "sandbox");
-					return put(minutes === undefined ? box : { ...box, stopsAt: now() + minutes * MINUTE });
+					return put(
+						minutes === undefined
+							? { ...box, autoStopMinutes: null }
+							: { ...box, autoStopMinutes: minutes, stopsAt: now() + minutes * MINUTE },
+					);
 				}),
 			setIdleStop: (id, minutes) =>
 				gate(() => {

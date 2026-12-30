@@ -336,6 +336,13 @@ export const HostUnreachableMobile: Story = () => (
 );
 HostUnreachableMobile.meta = { width: 390 };
 
+/** One lost with its host: Lost, what happened under its row, and only New like this and Delete in its menu. */
+export const Lost: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} />;
+
+/** The same on a phone. */
+export const LostMobile: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} narrow />;
+LostMobile.meta = { width: 390 };
+
 /** One moving to another host: Moving in its row while it does. */
 export const Moving: Story = () => <Scenario options={{ moving: { sbx_2q8w5e1rz4: "copying" } }} />;
 

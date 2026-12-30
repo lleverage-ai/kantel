@@ -191,6 +191,13 @@ export const HostUnreachable: Story = () => <Scenario options={{ hostsAway: ["hs
 export const HostUnreachableMobile: Story = () => <Scenario options={{ hostsAway: ["hst_hetzner_1"] }} narrow />;
 HostUnreachableMobile.meta = { width: 390 };
 
+/** One lost with its host: what happened, what Kantel kept of it, and only New like this and Delete. */
+export const Lost: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} />;
+
+/** The same on a phone. */
+export const LostMobile: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} narrow />;
+LostMobile.meta = { width: 390 };
+
 /** An isolate: no desktop, browser or SSH. */
 export const Isolate: Story = () => <Scenario sandboxId="sbx_9a2b6c4dq3" />;
 

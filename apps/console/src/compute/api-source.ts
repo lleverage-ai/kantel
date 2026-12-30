@@ -450,12 +450,15 @@ const UI_STATES: Readonly<Record<SandboxState, UiSandboxState>> = {
 	paused: "paused",
 	moving: "moving",
 	error: "error",
-	// The UI has no lost state yet: one lost with its host shows as failed, with its reason, and can be deleted.
-	lost: "error",
+	lost: "lost",
 	// The UI has no deleting or deleted: one being erased is on its way out, and a deleted one is gone.
 	deleting: "stopping",
 	deleted: "stopped",
 };
+
+/** Kantel's reason, a clause ("its host stayed disconnected"), as a sentence of its own. */
+const asSentence = (reason: string): string =>
+	`${reason.charAt(0).toUpperCase()}${reason.slice(1)}${/[.!?]$/.test(reason) ? "" : "."}`;
 
 /** A sandbox's environments' IDs, in order: `environmentIds`, or the one `environmentId` of a gateway from before. */
 const environmentIdsOf = (sandbox: Sandbox): readonly string[] =>
@@ -682,6 +685,7 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		createdBy: actorName(sandbox.createdBy),
 		creator: { kind: sandbox.createdBy.kind, id: sandbox.createdBy.id },
 		...(sandbox.stopsAt === undefined ? {} : { stopsAt: sandbox.stopsAt }),
+		autoStopMinutes: sandbox.autoStopMinutes,
 		...(sandbox.idleStopMinutes === undefined || sandbox.idleStopMinutes === null
 			? {}
 			: { idleStopMinutes: sandbox.idleStopMinutes }),
@@ -706,22 +710,25 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		...(sandbox.poolId === undefined ? {} : { poolId: sandbox.poolId }),
 		...(Object.keys(sandbox.labels).length === 0 ? {} : { labels: sandbox.labels }),
 		...moveOf(sandbox, context),
-		// A lost one shows as an error too (`UI_STATES`), with why.
-		...((sandbox.state === "error" || sandbox.state === "lost") && sandbox.reason !== undefined
-			? { error: sandbox.reason }
-			: {}),
+		...(sandbox.state === "error" && sandbox.reason !== undefined ? { error: sandbox.reason } : {}),
+		...(sandbox.state === "lost" && sandbox.reason !== undefined ? { error: asSentence(sandbox.reason) } : {}),
 		// Running, but its guest agent doesn't answer: why, for the page's notice and its Recover.
 		...(sandbox.state === "running" && sandbox.health === "unresponsive"
 			? { unresponsive: sandbox.reason ?? "Its guest agent isn't answering. Recover it: a restart that keeps its disk" }
 			: {}),
-		// Its host isn't connected: its state is only the last known, and nothing reaches its machine.
-		...(sandbox.hostReachable === false ? { hostUnreachable: true } : {}),
 		shared: sandbox.visibility === "organisation",
 		...(sandbox.source?.sandboxId === undefined ? {} : { forkedFrom: sandbox.source.sandboxId }),
 		...environmentRefsOf(sandbox, context),
-		...baseFieldOf(sandbox),
-		...mountsOf(sandbox, context),
-		...imageOf(sandbox),
+		// What its machine is and how it is reached: nothing of a lost one, whose machine is gone for certain.
+		...(sandbox.state === "lost"
+			? {}
+			: {
+					// Its host isn't connected: its state is only the last known, and nothing reaches its machine.
+					...(sandbox.hostReachable === false ? { hostUnreachable: true } : {}),
+					...baseFieldOf(sandbox),
+					...mountsOf(sandbox, context),
+					...imageOf(sandbox),
+				}),
 		...(sandbox.template === undefined
 			? {}
 			: {

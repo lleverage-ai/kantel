@@ -123,9 +123,10 @@ export type SandboxKind = "isolate" | "microvm";
 
 /**
  * A sandbox's state. A stop keeps the disk as a snapshot; `paused` keeps memory too (microVMs only). `moving`: being
- * moved to another host in its pool (its `move` says how far), then started there.
+ * moved to another host in its pool (its `move` says how far), then started there. `lost`: its host never came back, and
+ * its machine and disk went with it, so nothing can be done with it but delete it.
  */
-export type SandboxState = "starting" | "running" | "paused" | "stopping" | "stopped" | "moving" | "error";
+export type SandboxState = "starting" | "running" | "paused" | "stopping" | "stopped" | "moving" | "error" | "lost";
 
 export type SandboxSize = "small" | "medium" | "large" | "xlarge";
 
@@ -392,6 +393,8 @@ export interface Sandbox {
 	 * traffic. Absent: no idle stop.
 	 */
 	readonly idleStopMinutes?: number;
+	/** How long after each start its auto-stop stops it, in minutes; null when it's always on. Absent: not known. */
+	readonly autoStopMinutes?: number | null;
 	/** When its idle stop stops it if nobody uses it first; absent with none, or when it isn't running. */
 	readonly idleStopsAt?: number;
 	/**
@@ -417,7 +420,7 @@ export interface Sandbox {
 	readonly labels?: Readonly<Record<string, string>>;
 	/** How far its move to another host has got, while it's `moving`. */
 	readonly move?: SandboxMove;
-	/** What went wrong, when it's in `error`. */
+	/** What went wrong, when it's in `error`, or what became of its host, when it's `lost`. */
 	readonly error?: string;
 	/**
 	 * Why its guest agent isn't answering (out of memory, say), while it runs but doesn't: its calls are refused, and
@@ -426,7 +429,8 @@ export interface Sandbox {
 	readonly unresponsive?: string;
 	/**
 	 * Its host isn't connected to Kantel: nothing reaches its machine, and `state` is only what it was last known to be.
-	 * Nothing that needs the machine is offered; a stop is, and waits for the host. Absent while its host is connected.
+	 * Nothing that needs the machine is offered; a stop is, and waits for the host. Absent while its host is connected,
+	 * and for a `lost` one, which waits for no host.
 	 */
 	readonly hostUnreachable?: boolean;
 	/** Shared with the organisation it belongs to (an organisation's sandboxes are shared unless made private). */
@@ -2439,6 +2443,7 @@ export const SANDBOX_STATE_LABELS: Readonly<Record<SandboxState, string>> = {
 	stopped: "Stopped",
 	moving: "Moving",
 	error: "Error",
+	lost: "Lost",
 };
 
 /**
@@ -2510,6 +2515,7 @@ export const SANDBOX_STATE_STATUS: Readonly<Record<SandboxState, Status>> = {
 	stopped: "idle",
 	moving: "working",
 	error: "error",
+	lost: "error",
 };
 
 /**
@@ -2676,7 +2682,8 @@ export const shortId = (id: string): string => {
 /**
  * What a state lets a person do, in the order the actions menu lists them. A running sandbox whose guest agent doesn't
  * answer (`unresponsive`) can't be connected to or forked, only stopped or recovered. One whose host isn't connected
- * (`hostUnreachable`) can only be stopped: everything else needs its host, and a stop waits for it.
+ * (`hostUnreachable`) can only be stopped: everything else needs its host, and a stop waits for it. A lost one takes
+ * none of them.
  */
 export function sandboxActions(
 	state: SandboxState,

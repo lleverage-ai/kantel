@@ -349,7 +349,7 @@ export function TemplatesPage({
 								<th className={th} scope="col">
 									Build
 								</th>
-								<th className={th} scope="col">
+								<th className={`${th} text-right`} scope="col">
 									Sandboxes
 								</th>
 							</tr>
@@ -400,7 +400,7 @@ export function TemplatesPage({
 												{shortFreshnessText(template, now)}
 											</span>
 										</td>
-										<td className={`${td} tabular-nums`}>{template.sandboxCount}</td>
+										<td className={`${td} text-right tabular-nums`}>{template.sandboxCount}</td>
 									</tr>
 								);
 							})}
@@ -425,6 +425,8 @@ export interface TemplatePageProps {
 	/** New sandbox with this template picked. */
 	readonly newSandboxHref?: (templateId: string) => string;
 	readonly navigate?: (path: string) => void;
+	/** Its name, once read and when it changes: for the window's title. */
+	readonly onName?: (id: string, name: string) => void;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	/** Open the editor when the page opens, for a story. */
@@ -440,6 +442,7 @@ export function TemplatePage({
 	listHref,
 	newSandboxHref,
 	navigate,
+	onName,
 	now: fixedNow,
 	editing: startEditing = false,
 	pollMs = TEMPLATE_POLL_MS,
@@ -455,6 +458,10 @@ export function TemplatePage({
 		return () => view.stop();
 	}, [view]);
 	const { read: state, editing } = useSyncExternalStore(view.subscribe, view.state, view.state);
+	const name = state.status === "ready" ? state.value.template.name : undefined;
+	useEffect(() => {
+		if (name !== undefined) onName?.(templateId, name);
+	}, [onName, templateId, name]);
 	const reload = view.reload;
 	const [deleting, setDeleting] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
