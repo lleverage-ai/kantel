@@ -206,6 +206,7 @@ describe("per-request handler timing", () => {
 			status: 200,
 			handlerMs: 4.2,
 			hostMs: 0,
+			heldMs: 0,
 			statements: 2,
 			rowsRead: 3,
 		};
@@ -224,10 +225,16 @@ describe("per-request handler timing", () => {
 		log({ ...base, handlerMs: 250 });
 		expect(lines).toHaveLength(2);
 
+		// One held on purpose isn't slow for that; what is left over may be.
+		log({ ...base, handlerMs: 20_010, heldMs: 20_000 });
+		expect(lines).toHaveLength(2);
+		log({ ...base, handlerMs: 20_300, heldMs: 20_000 });
+		expect(lines).toHaveLength(3);
+
 		// Error response even when fast and unsampled: always logged.
 		log({ ...base, status: 404, handlerMs: 1.1 });
 		log({ ...base, status: 500, handlerMs: 2.0 });
-		expect(lines).toHaveLength(4);
+		expect(lines).toHaveLength(5);
 
 		const parsed = JSON.parse(lines[0] as string) as Record<string, unknown>;
 		expect(parsed).toEqual({
@@ -237,6 +244,7 @@ describe("per-request handler timing", () => {
 			status: 200,
 			handlerMs: 4.2,
 			hostMs: 0,
+			heldMs: 0,
 			statements: 2,
 			rowsRead: 3,
 		});

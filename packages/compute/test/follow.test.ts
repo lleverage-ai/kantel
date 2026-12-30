@@ -9,6 +9,7 @@ import { FOLLOWS_PER_SANDBOX } from "../src/follow.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import type { RequestTiming } from "../src/timing.ts";
 
 const BASE_URL = "https://kantel.test/v1";
 const TOM = { userId: "usr_tom", name: "Tom", email: "tom@example.test" };
@@ -418,6 +419,26 @@ describe("following a command", () => {
 			expect(ms).toBeLessThan(5_000);
 		},
 	);
+
+	it("says how long its request was held, which isn't slowness", async () => {
+		const host = machine();
+		const { store, id, sandbox } = await running(host);
+		const timings: RequestTiming[] = [];
+		const api = createComputeApi({
+			backend: host.backend,
+			store,
+			authenticatePerson: async () => TOM,
+			onRequest: (timing) => timings.push(timing),
+		});
+		opened.push(api);
+		const path = `/sandboxes/${sandbox.id}/commands/${id}/follow?waitMs=20000`;
+		const answer = api.fetch(new Request(`${BASE_URL}${path}`, { headers: { authorization: "Bearer tom" } }));
+		await vi.advanceTimersByTimeAsync(25_000);
+		expect((await answer)?.status).toBe(200);
+		const [timing] = timings;
+		expect(timing?.heldMs).toBeGreaterThan(15_000);
+		expect((timing?.handlerMs ?? 0) - (timing?.heldMs ?? 0)).toBeLessThan(5_000);
+	});
 
 	it("ends one its host no longer knows, for a follower that asked for no output", async () => {
 		const host = machine();

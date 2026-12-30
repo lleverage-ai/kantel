@@ -131,7 +131,7 @@ function AnsweredOnce() {
 		answered.current = true;
 	}, []);
 	useEffect(() => {
-		if (state.status === "ready" && state.stale !== true) reload();
+		if (state.status === "ready" && state.stale === undefined) reload();
 	}, [state, reload]);
 	return null;
 }

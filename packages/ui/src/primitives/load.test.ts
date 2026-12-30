@@ -1,5 +1,6 @@
 // What stays on screen when a page's read fails: an earlier value, unless the failure says something against it.
 import { describe, expect, it } from "vitest";
+import { whyOutOfDate } from "../compute/out-of-date.tsx";
 import { afterFailure, gotNoAnswer, type Loaded } from "./load.ts";
 
 const answered = (status: number) => Object.assign(new Error("said so"), { status });
@@ -20,12 +21,17 @@ describe("a read that failed", () => {
 	});
 
 	it("keeps what was read before, marked as out of date, when it got no answer", () => {
-		expect(afterFailure(shown, answered(503))).toEqual({ status: "ready", value: ["one"], stale: true });
-		expect(afterFailure({ ...shown, stale: true }, new TypeError("Failed to fetch"))).toEqual({
+		const [down, offline] = [answered(503), new TypeError("Failed to fetch")];
+		expect(afterFailure(shown, down)).toEqual({ status: "ready", value: ["one"], stale: { error: down } });
+		expect(afterFailure({ ...shown, stale: { error: down } }, offline)).toEqual({
 			status: "ready",
 			value: ["one"],
-			stale: true,
+			stale: { error: offline },
 		});
+		expect(whyOutOfDate(Object.assign(new Error("Kantel couldn't ask GitHub"), { status: 503 }))).toBe(
+			"Kantel couldn't ask GitHub.",
+		);
+		expect(whyOutOfDate(offline)).toBe("Kantel isn't answering.");
 	});
 
 	it("shows its error when it was refused, or there is nothing whole to keep", () => {

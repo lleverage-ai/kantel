@@ -8,9 +8,14 @@ export type Loaded<T> =
 	| { readonly status: "error"; readonly error: unknown }
 	/**
 	 * `partial`: read so far (`show`), with the rest on its way. `stale`: the last reload failed for want of an answer, so
-	 * this is what an earlier read had (`useStaleReads`).
+	 * this is what an earlier read had, and why (`useStaleReads`).
 	 */
-	| { readonly status: "ready"; readonly value: T; readonly partial?: true; readonly stale?: true };
+	| {
+			readonly status: "ready";
+			readonly value: T;
+			readonly partial?: true;
+			readonly stale?: { readonly error: unknown };
+	  };
 
 /** How long after a reload got no answer it is tried again. */
 const STALE_RETRY_MS = 15_000;
@@ -29,18 +34,18 @@ export function gotNoAnswer(error: unknown): boolean {
 /** What shows once a read failed: a whole value already on screen stays when the read got no answer. */
 export function afterFailure<T>(shown: Loaded<T>, error: unknown): Loaded<T> {
 	return shown.status === "ready" && shown.partial !== true && gotNoAnswer(error)
-		? { status: "ready", value: shown.value, stale: true }
+		? { status: "ready", value: shown.value, stale: { error } }
 		: { status: "error", error };
 }
 
-/** The reads on screen whose last reload got no answer, by how to read each again. */
-let staleReads: ReadonlySet<() => void> = new Set();
+/** The reads on screen whose last reload got no answer: how to read each again, and its error. */
+let staleReads: ReadonlyMap<() => void, unknown> = new Map();
 const staleListeners = new Set<() => void>();
-function setStale(reload: () => void, stale: boolean): void {
-	if (staleReads.has(reload) === stale) return;
-	const next = new Set(staleReads);
-	if (stale) next.add(reload);
-	else next.delete(reload);
+function setStale(reload: () => void, stale: { readonly error: unknown } | undefined): void {
+	if (stale === undefined && !staleReads.has(reload)) return;
+	const next = new Map(staleReads);
+	if (stale === undefined) next.delete(reload);
+	else next.set(reload, stale.error);
 	staleReads = next;
 	for (const listener of staleListeners) listener();
 }
@@ -50,19 +55,23 @@ const onStaleReads = (listener: () => void) => {
 };
 
 /**
- * Reads again everything on screen that is out of date because its last reload got no answer; undefined with nothing
- * that is. For the one notice an app shows about it, whichever page it is on.
+ * What on screen is out of date because its last reload got no answer: why the first of them did, and how to read them
+ * all again. Undefined with nothing that is. For the one notice an app shows about it, whichever page it is on.
  */
-export function useStaleReads(): (() => void) | undefined {
+export function useStaleReads(): { readonly error: unknown; readonly refresh: () => void } | undefined {
 	const reads = useSyncExternalStore(
 		onStaleReads,
 		() => staleReads,
 		() => staleReads,
 	);
+	const [error] = reads.values();
 	return reads.size === 0
 		? undefined
-		: () => {
-				for (const reload of reads) reload();
+		: {
+				error,
+				refresh: () => {
+					for (const reload of reads.keys()) reload();
+				},
 			};
 }
 
@@ -142,13 +151,13 @@ export function useLoad<T>(
 		};
 	}, [...deps, generation, skip]);
 	const reload = useCallback(() => setGeneration((value) => value + 1), []);
-	const stale = state.status === "ready" && state.stale === true;
+	const stale = state.status === "ready" ? state.stale : undefined;
 	useEffect(() => {
 		setStale(reload, stale);
-		return () => setStale(reload, false);
+		return () => setStale(reload, undefined);
 	}, [reload, stale]);
 	useEffect(() => {
-		if (!stale || pending) return;
+		if (stale === undefined || pending) return;
 		const timer = setTimeout(reload, STALE_RETRY_MS);
 		return () => clearTimeout(timer);
 	}, [stale, pending, reload]);
