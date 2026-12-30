@@ -22,6 +22,7 @@ export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";
 export * from "./grants.ts";
+export { DEFAULT_HOST_JOIN_COMMAND, HOST_NOT_REVOCABLE, publicOrigin } from "./host-admin.ts";
 export * from "./http.ts";
 export * from "./live.ts";
 export * from "./mounts.ts";

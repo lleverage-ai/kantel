@@ -60,7 +60,6 @@ import {
 	tokenRefusal,
 } from "./auth.ts";
 import {
-	type BackendDiskUsage,
 	type BackendHost,
 	type BackendMountStatus,
 	type BootOptions,
@@ -97,8 +96,6 @@ import {
 	createDiskHolders,
 	type DiskLocateRequest,
 	type DiskLocation,
-	GRANT_KEY_UNAVAILABLE,
-	type GrantKeyring,
 	type GrantKeyView,
 	type HoldingsReport,
 } from "./disk-holders.ts";
@@ -142,13 +139,7 @@ import {
 	signingVersionOf,
 } from "./environment-resolution.ts";
 import { createEnvironments, pendingWithout, workFor } from "./environments.ts";
-import {
-	createEvacuations,
-	evacuationProgress,
-	MOVE_OUTCOME_UNKNOWN,
-	MOVE_UNSUPPORTED,
-	MOVED_ELSEWHERE,
-} from "./evacuations.ts";
+import { createEvacuations, MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
 import { convertManifest, createGithubApp, type GithubApp, importAppKey } from "./github-app.ts";
 import { openManifestState, startManifest } from "./github-manifest.ts";
@@ -163,7 +154,8 @@ import {
 	WAITING_REASONS,
 } from "./github-runners.ts";
 import { createGuestCalls } from "./guest-calls.ts";
-import { createHostRegistry, isUpdating } from "./host-registry.ts";
+import { createHostAdmin, HOST_REVOKED_REASON } from "./host-admin.ts";
+import { createHostRegistry } from "./host-registry.ts";
 import { createIdempotency } from "./idempotency.ts";
 import { createLiveFeed, type LiveRelay, watchSandboxes } from "./live.ts";
 import {
@@ -192,7 +184,7 @@ import {
 import { isPlaceholderName, personName } from "./names.ts";
 import { portNotRunningText, START_HOLD_MS, START_POLL_MS } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
-import { createPoolService, type PoolRunners, pooled, poolOwnerOf } from "./pools.ts";
+import { createPoolService, type PoolRunners, pooled } from "./pools.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
 import { createSandboxRecords, LISTED_STATES, NOT_DELETED } from "./sandbox-records.ts";
 import { type Sealer, sealedAt } from "./secrets.ts";
@@ -460,9 +452,6 @@ const UPGRADE_IN_POOL = "upgrade into a snapshot saved in the sandbox's pool";
 export const NEVER_MADE =
 	"This sandbox was never made from its source, and there's no snapshot left to make it from; fork or create it again";
 
-/** A sandbox's reason once its host is revoked (`strandOn`). */
-export const HOST_REVOKED_REASON = "Its host was revoked, so it can't be reached; delete it to write it off";
-
 /**
  * Why a sandbox whose guest agent stopped answering is in `error`: the host's words (how long, whether it is out of
  * memory), and what to do, which a host's reason may already say.
@@ -482,9 +471,6 @@ export function hostExitReason(reported: string | undefined): string {
 	const why = said === "" ? "Its host stopped its VM" : `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
-/** A host whose credential no running backend holds (an account's own, account hosts off) can't be revoked. */
-export const HOST_NOT_REVOCABLE =
-	"This host's credential is kept by a part of the deployment that is off (account hosts); turn it on to revoke the host";
 
 /**
  * What someone joining with an invite made for another email is told: both emails, so they can sign in as the one it
@@ -765,15 +751,6 @@ const MOUNTS_OFF_HANDLERS: MountHandlers = {
 	setBucketSourceCredentials: mountsOff,
 	deleteBucketSource: mountsOff,
 };
-
-/** The largest file the files routes read or write. */
-/**
- * The join command shown with a host join token: the host installer from Kantel's latest GitHub Release
- * (`apps/host/install.sh`), which downloads kantel-host, checks its SHA-256 and runs its `install`. It pastes into
- * bash, zsh and fish alike.
- */
-export const DEFAULT_HOST_JOIN_COMMAND =
-	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
 /**
  * An account deletion's last pass comes this long after its first: long enough for any write already under way when
  * the account closed (a request in flight, a host registering) to have landed, so that pass clears it.
@@ -945,8 +922,6 @@ export const RECREATED_STOP_REASON =
 	"It was made again on another host after its host was lost, and stopped again as it was before";
 /** The states a sandbox made again on another host is left running in; from any other, it is stopped again. */
 const RECREATED_RUNNING: readonly computeSchema.SandboxState[] = ["starting", "running", "moving"];
-/** The states a revoked host's sandbox is moved to `error` from (`strandOn`): a delete under way is left to it. */
-const STRANDABLE: readonly computeSchema.SandboxState[] = ["starting", "running", "stopping", "stopped", "paused"];
 
 /**
  * An isolate's until its host says what its runtime has (the placement's capabilities): no `node` or `python` yet,
@@ -1004,62 +979,6 @@ function subdomainFor(name: string): string {
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 40);
 	return `${slug === "" ? "sandbox" : slug}-${randomSlug(6)}`;
-}
-
-/**
- * A host the join command can carry as plain data: a DNS name (an international one in its punycode form, as the URL
- * parser writes it) or an IPv4 address, or an IPv6 literal in brackets. The URL parser alone lets through hosts such as
- * `$(id).example.com`, which a shell would run when the command is pasted.
- */
-const PLAIN_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?$|^\[[0-9a-f:.]+\]$/;
-
-/**
- * A public URL as an origin, `https://kantel.example.com`: http(s), with nothing after the host but a trailing slash,
- * and a host that's a DNS name or an IP address, so the origin goes into a shell command as data.
- */
-export function publicOrigin(url: string): string {
-	let parsed: URL;
-	try {
-		parsed = new URL(url.trim());
-	} catch {
-		throw new KantelError("invalid", "The public URL is not a URL, such as https://kantel.example.com");
-	}
-	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-		throw new KantelError("invalid", "The public URL starts with https:// or http://");
-	}
-	if (
-		parsed.username !== "" ||
-		parsed.password !== "" ||
-		parsed.pathname !== "/" ||
-		parsed.search !== "" ||
-		parsed.hash !== ""
-	) {
-		throw new KantelError("invalid", "The public URL is an origin, with no path, such as https://kantel.example.com");
-	}
-	if (!PLAIN_HOST.test(parsed.hostname)) {
-		throw new KantelError(
-			"invalid",
-			"The public URL's host is a domain name or an IP address, such as kantel.example.com",
-		);
-	}
-	return parsed.origin;
-}
-
-/** Whether only a host on the same machine could reach `url`: `127.0.0.1`, `localhost`, `::1` or `0.0.0.0`. */
-export function isLoopbackUrl(url: string): boolean {
-	let host: string;
-	try {
-		host = new URL(url).hostname.toLowerCase();
-	} catch {
-		return false;
-	}
-	return (
-		host === "localhost" ||
-		host.endsWith(".localhost") ||
-		/^127\.\d+\.\d+\.\d+$/.test(host) ||
-		host === "[::1]" ||
-		host === "0.0.0.0"
-	);
 }
 
 /** The compute plane's handlers over a store and a backend. */
@@ -1701,7 +1620,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const {
 		ensureHosts,
-		moveHost,
 		requireHosts,
 		requireHostsOrNone,
 		placementPool,
@@ -1711,15 +1629,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		keptPool,
 		mayShare,
 		requireAccountHosts,
-		hostFor,
-		accountHostFor,
 		mayKnowHost,
 		pinnableHost,
 		hostOfView,
 		hostReachableOf,
 		connectedHosts,
-		hostMemoryOf,
-		hostMeshOf,
 		hostMeshAddress,
 	} = hostRegistry;
 
@@ -2085,58 +1999,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		createdAt: account.createdAt,
 	});
 
-	async function hostView(host: StoredHost): Promise<computeSchema.Host> {
-		await catchUpUsage();
-		// Isolates share their owner's VM, so what one asked for isn't a share of the host: they count as sandboxes only.
-		// Read in those states only: GET /v1/hosts views every host, and each has its deleted sandboxes too.
-		const placed = (
-			await store.sandboxes.list({ hostId: host.id }, { state: ["running", "starting", "paused", "deleting", "error"] })
-		).filter(
-			(sandbox) =>
-				sandbox.state === "running" ||
-				sandbox.state === "starting" ||
-				sandbox.state === "paused" ||
-				sandbox.state === "deleting" ||
-				(sandbox.state === "error" && sandbox.deleteOwed !== undefined),
-		);
-		const machines = placed.filter((sandbox) => sandbox.type !== "isolate");
-		const sum = (pickOf: (sandbox: StoredSandbox) => number) =>
-			machines.reduce((total, sandbox) => total + pickOf(sandbox), 0);
-		// An update that hasn't happened in its window isn't under way, whether or not the record was refreshed since.
-		const {
-			updating,
-			updateFailed,
-			diskUsage,
-			drainEpoch: _drain,
-			poolSince: _since,
-			evacuation: _evacuation,
-			overdueAt: _overdue,
-			lostMarkedAt: _lost,
-			drainedAt,
-			...rest
-		} = host;
-		const pending = isUpdating(host, now());
-		const evacuation = await store.evacuations.get(host.id);
-		return {
-			...rest,
-			...(host.state === "draining" && drainedAt !== undefined ? { drainedAt } : {}),
-			...(evacuation === undefined ? {} : { evacuation: evacuationProgress(evacuation) }),
-			...(diskUsage === undefined ? {} : { diskUsage: await diskView(host.id, diskUsage) }),
-			// One under way again says nothing of the last.
-			...(pending ? { updating } : updateFailed === undefined ? {} : { updateFailed }),
-			usage: hostSparklines(host.id),
-			...hostMemoryOf(host.id),
-			// A revoked or dropped host's last report says nothing about now (a revoke answers before the next read).
-			...(host.state === "revoked" || host.state === "unreachable" ? {} : hostMeshOf(host.id)),
-			allocated: {
-				sandboxes: placed.length,
-				vcpus: sum((sandbox) => sandbox.resources?.vcpus ?? 0),
-				memoryMb: sum((sandbox) => sandbox.resources?.memoryMb ?? 0),
-				diskGb: sum((sandbox) => sandbox.resources?.diskGb ?? 0),
-			},
-		};
-	}
-
 	const makers = createMakers({ store });
 	const { actorOf, nameOfUser, withMakersNamed, withMakerNamed } = makers;
 
@@ -2201,7 +2063,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		costOf,
 		meanCpu,
 		sparklines,
-		hostSparklines,
 		guestMemoryView,
 		peakOf,
 		peakView,
@@ -2251,7 +2112,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		keepCopiesOf,
 		keepEverySnapshotsCopies,
 		holdsMemory,
-		savedRefsOn,
 		adopt,
 		deletedMeanwhile,
 		forgetSnapshot,
@@ -2263,6 +2123,27 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	// What may still be made in an account being deleted (`account-fence.ts`).
 	const fence = createAccountFence({ store, now, records, snapshotBytes });
 	const { accountOpen, takesNew, holdSnapshot, holdAccount, holdStart, holdKey, boundTo } = fence;
+
+	// Hosts, for whoever administers them (`host-admin.ts`).
+	const hostAdmin = createHostAdmin({
+		store,
+		backend,
+		now,
+		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
+		...(options.hostJoinCommand === undefined ? {} : { hostJoinCommand: options.hostJoinCommand }),
+		work,
+		records,
+		hosts: hostRegistry,
+		pools,
+		templates,
+		diskHolders,
+		snapshotBytes,
+		usage,
+		once,
+		emit,
+		tellRunnersOfHost,
+	});
+	const { changeHost, revokeStoredHost, publicUrlView } = hostAdmin;
 
 	/** Mounts, bundles, bucket sources, file URLs and archives, when the deployment turned them on. */
 	const mounts =
@@ -4250,196 +4131,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (began !== undefined) keepGoing(began.work);
 	}
 
-	/** A join token, shown once, and its command; an account's joins the host to `owner.accountId`. */
-	/**
-	 * Where hosts reach this control plane: the URL a super-admin set in the console, else the deployment's own
-	 * (`publicUrl`, or the address the call came in at).
-	 */
-	/** The grant keys as the API answers them. */
-	function grantKeysView(keys: GrantKeyring): computeSchema.GrantKeys {
-		return {
-			current: { id: keys.current.id, publicKey: keys.current.publicKey, since: keys.since },
-			...(keys.next === undefined
-				? {}
-				: { next: { id: keys.next.id, publicKey: keys.next.publicKey, from: keys.next.from } }),
-			retired: keys.retired.map((key) => ({ id: key.id, publicKey: key.publicKey, until: key.until })),
-		};
-	}
-
-	async function publicUrlView(request: Request): Promise<computeSchema.PublicUrl> {
-		const deploymentUrl = (options.publicUrl ?? new URL(request.url).origin).replace(/\/+$/, "");
-		const set = await store.settings.get("publicUrl");
-		const publicUrl = set?.value ?? deploymentUrl;
-		return {
-			publicUrl,
-			source: set === undefined ? "deployment" : "console",
-			deploymentUrl,
-			loopback: isLoopbackUrl(publicUrl),
-		};
-	}
-
-	async function mintJoinToken(
-		body: {
-			readonly name?: string;
-			readonly labels?: { readonly [key: string]: string };
-			readonly pool?: string;
-			readonly expiresInMinutes?: number;
-		},
-		request: Request,
-		owner?: { readonly accountId: string; readonly createdBy: string },
-	): Promise<computeSchema.HostJoinToken> {
-		// The pool it joins the host to, by ID: absent, its owner's default when it joins.
-		const pool =
-			body.pool === undefined ? undefined : await pools.poolIn(owner?.accountId ?? OPERATOR_POOLS, body.pool);
-		const token = randomSecret("kth_", 32);
-		const expiresAt = now() + (body.expiresInMinutes ?? 60) * 60_000;
-		const id = randomId(owner === undefined ? "hjt" : "enr");
-		await store.joinTokens.put({
-			id,
-			tokenHash: await sha256Hex(token),
-			name: body.name,
-			labels: { ...body.labels },
-			expiresAt,
-			createdAt: now(),
-			...(owner === undefined ? {} : { accountId: owner.accountId, createdBy: owner.createdBy }),
-			...(pool === undefined ? {} : { poolId: pool.id }),
-		});
-		const { publicUrl } = await publicUrlView(request);
-		return {
-			id,
-			token,
-			command: (options.hostJoinCommand ?? DEFAULT_HOST_JOIN_COMMAND)
-				.replaceAll("{url}", publicUrl)
-				.replaceAll("{token}", token),
-			expiresAt,
-		};
-	}
-
-	/**
-	 * A host's disk as the API answers it (`Host.diskUsage`): the snapshots the host measured, split by this plane's
-	 * records, as the host can't tell (`BackendDiskUsage`). Saved: what the saved records on it hold of the files the
-	 * host counted as snapshots, by its split by snapshot in this very measure (each saved ref's own files, and each
-	 * group a saved one holds, once), so files it counted elsewhere first (a stop's memory, a bundle drive, another
-	 * filesystem's) are in neither; automatic: the rest. A ref its split doesn't name (an isolate's, whose snapshots are
-	 * its sandbox's files) counts nothing. From a backend that doesn't split, the records' sizes, at most the snapshots
-	 * in all. For display only: the limit counts by full sizes (`savedBytesOver`).
-	 */
-	async function diskView(hostId: string, measure: BackendDiskUsage): Promise<computeSchema.HostDiskUsage> {
-		const { snapshotsBytes, snapshotOwnBytes, snapshotShared, ...rest } = measure;
-		const held = await savedRefsOn(hostId, await store.snapshots.list({ kind: "saved" }));
-		let saved = 0;
-		if (snapshotOwnBytes !== undefined) {
-			for (const ref of held.keys()) saved += snapshotOwnBytes[ref] ?? 0;
-			for (const group of snapshotShared ?? []) {
-				if (group.refs.some((ref) => held.has(ref))) saved += group.bytes;
-			}
-		} else {
-			// An isolate's snapshots are among its sandbox's files on the host, not its snapshots.
-			const microvm = (await store.snapshots.list({ kind: "saved" })).filter(
-				(record) => record.sandboxType !== "isolate",
-			);
-			for (const size of (await savedRefsOn(hostId, microvm)).values()) saved += size;
-		}
-		saved = Math.min(saved, snapshotsBytes);
-		return { ...rest, savedSnapshotsBytes: saved, automaticSnapshotsBytes: snapshotsBytes - saved };
-	}
-
-	async function changeHost(
-		host: StoredHost,
-		body: {
-			readonly name?: string;
-			readonly labels?: { readonly [key: string]: string };
-			readonly draining?: boolean;
-			readonly pool?: string;
-			readonly savedSnapshotBytesLimit?: number | null;
-		},
-	): Promise<computeSchema.Host> {
-		if (host.state === "revoked") throw new KantelError("conflict", "The host is revoked");
-		// A move to another pool of its owner's (`moveHost`), made on its own.
-		if (body.pool !== undefined) {
-			if (
-				body.name !== undefined ||
-				body.labels !== undefined ||
-				body.draining !== undefined ||
-				body.savedSnapshotBytesLimit !== undefined
-			) {
-				throw new KantelError("invalid", "Move a host to another pool on its own, with no other change");
-			}
-			return hostView(await moveHost(host, await pools.poolIn(poolOwnerOf(host), body.pool)));
-		}
-		// A drain or undrain takes the next place in order here first (an undrain ending the drain here with it, so a move
-		// checked under the drain won't land), then is told the registry with it, which takes it only over an older one.
-		let epoch: number | undefined;
-		if (body.draining !== undefined) {
-			const draining = body.draining;
-			const ordered = await store.hosts.update(host.id, (current) => {
-				if (current.state === "revoked") return undefined;
-				const next = (current.drainEpoch ?? 0) + 1;
-				if (draining === false && current.state === "draining") {
-					const { drainedAt: _drainedAt, ...rest } = current;
-					return { ...rest, drainEpoch: next, state: "online" as const };
-				}
-				return {
-					...current,
-					drainEpoch: next,
-				};
-			});
-			if (ordered === undefined) throw new KantelError("conflict", "The host is revoked");
-			epoch = ordered.drainEpoch;
-		}
-		await backend.updateHost?.(host.id, {
-			...(body.name === undefined ? {} : { name: body.name }),
-			...(body.labels === undefined ? {} : { labels: { ...body.labels } }),
-			...(body.draining === undefined ? {} : { draining: body.draining, drainEpoch: epoch }),
-		});
-		// On the record as it is now: a revocation that landed meanwhile stays (and the change is refused).
-		let revoked = false;
-		const updated = await store.hosts.update(host.id, (current) => {
-			revoked = current.state === "revoked";
-			if (revoked) return undefined;
-			let state = current.state;
-			const { savedSnapshotBytesLimit: kept, drainedAt: keptDrainedAt, ...rest } = current;
-			let drainedAt = keptDrainedAt;
-			// A drain only while it is still the latest: a later undrain stands.
-			if (body.draining === true && current.drainEpoch === epoch) {
-				if (current.state !== "draining") drainedAt = now();
-				state = "draining";
-			}
-			if (state !== "draining") drainedAt = undefined;
-			const limit = body.savedSnapshotBytesLimit === undefined ? kept : (body.savedSnapshotBytesLimit ?? undefined);
-			return {
-				...rest,
-				name: body.name ?? current.name,
-				labels: body.labels === undefined ? current.labels : { ...body.labels },
-				state,
-				...(drainedAt === undefined ? {} : { drainedAt }),
-				...(limit === undefined ? {} : { savedSnapshotBytesLimit: limit }),
-			};
-		});
-		if (revoked) throw new KantelError("conflict", "The host is revoked");
-		if (updated === undefined) throw new KantelError("not_found", "No such host");
-		templates.markDirty();
-		if (body.draining === false || body.labels !== undefined) await tellRunnersOfHost(host.id);
-		return hostView(updated);
-	}
-
-	/**
-	 * Asks the backend to move a host to the version it should run, and records that it's on its way (`updating`) until
-	 * the host connects on it.
-	 */
-	async function updateHostAgentOf(host: StoredHost): Promise<computeSchema.Host> {
-		if (host.state === "revoked") throw new KantelError("conflict", "The host is revoked");
-		if (backend.updateHostAgent === undefined) {
-			throw new KantelError("not_supported", "This deployment's hosts aren't updated from the control plane");
-		}
-		// From before it is asked, so a failure the host says after is this one's, however long the answer took.
-		const requestedAt = now();
-		const { version } = await backend.updateHostAgent(host.id);
-		const updating = { version, requestedAt };
-		const updated = await store.hosts.update(host.id, (current) => ({ ...current, updating }));
-		return hostView(updated ?? { ...host, updating });
-	}
-
 	/**
 	 * Visits every record matching `where`, a page at a time where the store can, so a whole history is never in memory
 	 * at once. Older each time, whatever a page holds: what is stored newer meanwhile isn't visited.
@@ -5105,73 +4796,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			});
 			await wakeForDeletions();
 		} else await finish(mine);
-	}
-
-	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
-		if (backend.revokeHost !== undefined) await backend.revokeHost(host.id);
-		else if (!(await backend.capabilities()).hosts.some((known) => known.id === host.id)) {
-			// Its credential is with a backend that isn't running here now (account hosts, switched off): marked revoked,
-			// it would still sign in once that backend is back.
-			throw new KantelError("unavailable", HOST_NOT_REVOCABLE);
-		}
-		const revoked = await store.hosts.update(host.id, (current) => ({ ...current, state: "revoked" }));
-		templates.markDirty();
-		await strandOn(host.id);
-		// Its copies of saved snapshots no longer count: each is made again on another host from the one left.
-		keepGoing(keepEverySnapshotsCopies());
-		return hostView(revoked ?? { ...host, state: "revoked" });
-	}
-
-	/**
-	 * The sandboxes of a revoked host: it never connects again, so none of them can be reached, run or started there, and
-	 * none is claimed to. Each whose record names the host is `error`, saying so, for its owner to delete, which writes it
-	 * off; one being deleted is left to its delete. A first create or fork under way there doesn't name its host until
-	 * its boot writes `running`: it is found by where its backend placed it (recorded before the host was asked to make
-	 * it), and marked (`strandedOn`) rather than moved, because only its boot knows which host it ends up on. Its boot's
-	 * one move from `starting` is then `error` if that host is marked (`boot`). A boot that writes `running` before the
-	 * scan's write is found here by its host either way.
-	 *
-	 * A lookup or write that fails fails the revocation, which may be made again to finish, its host revoked already.
-	 */
-	async function strandOn(hostId: string): Promise<void> {
-		const unattributed =
-			backend.placedOn === undefined
-				? []
-				: (await store.sandboxes.list({ state: "starting" })).filter((sandbox) => sandbox.hostId === undefined);
-		const placedHere: StoredSandbox[] = [];
-		for (const sandbox of unattributed) {
-			if ((await backend.placedOn?.(sandbox.id)) === hostId) placedHere.push(sandbox);
-		}
-		for (const sandbox of [...(await store.sandboxes.list({ hostId }, { state: LISTED_STATES })), ...placedHere]) {
-			// From whatever it is when written, not as listed: a boot or stop that lands in between is still caught.
-			let previous: SandboxState | undefined;
-			await store.sandboxes.update(sandbox.id, (current) => {
-				previous = undefined;
-				// A move under way stays as it is, for its gateway or the sweep to settle: its outcome (a copy running on
-				// another host, perhaps) is known only from its hosts, and settlement allows for its source being revoked.
-				if (current.moving !== undefined && (current.state === "starting" || current.state === "running")) {
-					// Its source revoked: kept, so a rollback that puts it back there publishes the revocation (`restoreMove`).
-					if (current.hostId !== hostId || current.strandedOn?.includes(hostId) === true) return undefined;
-					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
-				}
-				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {
-					previous = current.state;
-					return withState(current, "error", { reason: HOST_REVOKED_REASON, ports: [] });
-				}
-				if (current.hostId === undefined && current.state === "starting") {
-					if (current.strandedOn?.includes(hostId) === true) return undefined;
-					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
-				}
-				// Moved on since (deleted, being deleted, on another host now): left.
-				return undefined;
-			});
-			const stranded = previous === undefined ? undefined : await store.sandboxes.get(sandbox.id);
-			if (stranded === undefined || previous === undefined) continue;
-			await emit("sandbox.error", stranded.accountId, {
-				sandbox: stranded,
-				data: { previousState: previous, reason: HOST_REVOKED_REASON },
-			});
-		}
 	}
 
 	async function membersView(accountId: string): Promise<computeSchema.Member[]> {
@@ -7016,75 +6640,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			return { items: await githubRunners.jobs(record.id) };
 		},
 
-		// Hosts.
-
-		listHosts: async (principal) => {
-			requireScope(principal, "hosts:admin");
-			const items: computeSchema.Host[] = [];
-			for (const host of await ensureHosts()) items.push(await hostView(host));
-			return { items };
-		},
-
-		createHostJoinToken: async (principal, { body, idempotencyKey }, request) => {
-			requireScope(principal, "hosts:admin");
-			return once(principal, "createHostJoinToken", { body, idempotencyKey }, () => mintJoinToken(body, request), {
-				secret: true,
-			});
-		},
-
-		getPublicUrl: async (principal, _input, request) => {
-			requireScope(principal, "hosts:admin");
-			return publicUrlView(request);
-		},
-
-		setPublicUrl: async (principal, { body }, request) => {
-			requireScope(principal, "hosts:admin");
-			if (body.publicUrl === null) await store.settings.delete("publicUrl");
-			else {
-				await store.settings.put({
-					id: "publicUrl",
-					value: publicOrigin(body.publicUrl),
-					updatedAt: now(),
-					updatedBy: principal.userId,
-				});
-			}
-			return publicUrlView(request);
-		},
-
-		getGrantKeys: async (principal) => {
-			requireScope(principal, "hosts:admin");
-			const keys = await diskHolders.keys();
-			if (keys === undefined) throw new KantelError("not_supported", GRANT_KEY_UNAVAILABLE);
-			return grantKeysView(keys);
-		},
-
-		rotateGrantKey: async (principal) => {
-			requireScope(principal, "hosts:admin");
-			return grantKeysView(await diskHolders.rotate(principal.userId));
-		},
-
-		getHost: async (principal, { params }) => hostView(await hostFor(principal, params.hostId)),
-
-		updateHost: async (principal, { params, body }) => changeHost(await hostFor(principal, params.hostId), body),
-
-		updateHostAgent: async (principal, { params }) => updateHostAgentOf(await hostFor(principal, params.hostId)),
+		// Hosts, for the deployment's administrators and an account's (`host-admin.ts`).
+		...hostAdmin.handlers,
 
 		// Evacuations (`evacuations.ts`).
 		...evacuations.handlers,
-
-		checkHostUpdates: async (principal) => {
-			requireScope(principal, "hosts:admin");
-			if (backend.checkHostUpdates === undefined) {
-				throw new KantelError("not_supported", "This deployment doesn't read Kantel's latest kantel-host release");
-			}
-			const found = await backend.checkHostUpdates();
-			return {
-				checked: found.checked,
-				...(found.latestVersion === undefined ? {} : { latestVersion: found.latestVersion }),
-			};
-		},
-
-		revokeHost: async (principal, { params }) => revokeStoredHost(await hostFor(principal, params.hostId)),
 
 		// Base images (image patching, experimental).
 
@@ -7122,47 +6682,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Templates (experimental): `templates.ts`.
 
 		...templates.handlers,
-
-		// An account's own hosts.
-
-		createAccountJoinToken: async (principal, { body, idempotencyKey }, request) => {
-			requireAccountHosts();
-			const { account, role } = await actingAccount(store, principal, body.account);
-			requireScope(principal, "account:admin", role);
-			return once(
-				principal,
-				"createAccountJoinToken",
-				{ body, idempotencyKey },
-				async () => {
-					const made = await mintJoinToken(body, request, { accountId: account.id, createdBy: principal.userId });
-					return { ...made, accountId: account.id };
-				},
-				{ secret: true },
-			);
-		},
-
-		listAccountHosts: async (principal, { query }) => {
-			requireAccountHosts();
-			const { account, role } = await actingAccount(store, principal, query.account);
-			requireScope(principal, "account:read", role);
-			const items: computeSchema.Host[] = [];
-			for (const host of await ensureHosts()) {
-				if (host.accountId === account.id) items.push(await hostView(host));
-			}
-			return { items };
-		},
-
-		getAccountHost: async (principal, { params }) =>
-			hostView((await accountHostFor(principal, params.hostId, "account:read")).host),
-
-		updateAccountHost: async (principal, { params, body }) =>
-			changeHost((await accountHostFor(principal, params.hostId, "account:admin")).host, body),
-
-		updateAccountHostAgent: async (principal, { params }) =>
-			updateHostAgentOf((await accountHostFor(principal, params.hostId, "account:admin")).host),
-
-		removeAccountHost: async (principal, { params }) =>
-			revokeStoredHost((await accountHostFor(principal, params.hostId, "account:admin")).host),
 
 		// Pools: `pools.ts`.
 
