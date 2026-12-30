@@ -18,7 +18,8 @@
 :root,
 .kt-theme,
 [data-kt-theme="dark"][data-kt-theme],
-[data-kt-theme="dark"] .kt-theme {
+[data-kt-theme="dark"] .kt-theme,
+[data-kt-theme="light"] .kt-theme.kt-inverse {
 	color-scheme: dark;
 
 	/* Surfaces. The page, its sidebar, cards and what floats are all Midnight, told apart by lines; a panel and a well

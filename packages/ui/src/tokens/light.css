@@ -10,7 +10,8 @@
    Outside CSS, the light theme-color in apps/console/index.html (#ffffff) repeats the canvas. */
 
 [data-kt-theme="light"][data-kt-theme],
-[data-kt-theme="light"] .kt-theme {
+[data-kt-theme="light"] .kt-theme,
+.kt-theme.kt-inverse {
 	color-scheme: light;
 
 	/* Surfaces. The page, its sidebar, cards and what floats are all white, told apart by lines; a panel and a well

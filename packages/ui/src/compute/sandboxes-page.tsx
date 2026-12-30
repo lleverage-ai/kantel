@@ -1483,7 +1483,7 @@ function TickBox({
 			ref={ref}
 			id={id}
 			type="checkbox"
-			className="kt-checkbox kt-focusable relative z-1 m-0 block size-3.5 flex-none cursor-pointer disabled:cursor-default"
+			className="kt-checkbox kt-focusable relative z-1 m-0 size-3.5 flex-none cursor-pointer disabled:cursor-default"
 			aria-label={label}
 			checked={checked}
 			disabled={disabled}

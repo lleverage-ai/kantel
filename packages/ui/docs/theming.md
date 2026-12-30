@@ -28,6 +28,9 @@ status (theirs is the ink) and links in light. The primary action has its own to
 | `src/theme/theme-switch.tsx` | `ThemeSwitch`, the System / Light / Dark segmented control, and `useThemeMenuEntry`, the same three choices as a submenu (the console's own menu uses it). |
 | `src/code/` | Highlighted code: Highlight.js writes `hljs-*` classes and `syntax.css` maps them onto the `--kt-syntax-*` tokens. |
 
+A panel marked `kt-theme kt-inverse` takes the other theme's palette, so it stands off the page with no shadow and
+everything in it still reads: the tooltip does. Use the same text and chart utilities inside it as anywhere else.
+
 ## Tokens
 
 Colour is themed. The two font families, type sizes, space, radius and motion are in `tokens.css` and the same in

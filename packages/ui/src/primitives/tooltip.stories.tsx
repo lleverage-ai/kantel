@@ -42,8 +42,13 @@ export const States: Story = () => (
 					defaultOpen
 					content={
 						<span className="flex flex-col gap-1 tabular-nums">
-							<span>CPU 33%</span>
-							<span>RAM 35% (5.5 of 16 GB)</span>
+							<span>
+								<span className="text-chart-cpu">CPU</span> 33%
+							</span>
+							<span>
+								<span className="text-chart-memory">RAM</span> 35% <span className="text-muted">(5.5 of 16 GB)</span>
+							</span>
+							<span className="text-faint">IO not measured</span>
 						</span>
 					}
 				>

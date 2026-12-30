@@ -38,8 +38,12 @@ let lastHidden = 0;
 
 const layerClass = "kt-tooltip-layer kt-theme fixed top-0 left-0 z-(--kt-z-overlay) size-0";
 
+/**
+ * In the other theme's colours (`kt-inverse`, dark.css and light.css), so it stands off the page with no shadow and
+ * whatever is put in it, muted words and a chart's keys too, reads as it does on that theme's page.
+ */
 const panelClass =
-	"kt-tooltip pointer-events-none fixed box-border w-max max-w-(--kt-popover-width) rounded-control bg-fg px-2.5 py-1.5 text-left font-sans text-sm font-regular leading-normal text-canvas normal-case [letter-spacing:normal] [overflow-wrap:anywhere]";
+	"kt-tooltip kt-theme kt-inverse pointer-events-none fixed box-border w-max max-w-(--kt-popover-width) rounded-control bg-canvas px-2.5 py-1.5 text-left font-sans text-sm font-regular leading-normal text-fg normal-case [letter-spacing:normal] [overflow-wrap:anywhere]";
 
 type Place = { readonly top: number; readonly left: number };
 
