@@ -38,6 +38,7 @@ import {
 	type Acting,
 	accountById,
 	actingAccount,
+	cleanupPrincipal,
 	decodeGrantee,
 	defaultAccountOf,
 	encodeGrantee,
@@ -45,8 +46,10 @@ import {
 	liveKeyPrincipal,
 	liveTokenPrincipal,
 	memberId,
+	membershipOf,
 	newApiKeySecret,
 	newPersonalTokenSecret,
+	ownerRemains,
 	type PersonPrincipal,
 	type Principal,
 	personalAccountIdOf,
@@ -198,6 +201,7 @@ import {
 	type StoredApiKey,
 	type StoredCommand,
 	type StoredDeletion,
+	type StoredDeparture,
 	type StoredDeviceLogin,
 	type StoredDiskHolder,
 	type StoredEgressEntry,
@@ -710,8 +714,8 @@ export interface ComputeService {
 	 */
 	tickGithubRunners(): Promise<number | undefined>;
 	/**
-	 * Carries on every account deletion whose pass is due, waiting for each, and answers when the next is due (undefined
-	 * with none): for a deployment that wakes for them (`wakeAt`).
+	 * Carries on every account deletion, and every member's removal, whose pass is due, waiting for each, and answers when
+	 * the next is due (undefined with none): for a deployment that wakes for them (`wakeAt`).
 	 */
 	carryOnDeletions(): Promise<number | undefined>;
 	/**
@@ -1014,6 +1018,11 @@ const DELETION_LEASE_MS = 5 * 60_000;
 /** A failed pass is tried again after this, doubling to at most `DELETION_RETRY_MAX_MS`. */
 const DELETION_RETRY_MS = 30_000;
 const DELETION_RETRY_MAX_MS = 15 * 60_000;
+/**
+ * A member's removal is taken up by the sweep this long after a gateway last took it, if it isn't finished: longer than
+ * any pass takes, so another gateway's is never cut across.
+ */
+const DEPARTURE_RETRY_MS = 60_000;
 
 /** The console's page where a person approves a device sign-in. */
 export const DEFAULT_DEVICE_LOGIN_URL = "{url}/device";
@@ -2617,7 +2626,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Ending runners outlives the key: revoking it stops new runners, not the deletion of those it made.
 		cleanupPrincipalOf: async (keyId) => {
 			const key = await store.apiKeys.get(keyId);
-			return key === undefined ? undefined : keyPrincipal(key);
+			return key === undefined ? undefined : cleanupPrincipal(key);
 		},
 		github:
 			runnerSettings?.app ??
@@ -8801,26 +8810,45 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 		}
 		const work = track([sandbox.id], async () => {
+			// How far it is: `before` its host is asked, while it is `asked`, and once it has `taken` the machine down.
+			let at: "before" | "asked" | "taken" = "before";
+			// Whether this is still the stop that is being made: not one whose claim lapsed and was taken over (`stopFor`),
+			// its sandbox perhaps started again since. Asked before each step that acts, and of each write, whoever began the
+			// stop: a gateway held up past its claim touches nothing of what is there now.
+			const ours = (current: StoredSandbox) =>
+				current.state === "stopping" && (current.lifecycle ?? 0) === (began.moved.lifecycle ?? 0);
+			const stillOurs = async () => {
+				const current = await store.sandboxes.get(sandbox.id);
+				return current !== undefined && ours(current);
+			};
 			try {
+				// Listed before the check, so those ended below are the run's this stops, never a later one's.
+				const listed = await store.commands.list({ sandboxId: sandbox.id, state: "running" });
+				if (!(await stillOurs())) return;
 				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
 				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
 				// its memory, which a later boot may let go, can't be asked once it is paused. A paused sandbox's stop lets
 				// that memory go, and its commands with it: they are killed as they are, saying so, as its guest can't be asked.
-				if (keepMemory) await reconciledCommands(sandbox.id);
+				if (keepMemory) await reconciledCommands(sandbox.id, listed);
 				else if (was.state === "paused") {
-					await killCommandsOf(sandbox.id, { note: pausedMemoryGone("stopped"), reconcile: false });
-				} else await killCommandsOf(sandbox.id);
+					await killCommandsOf(sandbox.id, { listed, note: pausedMemoryGone("stopped"), reconcile: false });
+				} else await killCommandsOf(sandbox.id, { listed });
 				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
+				if (!(await stillOurs())) return;
+				at = "asked";
 				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
+				at = "taken";
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
 				const kept = keepMemory && taken.memory !== false;
 				// Best effort: its stop records its memory gone (below), so a later read or the sweep kills any not killed now.
 				if (keepMemory && !kept) {
-					await killCommandsOf(sandbox.id, { note: PAUSE_STOPPED_COLD, reconcile: false }).catch(() => undefined);
+					await killCommandsOf(sandbox.id, { listed, note: PAUSE_STOPPED_COLD, reconcile: false }).catch(
+						() => undefined,
+					);
 				}
-				const at = now();
+				const stoppedAt = now();
 				const snapshot: StoredSnapshot = {
 					id: randomId("snap"),
 					accountId: sandbox.accountId,
@@ -8832,8 +8860,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					memory: kept,
 					...recordedMachine(was),
 					sizeBytes: taken.sizeBytes,
-					createdAt: at,
-					expiresAt: at + AUTOMATIC_SNAPSHOT_TTL_MS,
+					createdAt: stoppedAt,
+					expiresAt: stoppedAt + AUTOMATIC_SNAPSHOT_TTL_MS,
 					ref: taken.ref,
 					...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
 					...(taken.base === undefined ? {} : { base: taken.base }),
@@ -8842,7 +8870,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				};
 				await store.snapshots.put(snapshot);
 				await holdSnapshot(snapshot);
-				const result = await transition(sandbox.id, "stopping", (current) =>
+				const finished = (current: StoredSandbox) =>
 					withState(current, kept ? "paused" : "stopped", {
 						// A pause its host turned into a cold stop: its memory, and the processes it kept, are gone, recorded
 						// with the stop, so that the rule kills any of its commands the kill above couldn't write.
@@ -8854,8 +8882,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						pausedSnapshotId: kept ? snapshot.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
 						reason,
-					}),
-				);
+					});
+				const result = await transition(sandbox.id, "stopping", finished, ours);
 				if (!("moved" in result)) return;
 				const next = result.moved;
 				await emit(kept ? "sandbox.paused" : "sandbox.stopped", next.accountId, {
@@ -8867,23 +8895,46 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					},
 				});
 			} catch (error) {
-				if (handBack && error instanceof KantelError && error.code === "unavailable") {
-					// The stop wasn't carried out (its host away, its connection lost or replaced on the way, a replica's view of
-					// it stale, no answer in time), so the machine may still be running there: it is running again as it was
-					// (its stop time and run unchanged), for a later sweep to stop. What the host refused outright (`conflict`,
-					// `not_found`, ...) is an error as before. It is decided by the failure, not by whether the host is connected
-					// by now, which a reconnection or a stale view could answer either way.
-					await transition(sandbox.id, "stopping", (current) => ({
-						...current,
-						state: "running",
-						runs: was.runs,
-						stopsAt: was.stopsAt,
-						// The same machine: its guest agent's health (and why) as the stop found it.
-						reason: current.health === "unresponsive" ? current.reason : undefined,
-					}));
+				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
+				// isn't.
+				const refused = error instanceof KantelError && error.code !== "unavailable";
+				const answered = at === "taken" || (at === "asked" && refused);
+				// A stop that is owed is the sweep's to make again, whoever began this one: it may have come to be owed since.
+				const owed = handBack || (await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined;
+				if (owed && !answered) {
+					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out
+					// (its host away, its connection lost or replaced on the way, a replica's view of it stale, no answer in
+					// time), so the machine may still be running there: it is running again as it was (its stop time and run
+					// unchanged), for a later sweep to stop. What the host refused outright (`conflict`, `not_found`, ...) is an
+					// error as before. It is decided by the failure, not by whether the host is connected by now, which a
+					// reconnection or a stale view could answer either way.
+					//
+					// One that wasn't running (paused, or in error) isn't said to be: it is left as it is, its claim on it, for
+					// the sweep to take up once that lapses, as it does the stop of a gateway that went.
+					if (was.state === "paused" || was.state === "error") return;
+					await transition(
+						sandbox.id,
+						"stopping",
+						(current) => ({
+							...current,
+							state: "running",
+							runs: was.runs,
+							stopsAt: was.stopsAt,
+							// The same machine: its guest agent's health (and why) as the stop found it.
+							reason: current.health === "unresponsive" ? current.reason : undefined,
+						}),
+						ours,
+					);
 					return;
 				}
-				await fail(sandbox.id, error, "stopping");
+				// Of the record as this is written, too: one that is owed keeps its claim instead, for the sweep, even where it
+				// came to be owed only just now or that couldn't be read above.
+				await fail(
+					sandbox.id,
+					error,
+					"stopping",
+					(current) => ours(current) && (answered || current.stopFor === undefined),
+				);
 				throw error;
 			}
 		});
@@ -9530,13 +9581,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * The soonest a running deletion's next pass can be taken, or undefined with none: its due time, or, while a pass
-	 * holds it, when that pass's lease runs out (should it die, the next takes over then).
+	 * The soonest a running deletion's or a member's removal's next pass can be taken, or undefined with none: its due
+	 * time, or, while a pass holds it, when that pass's lease runs out (should it die, the next takes over then).
 	 */
 	async function nextDeletionDue(): Promise<number | undefined> {
-		const due = (await store.deletions.list({ stage: "running" })).map((deletion) =>
-			Math.max(deletion.dueAt, deletion.lease?.until ?? 0),
-		);
+		const [deletions, departures] = await Promise.all([
+			store.deletions.list({ stage: "running" }),
+			store.departures.list(),
+		]);
+		const due = [
+			...deletions.map((deletion) => Math.max(deletion.dueAt, deletion.lease?.until ?? 0)),
+			...departures.map((departure) => departure.dueAt),
+		];
 		return due.length === 0 ? undefined : Math.min(...due);
 	}
 
@@ -9617,6 +9673,134 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function wakeForDeletions(): Promise<void> {
 		const at = await nextDeletionDue();
 		if (at !== undefined) await wake(at);
+	}
+
+	/** What a key made by a call in `acting`'s account keeps of the membership it is made under; none in a personal one. */
+	const boundTo = ({ account, membership }: Acting): Pick<StoredApiKey, "membership"> =>
+		account.kind === "organisation" && membership !== undefined ? { membership } : {};
+
+	/**
+	 * Revokes a person's keys in an organisation whose membership has ended, never one made under the membership they
+	 * have now. The membership is read after the keys: a key listed was made under it or an earlier one, so however long
+	 * this takes, and whoever joins again meanwhile, what it revokes had ended.
+	 */
+	async function revokeEndedKeys(accountId: string, userId: string): Promise<void> {
+		const keys = await store.apiKeys.list({ accountId, ownerUserId: userId });
+		const member = await store.members.get(memberId(accountId, userId));
+		const current = member === undefined ? undefined : membershipOf(member);
+		for (const key of keys) {
+			const ended = key.membership === undefined ? current === undefined : key.membership !== current;
+			if (key.revokedAt !== undefined || !ended) continue;
+			await store.apiKeys.update(key.id, (latest) =>
+				latest.revokedAt === undefined ? { ...latest, revokedAt: now() } : undefined,
+			);
+		}
+	}
+
+	/**
+	 * A key, once stored: revoked and refused if its person left its account (or was removed) as it was being made, though
+	 * they may be back by now. It works nowhere either way (`ownerRemains`); this says so to whoever asked for it.
+	 */
+	async function holdKey(key: StoredApiKey): Promise<void> {
+		if (await ownerRemains(store, key)) return;
+		await store.apiKeys.update(key.id, (current) =>
+			current.revokedAt === undefined ? { ...current, revokedAt: now() } : undefined,
+		);
+		throw new KantelError("forbidden", "You are not a member of that account");
+	}
+
+	/**
+	 * What follows a membership's end (`StoredDeparture`): the person's keys in the organisation revoked, then their
+	 * private sandboxes there stopped. Every step finds only what is left, so it can be made again, by two gateways at
+	 * once too. It touches nothing of a member's: the removal may never have got as far as their membership, or they may
+	 * have joined again since.
+	 */
+	async function finishDeparture(departure: StoredDeparture, principal: Principal | undefined): Promise<void> {
+		// Their keys first: nothing below keeps them working.
+		await revokeEndedKeys(departure.accountId, departure.userId);
+		await stopPrivateSandboxesOf(departure.accountId, departure.userId, principal);
+		await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
+	}
+
+	/** Takes up a member's removal whose gateway stopped before it finished, unless another gateway has. */
+	async function carryOnDeparture(id: string): Promise<void> {
+		const departure = await store.departures.update(id, (current) =>
+			current.dueAt > now() ? undefined : { ...current, dueAt: now() + DEPARTURE_RETRY_MS },
+		);
+		if (departure !== undefined) await finishDeparture(departure, undefined);
+	}
+
+	/**
+	 * Stops a person's private sandboxes in an organisation they have left: they stay there, stopped. Each stop is written
+	 * down as owed before it begins, so the sweep carries it out should this gateway stop, or its host be away: on the
+	 * sandbox (`stopFor`), running or being stopped by someone else, or, for one moving (whose stop and boot are its move's), on its move (`stopAfter`), which
+	 * becomes its `stopFor` as it runs again.
+	 */
+	async function stopPrivateSandboxesOf(
+		accountId: string,
+		userId: string,
+		principal: Principal | undefined,
+	): Promise<void> {
+		const left = "Its person left the organisation";
+		/** Whether they are out: asked after a sandbox is read, so what was read is from before any return of theirs. */
+		const out = async () => (await store.members.get(memberId(accountId, userId))) === undefined;
+		let unsettled = false;
+		for (const listed of await store.sandboxes.list(
+			{ accountId, ownerUserId: userId },
+			{ state: UNDELETED_SANDBOX_STATES },
+		)) {
+			let sandbox: StoredSandbox | undefined = listed;
+			for (let attempt = 0; sandbox !== undefined; attempt++) {
+				const seen: StoredSandbox = sandbox;
+				if (seen.visibility !== "private") break;
+				if (seen.moving === undefined && seen.state !== "running" && seen.state !== "stopping") {
+					// On its way to running: looked at again once it has got there, or failed to.
+					if (seen.state === "starting") unsettled = true;
+					break;
+				}
+				if (!(await out())) return;
+				// Only while it is as it was read. One that has moved on (a move ended, or they are back and restarted it) is
+				// read again, and so is whether they are out.
+				let changed = false;
+				const due: StoredSandbox | undefined = await patchSandbox(seen.id, (latest) => {
+					changed =
+						(latest.lifecycle ?? 0) !== (seen.lifecycle ?? 0) ||
+						latest.state !== seen.state ||
+						latest.visibility !== seen.visibility ||
+						latest.moving?.operationId !== seen.moving?.operationId;
+					if (changed) return undefined;
+					if (latest.moving !== undefined) {
+						return latest.moving.stopAfter !== undefined
+							? undefined
+							: { ...latest, moving: { ...latest.moving, stopAfter: left } };
+					}
+					if (latest.stopFor !== undefined) return undefined;
+					// One being stopped already, by a call whose gateway may go before it is: owed too, from now, so the sweep
+					// takes it up once its lease has gone, as it does any stop taken on and not finished.
+					return latest.state === "stopping"
+						? { ...latest, stopFor: left, stopClaimedAt: latest.stopClaimedAt ?? now() }
+						: { ...latest, stopFor: left };
+				});
+				if (changed) {
+					if (attempt >= 4) {
+						unsettled = true;
+						break;
+					}
+					sandbox = await store.sandboxes.get(seen.id);
+					continue;
+				}
+				if (due !== undefined && due.moving === undefined && due.state === "running") {
+					// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
+					const owed = (current: StoredSandbox) =>
+						current.stopFor === left && (current.lifecycle ?? 0) === (due.lifecycle ?? 0);
+					const began = await beginStop(due, false, left, principal, owed, true).catch(() => undefined);
+					if (began !== undefined) keepGoing(began.work);
+				}
+				break;
+			}
+		}
+		// The removal isn't finished: it is kept, and made again.
+		if (unsettled) throw new KantelError("unavailable", "Some of their sandboxes are still starting");
 	}
 
 	async function carryOnDeletion(userId: string): Promise<void> {
@@ -10791,7 +10975,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				return deviceLoginView(approved);
 			}
-			const { account, role } = await actingAccount(store, person, body.account);
+			const acting = await actingAccount(store, person, body.account);
+			const { account, role } = acting;
 			requireScope(person, "account:admin", role);
 			const scopes =
 				body.preset === undefined
@@ -10810,9 +10995,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				expiresAt: now() + (body.expiresInDays ?? DEVICE_LOGIN_KEY_DAYS) * DAY_MS,
 				secretHash: hash,
 				ownerUserId: person.userId,
+				...boundTo(acting),
 			};
 			// The key is stored first, as a personal token is above.
 			await store.apiKeys.put(key);
+			await holdKey(key);
 			const approved = await store.deviceLogins.update(login.id, (current) =>
 				current.state === "pending"
 					? { ...current, state: "approved", apiKeyId: key.id, secret, decidedBy: person.userId }
@@ -10953,6 +11140,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					userId: person.userId,
 					role: "owner",
 					joinedAt: now(),
+					joinId: randomId("mbr"),
 				});
 				return accountView(account, "owner");
 			});
@@ -10974,16 +11162,26 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// An organisation that blocks personal tokens isn't joined with one: membership is changed at the console.
 			const refusal = await tokenRefusal(store, principal, account.id);
 			if (refusal !== undefined) throw new KantelError("forbidden", refusal);
-			if ((await store.members.get(memberId(account.id, person.userId))) !== undefined) {
+			const id = memberId(account.id, person.userId);
+			if ((await store.members.get(id)) !== undefined) {
 				throw new KantelError("conflict", "You are already a member");
 			}
-			await store.members.put({
-				id: memberId(account.id, person.userId),
+			// Someone who left and is back: their leaving is finished first, with any key it missed. A key made since keys
+			// were bound to a membership wouldn't work under the new one anyway; one from before that might.
+			const departure = await store.departures.get(id);
+			if (departure !== undefined) await finishDeparture(departure, undefined);
+			await revokeEndedKeys(account.id, person.userId);
+			// Only if they still aren't one: of two joins at once, the second never replaces the first's membership, which
+			// would end the keys made under it.
+			const joined = await store.members.insert({
+				id,
 				accountId: account.id,
 				userId: person.userId,
 				role: invite.role,
 				joinedAt: now(),
+				joinId: randomId("mbr"),
 			});
+			if (!joined) throw new KantelError("conflict", "You are already a member");
 			await store.invites.put({ ...invite, usedAt: now(), usedBy: person.userId });
 			return accountView(account, invite.role);
 		},
@@ -11103,52 +11301,30 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
+			// Written down first, with a wake for it, so what follows the membership is finished whatever becomes of this
+			// gateway. A removal that can't be written down is refused before anything changes; one refused below is taken back,
+			// and does nothing to someone who is still a member should that fail.
+			const departure: StoredDeparture = {
+				id: target.id,
+				accountId: params.accountId,
+				userId: params.userId,
+				startedAt: now(),
+				dueAt: now() + DEPARTURE_RETRY_MS,
+			};
+			await wake(departure.dueAt);
+			await store.departures.put(departure);
 			const removed = await store.ownerWrites.remove(
 				target.id,
 				(current) => leaving || current.role !== "owner" || acting.role === "owner",
 			);
 			if ("kept" in removed) {
+				await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
 				if (removed.kept === "refused") throw new KantelError("forbidden", "Only an owner removes an owner");
 				if (removed.kept === "last_owner") throw new KantelError("conflict", "The last owner can't leave");
 				throw notFound("member");
 			}
-			// Their keys in the organisation stop working, first: nothing below keeps them working.
-			for (const key of await store.apiKeys.list({ accountId: params.accountId, ownerUserId: params.userId })) {
-				if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
-			}
-			// Their private sandboxes stay, stopped. One moving (whose stop and boot are its move's) is stopped once it runs
-			// wherever its move leaves it: its stop is owed on its move (`stopAfter`), which becomes its `stopFor` as it runs
-			// again, for the sweep to carry out.
-			const left = "Its person left the organisation";
-			// As the record is when written: on its move while it has one, else, a move ended meanwhile, on the sandbox
-			// itself while it runs (`stopFor`); one stopped already is left.
-			const oweStop = (sandboxId: string) =>
-				patchSandbox(sandboxId, (latest) => {
-					if (latest.moving !== undefined) {
-						return latest.moving.stopAfter !== undefined
-							? undefined
-							: { ...latest, moving: { ...latest.moving, stopAfter: left } };
-					}
-					return latest.state === "running" && latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
-				});
-			for (const sandbox of await store.sandboxes.list(
-				{ accountId: params.accountId, ownerUserId: params.userId },
-				{ state: UNDELETED_SANDBOX_STATES },
-			)) {
-				if (sandbox.visibility !== "private") continue;
-				if (sandbox.moving !== undefined) {
-					await oweStop(sandbox.id);
-					continue;
-				}
-				if (sandbox.state !== "running") continue;
-				const stopping = await beginStop(sandbox, false, left, principal).catch((error: unknown) => {
-					if (!(error instanceof KantelError && error.code === "conflict")) throw error;
-					return undefined;
-				});
-				if (stopping !== undefined) keepGoing(stopping.work);
-				// A move begun since it was read: its stop owed on that move.
-				else await oweStop(sandbox.id);
-			}
+			// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on.
+			await finishDeparture(departure, principal).catch(() => undefined);
 			return undefined;
 		},
 
@@ -13195,7 +13371,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		createApiKey: async (principal, { body, idempotencyKey }) => {
-			const { account, role } = await actingAccount(store, principal, body.account);
+			const acting = await actingAccount(store, principal, body.account);
+			const { account, role } = acting;
 			requireScope(principal, "account:admin", role);
 			// Checked before `once`, so a retry answered the first call's secret is held to what the caller may grant now.
 			const scopes = unique([
@@ -13223,8 +13400,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						expiresAt: body.expiresInDays === undefined ? undefined : now() + body.expiresInDays * DAY_MS,
 						secretHash: hash,
 						ownerUserId: principal.userId,
+						...boundTo(acting),
 					};
 					await store.apiKeys.put(key);
+					await holdKey(key);
 					return { key: apiKeyView(key), secret };
 				},
 				{ secret: true },
@@ -14138,7 +14317,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		createGithubRunners: async (principal, { body, idempotencyKey }, request) => {
 			requireGithubRunners();
-			const { account, role } = await actingAccount(store, principal, body.account);
+			const acting = await actingAccount(store, principal, body.account);
+			const { account, role } = acting;
 			requireScope(principal, "account:admin", role);
 			const scope = body.scope ?? "organization";
 			if (scope === "organization" && body.runnerGroupId === undefined) {
@@ -14174,8 +14354,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						// Its secret is never shown: only the broker acts as it, by its ID.
 						secretHash: hash,
 						ownerUserId: principal.userId,
+						...boundTo(acting),
 					};
 					await store.apiKeys.put(key);
+					await holdKey(key);
 					const record: StoredGithubRunners = {
 						id,
 						accountId: account.id,
@@ -16806,6 +16988,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			for (const deletion of await store.deletions.list({ stage: "running" })) {
 				if (deletion.dueAt <= now()) await carryOnDeletion(deletion.id).catch(() => undefined);
 			}
+			for (const departure of await store.departures.list()) {
+				if (departure.dueAt <= now()) await carryOnDeparture(departure.id).catch(() => undefined);
+			}
 			return nextDeletionDue();
 		},
 
@@ -16860,6 +17045,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Account deletions whose next pass is due: carried on in the background, one gateway each.
 				for (const deletion of await store.deletions.list({ stage: "running" })) {
 					if (deletion.dueAt <= at) keepGoing(carryOnDeletion(deletion.id));
+				}
+				// Members' removals a gateway began and didn't finish: carried on the same way.
+				for (const departure of await store.departures.list()) {
+					if (departure.dueAt <= at) keepGoing(carryOnDeparture(departure.id));
 				}
 				// Evacuations no gateway holds (or ended with sandboxes still moving): read in one pass.
 				for (const evacuation of await store.evacuations.list(undefined, { state: ["running", "stopped", "failed"] })) {

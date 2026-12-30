@@ -244,6 +244,11 @@ export interface StoredMember {
 	readonly userId: string;
 	readonly role: computeSchema.MemberRole;
 	readonly joinedAt: number;
+	/**
+	 * Tells this membership from any other the person has had or will have here, made at random as they join. Absent from
+	 * one an older gateway wrote, which its `joinedAt` tells apart (`membershipOf`).
+	 */
+	readonly joinId?: string;
 }
 
 export interface StoredInvite {
@@ -711,6 +716,12 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts"> & {
 } & SnapshotMadeOn;
 
 export type StoredApiKey = computeSchema.ApiKey & {
+	/**
+	 * The membership of its person's in its organisation that it was made under (`membershipOf`): it ends with that one,
+	 * and works under no later one. Absent for a personal account's key, and for one made before this was kept, which
+	 * works while they are a member, their leaving having revoked those from before.
+	 */
+	readonly membership?: string;
 	/** The SHA-256 hex of the secret. */
 	readonly secretHash: string;
 	/** The person the key acts for: its maker, or its maker key's person. */
@@ -1191,6 +1202,21 @@ export interface StoredDeletion {
 	readonly lease?: { readonly token: string; readonly until: number };
 }
 
+/**
+ * A member's removal from an organisation, or their leaving it, from just before their membership goes until what
+ * follows it is done: their keys there revoked and their private sandboxes stopped. Its ID is the membership's. The call
+ * that removes them finishes it, and the sweep does should that gateway stop first. Nothing waits on it for safety: a
+ * key without its person's membership is refused already (`ownerRemains`).
+ */
+export interface StoredDeparture {
+	readonly id: string;
+	readonly accountId: string;
+	readonly userId: string;
+	readonly startedAt: number;
+	/** When the sweep takes it up, moved on by each pass that takes it: one gateway at a time. */
+	readonly dueAt: number;
+}
+
 /** One sandbox of a host's evacuation (`StoredEvacuation`), as the API's `HostEvacuationSandbox` and what it was. */
 export interface StoredEvacuationSandbox {
 	readonly sandboxId: string;
@@ -1411,6 +1437,8 @@ export interface ComputeStore {
 	pruneUsageClaims?(before: number, limit: number): Promise<number>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
+	/** Members' removals not finished yet (`StoredDeparture`). */
+	readonly departures: Collection<StoredDeparture>;
 	/** Each host's last evacuation (`StoredEvacuation`), by the host's ID. */
 	readonly evacuations: Collection<StoredEvacuation>;
 	/** GitHub Actions runners (`github-runners.ts`): the integrations, the jobs their webhooks told of, and their runners. */
@@ -1992,6 +2020,7 @@ export function createMemoryStore(): ComputeStore {
 		usageClaims: memoryCollection(),
 		deletions: deletions.collection,
 		ownerWrites: memoryOwnerWrites(members, accounts, deletions),
+		departures: memoryCollection(),
 		evacuations: memoryCollection(),
 		templates: templates.collection,
 		templateVersions: templateVersions.collection,
