@@ -2175,6 +2175,64 @@ describe("sandboxes", () => {
 		expect(first.usage).toEqual(second.usage);
 	});
 
+	it("puts off an overdue stop its host fails, rather than waking the deployment for it at once", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend();
+		let stops = 0;
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async () => {
+				stops++;
+				throw new KantelError("unavailable", "the host disconnected");
+			},
+		};
+		const wakes: number[] = [];
+		const { api, tom } = setup(backend, { now: () => clock, wakeAt: (at) => void wakes.push(at) });
+		const box = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
+		// Its stop time ahead is armed as it is.
+		expect(wakes).toContain(clock + 60_000);
+		clock += 2 * 60_000;
+		wakes.splice(0);
+		await api.service.sweep({ waitStops: true });
+		expect(stops).toBe(1);
+		expect((await tom.getSandbox(box.id)).state).toBe("running");
+		// Handed back overdue: the alarm keeps the earliest time asked of it, so none may be now.
+		expect(wakes.length).toBeGreaterThan(0);
+		expect(Math.min(...wakes)).toBe(clock + 60_000);
+		expect(await api.service.nextSweepAt()).toBe(clock + 60_000);
+	});
+
+	it("has a waiting sweep wait for a stop an earlier sweep began", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async (...args) => {
+				await held;
+				return stub.stop(...args);
+			},
+		};
+		const { api, tom } = setup(backend, { now: () => clock });
+		const box = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
+		clock += 2 * 60_000;
+		// A timer's sweep doesn't wait for it.
+		await api.service.sweep();
+		expect((await tom.getSandbox(box.id)).state).toBe("stopping");
+		let done = false;
+		const waiting = api.service.sweep({ waitStops: true }).then(() => {
+			done = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(done).toBe(false);
+		release();
+		await waiting;
+		expect((await tom.getSandbox(box.id)).state).toBe("stopped");
+	});
+
 	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
 		let clock = Date.UTC(2026, 0, 1);
 		const stub = createStubBackend({ now: () => clock });

@@ -678,8 +678,8 @@ export interface ComputeService {
 	/**
 	 * Stops every running sandbox whose `stopsAt` has passed, and with templates on reconciles every template's snapshot
 	 * cache (which notices hosts' runtimes changing). Single-flight: a call while one is under way waits for it rather
-	 * than starting another. With `waitStops`, waits for any stops begun by this pass to settle (for a Durable Object
-	 * alarm that drains webhooks right after).
+	 * than starting another. With `waitStops`, waits for every stop a sweep here began to settle, an earlier pass's too
+	 * (for a Durable Object alarm that drains webhooks right after).
 	 */
 	sweep(options?: { readonly waitStops?: boolean }): Promise<void>;
 	/**
@@ -2455,6 +2455,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	let closing = false;
 	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
 	let sweeping: Promise<void> | undefined;
+	/** Stops a sweep here began that are still under way, whichever pass began them: what `waitStops` waits for. */
+	const sweepStops = new Set<Promise<unknown>>();
 	/** Sandboxes whose stuck move or upgrade settlement is currently in flight on this service. */
 	const settling = new Set<string>();
 	/** Aborted by `close`: a wait on a command's end here (`awaitedEnd`, `finish`'s retries) is let go. */
@@ -9487,13 +9489,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/**
 	 * The soonest time `summary` needs a sweep pass (auto-stop, idle stop, stale boot/move/upgrade/stop lease or an owed
-	 * delete), or undefined when nothing is scheduled for it.
+	 * delete), one already past put off by `OVERDUE_SWEEP_RETRY_MS`, or undefined when nothing is scheduled for it.
 	 */
-	function sandboxSweepAt(summary: SweepSandboxSummary, at: number, clampOverdue: boolean): number | undefined {
+	function sandboxSweepAt(summary: SweepSandboxSummary, at: number): number | undefined {
 		let earliest: number | undefined;
 		const consider = (when: number | undefined) => {
 			if (when === undefined) return;
-			const target = clampOverdue && when <= at ? at + OVERDUE_SWEEP_RETRY_MS : when;
+			const target = when <= at ? at + OVERDUE_SWEEP_RETRY_MS : when;
 			earliest = earliest === undefined ? target : Math.min(earliest, target);
 		};
 		if (summary.state === "running") {
@@ -9533,12 +9535,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return earliest;
 	}
 
-	/** Arms the deployment's alarm (`wakeAt`) for a sandbox's soonest sweep deadline, without holding up the caller. */
+	/**
+	 * Arms the deployment's alarm (`wakeAt`) for a sandbox's soonest sweep deadline, without holding up the caller. Work
+	 * already overdue is due after its retry's wait, never at once: a sweep's own failed stop is written back overdue, and
+	 * would otherwise have the alarm sweep again straight away, for as long as its host fails.
+	 */
 	function wakeForSandbox(sandbox: StoredSandbox): void {
 		if (options.wakeAt === undefined) return;
-		const at = now();
-		const due = sandboxSweepAt(sweepSummaryOf(sandbox), at, false);
-		if (due !== undefined) void Promise.resolve(options.wakeAt(Math.max(due, at))).catch(() => undefined);
+		const due = sandboxSweepAt(sweepSummaryOf(sandbox), now());
+		if (due !== undefined) void Promise.resolve(options.wakeAt(due)).catch(() => undefined);
 	}
 
 	/** Asks the deployment to wake at `at` (`ComputeServiceOptions.wakeAt`), and waits: a failure is the caller's. */
@@ -16701,7 +16706,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		async sweep(sweepOptions) {
 			if (closing) return;
 			const waitStops = sweepOptions?.waitStops === true;
-			const startedStops: Promise<unknown>[] = [];
 			const settlements: Promise<unknown>[] = [];
 			const startSettlement = (id: string, work: () => Promise<void>) => {
 				if (settling.has(id)) return;
@@ -17017,7 +17021,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					const began = await beginStop(full, false, reason, undefined, due, true).catch(() => undefined);
 					if (began !== undefined) {
 						keepGoing(began.work);
-						startedStops.push(began.work);
+						const stop = began.work.then(
+							() => undefined,
+							() => undefined,
+						);
+						sweepStops.add(stop);
+						void stop.then(() => sweepStops.delete(stop));
 					}
 				}
 				// Each template's cache, against the hosts' runtimes as they are now, in the background (one pass at a time).
@@ -17035,7 +17044,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			});
 			sweeping = pass;
 			await pass;
-			if (waitStops && startedStops.length > 0) await Promise.allSettled(startedStops);
+			if (waitStops) await Promise.all(sweepStops);
 			if (!waitStops && settlements.length > 0) await Promise.allSettled(settlements);
 		},
 
@@ -17047,7 +17056,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				earliest = earliest === undefined ? when : Math.min(earliest, when);
 			};
 			for (const summary of await listSweepSandboxes()) {
-				consider(sandboxSweepAt(summary, at, true));
+				consider(sandboxSweepAt(summary, at));
 			}
 			for (const evacuation of await store.evacuations.list({ state: "running" })) {
 				const when = evacuation.lease?.until ?? at + OVERDUE_SWEEP_RETRY_MS;
