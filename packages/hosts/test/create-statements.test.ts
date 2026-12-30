@@ -95,6 +95,7 @@ describe("a create on a gateway with shared state", () => {
 		await migrateComputeStore(database.driver);
 		await migrateHosts(database.driver);
 		const sql = counting(database.driver);
+		const startedAt = Date.now();
 		const service = createHostsService({ store: createSqlHostStore(sql.driver), publicUrl: "https://kantel.test" });
 		const api = createComputeApi({
 			store: createSqlComputeStore(sql.driver),
@@ -107,6 +108,8 @@ describe("a create on a gateway with shared state", () => {
 				request.headers.get("authorization") === "Bearer root" ? ROOT : undefined,
 			fetch: async () => new Response(null, { status: 204 }),
 			publicUrl: "https://kantel.test",
+			// Stopped: a call a second or more after the last sweep sweeps first, and on a busy machine that was the call counted.
+			now: () => startedAt,
 		});
 		service.useJoinTokens(joinTokenSpender(api.store));
 		closers.push(

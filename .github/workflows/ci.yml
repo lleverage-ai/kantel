@@ -1,8 +1,9 @@
 name: CI
 
 # The pull request gate, kept quick for the two self-hosted runners: install, typecheck, lint and the generated API
-# files, no tests, beside the host's Go vet and unit tests (seconds) and the isolate runtime's Rust checks and tests
-# (minutes from cold, less with the runner's cargo cache warm). The TypeScript tests run on main instead: main.yml calls this with `tests: true`, alongside the self-hosted
+# files, the TypeScript tests the change can break (the Tests job), the host's Go vet and unit tests (seconds) and the
+# isolate runtime's Rust checks and tests (minutes, and only when a change touches the runtime). Every
+# TypeScript test runs on main, whatever changed: main.yml calls this with `tests: true`, alongside the self-hosted
 # and Sandbox image suites, and deploys only once all three pass. On a branch, `gh workflow run ci.yml --ref <branch>
 # -f tests=true` runs the tests too.
 on:
@@ -38,9 +39,11 @@ jobs:
     # GitHub-hosted took about 4.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 
@@ -93,6 +96,44 @@ jobs:
           pnpm test
           pnpm -r --if-present test
 
+  tests:
+    # The TypeScript tests a pull request can break: those of the packages it touches and of every package that depends
+    # on them, and all of them when it changes shared config, the lockfile or CI (tools/ci/affected.ts). One job, not a
+    # matrix of shards: there are two runners, and the Rust job below has one of them for most of a run. It always
+    # runs, even to find there is nothing to test, so its name can be a required check. main and runs by hand run every
+    # test in the check job instead.
+    name: Tests
+    if: github.event_name == 'pull_request'
+    # A pull request from a fork runs on a GitHub-hosted runner, never on Kantel's own.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
+    timeout-minutes: 15
+    steps:
+      # The pull request's merge commit and its parents: what differs from the first, main, is the change.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Enable corepack
+        run: |
+          npm install --global corepack@0.36.0
+          corepack enable
+          pnpm --version
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Six workers between them on Kantel's runners, whose host has the cores: many of these tests mostly wait. Four is
+      # a GitHub-hosted runner's size.
+      - name: Test what changed
+        env:
+          VITEST_MAX_WORKERS: ${{ runner.environment == 'github-hosted' && '4' || '6' }}
+        run: node tools/ci/test-affected.ts
+
   host-go:
     # The host agent and the guest agent (apps/host) are Go, outside the pnpm workspace, so the check above never
     # builds them. Vet and the unit tests take a few seconds, so they run on every pull request and on main, whatever
@@ -105,9 +146,11 @@ jobs:
       run:
         working-directory: apps/host
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: apps/host/go.mod
           cache-dependency-path: apps/host/go.sum
@@ -139,27 +182,40 @@ jobs:
       RUSTY_V8_ARCHIVE: ${{ vars.KANTEL_RUSTY_V8_ARCHIVE }}
       RUSTY_V8_ARCHIVE_SHA256: ${{ vars.KANTEL_RUSTY_V8_ARCHIVE_SHA256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # A pull request that changes neither the crate, the script that builds it nor this workflow has nothing to check
+      # here, and these steps hold one of the two runners for minutes. The steps are skipped rather than the job, which
+      # still runs and passes, so its name can be a required check. HEAD^1 is main, as in the Tests job; if git can't
+      # compare them, everything runs, as it always does on main.
+      - name: Does this change touch the runtime?
+        id: crate
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
+            apps/host/isolate-runtime apps/host/guest/isolate-runtime.sh .github/workflows/ci.yml; then
+            echo "Nothing the isolate runtime is built from changed, so there is nothing to check." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # The guest bundle (the shell, node and python guests) is built with Bun before cargo, since it's compiled into the
       # binary. Bun 1.4, which wrote the crate's bun.lock (1.3 can't read it). From npm rather than oven-sh/setup-bun, which needs `unzip`: the runner has no system packages to add it
       # with (as selfhosted-spike.yml does).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.crate.outputs.changed == 'true'
         with:
           node-version: 24
       - name: Install Bun
+        if: steps.crate.outputs.changed == 'true'
         run: |
           npm install --global bun@1.4.3
           bun --version
 
-      # Until the runtime's source is in (apps/host/isolate-runtime/Cargo.toml), there is nothing to check.
-      - name: Has the runtime's source
-        id: crate
-        run: |
-          if [ -f apps/host/isolate-runtime/Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"; fi
-
       - name: Format, clippy and test
-        if: steps.crate.outputs.present == 'true'
+        if: steps.crate.outputs.changed == 'true'
         run: apps/host/guest/isolate-runtime.sh test
 
       # A program outside this repository embeds the runtime as a library (apps/host/isolate-runtime/EMBEDDING.md):
@@ -167,14 +223,14 @@ jobs:
       # revision, on the stock V8 and on the sandboxed one (with the patched deno_core given by [patch.crates-io], as
       # an embedder does). The stock V8 is rusty_v8's own, whatever V8 the job's variables pick.
       - name: External consumer (stock and sandboxed V8)
-        if: steps.crate.outputs.present == 'true'
+        if: steps.crate.outputs.changed == 'true'
         run: |
           env -u RUSTY_V8_ARCHIVE -u RUSTY_V8_ARCHIVE_SHA256 KANTEL_V8_SANDBOX=0 apps/host/guest/isolate-runtime.sh consumer
           env -u RUSTY_V8_ARCHIVE -u RUSTY_V8_ARCHIVE_SHA256 KANTEL_V8_SANDBOX=1 apps/host/guest/isolate-runtime.sh consumer
 
       # Each with its assets (build-assets.sh), as rootfs.sh builds them for the isolate image.
       - name: Release build (amd64 and arm64)
-        if: steps.crate.outputs.present == 'true'
+        if: steps.crate.outputs.changed == 'true'
         run: |
           apps/host/guest/isolate-runtime.sh amd64
           apps/host/guest/isolate-runtime.sh arm64
@@ -189,9 +245,11 @@ jobs:
       run:
         working-directory: apps/cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: apps/cli/go.mod
 
