@@ -82,7 +82,7 @@ type fileConn struct {
 	w      *io.PipeWriter
 	cancel context.CancelFunc
 	// taken is how much of a write the tier has read from the pipe; acks is signalled each FileStreamAckBytes of it,
-	// for the goroutine that sends stream.ack. Write runs on the session's reader only, so signalled needs no lock.
+	// for the goroutine that sends stream.ack. Write runs on the stream's writer only, so signalled needs no lock.
 	taken     atomic.Int64
 	signalled int64
 	acks      chan struct{}
@@ -196,7 +196,7 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 	var result any
 	var transfer func() (int64, error)
 	// finish runs once the stream is out of the session's: a read's file is closed, and a write's pipe fails, so a frame
-	// still being written to it returns rather than holding the session's reads.
+	// still being written to it returns rather than holding its writer.
 	var finish func()
 	if p.Op == proto.FileOpRead {
 		body, size, err := streamer.ReadFileStream(tctx, fp)
@@ -221,13 +221,7 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 		transfer = func() (int64, error) { return streamer.WriteFileStream(tctx, fp, pr) }
 		finish = func() { _ = pr.CloseWithError(errors.New("the file stream has ended")) }
 	}
-	var registered net.Conn = conn
-	s.mu.Lock()
-	if old, ok := s.streams[p.Stream]; ok {
-		old.Close()
-	}
-	s.streams[p.Stream] = registered
-	s.mu.Unlock()
+	st := s.addStream(p.Stream, conn)
 	start := func() {
 		if conn.acks != nil {
 			// Off the session's reader, so a slow socket never holds the frames coming in; ends with the stream.
@@ -244,14 +238,8 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 		}
 		go func() {
 			n, err := transfer()
-			s.mu.Lock()
-			current := s.streams[p.Stream] == registered
-			if current {
-				delete(s.streams, p.Stream)
-			}
-			s.mu.Unlock()
+			current := s.endStream(st)
 			finish()
-			conn.Close()
 			if current {
 				_ = s.send(ctx, proto.Message{Type: "stream.close", Stream: p.Stream, Reason: fileStreamReason(n, err)})
 			}

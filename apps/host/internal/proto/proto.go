@@ -1976,6 +1976,10 @@ type PortParams struct {
 	// Port is the sandbox's TCP port, 1 to 65535.
 	Port   int    `json:"port"`
 	Stream uint32 `json:"stream"`
+	// Acks says Kantel's reader acks what it has taken (stream.ack), as a file read's does (FileOpenParams.Acks): the
+	// host stays within FileStreamWindowBytes of it, so a slow client holds the sandbox back rather than filling the
+	// gateway's memory. Absent, the host sends as fast as it can.
+	Acks bool `json:"acks,omitempty"`
 }
 
 // FileOpenParams is sandbox.files.open: a file's bytes on Stream, in binary frames as port.open's.

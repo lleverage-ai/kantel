@@ -1757,6 +1757,11 @@ export const HostMethods = {
 	snapshotDelete: "snapshot.delete",
 	snapshotTree: "snapshot.tree",
 	snapshotRead: "snapshot.read",
+	/**
+	 * `{ sandboxId, port, stream, acks? }`: a sandbox's port on a stream. With `acks`, Kantel's reader acks what it has
+	 * taken (`stream.ack`) and the host stays within `FILE_STREAM_WINDOW_BYTES` of it, as for a file's read
+	 * (`HostFileOpen.acks`); a host from before it did sends as fast as it can.
+	 */
 	portOpen: "port.open",
 	hostUpdate: "host.update",
 	/**

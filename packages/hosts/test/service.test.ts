@@ -1,7 +1,7 @@
 // The service end to end over the hub, with fake hosts speaking the protocol as kantel-host does: join, hello and
 // reconcile, placement, calls routed to the sandbox's host, port streams, drain and revoke.
 import { isKantelError } from "@kantel/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostsApi } from "../src/http.ts";
 import { HostCallError } from "../src/hub.ts";
 import { HOST_CLOSE_REPLACED, HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
@@ -1086,5 +1086,32 @@ describe("hosts service", () => {
 		admin = false;
 		expect((await call("GET", "/v1/admin/hosts")).status).toBe(403);
 		expect(await api.fetch(new Request("https://k.example/v1/sessions"))).toBeUndefined();
+	});
+});
+
+describe("a port whose reader says what it has taken", () => {
+	it("is asked for with acks, which go to its host; any other is asked for as before", async () => {
+		const service = createHostsService({
+			store: createMemoryHostStore(),
+			publicUrl: "https://kantel.test",
+			log: () => undefined,
+		});
+		services.push(service);
+		const { token } = await service.createJoinToken({ name: "a" });
+		const { hostId } = await service.register({ token, facts: facts() });
+		const host = new FakeHost(service, hostId);
+		host.connect();
+		await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
+		const { sandbox } = await service.sandboxes.create({ tier: "microvm" });
+		const sink = { data: () => undefined, end: () => undefined };
+
+		const acked = await service.sandboxes.openPort(sandbox.id, 80, { ...sink, acks: true });
+		acked.ack?.(7);
+		expect(host.sent.at(-1)).toMatchObject({ type: "stream.ack", stream: acked.stream, acked: 7 });
+		const plain = await service.sandboxes.openPort(sandbox.id, 80, sink);
+		plain.ack?.(7);
+		const opens = host.calls.filter((call) => call.method === "port.open");
+		expect(opens.map((call) => call.params.acks)).toEqual([true, undefined]);
+		expect(host.sent.filter((message) => message.type === "stream.ack")).toHaveLength(1);
 	});
 });
