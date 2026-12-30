@@ -100,7 +100,7 @@ export const ListRow = memo(function ListRow({
 	const fill = selected ? "bg-selected" : "hover:bg-hover has-[.kt-list-row-actions_[aria-expanded=true]]:bg-hover";
 	const className = `kt-list-row kt-list-row-${density}${selected ? " kt-list-row-selected" : ""}${quiet ? " kt-list-row-quiet" : ""}${hasActions ? " kt-list-row-has-actions" : ""}${isStatic ? " kt-list-row-static" : ""} ${rowClass} ${fill}`;
 	// The row you're on is never quiet: a settled session that's open reads in full-strength text, not just a fill.
-	const titleTone = selected ? "font-medium text-fg" : quiet ? "text-muted" : "";
+	const titleTone = selected ? "text-fg" : quiet ? "text-muted" : "";
 	const main = `kt-list-row-main ${mainClass} ${mainDensity[density]}`;
 	const body = (
 		<>

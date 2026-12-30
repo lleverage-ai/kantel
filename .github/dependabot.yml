@@ -1,0 +1,20 @@
+# Keeps the actions in .github/workflows current: each is pinned to a commit, with its version in a comment, and
+# Dependabot moves both. One pull request a week at most, for releases that have been out a week. Security updates for
+# npm and the rest are a repository setting and need nothing here.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]

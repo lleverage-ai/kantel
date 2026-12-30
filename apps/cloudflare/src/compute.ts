@@ -55,8 +55,7 @@ import {
 	hostSnapshotLinks,
 	type InviteMailing,
 	joinTokenSpender,
-	type PersonIdentity,
-	personName,
+	personSignedIn,
 	type SandboxBackend,
 	type SealMode,
 	type StoredSandbox,
@@ -65,8 +64,8 @@ import {
 import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import {
+	type AuthenticatedCaller,
 	type Authenticator,
-	callContextFor,
 	type IdentityDirectory,
 	isKantelError,
 	KantelError,
@@ -432,9 +431,13 @@ export interface StackComputeOptions {
  * they are off), stopping sandboxes past their auto-stop or idle-stop time and sending due webhook deliveries. Kept at
  * 10 s so an auto-stop is at most 10 s late without sweeping on the request path. When the object goes idle or is
  * evicted, the Durable Object alarm (`wakeAt` / `alarm`) wakes it at the soonest deadline.
+ * What was due on a host while it was away is done once it is back (`SWEEP_AFTER_CONNECT_MS`).
  */
 export const HOST_SWEEP_MS = 10_000;
-/** How long after a host connects its overdue sandboxes are swept: time for its hello to land. */
+/**
+ * How long after a host connects what was due on it is done (`ComputeService.sweepHost`), with that of every other host
+ * that connects meanwhile: the object moving drops them all, and they are all back within seconds.
+ */
 const SWEEP_AFTER_CONNECT_MS = 2000;
 
 /** What someone outside the deployment's organisation is told: compute here is the stub's memory, not a host of theirs. */
@@ -442,56 +445,18 @@ export const COMPUTE_MEMBERS_ONLY =
 	"Sandboxes here are for the deployment's own organisation until hosts you add can run them";
 
 /**
- * The person a sign-in is, or undefined for a key or no sign-in. As the self-hosted gateway does
- * (`apps/selfhosted/src/gateway/compute.ts`): a person's sign-in carries no role of its own, so `identity` says
- * whether they administer the organisation.
- *
- * Someone acting in another organisation (anyone who signed up on the public origin) is refused: the stub backend
- * keeps files and snapshots in this object's memory, which a stranger mustn't be able to fill. Refusing the person
- * refuses every way in, a compute key or a device sign-in included, since only a person can make either. With account
- * hosts on (`accountHosts`) they are let in, never as a super-admin, to add and use hosts of their own: `sharedHosts`
- * (`membersOf`) keeps them, and their keys, off the stub, with account hosts on or off.
- *
- * Their name and email come from `identity` too (a sign-in carries neither): an invite made for an address is joined
- * by matching it, so without it no such invite could be, and the members list and "created by" name them so.
+ * Who may sign in here (`personSignedIn`, which both gateways share). Someone acting in another organisation (anyone
+ * who signed up on the public origin) is refused: the stub backend keeps files and snapshots in this object's memory,
+ * which a stranger mustn't be able to fill. Refusing the person refuses every way in, a compute key or a device sign-in
+ * included, since only a person can make either. With account hosts on (`accountHosts`) they are let in, never as a
+ * super-admin, to add and use hosts of their own: `sharedHosts` (`membersOf`) keeps them, and their keys, off the stub,
+ * with account hosts on or off.
  */
-async function personOf(
-	authenticator: Authenticator,
-	identity: Pick<IdentityDirectory, "authorize" | "getUser">,
-	request: Request,
-	adminOrganisationId: string | undefined,
-	accountHosts: boolean,
-): Promise<PersonIdentity | undefined> {
-	let caller: Awaited<ReturnType<Authenticator["authenticate"]>>;
-	try {
-		caller = await authenticator.authenticate(request);
-	} catch {
-		return undefined;
-	}
-	if (caller.actor.kind !== "human") return undefined;
-	const outside = adminOrganisationId !== undefined && caller.organisationId !== adminOrganisationId;
-	if (outside && !accountHosts) throw new KantelError("forbidden", COMPUTE_MEMBERS_ONLY);
-	const ctx = callContextFor(caller);
-	const [superAdmin, user] = await Promise.all([
-		// Only an admin of the deployment's organisation, never one of a personal space.
-		!outside &&
-			identity.authorize(ctx, "admin").then(
-				() => true,
-				() => false,
-			),
-		identity.getUser(ctx, caller.actor.userId).catch(() => undefined),
-	]);
-	const email = user?.email === undefined || user.email === "" ? undefined : user.email;
-	// A Kantel session can be ended (signing out), so access given under it records which one, to end with it.
-	const bearer = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-	const session = bearer !== undefined && isSessionToken(bearer) ? await hashSessionToken(bearer) : undefined;
-	return {
-		userId: caller.actor.userId,
-		// As they are known everywhere else: their name, else their email, never their user ID while either is known.
-		name: personName({ userId: caller.actor.userId, name: user?.name, email }),
-		...(email === undefined ? {} : { email }),
-		superAdmin,
-		...(session === undefined ? {} : { session }),
+function outsideOf(adminOrganisationId: string | undefined, accountHosts: boolean) {
+	return (caller: AuthenticatedCaller): boolean => {
+		const outside = adminOrganisationId !== undefined && caller.organisationId !== adminOrganisationId;
+		if (outside && !accountHosts) throw new KantelError("forbidden", COMPUTE_MEMBERS_ONLY);
+		return outside;
 	};
 }
 
@@ -581,7 +546,13 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 						holdsSnapshot: isHostSnapshotRef,
 					}),
 		authenticatePerson: (request) =>
-			personOf(options.authenticator, options.identity, request, options.adminOrganisationId, own !== undefined),
+			personSignedIn(request, {
+				authenticator: options.authenticator,
+				identity: options.identity,
+				outside: outsideOf(options.adminOrganisationId, own !== undefined),
+				sessionOf: async (bearer) => (isSessionToken(bearer) ? hashSessionToken(bearer) : undefined),
+				onUnavailable: (error) => console.error("kantel: sign-in couldn't be checked", error),
+			}),
 		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
 		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
 		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
@@ -634,7 +605,10 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			api.service.reportHealth(hostId, sandboxId, health, reason, healthAt),
 		// A microVM its host ended (its memory guard, an OOM kill, a crash) is in error, not left running.
 		reportExit: (...report) => api.service.reportExit(...report),
-		hostConnection: (...report) => api.service.reportHostConnection(...report),
+		hostConnection: (hostId, connected) => {
+			if (connected) sweepReturned(hostId);
+			return api.service.reportHostConnection(hostId, connected);
+		},
 		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
 		// Which pools' hosts peer in their pool's mesh.
 		poolSync: (poolId) => api.service.poolSync(poolId),
@@ -679,29 +653,29 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		...(options.wakeAt === undefined ? {} : { onIdle: armNextSweep }),
 	});
 	const sweeper = own === undefined ? undefined : setInterval(sweep, sweepIntervalMs);
-	const afterConnect = new Set<ReturnType<typeof setTimeout>>();
-	const hosts: StackHosts | undefined =
-		own === undefined
-			? undefined
-			: {
-					...own.hosts,
-					async connect(credential, socket) {
-						const held = await own.hosts.connect(credential, socket);
-						if (held !== undefined) {
-							const timer = setTimeout(() => {
-								afterConnect.delete(timer);
-								sweep();
-							}, SWEEP_AFTER_CONNECT_MS);
-							afterConnect.add(timer);
-						}
-						return held;
-					},
-				};
+	/** Hosts that connected since the last pass over those that did, and that pass once it is due or under way. */
+	const returned = new Set<string>();
+	let afterConnect: ReturnType<typeof setTimeout> | undefined;
+	let closed = false;
+	const sweepReturned = (hostId: string) => {
+		returned.add(hostId);
+		if (afterConnect !== undefined || closed) return;
+		afterConnect = setTimeout(async () => {
+			// One host at a time: each reads its own sandboxes alone. One connecting meanwhile is done in this pass too.
+			for (const id of returned) {
+				if (closed) return;
+				returned.delete(id);
+				await api.service.sweepHost(id).catch(() => undefined);
+			}
+			afterConnect = undefined;
+			void api.dispatcher.drain().catch(() => undefined);
+		}, SWEEP_AFTER_CONNECT_MS);
+	};
 	const records = options.sql === undefined ? "memory" : "the stack object's SQLite";
 	return {
 		api,
 		binding: `${records}, stub backend${own === undefined ? "" : " and account hosts"} (experimental)`,
-		...(hosts === undefined ? {} : { hosts }),
+		...(own === undefined ? {} : { hosts: own.hosts }),
 		isPortName: (hostname) => isPortName(hostname, portsDomain),
 		servePort: createPortServing(own?.hosts.ports, options.portLimits),
 		async fetch(request) {
@@ -720,7 +694,8 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		async close() {
 			timers.stop();
 			if (sweeper !== undefined) clearInterval(sweeper);
-			for (const timer of afterConnect) clearTimeout(timer);
+			closed = true;
+			if (afterConnect !== undefined) clearTimeout(afterConnect);
 			own?.access.stop();
 			own?.service.close();
 			await api.close();

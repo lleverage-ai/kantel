@@ -11,12 +11,31 @@
 	line-height: var(--kt-leading);
 	-webkit-font-smoothing: antialiased;
 	text-rendering: optimizeLegibility;
+	/* Fragment Mono has one weight: a browser's smeared imitation of a bolder one is worse than none. */
+	font-synthesis-weight: none;
 }
 
-/* One focus treatment for every interactive element in the library: a 2px ring in the accent, only for keyboard
-   focus. Components add `kt-focusable` rather than drawing their own. */
+/* One focus treatment for every interactive element in the library, after the Lleverage app's: a 2px line in the text's
+   colour on the control's own edge, only for keyboard focus. Components add `kt-focusable` rather than drawing their
+   own. */
 .kt-focusable:focus-visible {
 	outline: var(--kt-ring) solid var(--kt-focus);
+	outline-offset: calc(var(--kt-hairline) * -1);
+}
+
+/* A field shows focus after a click too, so its edge only changes colour. */
+.kt-input:focus-visible {
+	outline-width: var(--kt-hairline);
+}
+
+/* On a filled control the line has a second one inside it in the page's colour, so it shows against the fill. */
+.kt-focus-on-fill:focus-visible {
+	box-shadow: inset 0 0 0 var(--kt-ring) var(--kt-canvas);
+}
+
+/* A checkbox, a radio button and a switch are too small for a line on their edge, and may be filled with its colour: it
+   goes round them, with a hairline of the page between. */
+.kt-focusable:is([type="checkbox"], [type="radio"], [role="switch"]):focus-visible {
 	outline-offset: var(--kt-hairline);
 }
 
@@ -43,6 +62,38 @@
 
 .kt-selectable {
 	user-select: text;
+}
+
+/* The brand's small cross on each corner of a card (Panel, and a list or notice framed as one). Drawn as one
+   pseudo-element's eight gradients, two to a corner, which utilities can't say. It reaches past the card's edge, so the
+   card can't clip its overflow; decoration only, so it never takes the pointer. A card inside a card has none. */
+.kt-card-marks {
+	position: relative;
+}
+
+.kt-card-marks::after {
+	--mark: linear-gradient(var(--kt-border-strong), var(--kt-border-strong));
+	--length: calc(var(--kt-mark-arm) * 2 + var(--kt-hairline));
+	--far: calc(100% - var(--kt-mark-arm));
+
+	content: "";
+	position: absolute;
+	inset: calc((var(--kt-hairline) + var(--kt-mark-arm)) * -1);
+	pointer-events: none;
+	background:
+		var(--mark) 0 var(--kt-mark-arm) / var(--length) var(--kt-hairline),
+		var(--mark) var(--kt-mark-arm) 0 / var(--kt-hairline) var(--length),
+		var(--mark) 100% var(--kt-mark-arm) / var(--length) var(--kt-hairline),
+		var(--mark) var(--far) 0 / var(--kt-hairline) var(--length),
+		var(--mark) 0 var(--far) / var(--length) var(--kt-hairline),
+		var(--mark) var(--kt-mark-arm) 100% / var(--kt-hairline) var(--length),
+		var(--mark) 100% var(--far) / var(--length) var(--kt-hairline),
+		var(--mark) var(--far) 100% / var(--kt-hairline) var(--length);
+	background-repeat: no-repeat;
+}
+
+.kt-card-marks .kt-card-marks::after {
+	content: none;
 }
 
 @keyframes kt-pulse {
@@ -102,7 +153,52 @@
 	}
 }
 
-/* Scrollbars in the theme: thin, a rounded thumb in the border's grey on a clear track, no arrow buttons, so a scrolling
+/* A checkbox: the browser's own element, so Space, forms and screen readers work, drawn square with a tick, which no
+   browser's own drawing is. Its box is the size the component gives it. In the base layer, so the component's utilities
+   win; the tick is a pseudo-element cut to shape. Forced colours get the browser's drawing back. */
+@layer base {
+	input[type="checkbox"] {
+		appearance: none;
+		display: inline-grid;
+		place-content: center;
+		border: var(--kt-hairline) solid var(--kt-border-input);
+		border-radius: var(--kt-radius-xs);
+		background: var(--kt-raised);
+	}
+
+	input[type="checkbox"]:is(:checked, :indeterminate) {
+		border-color: var(--kt-text);
+		background: var(--kt-text);
+	}
+
+	input[type="checkbox"]:disabled {
+		opacity: 0.5;
+	}
+
+	input[type="checkbox"]:is(:checked, :indeterminate)::before {
+		content: "";
+		width: var(--kt-step-2_5);
+		height: var(--kt-step-2_5);
+		background: var(--kt-canvas);
+		clip-path: polygon(8% 48%, 20% 36%, 40% 56%, 80% 14%, 92% 26%, 40% 80%);
+	}
+
+	input[type="checkbox"]:indeterminate::before {
+		clip-path: inset(43% 12%);
+	}
+
+	@media (forced-colors: active) {
+		input[type="checkbox"] {
+			appearance: auto;
+		}
+
+		input[type="checkbox"]::before {
+			content: none;
+		}
+	}
+}
+
+/* Scrollbars in the theme: thin, a square thumb in the disabled text's grey on a clear track, no arrow buttons, so a scrolling
    panel doesn't get the platform's grey slab. Pseudo-elements, which utilities can't reach, so CSS. Chromium and
    Safari draw ::-webkit-scrollbar, Firefox the standard properties: Chromium ignores ::-webkit-scrollbar on an element
    with scrollbar-width or scrollbar-color set, so those go only to engines without it. In the base layer, so an
@@ -120,12 +216,12 @@
 
 	.kt-app ::-webkit-scrollbar-thumb {
 		border: var(--kt-step-0_5) solid transparent;
-		border-radius: var(--kt-radius-full);
-		background: var(--kt-border-strong) padding-box;
+		border-radius: var(--kt-radius-mark);
+		background: var(--kt-text-disabled) padding-box;
 	}
 
 	.kt-app ::-webkit-scrollbar-thumb:hover {
-		background-color: var(--kt-text-disabled);
+		background-color: var(--kt-text-muted);
 	}
 
 	/* A rounded panel that scrolls (the console's page, a list page's table): its tracks stop short of the corners, so
@@ -148,7 +244,7 @@
 		.kt-app,
 		.kt-app * {
 			scrollbar-width: thin;
-			scrollbar-color: var(--kt-border-strong) transparent;
+			scrollbar-color: var(--kt-text-disabled) transparent;
 		}
 	}
 }

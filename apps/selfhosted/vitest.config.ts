@@ -7,5 +7,7 @@ export default defineConfig({
 		include: ["test/gateway/**/*.test.ts", "test/drill/**/*.test.ts"],
 		environment: "node",
 		testTimeout: 20_000,
+		// Hooks start whole gateways, each suite's first on a new PGlite: seconds each on a busy machine.
+		hookTimeout: 60_000,
 	},
 });

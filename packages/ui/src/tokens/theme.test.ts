@@ -63,6 +63,16 @@ const colour = (name: keyof typeof themes, token: string): string => {
 	return resolved;
 };
 
+/** A tint, `color-mix(in srgb, <colour> N%, transparent)`, as it looks over a surface. */
+const over = (name: keyof typeof themes, tint: string, surface: string): string => {
+	const mix = /^color-mix\(\s*in srgb,\s*var\(--kt-([a-z0-9-]+)\) (\d+)%,\s*transparent\s*\)$/.exec(
+		themes[name].get(tint) ?? "",
+	);
+	if (mix === null) throw new Error(`${name}: ${tint} is not a tint (${themes[name].get(tint)})`);
+	const [top, under] = [colour(name, mix[1] as string), colour(name, surface)];
+	return plain(themes[name], `color-mix(in srgb, ${top} ${mix[2]}%, ${under})`) as string;
+};
+
 /** Status colours told apart: no pair closer than this in OKLab. The closest pair, working and waiting, is about 0.1. */
 const STATUS_DISTANCE = 0.08;
 const STATUSES = ["working", "waiting", "approval", "done", "error"] as const;
@@ -79,10 +89,9 @@ describe("the two themes", () => {
 	});
 
 	it("every raw colour is in a palette: tokens.css holds only formulas on them, and the fixed few", () => {
-		// The same in both themes: white on a solid colour, the scrim over an image, the mark's orange, and Google's "G"
-		// in the four colours its branding requires.
+		// The same in both themes: the scrim over an image, the mark's orange, and Google's "G" in the four colours its
+		// branding requires.
 		const fixed = new Set([
-			"on-solid",
 			"thumb-scrim",
 			"brand-fulcrum",
 			"brand-google-blue",
@@ -124,12 +133,55 @@ describe("the two themes", () => {
 		check("accent-fg", "accent", 4.5);
 		check("primary-fg", "primary", 4.5);
 		check("primary-fg", "primary-hover", 4.5);
+		check("on-solid", "destructive", 4.5);
+		check("on-solid", "destructive-hover", 4.5);
+		// The chosen page's words on its fill.
+		check("text", "selected", 4.5);
 		for (const status of [...STATUSES, "idle"]) {
 			check(`status-${status}`, "canvas", 4.5);
 			check(`status-${status}`, "panel", 4.5);
 		}
 		for (const token of [...SYNTAX, "text", "variable", "punctuation", "regexp", "meta", "inserted", "deleted"])
 			check(`syntax-${token}`, "code", 4.5);
+		expect(failures).toEqual([]);
+	});
+
+	it.each(NAMES)("%s: words read on their own status's tint", (name) => {
+		const failures: string[] = [];
+		for (const [text, tint] of [
+			...STATUSES.map((status) => [`status-${status}`, `status-${status}-soft`] as const),
+			["accent-text", "accent-soft"] as const,
+			// A notice's words, on the tint of what it warns of.
+			["text-muted", "status-approval-soft"] as const,
+			["text-muted", "status-error-soft"] as const,
+			["text-muted", "active"] as const,
+		]) {
+			const ratio = contrast(colour(name, text), over(name, tint, "canvas"));
+			if (ratio < 4.5) failures.push(`${text} on ${tint}: ${ratio.toFixed(2)}`);
+		}
+		expect(failures).toEqual([]);
+	});
+
+	it.each(NAMES)("%s: control edges, focus and charts reach 3:1", (name) => {
+		const failures: string[] = [];
+		const check = (line: string, surface: string) => {
+			const ratio = contrast(colour(name, line), colour(name, surface));
+			if (ratio < 3) failures.push(`${line} on ${surface}: ${ratio.toFixed(2)}`);
+		};
+		for (const surface of ["canvas", "panel", "raised", "sunken"]) {
+			for (const line of ["border-strong", "border-input", "focus"]) check(line, surface);
+			for (const metric of ["cpu", "memory", "disk", "io"]) check(`chart-${metric}`, surface);
+		}
+		// A field turns its edge from the one to the other to show focus.
+		check("focus", "border-input");
+		// On a filled button the line has a second one in the page's colour inside it (base.css).
+		for (const fill of ["primary", "destructive"]) {
+			const inside = Math.max(
+				contrast(colour(name, "focus"), colour(name, fill)),
+				contrast(colour(name, "focus"), colour(name, "canvas")),
+			);
+			if (inside < 3) failures.push(`focus on ${fill}: ${inside.toFixed(2)}`);
+		}
 		expect(failures).toEqual([]);
 	});
 

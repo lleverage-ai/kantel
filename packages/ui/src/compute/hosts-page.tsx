@@ -132,7 +132,7 @@ export function parseLabels(text: string): { readonly labels: Record<string, str
 const UPDATE_POLL_MS = 5000;
 const REFRESH_MS = 60_000;
 
-const head = "h-control-md border-b border-border px-2 py-0 text-sm font-medium whitespace-nowrap text-muted";
+const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
 /** An opened row's cell: its graphs under it carry the hairline. */
 const cellOpen = "px-2 py-2.5 align-middle whitespace-nowrap";
@@ -401,7 +401,7 @@ export function HostsPage({
 	return (
 		<div className={computePage}>
 			{/* The title and Add on one line, on a phone too, as Sandboxes has them. */}
-			<header className="kt-page-header flex min-h-control-md min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
+			<header className="kt-page-header flex min-h-(--kt-page-header-height) min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
 				<h1 className={`kt-page-header-title m-0 flex-none font-strong leading-tight text-fg text-heading`}>Hosts</h1>
 				{/* The buttons wrap under one another before the title is cut short. */}
 				<div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
@@ -845,8 +845,8 @@ function Capacity({ used, total }: { used: number; total: number }) {
 			<span className="text-muted tabular-nums">
 				<span className="text-fg">{number(used)}</span> of {number(total)}
 			</span>
-			<span className="block h-1 w-full overflow-hidden rounded-full bg-active" aria-hidden="true">
-				<span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
+			<span className="block h-1 w-full overflow-hidden rounded-mark bg-active" aria-hidden="true">
+				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
 			</span>
 		</span>
 	);

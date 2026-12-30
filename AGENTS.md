@@ -16,7 +16,11 @@ its tokens.
   Tailwind's (`--kt-step-4` is `p-4`, 16px), and the rhythm tokens (`--kt-gap-within`, `--kt-gap-between`,
   `--kt-gap-turn`). Within a block 2, between blocks 6, between turns 8. New CSS uses the steps, not the old
   2px-numbered `--kt-space-*` names.
-- Copy is plain sentence case: no uppercase tracked labels, no middle-dot meta strings, no arrows on buttons.
+- The look follows the Lleverage design system: square corners (only people are round), 1px lines and no shadows, and
+  one control size, 32px. Selecting something never changes its text's weight or size.
+- Copy is plain sentence case, with no middle-dot meta strings and no arrows on buttons. The one use of capitals is the
+  `label-caps` utility (small mono capitals) on a table's column headings and a menu's, list's or group's label; write
+  the words in sentence case and let the utility draw them. Never set `uppercase` or letter spacing by hand.
 - Style with Tailwind v4 (below), not a new .css file.
 - Check your component in the workbench (`pnpm --filter @kantel/ui dev`) at 1280px and 420px, and run
   `node packages/ui/loop/gates.ts` after `pnpm --filter @kantel/ui build:workbench` for the accessibility and

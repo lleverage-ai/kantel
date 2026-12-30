@@ -132,10 +132,10 @@ import {
 	type LiveRelay,
 	OUTBOUND_ALLOW_SETTING,
 	type OutboundAllow,
-	type PersonIdentity,
+	type PersonDirectory,
 	parseOutboundAllow,
 	parseSealMode,
-	personName,
+	personSignedIn,
 	refusedDestinations,
 	type SandboxBackend,
 	SEAL_STORED_SETTING,
@@ -147,7 +147,6 @@ import { bootstrapSuperAdmin } from "@kantel/compute/serve";
 import { createStubBackend } from "@kantel/compute/stub";
 import {
 	type Authenticator,
-	callContextFor,
 	EMAIL_OTP_ISSUER,
 	type IdentityDirectory,
 	KantelError,
@@ -545,49 +544,6 @@ export interface GatewayCompute {
 }
 
 /**
- * The person a gateway sign-in is, or undefined for a key or no sign-in (a `ksk_` key is the compute API's own). A
- * person who is admin across the deployment's organisation is the compute plane's super-admin, who sees and adds
- * hosts. (A person's sign-in carries no role of its own: roles are held per project or organisation, so it asks
- * `identity`.) Their name and email come from `identity` too, with `getUser`: an invite made for an address is joined
- * by matching it, so without it no such invite could be, and the members list and "created by" name them so.
- */
-async function personOf(
-	authenticator: Authenticator,
-	identity: PersonDirectory | undefined,
-	request: Request,
-): Promise<PersonIdentity | undefined> {
-	let caller: Awaited<ReturnType<Authenticator["authenticate"]>>;
-	try {
-		caller = await authenticator.authenticate(request);
-	} catch {
-		return undefined;
-	}
-	if (caller.actor.kind !== "human") return undefined;
-	const ctx = callContextFor(caller);
-	const [superAdmin, user] = await Promise.all([
-		identity === undefined
-			? false
-			: identity.authorize(ctx, "admin").then(
-					() => true,
-					() => false,
-				),
-		identity?.getUser?.(ctx, caller.actor.userId).catch(() => undefined),
-	]);
-	const email = user?.email === undefined || user.email === "" ? undefined : user.email;
-	// A Kantel session can be ended (signing out), so access given under it records which one, to end with it.
-	const bearer = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-	const session = bearer !== undefined && isSessionToken(bearer) ? await hashSessionToken(bearer) : undefined;
-	return {
-		userId: caller.actor.userId,
-		// As they are known everywhere else: their name, else their email, never their user ID while either is known.
-		name: personName({ userId: caller.actor.userId, name: user?.name, email }),
-		...(email === undefined ? {} : { email }),
-		superAdmin,
-		...(session === undefined ? {} : { session }),
-	};
-}
-
-/**
  * A compute organisation's invites, emailed with the deployment's mailer (the one that sends sign-in codes). The link
  * opens the console at `publicOrigin` (KANTEL_PUBLIC_URL): the request URL here is always `http:`.
  *
@@ -624,9 +580,6 @@ export function computeInvites(
 
 /** The context `computeInvites` asks identity whether an invite's address can sign in under. */
 const INVITE_MAIL = systemContext("gateway.compute-invites");
-
-/** What `personOf` asks identity: whether the person administers the organisation, and their name and email. */
-type PersonDirectory = Pick<IdentityDirectory, "authorize"> & Partial<Pick<IdentityDirectory, "getUser">>;
 
 /** The compute API over the stub, or over joined hosts with `hosts`, signed in with the gateway's `authenticator`. */
 export async function gatewayCompute(options: {
@@ -718,7 +671,15 @@ export async function gatewayCompute(options: {
 		store,
 		backend,
 		outbound,
-		authenticatePerson: (request) => personOf(options.authenticator, options.identity, request),
+		// A person who is admin across the deployment's organisation is the compute plane's super-admin, who sees and adds
+		// hosts.
+		authenticatePerson: (request) =>
+			personSignedIn(request, {
+				authenticator: options.authenticator,
+				...(options.identity === undefined ? {} : { identity: options.identity }),
+				sessionOf: async (bearer) => (isSessionToken(bearer) ? hashSessionToken(bearer) : undefined),
+				onUnavailable: (error) => console.error("[gateway] sign-in couldn't be checked:", error),
+			}),
 		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
 		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
 		...(publicUrl === undefined ? {} : { publicUrl }),

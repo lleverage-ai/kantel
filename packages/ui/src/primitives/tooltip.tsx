@@ -38,8 +38,12 @@ let lastHidden = 0;
 
 const layerClass = "kt-tooltip-layer kt-theme fixed top-0 left-0 z-(--kt-z-overlay) size-0";
 
+/**
+ * In the other theme's colours (`kt-inverse`, dark.css and light.css), so it stands off the page with no shadow and
+ * whatever is put in it, muted words and a chart's keys too, reads as it does on that theme's page.
+ */
 const panelClass =
-	"kt-tooltip pointer-events-none fixed box-border w-max max-w-(--kt-popover-width) rounded-control border border-border-strong bg-raised px-2.5 py-1.5 font-sans text-sm leading-normal text-fg shadow-float [overflow-wrap:anywhere]";
+	"kt-tooltip kt-theme kt-inverse pointer-events-none fixed box-border w-max max-w-(--kt-popover-width) rounded-control bg-canvas px-2.5 py-1.5 text-left font-sans text-sm font-regular leading-normal text-fg normal-case [letter-spacing:normal] [overflow-wrap:anywhere]";
 
 type Place = { readonly top: number; readonly left: number };
 
@@ -222,7 +226,7 @@ export function HelpHint({ label, children }: { label: string; children: ReactNo
 		<Tooltip content={children}>
 			<button
 				type="button"
-				className="kt-help-hint kt-focusable relative z-1 inline-flex size-4 flex-none cursor-help items-center justify-center rounded-full border-0 bg-transparent p-0 text-faint hover:text-muted"
+				className="kt-help-hint kt-focusable relative z-1 inline-flex size-4 flex-none cursor-help items-center justify-center rounded-mark border-0 bg-transparent p-0 text-faint hover:text-muted"
 				aria-label={label}
 			>
 				<QuestionIcon size="sm" />

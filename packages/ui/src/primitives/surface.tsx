@@ -19,7 +19,8 @@ const panelFooter = "flex min-w-0 items-center gap-2 border-t border-border px-3
 
 /**
  * A bordered panel on the canvas: the frame for cards, settings groups and detail views. A header row, a body and
- * an optional footer, separated by hairlines. Panels sit in the flow and use a border, never a shadow.
+ * an optional footer, separated by hairlines, with the brand's small cross on each corner (base.css). It doesn't clip its
+ * overflow, which would cut the crosses off.
  */
 export function Panel({
 	header,
@@ -31,7 +32,7 @@ export function Panel({
 }: ComponentProps<"section"> & { header?: ReactNode; footer?: ReactNode; tone?: PanelTone }) {
 	return (
 		<section
-			className={`kt-panel kt-panel-${tone} flex min-w-0 flex-col overflow-hidden rounded-panel border bg-panel ${panelTone[tone]}${className ? ` ${className}` : ""}`}
+			className={`kt-panel kt-panel-${tone} kt-card-marks flex min-w-0 flex-col rounded-panel border bg-raised ${panelTone[tone]}${className ? ` ${className}` : ""}`}
 			{...rest}
 		>
 			{header === undefined ? null : <header className={`kt-panel-header ${panelHeader}`}>{header}</header>}
@@ -54,7 +55,7 @@ const noticeIcon = {
  * --kt-on-cap).
  */
 const noticeClass =
-	"flex min-w-0 items-start gap-2 max-sm:flex-wrap rounded-control border bg-panel px-2.5 py-2 text-sm leading-normal [&>.kt-icon]:translate-y-(--kt-on-cap) [&>.kt-icon]:self-baseline";
+	"flex min-w-0 items-start gap-2 max-sm:flex-wrap rounded-control border px-2.5 py-2 text-sm leading-normal [&>.kt-icon]:translate-y-(--kt-on-cap) [&>.kt-icon]:self-baseline";
 
 /**
  * A notice with an action, on a wide screen: one line of words is as tall as the button and centred in it, so the
@@ -63,11 +64,11 @@ const noticeClass =
  */
 const noticeWithAction = "sm:[&>.kt-notice-text]:min-h-control-xs sm:[&>.kt-notice-text]:content-center";
 
-/** Each level's border, words and icon colour. */
+/** Each level's border, ground, words and icon colour. */
 const noticeLevel = {
-	info: "border-border text-muted [&>.kt-icon]:text-faint",
-	warning: "border-status-approval-line text-muted [&>.kt-icon]:text-status-approval",
-	error: "border-status-error-line text-fg [&>.kt-icon]:text-status-error",
+	info: "border-border bg-panel text-muted [&>.kt-icon]:text-faint",
+	warning: "border-status-approval-line bg-status-approval-soft text-muted [&>.kt-icon]:text-status-approval",
+	error: "border-status-error-line bg-status-error-soft text-fg [&>.kt-icon]:text-status-error",
 } as const;
 
 /**
@@ -108,7 +109,7 @@ export function Notice({
 /**
  * What a screen or a list says when it has nothing to show, and what to do about it. One sentence of title, at most
  * one more of detail, at most one action. `greeting`: the larger title a new session opens with, over the composer in
- * the middle of the page, as claude.ai greets a new chat, in the theme's display face. `mark`: artwork over the
+ * the middle of the page, as claude.ai greets a new chat. `mark`: artwork over the
  * title, such as `KantelMark`, for a page's welcome.
  */
 export function EmptyState({
@@ -130,7 +131,7 @@ export function EmptyState({
 		>
 			{mark === undefined ? null : <div className="kt-empty-mark mb-2">{mark}</div>}
 			<p
-				className={`kt-empty-title m-0 text-fg ${greeting ? "font-display text-title leading-tight font-regular" : "text-md font-medium"}`}
+				className={`kt-empty-title m-0 text-fg ${greeting ? "text-title leading-tight font-strong" : "text-md font-medium"}`}
 			>
 				{title}
 			</p>

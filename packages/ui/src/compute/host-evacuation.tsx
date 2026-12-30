@@ -137,7 +137,7 @@ function Progress({ evacuation }: { evacuation: HostEvacuation }) {
 	const share = total === 0 ? 1 : ended / total;
 	return (
 		<span
-			className="block h-1 w-full overflow-hidden rounded-full bg-active"
+			className="block h-1 w-full overflow-hidden rounded-mark bg-active"
 			role="progressbar"
 			aria-label="Sandboxes moved off"
 			aria-valuemin={0}
@@ -145,7 +145,7 @@ function Progress({ evacuation }: { evacuation: HostEvacuation }) {
 			aria-valuenow={ended}
 		>
 			<span
-				className={`block h-full rounded-full ${evacuation.failed > 0 ? "bg-status-error" : "bg-status-working"}`}
+				className={`block h-full rounded-mark ${evacuation.failed > 0 ? "bg-status-error" : "bg-status-working"}`}
 				style={{ width: `${Math.round(share * 100)}%` }}
 			/>
 		</span>
