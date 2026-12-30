@@ -75,13 +75,24 @@ export function endStream(recorded: string, final: string): { text: string; trun
 	};
 }
 
-/** Whether this stream of a command's is one its record cut, rather than the other: it filled a cap (within a character). */
+/** The streams of a command its record has cut (`StoredCommand.cut`), with those `now` cut as well. */
+export function cutWith(
+	{ cut = [] }: StoredCommand,
+	now: { readonly stdout: boolean; readonly stderr: boolean },
+): Pick<StoredCommand, "cut"> {
+	const all = (["stdout", "stderr"] as const).filter((stream) => now[stream] || cut.includes(stream));
+	return all.length === 0 ? {} : { cut: all };
+}
+
+/**
+ * Whether this stream of a command's was cut, rather than the other: its record says so, or, where its backend or an
+ * older gateway cut it, it has as much as they keep (within a character).
+ */
 export function outputCut(command: StoredCommand, stream: "stdout" | "stderr", utf8Bytes: number): boolean {
-	const text = command[stream];
+	if (!command.truncated) return false;
 	return (
-		command.truncated &&
-		(text.length >= MAX_OUTPUT_CHARS ||
-			utf8Bytes > MAX_OUTPUT_CHARS - 4 ||
-			storedBytes(text) > MAX_STORED_BYTES - WIDEST)
+		command.cut?.includes(stream) === true ||
+		command[stream].length >= MAX_OUTPUT_CHARS ||
+		utf8Bytes > MAX_OUTPUT_CHARS - 4
 	);
 }

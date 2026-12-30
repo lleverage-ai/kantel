@@ -107,7 +107,7 @@ import {
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
-import { endStream, keptOutput, MAX_OUTPUT_CHARS, outputCut } from "./command-output.ts";
+import { cutWith, endStream, keptOutput, MAX_OUTPUT_CHARS, outputCut } from "./command-output.ts";
 import {
 	createDiskHolders,
 	type DiskLocateRequest,
@@ -7189,6 +7189,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					stderr.truncated ||
 					result.truncated === true ||
 					(latest.truncated && !(result.stdout.startsWith(latest.stdout) && result.stderr.startsWith(latest.stderr))),
+				...cutWith(latest, { stdout: stdout.truncated, stderr: stderr.truncated }),
 				endedAt: at,
 				durationMs: at - latest.startedAt,
 				...(result.needsMicrovm === undefined
@@ -7342,6 +7343,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					stdout: stdout.text.length > latest.stdout.length ? stdout.text : latest.stdout,
 					stderr: stderr.text.length > latest.stderr.length ? stderr.text : latest.stderr,
 					truncated: latest.truncated || stdout.truncated || stderr.truncated || progress.truncated === true,
+					...cutWith(latest, { stdout: stdout.truncated, stderr: stderr.truncated }),
 				};
 			})
 			.then(async (written) => written ?? (await store.commands.get(commandId)));
