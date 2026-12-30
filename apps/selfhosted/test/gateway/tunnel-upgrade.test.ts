@@ -2,7 +2,9 @@
 // sandbox's port, on any gateway over the same relay store; anything else (guessed, altered, expired, too long-lived,
 // malformed) is closed with 4003 before any sandbox is touched.
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect as connectTcp } from "node:net";
+import type { PortSink } from "@kantel/hosts/hub";
+import { FILE_STREAM_WINDOW_BYTES } from "@kantel/hosts/protocol";
 import { createMemoryRelayStore, type RelayStore } from "@kantel/hosts/relay-store";
 import type { HostsService } from "@kantel/hosts/service";
 import { createTunnelTickets, MAX_TUNNEL_MINUTES } from "@kantel/hosts/tunnel";
@@ -10,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { gatewayRelay, withHostUpgrades } from "../../src/gateway/compute.ts";
 import { closeServer } from "./close-server.ts";
+import { eventually } from "./eventually.ts";
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -19,18 +22,23 @@ afterEach(async () => {
 const relay = createMemoryRelayStore();
 
 /** A gateway's upgrades over a fake registry whose sandbox port echoes what it is sent. */
-async function gateway(store: RelayStore = relay) {
+async function gateway(store: RelayStore = relay, pours = 0) {
 	const opened: { sandboxId: string; port: number }[] = [];
+	const poured = { sent: 0 };
 	const service = {
 		authenticate: async () => undefined,
 		sandboxes: {
-			async openPort(
-				sandboxId: string,
-				port: number,
-				sink: { data(bytes: Uint8Array): void; end(reason: string): void },
-			) {
+			async openPort(sandboxId: string, port: number, sink: PortSink) {
 				opened.push({ sandboxId, port });
-				return { write: (bytes: Uint8Array) => sink.data(bytes), close: () => undefined };
+				// With `pours`, the port sends that much as a host does: at once, but for what its window holds back.
+				const pour = (taken: number) => {
+					while (poured.sent < pours && (sink.acks !== true || poured.sent - taken < FILE_STREAM_WINDOW_BYTES)) {
+						poured.sent += 64 * 1024;
+						sink.data(new Uint8Array(64 * 1024));
+					}
+				};
+				if (pours > 0) setImmediate(pour, 0);
+				return { write: (bytes: Uint8Array) => sink.data(bytes), close: () => undefined, ack: pour };
 			},
 		},
 	} as unknown as HostsService;
@@ -42,7 +50,7 @@ async function gateway(store: RelayStore = relay) {
 	servers.push(server);
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as AddressInfo;
-	return { base: `ws://127.0.0.1:${port}/v1/hosts/tunnel`, opened };
+	return { base: `ws://127.0.0.1:${port}/v1/hosts/tunnel`, opened, poured };
 }
 
 /** Connects, sends `hello` once open, and resolves with what came back and how it closed. */
@@ -84,6 +92,36 @@ describe("the gateway's tunnel endpoint", () => {
 		const stranger = await gateway(createMemoryRelayStore());
 		expect((await connect(`${stranger.base}/${issued}`)).code).toBe(4003);
 		expect(stranger.opened).toEqual([]);
+	});
+
+	it("holds a port back for a client that stops reading, and sends it all once it reads again", async () => {
+		const all = 128 * 1024 * 1024;
+		const { base, poured } = await gateway(relay, all);
+		// Over TCP itself, as Bun's WebSocket client can't stop reading.
+		const url = new URL(`${base}/${await ticket()}`);
+		const client = connectTcp(Number(url.port), url.hostname);
+		client.write(
+			`GET ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+				"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+		);
+		let got = 0;
+		client.once("data", (first: Buffer) => {
+			got += first.byteLength;
+			client.pause();
+		});
+		let before = -1;
+		while (poured.sent === 0 || poured.sent !== before) {
+			before = poured.sent;
+			await new Promise((resolve) => setTimeout(resolve, 300));
+		}
+		// What the two sockets' own buffers take, and the window.
+		expect(poured.sent).toBeLessThan(all / 2);
+		client.on("data", (bytes: Buffer) => {
+			got += bytes.byteLength;
+		});
+		client.resume();
+		await eventually(() => expect(got).toBeGreaterThan(all), 15_000);
+		client.destroy();
 	});
 
 	it("refuses forged, altered, expired, too long-lived and malformed tickets before touching a sandbox", async () => {

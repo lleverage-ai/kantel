@@ -81,13 +81,8 @@ type fileConn struct {
 	// w is a write's pipe; nil for a read, whose stream carries nothing from Kantel (what it sends is dropped).
 	w      *io.PipeWriter
 	cancel context.CancelFunc
-	// taken is how much of a write the tier has read from the pipe; acks is signalled each FileStreamAckBytes of it,
-	// for the goroutine that sends stream.ack. Write runs on the stream's writer only, so signalled needs no lock.
-	taken     atomic.Int64
-	signalled int64
 	// readAt is when the tier last read any of a write (Unix ms).
 	readAt atomic.Int64
-	acks   chan struct{}
 	// acked is how much of a read Kantel's reader has taken (its stream.ack); more is signalled on each, for sendFile
 	// waiting on its window.
 	acked atomic.Int64
@@ -126,13 +121,6 @@ func (c *fileConn) Write(b []byte) (int, error) {
 	}
 	// The pipe hands b to the tier's read, so it returns once the tier has taken it: what Kantel's window waits on.
 	n, err := c.w.Write(b)
-	if total := c.taken.Add(int64(n)); total-c.signalled >= proto.FileStreamAckBytes {
-		c.signalled = total
-		select {
-		case c.acks <- struct{}{}:
-		default:
-		}
-	}
 	if err != nil {
 		// The tier closed its end: its transfer ends with the reason, and says so on the stream itself.
 		return n, &errFileInput{err: err}
@@ -232,26 +220,12 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 		// Ended (Kantel's abort, the session going): a tier waiting on the next frame reads the abort at once rather
 		// than waiting for one.
 		context.AfterFunc(tctx, func() { _ = pw.CloseWithError(errFileStreamAborted) })
-		conn.acks = make(chan struct{}, 1)
 		result = struct{}{}
 		transfer = func() (int64, error) { return streamer.WriteFileStream(tctx, fp, fileInput{pr, conn}) }
 		finish = func() { _ = pr.CloseWithError(errors.New("the file stream has ended")) }
 	}
 	st := s.addStream(p.Stream, conn)
 	start := func() {
-		if conn.acks != nil {
-			// Off the session's reader, so a slow socket never holds the frames coming in; ends with the stream.
-			go func() {
-				for {
-					select {
-					case <-tctx.Done():
-						return
-					case <-conn.acks:
-						_ = s.send(ctx, proto.Message{Type: "stream.ack", Stream: p.Stream, Acked: conn.taken.Load()})
-					}
-				}
-			}()
-		}
 		go func() {
 			n, err := transfer()
 			current := s.endStream(st)
