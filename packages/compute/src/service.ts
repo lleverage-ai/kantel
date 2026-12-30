@@ -107,7 +107,7 @@ import {
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
-import { MAX_OUTPUT_CHARS, outputCut, recordOutput } from "./command-output.ts";
+import { MAX_OUTPUT_CHARS, noted, outputCut, recordOutput } from "./command-output.ts";
 import {
 	createDiskHolders,
 	type DiskLocateRequest,
@@ -7335,7 +7335,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					output.stdout === latest.stdout &&
 					output.stderr === latest.stderr &&
 					output.truncated === latest.truncated &&
-					String(output.cut) === String(latest.cut ?? []);
+					(["stdout", "stderr"] as const).every(
+						(stream) => output.cut?.[stream]?.cut === (latest.cut?.[stream]?.cut ?? false),
+					);
 				return same ? undefined : { ...latest, ...output };
 			})
 			.then(async (written) => written ?? (await store.commands.get(commandId)));
@@ -7503,11 +7505,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			runningCommands.delete(command.id);
 		}
 	}
-
-	/** A command's stderr with `note`, which says why Kantel ended it, after all that is kept: past the cap if it must be. */
-	const noted = (command: StoredCommand, note: string): Pick<StoredCommand, "stderr"> => ({
-		stderr: `${command.stderr}${note}`,
-	});
 
 	/**
 	 * What a running command's failure adds when its sandbox was being moved, from its stop on (`moving.phase` past

@@ -106,30 +106,39 @@ export function recordOutput(
 	at: "running" | "end",
 ): Pick<StoredCommand, "stdout" | "stderr" | "truncated" | "cut"> {
 	const running = at === "running";
-	const read = running ? kept : ended;
 	const backendCut = now.truncated === true;
-	const stdout = read(command, "stdout", now.stdout, backendCut);
-	const stderr = read(command, "stderr", now.stderr, backendCut);
-	// Readings of a running command may come out of order, so what one has shown to be cut stays so until its end.
-	const before = running ? (command.cut ?? []) : [];
-	const cut = (["stdout", "stderr"] as const).filter(
-		(stream) => (stream === "stdout" ? stdout : stderr).cut || before.includes(stream),
-	);
+	const judge = (stream: CommandStream) => {
+		const { text, cut } = (running ? kept : ended)(command, stream, now[stream], backendCut);
+		// Readings of a running command may come out of order, so what one has shown to be cut stays so until its end.
+		return { text, said: { length: text.length, cut: cut || (running && command.cut?.[stream]?.cut === true) } };
+	};
+	const [stdout, stderr] = [judge("stdout"), judge("stderr")];
 	// Said to be truncated before, and this isn't the whole of it at its end, to say otherwise.
 	const whole = !running && now.stdout.startsWith(command.stdout) && now.stderr.startsWith(command.stderr);
-	const still = command.truncated && !whole;
-	return { stdout: stdout.text, stderr: stderr.text, truncated: backendCut || cut.length > 0 || still, cut };
+	return {
+		stdout: stdout.text,
+		stderr: stderr.text,
+		truncated: backendCut || stdout.said.cut || stderr.said.cut || (command.truncated && !whole),
+		cut: { stdout: stdout.said, stderr: stderr.said },
+	};
+}
+
+/** A command's stderr with `note`, which says why Kantel ended it, after all that is kept: past the caps if it must be. */
+export function noted(command: StoredCommand, note: string): Pick<StoredCommand, "stderr" | "cut"> {
+	const stderr = `${command.stderr}${note}`;
+	return {
+		stderr,
+		cut: { ...command.cut, stderr: { length: stderr.length, cut: outputCut(command, "stderr") } },
+	};
 }
 
 /**
- * Whether this stream of a command's was cut, rather than the other. Its record says which were, but for what an older
- * gateway wrote, beside this one or before it: there, one with all the characters it kept, or, with neither named, one as
- * long as a backend keeps (`filled`).
+ * Whether this stream of a command's was cut, rather than the other. Its record says (`StoredCommand.cut`). One longer
+ * than that was said of, or of which nothing was, is an older gateway's: there, one as long as it or a backend keeps.
  */
 export function outputCut(command: StoredCommand, stream: CommandStream): boolean {
 	if (!command.truncated) return false;
-	const { cut = [] } = command;
-	return (
-		cut.includes(stream) || command[stream].length >= MAX_OUTPUT_CHARS || (cut.length === 0 && filled(command[stream]))
-	);
+	const said = command.cut?.[stream];
+	if (said?.cut === true || said?.length === command[stream].length) return said.cut;
+	return filled(command[stream]);
 }
