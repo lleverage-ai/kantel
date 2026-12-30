@@ -1265,7 +1265,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const slice = (await commands.list({ sandboxId })).slice(0, batch);
 				let removed = 0;
 				for (const command of slice) {
-					if (await commands.delete(command.id).catch(() => false)) removed++;
+					if (await commands.delete(command.id)) removed++;
 				}
 				return removed;
 			}
@@ -1280,7 +1280,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const slice = (await deliveries.list({ webhookId })).slice(0, batch);
 				let removed = 0;
 				for (const delivery of slice) {
-					if (await deliveries.delete(delivery.id).catch(() => false)) removed++;
+					if (await deliveries.delete(delivery.id)) removed++;
 				}
 				return removed;
 			}
@@ -1303,7 +1303,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const slice = (await collection.list({ accountId })).slice(0, batch);
 				let removed = 0;
 				for (const record of slice) {
-					if (await collection.delete(record.id).catch(() => false)) removed++;
+					if (await collection.delete(record.id)) removed++;
 				}
 				return removed;
 			}

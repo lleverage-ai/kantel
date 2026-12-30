@@ -8,7 +8,7 @@
  */
 import { createKantelClient } from "@kantel/api/sdk";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
-import { nodeSqliteDatabase } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
@@ -362,5 +362,177 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(sweepStats.statements, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(60);
 		expect(sweepStats.rowsRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(300);
 		expect(sweepStats.bytesRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThan(512 * 1024);
+	});
+
+	it("pages sandboxes via listNewest through watchSandboxes during account teardown", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const sql = createSqlComputeStore(database.driver);
+		let unboundedAccountListCalls = 0;
+		let listNewestCalls = 0;
+		const wrapped = {
+			...sql,
+			sandboxes: {
+				...sql.sandboxes,
+				list: (where?: Partial<StoredSandbox>, anyOf?: Parameters<typeof sql.sandboxes.list>[1]) => {
+					if (where?.accountId !== undefined && anyOf === undefined) unboundedAccountListCalls++;
+					return sql.sandboxes.list(where, anyOf);
+				},
+				listNewest: (
+					where?: Partial<StoredSandbox>,
+					opts?: { readonly limit: number; readonly beforeSeq?: number },
+				) => {
+					listNewestCalls++;
+					const fn = sql.sandboxes.listNewest;
+					if (fn === undefined) throw new Error("SQL sandboxes must implement listNewest");
+					return fn(where, opts ?? { limit: 100 });
+				},
+			},
+		};
+		const api = createComputeApi({
+			backend: createStubBackend(),
+			store: wrapped,
+			now: () => NOW,
+			authenticatePerson: async () => ({
+				userId: "usr_paged",
+				name: "Paged",
+				email: "paged@example.test",
+				superAdmin: false,
+			}),
+		});
+		cleanups.push(() => api.close());
+		const client = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+		const box = await client.createSandbox({ wait: true });
+		await client.deleteSandbox(box.id);
+		const proto = (await sql.sandboxes.get(box.id)) as StoredSandbox;
+		// Seed 130 deleted sandboxes so teardown must span multiple 100-row pages.
+		for (let i = 0; i < 130; i++) {
+			await sql.sandboxes.put({ ...proto, id: `sbx_page_${i}` });
+		}
+		unboundedAccountListCalls = 0;
+		listNewestCalls = 0;
+		await client.deleteCaller();
+		expect(unboundedAccountListCalls).toBe(0);
+		expect(listNewestCalls).toBeGreaterThanOrEqual(2);
+		expect(await sql.sandboxes.list({ accountId: box.accountId })).toEqual([]);
+	});
+
+	it("propagates row-delete failures in Postgres teardown fallbacks and cleans up cleanly on retry", {
+		timeout: pgliteDatabase.testTimeoutMs,
+	}, async () => {
+		const database = await pgliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+
+		let failNextSingleDelete = false;
+		const flakyDriver: SqlDriver = {
+			dialect: database.driver.dialect,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				if (failNextSingleDelete && sql.startsWith("DELETE FROM compute_api_records WHERE kind = ? AND id = ?")) {
+					failNextSingleDelete = false;
+					throw new Error("simulated transient delete failure");
+				}
+				return database.driver.query<Row>(sql, params);
+			},
+			batch: (stmts) => database.driver.batch(stmts),
+		};
+		const store = createSqlComputeStore(flakyDriver);
+
+		// 1. Commands containing an escaped NUL trigger Postgres jsonb fallback in deleteCommandsForSandbox.
+		await store.commands.put({
+			id: "cmd_nul_1",
+			sandboxId: "sbx_a",
+			accountId: "acc_a",
+			command: "bin",
+			cwd: "/",
+			state: "exited",
+			stdout: "a\u0000b",
+			stderr: "",
+			truncated: false,
+			startedAt: NOW,
+		});
+		await store.commands.put({
+			id: "cmd_nul_2",
+			sandboxId: "sbx_a",
+			accountId: "acc_a",
+			command: "bin",
+			cwd: "/",
+			state: "exited",
+			stdout: "c",
+			stderr: "",
+			truncated: false,
+			startedAt: NOW + 1,
+		});
+		await store.commands.put({
+			id: "cmd_other",
+			sandboxId: "sbx_b",
+			accountId: "acc_b",
+			command: "keep",
+			cwd: "/",
+			state: "exited",
+			stdout: "ok",
+			stderr: "",
+			truncated: false,
+			startedAt: NOW,
+		});
+		failNextSingleDelete = true;
+		await expect(store.deleteCommandsForSandbox?.("sbx_a", 200)).rejects.toThrow("simulated transient delete failure");
+		expect(await store.deleteCommandsForSandbox?.("sbx_a", 200)).toBe(2);
+		expect((await store.commands.list()).map((c) => c.id)).toEqual(["cmd_other"]);
+
+		// 2. Deliveries containing an escaped NUL trigger Postgres fallback in deleteDeliveriesForWebhook & deleteAccountHistory.
+		await store.deliveries.put({
+			id: "dlv_nul_1",
+			webhookId: "whk_a",
+			accountId: "acc_a",
+			eventId: "evt_1",
+			eventType: "sandbox.created",
+			state: "delivered",
+			attempts: 1,
+			createdAt: NOW,
+			body: "a\u0000b",
+			history: [],
+		});
+		await store.deliveries.put({
+			id: "dlv_nul_2",
+			webhookId: "whk_b",
+			accountId: "acc_a",
+			eventId: "evt_2",
+			eventType: "sandbox.created",
+			state: "delivered",
+			attempts: 1,
+			createdAt: NOW,
+			body: "c\u0000d",
+			history: [],
+		});
+		await store.deliveries.put({
+			id: "dlv_other",
+			webhookId: "whk_other",
+			accountId: "acc_b",
+			eventId: "evt_3",
+			eventType: "sandbox.created",
+			state: "delivered",
+			attempts: 1,
+			createdAt: NOW,
+			body: "ok",
+			history: [],
+		});
+		failNextSingleDelete = true;
+		await expect(store.deleteDeliveriesForWebhook?.("whk_a", 200)).rejects.toThrow(
+			"simulated transient delete failure",
+		);
+		expect(await store.deleteDeliveriesForWebhook?.("whk_a", 200)).toBe(1);
+		failNextSingleDelete = true;
+		await expect(store.deleteAccountHistory?.("deliveries", "acc_a", 200)).rejects.toThrow(
+			"simulated transient delete failure",
+		);
+		expect(await store.deleteAccountHistory?.("deliveries", "acc_a", 200)).toBe(1);
+		expect((await store.deliveries.list()).map((d) => d.id)).toEqual(["dlv_other"]);
 	});
 });
