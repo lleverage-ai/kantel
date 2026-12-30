@@ -99,6 +99,14 @@ Docker Compose stack). Check it from a shell holding the token:
 KANTEL_RELEASE_CHECK_TOKEN=… tools/release/check-control-plane.sh 0.3.1
 ```
 
+## What hosts check
+
+`kantel-host` installs an update only when the file's GitHub attestation shows that `.github/workflows/release.yml` on
+main built it (`apps/host/cmd/kantel-host/provenance.go`), whatever URL it came from. So the workflow's path, its branch
+and the attestation step are part of what hosts in the field rely on. Before renaming the workflow or releasing from
+another branch, ship a `kantel-host` that accepts the new identity too, and wait for hosts to be on it: older ones
+refuse everything after the change until someone runs `kantel-host update --unverified` or the installer on them.
+
 The host images (`host-images-*` releases, from `apps/host/guest/release.sh`) are separate, and never the latest
 release, so they don't move `releases/latest`.
 
