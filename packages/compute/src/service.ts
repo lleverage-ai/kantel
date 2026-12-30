@@ -2600,7 +2600,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** A host connected or takes sandboxes again: there may be room on it for many runners. */
 	async function tellRunnersOfHost(hostId: string): Promise<void> {
 		if (runnerSettings === undefined) return;
-		const host = await store.hosts.get(hostId);
+		// One that has only just joined isn't recorded, nor in a pool, until the hosts are read; and a read already under
+		// way may have begun before it joined.
+		const read = async () => (await ensureHosts().catch(() => [])).find((host) => host.id === hostId);
+		const host = (await store.hosts.get(hostId)) ?? (await read()) ?? (await read());
 		githubRunners.freed({ hostId, ...pooled(host?.poolId), many: true });
 	}
 	const githubRunners = createGithubRunners({
