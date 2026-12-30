@@ -4,7 +4,9 @@
 // when it restarts on it, and a snapshot only by saving a new one.
 
 import { compactAge } from "../primitives/format.ts";
+import { AlertIcon } from "../primitives/icons.tsx";
 import { Badge } from "../primitives/status.tsx";
+import { Tooltip } from "../primitives/tooltip.tsx";
 import type { SandboxBase } from "./compute-model.ts";
 
 const count = (value: number, one: string, many: string): string => `${value} ${value === 1 ? one : many}`;
@@ -55,14 +57,28 @@ export function BaseOutdatedBadge({
 	base,
 	now,
 	subject = "sandbox",
+	compact = false,
 }: {
 	base: SandboxBase | undefined;
 	/** The time, for how long ago the latest was built. */
 	now?: number;
 	/** What is on the base: a snapshot's tooltip says what happens to sandboxes started from it. */
 	subject?: "sandbox" | "snapshot";
+	/** A mark alone, for a list's row: its words are read out and in its tooltip. */
+	compact?: boolean;
 }) {
 	if (base?.outdated !== true) return null;
+	if (compact)
+		return (
+			<Tooltip content={`Base outdated. ${baseOutdatedTitle(base, subject, now)}`}>
+				<span
+					className={`kt-base-outdated relative z-1 flex-none ${base.security === true ? "text-status-error" : "text-status-approval"}`}
+				>
+					<AlertIcon size="sm" />
+					<span className="kt-sr-only">Base outdated</span>
+				</span>
+			</Tooltip>
+		);
 	return (
 		<span className="kt-base-outdated relative z-1 inline-flex flex-none" title={baseOutdatedTitle(base, subject, now)}>
 			<Badge tone={base.security === true ? "error" : "approval"}>Base outdated</Badge>

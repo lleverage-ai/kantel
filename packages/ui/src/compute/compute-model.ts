@@ -2462,8 +2462,7 @@ export function sandboxesPollMs(
 
 /** What the sandbox's page says of a sandbox whose host isn't connected. */
 export const HOST_UNREACHABLE_NOTICE =
-	"Its host isn't connected to Kantel, so the sandbox can't be reached and its real state can't be confirmed. " +
-	"It shows what it was last known to be until the host reconnects.";
+	"Its host isn't connected, so it can't be reached. This is what it was last known to be.";
 
 /**
  * Whether a sandbox shows "Host unreachable" in place of its state: one with a machine that may be up (starting,

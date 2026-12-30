@@ -202,10 +202,7 @@ export function SnapshotsPage({
 		go({ name: "files", snapshotId, label, kind, back: view });
 	return (
 		<div className={computePage}>
-			<PageHeader
-				title="Snapshots"
-				lede="Saved snapshots stay until you delete them, and new sandboxes start from them."
-			/>
+			<PageHeader title="Snapshots" />
 			{notice === undefined ? null : (
 				<Notice
 					level={notice.level}
@@ -530,7 +527,6 @@ function BySandbox({
 			<div className="max-w-(--kt-card-width)">
 				<SelectField
 					label="Sandbox"
-					// Where a sandbox's own history is explained: the page's lede keeps to saved snapshots.
 					hint="Taken when it stops and regularly while it runs, and kept for 14 days."
 					value={chosen.id}
 					onChange={(event) => onPick(event.currentTarget.value)}

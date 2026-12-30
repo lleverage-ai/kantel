@@ -1,37 +1,67 @@
-// The Sandboxes page (compute console): an account's sandboxes, for finding one and seeing its state. A condensed table
-// on a wide screen, after boat.dev's (Tom, 5 Nov 2026): the name (renamed in place) with its address under it, its ID
-// to copy, state, when it was made, its type, a countdown to its auto-stop, its latest snapshot, its cost (hosted) and
-// its CPU, RAM, disk and IO as one small chart, which opens its metrics dialog. A search over names, addresses and IDs,
-// and State, Snapshot, Type, Created by, Pool, Host and Label filters, sit over it. In an organisation, or where more than one person or
-// API key made them, each row says who made it under when ("You" for the viewer). Rows on a phone; each row opens the
-// sandbox's page. Browser and Desktop show on a running microVM's row under the pointer and open in the console,
-// Recover on a failed one's, and ⋯ has Stop, Fork, Save snapshot, Auto-stop, Restart on latest base (beside the state,
-// a sandbox on an outdated base says so) and Delete. New makes a sandbox at once with the defaults (a medium microVM
-// that stops after an hour); its caret opens New sandbox to choose. Either way the new row shows at once, starting, at
-// the top, and the page follows it until it's running. Rows can be ticked (Select all is the table's head, or over a
-// phone's rows) to stop or delete several at once. Every call goes through the `SandboxesSource` the host binds;
-// stories bind it to fixtures.
+// The Sandboxes page (compute console): an account's sandboxes, for finding one, seeing its state and getting into it. A
+// condensed table on a wide screen, after boat.dev's (Tom, 5 Nov 2026), one line a sandbox and nothing said twice: the
+// name (renamed in place), state, machine, when it was made and who by, a countdown to its auto-stop, its cost (hosted),
+// its CPU, memory, disk and IO as one small chart, which opens its metrics, and its actions. What has no column at a
+// width (its ID and latest snapshot under 1440px, and more as the window narrows: `data-from`, table.css) is in the
+// name's tooltip, with its address, environments and host. A failed one says what went wrong under its row, whole, with
+// Recover beside it. The search and filters over it are sandbox-toolbar.tsx's; `/` goes to the search and `n` opens New
+// sandbox. Rows on a phone; each row opens the sandbox's page. Copy SSH command and Desktop (or Browser) show on a
+// running microVM's row under the pointer or in focus, Resume on a stopped one's, and ⋯ has Stop, New like this and the
+// sandbox menu's own. New makes a sandbox at once with the defaults (a medium microVM that stops after an hour); its
+// caret opens New sandbox to choose. Either way the new row shows at once, starting, at the top, and the page follows it
+// until it's running. Rows can be ticked (Select all is the table's head, or on a phone over the rows once one is) to
+// stop or delete several at once. Every call goes through the `SandboxesSource` the host binds; stories bind it to
+// fixtures.
 
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type MouseEvent,
+	type ReactNode,
+	type RefObject,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
-import { CopyButton, inputClass, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
+import {
+	CopyButton,
+	Disclosure,
+	inputClass,
+	SegmentedControl,
+	SelectField,
+	TextField,
+} from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
+import { focusLost, keepingFocus } from "../primitives/focus.ts";
 import { compactAge, HOUR, MINUTE } from "../primitives/format.ts";
-import { ChevronDownIcon, ChevronRightIcon, GlobeIcon, PencilIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
+import {
+	ChevronRightIcon,
+	ClockIcon,
+	GlobeIcon,
+	PencilIcon,
+	PlusIcon,
+	StopIcon,
+	TerminalIcon,
+} from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
-import { DesktopIcon, EllipsisIcon, PlayIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
+import { CloseIcon, DesktopIcon, EllipsisIcon, PlayIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { OrderedSelectField } from "../primitives/ordered-select.tsx";
+import { useShortcuts } from "../primitives/shortcuts.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
-import { HelpHint, Tooltip } from "../primitives/tooltip.tsx";
+import { Tooltip } from "../primitives/tooltip.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
 import {
 	type ComputeAccount,
 	type CreateSandboxInput,
+	cliSshCommand,
 	costText,
 	customShapes,
 	DEFAULT_SANDBOX_SHAPES,
@@ -65,6 +95,7 @@ import {
 	shapeCentsPerHour,
 	shapeCreatable,
 	sizeText,
+	stoppedByText,
 	stopsInText,
 	type Template,
 	vcpuRangeFor,
@@ -72,7 +103,7 @@ import {
 import { PoolPicker } from "./host-pools.tsx";
 import { useFollowSandboxes } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
-import { computePage, messageOf, SandboxStateLabel, tableFrame, td, th } from "./parts.tsx";
+import { computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
 import {
 	AUTO_STOP_CHOICES,
 	DeleteDialog,
@@ -83,21 +114,14 @@ import {
 } from "./sandbox-actions.tsx";
 import {
 	creatorCount,
-	creatorFilters,
 	creatorText,
-	filterCounts,
 	filtered,
-	hostFilters,
-	labelFilters,
 	NO_FILTERS,
-	poolFilters,
 	type SandboxFilters,
-	SNAPSHOT_FILTERS,
-	STATE_FILTERS,
 	sandboxesShown,
-	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-selection.ts";
+import { SandboxToolbar } from "./sandbox-toolbar.tsx";
 import { buildPollMs, TEMPLATE_POLL_MS } from "./template-view.ts";
 import { resourcesText, templatePickHint } from "./templates-page.tsx";
 import { ROW_USAGE_SPAN_MS, SandboxMetricsDialog, UsageSparkline } from "./usage-metrics.tsx";
@@ -130,6 +154,12 @@ export interface SandboxesPageProps {
 	readonly template?: string;
 	/** The pool New sandbox starts with picked, by ID, where the account has it; absent, the default. */
 	readonly pool?: string;
+	/** The saved snapshot New sandbox starts from, by ID: a snapshot's Start. */
+	readonly from?: string;
+	/** Opens New sandbox set as one of its sandboxes is, by ID, once they're read: a sandbox page's New like this. */
+	readonly like?: string;
+	/** The sandboxes ticked at first, by ID, for a story. */
+	readonly initialTicked?: readonly string[];
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	/** How often the list is read again while a sandbox is starting or stopping, in milliseconds. Default 1000. */
@@ -175,12 +205,6 @@ export const QUICK_SANDBOX = { kind: "microvm", autoStopMinutes: 60 } as const s
 export const showsCpu = (box: Pick<Sandbox, "state">): boolean =>
 	box.state === "running" || box.state === "stopping" || box.state === "error";
 
-/** "in 52m", "Always on", "Now", or a dash: when auto-stop stops it. */
-function stopsText(box: Sandbox, now: number): string {
-	const text = stopsInText(box, now);
-	return /^\d/.test(text) ? `in ${text}` : text;
-}
-
 /**
  * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
  * "Always on", "Now", or a dash when it isn't running.
@@ -216,6 +240,9 @@ export function SandboxesPage({
 	templates,
 	template,
 	pool,
+	from,
+	like: likeId,
+	initialTicked,
 	now: fixedNow,
 	pollMs = 1000,
 	creating = false,
@@ -238,7 +265,10 @@ export function SandboxesPage({
 	// Sandboxes made or changed here, ahead of the next read: a new one shows the moment New is pressed.
 	const [local, setLocal] = useState<ReadonlyMap<string, Sandbox | null>>(new Map());
 	const [filters, setFilters] = useState<SandboxFilters>(initialFilters ?? NO_FILTERS);
-	const [newOpen, setNewOpen] = useState(creating);
+	const [newOpen, setNewOpen] = useState(creating && likeId === undefined);
+	// The sandbox a new one is to be like (its row's New like this); absent, the defaults.
+	const [like, setLike] = useState<Sandbox>();
+	const searchRef = useRef<HTMLInputElement>(null);
 	// The sandbox whose metrics are open, by ID, so the dialog follows it as the list is read again.
 	const [metricsId, setMetricsId] = useState(metricsOf);
 	const [notice, setNotice] = useState<SandboxNotice>();
@@ -294,6 +324,24 @@ export function SandboxesPage({
 		},
 		[reload, changes],
 	);
+
+	const openNew = (as?: Sandbox) => {
+		setLike(as);
+		setNewOpen(true);
+	};
+	// The address's sandbox, once the list has it; one that has gone since leaves the defaults.
+	const wantsLike = useRef(likeId);
+	useEffect(() => {
+		if (listed === undefined || wantsLike.current === undefined) return;
+		const box = listed.find((each) => each.id === wantsLike.current);
+		wantsLike.current = undefined;
+		setLike(box);
+		setNewOpen(true);
+	}, [listed]);
+	useShortcuts({
+		"/": () => searchRef.current?.focus(),
+		...(addHostHref === undefined ? { n: () => openNew() } : {}),
+	});
 
 	const create = async (input: CreateSandboxInput) => {
 		setNewOpen(false);
@@ -353,8 +401,10 @@ export function SandboxesPage({
 				label="New"
 				icon={<PlusIcon size="sm" />}
 				onClick={() => void create({ accountId: account.id, ...QUICK_SANDBOX })}
+				hint="A medium microVM that stops after an hour"
 				moreLabel="New sandbox with options"
-				onMore={() => setNewOpen(true)}
+				onMore={() => openNew()}
+				moreShortcut="n"
 			/>
 		) : undefined;
 
@@ -422,7 +472,7 @@ export function SandboxesPage({
 				</EmptyState>
 			) : (
 				<SandboxList
-					toolbar={
+					toolbar={(selection) => (
 						<SandboxToolbar
 							sandboxes={sandboxes}
 							filters={filters}
@@ -431,9 +481,12 @@ export function SandboxesPage({
 							hostNames={hostNames}
 							now={now}
 							narrow={narrow}
+							left={shown?.length ?? 0}
+							searchRef={searchRef}
+							selection={selection}
 							onChange={setFilters}
 						/>
-					}
+					)}
 					sandboxes={shown ?? []}
 					{...(creatorOf === undefined ? {} : { creatorOf })}
 					hosting={hosting}
@@ -443,6 +496,8 @@ export function SandboxesPage({
 					filtered={filtered(filters)}
 					onClearFilters={() => setFilters(NO_FILTERS)}
 					onMetrics={setMetricsId}
+					{...(initialTicked === undefined ? {} : { initialTicked })}
+					{...(addHostHref === undefined ? { onLike: openNew } : {})}
 					source={source}
 					{...(snapshots === undefined ? {} : { save: snapshots.save })}
 					{...(sandboxHref === undefined ? {} : { sandboxHref })}
@@ -453,7 +508,10 @@ export function SandboxesPage({
 				/>
 			)}
 			<NewSandboxDialog
+				// A form of its own for each sandbox it starts like, so nothing chosen for one is left in the next.
+				key={like?.id ?? ""}
 				open={newOpen}
+				{...(like === undefined ? {} : { like })}
 				account={account}
 				hosting={hosting}
 				{...(source.shapes === undefined
@@ -462,6 +520,7 @@ export function SandboxesPage({
 				{...(source.hosts === undefined ? {} : { hosts: () => source.hosts?.(account.id) ?? Promise.resolve([]) })}
 				{...(source.pools === undefined ? {} : { pools: () => source.pools?.(account.id) ?? Promise.resolve([]) })}
 				{...(pool === undefined ? {} : { pool })}
+				{...(from === undefined ? {} : { from })}
 				{...(snapshots === undefined ? {} : { savedSnapshots: () => snapshots.saved(account.id) })}
 				{...(environments === undefined ? {} : { environments: () => environments(account.id) })}
 				{...(templates === undefined ? {} : { templates: () => templates(account.id) })}
@@ -471,171 +530,6 @@ export function SandboxesPage({
 				onCreate={(input) => void create(input)}
 			/>
 			<SandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
-		</div>
-	);
-}
-
-/** A filter's dropdown: "State: Running", with each option's count, the current one ticked. */
-function FilterMenu<V extends string>({
-	name,
-	value,
-	options,
-	counts,
-	onChange,
-}: {
-	name: string;
-	value: V;
-	options: readonly { value: V; label: string; short?: string }[];
-	counts: ReadonlyMap<V, number>;
-	onChange: (value: V) => void;
-}) {
-	const current = options.find((option) => option.value === value) ?? options[0];
-	const any = value === options[0]?.value;
-	return (
-		<Menu
-			label={`Filter by ${name.toLowerCase()}`}
-			triggerClassName={`${buttonClass("secondary", "sm")} kt-sandbox-filter ${any ? "" : "bg-selected"}`}
-			trigger={
-				<>
-					<span className={buttonLabelClass}>
-						<span className="text-muted">{name}</span>
-						{any ? null : <span className="text-fg">: {current?.short ?? current?.label}</span>}
-					</span>
-					<ChevronDownIcon size="sm" className="text-faint" />
-				</>
-			}
-			size="sm"
-			entries={options.map((option) => ({
-				kind: "item",
-				id: option.value,
-				label: option.label,
-				detail: String(counts.get(option.value) ?? 0),
-				checked: option.value === value,
-				onSelect: () => onChange(option.value),
-			}))}
-		/>
-	);
-}
-
-/**
- * Over the table: the search, then the State, Snapshot, Type, Created by, Pool, Host and Label filters, and Clear while
- * any narrows the list.
- */
-function SandboxToolbar({
-	sandboxes,
-	filters,
-	viewerId,
-	poolNames,
-	hostNames,
-	now,
-	narrow,
-	onChange,
-}: {
-	sandboxes: readonly Sandbox[];
-	filters: SandboxFilters;
-	viewerId: string | undefined;
-	/** Each pool's name, by ID. */
-	poolNames: ReadonlyMap<string, string>;
-	/** Every host name the list has said, by ID: added to as it renders. */
-	hostNames: Map<string, string>;
-	now: number;
-	narrow: boolean;
-	onChange: (filters: SandboxFilters) => void;
-}) {
-	const counts = <K extends "state" | "snapshot" | "type" | "creator" | "pool" | "host" | "label">(
-		key: K,
-		options: readonly { value: NonNullable<SandboxFilters[K]> }[],
-	) => filterCounts(sandboxes, filters, key, options, now);
-	// Type tells apart only where there are both, and Created by where more than one person or key made them.
-	const types = new Set(sandboxes.map((box) => box.kind)).size > 1;
-	const creator = filters.creator ?? "all";
-	const creators = creatorCount(sandboxes) > 1 || creator !== "all" ? creatorFilters(sandboxes, viewerId) : undefined;
-	// Pool and Host tell apart only where the sandboxes are in more than one, and Label where any has a label. Each stays
-	// while it's chosen, so it can be cleared.
-	const pool = filters.pool ?? "all";
-	const host = filters.host ?? "all";
-	const label = filters.label ?? "all";
-	const pools = poolFilters(sandboxes, poolNames, pool);
-	for (const box of sandboxes)
-		if (box.hostId !== undefined && box.hostName !== undefined) hostNames.set(box.hostId, box.hostName);
-	const hosts = hostFilters(sandboxes, host, hostNames);
-	const labels = labelFilters(sandboxes, label);
-	return (
-		<div className="kt-sandbox-toolbar flex flex-wrap items-center gap-2">
-			<div className={narrow ? "w-full" : "min-w-48 grow basis-48 max-w-(--kt-popover-width)"}>
-				<TextField
-					label="Search sandboxes"
-					hideLabel
-					type="search"
-					placeholder="Search name, subdomain or ID"
-					value={filters.search}
-					onChange={(event) => onChange({ ...filters, search: event.currentTarget.value })}
-				/>
-			</div>
-			<FilterMenu
-				name="State"
-				value={filters.state}
-				options={STATE_FILTERS}
-				counts={counts("state", STATE_FILTERS)}
-				onChange={(state) => onChange({ ...filters, state })}
-			/>
-			<FilterMenu
-				name="Snapshot"
-				value={filters.snapshot}
-				options={SNAPSHOT_FILTERS}
-				counts={counts("snapshot", SNAPSHOT_FILTERS)}
-				onChange={(snapshot) => onChange({ ...filters, snapshot })}
-			/>
-			{types || filters.type !== "all" ? (
-				<FilterMenu
-					name="Type"
-					value={filters.type}
-					options={TYPE_FILTERS}
-					counts={counts("type", TYPE_FILTERS)}
-					onChange={(type) => onChange({ ...filters, type })}
-				/>
-			) : null}
-			{creators === undefined ? null : (
-				<FilterMenu
-					name="Created by"
-					value={creator}
-					options={creators}
-					counts={counts("creator", creators)}
-					onChange={(value) => onChange({ ...filters, creator: value })}
-				/>
-			)}
-			{pools.length > 2 || pool !== "all" ? (
-				<FilterMenu
-					name="Pool"
-					value={pool}
-					options={pools}
-					counts={counts("pool", pools)}
-					onChange={(value) => onChange({ ...filters, pool: value })}
-				/>
-			) : null}
-			{hosts.length > 2 || host !== "all" ? (
-				<FilterMenu
-					name="Host"
-					value={host}
-					options={hosts}
-					counts={counts("host", hosts)}
-					onChange={(value) => onChange({ ...filters, host: value })}
-				/>
-			) : null}
-			{labels.length > 1 || label !== "all" ? (
-				<FilterMenu
-					name="Label"
-					value={label}
-					options={labels}
-					counts={counts("label", labels)}
-					onChange={(value) => onChange({ ...filters, label: value })}
-				/>
-			) : null}
-			{filtered({ ...filters, search: "" }) ? (
-				<Button size="sm" variant="ghost" onClick={() => onChange({ ...NO_FILTERS, search: filters.search })}>
-					Clear filters
-				</Button>
-			) : null}
 		</div>
 	);
 }
@@ -663,11 +557,13 @@ type RowCalls = {
 	onNotice: (notice: SandboxNotice | undefined) => void;
 	/** Opens a sandbox's metrics dialog. */
 	onMetrics?: (id: string) => void;
+	/** Opens New sandbox set as this one is. */
+	onLike?: (box: Sandbox) => void;
 };
 
 /**
- * The filters, the table on a wide screen or rows on a phone, and what acts on the ticked ones: on a wide screen at the
- * end of the filters' row, so ticking a row doesn't move the table under the pointer.
+ * The filters, the table on a wide screen or rows on a phone, and what acts on the ticked ones, which takes the filters'
+ * place, so ticking a row doesn't move the list under the pointer.
  */
 function SandboxList({
 	toolbar,
@@ -680,6 +576,7 @@ function SandboxList({
 	onClearFilters,
 	creatorOf,
 	onMetrics,
+	onLike,
 	source,
 	save,
 	sandboxHref,
@@ -687,9 +584,10 @@ function SandboxList({
 	onChange,
 	asked,
 	onNotice,
+	initialTicked = [],
 }: {
-	/** The search and filters, which the selection's actions share a row with. */
-	toolbar: ReactNode;
+	/** The search and filters, with what acts on the ticked sandboxes in the filters' place while any are. */
+	toolbar: (selection: ReactNode | undefined) => ReactNode;
 	sandboxes: readonly Sandbox[];
 	hosting: HostingMode;
 	now: number;
@@ -703,10 +601,11 @@ function SandboxList({
 	creatorOf?: (box: Sandbox) => string;
 	/** Where a sandbox's changes have got to, for `onChange` from an answer that may be overtaken. */
 	asked: (id: string) => number;
+	initialTicked?: readonly string[];
 } & RowCalls) {
 	const [deleting, setDeleting] = useState<readonly Sandbox[]>();
 	// The sandboxes ticked, by ID. One a search, a filter or a delete hides is dropped, so it can't come back ticked.
-	const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+	const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(initialTicked));
 	const selectable = sandboxes.filter((box) => !box.id.startsWith("pending_"));
 	const shownIds = selectable.map((box) => box.id).join(" ");
 	useEffect(() => setTicked((current) => keepShown(current, shownIds.split(" "))), [shownIds]);
@@ -738,41 +637,39 @@ function SandboxList({
 		const failed = results.filter((result) => result.status === "rejected").length;
 		if (failed > 0) onNotice({ level: "error", text: `Kantel couldn't stop ${failed} of them. Try again.` });
 	};
-	const selectionBar = (
-		<SelectionBar
-			narrow={narrow}
-			count={selected.length}
-			all={allTicked}
-			some={someTicked}
-			disabled={selectable.length === 0}
-			onAll={tickAll}
-			actions={
-				<>
-					<Button
-						size="sm"
-						icon={<StopIcon size="sm" />}
-						disabled={stoppable.length === 0}
-						busy={stopping}
-						onClick={() => void stopSelected()}
-					>
-						Stop
-					</Button>
-					<Button size="sm" variant="danger" icon={<TrashIcon />} onClick={() => setDeleting(selected)}>
-						Delete
-					</Button>
-				</>
-			}
-		/>
-	);
-	// The filters' own row is unpacked into this one, so the selection's actions take the end of their last line. The
-	// same element whether or not anything matches, so the search field keeps its focus as the last match goes.
-	const filterRow = narrow ? (
-		toolbar
-	) : (
-		<div className="flex min-w-0 flex-wrap items-center gap-2 [&>.kt-sandbox-toolbar]:contents">
-			{toolbar}
-			{selectionBar}
-		</div>
+	const filterRow = (
+		<>
+			<span className="kt-sr-only" aria-live="polite">
+				{selected.length === 0 ? "" : `${selected.length} selected`}
+			</span>
+			{toolbar(
+				selected.length === 0 ? undefined : (
+					<SelectionBar
+						narrow={narrow}
+						count={selected.length}
+						all={allTicked}
+						some={someTicked}
+						onAll={tickAll}
+						actions={
+							<>
+								<Button
+									size="sm"
+									icon={<StopIcon size="sm" />}
+									disabled={stoppable.length === 0}
+									busy={stopping}
+									onClick={() => void stopSelected()}
+								>
+									Stop
+								</Button>
+								<Button size="sm" variant="danger" icon={<TrashIcon />} onClick={() => setDeleting(selected)}>
+									Delete
+								</Button>
+							</>
+						}
+					/>
+				),
+			)}
+		</>
 	);
 	if (sandboxes.length === 0) {
 		return (
@@ -792,6 +689,7 @@ function SandboxList({
 	const calls: RowCalls = {
 		source,
 		...(onMetrics === undefined ? {} : { onMetrics }),
+		...(onLike === undefined ? {} : { onLike }),
 		...(save === undefined ? {} : { save }),
 		...(sandboxHref === undefined ? {} : { sandboxHref }),
 		...(navigate === undefined ? {} : { navigate }),
@@ -818,7 +716,7 @@ function SandboxList({
 			<table className="w-full border-collapse text-left text-md">
 				<thead>
 					<tr>
-						<th className={`${th} w-0 pr-0`} scope="col">
+						<th className={`${head} w-0 pr-0`} scope="col">
 							<TickBox
 								label="Select all sandboxes"
 								checked={allTicked}
@@ -827,52 +725,47 @@ function SandboxList({
 								onChange={tickAll}
 							/>
 						</th>
-						<th className={th} scope="col">
-							Name / subdomain
+						<th className={`${head} w-full`} scope="col">
+							Name
 						</th>
-						<th className={th} scope="col">
-							Sandbox ID
-						</th>
-						<th className={th} scope="col">
+						<th className={head} scope="col">
 							State
 						</th>
-						<th className={th} scope="col">
-							{creatorOf === undefined ? "Created" : "Created / by"}
+						<th className={head} scope="col" data-from="half">
+							Machine
 						</th>
-						<th className={th} scope="col">
-							Type
+						<th className={head} scope="col" data-from="page">
+							Created
 						</th>
-						<th className={th} scope="col">
+						<th className={head} scope="col" data-from="half">
 							<HeadHint label="Stops in">
 								When auto-stop stops it, and saves a snapshot to start from again. Its page can push this back or make
 								it always on.
 							</HeadHint>
 						</th>
-						<th className={th} scope="col">
+						<th className={head} scope="col" data-from="wide">
 							<HeadHint label="Snapshot">
 								When its latest snapshot was saved: on stop, every so often while it runs, or by a fork. It starts again
 								from this one.
 							</HeadHint>
 						</th>
 						{hosting === "hosted" ? (
-							<th className={`${th} text-right`} scope="col">
-								<HeadHint label="Cost" end>
-									What it has cost this billing period. Billing has the account's total.
-								</HeadHint>
+							<th className={`${head} text-right`} scope="col" data-from="page">
+								<HeadHint label="Cost">What it has cost this billing period. Billing has the account's total.</HeadHint>
 							</th>
 						) : null}
-						<th className={th} scope="col">
+						<th className={head} scope="col">
 							<HeadHint label="Usage">
-								CPU, RAM, disk and IO over the last 10 minutes, as a share of what it has. Click a chart for its metrics
-								over an hour, a day or a week, and its busiest processes.
+								CPU, memory, disk and IO over the last 10 minutes, as a share of what it has. Click a chart for its
+								metrics over an hour, a day or a week, and its busiest processes.
 							</HeadHint>
 						</th>
-						<th className={th} scope="col">
+						<th className={head} scope="col">
 							<span className="kt-sr-only">Actions</span>
 						</th>
 					</tr>
 				</thead>
-				<tbody>
+				<tbody onKeyDown={moveBetweenRows}>
 					{sandboxes.map((box) => (
 						<SandboxRow
 							key={box.id}
@@ -894,9 +787,8 @@ function SandboxList({
 		<>
 			{filterRow}
 			{/* The table fills the room under the header and filters (`kt-fill`, base.css), so New and the filters stay in
-			    view down a long list. On a phone, Select all sits right over the rows it ticks, closer than the page's gap. */}
-			<div className="kt-fill flex min-w-0 flex-col gap-2">
-				{narrow ? selectionBar : null}
+			    view down a long list, and measures it for the columns it has room for (`kt-table-fit`, table.css). */}
+			<div className={`kt-fill flex min-w-0 flex-col ${narrow ? "" : "kt-table-fit"}`}>
 				{list}
 				<DeleteDialog
 					sandboxes={deleting}
@@ -926,14 +818,42 @@ function SandboxList({
 	);
 }
 
-/** A column's heading with a "?" that says what it means. */
-function HeadHint({ label, end = false, children }: { label: string; end?: boolean; children: ReactNode }) {
+/** The table's cells, a step closer than another page's: more columns on a line, and one line a sandbox. */
+const head = `${th} px-2.5`;
+const cell = "h-control-lg border-b border-border px-2.5 py-1 align-middle whitespace-nowrap";
+
+/** A column's heading that says what it means in a tooltip: a Tab stop, underlined, so a keyboard reaches it too. */
+function HeadHint({ label, children }: { label: string; children: ReactNode }) {
 	return (
-		<span className={`inline-flex items-center gap-1 ${end ? "justify-end" : ""}`}>
-			{label}
-			<HelpHint label={`About ${label.toLowerCase()}`}>{children}</HelpHint>
-		</span>
+		<Tooltip content={children}>
+			<button
+				type="button"
+				className="kt-focusable cursor-help border-0 bg-transparent p-0 text-inherit underline decoration-border-strong decoration-dotted underline-offset-4 label-caps hover:text-fg"
+			>
+				{label}
+			</button>
+		</Tooltip>
 	);
+}
+
+/**
+ * Up and Down move between rows, to the same column's control in the next or the last one, so a list is walked without
+ * Tabbing through every control of every row. A field and a menu's button keep the keys for themselves.
+ */
+function moveBetweenRows(event: KeyboardEvent<HTMLTableSectionElement>): void {
+	if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+	const from = event.target;
+	if (event.defaultPrevented || !(from instanceof HTMLElement) || !event.currentTarget.contains(from)) return;
+	if (from.matches("input:not([type=checkbox])") || from.closest("dialog") !== null) return;
+	const column = from.closest("td");
+	const row = from.closest("tr[data-sandbox]");
+	if (column === null || row === null) return;
+	const rows = [...event.currentTarget.querySelectorAll("tr[data-sandbox]")];
+	const next = rows[rows.indexOf(row) + (event.key === "ArrowDown" ? 1 : -1)];
+	const beside = next?.children[[...row.children].indexOf(column)];
+	const control = beside?.querySelector<HTMLElement>("input, a[href]:not([tabindex='-1']), button:not(:disabled)");
+	event.preventDefault();
+	control?.focus();
 }
 
 /**
@@ -964,11 +884,21 @@ function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; now: num
 	);
 }
 
-/** "2h ago" for a time, with the date and time in a tooltip. */
-function When({ at, now }: { at: number; now: number }) {
+/** A date and time in full, for a tooltip: "28 Dec 2026, 09:12". */
+const momentText = (at: number): string =>
+	new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+
+/** When it was made, and who made it: "3h Alex Kemp"; the date and the whole name in a tooltip. */
+function Created({ sandbox, creator, now }: { sandbox: Sandbox; creator: string | undefined; now: number }) {
+	const by = creator === undefined || creator === "" ? "" : ` by ${creator === "You" ? "you" : creator}`;
 	return (
-		<Tooltip content={new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}>
-			<span className="relative z-1 text-muted tabular-nums">{compactAge(at, now)}</span>
+		<Tooltip content={`${momentText(sandbox.createdAt)}${by}`}>
+			<span className="relative z-1 inline-flex items-baseline gap-2">
+				<span className="min-w-8 text-muted tabular-nums">{compactAge(sandbox.createdAt, now)}</span>
+				{creator === undefined ? null : (
+					<span className={`max-w-24 truncate text-sm ${creator === "You" ? "text-fg" : "text-muted"}`}>{creator}</span>
+				)}
+			</span>
 		</Tooltip>
 	);
 }
@@ -981,44 +911,92 @@ export function shortId(id: string): string {
 	return rest.length <= 10 ? id : `${prefix}${rest.slice(0, 4)}…${rest.slice(-4)}`;
 }
 
-/** Its ID, shortened, and a button that copies the whole of it. */
-function IdCell({ sandbox }: { sandbox: Sandbox }) {
-	if (sandbox.id.startsWith("pending_")) return <span className="text-faint">–</span>;
+/** Its ID, shortened: a click copies the whole of it, and says so in its place. */
+function IdButton({ sandbox }: { sandbox: Sandbox }) {
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return;
+		const timer = setTimeout(() => setCopied(false), 1500);
+		return () => clearTimeout(timer);
+	}, [copied]);
 	return (
-		<span className="relative z-1 inline-flex items-center gap-0.5">
-			<Tooltip content={<span className="font-mono text-code">{sandbox.id}</span>}>
-				<span className="font-mono text-code text-muted">{shortId(sandbox.id)}</span>
-			</Tooltip>
-			<CopyButton
-				text={sandbox.id}
-				label={`Copy ${sandbox.name}'s ID`}
-				iconOnly
-				size="xs"
-				variant="ghost"
-				className={onHover}
-			/>
+		<Tooltip content="Copy ID">
+			<button
+				type="button"
+				className="kt-focusable grid cursor-pointer rounded-sm border-0 bg-transparent p-0 text-left font-mono text-code text-muted hover:text-fg"
+				aria-label={`Copy ${sandbox.name}'s ID, ${sandbox.id}`}
+				onClick={() => void navigator.clipboard?.writeText(sandbox.id).then(() => setCopied(true))}
+			>
+				{/* Both in one place, so the row doesn't move as the words change. */}
+				<span className={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>{shortId(sandbox.id)}</span>
+				<span className={`col-start-1 row-start-1 ${copied ? "" : "invisible"}`} aria-live="polite">
+					{copied ? "Copied" : ""}
+				</span>
+			</button>
+		</Tooltip>
+	);
+}
+
+/** Its latest snapshot's age, or None; its tooltip has when. */
+function SnapshotCell({ sandbox, now }: { sandbox: Sandbox; now: number }) {
+	const { snapshot } = sandbox;
+	if (snapshot === undefined) return <span className="text-faint">None</span>;
+	if (snapshot.takenAt === undefined) return <span className="text-muted">Saved</span>;
+	return (
+		<Tooltip content={momentText(snapshot.takenAt)}>
+			<span className="relative z-1 text-muted tabular-nums">{compactAge(snapshot.takenAt, now)}</span>
+		</Tooltip>
+	);
+}
+
+/** What a row leaves out, in its name's tooltip: the whole name, its address, ID, making, snapshot and where it runs. */
+function SandboxFacts({ sandbox, creator, now }: { sandbox: Sandbox; creator: string | undefined; now: number }) {
+	const { snapshot } = sandbox;
+	const by = creator === undefined || creator === "" ? "" : ` by ${creator === "You" ? "you" : creator}`;
+	const age = (at: number) => (compactAge(at, now) === "now" ? "just now" : `${compactAge(at, now)} ago`);
+	const facts: readonly (readonly [string, string | undefined, boolean?])[] = [
+		["ID", sandbox.id, true],
+		["Created", `${age(sandbox.createdAt)}${by}`],
+		["Snapshot", snapshot === undefined ? "None" : snapshot.takenAt === undefined ? "Saved" : age(snapshot.takenAt)],
+		["Environments", environmentNamesText(sandbox.environments)],
+		["Host", sandbox.hostName],
+	];
+	return (
+		<span className="flex flex-col gap-1.5">
+			<span className="flex flex-col">
+				<span className="font-medium">{sandbox.name}</span>
+				{sandbox.hostname === "" ? null : <span className="text-muted">{sandbox.hostname}</span>}
+			</span>
+			<span className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-0.5">
+				{facts.map(([name, value, mono]) =>
+					value === undefined ? null : (
+						<span key={name} className="contents">
+							<span className="text-muted">{name}</span>
+							<span className={mono === true ? "font-mono text-code" : ""}>{value}</span>
+						</span>
+					),
+				)}
+			</span>
 		</span>
 	);
 }
 
-/** Its latest snapshot's age, or None; its tooltip has when, and that it starts from it. */
-function SnapshotCell({ sandbox, now }: { sandbox: Sandbox; now: number }) {
-	if (sandbox.snapshot === undefined) return <span className="text-faint">None</span>;
-	if (sandbox.snapshot.takenAt === undefined) return <span className="text-muted">Saved</span>;
-	return <When at={sandbox.snapshot.takenAt} now={now} />;
-}
-
 /**
- * The name, a link to its page, with its address under it, truncated with the whole of each in a tooltip. With a
- * rename, a pencil beside it under the pointer turns it into a field: Enter or leaving it renames, Escape doesn't.
+ * The name, a link to its page, truncated, with what the row leaves out in its tooltip, and its ID where there's room.
+ * A pencil shows beside it under the pointer or in focus and turns it into a field: Enter or leaving it renames, Escape
+ * doesn't. Where the ID has no room, a button to copy it shows with the pencil.
  */
 function NameCell({
 	sandbox,
+	creator,
+	now,
 	href,
 	onLink,
 	calls,
 }: {
 	sandbox: Sandbox;
+	creator: string | undefined;
+	now: number;
 	href: string | undefined;
 	onLink: (event: LinkClick) => void;
 	calls: RowCalls;
@@ -1027,10 +1005,15 @@ function NameCell({
 	const [draft, setDraft] = useState(sandbox.name);
 	const [busy, setBusy] = useState(false);
 	const input = useRef<HTMLInputElement>(null);
+	const link = useRef<HTMLSpanElement>(null);
 	const rename = calls.source.rename;
 	const pending = sandbox.id.startsWith("pending_");
+	const edited = useRef(false);
 	useEffect(() => {
 		if (editing) input.current?.select();
+		// The field had focus and is gone: its name takes it.
+		else if (edited.current && focusLost()) link.current?.querySelector("a")?.focus();
+		edited.current = editing;
 	}, [editing]);
 	const save = async () => {
 		const name = draft.trim();
@@ -1053,7 +1036,7 @@ function NameCell({
 	};
 	if (editing)
 		return (
-			<span className="relative z-1 flex min-w-0 flex-col gap-0.5">
+			<span className="relative z-1 block min-w-0">
 				<input
 					ref={input}
 					className={`${inputClass} h-control-xs py-0 font-medium`}
@@ -1073,9 +1056,9 @@ function NameCell({
 							setEditing(false);
 						}
 					}}
+					title="Enter renames it, and its address stays. Escape leaves it."
 					onBlur={() => void save()}
 				/>
-				<span className="truncate text-xs text-faint">Enter renames it; its address stays. Escape doesn't.</span>
 			</span>
 		);
 	const name =
@@ -1090,40 +1073,33 @@ function NameCell({
 				{sandbox.name}
 			</a>
 		);
-	const address = sandbox.hostname === "" ? undefined : sandbox.hostname;
-	const envNames = environmentNamesText(sandbox.environments);
 	return (
-		<span className="flex min-w-0 items-center gap-1">
-			<span className="flex min-w-0 flex-col">
-				{/* The tooltip only where the name is cut short. */}
-				<Tooltip content={sandbox.name} whenTruncated className="w-full">
-					{name}
-				</Tooltip>
-				{address === undefined ? null : (
-					<Tooltip
-						content={
-							<span className="flex flex-col">
-								<span className="font-mono text-code">{address}</span>
-								{envNames === undefined ? null : <span className="text-muted">Using {envNames}</span>}
-							</span>
-						}
-					>
-						<span className="relative z-1 block w-fit max-w-full truncate text-sm text-muted">{address}</span>
-					</Tooltip>
-				)}
+		<span className="flex min-w-0 items-center gap-2">
+			<span ref={link} className="flex min-w-0">
+				<Tooltip content={<SandboxFacts sandbox={sandbox} creator={creator} now={now} />}>{name}</Tooltip>
 			</span>
-			{rename === undefined || pending ? null : (
-				<span className={`relative z-1 flex-none ${onHover}`}>
-					<IconButton
-						size="xs"
-						variant="ghost"
-						label={`Rename ${sandbox.name}`}
-						icon={<PencilIcon size="sm" />}
-						onClick={() => {
-							setDraft(sandbox.name);
-							setEditing(true);
-						}}
-					/>
+			{pending ? null : (
+				<span className={`relative z-1 flex-none gap-0.5 ${inHover}`}>
+					{rename === undefined ? null : (
+						<IconButton
+							size="xs"
+							variant="ghost"
+							label={`Rename ${sandbox.name}`}
+							icon={<PencilIcon size="sm" />}
+							onClick={() => {
+								setDraft(sandbox.name);
+								setEditing(true);
+							}}
+						/>
+					)}
+					<span data-below="wide">
+						<CopyButton text={sandbox.id} label={`Copy ${sandbox.name}'s ID`} iconOnly size="xs" variant="ghost" />
+					</span>
+				</span>
+			)}
+			{pending ? null : (
+				<span className="relative z-1 ml-auto flex-none" data-from="wide">
+					<IdButton sandbox={sandbox} />
 				</span>
 			)}
 		</span>
@@ -1145,9 +1121,20 @@ type LinkClick = Pick<
 	readonly currentTarget: Pick<HTMLAnchorElement, "getAttribute">;
 };
 
-/** What a row can do: its buttons, and ⋯ with Stop and the sandbox menu's four. */
+/** What went wrong with a sandbox, to say under its row: its error, or why its guest agent doesn't answer. */
+export function failureOf(
+	sandbox: Pick<Sandbox, "state" | "error" | "unresponsive" | "hostUnreachable">,
+): string | undefined {
+	if (sandbox.state === "error") return sandbox.error ?? "It stopped working.";
+	// A host that's away is the reason, and its state says so.
+	return sandbox.state === "running" && sandbox.hostUnreachable !== true ? sandbox.unresponsive : undefined;
+}
+
+/** What a row can do: its buttons, and ⋯ with Stop, New like this and the sandbox menu's own. */
 function useRowActions(sandbox: Sandbox, calls: RowCalls) {
-	const { source, save, onChange, asked, onNotice } = calls;
+	const { source, save, onChange, asked, onNotice, onLike } = calls;
+	const row = useRef<HTMLElement | null>(null);
+	const [busy, setBusy] = useState<string>();
 	const pending = sandbox.id.startsWith("pending_");
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
 	const windows = can.connect && sandbox.kind === "microvm";
@@ -1161,14 +1148,28 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 		onNotice,
 	});
 
+	// A button that goes once it has worked (Recover, Resume) leaves focus on nothing: the row's menu, or its link, has it.
+	const regain = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a change of state is what takes the button away.
+	useEffect(() => {
+		if (!regain.current || !focusLost()) return;
+		row.current?.querySelector<HTMLElement>(".kt-menu-trigger, a[href]:not([tabindex='-1'])")?.focus();
+		regain.current = false;
+	}, [sandbox.state, sandbox.unresponsive]);
+
 	const act = async (what: string, call: () => Promise<Sandbox>) => {
+		setBusy(what);
+		regain.current = true;
 		try {
 			// As the menu's: an answer overtaken by a later change to it (a Delete) is dropped.
 			const since = asked?.(sandbox.id);
 			const box = await call();
 			onChange(box, box.id, since);
 		} catch (caught) {
+			regain.current = false;
 			onNotice({ level: "error", text: messageOf(caught, `Kantel couldn't ${what} ${sandbox.name}. Try again.`) });
+		} finally {
+			setBusy(undefined);
 		}
 	};
 	const resume = () => void act("resume", () => source.resume(sandbox.id));
@@ -1184,6 +1185,17 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 			onSelect: () => void act("stop", () => source.stop(sandbox.id)),
 		},
 		{ kind: "separator", id: "sep-stop" },
+		...(onLike === undefined
+			? []
+			: [
+					{
+						kind: "item" as const,
+						id: "like",
+						label: "New like this",
+						icon: <PlusIcon size="sm" />,
+						onSelect: () => onLike(sandbox),
+					},
+				]),
 		...menu.entries,
 	];
 	const actions = pending ? null : (
@@ -1196,7 +1208,7 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 	const href =
 		pending || sandboxHref === undefined ? undefined : (view?: SandboxRowView) => sandboxHref(sandbox.id, view);
 	const onLink = follow(calls.navigate);
-	return { pending, can, windows, screen, resume, recover, actions, href, onLink };
+	return { row, busy, pending, can, windows, screen, resume, recover, actions, href, onLink };
 }
 
 /**
@@ -1223,9 +1235,45 @@ function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 	);
 }
 
-/** Shown under the pointer or keyboard focus on the row, and always on a touch screen. */
+/** Shown under the pointer or keyboard focus on the row, and always on a touch screen; its room is kept. */
 const onHover =
 	"opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100 transition-opacity";
+
+/** The same, but taking its room only while it shows: beside a name, which has it the rest of the time. */
+const inHover = "hidden group-hover/row:flex group-focus-within/row:flex pointer-coarse:flex";
+
+/** What went wrong, whole, with Recover beside it. */
+function Failure({
+	sandbox,
+	text,
+	recover,
+	busy,
+	className = "",
+}: {
+	sandbox: Sandbox;
+	text: string;
+	/** Absent, it can't be recovered now. */
+	recover: (() => void) | undefined;
+	busy: boolean;
+	className?: string;
+}) {
+	return (
+		<div className={`flex min-w-0 items-center gap-x-3 gap-y-2 text-sm text-status-error ${className}`}>
+			<span className="min-w-0 wrap-anywhere">{text}</span>
+			{recover === undefined ? null : (
+				<Button
+					size="xs"
+					busy={busy}
+					icon={<ReconnectIcon size="sm" />}
+					aria-label={`Recover ${sandbox.name}`}
+					onClick={recover}
+				>
+					Recover
+				</Button>
+			)}
+		</div>
+	);
+}
 
 function SandboxRow({
 	sandbox,
@@ -1247,20 +1295,31 @@ function SandboxRow({
 	ticked: boolean;
 	onTick: (on: boolean) => void;
 }) {
-	const { pending, can, windows, screen, resume, recover, actions, href, onLink } = useRowActions(sandbox, calls);
-	// What went wrong gets a line of its own under the row, across the columns, rather than truncating in the name's.
-	const failure = sandbox.state === "error" ? sandbox.error : undefined;
+	const { row, busy, pending, can, windows, screen, resume, recover, actions, href, onLink } = useRowActions(
+		sandbox,
+		calls,
+	);
+	// What went wrong gets a line of its own under the row, across the columns, rather than being cut short in one.
+	const failure = failureOf(sandbox);
 	const tone = ticked ? "bg-selected" : "hover:bg-hover";
 	const spec = sandboxSpec(sandbox);
 	const envNames = environmentNamesText(sandbox.environments);
-	const row = (
+	const stoppedBy = stoppedByText(sandbox);
+	const state = (
+		<span className="relative z-1 inline-flex items-center gap-2">
+			<SandboxStateLabel sandbox={sandbox} />
+			<BaseOutdatedBadge base={sandbox.base} now={now} compact />
+		</span>
+	);
+	const line = (
 		// A link under the whole row opens the sandbox; the tick box, the name, the ID, the chart and the buttons sit above
 		// it, and so do the bits with tooltips.
 		<tr
-			className={`kt-sandbox-row group/row relative ${tone} ${failure === undefined ? "" : "[&>td]:border-b-0 [&>td]:pb-1"}`}
+			ref={row as RefObject<HTMLTableRowElement | null>}
+			className={`kt-sandbox-row group/row relative ${tone} ${failure === undefined ? "" : "[&>td]:border-b-0"}`}
 			data-sandbox={sandbox.id}
 		>
-			<td className={`${td} w-0 pr-0`}>
+			<td className={`${cell} w-0 pr-0`}>
 				{href === undefined ? null : (
 					// biome-ignore lint/a11y/useAnchorContent: a pointer's way in only; the name is the link a keyboard and a screen reader use.
 					<a className="absolute inset-0" href={href()} tabIndex={-1} aria-hidden="true" onClick={onLink} />
@@ -1268,58 +1327,52 @@ function SandboxRow({
 				<TickBox label={`Select ${sandbox.name}`} checked={ticked} disabled={pending} onChange={onTick} />
 			</td>
 			{/* The name takes the room the other columns leave, and truncates, so the row's actions never go off the edge. */}
-			<td className={`${td} w-full min-w-44 max-w-0`}>
-				<NameCell sandbox={sandbox} href={href?.()} onLink={onLink} calls={calls} />
+			<td className={`${cell} w-full min-w-32 max-w-0`}>
+				<NameCell sandbox={sandbox} creator={creator} now={now} href={href?.()} onLink={onLink} calls={calls} />
 			</td>
-			<td className={td}>
-				<IdCell sandbox={sandbox} />
-			</td>
-			<td className={td}>
-				{sandbox.base?.outdated === true ? (
-					<span className="relative z-1 flex flex-col items-start gap-0.5">
-						<SandboxStateLabel sandbox={sandbox} />
-						<BaseOutdatedBadge base={sandbox.base} now={now} />
-					</span>
-				) : (
-					<SandboxStateLabel sandbox={sandbox} />
-				)}
-			</td>
-			<td className={td}>
-				{creator === undefined ? (
-					<When at={sandbox.createdAt} now={now} />
-				) : (
-					<span className="flex flex-col">
-						<When at={sandbox.createdAt} now={now} />
-						<span className={`max-w-40 truncate text-sm ${creator === "You" ? "text-fg" : "text-muted"}`}>
-							{creator}
-						</span>
-					</span>
-				)}
-			</td>
-			<td className={td}>
+			<td className={cell}>{stoppedBy === undefined ? state : <Tooltip content={stoppedBy}>{state}</Tooltip>}</td>
+			<td className={cell} data-from="half">
 				<Tooltip content={`${sandboxMachineText(sandbox)}${envNames === undefined ? "" : `, using ${envNames}`}`}>
-					<span className="relative z-1 flex flex-col">
-						<span>{SANDBOX_KIND_LABELS[sandbox.kind]}</span>
-						<span className="text-sm text-muted">{sizeText(spec)}</span>
+					<span className="relative z-1 tabular-nums">
+						{/* A microVM is the usual, so only an isolate says what it is. */}
+						{sandbox.kind === "isolate" && spec !== undefined
+							? `${SANDBOX_KIND_LABELS.isolate}, ${memoryText(Math.round(spec.memoryGb * 1024))}`
+							: sizeText(spec)}
 					</span>
 				</Tooltip>
 			</td>
-			<td className={td}>
+			<td className={cell} data-from="page">
+				<Created sandbox={sandbox} creator={creator} now={now} />
+			</td>
+			<td className={cell} data-from="half">
 				<Countdown sandbox={sandbox} now={now} live={!fixedNow} />
 			</td>
-			<td className={td}>
+			<td className={cell} data-from="wide">
 				<SnapshotCell sandbox={sandbox} now={now} />
 			</td>
 			{hosting === "hosted" ? (
-				<td className={`${td} text-right tabular-nums`}>{costText(sandbox.costCents ?? 0)}</td>
+				<td className={`${cell} text-right tabular-nums`} data-from="page">
+					{costText(sandbox.costCents ?? 0)}
+				</td>
 			) : null}
-			<td className={td}>
+			<td className={cell}>
 				<Usage sandbox={sandbox} calls={calls} />
 			</td>
-			<td className={`${td} w-0 text-right`}>
+			<td className={`${cell} w-0`}>
+				{/* Icons under the pointer or in focus; ⋯ is always there. */}
 				<span className="relative z-1 flex items-center justify-end gap-0.5">
+					{can.connect && sandbox.kind === "microvm" ? (
+						<CopyButton
+							text={cliSshCommand(sandbox.id)}
+							label={`Copy ${sandbox.name}'s SSH command`}
+							copyIcon={<TerminalIcon size="sm" />}
+							iconOnly
+							size="xs"
+							variant="ghost"
+							className={onHover}
+						/>
+					) : null}
 					{windows && screen !== undefined && href !== undefined ? (
-						// An icon under the pointer, so it takes little room from every row and never covers its usage.
 						<Tooltip content={screen === "desktop" ? "Open its desktop in a new tab" : "Open its browser in a new tab"}>
 							<a
 								className={`${buttonClass("ghost", "xs", true)} no-underline ${onHover}`}
@@ -1331,43 +1384,39 @@ function SandboxRow({
 								{screen === "desktop" ? <DesktopIcon size="sm" /> : <GlobeIcon size="sm" />}
 							</a>
 						</Tooltip>
-					) : can.recover ? (
-						<Button size="sm" icon={<ReconnectIcon size="sm" />} onClick={recover}>
-							Recover
-						</Button>
-					) : can.resume ? (
-						<span className={onHover}>
-							<Button size="sm" variant="ghost" icon={<PlayIcon size="sm" />} onClick={resume}>
-								Resume
-							</Button>
-						</span>
 					) : null}
-					{href === undefined ? null : (
-						<a
-							className={`${buttonClass("ghost", "xs", true)} no-underline`}
-							href={href()}
-							aria-label={`Open ${sandbox.name}`}
-							onClick={onLink}
-						>
-							<ChevronRightIcon size="sm" />
-						</a>
-					)}
+					{can.resume ? (
+						<IconButton
+							size="xs"
+							variant="ghost"
+							label={`Resume ${sandbox.name}`}
+							icon={<PlayIcon size="sm" />}
+							busy={busy === "resume"}
+							className={busy === "resume" ? "" : onHover}
+							onClick={resume}
+						/>
+					) : null}
 					{actions}
 				</span>
 			</td>
 		</tr>
 	);
-	if (failure === undefined) return row;
+	if (failure === undefined) return line;
 	return (
 		<>
-			{row}
+			{line}
 			<tr className={`kt-sandbox-row-failure ${ticked ? "bg-selected" : ""}`}>
 				<td className="border-b border-border p-0" />
 				<td
-					className="border-b border-border px-3 pt-0 pb-2.5 text-sm text-status-error"
-					colSpan={hosting === "hosted" ? 10 : 9}
+					className="border-b border-border px-2.5 pt-0 pb-2.5 whitespace-normal"
+					colSpan={hosting === "hosted" ? 9 : 8}
 				>
-					{failure}
+					<Failure
+						sandbox={sandbox}
+						text={failure}
+						recover={can.recover ? recover : undefined}
+						busy={busy === "recover"}
+					/>
 				</td>
 			</tr>
 		</>
@@ -1375,9 +1424,10 @@ function SandboxRow({
 }
 
 /**
- * A phone's row, a link to the sandbox's page: the name with its state beside it, the machine and when it stops under
- * it, then its usage chart and a chevron. The page has the actions. The tick box and the usage chart (a button that
- * opens its metrics) are beside the link, not in it.
+ * A phone's row, a link to the sandbox's page: the name with its state beside it, the machine, who made it and when it
+ * stops on a line under it, then its usage chart and a chevron. A failed one says why instead, whole, with Recover. The
+ * page has the other actions. The tick box and the usage chart (a button that opens its metrics) are beside the link,
+ * not in it.
  */
 function SandboxPhoneRow({
 	sandbox,
@@ -1395,35 +1445,38 @@ function SandboxPhoneRow({
 	ticked: boolean;
 	onTick: (on: boolean) => void;
 }) {
-	const { pending, href, actions, can, recover } = useRowActions(sandbox, calls);
-	const stops = stopsText(sandbox, now);
-	const envNames = environmentNamesText(sandbox.environments);
-	// Who made it, on a failed one's row too, where its error takes the machine's line.
-	const made = creator === undefined || creator === "" ? undefined : creator === "You" ? "Yours" : `By ${creator}`;
+	const { row, busy, pending, href, actions, can, recover } = useRowActions(sandbox, calls);
+	const stops = stopsInText(sandbox, now);
+	const failure = failureOf(sandbox);
+	const spec = sandboxSpec(sandbox);
+	const made = creator === "" ? undefined : creator;
 	const body = (
-		<div className="flex min-w-0 flex-1 flex-col gap-1">
+		<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 			<div className="flex min-w-0 items-center gap-3">
-				<span className="min-w-0 flex-1 truncate text-md font-medium text-fg">{sandbox.name}</span>
+				<span className="min-w-0 truncate text-md font-medium text-fg">{sandbox.name}</span>
 				<SandboxStateLabel sandbox={sandbox} />
+				<BaseOutdatedBadge base={sandbox.base} now={now} compact />
 			</div>
-			{(sandbox.state === "error" && sandbox.error !== undefined) || sandbox.unresponsive !== undefined ? (
-				<>
-					<span className="line-clamp-2 text-sm text-status-error">{sandbox.error ?? sandbox.unresponsive}</span>
-					{made === undefined ? null : <span className="text-sm text-muted">{made}</span>}
-				</>
-			) : (
-				<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
-					<span>{sandboxMachineText(sandbox)}</span>
-					{envNames === undefined ? null : <span className="min-w-0 truncate">{envNames}</span>}
-					{made === undefined ? null : <span>{made}</span>}
-					{stops === "–" ? null : <span>{stops === "Always on" || stops === "Now" ? stops : `Stops ${stops}`}</span>}
-					<BaseOutdatedBadge base={sandbox.base} now={now} />
+			<span className="flex min-w-0 gap-x-3 text-sm whitespace-nowrap text-muted">
+				<span className="flex-none">
+					{sandbox.kind === "isolate" && spec !== undefined
+						? `${SANDBOX_KIND_LABELS.isolate}, ${memoryText(Math.round(spec.memoryGb * 1024))}`
+						: sizeText(spec)}
 				</span>
-			)}
+				{stops === "–" ? null : (
+					<span className="inline-flex flex-none items-center gap-1 tabular-nums">
+						<ClockIcon size="sm" />
+						<span className="kt-sr-only">{/^\d/.test(stops) ? "Stops in " : ""}</span>
+						{stops}
+					</span>
+				)}
+				{made === undefined ? null : <span className="min-w-0 truncate">{made}</span>}
+			</span>
 		</div>
 	);
 	return (
 		<li
+			ref={row as RefObject<HTMLLIElement | null>}
 			className={`kt-sandbox-row flex min-w-0 flex-wrap items-center gap-x-3 border-b border-border ${ticked ? "bg-selected" : ""}`}
 			data-sandbox={sandbox.id}
 		>
@@ -1447,13 +1500,15 @@ function SandboxPhoneRow({
 					<ChevronRightIcon size="sm" className="flex-none text-faint" />
 				</>
 			)}
-			{can.recover && href !== undefined ? (
-				<div className="basis-full pb-3 pl-6.5">
-					<Button size="sm" icon={<ReconnectIcon size="sm" />} onClick={recover}>
-						Recover
-					</Button>
-				</div>
-			) : null}
+			{failure === undefined ? null : (
+				<Failure
+					sandbox={sandbox}
+					text={failure}
+					recover={can.recover ? recover : undefined}
+					busy={busy === "recover"}
+					className="basis-full flex-wrap pb-3 pl-6.5"
+				/>
+			)}
 		</li>
 	);
 }
@@ -1483,7 +1538,7 @@ function TickBox({
 			ref={ref}
 			id={id}
 			type="checkbox"
-			className="kt-checkbox kt-focusable relative z-1 m-0 size-3.5 flex-none cursor-pointer disabled:cursor-default"
+			className="kt-checkbox kt-focusable relative z-1 m-0 grid size-3.5 flex-none cursor-pointer disabled:cursor-default"
 			aria-label={label}
 			checked={checked}
 			disabled={disabled}
@@ -1493,16 +1548,14 @@ function TickBox({
 }
 
 /**
- * What acts on the ticked sandboxes, once any are. On a wide screen it ends the filters' row, which is as tall with it
- * as without, so the table doesn't move when a row is ticked. On a phone it sits over the rows, with Select all, which
- * the table's head has on a wide screen.
+ * What acts on the ticked sandboxes, in the filters' place while any are. On a phone it has Select all too, which the
+ * table's head has on a wide screen.
  */
 function SelectionBar({
 	narrow,
 	count,
 	all,
 	some,
-	disabled,
 	onAll,
 	actions,
 }: {
@@ -1510,56 +1563,35 @@ function SelectionBar({
 	count: number;
 	all: boolean;
 	some: boolean;
-	disabled: boolean;
 	onAll: (on: boolean) => void;
 	actions: ReactNode;
 }) {
 	const allId = useId();
-	if (!narrow) {
-		return (
-			// Its room is kept while nothing is ticked, only hidden (and so out of the tab order), so the row wraps the same
-			// way either side of the first tick and the table under it stays put.
-			<div className="kt-selection-bar ml-auto flex items-center gap-3 pl-2">
-				<span className="kt-sr-only" aria-live="polite">
-					{count === 0 ? "" : `${count} selected`}
-				</span>
-				<span
-					aria-hidden="true"
-					className={`text-sm whitespace-nowrap text-fg tabular-nums ${count === 0 ? "invisible" : ""}`}
-				>
-					{count} selected
-				</span>
-				<span className={`flex items-center gap-2 ${count === 0 ? "invisible" : ""}`}>
-					{actions}
-					<Button size="sm" variant="ghost" onClick={() => onAll(false)}>
-						Clear
-					</Button>
-				</span>
-			</div>
-		);
-	}
+	const words = <span className="whitespace-nowrap text-fg tabular-nums">{count} selected</span>;
 	return (
-		<div className="kt-selection-bar flex min-h-control-sm flex-wrap items-center gap-x-3 gap-y-2">
-			<span className="flex items-center gap-3 text-sm text-muted">
-				<TickBox
-					id={allId}
-					label="Select all"
-					checked={all}
-					indeterminate={some}
-					disabled={disabled}
-					onChange={onAll}
-				/>
-				<label htmlFor={allId} className="cursor-pointer">
-					{count === 0 ? "Select all" : `${count} selected`}
-				</label>
-			</span>
-			{count === 0 ? null : (
-				<span className="ml-auto flex flex-wrap items-center gap-2">
-					{actions}
-					<Button size="sm" variant="ghost" onClick={() => onAll(false)}>
-						Clear
-					</Button>
+		<div className="kt-selection-bar flex min-w-0 items-center gap-2 text-sm">
+			{narrow ? (
+				<span className="mr-auto flex min-w-0 items-center gap-3">
+					<TickBox id={allId} label="Select all" checked={all} indeterminate={some} onChange={onAll} />
+					<label htmlFor={allId} className="cursor-pointer">
+						{words}
+					</label>
 				</span>
+			) : (
+				<span className="pr-2 pl-1">{words}</span>
+			)}
+			{actions}
+			{narrow ? (
+				<IconButton
+					variant="ghost"
+					label="Clear selection"
+					icon={<CloseIcon size="sm" />}
+					onClick={() => keepingFocus(() => onAll(false))}
+				/>
+			) : (
+				<Button variant="ghost" onClick={() => keepingFocus(() => onAll(false))}>
+					Clear
+				</Button>
 			)}
 		</div>
 	);
@@ -1575,43 +1607,36 @@ const readShapes = (
 	source.shapes === undefined ? Promise.resolve(DEFAULT_SANDBOX_SHAPES) : source.shapes(accountId, hostId, poolId);
 
 /**
- * New sandbox's sliders. A microVM: vCPUs, then memory, which follows the vCPUs within what each may hold, then its
- * disk where the hosts take one off their presets; a tick marks each shape the hosts offer by name. An isolate: memory
- * alone, since it shares its account's VM's CPU. Under them, the shape in a line and its price where there is one
- * (hosted). Where no host makes a shape off the presets (older hosts), a microVM is one of the presets, chosen from a
- * list, with its preset's disk.
+ * New sandbox's size. A microVM: vCPUs, then memory, which follows the vCPUs within what each may hold; a tick marks each
+ * shape the hosts offer by name. An isolate: memory alone, since it shares its account's VM's CPU. Under them its price,
+ * where there is one (hosted). Where no host makes a shape off the presets (older hosts), a microVM is one of the
+ * presets, chosen from a list. Its disk is `DiskField`'s.
  */
 export function ShapeFields({
 	kind,
 	shapes,
 	hosting,
 	shape,
-	diskKept = false,
-	diskInherited = false,
 	onVcpus,
 	onMemory,
-	onDisk,
 	onPreset,
 }: {
 	kind: SandboxKind;
 	shapes: SandboxShapes;
 	hosting: HostingMode;
 	shape: SandboxShape;
-	/** It starts from a snapshot, which keeps its own disk: no disk may be chosen. */
-	diskKept?: boolean;
-	/**
-	 * It is a template's own machine, whose disk its host gives, until a disk is chosen (`onDisk`): no disk is shown as
-	 * chosen, since none is asked for.
-	 */
-	diskInherited?: boolean;
 	onVcpus: (vcpus: number) => void;
 	onMemory: (memoryMb: number) => void;
-	onDisk: (diskGb: number) => void;
 	/** A preset chosen whole, where only presets may be. */
 	onPreset: (shape: SandboxShape) => void;
 }) {
 	const cents = hosting === "hosted" ? shapeCentsPerHour(shapes, kind, shape) : undefined;
-	const price = cents === undefined ? "" : `, ${costText(cents)} an hour`;
+	const price =
+		cents === undefined ? null : (
+			<p className="m-0 text-sm text-muted tabular-nums">
+				<span className="text-fg">{costText(cents)}</span> an hour
+			</p>
+		);
 	if (kind === "isolate") {
 		const range = shapes.isolate.memoryMb;
 		return (
@@ -1626,32 +1651,13 @@ export function ShapeFields({
 					marks={[range.default]}
 					onChange={onMemory}
 				/>
-				<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-					<span>Shared CPU: an isolate runs on its account's VM and shares its CPU.</span>
-					{cents === undefined ? null : <span>{costText(cents)} an hour.</span>}
-				</p>
+				{price}
 			</div>
 		);
 	}
 	const { presets } = shapes.microvm;
 	const cpuRange = vcpuRangeFor(shapes);
 	const memory = memoryRangeFor(shapes, shape.vcpus);
-	// A disk is chosen only where the hosts take one off their presets and it doesn't start from a snapshot, which keeps
-	// its own. Otherwise it is the host's to give, and the sandbox shows the disk it got once it runs. Disk isn't priced.
-	const diskRange = diskRangeFor(shapes);
-	const disk =
-		diskRange === undefined || diskKept || diskInherited
-			? undefined
-			: (shape.diskGb ?? onGrid(diskRange, diskRange.default));
-	const summary = (
-		<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-			<span>
-				{shape.vcpus} vCPU, {memoryText(shape.memoryMb)} memory
-				{disk === undefined ? "" : `, ${disk} GB disk`}
-				{price}
-			</span>
-		</p>
-	);
 	if (!customShapes(shapes)) {
 		// An option is a whole shape: hosts may give one name different shapes, and each submits its own.
 		const shapeKey = (entry: SandboxShape) => `${entry.vcpus}/${entry.memoryMb}`;
@@ -1680,7 +1686,7 @@ export function ShapeFields({
 						label: `${entry.vcpus} vCPU, ${memoryText(entry.memoryMb)}`,
 					}))}
 				/>
-				{summary}
+				{price}
 			</div>
 		);
 	}
@@ -1706,30 +1712,93 @@ export function ShapeFields({
 				marks={presets.filter((entry) => entry.vcpus === shape.vcpus).map((entry) => entry.memoryMb)}
 				onChange={onMemory}
 			/>
-			{diskRange === undefined ? null : diskKept ? (
-				<p className="text-xs text-muted">A sandbox made from a snapshot keeps its disk.</p>
-			) : disk === undefined ? (
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<p className="text-xs text-muted">Disk: the template's own, as its host gives it.</p>
-					<Button size="xs" variant="ghost" onClick={() => onDisk(onGrid(diskRange, diskRange.default))}>
-						Choose a disk
-					</Button>
-				</div>
-			) : (
-				<SliderField
-					label="Disk"
-					value={disk}
-					min={diskRange.min}
-					max={diskRange.max}
-					step={diskRange.step}
-					format={(value) => `${value} GB`}
-					marks={[...new Set(presets.map((entry) => entry.diskGb))]}
-					onChange={onDisk}
-				/>
-			)}
-			{summary}
+			{price}
 		</div>
 	);
+}
+
+/**
+ * A microVM's disk, chosen only where the hosts take one off their presets and it doesn't start from a snapshot, which
+ * keeps its own. Otherwise it is the host's to give, and the sandbox shows the disk it got once it runs. It isn't priced.
+ */
+export function DiskField({
+	shapes,
+	diskGb,
+	kept = false,
+	inherited = false,
+	onDisk,
+}: {
+	shapes: SandboxShapes;
+	diskGb: number | undefined;
+	/** It starts from a snapshot, which keeps its own disk: no disk may be chosen. */
+	kept?: boolean;
+	/**
+	 * It is a template's own machine, whose disk its host gives, until a disk is chosen (`onDisk`): no disk is shown as
+	 * chosen, since none is asked for.
+	 */
+	inherited?: boolean;
+	onDisk: (diskGb: number) => void;
+}) {
+	const range = diskRangeFor(shapes);
+	if (range === undefined) return null;
+	if (kept) return <p className="m-0 text-sm text-muted">A sandbox made from a snapshot keeps its disk.</p>;
+	if (inherited)
+		return (
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<p className="m-0 text-sm text-muted">Disk: the template's own, as its host gives it.</p>
+				<Button size="xs" variant="ghost" onClick={() => onDisk(onGrid(range, range.default))}>
+					Choose a disk
+				</Button>
+			</div>
+		);
+	return (
+		<SliderField
+			label="Disk"
+			value={diskGb ?? onGrid(range, range.default)}
+			min={range.min}
+			max={range.max}
+			step={range.step}
+			format={(value) => `${value} GB`}
+			marks={[...new Set(shapes.microvm.presets.map((entry) => entry.diskGb))]}
+			onChange={onDisk}
+		/>
+	);
+}
+
+/** The type and size of a sandbox, to make another as; undefined while its size isn't known. */
+function shapeLike(box: Sandbox): { readonly kind: SandboxKind; readonly shape: SandboxShape } | undefined {
+	const spec = sandboxSpec(box);
+	if (spec === undefined) return undefined;
+	const diskGb = box.kind === "microvm" && box.resources !== undefined ? { diskGb: box.resources.diskGb } : {};
+	return { kind: box.kind, shape: { vcpus: spec.vcpus, memoryMb: Math.round(spec.memoryGb * 1024), ...diskGb } };
+}
+
+/** What New sandbox's folded options are set to, in a line: "60 GB disk, stops after 1 hour". */
+export function optionsText(set: {
+	/** The template or saved snapshot it starts from, by name. */
+	readonly from: string | undefined;
+	readonly environments: readonly string[];
+	readonly autoStop: string;
+	readonly idleStop: string;
+	readonly diskGb: number | undefined;
+	/** The pool or host picked, by name; absent, Kantel picks. */
+	readonly pool: string | undefined;
+	readonly host: string | undefined;
+}): string {
+	const words = (choices: readonly { value: string; label: string }[], value: string) =>
+		choices.find((choice) => choice.value === value)?.label ?? `${value} minutes`;
+	const stops = [
+		...(set.autoStop === "never" ? [] : [`after ${words(AUTO_STOP_CHOICES, set.autoStop)}`]),
+		...(set.idleStop === "never" ? [] : [`after ${words(IDLE_STOP_CHOICES, set.idleStop)} unused`]),
+	];
+	return [
+		...(set.from === undefined ? [] : [`from ${set.from}`]),
+		...(set.environments.length === 0 ? [] : [`with ${set.environments.join(" and ")}`]),
+		stops.length === 0 ? "never stops" : `stops ${stops.join(" or ")}`,
+		...(set.diskGb === undefined ? [] : [`${set.diskGb} GB disk`]),
+		...(set.pool === undefined ? [] : [`in ${set.pool}`]),
+		...(set.host === undefined ? [] : [`on ${set.host}`]),
+	].join(", ");
 }
 
 /** Where New sandbox's shapes are: read (or the source can't say, so the defaults stand), being read, or not read. */
@@ -1960,6 +2029,8 @@ export function NewSandboxDialog({
 	hosts: loadHosts,
 	pools: loadPools,
 	pool: initialPool,
+	from: initialFrom,
+	like,
 	now,
 	onClose,
 	onCreate,
@@ -1979,22 +2050,30 @@ export function NewSandboxDialog({
 	environments?: () => Promise<readonly Environment[]>;
 	templates?: () => Promise<readonly Template[]>;
 	template?: string;
+	/** The saved snapshot picked at first, by ID, which sets the type to its own. */
+	from?: string;
+	/** A sandbox the new one starts set as: its type, size, template, environments, pool and stops, not its files. */
+	like?: Sandbox;
 	now: number;
 	onClose: () => void;
 	onCreate: (input: CreateSandboxInput) => void;
 }) {
 	const [name, setName] = useState("");
-	const [chosenKind, setChosenKind] = useState<SandboxKind>();
+	const [chosenKind, setChosenKind] = useState<SandboxKind | undefined>(like?.kind);
 	const [shapes, setShapes] = useState<SandboxShapes>(DEFAULT_SANDBOX_SHAPES);
 	const [vcpus, setVcpus] = useState(DEFAULT_SANDBOX_SHAPES.microvm.vcpus.default);
 	const [memoryMb, setMemoryMb] = useState(DEFAULT_SANDBOX_SHAPES.microvm.memoryMb.default);
 	// A microVM's disk, where the hosts take one off their presets.
 	const [diskGb, setDiskGb] = useState(fitDisk(DEFAULT_SANDBOX_SHAPES));
 	const [isolateMb, setIsolateMb] = useState(DEFAULT_SANDBOX_SHAPES.isolate.memoryMb.default);
-	const [autoStop, setAutoStop] = useState("60");
-	const [idleStop, setIdleStop] = useState("never");
-	const [from, setFrom] = useState("");
-	const [environmentIds, setEnvironmentIds] = useState<readonly string[]>([]);
+	const [autoStop, setAutoStop] = useState(like?.state === "running" && like.stopsAt === undefined ? "never" : "60");
+	const [idleStop, setIdleStop] = useState<string>(
+		IDLE_STOP_CHOICES.find((choice) => choice.value === String(like?.idleStopMinutes))?.value ?? "never",
+	);
+	const [from, setFrom] = useState(initialFrom ?? "");
+	const [environmentIds, setEnvironmentIds] = useState<readonly string[]>(
+		like?.environments?.map((env) => env.id) ?? [],
+	);
 	const [saved, setSaved] = useState<readonly SavedSnapshot[]>([]);
 	const [envs, setEnvs] = useState<readonly Environment[]>([]);
 	const [hostList, setHostList] = useState<readonly HostChoice[]>([]);
@@ -2003,14 +2082,15 @@ export function NewSandboxDialog({
 		loadPools === undefined ? { status: "ready", pools: [] } : { status: "loading" },
 	);
 	// The pool picked, by ID; empty is the default.
-	const [pool, setPool] = useState(initialPool ?? "");
+	const [pool, setPool] = useState(like?.poolId ?? initialPool ?? "");
 	// A source that says what its hosts offer: nothing may be chosen or created until it has, so a create never goes
 	// with the sample's figures. One that can't say keeps the defaults.
 	const [shapesRead, setShapesRead] = useState<ShapesRead>(loadShapes === undefined ? "ready" : "reading");
-	const [templateId, setTemplateId] = useState(initialTemplate ?? "");
+	const [templateId, setTemplateId] = useState(like?.template?.id ?? initialTemplate ?? "");
 	const tplRead = useTemplatesRead(open, templates, TEMPLATE_POLL_MS);
 	// Whether the sliders were moved from a picked template's own vCPUs, memory and disk.
 	const [shapeChosen, setShapeChosen] = useState(false);
+	const [more, setMore] = useState(false);
 	const asked = useRef(false);
 	// The newest read of the shapes: one for a host picked before it lands is dropped.
 	const shapesReads = useRef(0);
@@ -2032,13 +2112,21 @@ export function NewSandboxDialog({
 									preset.vcpus === shapesOf.microvm.vcpus.default &&
 									preset.memoryMb === shapesOf.microvm.memoryMb.default,
 							) ?? presets[0]);
+					// The size of the one it is to be like, where these hosts can make it.
+					const wanted = like === undefined ? undefined : shapeLike(like);
+					const same = wanted !== undefined && shapeCreatable(shapesOf, wanted.kind, wanted.shape) ? wanted : undefined;
+					const microvm = same?.kind === "microvm" ? same.shape : start;
 					setShapes(shapesOf);
-					if (start !== undefined) {
-						setVcpus(start.vcpus);
-						setMemoryMb(start.memoryMb);
+					if (microvm !== undefined) {
+						setVcpus(microvm.vcpus);
+						setMemoryMb(microvm.memoryMb);
 					}
-					setDiskGb(fitDisk(shapesOf));
-					setIsolateMb(onGrid(shapesOf.isolate.memoryMb, shapesOf.isolate.memoryMb.default));
+					setDiskGb((same?.kind === "microvm" ? same.shape.diskGb : undefined) ?? fitDisk(shapesOf));
+					setIsolateMb(
+						same?.kind === "isolate"
+							? same.shape.memoryMb
+							: onGrid(shapesOf.isolate.memoryMb, shapesOf.isolate.memoryMb.default),
+					);
 					setShapesRead("ready");
 				},
 				() => {
@@ -2046,7 +2134,7 @@ export function NewSandboxDialog({
 				},
 			);
 		},
-		[loadShapes],
+		[loadShapes, like],
 	);
 	// Pools it can't read leave the sandbox to go in the default pool, and the dialog says so.
 	const readPools = useCallback(() => {
@@ -2065,13 +2153,29 @@ export function NewSandboxDialog({
 	useEffect(() => {
 		if (!open || asked.current) return;
 		asked.current = true;
-		savedSnapshots?.().then(setSaved, () => setSaved([]));
-		environments?.().then(setEnvs, () => setEnvs([]));
+		savedSnapshots?.().then(
+			(read) => {
+				setSaved(read);
+				const start = read.find((entry) => entry.id === initialFrom);
+				if (start !== undefined) setChosenKind(start.kind);
+				// One since deleted: a clean start, and the options say so.
+				else setFrom("");
+			},
+			() => setSaved([]),
+		);
+		environments?.().then(
+			(read) => {
+				setEnvs(read);
+				// One since deleted isn't asked for again.
+				setEnvironmentIds((ids) => ids.filter((id) => read.some((env) => env.id === id)));
+			},
+			() => setEnvs([]),
+		);
 		// Hosts it can't read leave Kantel to pick, as with none.
 		loadHosts?.().then(setHostList, () => setHostList([]));
 		readPools();
 		readShapesNow("", "");
-	}, [open, savedSnapshots, environments, loadHosts, readPools, readShapesNow]);
+	}, [open, savedSnapshots, environments, loadHosts, readPools, readShapesNow, initialFrom]);
 	useEffect(() => {
 		if (!open || sentPool === shapesPool.current) return;
 		shapesPool.current = sentPool;
@@ -2149,10 +2253,62 @@ export function NewSandboxDialog({
 		setTemplateId("");
 		setShapeChosen(false);
 	};
+	// A template the page asked for is what this is about, so it is in front; one picked here is an option.
+	const templateFirst = initialTemplate !== undefined && like === undefined;
+	// A requested template stays in view when an isolate was picked for the user, refused until they choose.
+	const templateField = (
+		kind === "microvm"
+			? tpls.length > 0 || templateId !== ""
+			: templateId !== "" && !type.chosen
+	) ? (
+		<SelectField
+			label="Template"
+			value={templateId}
+			onChange={(event) => {
+				setTemplateId(event.currentTarget.value);
+				setShapeChosen(false);
+			}}
+			hint={
+				picked !== undefined
+					? templatePickHint(picked, now, shape)
+					: requested.pending
+						? "Reading the templates."
+						: undefined
+			}
+			{...(requested.problem === undefined ? {} : { error: requested.problem })}
+			options={[
+				{ value: "", label: "None: Kantel's base image" },
+				// The one asked for, until the list has it: it stays picked rather than becoming None.
+				...(templateId === "" || tpls.some((entry) => entry.id === templateId)
+					? []
+					: [{ value: templateId, label: templateId }]),
+				...tpls.map((entry) => ({
+					value: entry.id,
+					label: `${entry.name} (v${entry.version}, ${resourcesText(entry.spec)})`,
+				})),
+			]}
+		/>
+	) : null;
+	// What stops Create is never behind the fold.
+	const moreOpen =
+		more ||
+		poolError !== undefined ||
+		hostError !== undefined ||
+		(!templateFirst && (requested.problem !== undefined || requested.pending));
+	const optionsSet = optionsText({
+		from: picked !== undefined ? picked.name : fromOptions.find((entry) => entry.id === from)?.name,
+		environments: environmentIds.map((id) => envs.find((env) => env.id === id)?.name ?? id),
+		autoStop,
+		idleStop,
+		diskGb:
+			kind === "microvm" && shapesRead === "ready" && diskRangeFor(shapes) !== undefined ? shape.diskGb : undefined,
+		pool: pickedPool?.name,
+		host: hostList.find((each) => each.id === host)?.name,
+	});
 	return (
 		<Dialog
 			open={open}
-			title="New sandbox"
+			title={like === undefined ? "New sandbox" : `New sandbox like ${like.name}`}
 			onClose={onClose}
 			onSubmit={submit}
 			actions={
@@ -2164,12 +2320,12 @@ export function NewSandboxDialog({
 				</>
 			}
 		>
-			<div className="flex w-(--kt-card-width) max-w-full flex-col gap-4 pt-2">
+			<div className="flex flex-col gap-4 pt-1">
 				<TextField
-					label="Name (optional)"
+					label="Name"
 					value={name}
 					onChange={(event) => setName(event.currentTarget.value)}
-					placeholder="api-server"
+					placeholder="Optional"
 					mono
 					{...(valid ? {} : { error: "Use lowercase letters, digits and dashes, up to 40." })}
 				/>
@@ -2184,7 +2340,7 @@ export function NewSandboxDialog({
 						value={kind}
 						onChange={setChosenKind}
 					/>
-					<span className="text-xs text-muted">
+					<span className="text-sm text-muted">
 						{noMicrovms
 							? pickedPool !== undefined
 								? poolError !== undefined
@@ -2192,42 +2348,13 @@ export function NewSandboxDialog({
 									: `None of the hosts in ${pickedPool.name} run microVMs, so only isolates can be made in it.`
 								: "None of this organisation's hosts run microVMs, so only isolates can be made here."
 							: kind === "microvm"
-								? "A Firecracker microVM: root, Docker, systemd and /dev/kvm inside. Up in about a second."
-								: "A shell with node and python for HTTP calls, data work and short scripts. Up in milliseconds, nearly free. No git, packages or Docker."}
+								? "A whole machine, with root and Docker. Up in about a second."
+								: "Node and Python only, no Docker or packages. Up in milliseconds."}
 					</span>
 				</div>
-				{/* A requested template stays in view when an isolate was picked for the user, refused until they choose. */}
-				{(kind === "microvm" ? tpls.length > 0 || templateId !== "" : templateId !== "" && !type.chosen) ? (
-					<SelectField
-						label="Template"
-						value={templateId}
-						onChange={(event) => {
-							setTemplateId(event.currentTarget.value);
-							setShapeChosen(false);
-						}}
-						hint={
-							picked !== undefined
-								? templatePickHint(picked, now, shape)
-								: requested.pending
-									? "Reading the templates."
-									: "Experimental."
-						}
-						{...(requested.problem === undefined ? {} : { error: requested.problem })}
-						options={[
-							{ value: "", label: "None: Kantel's base image" },
-							// The one asked for, until the list has it: it stays picked rather than becoming None.
-							...(templateId === "" || tpls.some((entry) => entry.id === templateId)
-								? []
-								: [{ value: templateId, label: templateId }]),
-							...tpls.map((entry) => ({
-								value: entry.id,
-								label: `${entry.name} (v${entry.version}, ${resourcesText(entry.spec)})`,
-							})),
-						]}
-					/>
-				) : null}
+				{templateFirst ? templateField : null}
 				{shapesRead === "reading" ? (
-					<p className="text-xs text-muted" role="status">
+					<p className="m-0 text-sm text-muted" role="status">
 						Reading what the hosts offer…
 					</p>
 				) : shapesRead === "failed" ? (
@@ -2242,7 +2369,7 @@ export function NewSandboxDialog({
 						Kantel couldn't read what the hosts offer, so a size can't be chosen yet.
 					</Notice>
 				) : keepsMachine ? (
-					<p className="text-xs text-muted">
+					<p className="m-0 text-sm text-muted">
 						This snapshot holds its sandbox's memory, so the new sandbox is the machine it was saved from
 						{startFrom?.machine === undefined
 							? "."
@@ -2254,8 +2381,6 @@ export function NewSandboxDialog({
 						shapes={shapes}
 						hosting={hosting}
 						shape={shape}
-						diskKept={diskKept}
-						diskInherited={ownShape}
 						onVcpus={(next) => {
 							// From what the sliders show: a picked template's own shape until one moves.
 							setShapeChosen(true);
@@ -2271,12 +2396,6 @@ export function NewSandboxDialog({
 							setVcpus(shape.vcpus);
 							setMemoryMb(next);
 						}}
-						onDisk={(next) => {
-							setShapeChosen(true);
-							setVcpus(shape.vcpus);
-							setMemoryMb(shape.memoryMb);
-							setDiskGb(next);
-						}}
 						onPreset={(next) => {
 							setShapeChosen(true);
 							setVcpus(next.vcpus);
@@ -2284,18 +2403,97 @@ export function NewSandboxDialog({
 						}}
 					/>
 				)}
-				{choices === undefined ? null : (
-					<PoolPicker
-						pools={choices}
-						value={sentPool === "" ? (choices.find((each) => each.default)?.id ?? "") : sentPool}
-						onChange={(picked) => {
-							const next = choices.find((each) => each.id === picked)?.default === true ? "" : picked;
-							setPool(next);
-						}}
-						hint="It runs on this pool's hosts, and stays in the pool."
-						{...(poolError === undefined ? {} : { error: poolError })}
-					/>
-				)}
+				<Disclosure
+					open={moreOpen}
+					onOpenChange={setMore}
+					className="border-t border-border pt-3"
+					summary={
+						<>
+							<span className="font-medium text-fg">Options</span>
+							{`: ${optionsSet}`}
+						</>
+					}
+				>
+					<div className="flex flex-col gap-4 pt-2 pb-1">
+						{savedSnapshots === undefined || picked !== undefined ? null : (
+							<SelectField
+								label="Start from"
+								value={from}
+								onChange={(event) => setFrom(event.currentTarget.value)}
+								options={[
+									{ value: "", label: kind === "microvm" ? "A clean Ubuntu 24.04" : "A clean isolate" },
+									...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
+								]}
+							/>
+						)}
+						{templateFirst ? null : templateField}
+						{envs.length === 0 ? null : (
+							<OrderedSelectField
+								label="Environments"
+								value={environmentIds}
+								onChange={setEnvironmentIds}
+								options={envs.map((env) => ({ value: env.id, label: env.name }))}
+								placeholder="Pick an environment"
+								max={MAX_SANDBOX_ENVIRONMENTS}
+								hint={environmentIds.length > 1 ? "Where two set the same thing, the later one wins." : undefined}
+							/>
+						)}
+						<SelectField
+							label="Stop after"
+							value={autoStop}
+							onChange={(event) => setAutoStop(event.currentTarget.value)}
+							options={AUTO_STOP_CHOICES}
+						/>
+						<SelectField
+							label="Stop when unused for"
+							value={idleStop}
+							onChange={(event) => setIdleStop(event.currentTarget.value)}
+							options={IDLE_STOP_CHOICES}
+							hint={IDLE_STOP_HINT}
+						/>
+						{kind === "isolate" || shapesRead !== "ready" ? null : (
+							<DiskField
+								shapes={shapes}
+								diskGb={shape.diskGb}
+								kept={diskKept}
+								inherited={ownShape}
+								onDisk={(next) => {
+									setShapeChosen(true);
+									setVcpus(shape.vcpus);
+									setMemoryMb(shape.memoryMb);
+									setDiskGb(next);
+								}}
+							/>
+						)}
+						{choices === undefined ? null : (
+							<PoolPicker
+								pools={choices}
+								value={sentPool === "" ? (choices.find((each) => each.default)?.id ?? "") : sentPool}
+								onChange={(picked) => {
+									const next = choices.find((each) => each.id === picked)?.default === true ? "" : picked;
+									setPool(next);
+								}}
+								{...(poolError === undefined ? {} : { error: poolError })}
+							/>
+						)}
+						{pooledHosts.length === 0 ? null : (
+							<SelectField
+								label="Host"
+								value={host}
+								onChange={(event) => {
+									const picked = event.currentTarget.value;
+									setHost(picked);
+									// What that host offers, or every host's again: the sliders start over from its defaults.
+									setShapeChosen(false);
+									readShapesNow(picked, sentPool);
+								}}
+								options={hostOptions(pooledHosts, kind, host)}
+								hint="It stays on the host it starts on."
+								{...(hostError === undefined ? {} : { error: hostError })}
+							/>
+						)}
+					</div>
+				</Disclosure>
 				{poolsRead.status === "failed" ? (
 					<Notice
 						level="warning"
@@ -2308,61 +2506,6 @@ export function NewSandboxDialog({
 						Kantel couldn't read the pools, so the sandbox goes in the default pool.
 					</Notice>
 				) : null}
-				{pooledHosts.length === 0 ? null : (
-					<SelectField
-						label="Host"
-						value={host}
-						onChange={(event) => {
-							const picked = event.currentTarget.value;
-							setHost(picked);
-							// What that host offers, or every host's again: the sliders start over from its defaults.
-							setShapeChosen(false);
-							readShapesNow(picked, sentPool);
-						}}
-						options={hostOptions(pooledHosts, kind, host)}
-						hint="It stays on the host it starts on."
-						{...(hostError === undefined ? {} : { error: hostError })}
-					/>
-				)}
-				{envs.length === 0 ? null : (
-					<OrderedSelectField
-						label="Environments"
-						value={environmentIds}
-						onChange={setEnvironmentIds}
-						options={envs.map((env) => ({ value: env.id, label: env.name }))}
-						placeholder="Pick an environment"
-						max={MAX_SANDBOX_ENVIRONMENTS}
-						hint={
-							environmentIds.length > 1
-								? "In this order: where two set the same variable, file or repository, the later one wins. Grants add up."
-								: undefined
-						}
-					/>
-				)}
-				<SelectField
-					label="Stop after"
-					value={autoStop}
-					onChange={(event) => setAutoStop(event.currentTarget.value)}
-					options={AUTO_STOP_CHOICES}
-				/>
-				<SelectField
-					label="Stop when unused for"
-					value={idleStop}
-					onChange={(event) => setIdleStop(event.currentTarget.value)}
-					options={IDLE_STOP_CHOICES}
-					hint={IDLE_STOP_HINT}
-				/>
-				{savedSnapshots === undefined || picked !== undefined ? null : (
-					<SelectField
-						label="Start from"
-						value={from}
-						onChange={(event) => setFrom(event.currentTarget.value)}
-						options={[
-							{ value: "", label: kind === "microvm" ? "A clean Ubuntu 24.04" : "A clean isolate" },
-							...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
-						]}
-					/>
-				)}
 			</div>
 		</Dialog>
 	);

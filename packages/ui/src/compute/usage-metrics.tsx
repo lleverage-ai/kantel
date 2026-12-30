@@ -24,7 +24,7 @@ export type MetricKey = "cpu" | "memory" | "disk" | "io";
 
 export interface Metric {
 	readonly key: MetricKey;
-	/** Its name in a legend and a heading: "CPU", "RAM". */
+	/** Its name in a legend and a heading: "CPU", "Memory". */
 	readonly label: string;
 	/** Its line's colour (`currentColor`), and its legend dot's. */
 	readonly line: string;
@@ -34,7 +34,7 @@ export interface Metric {
 /** In the order a legend lists them; the row draws CPU last, on top. */
 export const METRICS: readonly Metric[] = [
 	{ key: "cpu", label: "CPU", line: "text-chart-cpu", dot: "bg-chart-cpu" },
-	{ key: "memory", label: "RAM", line: "text-chart-memory", dot: "bg-chart-memory" },
+	{ key: "memory", label: "Memory", line: "text-chart-memory", dot: "bg-chart-memory" },
 	{ key: "disk", label: "Disk", line: "text-chart-disk", dot: "bg-chart-disk" },
 	{ key: "io", label: "IO", line: "text-chart-io", dot: "bg-chart-io" },
 ];
@@ -288,7 +288,7 @@ export function UsageSparkline({
 	);
 	const tip = (
 		<span className="flex flex-col gap-1.5">
-			<span className="text-fg">CPU, RAM, disk and IO {running ? "over the last 10 minutes" : ""}</span>
+			<span className="text-fg">CPU, memory, disk and IO {running ? "over the last 10 minutes" : ""}</span>
 			{running ? <Readings series={series} /> : <span className="text-muted">Not running now.</span>}
 			{onOpen === undefined ? null : <span className="text-muted">Click for details.</span>}
 		</span>
@@ -640,7 +640,7 @@ function Stat({
 	missing?: string;
 }) {
 	return (
-		<div className="kt-metrics-stat flex min-w-0 flex-col gap-1 border-border not-first:border-l not-first:pl-4 max-sm:nth-3:border-l-0 max-sm:nth-3:pl-0">
+		<div className="kt-metrics-stat flex min-w-0 flex-col gap-1 border-border pr-4 not-first:border-l not-first:pl-4 last:pr-0 max-sm:nth-3:border-l-0 max-sm:nth-3:pl-0">
 			<span className="flex items-center gap-1.5 text-sm text-muted">
 				<span
 					className={`inline-block size-dot rounded-mark ${missing === undefined ? metric.dot : "bg-status-idle"}`}
@@ -788,7 +788,7 @@ export function ProcessTable({ processes }: { processes: readonly SandboxProcess
 						CPU %
 					</th>
 					<th className={`${head} w-24 text-right`} scope="col">
-						RAM (MB)
+						Memory (MB)
 					</th>
 				</tr>
 			</thead>
@@ -977,7 +977,7 @@ function MetricsBody({
 						to={to}
 						hidden={hidden}
 						loading={loading}
-						label={`${sandbox.name}'s CPU, RAM, disk and IO over ${RANGES[range].words}`}
+						label={`${sandbox.name}'s CPU, memory, disk and IO over ${RANGES[range].words}`}
 					/>
 					{!loading && empty && load !== undefined ? (
 						<span className="pointer-events-none absolute inset-0 flex items-center justify-center pb-6 pl-11 text-sm text-muted">

@@ -13,7 +13,7 @@ import { Breadcrumbs } from "../primitives/breadcrumbs.tsx";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
 import { compactAge } from "../primitives/format.ts";
-import { CheckIcon, ClockIcon, GlobeIcon, MinusCircleIcon, StopIcon } from "../primitives/icons.tsx";
+import { CheckIcon, ClockIcon, GlobeIcon, MinusCircleIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import {
 	DesktopIcon,
@@ -133,6 +133,8 @@ export interface SandboxPageProps {
 	readonly environments?: (accountId: string) => Promise<readonly Environment[]>;
 	/** A template's page, from the template the sandbox was made from. */
 	readonly templateHref?: (templateId: string) => string;
+	/** New sandbox, set as this one is: the menu's New like this. */
+	readonly newLikeHref?: string;
 	/** Goes to a path in the app; without it the page changes view in place. */
 	readonly navigate?: (path: string) => void;
 	/** A fixed time, for stories. */
@@ -219,6 +221,7 @@ export function SandboxPage({
 	environmentHref,
 	environments,
 	templateHref,
+	newLikeHref,
 	navigate,
 	now: fixedNow,
 	pollMs = 1000,
@@ -428,14 +431,26 @@ export function SandboxPage({
 
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
 	const stop = () => act("stop", () => source.stop(sandbox.id));
-	const entries: readonly MenuEntry[] =
-		narrow && can.stop
+	const entries: readonly MenuEntry[] = [
+		...(narrow && can.stop
 			? [
-					{ kind: "item", id: "stop", label: "Stop", icon: <StopIcon size="sm" />, onSelect: stop },
-					{ kind: "separator", id: "sep-stop" },
-					...menu.entries,
+					{ kind: "item" as const, id: "stop", label: "Stop", icon: <StopIcon size="sm" />, onSelect: stop },
+					{ kind: "separator" as const, id: "sep-stop" },
 				]
-			: menu.entries;
+			: []),
+		...(newLikeHref === undefined || navigate === undefined
+			? []
+			: [
+					{
+						kind: "item" as const,
+						id: "like",
+						label: "New like this",
+						icon: <PlusIcon size="sm" />,
+						onSelect: () => navigate(newLikeHref),
+					},
+				]),
+		...menu.entries,
+	];
 	const held = access?.value;
 	const readyAccess = held !== undefined && held !== "loading" && !(held instanceof Error) ? held : undefined;
 	const screenLink = (to: ScreenView, label: string, icon: ReactNode) => {
@@ -632,9 +647,8 @@ export function SandboxPage({
 							})}
 				>
 					{sandbox.base.security === true
-						? "This sandbox is on an outdated base image with security fixes waiting."
-						: "This sandbox is on an outdated base image."}{" "}
-					Kantel never patches a running sandbox: restart it on the latest base to pick up the newer image.
+						? "Base image outdated, with security fixes waiting."
+						: "Base image outdated."}
 				</Notice>
 			) : null}
 			{notice === undefined ? null : (
@@ -1025,7 +1039,7 @@ function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandb
 					{...(latestCpu === undefined ? {} : { value: `${Math.round(latestCpu * 100)}%` })}
 					values={cpu}
 					{...(series === undefined ? { slots: cpu.length } : { timed: liveCpu.timed })}
-					tone={sandbox.state === "error" ? "error" : "done"}
+					tone="cpu"
 					loading={loading}
 					{...(series === undefined ? {} : { ends: GRAPH_ENDS })}
 					label={cpu.length === 0 ? "No CPU readings yet" : `CPU ${span}, peak ${peak}%`}
@@ -1041,7 +1055,7 @@ function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandb
 						values={memory}
 						max={limit ?? Math.max(1, ...memory)}
 						timed={liveMemory.timed}
-						tone="working"
+						tone="memory"
 						loading={loading}
 						ends={GRAPH_ENDS}
 						label={
