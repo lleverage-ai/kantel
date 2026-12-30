@@ -25,12 +25,16 @@ import {
 	type EgressWrites,
 	type EventWrites,
 	eventOutboxOf,
+	type MemberWritten,
 	matches,
+	type OwnerWrites,
 	type PersonWrites,
 	type StickyDiskWrites,
+	type StoredDeletion,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
+	type StoredMember,
 	type StoredSandbox,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
@@ -57,6 +61,11 @@ function isUniqueViolation(error: unknown): boolean {
 const UPDATE_ATTEMPTS = 50;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
 const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
+/**
+ * The lock every write of `OwnerWrites` takes on Postgres, until its batch commits. One for the whole deployment: they
+ * are rare and quick, and an account's deletion is about every organisation its person owns.
+ */
+const OWNERS_LOCK = "SELECT pg_advisory_xact_lock(7316102021)";
 /** A field `list` may filter on in SQL: it is written into the statement, so nothing but a plain name. */
 const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 
@@ -1106,6 +1115,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		deletions: sqlCollection(driver, "deletions"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
+		ownerWrites: sqlOwnerWrites(driver),
 		templates: sqlCollection(driver, TEMPLATES),
 		templateVersions: sqlCollection(driver, TEMPLATE_VERSIONS),
 		templateWrites: sqlTemplateWrites(driver),
@@ -1149,6 +1159,113 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
+	};
+}
+
+/**
+ * `OwnerWrites` in SQL: each write is one statement that carries its own check of who else owns the organisation. SQLite
+ * (D1 too) has one writer at a time, so that is enough. On Postgres it runs in a batch after `OWNERS_LOCK`: a statement
+ * there sees what was committed when it began, so one that waited for the lock sees what the last holder wrote. A batch
+ * answers no rows, so what a write did is read back; one lost to another writer is made again from what is there now.
+ */
+function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
+	const postgres = driver.dialect === "postgres";
+	const field = (table: string, name: string) =>
+		postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
+	/** Whether the organisation of `member` (a table or alias) has another owner who isn't deleting their account. */
+	const ownedStill = (member: string) => `EXISTS (
+		SELECT 1 FROM compute_api_records other
+		WHERE other.kind = 'members' AND ${field("other", "accountId")} = ${field(member, "accountId")}
+			AND other.id <> ${member}.id AND ${field("other", "role")} = 'owner'
+			AND NOT EXISTS (
+				SELECT 1 FROM compute_api_records leaving
+				WHERE leaving.kind = 'deletions' AND leaving.id = ${field("other", "userId")}
+			)
+	)`;
+	const theRecord = "kind = 'members' AND id = ? AND version = ? AND data = ?";
+	const mayGo = `(${field("compute_api_records", "role")} <> 'owner' OR ${ownedStill("compute_api_records")})`;
+	const updateAny = `UPDATE compute_api_records SET data = ?, version = version + 1 WHERE ${theRecord}`;
+	const updateGuarded = `${updateAny} AND ${mayGo}`;
+	const removeGuarded = `DELETE FROM compute_api_records WHERE ${theRecord} AND ${mayGo}`;
+	// The personal account is told by its ID, and a closing one by its text: an account's name may hold what Postgres
+	// can't cast to `jsonb` (`list`), and a string field's quotes are escaped, so none can look like the field.
+	const lastOwned = `SELECT ${field("mine", "accountId")} AS account FROM compute_api_records mine
+		WHERE mine.kind = 'members' AND ${field("mine", "userId")} = ? AND ${field("mine", "role")} = 'owner'
+			AND ${field("mine", "accountId")} <> ?
+			AND EXISTS (
+				SELECT 1 FROM compute_api_records account
+				WHERE account.kind = 'accounts' AND account.id = ${field("mine", "accountId")}
+					AND account.data NOT LIKE '%"closedAt":%'
+			)
+			AND NOT ${ownedStill("mine")}`;
+	const seq = postgres
+		? "nextval('compute_api_records_seq')"
+		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'deletions')";
+	const insertDeletion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT 'deletions', CAST(? AS TEXT), ${seq}, 1, CAST(? AS TEXT)
+		WHERE NOT EXISTS (${lastOwned})
+		ON CONFLICT (kind, id) DO NOTHING`;
+	const write = (sql: string, params: readonly SqlValue[]) =>
+		driver.batch([...(postgres ? [{ sql: OWNERS_LOCK }] : []), { sql, params }]);
+	const readMember = async (id: string) => {
+		const [row] = await driver.query(SELECT_VERSIONED, ["members", id]);
+		return row === undefined
+			? undefined
+			: { member: parse<StoredMember>(row), version: sqlNumber(row.version), data: String(row.data) };
+	};
+	const hasOtherOwner = async (id: string) =>
+		(
+			await driver.query(
+				`SELECT 1 AS yes FROM compute_api_records mine WHERE mine.kind = 'members' AND mine.id = ? AND ${ownedStill("mine")}`,
+				[id],
+			)
+		).length > 0;
+	/** Makes one change to the membership `id`: `attempt` makes it and answers what it wrote, or undefined to refuse. */
+	async function change(
+		id: string,
+		next: (current: StoredMember) => { readonly member: StoredMember; readonly gone: boolean } | undefined,
+	): Promise<MemberWritten> {
+		for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+			const read = await readMember(id);
+			if (read === undefined) return { kept: "missing" };
+			const wanted = next(read.member);
+			if (wanted === undefined) return { kept: "refused" };
+			const data = JSON.stringify(wanted.member);
+			const record = [id, read.version, read.data];
+			if (wanted.gone) await write(removeGuarded, record);
+			else await write(wanted.member.role === "owner" ? updateAny : updateGuarded, [data, ...record]);
+			const after = await readMember(id);
+			// Gone, or joined again since (another membership, with a time of its own): this one was removed.
+			if (wanted.gone && (after === undefined || after.member.joinedAt !== read.member.joinedAt)) {
+				return { member: wanted.member };
+			}
+			if (!wanted.gone && after !== undefined && after.version > read.version && after.data === data) {
+				return { member: wanted.member };
+			}
+			// Still exactly as read: the check refused it. Unless another owner has come since, that is the answer.
+			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
+			if (untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) return { kept: "last_owner" };
+		}
+		throw new Error(`The membership ${id} kept changing while it was written; gave up after ${UPDATE_ATTEMPTS} tries`);
+	}
+	return {
+		update: (id, to) =>
+			change(id, (current) => {
+				const member = to(current);
+				return member === undefined ? undefined : { member, gone: false };
+			}),
+		remove: (id, should) =>
+			change(id, (current) => (should?.(current) === false ? undefined : { member: current, gone: true })),
+		async recordDeletion(deletion: StoredDeletion) {
+			const asked: SqlValue[] = [deletion.id, deletion.personalAccountId];
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				await write(insertDeletion, [deletion.id, JSON.stringify(deletion), ...asked]);
+				if ((await driver.query(SELECT_DATA, ["deletions", deletion.id])).length > 0) return undefined;
+				const [last] = await driver.query(lastOwned, asked);
+				if (last !== undefined) return { lastOwnerOf: String(last.account) };
+			}
+			throw new Error(`The deletion ${deletion.id} couldn't be recorded; gave up after ${UPDATE_ATTEMPTS} tries`);
+		},
 	};
 }
 

@@ -118,6 +118,32 @@ export interface PersonWrites {
 	insertMember(member: StoredMember): Promise<boolean>;
 }
 
+/** What a write of `OwnerWrites` did: the membership written (or removed), or why nothing was. */
+export type MemberWritten =
+	| { readonly member: StoredMember }
+	/** `refused`: the caller's own check of the membership as it is now (`change`, `should`) said no. */
+	| { readonly kept: "missing" | "last_owner" | "refused" };
+
+/**
+ * The writes that can take an owner from an organisation. Each checks that another stays and writes in one step, so of
+ * several at once, on any gateway, the one that would leave none is refused. Whoever is deleting their account (a
+ * `StoredDeletion` is recorded) doesn't count as staying, though their membership goes a little later. Every write
+ * that may take an owner goes through here. (SQL: one conditional statement; on Postgres after a lock they all take,
+ * as two there would each still see the owner the other is removing.)
+ */
+export interface OwnerWrites {
+	/** Changes a membership as it is now; `change` answers undefined to refuse it, and may run more than once. */
+	update(id: string, change: (current: StoredMember) => StoredMember | undefined): Promise<MemberWritten>;
+	/** Removes a membership as it is now, if `should` (given) approves it; it may run more than once. */
+	remove(id: string, should?: (current: StoredMember) => boolean): Promise<MemberWritten>;
+	/**
+	 * Records a person's account deletion, unless they are the last owner of an organisation (any account that exists
+	 * and isn't closing, but their personal one): then answers that account's ID and records nothing. One recorded
+	 * already stays as it is.
+	 */
+	recordDeletion(deletion: StoredDeletion): Promise<{ readonly lastOwnerOf: string } | undefined>;
+}
+
 export interface StoredAccount {
 	readonly id: string;
 	readonly kind: computeSchema.AccountKind;
@@ -1317,6 +1343,8 @@ export interface ComputeStore {
 	readonly diskHolderWrites: DiskHolderWrites;
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
+	/** Writes that may take an owner from an organisation, which never leave it without one. */
+	readonly ownerWrites: OwnerWrites;
 }
 
 /**
@@ -1752,6 +1780,53 @@ function memoryDiskHolderWrites(
 	};
 }
 
+/** `OwnerWrites` over memory tables: each is made in one turn, so nothing changes between its check and its write. */
+function memoryOwnerWrites(
+	members: MemoryTable<StoredMember>,
+	accounts: MemoryTable<StoredAccount>,
+	deletions: MemoryTable<StoredDeletion>,
+): OwnerWrites {
+	const lastOwner = (member: StoredMember) =>
+		member.role === "owner" &&
+		![...members.records.values()].some(
+			(other) =>
+				other.accountId === member.accountId &&
+				other.id !== member.id &&
+				other.role === "owner" &&
+				!deletions.records.has(other.userId),
+		);
+	return {
+		async update(id, change) {
+			const current = members.records.get(id);
+			if (current === undefined) return { kept: "missing" };
+			const next = change(structuredClone(current));
+			if (next === undefined) return { kept: "refused" };
+			if (next.role !== "owner" && lastOwner(current)) return { kept: "last_owner" };
+			members.records.set(id, structuredClone(next));
+			return { member: structuredClone(next) };
+		},
+		async remove(id, should) {
+			const current = members.records.get(id);
+			if (current === undefined) return { kept: "missing" };
+			if (should !== undefined && !should(structuredClone(current))) return { kept: "refused" };
+			if (lastOwner(current)) return { kept: "last_owner" };
+			members.records.delete(id);
+			return { member: structuredClone(current) };
+		},
+		async recordDeletion(deletion) {
+			if (deletions.records.has(deletion.id)) return undefined;
+			for (const member of members.records.values()) {
+				if (member.userId !== deletion.id || member.accountId === deletion.personalAccountId) continue;
+				const account = accounts.records.get(member.accountId);
+				if (account === undefined || account.closedAt !== undefined || !lastOwner(member)) continue;
+				return { lastOwnerOf: member.accountId };
+			}
+			deletions.records.set(deletion.id, structuredClone(deletion));
+			return undefined;
+		},
+	};
+}
+
 /** A `ComputeStore` in memory. */
 export function createMemoryStore(): ComputeStore {
 	const templates = memoryTable<StoredTemplate>(templateNameKey);
@@ -1759,6 +1834,7 @@ export function createMemoryStore(): ComputeStore {
 	const users = memoryTable<StoredUser>();
 	const accounts = memoryTable<StoredAccount>();
 	const members = memoryTable<StoredMember>();
+	const deletions = memoryTable<StoredDeletion>();
 	const stickyDisks = memoryTable<StoredStickyDisk>();
 	const stickyDiskNames = memoryTable<StoredStickyDiskName>();
 	const stickyDiskVersions = memoryTable<StoredStickyDiskVersion>();
@@ -1813,7 +1889,8 @@ export function createMemoryStore(): ComputeStore {
 		fileUrls: memoryCollection(),
 		settings: memoryCollection(),
 		usageClaims: memoryCollection(),
-		deletions: memoryCollection(),
+		deletions: deletions.collection,
+		ownerWrites: memoryOwnerWrites(members, accounts, deletions),
 		evacuations: memoryCollection(),
 		templates: templates.collection,
 		templateVersions: templateVersions.collection,

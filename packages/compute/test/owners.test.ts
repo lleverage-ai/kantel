@@ -1,0 +1,181 @@
+// An organisation always keeps an owner: two gateways over one store, each taking a different owner away at the same
+// moment, in every way there is to. One of them wins and the other is refused, whichever gets there first. Postgres is
+// where two such writes can truly run at once: with KANTEL_TEST_POSTGRES_URL set, these run on it too.
+import { createKantelClient, KantelApiError, type KantelClient } from "@kantel/api/sdk";
+import { testDatabaseKinds } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import { type ComputeStore, createMemoryStore, type StoredDeletion, type StoredMember } from "../src/store.ts";
+import { createStubBackend } from "../src/stub-backend.ts";
+
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+	for (const close of closers.splice(0).reverse()) await close();
+});
+
+/** Two stores over the same records, as two gateways have. */
+const STORES: readonly {
+	readonly name: string;
+	readonly timeout?: number;
+	readonly open: () => Promise<readonly [ComputeStore, ComputeStore]>;
+}[] = [
+	{
+		name: "in memory",
+		open: async () => {
+			const store = createMemoryStore();
+			return [store, store];
+		},
+	},
+	...testDatabaseKinds().map((kind) => ({
+		name: `on ${kind.name}`,
+		...(kind.testTimeoutMs === undefined ? {} : { timeout: kind.testTimeoutMs }),
+		open: async () => {
+			const database = await kind.open();
+			closers.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			return [createSqlComputeStore(database.driver), createSqlComputeStore(database.driver)] as const;
+		},
+	})),
+];
+
+const codeOf = (error: unknown) => (error instanceof KantelApiError ? error.code : String(error));
+
+describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => {
+	const timed = timeout === undefined ? {} : { timeout };
+
+	async function gateways() {
+		const stores = await open();
+		const backend = createStubBackend();
+		const apis: ComputeApi[] = [];
+		const client = (at: 0 | 1, name: string): KantelClient =>
+			createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: name,
+				fetch: async (input, init) =>
+					(await (apis[at] as ComputeApi).fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+			});
+		for (const store of stores) {
+			const api = createComputeApi({
+				store,
+				backend,
+				authenticatePerson: async (request) => {
+					const name = request.headers.get("authorization")?.slice(7) ?? "";
+					return { userId: `usr_${name}`, name };
+				},
+			});
+			apis.push(api);
+			closers.push(() => api.close());
+		}
+		/** An organisation Ann and Bob both own, with Cat a member. New people each time, as some delete their accounts. */
+		const organisation = async (round: number) => {
+			const [ann, bob, cat] = [`ann${round}`, `bob${round}`, `cat${round}`];
+			const first = client(0, ann);
+			const org = await first.createOrganisation({ name: `Acme ${round}` });
+			for (const [name, role] of [
+				[bob, "owner"],
+				[cat, "member"],
+			] as const) {
+				const { code } = await first.createInvite(org.id, { role });
+				await client(1, name).joinOrganisation({ code: code ?? "" });
+			}
+			return { id: org.id, ann: { id: `usr_${ann}`, as: first }, bob: { id: `usr_${bob}`, as: client(1, bob) } };
+		};
+		/** The owners who are staying. */
+		const owners = async (accountId: string) => {
+			const store = stores[0];
+			const left: string[] = [];
+			for (const member of await store.members.list({ accountId, role: "owner" })) {
+				if ((await store.deletions.get(member.userId)) === undefined) left.push(member.userId);
+			}
+			return left;
+		};
+		return { organisation, owners, stores };
+	}
+
+	type Organisation = Awaited<ReturnType<Awaited<ReturnType<typeof gateways>>["organisation"]>>;
+	type Path = (org: Organisation, who: "ann" | "bob") => Promise<unknown>;
+	const other = { ann: "bob", bob: "ann" } as const;
+	const leave: Path = (org, who) => org[who].as.removeMember(org.id, org[who].id);
+	const removeOther: Path = (org, who) => org[who].as.removeMember(org.id, org[other[who]].id);
+	const stepDown: Path = (org, who) => org[who].as.updateMember(org.id, org[who].id, { role: "member" });
+	const demoteOther: Path = (org, who) => org[who].as.updateMember(org.id, org[other[who]].id, { role: "admin" });
+	const deleteAccount: Path = (org, who) => org[who].as.deleteCaller();
+
+	it.each([
+		["both leave", leave, leave],
+		["each removes the other", removeOther, removeOther],
+		["both step down", stepDown, stepDown],
+		["each demotes the other", demoteOther, demoteOther],
+		["both delete their accounts", deleteAccount, deleteAccount],
+		["one leaves as the other steps down", leave, stepDown],
+		["one deletes their account as the other leaves", deleteAccount, leave],
+	] as const)("stay at least one when %s at once", timed, async (_what, first, second) => {
+		const { organisation, owners } = await gateways();
+		for (let round = 0; round < 4; round++) {
+			const org = await organisation(round);
+			const results = await Promise.allSettled([first(org, "ann"), second(org, "bob")]);
+			expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+			// Refused as the last owner, or, for one who was already taken out, as no longer able to.
+			for (const result of results) {
+				if (result.status === "rejected")
+					expect(["conflict", "forbidden", "not_found"]).toContain(codeOf(result.reason));
+			}
+			expect(await owners(org.id)).toHaveLength(1);
+		}
+	});
+
+	it(
+		"refuse the last to go, one after another too, and count nobody whose account is being deleted",
+		timed,
+		async () => {
+			const { organisation, owners, stores } = await gateways();
+			const org = await organisation(0);
+			// Bob's deletion recorded, its first pass not yet made: his membership is still there.
+			const deletion: StoredDeletion = {
+				id: org.bob.id,
+				stage: "running",
+				personalAccountId: `acc_p_${org.bob.id}`,
+				name: "Bob",
+				startedAt: 1,
+				dueAt: Number.MAX_SAFE_INTEGER,
+				attempts: 0,
+			};
+			expect(await stores[1].ownerWrites.recordDeletion(deletion)).toBeUndefined();
+			expect(await stores[1].members.list({ accountId: org.id, role: "owner" })).toHaveLength(2);
+			for (const path of [leave, stepDown, deleteAccount]) {
+				await expect(path(org, "ann")).rejects.toMatchObject({ code: "conflict" });
+			}
+			expect(await owners(org.id)).toEqual([org.ann.id]);
+			await org.ann.as.updateMember(org.id, "usr_cat0", { role: "owner" });
+			await leave(org, "ann");
+			expect(await owners(org.id)).toEqual(["usr_cat0"]);
+		},
+	);
+
+	it("are changed and removed as they are when written, never as they were read", timed, async () => {
+		const [store] = await open();
+		const member = (userId: string, role: StoredMember["role"]): StoredMember => ({
+			id: `acc_1:${userId}`,
+			accountId: "acc_1",
+			userId,
+			role,
+			joinedAt: 1,
+		});
+		await store.members.put(member("a", "owner"));
+		await store.members.put(member("b", "member"));
+		expect(await store.ownerWrites.remove("acc_1:nobody")).toEqual({ kept: "missing" });
+		expect(await store.ownerWrites.remove("acc_1:b", () => false)).toEqual({ kept: "refused" });
+		expect(await store.ownerWrites.update("acc_1:a", (current) => ({ ...current, role: "admin" }))).toEqual({
+			kept: "last_owner",
+		});
+		// Writing an owner as an owner takes nobody away.
+		expect(await store.ownerWrites.update("acc_1:a", (current) => current)).toEqual({ member: member("a", "owner") });
+		expect(await store.ownerWrites.update("acc_1:b", (current) => ({ ...current, role: "owner" }))).toEqual({
+			member: member("b", "owner"),
+		});
+		expect(await store.ownerWrites.remove("acc_1:a")).toEqual({ member: member("a", "owner") });
+		expect(await store.ownerWrites.remove("acc_1:b")).toEqual({ kept: "last_owner" });
+		expect(await store.members.list({ accountId: "acc_1" })).toEqual([member("b", "owner")]);
+	});
+});
