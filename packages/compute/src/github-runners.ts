@@ -823,8 +823,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				return false;
 			});
 			if (!removed && t - (machine.endingAt ?? t) <= END_GIVE_UP_MS) {
-				const failed = await endFailed(machine, `not taken off GitHub yet: ${messageOf(failure)}`);
-				return { gone: false, machine: failed ?? machine };
+				return endFailed(machine, `not taken off GitHub yet: ${messageOf(failure)}`);
 			}
 			if (!removed)
 				await noteError(record, `left runner ${machine.id} for GitHub to remove: it never ran a job`, lease);
@@ -834,8 +833,9 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				machine,
 			);
 			if (unregistered !== undefined) machine = unregistered;
-			// Given a job while it was taken off GitHub (its `in_progress` came first): the job's, not ended.
-			if (machine.unused === true && machine.state !== "ending") return { gone: false, machine };
+			// Given a job while it was taken off GitHub (its `in_progress` came first): the job's, not ended. Its state says so,
+			// not `unused`, which the job took off it.
+			if (machine.state !== "ending") return { gone: false, machine };
 		}
 		const principal = endOptions.principal ?? (await options.cleanupPrincipalOf(record.keyId));
 		if (principal !== undefined) {
@@ -844,8 +844,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				await options.sandboxes.delete(principal, machine.id);
 			} catch (error) {
 				if (!isKantelError(error, "not_found")) {
-					const failed = await endFailed(machine, `sandbox not deleted yet: ${messageOf(error)}`);
-					return { gone: false, machine: failed ?? machine };
+					return endFailed(machine, `sandbox not deleted yet: ${messageOf(error)}`);
 				}
 			}
 		}
@@ -860,12 +859,13 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 
 	/**
 	 * Notes that a step of a runner's end failed: it is tried again after `endRetryDelay`, which grows with each failure
-	 * in a row, so a runner whose host can't be reached isn't tried (and logged) on every pass.
+	 * in a row, so a runner whose host can't be reached isn't tried (and logged) on every pass. Answers the runner as it is
+	 * now, for the pass to count: one given a job meanwhile is busy, not ending.
 	 */
 	async function endFailed(
 		machine: StoredGithubRunnerMachine,
 		why: string,
-	): Promise<StoredGithubRunnerMachine | undefined> {
+	): Promise<{ readonly gone: boolean; readonly machine?: StoredGithubRunnerMachine }> {
 		const t = now();
 		const updated = await store.githubRunnerMachines
 			.update(
@@ -881,7 +881,9 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		const wait =
 			updated?.endRetryAt === undefined ? "" : `; trying again in ${Math.round((updated.endRetryAt - t) / 1000)} s`;
 		log(`[github-runners] runner ${machine.id} ${why}${wait}`);
-		return updated;
+		if (updated !== undefined) return { gone: false, machine: updated };
+		const latest = await store.githubRunnerMachines.get(machine.id);
+		return latest === undefined ? { gone: true } : { gone: false, machine: latest };
 	}
 
 	/**

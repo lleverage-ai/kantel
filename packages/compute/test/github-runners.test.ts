@@ -147,7 +147,12 @@ function fakeGithub() {
 	const registered: { name: string; labels: readonly string[]; scope: unknown }[] = [];
 	const removed: number[] = [];
 	const removedFrom: unknown[] = [];
-	const state: { failRemove: boolean; onRegister?: (name: string) => Promise<void> } = { failRemove: false };
+	const state: {
+		failRemove: boolean;
+		onRegister?: (name: string) => Promise<void>;
+		/** A webhook that lands while GitHub is asked to remove a runner. */
+		onRemove?: () => Promise<void>;
+	} = { failRemove: false };
 	const runs = new Map<number, { event: string; headBranch?: string; headRepository?: string }>();
 	/** What GitHub says of a job when it is asked (polling); absent, it is in progress. */
 	const jobs = new Map<
@@ -215,6 +220,7 @@ function fakeGithub() {
 				return index < 0 || removed.includes(index + 1) ? undefined : index + 1;
 			},
 			async removeRunner(_installation: number, scope: unknown, runnerId: number) {
+				await state.onRemove?.();
 				if (state.failRemove) throw new KantelError("unavailable", "GitHub answered 503");
 				removed.push(runnerId);
 				removedFrom.push(scope);
@@ -463,6 +469,42 @@ describe("GitHub runners", () => {
 		await runners.tick();
 		expect(sandboxes.sandboxes.size).toBe(0);
 		expect(github.removed).toEqual([1]);
+	});
+
+	it.each([
+		["GitHub removes it", false],
+		["GitHub refuses", true],
+	])("keeps a runner given a job as it is taken off GitHub, when %s", async (_name, failRemove) => {
+		const { job, sandboxes, runners, clock, github, store, signed, jobPayload, settled } = await setUp({
+			scope: "repository",
+			pool: { maxRunners: 1 },
+		});
+		await job("queued", 1, {}, "octo-org/a");
+		const [runner] = [...sandboxes.sandboxes.keys()];
+		if (runner === undefined) throw new Error("no runner");
+		sandboxes.boot();
+		await runners.tick();
+		await job("completed", 1, { conclusion: "cancelled" }, "octo-org/a");
+		// Another repository's job waits for the pool's one runner to go.
+		await job("queued", 2, {}, "octo-org/b");
+		expect(sandboxes.sandboxes.size).toBe(1);
+		github.state.failRemove = failRemove;
+		github.state.onRemove = async () => {
+			github.state.onRemove = undefined;
+			const taken = jobPayload("in_progress", 3, { runner_name: runner }, "octo-org/a");
+			await runners.receive("ghr_one", await signed("workflow_job", taken));
+		};
+		clock.now += IDLE_GRACE_MS + 1;
+		await runners.tick();
+		await settled();
+		// The job keeps its sandbox, and its runner still counts towards the pool's limit.
+		expect(await store.githubRunnerMachines.get(runner)).toMatchObject({ state: "busy", jobId: 3 });
+		expect([...sandboxes.sandboxes.keys()]).toEqual([runner]);
+		// Its job's end ends it, which makes the room the other repository's job waits for.
+		await job("completed", 3, { conclusion: "success", runner_name: runner }, "octo-org/a");
+		await runners.tick();
+		expect([...sandboxes.sandboxes.keys()]).not.toContain(runner);
+		expect(sandboxes.sandboxes.size).toBe(1);
 	});
 
 	it("moves a job only forward, whatever order its webhooks come in", async () => {
