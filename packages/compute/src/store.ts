@@ -1086,6 +1086,11 @@ export interface StoredDeletion extends DeletionJob {
  */
 export interface StoredOrganisationDeletion extends DeletionJob {
 	readonly stage: "running";
+	/**
+	 * Set once it was found, closed, to have nothing its people must delete themselves: from then it is deleted. Until
+	 * then it may still be refused, and the organisation opened again.
+	 */
+	readonly accepted?: true;
 }
 
 /** What carrying on a deletion, pass by pass, keeps of how far it is and who has it. */

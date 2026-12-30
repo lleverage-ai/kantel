@@ -999,6 +999,8 @@ const DELETION_RETRY_MS = 30_000;
 const DELETION_RETRY_MAX_MS = 15 * 60_000;
 /** Keeps a deletion's pass its gateway's as it goes on; throws once another gateway has taken it over. */
 type HoldDeletion = () => Promise<void>;
+/** What an owner is told who deletes an organisation with something left that only its people may let go. */
+const ORGANISATION_NOT_EMPTY = "Delete the organisation's sandboxes, saved snapshots and bundles first";
 /** How long deleting an organisation holds its call for the first pass; one that takes longer goes on after the answer. */
 const DELETION_ANSWER_MS = 10_000;
 /** How many of an account's records of a kind that grows without end (its events, say) its deletion reads at a time. */
@@ -2564,7 +2566,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Ending runners outlives the key: revoking it stops new runners, not the deletion of those it made.
 		cleanupPrincipalOf: async (keyId) => {
 			const key = await store.apiKeys.get(keyId);
-			return key === undefined ? undefined : keyPrincipal(key);
+			return key === undefined ? undefined : { ...keyPrincipal(key), cleanup: true };
 		},
 		github:
 			runnerSettings?.app ??
@@ -9332,6 +9334,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		for (const token of await store.joinTokens.list({ createdBy: userId })) {
 			if (token.usedAt === undefined) await store.joinTokens.delete(token.id);
 		}
+		// Before their accounts are cleared: the last pass counts a live key left there.
+		// Every key that acts for them, in any account (one stored after this works nowhere either: `ownerRemains`).
+		const keys = await store.apiKeys.list({ ownerUserId: userId });
+		for (const key of keys) {
+			if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
+		}
+		// And every personal access token of theirs.
+		const tokens = await store.personalTokens.list({ userId });
+		for (const token of tokens) {
+			if (token.revokedAt === undefined) await store.personalTokens.put({ ...token, revokedAt: now() });
+		}
 		for (const accountId of personal) await clearAccount(accountId, job, hold);
 		// They leave each organisation as `removeMember` has a member leave: their private sandboxes stay, stopped.
 		for (const member of memberships) {
@@ -9343,16 +9356,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			await store.members.delete(member.id);
 		}
-		// Every key that acts for them, in any account (one stored after this works nowhere either: `ownerRemains`).
-		const keys = await store.apiKeys.list({ ownerUserId: userId });
-		for (const key of keys) {
-			if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
-		}
-		// And every personal access token of theirs.
-		const tokens = await store.personalTokens.list({ userId });
-		for (const token of tokens) {
-			if (token.revokedAt === undefined) await store.personalTokens.put({ ...token, revokedAt: now() });
-		}
 		// And the answers kept for their retries (`once`), theirs, their keys' and their tokens': some hold what they made.
 		await forgetAnswers([
 			`user:${userId}:`,
@@ -9361,6 +9364,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		]);
 		// Signed out and forgotten by sign-in: on every pass, so a session made as the first ran goes in the last.
 		await options.deletePerson?.(userId);
+	}
+
+	/** Whether an organisation has what only its people may let go: a deletion of it is refused while it does. */
+	async function holdsItsPeoples(accountId: string): Promise<boolean> {
+		return (
+			(await undeleted({ accountId })).length > 0 ||
+			(await store.snapshots.list({ accountId, kind: "saved" })).length > 0 ||
+			(await store.bundles.list({ accountId })).length > 0
+		);
 	}
 
 	/** Forgets the answers kept for callers' retries (`once`), by the start of their IDs. */
@@ -9375,9 +9387,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * One pass of an organisation's deletion (`StoredOrganisationDeletion`), made again as a person's is. Closed first, so
 	 * nothing new is stored in it; then everyone out, and its keys with them, so nobody acts in it while the rest goes.
 	 */
-	async function organisationPass(job: StoredOrganisationDeletion, hold: HoldDeletion): Promise<void> {
+	async function organisationPass(
+		job: StoredOrganisationDeletion,
+		hold: HoldDeletion,
+		accepted: () => void = () => undefined,
+	): Promise<void> {
 		const accountId = job.id;
 		await closeAccount(accountId);
+		if (job.accepted !== true) {
+			// Asked once it is closed, so of this and something being made in it, one sees the other: what was made before it
+			// closed is found here, and what is stored after finds it closed and is refused (`accountOpen`).
+			if (await holdsItsPeoples(accountId)) {
+				await hold();
+				await store.accounts.update(accountId, ({ closedAt: _closed, ...account }) => account);
+				await store.organisationDeletions.delete(accountId);
+				throw new KantelError("conflict", ORGANISATION_NOT_EMPTY);
+			}
+			const recorded = await store.organisationDeletions.update(accountId, (current) => ({
+				...current,
+				accepted: true,
+			}));
+			if (recorded === undefined) throw new KantelError("conflict", "The deletion was refused meanwhile");
+		}
+		accepted();
 		for (const invite of await store.invites.list({ accountId })) await store.invites.delete(invite.id);
 		for (const member of await store.members.list({ accountId })) await store.members.delete(member.id);
 		const keys = await store.apiKeys.list({ accountId });
@@ -9609,10 +9641,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 
 	/** Makes the pass of an organisation's deletion that is due. */
-	const carryOnOrganisationDeletion = (accountId: string): Promise<void> =>
-		carryOn(store.organisationDeletions, accountId, organisationPass, async (mine) => {
-			await store.organisationDeletions.deleteIf(accountId, mine);
-		});
+	const carryOnOrganisationDeletion = (accountId: string, accepted?: () => void): Promise<void> =>
+		carryOn(
+			store.organisationDeletions,
+			accountId,
+			(job, hold) => organisationPass(job, hold, accepted),
+			async (mine) => {
+				await store.organisationDeletions.deleteIf(accountId, mine);
+			},
+		);
 
 	/**
 	 * Makes a deletion's pass, if one is due and no other gateway has it: its first, which clears everything, then, once
@@ -11015,16 +11052,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (account.kind === "personal") throw new KantelError("invalid", "A personal account can't be deleted here");
 			if (role !== "owner") throw new KantelError("forbidden", "Only an owner deletes an organisation");
 			requireScope(principal, "account:admin", role);
-			// What only its people may let go, checked before anything changes: a refusal leaves everything as it was.
-			if (
-				(await undeleted({ accountId: account.id })).length > 0 ||
-				(await store.snapshots.list({ accountId: account.id, kind: "saved" })).length > 0 ||
-				(await store.bundles.list({ accountId: account.id })).length > 0
-			) {
-				throw new KantelError("conflict", "Delete the organisation's sandboxes, saved snapshots and bundles first");
-			}
-			// Written down, with a wake for it, before the organisation closes: from here it is carried on to the end, by this
-			// call and then by the sweep, whatever becomes of this gateway.
+			// Checked first as it is, so a refusal that is plain already changes nothing, not for a moment.
+			if (await holdsItsPeoples(account.id)) throw new KantelError("conflict", ORGANISATION_NOT_EMPTY);
+			// Written down, with a wake for it, before the organisation closes: once accepted (`organisationPass`) it is
+			// carried on to the end, by this call and then by the sweep, whatever becomes of this gateway.
 			await wake(now() + DELETION_LEASE_MS);
 			await store.organisationDeletions.insert({
 				id: account.id,
@@ -11033,16 +11064,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				dueAt: now(),
 				attempts: 0,
 			});
-			// Closed before the answer, and so gone to everyone, however long the rest takes.
-			await closeAccount(account.id);
-			const first = carryOnOrganisationDeletion(account.id).catch(() => undefined);
-			keepGoing(first);
-			await new Promise<void>((resolve) => {
-				const timer = setTimeout(resolve, DELETION_ANSWER_MS);
-				void first.finally(() => {
-					clearTimeout(timer);
-					resolve();
+			// Answered once it is accepted, the organisation then closed and gone to everyone, and its first pass has ended or
+			// had its time: a failure from there on is the sweep's to make good. One before it is the caller's.
+			await new Promise<void>((resolve, reject) => {
+				let accepted = false;
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const first = carryOnOrganisationDeletion(account.id, () => {
+					accepted = true;
+					timer = setTimeout(resolve, DELETION_ANSWER_MS);
 				});
+				keepGoing(first);
+				const ended = (error?: unknown) => {
+					if (timer !== undefined) clearTimeout(timer);
+					if (accepted) resolve();
+					else reject(error ?? new KantelError("conflict", "The organisation is already being deleted"));
+				};
+				first.then(() => ended(), ended);
 			});
 			return undefined;
 		},

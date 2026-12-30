@@ -290,6 +290,100 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		await expectNothingLeft(store, account);
 	});
 
+	it("is closed to its members, their tokens and its keys though its clean-up gets nowhere", async () => {
+		const { store, clock, account, tom, ann, client, key, gateway } = await setup();
+		const [environment] = (await ann.listEnvironments({ account })).items;
+		const [webhook] = (await ann.listWebhooks({ account })).items;
+		const token = await ann.createPersonalToken({ name: "laptop", expiresInDays: 1 });
+		const callers = [ann, client(token.secret), client(key.secret)];
+		for (const caller of callers) expect((await caller.getEnvironment(environment?.id ?? "")).name).toBe("web");
+
+		// Every pass fails before it has taken out a member or revoked a key.
+		const failing = gateway({
+			invites: { ...store.invites, list: () => Promise.reject(new Error("the database is away")) },
+		});
+		await failing.tom.deleteOrganisation(account);
+		expect(await store.members.list({ accountId: account })).toHaveLength(2);
+		expect((await store.apiKeys.get(key.key.id))?.revokedAt).toBeUndefined();
+		for (const caller of callers) {
+			expect([401, 404]).toContain((await failure(caller.getEnvironment(environment?.id ?? ""))).status);
+			expect([401, 404]).toContain((await failure(caller.getWebhook(webhook?.id ?? ""))).status);
+		}
+		expect((await failure(client(key.secret).getCaller())).status).toBe(401);
+		const grant = JSON.stringify({ kind: "key", keyId: key.key.id });
+		const [sandbox] = await store.sandboxes.list({ accountId: account });
+		await store.sandboxes.update(sandbox?.id ?? "", (current) => ({ ...current, state: "running" }));
+		expect(await failing.api.service.stillAllowed(grant, sandbox?.id ?? "")).toBe(false);
+		// Their other accounts are as they were.
+		expect((await tom.getCaller()).accounts).toHaveLength(1);
+
+		await carryOn(store, clock, [gateway().api]);
+		await expectNothingLeft(store, account);
+	});
+
+	it("is refused, and open again, when a bundle lands just before it closes", async () => {
+		const { store, account, tom, clock, gateway } = await setup();
+		const bundle = {
+			id: `${account}/sha256:00`,
+			accountId: account,
+			digest: "sha256:00",
+			sizeBytes: 1,
+			createdAt: clock.now,
+		};
+		const racing = gateway({
+			accounts: {
+				...store.accounts,
+				// Published, and found its account open, after the first look and before the close.
+				update: async (id, change, expected) => {
+					if ((await store.organisationDeletions.get(account)) !== undefined) await store.bundles.insert(bundle);
+					return store.accounts.update(id, change, expected);
+				},
+			},
+		});
+		expect((await failure(racing.tom.deleteOrganisation(account))).code).toBe("conflict");
+		expect(await store.bundles.get(bundle.id)).toBeDefined();
+		expect(await store.organisationDeletions.list()).toEqual([]);
+		expect((await tom.getAccount(account)).name).toBe("Acme");
+		expect((await tom.listMembers(account)).items).toHaveLength(2);
+		// Its people let the bundle go, and it is deleted when asked again.
+		await store.bundles.delete(bundle.id);
+		await tom.deleteOrganisation(account);
+		expect((await failure(tom.getAccount(account))).code).toBe("not_found");
+	});
+
+	it("never reads its whole history of sandboxes at once where the store pages", async () => {
+		const { store, account, gateway } = await setup();
+		if (store.sandboxes.listNewest === undefined) return;
+		const whole: unknown[] = [];
+		const watched = gateway({
+			sandboxes: {
+				...store.sandboxes,
+				list: async (where, anyOf) => {
+					if (where?.accountId === account && anyOf === undefined) whole.push(where);
+					return store.sandboxes.list(where, anyOf);
+				},
+			},
+		});
+		await watched.tom.deleteOrganisation(account);
+		await watched.api.service.idle();
+		expect(whole).toEqual([]);
+		expect(await store.sandboxes.list({ accountId: account })).toEqual([]);
+	});
+
+	it("doesn't hold up a person's own deletion when a key of theirs is stored late", async () => {
+		const { store, clock, gateway, ann } = await setup();
+		const personal = (await ann.getCaller()).accountId;
+		const own = await ann.createApiKey({ name: "her own", preset: "agent" });
+		await ann.deleteCaller();
+		await store.apiKeys.update(own.key.id, ({ revokedAt: _revoked, ...live }) => live);
+		const { api } = gateway();
+		clock.now += 15 * 60_000;
+		await api.service.carryOnDeletions();
+		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
+		expect((await store.apiKeys.get(own.key.id))?.revokedAt).toBeTypeOf("number");
+		expect(await store.accounts.get(personal)).toBeUndefined();
+	});
+
 	it("is refused, changing nothing, while it has bundles, as an account is", async () => {
 		const { store, clock, account, tom } = await setup();
 		await store.bundles.put({
