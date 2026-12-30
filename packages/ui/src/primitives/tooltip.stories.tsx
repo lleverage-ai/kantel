@@ -46,7 +46,7 @@ export const States: Story = () => (
 								<span className="text-chart-cpu">CPU</span> 33%
 							</span>
 							<span>
-								<span className="text-chart-memory">RAM</span> 35% <span className="text-muted">(5.5 of 16 GB)</span>
+								<span className="text-chart-memory">Memory</span> 35% <span className="text-muted">(5.5 of 16 GB)</span>
 							</span>
 							<span className="text-faint">IO not measured</span>
 						</span>

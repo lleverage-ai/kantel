@@ -26,10 +26,10 @@ const themeBoot = (): Plugin => ({
 });
 
 /**
- * Preload the two above-the-fold latin variable fonts (`Public Sans` for UI copy and `Roboto Mono` for sandbox IDs)
+ * Preload the two above-the-fold latin variable fonts (`Public Sans` for UI copy and `Fragment Mono` for sandbox IDs)
  * right from `index.html`, so they download in parallel with the entry script instead of waiting for CSS parse and layout.
  */
-const ABOVE_FOLD_FONTS = ["public-sans-latin-wght-normal-", "roboto-mono-latin-wght-normal-"] as const;
+const ABOVE_FOLD_FONTS = ["public-sans-latin-wght-normal-", "fragment-mono-latin-400-normal-"] as const;
 const preloadFonts = (): Plugin => ({
 	name: "kantel-preload-fonts",
 	transformIndexHtml: {

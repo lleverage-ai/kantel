@@ -288,7 +288,7 @@ export function HostEvacuationPanel({
 									<td className={td}>
 										<SandboxState item={item} names={names} />
 									</td>
-									<td className={`${td} whitespace-normal text-muted`}>{detailOf(item) ?? null}</td>
+									<td className={`${td} whitespace-normal! wrap-anywhere text-muted`}>{detailOf(item) ?? null}</td>
 								</tr>
 							))}
 						</tbody>

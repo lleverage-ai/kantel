@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { onStep, sliderPercent } from "../primitives/slider.tsx";
@@ -21,7 +21,14 @@ import {
 	sizeText,
 	vcpuRangeFor,
 } from "./compute-model.ts";
-import { NewSandboxDialog, type NewSandboxForm, newSandboxInput, ShapeFields } from "./sandboxes-page.tsx";
+import {
+	DiskField,
+	NewSandboxDialog,
+	type NewSandboxForm,
+	newSandboxInput,
+	optionsText,
+	ShapeFields,
+} from "./sandboxes-page.tsx";
 
 describe("sandbox shapes", () => {
 	it("isolates take 128 to 512 MB in 64 MB steps, 256 by default", () => {
@@ -105,53 +112,67 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 	// Older hosts: only their presets, and no disk off them.
 	const { diskGb: _disk, ...noDisk } = DEFAULT_SANDBOX_SHAPES.microvm;
 	const presetsOnly: SandboxShapes = { ...DEFAULT_SANDBOX_SHAPES, microvm: { ...noDisk, custom: false } };
-	const fields = (
-		shapes: SandboxShapes,
-		shape: { vcpus: number; memoryMb: number; diskGb?: number },
-		diskKept = false,
-		diskInherited = false,
-	) =>
+	const fields = (shapes: SandboxShapes, shape: { vcpus: number; memoryMb: number }) =>
 		renderToStaticMarkup(
 			createElement(ShapeFields, {
 				kind: "microvm",
 				shapes,
 				hosting: "self-hosted",
 				shape,
-				diskKept,
-				diskInherited,
 				onVcpus: () => {},
 				onMemory: () => {},
-				onDisk: () => {},
 				onPreset: () => {},
 			}),
 		);
+	const disk = (shapes: SandboxShapes, options: { diskGb?: number; kept?: boolean; inherited?: boolean } = {}) =>
+		renderToStaticMarkup(
+			createElement(DiskField, { shapes, diskGb: options.diskGb, ...options, onDisk: () => {} } as ComponentProps<
+				typeof DiskField
+			>),
+		);
 
 	it("offers a disk where the hosts take one off their presets, and not from a snapshot, which keeps its own", () => {
-		const html = fields(DEFAULT_SANDBOX_SHAPES, { vcpus: 4, memoryMb: 8192, diskGb: 80 });
-		expect(html).toContain("4 vCPU, 8 GB memory, 80 GB disk");
+		const html = disk(DEFAULT_SANDBOX_SHAPES, { diskGb: 80 });
 		expect(html).toContain(">Disk<");
-		expect(html.match(/type="range"/g)).toHaveLength(3);
 		expect(html).toMatch(/min="20" max="500" step="1"[^>]*value="80"/);
+		// Untouched, it is the shapes' default: the medium preset's 60 GB.
+		expect(disk(DEFAULT_SANDBOX_SHAPES)).toContain('aria-valuetext="60 GB"');
 		// From a snapshot: no disk to choose, and it says why.
-		const kept = fields(DEFAULT_SANDBOX_SHAPES, { vcpus: 4, memoryMb: 8192 }, true);
-		expect(kept).not.toMatch(/GB disk/);
-		expect(kept.match(/type="range"/g)).toHaveLength(2);
+		const kept = disk(DEFAULT_SANDBOX_SHAPES, { kept: true });
+		expect(kept).not.toContain('type="range"');
 		expect(kept).toContain("A sandbox made from a snapshot keeps its disk.");
 		// A template's own machine: its host gives the disk, so none shows as chosen until one is.
-		const inherited = fields(DEFAULT_SANDBOX_SHAPES, { vcpus: 2, memoryMb: 4096 }, false, true);
-		expect(inherited).not.toMatch(/GB disk/);
-		expect(inherited.match(/type="range"/g)).toHaveLength(2);
-		expect(inherited).toContain("Disk: the template&#x27;s own, as its host gives it.");
+		const inherited = disk(DEFAULT_SANDBOX_SHAPES, { inherited: true });
+		expect(inherited).not.toContain('type="range"');
 		expect(inherited).toContain("Choose a disk");
 		// Hosts that take no disk off their presets: none is offered, whether they make other shapes or only presets.
-		const custom = fields({ ...DEFAULT_SANDBOX_SHAPES, microvm: noDisk }, { vcpus: 3, memoryMb: 6144 });
-		expect(custom).not.toMatch(/GB disk|>Disk</);
-		expect(custom.match(/type="range"/g)).toHaveLength(2);
-		expect(fields(presetsOnly, { vcpus: 4, memoryMb: 8192 })).not.toMatch(/GB disk|>Disk</);
+		expect(disk({ ...DEFAULT_SANDBOX_SHAPES, microvm: noDisk })).toBe("");
+		expect(disk(presetsOnly)).toBe("");
 		// Only presets, even where a disk range is said: each preset's own disk.
 		const listed = { ...DEFAULT_SANDBOX_SHAPES, microvm: { ...DEFAULT_SANDBOX_SHAPES.microvm, custom: false } };
 		expect(diskRangeFor(listed)).toBeUndefined();
-		expect(fields(listed, { vcpus: 4, memoryMb: 8192 })).not.toMatch(/GB disk|>Disk</);
+		expect(disk(listed)).toBe("");
+	});
+
+	it("says what the folded options are set to, and names only what was picked", () => {
+		const none = { from: undefined, environments: [], diskGb: undefined, pool: undefined, host: undefined };
+		expect(optionsText({ ...none, autoStop: "60", idleStop: "never", diskGb: 60 })).toBe(
+			"stops after 1 hour, 60 GB disk",
+		);
+		expect(optionsText({ ...none, autoStop: "never", idleStop: "never" })).toBe("never stops");
+		expect(
+			optionsText({
+				from: "node-web",
+				environments: ["backend-dev", "evals"],
+				autoStop: "480",
+				idleStop: "30",
+				diskGb: undefined,
+				pool: "ci",
+				host: "host-1",
+			}),
+		).toBe(
+			"from node-web, with backend-dev and evals, stops after 8 hours or after 30 minutes unused, in ci, on host-1",
+		);
 	});
 
 	it("keeps a disk on its slider's grid, from the hosts' default, and allows none outside its range", () => {
@@ -336,9 +357,8 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		const defaults = dialog();
 		expect(defaults).toContain('type="range"');
 		expect(create(defaults)).not.toMatch(/\sdisabled=""/);
-		// The disk starts at the shapes' default: the medium preset's 60 GB.
-		expect(defaults).toContain(">Disk<");
-		expect(defaults).toContain('aria-valuetext="60 GB"');
-		expect(defaults).toContain("4 vCPU, 8 GB memory, 60 GB disk");
+		// The rest is folded, with what it is set to: nothing has to be chosen.
+		expect(defaults).toContain('aria-expanded="false"');
+		expect(defaults).toContain("Stops after 1 hour, 60 GB disk");
 	});
 });

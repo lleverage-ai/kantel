@@ -6,9 +6,40 @@
    ::before with `attr(data-label)`, which TableFrame (parts.tsx) sets from the column's heading. Unlayered, these rules
    beat the cells' own utilities, which is what lets them change the layout under that width. */
 
-/* The frame and the bar over it measure the column they're in. */
-.kt-table-cards {
+/* The frame and the bar over it measure the column they're in. `kt-table-fit` is that measure alone, for a table that
+   has its own phone rows (the sandboxes list). */
+.kt-table-cards,
+.kt-table-fit {
 	container: kt-table / inline-size;
+}
+
+/* What a table leaves out as its column narrows, least needed first, so what everyone needs stays in view with nothing
+   to scroll sideways: `data-from` on a column's cells (or on a detail in one) says how wide the table must be to show
+   it. `wide` is a 1440px window beside the sidebar, `page` a 1280px one, `half` a small laptop's or a tablet's. Say what is
+   left out in the row's tooltip or on its page. `data-below="wide"` is the reverse: what stands in for it. A phone's
+   cards have room for all of them, under each other. */
+@container kt-table (min-width: 72rem) {
+	[data-below="wide"] {
+		display: none;
+	}
+}
+
+@container kt-table (max-width: 71.99rem) {
+	[data-from="wide"] {
+		display: none;
+	}
+}
+
+@container kt-table (max-width: 59.99rem) {
+	[data-from="page"] {
+		display: none;
+	}
+}
+
+@container kt-table (max-width: 47.99rem) {
+	[data-from="half"] {
+		display: none;
+	}
 }
 
 /* What only the cards need, such as Select all in place of the header's checkbox. */
@@ -146,6 +177,12 @@
 	.kt-table-cards .kt-compute-table > table > tbody > tr > td > * + * {
 		margin-left: var(--kt-step-1);
 		color: var(--kt-text-faint);
+	}
+
+	/* What is under the name (a description) stays under it, cut short to the card, not run on beside it. */
+	.kt-table-cards .kt-compute-table > table > tbody > tr > td[data-cell="primary"] > * + * {
+		display: block;
+		margin-left: 0;
 	}
 
 	/* In a value on a line of its own, its second line ("Since deleted") is a quiet line under it, not run on. */

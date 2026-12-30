@@ -40,11 +40,15 @@ The primary variant is drawn in the `primary` tokens, not the accent: orange wit
 
 **Cost:** none beyond the element.
 
+While `busy` a button takes no press but keeps focus: it is `aria-disabled`, not `disabled`, which would drop the focus
+of whoever pressed it.
+
 ### SplitButton
 
 **For** an action done at once with the defaults, beside a caret for the same action with choices: the console's New
 makes a sandbox at once, and its caret opens New sandbox. Two buttons joined, each a Tab stop with its own name
-(`moreLabel` names the caret).
+(`moreLabel` names the caret). `hint` says in a tooltip what the main action does without asking, and `moreShortcut`
+shows the key that opens the choices.
 
 **Not for** a list of different actions (use a `Menu`), or when the defaults are rarely what someone wants.
 
@@ -186,7 +190,22 @@ look at, with a close button in the heading's corner; `width="wide"` gives it ro
 icon before the heading and `toolbar` controls at the heading's end (a sandbox's metrics: the 1h, 24h and 1w range).
 On a narrow screen the toolbar goes under the heading.
 
-**Not for** long forms or anything with its own address (use a page).
+A dialog is never taller than the window: its body scrolls between the heading (with its close button) and the actions,
+which stay in view, with a line at whichever end has more past it. A body with nothing that takes focus is a Tab stop
+while it scrolls. Closing it gives focus back to what opened it, or, where that has gone (the row it deleted), to the
+next row's first control (`src/primitives/focus.ts`).
+
+**Not for** long forms or anything with its own address (use a page). Put what the form asks everyone first, and fold the
+rest under one `Disclosure` whose summary says what is set in it, as New sandbox does.
+
+### One-key shortcuts and focus
+
+`useShortcuts` (`src/primitives/shortcuts.ts`) gives a page single keys while it is mounted: Sandboxes has `/` for its
+search and `n` for New sandbox. None acts while someone types, with a modifier held, or while a dialog or a menu is open.
+Every one has a control that does the same, which shows it: a `Kbd` in the field or the tooltip, and `aria-keyshortcuts`.
+
+`keepingFocus` and `restoreFocus` (`src/primitives/focus.ts`) are for a control that takes itself away (Clear, a filter's
+remove): focus goes to what is nearest, never to nothing.
 
 ### Config pages and forms: PageHeader, FormLayout, FormSection, FormField, FormGrid and FormActions
 
@@ -258,6 +277,12 @@ console's page down to it carries `kt-fill`
 (`tokens/base.css`), which lets one holding a filling table shrink; the rest keep their height. A short list stays
 as tall as its rows. A phone (the console puts no `kt-fill` on its page), a window under 36rem tall, and a table shown
 as cards all scroll the page as before.
+
+A table should fit before it scrolls. Its name column takes the room the others leave and is cut short (`tdName`,
+`src/compute/parts.tsx`), and a column that not everyone needs says from what width it shows with `data-from` on its head
+and its cells: `wide` (a 1440px window beside the sidebar), `page` (1280px) or `half` (a tablet). It is a container query
+on the table's own width (`src/compute/table.css`). Say what is left out in the row's tooltip or on its page, and keep a
+row's state and actions at every width.
 
 **Not for** a compute page's table (`TableFrame` has one), or a tab row (`PageTabs` scrolls its own, with no bar).
 Not `fill` on a page with more than the list on it (a sandbox's own tabs, Settings): those scroll as a page.

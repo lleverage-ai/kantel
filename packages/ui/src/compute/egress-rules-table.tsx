@@ -221,7 +221,7 @@ export function ProtectedVariablesTable({ variables, narrow = false, environment
 								<td className={`${td} w-0`}>
 									<span className="font-mono text-code text-fg">{row.name}</span>
 								</td>
-								<td className={`${td} whitespace-normal`}>
+								<td className={`${td} whitespace-normal!`}>
 									<span className={cellMono}>{row.bindings.map(destinationText).join(", ")}</span>
 								</td>
 								<td className={`${td} w-0`}>

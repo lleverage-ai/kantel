@@ -36,6 +36,7 @@ export function HostCpu({ host, live }: { host: Host; live: LiveUsage }) {
 				values={values}
 				timed={timed}
 				loading={loading}
+				tone="cpu"
 				label={
 					loading
 						? `Reading ${host.name}'s CPU`
@@ -62,7 +63,7 @@ export function HostMemory({ host, live }: { host: Host; live: LiveUsage }) {
 				values={used.map((bytes) => bytes / total)}
 				timed={timed}
 				loading={loading}
-				tone="working"
+				tone="memory"
 				label={loading ? `Reading ${host.name}'s memory` : `${host.name}'s memory over the last 2 minutes`}
 			/>
 			<span className="text-muted tabular-nums">
@@ -100,6 +101,7 @@ export function HostGraphs({ host, live, narrow = false }: { host: Host; live: L
 					{...(last === undefined ? {} : { value: `${percent(last.cpu)} of ${host.vcpus} vCPU` })}
 					values={cpu.values}
 					timed={cpu.timed}
+					tone="cpu"
 					loading={loading}
 					label={`${host.name}'s CPU over the last 10 minutes, peak ${percent(Math.max(0, ...cpu.values))}`}
 				/>
@@ -109,7 +111,7 @@ export function HostGraphs({ host, live, narrow = false }: { host: Host; live: L
 					values={memory.values}
 					max={memTotal}
 					timed={memory.timed}
-					tone="working"
+					tone="memory"
 					loading={loading}
 					label={`${host.name}'s memory over the last 10 minutes`}
 				/>
@@ -121,7 +123,7 @@ export function HostGraphs({ host, live, narrow = false }: { host: Host; live: L
 					values={disk.values}
 					max={diskTotal}
 					timed={disk.timed}
-					tone="muted"
+					tone="disk"
 					loading={loading}
 					label={`${host.name}'s disk over the last 10 minutes`}
 				/>

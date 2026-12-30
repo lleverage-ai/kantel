@@ -11,7 +11,7 @@ export type ButtonSize = "xs" | "sm" | "md" | "lg";
  * (disabled) but stays nearer full strength than a plain disabled button.
  */
 const buttonBase =
-	"inline-flex flex-none items-center justify-center gap-1.5 border [font-family:inherit] font-medium leading-none whitespace-nowrap cursor-pointer transition-colors duration-(--kt-duration-fast) disabled:cursor-default disabled:not-aria-busy:opacity-50 aria-busy:opacity-80 pointer-coarse:min-h-control-lg";
+	"inline-flex flex-none items-center justify-center gap-1.5 border [font-family:inherit] font-medium leading-none whitespace-nowrap cursor-pointer transition-colors duration-(--kt-duration-fast) disabled:cursor-default disabled:not-aria-busy:opacity-50 aria-busy:cursor-default aria-busy:opacity-80 pointer-coarse:min-h-control-lg";
 
 /** Each variant's border colour, background and text colour, and its hover (never while disabled). */
 const buttonVariants: { readonly [variant in ButtonVariant]: string } = {
@@ -88,7 +88,8 @@ export function Button({
 	type = "button",
 	className,
 	children,
-	disabled,
+	disabled = false,
+	onClick,
 	...rest
 }: ButtonProps) {
 	const extra = className?.split(/\s+/).filter((name) => name !== "") ?? [];
@@ -98,8 +99,12 @@ export function Button({
 		<button
 			type={type}
 			className={`${buttonClass(variant, size, iconOnly)}${others === "" ? "" : ` ${others}`}`}
-			disabled={disabled || busy}
+			disabled={disabled}
+			// Busy isn't `disabled`, which would drop the focus of whoever pressed it: it takes no press instead, and a
+			// submit button's press, or Enter in its form, submits nothing.
+			aria-disabled={busy || undefined}
 			aria-busy={busy || undefined}
+			onClick={busy ? (event) => event.preventDefault() : onClick}
 			{...rest}
 		>
 			{busy ? <Spinner size="sm" /> : icon}
