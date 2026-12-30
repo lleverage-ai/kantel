@@ -45,9 +45,9 @@ const PLACED = ["starting", "running", "stopping", "stopped", "paused", "moving"
 const LOSABLE_OR_LOST = ["starting", "running", "stopping", "stopped", "paused", "moving", "error", "lost"];
 
 /** The records: mostly deleted sandboxes, as a GitHub runner pool leaves them, and a few of every other kind. */
-function seed(): Record<string, Row[]> {
+function seed(count = 2_000): Record<string, Row[]> {
 	const sandboxes: Row[] = [];
-	for (let index = 0; index < 2_000; index++) {
+	for (let index = 0; index < count; index++) {
 		sandboxes.push({
 			id: `sbx_${index}`,
 			accountId: index % 3 === 0 ? "acc_b" : "acc_a",
@@ -358,7 +358,8 @@ describe("walksKind", () => {
 	});
 });
 
-describe("hot compute store reads on SQLite (node:sqlite)", () => {
+// Storing the records takes seconds on a busy machine.
+describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 }, () => {
 	it("each seek by the index that serves it, and answer as the memory store does, oldest first", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
@@ -1145,7 +1146,8 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const database = await pgliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
-		const records = seed();
+		// Only the answers are checked here, not the plans, so it needs fewer sandboxes for them to be found among.
+		const records = seed(200);
 		for (const [kind, rows] of Object.entries(records)) {
 			const collection = sqlCollection<Row>(database.driver, kind);
 			for (const row of rows) await collection.put(row);
