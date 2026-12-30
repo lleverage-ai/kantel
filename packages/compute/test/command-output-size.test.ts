@@ -225,7 +225,7 @@ describe("how much of a command's output its record keeps", () => {
 		const before = writes();
 		expect(await reader.getCommand(box.id, id)).toMatchObject({ truncated: true });
 		expect(writes()).toBe(before);
-		expect(await store.commands.get(id)).toMatchObject({ truncated: true, cut: ["stdout"] });
+		expect(await store.commands.get(id)).toMatchObject({ truncated: true, cut: { stdout: { cut: true } } });
 	});
 
 	it("writes nothing for readings no newer than what an older gateway recorded as cut", async () => {
@@ -240,6 +240,14 @@ describe("how much of a command's output its record keeps", () => {
 		expect(await store.commands.get(id)).toMatchObject({ truncated: true });
 	});
 
+	it("writes nothing for a command that has said nothing yet", async () => {
+		const { box, reader, detached, writes } = await gateways();
+		const id = await detached();
+		const before = writes();
+		await reader.getCommand(box.id, id);
+		expect(writes()).toBe(before);
+	});
+
 	it("tells a stream its backend cut by its length, though bytes of it that weren't UTF-8 were replaced", async () => {
 		const { says, box, runner, reader } = await gateways();
 		// 1 MiB of bytes, half of them replaced by three each.
@@ -251,13 +259,24 @@ describe("how much of a command's output its record keeps", () => {
 		expect(await read("stderr")).toMatchObject({ truncated: false });
 	});
 
-	it("tells a stream an older gateway cut after this one had named the other", async () => {
+	it("doesn't take a stream that is whole at the limit for cut when the other is", async () => {
+		const { says, box, runner, reader } = await gateways();
+		says.result = { exitCode: 0, stdout: "x".repeat(MiB), stderr: "\u001b".repeat(700_000), timedOut: false };
+		const { id } = await runner.runCommand(box.id, { command: "noisy" });
+		const read = (stream: "stdout" | "stderr") => reader.readCommandOutput(box.id, id, { stream, length: 1 });
+		expect([(await read("stdout")).truncated, (await read("stderr")).truncated]).toEqual([false, true]);
+	});
+
+	it.each([
+		["characters", "e".repeat(MiB)],
+		["bytes", `${"漢".repeat(Math.floor(MiB / 3))}`],
+	])("tells a stream an older gateway cut by its %s after this one had named the other", async (_name, stderr) => {
 		const { store, says, box, reader, detached } = await gateways();
 		const id = await detached();
 		says.stdout = "x".repeat(MiB + 1);
 		await reader.getCommand(box.id, id);
-		await store.commands.update(id, (command) => ({ ...command, state: "exited", stderr: "e".repeat(MiB) }));
-		const read = await reader.readCommandOutput(box.id, id, { stream: "stderr", length: 1 });
+		await store.commands.update(id, (command) => ({ ...command, state: "exited", stderr }));
+		const read = await reader.readCommandOutput(box.id, id, { stream: "stderr", length: 1, encoding: "base64" });
 		expect(read).toMatchObject({ truncated: true });
 	});
 
