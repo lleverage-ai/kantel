@@ -1095,7 +1095,7 @@ func (h *Host) Call(ctx context.Context, method string, params json.RawMessage, 
 		if err != nil {
 			return nil, err
 		}
-		return h.commandStatus(ctx, p)
+		return h.commandStatus(ctx, p, onEvent)
 	case proto.MethodExecKill:
 		p, err := decode[proto.ExecRef](params)
 		if err != nil {

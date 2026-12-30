@@ -4545,13 +4545,17 @@ func (m *Manager) StartCommand(ctx context.Context, p proto.ExecParams) (int, er
 }
 
 // CommandStatus is a command the guest keeps by its ID, waiting up to wait for it to end. One the guest doesn't know
-// (or a guest from before) is not_found.
-func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration) (proto.ExecStatus, error) {
+// (or a guest from before) is not_found. more, where given, is told how much output there is as it waits.
+func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration, more func(stdout, stderr int64)) (proto.ExecStatus, error) {
 	client, err := m.running(sandboxID)
 	if err != nil {
 		return proto.ExecStatus{}, err
 	}
-	status, err := client.CommandStatus(ctx, commandID, wait)
+	var tell func(guest.ExecMore)
+	if more != nil {
+		tell = func(m guest.ExecMore) { more(m.Stdout, m.Stderr) }
+	}
+	status, err := client.WatchCommand(ctx, commandID, wait, tell)
 	if err != nil {
 		if guest.IsUnknownRoute(err) {
 			return proto.ExecStatus{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no command %s in sandbox %s", commandID, sandboxID)}

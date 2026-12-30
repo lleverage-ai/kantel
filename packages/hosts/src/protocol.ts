@@ -750,7 +750,16 @@ export interface HostExecRef {
 	readonly commandId: string;
 	/** For a get: hold the answer up to this long (at most `HOST_EXEC_MAX_WAIT_MS`) for a running command to end. */
 	readonly waitMs?: number;
+	/**
+	 * For a get that waits: the call is told how much output there is (`HOST_EVENT_EXEC_MORE`), at once and then as more
+	 * comes, once a second at most. A host or sandbox that can't say (an isolate, a guest agent from before) tells it
+	 * nothing, which is how Kantel knows.
+	 */
+	readonly tell?: boolean;
 }
+
+/** The event of a `sandbox.exec.get`'s call with `tell`: `HostEvent.stdoutBytes` and `stderrBytes`, never the output. */
+export const HOST_EVENT_EXEC_MORE = "exec.more";
 
 /** `sandbox.exec.output`'s params: at most `length` bytes (at most `HOST_EXEC_OUTPUT_MAX_READ`) of a stream from `offset`. */
 export interface HostExecOutputParams {
@@ -1694,6 +1703,9 @@ export interface HostEvent {
 	/** Base64, for `exec.output`. */
 	readonly stdout?: string;
 	readonly stderr?: string;
+	/** For `HOST_EVENT_EXEC_MORE`: how much of each stream there is to read now; absent, none. */
+	readonly stdoutBytes?: number;
+	readonly stderrBytes?: number;
 	readonly at: number;
 	/** For `egress`: a batch, at most 100 records or 2 seconds' worth. */
 	readonly egress?: readonly HostEgressRecord[];

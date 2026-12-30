@@ -77,6 +77,8 @@ type runnerTier struct {
 	soFar proto.ExecStatus
 	// asked counts status asks.
 	asked int
+	// says is how often a wait is told there is more, however often that is.
+	says int
 }
 
 func (r *runnerTier) StartCommand(_ context.Context, p proto.ExecParams) (int, error) {
@@ -99,7 +101,12 @@ func (r *runnerTier) StartCommand(_ context.Context, p proto.ExecParams) (int, e
 	return 42, nil
 }
 
-func (r *runnerTier) CommandStatus(_ context.Context, _, id string, _ time.Duration) (proto.ExecStatus, error) {
+func (r *runnerTier) CommandStatus(ctx context.Context, _, id string, _ time.Duration, more func(stdout, stderr int64)) (proto.ExecStatus, error) {
+	for i := range r.says {
+		if more != nil && ctx.Err() == nil {
+			more(int64(i+1), 0)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked++
@@ -716,4 +723,57 @@ func TestCommandOutputIsReadFromASandboxThatKeepsIt(t *testing.T) {
 func isCode(err error, code string) bool {
 	var pe *proto.Error
 	return errors.As(err, &pe) && pe.Code == code
+}
+
+// A get that asks is told how much output there is without any of it, and a sandbox that says so as fast as it can has
+// it passed on no more often than proto.ExecMoreEvery.
+func TestAGetIsToldOfOutputNoMoreOftenThanItMay(t *testing.T) {
+	r := &runnerTier{heldTier: newHeldTier(), says: 1000}
+	h := newLifecycleHost(t, newLifecycleTier())
+	h.tiers = map[string]Tier{microvm.Tier: r}
+	var told []proto.Event
+	get := func(p proto.ExecRef) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), proto.ExecMoreEvery*5/2)
+		defer cancel()
+		p.SandboxID, p.CommandID = "sbx_1", "cmd_a"
+		raw, _ := json.Marshal(p)
+		if _, err := h.Call(ctx, proto.MethodExecGet, raw, func(e proto.Event) { told = append(told, e) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get(proto.ExecRef{WaitMs: 1000})
+	get(proto.ExecRef{Tell: true})
+	if len(told) != 0 {
+		t.Fatalf("told without asking, or waiting: %+v", told)
+	}
+	get(proto.ExecRef{WaitMs: 1000, Tell: true})
+	if len(told) == 0 || len(told) > 3 {
+		t.Fatalf("told %d times in %v", len(told), proto.ExecMoreEvery*5/2)
+	}
+	if e := told[0]; e.Kind != proto.EventExecMore || e.StdoutBytes != 1 || e.Stdout != "" {
+		t.Fatalf("told %+v", e)
+	}
+}
+
+// A get that comes while its command is still starting waits on once it has, and is told of its output: an answer as the
+// start settles would leave Kantel to look for it.
+func TestAGetThatComesAsItsCommandStartsIsToldOfItsOutput(t *testing.T) {
+	r := &runnerTier{heldTier: newHeldTier(), says: 1, hold: make(chan struct{}), holding: make(chan struct{})}
+	h := newLifecycleHost(t, newLifecycleTier())
+	h.tiers = map[string]Tier{microvm.Tier: r}
+	go func() {
+		raw, _ := json.Marshal(proto.ExecParams{SandboxID: "sbx_1", CommandID: "cmd_a", Command: "true", Detached: true})
+		_, _ = h.Call(context.Background(), proto.MethodExec, raw, nil)
+	}()
+	<-r.holding
+	time.AfterFunc(50*time.Millisecond, func() { close(r.hold) })
+	told := 0
+	raw, _ := json.Marshal(proto.ExecRef{SandboxID: "sbx_1", CommandID: "cmd_a", WaitMs: 5000, Tell: true})
+	if _, err := h.Call(context.Background(), proto.MethodExecGet, raw, func(proto.Event) { told++ }); err != nil {
+		t.Fatal(err)
+	}
+	if told != 1 {
+		t.Fatalf("told %d times", told)
+	}
 }

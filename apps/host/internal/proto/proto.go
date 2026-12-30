@@ -12,6 +12,7 @@ package proto
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // ProtocolVersion is bumped on any incompatible change; Kantel refuses a host whose version it doesn't speak.
@@ -1789,7 +1790,18 @@ type ExecRef struct {
 	SandboxID string `json:"sandboxId"`
 	CommandID string `json:"commandId"`
 	WaitMs    int64  `json:"waitMs,omitempty"`
+	// Tell, on a get that waits, has the call told how much output there is (EventExecMore): at once, and then as more
+	// comes, no more often than each ExecMoreEvery. A sandbox that can't say (an isolate, a guest agent from before) has
+	// it told nothing, which is how Kantel knows.
+	Tell bool `json:"tell,omitempty"`
 }
+
+// EventExecMore is the event of a sandbox.exec.get's call (ExecRef.Tell): StdoutBytes and StderrBytes, never the output.
+const EventExecMore = "exec.more"
+
+// ExecMoreEvery is how often at most a waiting call is told there is more output: the first at once, and a command that
+// writes all the time no more often than Kantel looked at it before it was told.
+const ExecMoreEvery = time.Second
 
 // ExecOutputParams is sandbox.exec.output's (FeatureExecOutput): at most Length bytes (at most ExecOutputMaxRead) of a
 // command's Stream (ExecStdout or ExecStderr) from Offset, as its sandbox keeps it.
@@ -2049,7 +2061,10 @@ type Event struct {
 	// Stdout/Stderr (base64) and Exit, for "exec.output" events.
 	Stdout string `json:"stdout,omitempty"`
 	Stderr string `json:"stderr,omitempty"`
-	At     int64  `json:"at"`
+	// For EventExecMore: how much of each stream there is to read now.
+	StdoutBytes int64 `json:"stdoutBytes,omitempty"`
+	StderrBytes int64 `json:"stderrBytes,omitempty"`
+	At          int64 `json:"at"`
 	// Egress, for "egress" events: the proxy's decisions, at most 100 to an event.
 	Egress []EgressRecord `json:"egress,omitempty"`
 	// Signing, for "signing" events: the host's Git signing decisions (FeatureGitSigning), at most 100 to an event.

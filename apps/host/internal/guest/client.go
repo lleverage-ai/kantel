@@ -581,13 +581,39 @@ func (c *Client) StartCommand(ctx context.Context, req ExecRequest) (ExecResult,
 // CommandStatus is a command's state by its ID (GET /exec/{id}), waiting up to wait for a running one to end. A
 // command the guest doesn't know is IsNotFound.
 func (c *Client) CommandStatus(ctx context.Context, id string, wait time.Duration) (ExecStatus, error) {
-	var out ExecStatus
+	return c.WatchCommand(ctx, id, wait, nil)
+}
+
+// WatchCommand is CommandStatus with more, where it is given, told how much output there is as it waits. An agent from
+// before it could tells nothing, and answers as ever.
+func (c *Client) WatchCommand(ctx context.Context, id string, wait time.Duration, more func(ExecMore)) (ExecStatus, error) {
 	path := "/exec/" + url.PathEscape(id)
 	if wait > 0 {
 		path += "?waitMs=" + strconv.FormatInt(wait.Milliseconds(), 10)
+		if more != nil {
+			path += "&tell=1"
+		}
 	}
-	_, err := c.do(ctx, http.MethodGet, path, nil, &out)
-	return out, err
+	res, err := c.do(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return ExecStatus{}, err
+	}
+	defer res.Body.Close()
+	for lines := json.NewDecoder(res.Body); ; {
+		var line struct {
+			ExecStatus
+			More *ExecMore `json:"more"`
+		}
+		if err := lines.Decode(&line); err != nil {
+			return ExecStatus{}, err
+		}
+		if line.More == nil {
+			return line.ExecStatus, nil
+		}
+		if more != nil {
+			more(*line.More)
+		}
+	}
 }
 
 // CommandOutput reads a part of a command's kept output (GET /exec/{id}/output): at most length bytes (at most

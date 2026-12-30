@@ -70,12 +70,14 @@ import {
 	FILE_STREAM_ACK_BYTES,
 	FILE_STREAM_FRAME_MAX_BYTES,
 	FILE_STREAM_WINDOW_BYTES,
+	HOST_EVENT_EXEC_MORE,
 	HOST_EXEC_OUTPUT_MAX_READ,
 	HOST_FEATURES,
 	HOST_WRITE_FILE_MAX_BYTES,
 	type HostDiskUsage,
 	type HostEgress,
 	type HostEnvParams,
+	type HostEvent,
 	type HostExecOutput,
 	type HostExecOutputParams,
 	type HostExecParams,
@@ -583,10 +585,18 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 	const httpBase = options.publicUrl.replace(/\/+$/, "");
 	const wsBase = httpBase.replace(/^http/, "ws");
 
-	const call = <T>(sandboxId: string, method: string, params: object = {}, signal?: AbortSignal, timeoutMs?: number) =>
+	const call = <T>(
+		sandboxId: string,
+		method: string,
+		params: object = {},
+		signal?: AbortSignal,
+		timeoutMs?: number,
+		onEvent?: (event: HostEvent) => void,
+	) =>
 		hosts.sandboxes.call<T>(sandboxId, method, params, {
 			...(signal === undefined ? {} : { signal }),
 			...(timeoutMs === undefined ? {} : { timeoutMs }),
+			...(onEvent === undefined ? {} : { onEvent }),
 		});
 
 	async function tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }> {
@@ -769,10 +779,11 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		params: HostExecRef | HostExecOutputParams,
 		signal?: AbortSignal,
 		timeoutMs?: number,
+		onEvent?: (event: HostEvent) => void,
 	): Promise<T> {
 		const asked = await placedOn(sandboxId);
 		try {
-			return await call<T>(sandboxId, method, params, signal, timeoutMs);
+			return await call<T>(sandboxId, method, params, signal, timeoutMs, onEvent);
 		} catch (error) {
 			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId)) !== asked) {
 				throw new KantelError("unavailable", `${error.message}; the sandbox moved to another host meanwhile`);
@@ -1817,12 +1828,20 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				throw new KantelError("not_supported", "This sandbox's host keeps no command results");
 			}
 			const waitMs = how?.waitMs;
+			const onOutput = how?.onOutput;
 			const status = await callForCommand<HostExecStatus>(
 				sandboxId,
 				HostMethods.execGet,
-				{ commandId, ...(waitMs === undefined ? {} : { waitMs }) },
+				{ commandId, ...(waitMs === undefined ? {} : { waitMs }), ...(onOutput === undefined ? {} : { tell: true }) },
 				how?.signal,
 				waitMs === undefined ? undefined : waitMs + 15_000,
+				onOutput === undefined
+					? undefined
+					: ({ kind, stdoutBytes: stdout = 0, stderrBytes: stderr = 0 }) => {
+							if (kind !== HOST_EVENT_EXEC_MORE || !Number.isSafeInteger(stdout) || !Number.isSafeInteger(stderr))
+								return;
+							onOutput({ stdout, stderr });
+						},
 			);
 			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
 			// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
