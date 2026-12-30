@@ -132,6 +132,9 @@ export const CallerFeatures = Type.Object(
 		images: Type.Optional(
 			Type.Boolean({ description: "Whether base image patching (`/v1/admin/hosts/images`) is on." }),
 		),
+		githubRunners: Type.Optional(
+			Type.Boolean({ description: "Whether GitHub Actions runners (`/v1/github-runners`) are on." }),
+		),
 	},
 	{
 		title: "CallerFeatures",
@@ -5548,7 +5551,10 @@ export const GithubRunners = Type.Object(
 		installationId: Type.Optional(
 			Type.Integer({ description: "The App's installation, as the first webhook from it named it." }),
 		),
-		lastWebhookAt: Type.Optional(Timestamp),
+		lastWebhookAt: Type.Optional({
+			...Timestamp,
+			description: "When a webhook with the right signature last came, to the minute.",
+		}),
 		lastError: Type.Optional(
 			Type.Object(
 				{ at: Timestamp, message: Type.String() },
@@ -5560,6 +5566,7 @@ export const GithubRunners = Type.Object(
 				Type.Object(
 					{
 						label: Type.String(),
+						poolId: Type.Optional(Type.String({ description: "The pool whose hosts its runners are made on." })),
 						queued: Type.Integer({ description: "Jobs waiting for a runner." }),
 						starting: Type.Integer({ description: "Runners being made or booting." }),
 						idle: Type.Integer({ description: "Runners up and waiting for GitHub to give them a job." }),
@@ -5649,6 +5656,84 @@ export const GithubRunnersWithSecret = Type.Object(
 	{ title: "GithubRunnersWithSecret" },
 );
 
+export const GithubRunnersCheck = Type.Object(
+	{
+		problems: Type.Array(Type.String(), {
+			description: "What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found.",
+		}),
+		installUrl: Type.Optional(Type.String({ description: "Where to install the App, when it isn't on `owner`." })),
+		runnerGroups: Type.Optional(
+			Type.Array(
+				Type.Object(
+					{
+						id: Type.Integer(),
+						name: Type.String(),
+						publicRepositories: Type.Boolean({ description: "Whether public repositories may use it." }),
+					},
+					{ title: "GithubRunnerGroup" },
+				),
+				{ description: "The organization's runner groups, once the App is installed there." },
+			),
+		),
+	},
+	{ title: "GithubRunnersCheck" },
+);
+
+const { label: _label, ...runnerKindSettings } = runnerKindFields;
+
+export const PutGithubRunnerKindBody = Type.Object(
+	{
+		pool: Type.Optional(
+			Type.String({
+				description:
+					"The account's pool to make its runners on, by ID or name. Absent: the pool it is in; for a new kind, the " +
+					"pool its sticky disks are in, else the one pool whose hosts `hostLabels` select, else the default pool.",
+			}),
+		),
+		...runnerKindSettings,
+	},
+	{ title: "PutGithubRunnerKindBody" },
+);
+
+export const GithubRunnerKindPath = Type.Object(
+	{ githubRunnersId: id("The runner integration's ID."), label: RunnerLabel },
+	{ title: "GithubRunnerKindPath" },
+);
+
+export const StartGithubAppBody = Type.Object(
+	{
+		account: accountQuery,
+		owner: Type.Optional(
+			Type.String({
+				pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,99}$",
+				description:
+					"The GitHub organization to make the App on, whose runners join its default runner group. Absent: the " +
+					"person's own GitHub account, with runners on each job's repository.",
+			}),
+		),
+	},
+	{ title: "StartGithubAppBody" },
+);
+
+export const GithubAppForm = Type.Object(
+	{
+		url: Type.String({ description: "GitHub's page to post the form to, from the person's browser." }),
+		manifest: Type.String({ description: "The form's one field, `manifest`: the App to make, as JSON." }),
+	},
+	{ title: "GithubAppForm" },
+);
+
+export const FinishGithubAppBody = Type.Object(
+	{
+		code: Type.String({
+			pattern: "^[A-Za-z0-9_-]{1,200}$",
+			description: "The `code` GitHub sent the browser back with.",
+		}),
+		state: Type.String({ minLength: 1, maxLength: 4096, description: "The `state` it sent back with it." }),
+	},
+	{ title: "FinishGithubAppBody" },
+);
+
 export const GithubRunnerJobState = Type.Union(
 	[Type.Literal("queued"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("ignored")],
 	{
@@ -5689,6 +5774,7 @@ export type GithubRunnersScope = Static<typeof GithubRunnersScope>;
 export type CreateGithubRunnersBody = Static<typeof CreateGithubRunnersBody>;
 export type UpdateGithubRunnersBody = Static<typeof UpdateGithubRunnersBody>;
 export type GithubRunnerJob = Static<typeof GithubRunnerJob>;
+export type GithubRunnersCheck = Static<typeof GithubRunnersCheck>;
 export type GithubRunnerJobState = Static<typeof GithubRunnerJobState>;
 
 // Sticky disks: an account's named, versioned disks, cloned into microVMs and kept warm between them.

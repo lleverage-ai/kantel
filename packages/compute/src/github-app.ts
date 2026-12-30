@@ -70,7 +70,27 @@ export interface FailedDelivery {
 	readonly deliveredAt: number;
 }
 
+/** An App as GitHub has it registered: its page, what it may do, what it hears of, and where it sends that. */
+export interface AppRegistration {
+	readonly url: string;
+	readonly permissions: { readonly [permission: string]: string };
+	readonly events: readonly string[];
+	readonly hook?: { readonly url: string; readonly contentType: string };
+}
+
+export interface RunnerGroup {
+	readonly id: number;
+	readonly name: string;
+	/** Whether public repositories may use its runners. */
+	readonly publicRepositories: boolean;
+}
+
 export interface GithubApp {
+	registration(): Promise<AppRegistration>;
+	/** The App's latest webhook delivery at or after `since`; `statusCode` is 0 when nothing answered. */
+	lastDelivery(since: number): Promise<{ readonly statusCode: number; readonly status: string } | undefined>;
+	/** An organization's runner groups. */
+	runnerGroups(installationId: number, org: string): Promise<RunnerGroup[]>;
 	/** Registers a just-in-time runner that takes one job with every one of `labels`, and answers its configuration. */
 	generateJitConfig(
 		installationId: number,
@@ -246,6 +266,56 @@ export interface GithubAppOptions extends GithubAppCredentials {
 	readonly apiUrl?: string;
 }
 
+/** An App made from a manifest: what it signs with and is signed to, given once. */
+export interface ManifestApp {
+	readonly appId: number;
+	readonly owner: string;
+	readonly privateKey: string;
+	readonly webhookSecret: string;
+}
+
+/**
+ * The App GitHub made from a manifest, for the `code` it sent the browser back with. The code works once, within the
+ * hour, and needs no sign-in: whoever has it gets the App's key, so it is in no error.
+ */
+export async function convertManifest(
+	code: string,
+	options: { readonly fetch?: typeof fetch; readonly apiUrl?: string } = {},
+): Promise<ManifestApp> {
+	const send = options.fetch ?? ((input, init) => fetch(input, init));
+	const response = await send(`${options.apiUrl ?? GITHUB_API}/app-manifests/${encodeURIComponent(code)}/conversions`, {
+		method: "POST",
+		headers: {
+			accept: "application/vnd.github+json",
+			"x-github-api-version": API_VERSION,
+			"user-agent": "kantel-github-runners",
+		},
+		signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+	});
+	if (response.status === 404) {
+		throw new KantelError(
+			"invalid",
+			"GitHub no longer has the new App's details: they are given once, within the hour",
+		);
+	}
+	if (!response.ok) throw await githubError(response, "the new App's details");
+	const body = (await response.json()) as {
+		id?: unknown;
+		pem?: unknown;
+		webhook_secret?: unknown;
+		owner?: { login?: unknown };
+	};
+	if (
+		typeof body.id !== "number" ||
+		typeof body.pem !== "string" ||
+		typeof body.webhook_secret !== "string" ||
+		typeof body.owner?.login !== "string"
+	) {
+		throw new KantelError("unavailable", "GitHub answered without the new App's key, webhook secret or owner");
+	}
+	return { appId: body.id, owner: body.owner.login, privateKey: body.pem, webhookSecret: body.webhook_secret };
+}
+
 /** A GitHub App's calls, with its installation tokens cached until shortly before they expire. */
 export function createGithubApp(options: GithubAppOptions): GithubApp {
 	const send = options.fetch ?? ((input, init) => fetch(input, init));
@@ -389,7 +459,63 @@ export function createGithubApp(options: GithubAppOptions): GithubApp {
 			? `/orgs/${encodeURIComponent(scope.org)}/actions/runners`
 			: `/repos/${scope.repository.split("/").map(encodeURIComponent).join("/")}/actions/runners`;
 
+	/** A read as the App itself, rather than one of its installations; undefined for a 404. */
+	async function readAsApp(path: string, what: string): Promise<unknown> {
+		key ??= importAppKey(options.privateKey);
+		const jwt = await appJwt(options.appId, await key, now());
+		const response = await doFetch(`${api}${path}`, { headers: headers(jwt) });
+		if (response.status === 404) return undefined;
+		if (!response.ok) throw await githubError(response, what);
+		return response.json();
+	}
+
 	return {
+		async registration() {
+			const [registered, hook] = await Promise.all([
+				readAsApp("/app", "the App") as Promise<
+					{ html_url?: unknown; permissions?: { [name: string]: string }; events?: string[] } | undefined
+				>,
+				readAsApp("/app/hook/config", "the App's webhook") as Promise<
+					{ url?: unknown; content_type?: unknown } | undefined
+				>,
+			]);
+			if (typeof registered?.html_url !== "string") throw new KantelError("invalid", "GitHub has no such App");
+			return {
+				url: registered.html_url,
+				permissions: registered.permissions ?? {},
+				events: registered.events ?? [],
+				...(typeof hook?.url === "string" && hook.url !== ""
+					? { hook: { url: hook.url, contentType: String(hook.content_type) } }
+					: {}),
+			};
+		},
+		async lastDelivery(since) {
+			// Newest first.
+			const deliveries = (await readAsApp("/app/hook/deliveries?per_page=1", "the App's webhook deliveries")) as
+				| { delivered_at?: unknown; status_code?: unknown; status?: unknown }[]
+				| undefined;
+			const last = deliveries?.[0];
+			if (last === undefined || !(Date.parse(String(last.delivered_at)) >= since)) return undefined;
+			return {
+				statusCode: typeof last.status_code === "number" ? last.status_code : 0,
+				status: typeof last.status === "string" ? last.status : "no answer",
+			};
+		},
+		async runnerGroups(installationId, org) {
+			const token = await installationToken(installationId);
+			const response = await doFetch(`${api}/orgs/${encodeURIComponent(org)}/actions/runner-groups?per_page=100`, {
+				headers: headers(token),
+			});
+			if (!response.ok) throw await githubError(response, "the runner groups");
+			const body = (await response.json()) as {
+				runner_groups?: { id: number; name: string; allows_public_repositories?: boolean }[];
+			};
+			return (body.runner_groups ?? []).map((group) => ({
+				id: group.id,
+				name: group.name,
+				publicRepositories: group.allows_public_repositories === true,
+			}));
+		},
 		async generateJitConfig(installationId, scope, runner) {
 			const token = await installationToken(installationId);
 			const response = await doFetch(`${api}${runnersPath(scope)}/generate-jitconfig`, {

@@ -133,7 +133,8 @@ import {
 } from "./environment-resolution.ts";
 import { createCommandFollows } from "./follow.ts";
 import { normaliseAllowedEmails, parseGitSigningKey } from "./git-signing.ts";
-import { createGithubApp, type GithubApp, importAppKey } from "./github-app.ts";
+import { convertManifest, createGithubApp, type GithubApp, importAppKey } from "./github-app.ts";
+import { openManifestState, startManifest } from "./github-manifest.ts";
 import {
 	createGithubRunners,
 	IDLE_TICK_MS,
@@ -1370,6 +1371,8 @@ const GITHUB_RUNNER_SCOPES: readonly computeSchema.ApiKeyScope[] = [
 const GITHUB_RUNNER_COMMIT_SCOPE: computeSchema.ApiKeyScope = "snapshots:write";
 /** The most runner kinds an integration has, across its pools: as many as its `pools` take. */
 const MAX_RUNNER_KINDS = 20;
+/** The runner group every GitHub organization starts with. Which its runners join can be changed once it is connected. */
+const DEFAULT_RUNNER_GROUP = 1;
 /** Runner pools as the integration's `pools` take them: never with a pool, which those don't say. */
 const unpooled = (pools: readonly RunnerPool[]): RunnerPool[] => pools.map(({ poolId: _pool, ...pool }) => pool);
 /** Whether one of `pools` commits its runners' copies of its sticky disks. */
@@ -2809,6 +2812,65 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			}
 		}
+	}
+	/** Makes an integration of a GitHub App, and the API key its runners act through. */
+	async function connectGithub(
+		principal: Principal,
+		acting: Awaited<ReturnType<typeof actingAccount>>,
+		id: string,
+		app: Pick<StoredGithubRunners, "name" | "appId" | "owner" | "scope" | "pools"> & {
+			readonly runnerGroupId?: number;
+			readonly repositories?: readonly string[];
+			readonly privateKey: string;
+			/** The one its App has already; absent, a new one. */
+			readonly webhookSecret?: string;
+		},
+	): Promise<{ readonly record: StoredGithubRunners; readonly webhookSecret: string }> {
+		// Its key acts for runners with what a create, a command and a delete need, and a commit where a pool commits,
+		// and no more.
+		const scopes = githubRunnerScopes(app.pools);
+		requireGrantable(principal, scopes);
+		const sealed = await githubRunners.seal(id, app.privateKey, app.webhookSecret);
+		const { prefix, hash } = await newApiKeySecret();
+		const t = now();
+		const key: StoredApiKey = {
+			id: randomId("key"),
+			accountId: acting.account.id,
+			name: `GitHub runners: ${app.name}`.slice(0, 100),
+			prefix,
+			scopes,
+			sandboxIds: undefined,
+			createdBy: actorOf(principal),
+			createdAt: t,
+			expiresAt: undefined,
+			// Its secret is never shown: only the broker acts as it, by its ID.
+			secretHash: hash,
+			ownerUserId: principal.userId,
+			...boundTo(acting),
+		};
+		await store.apiKeys.put(key);
+		await holdKey(key);
+		const record: StoredGithubRunners = {
+			id,
+			accountId: acting.account.id,
+			name: app.name,
+			appId: app.appId,
+			owner: app.owner,
+			scope: app.scope,
+			...(app.runnerGroupId === undefined ? {} : { runnerGroupId: app.runnerGroupId }),
+			...(app.repositories === undefined ? {} : { repositories: [...app.repositories] }),
+			pools: app.pools,
+			enabled: true,
+			keyId: key.id,
+			privateKey: sealed.privateKey,
+			webhookSecret: sealed.webhookSecret,
+			createdAt: t,
+			updatedAt: t,
+		};
+		await store.githubRunners.put(record);
+		// Arm the idle tick so reconcile and cleanup run even if the first webhooks are missed or unmatched.
+		await wake(t + IDLE_TICK_MS);
+		return { record, webhookSecret: sealed.secret };
 	}
 	/** Forgets an account's GitHub runner records: its sandboxes and keys go with it. */
 	const forgetGithubRunners = (accountId: string): Promise<void> => githubRunners.forgetAccount(accountId);
@@ -11481,6 +11543,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
 				templates: templates.enabled,
 				images: options.baseImages !== undefined,
+				githubRunners: runnerSettings !== undefined,
 			};
 			if (principal.kind === "key") {
 				const key = await store.apiKeys.get(principal.keyId);
@@ -14871,59 +14934,24 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// Its kinds, each in a pool: where its sticky disks are, else where its host labels select (`kindPool`).
 			const kinds = await placedKinds(account.id, await mayShare(principal), unpooled(body.pools ?? []), [], body.name);
 			await checkPools(account.id, kinds);
-			// Its key acts for runners with what a create, a command and a delete need, and a commit where a pool commits,
-			// and no more.
-			const scopes = githubRunnerScopes(kinds);
-			requireGrantable(principal, scopes);
+			requireGrantable(principal, githubRunnerScopes(kinds));
 			return once(
 				principal,
 				"createGithubRunners",
 				{ body, idempotencyKey },
 				async () => {
-					const id = newGithubRunnersId();
-					const sealed = await githubRunners.seal(id, body.privateKey);
-					const { prefix, hash } = await newApiKeySecret();
-					const t = now();
-					const key: StoredApiKey = {
-						id: randomId("key"),
-						accountId: account.id,
-						name: `GitHub runners: ${body.name}`.slice(0, 100),
-						prefix,
-						scopes,
-						sandboxIds: undefined,
-						createdBy: actorOf(principal),
-						createdAt: t,
-						expiresAt: undefined,
-						// Its secret is never shown: only the broker acts as it, by its ID.
-						secretHash: hash,
-						ownerUserId: principal.userId,
-						...boundTo(acting),
-					};
-					await store.apiKeys.put(key);
-					await holdKey(key);
-					const record: StoredGithubRunners = {
-						id,
-						accountId: account.id,
-						name: body.name,
-						appId: body.appId,
-						owner: body.owner,
+					const connected = await connectGithub(principal, acting, newGithubRunnersId(), {
+						...body,
 						scope,
-						...(body.runnerGroupId === undefined ? {} : { runnerGroupId: body.runnerGroupId }),
-						...(body.repositories === undefined ? {} : { repositories: [...body.repositories] }),
 						pools: kinds,
-						enabled: true,
-						keyId: key.id,
-						privateKey: sealed.privateKey,
-						webhookSecret: sealed.webhookSecret,
-						createdAt: t,
-						updatedAt: t,
-					};
-					await store.githubRunners.put(record);
-					// Arm the idle tick so reconcile and cleanup run even if the first webhooks are missed or unmatched.
-					await wake(t + IDLE_TICK_MS);
+					});
 					return {
-						githubRunners: await githubRunners.view(record, await githubWebhookUrl(request, id), true),
-						webhookSecret: sealed.secret,
+						githubRunners: await githubRunners.view(
+							connected.record,
+							await githubWebhookUrl(request, connected.record.id),
+							true,
+						),
+						webhookSecret: connected.webhookSecret,
 					};
 				},
 				{ secret: true },
@@ -15003,6 +15031,92 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const key = await store.apiKeys.get(record.keyId);
 			if (key !== undefined && key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
 			await githubRunners.retire(record.id);
+			return undefined;
+		},
+
+		startGithubApp: async (principal, { body }, request) => {
+			requireGithubRunners();
+			const { account, role } = await actingAccount(store, principal, body.account);
+			requireScope(principal, "account:admin", role);
+			const id = newGithubRunnersId();
+			return startManifest(
+				requireSealer(),
+				{
+					id,
+					accountId: account.id,
+					userId: principal.userId,
+					...(body.owner === undefined ? {} : { owner: body.owner }),
+					webhookUrl: await githubWebhookUrl(request, id),
+					pageUrl: `${(await publicUrlView(request)).publicUrl}/runners`,
+				},
+				now(),
+			);
+		},
+
+		finishGithubApp: async (principal, { body }, request) => {
+			requireGithubRunners();
+			const started = await openManifestState(requireSealer(), body.state, principal.userId, now());
+			const acting = await actingAccount(store, principal, started.accountId);
+			requireScope(principal, "account:admin", acting.role);
+			// GitHub answers a code once, so all that could refuse the call has to come first.
+			requireGrantable(principal, githubRunnerScopes([]));
+			const made = await store.githubRunners.get(started.id);
+			if (made !== undefined) throw new KantelError("conflict", "This GitHub App is already connected");
+			const app = await convertManifest(body.code, runnerSettings?.fetch === undefined ? {} : runnerSettings);
+			const { record } = await connectGithub(principal, acting, started.id, {
+				...app,
+				name: app.owner,
+				scope: started.scope,
+				...(started.scope === "organization" ? { runnerGroupId: DEFAULT_RUNNER_GROUP } : {}),
+				pools: [],
+			});
+			return githubRunners.view(record, await githubWebhookUrl(request, record.id), true);
+		},
+
+		checkGithubRunners: async (principal, { params }, request) => {
+			const record = await githubRunnersFor(principal, params.githubRunnersId);
+			return githubRunners.check(record, await githubWebhookUrl(request, record.id));
+		},
+
+		putGithubRunnerKind: async (principal, { params, body }, request) => {
+			const record = await placeRunnerKinds(await githubRunnersFor(principal, params.githubRunnersId));
+			const { pool, ...settings } = body;
+			const key = await store.apiKeys.get(record.keyId);
+			const asked: RunnerPool = {
+				label: params.label,
+				...settings,
+				...(pool === undefined ? {} : { poolId: (await pools.poolIn(record.accountId, pool)).id }),
+			};
+			const shared = key === undefined || (await mayShare(keyPrincipal(key)));
+			const placed = await placedKinds(record.accountId, shared, [asked], record.pools, record.id);
+			await checkPools(record.accountId, placed);
+			if (poolsCommit(placed)) await grantRunnerCommits(principal, record.keyId);
+			const updated = await store.githubRunners.update(record.id, (current) => {
+				if (current.retiringAt !== undefined) return undefined;
+				const known = current.pools.some((kind) => kind.label === params.label);
+				if (!known && current.pools.length >= MAX_RUNNER_KINDS) {
+					throw new KantelError("invalid", `${current.name} has ${MAX_RUNNER_KINDS} runner kinds, the most it may`);
+				}
+				// In its place, so the list keeps its order.
+				const kinds = known
+					? current.pools.flatMap((kind) => (kind.label === params.label ? placed : [kind]))
+					: [...current.pools, ...placed];
+				return { ...current, pools: kinds, updatedAt: now() };
+			});
+			if (updated === undefined) throw new KantelError("not_found", "No such GitHub runner integration");
+			return githubRunners.view(updated, await githubWebhookUrl(request, updated.id), true);
+		},
+
+		deleteGithubRunnerKind: async (principal, { params }) => {
+			const record = await githubRunnersFor(principal, params.githubRunnersId);
+			if (!record.pools.some((kind) => kind.label === params.label)) {
+				throw new KantelError("not_found", `No runner kind ${params.label}`);
+			}
+			await store.githubRunners.update(record.id, (current) => ({
+				...current,
+				pools: current.pools.filter((kind) => kind.label !== params.label),
+				updatedAt: now(),
+			}));
 			return undefined;
 		},
 

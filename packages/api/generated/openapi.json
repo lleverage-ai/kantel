@@ -10815,6 +10815,166 @@
 				}
 			}
 		},
+		"/github-runners/app": {
+			"post": {
+				"operationId": "startGithubApp",
+				"summary": "Start making a GitHub App for runners",
+				"description": "Answers the form that makes the App on GitHub, with its webhook, permissions and events filled in (GitHub's App manifest flow). GitHub then sends the browser to the console's Runners page with a `code` and the `state`, for `finishGithubApp` within the hour. Nothing is kept until then. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/StartGithubAppBody"
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "The form.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/GithubAppForm"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
+		"/github-runners/app/finish": {
+			"post": {
+				"operationId": "finishGithubApp",
+				"summary": "Connect the GitHub App just made",
+				"description": "Trades GitHub's `code` for the App's private key and webhook secret, which go from GitHub to Kantel, are kept sealed and are never answered. Only for the person who started it. The App still has to be installed (`checkGithubRunners` says where). `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/FinishGithubAppBody"
+							}
+						}
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "The integration.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/GithubRunners"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/github-runners/{githubRunnersId}": {
 			"get": {
 				"operationId": "getGithubRunners",
@@ -11094,6 +11254,280 @@
 								}
 							}
 						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
+		"/github-runners/{githubRunnersId}/check": {
+			"get": {
+				"operationId": "checkGithubRunners",
+				"summary": "Check a GitHub runner integration with GitHub",
+				"description": "Asks GitHub whether the App is installed, sends its webhooks here, may register runners and had its last webhook taken. A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"parameters": [
+					{
+						"name": "githubRunnersId",
+						"in": "path",
+						"required": true,
+						"description": "The runner integration's ID.",
+						"schema": {
+							"type": "string"
+						}
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "What GitHub says.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/GithubRunnersCheck"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
+		"/github-runners/{githubRunnersId}/kinds/{label}": {
+			"put": {
+				"operationId": "putGithubRunnerKind",
+				"summary": "Add or change one runner kind",
+				"description": "Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already made finish as they were made. A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"parameters": [
+					{
+						"name": "githubRunnersId",
+						"in": "path",
+						"required": true,
+						"description": "The runner integration's ID.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "label",
+						"in": "path",
+						"required": true,
+						"description": "The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case.",
+						"schema": {
+							"type": "string",
+							"pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+						}
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/PutGithubRunnerKindBody"
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "The integration.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/GithubRunners"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"409": {
+						"description": "`conflict`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			},
+			"delete": {
+				"operationId": "deleteGithubRunnerKind",
+				"summary": "Remove one runner kind",
+				"description": "Its runners finish the jobs they have; its queued jobs get none. A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"parameters": [
+					{
+						"name": "githubRunnersId",
+						"in": "path",
+						"required": true,
+						"description": "The runner integration's ID.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "label",
+						"in": "path",
+						"required": true,
+						"description": "The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case.",
+						"schema": {
+							"type": "string",
+							"pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+						}
+					}
+				],
+				"responses": {
+					"204": {
+						"description": "Removed."
 					},
 					"400": {
 						"description": "`invalid`",
@@ -16432,6 +16866,10 @@
 					"images": {
 						"type": "boolean",
 						"description": "Whether base image patching (`/v1/admin/hosts/images`) is on."
+					},
+					"githubRunners": {
+						"type": "boolean",
+						"description": "Whether GitHub Actions runners (`/v1/github-runners`) are on."
 					}
 				},
 				"title": "CallerFeatures",
@@ -18611,6 +19049,24 @@
 				},
 				"title": "FileUrlBody"
 			},
+			"FinishGithubAppBody": {
+				"type": "object",
+				"required": ["code", "state"],
+				"properties": {
+					"code": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_-]{1,200}$",
+						"description": "The `code` GitHub sent the browser back with."
+					},
+					"state": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 4096,
+						"description": "The `state` it sent back with it."
+					}
+				},
+				"title": "FinishGithubAppBody"
+			},
 			"ForkedSandboxes": {
 				"type": "object",
 				"required": ["items"],
@@ -18660,6 +19116,38 @@
 					}
 				},
 				"title": "ForkSandboxBody"
+			},
+			"GithubAppForm": {
+				"type": "object",
+				"required": ["url", "manifest"],
+				"properties": {
+					"url": {
+						"type": "string",
+						"description": "GitHub's page to post the form to, from the person's browser."
+					},
+					"manifest": {
+						"type": "string",
+						"description": "The form's one field, `manifest`: the App to make, as JSON."
+					}
+				},
+				"title": "GithubAppForm"
+			},
+			"GithubRunnerGroup": {
+				"type": "object",
+				"required": ["id", "name", "publicRepositories"],
+				"properties": {
+					"id": {
+						"type": "integer"
+					},
+					"name": {
+						"type": "string"
+					},
+					"publicRepositories": {
+						"type": "boolean",
+						"description": "Whether public repositories may use it."
+					}
+				},
+				"title": "GithubRunnerGroup"
 			},
 			"GithubRunnerJob": {
 				"type": "object",
@@ -18906,6 +19394,10 @@
 					"label": {
 						"type": "string"
 					},
+					"poolId": {
+						"type": "string",
+						"description": "The pool whose hosts its runners are made on."
+					},
 					"queued": {
 						"type": "integer",
 						"description": "Jobs waiting for a runner."
@@ -19032,7 +19524,8 @@
 					},
 					"lastWebhookAt": {
 						"type": "integer",
-						"description": "Epoch milliseconds, UTC."
+						"description": "When a webhook with the right signature last came, to the minute.",
+						"~optional": true
 					},
 					"lastError": {
 						"$ref": "#/components/schemas/GithubRunnersError"
@@ -19055,6 +19548,31 @@
 				},
 				"title": "GithubRunners",
 				"description": "A GitHub App whose `workflow_job` webhooks Kantel answers with ephemeral runners: one microVM per job, made from a pool's template on the account's hosts, given a just-in-time runner configuration, and deleted once the job ends. Jobs that find no room wait in a queue until there is."
+			},
+			"GithubRunnersCheck": {
+				"type": "object",
+				"required": ["problems"],
+				"properties": {
+					"problems": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"description": "What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found."
+					},
+					"installUrl": {
+						"type": "string",
+						"description": "Where to install the App, when it isn't on `owner`."
+					},
+					"runnerGroups": {
+						"type": "array",
+						"items": {
+							"$ref": "#/components/schemas/GithubRunnerGroup"
+						},
+						"description": "The organization's runner groups, once the App is installed there."
+					}
+				},
+				"title": "GithubRunnersCheck"
 			},
 			"GithubRunnersError": {
 				"type": "object",
@@ -20962,6 +21480,77 @@
 					}
 				},
 				"title": "PutEnvironmentReposBody"
+			},
+			"PutGithubRunnerKindBody": {
+				"type": "object",
+				"required": ["template", "resources"],
+				"properties": {
+					"pool": {
+						"type": "string",
+						"description": "The account's pool to make its runners on, by ID or name. Absent: the pool it is in; for a new kind, the pool its sticky disks are in, else the one pool whose hosts `hostLabels` select, else the default pool."
+					},
+					"template": {
+						"type": "string",
+						"minLength": 1,
+						"description": "The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path."
+					},
+					"resources": {
+						"$ref": "#/components/schemas/GithubRunnerResources"
+					},
+					"hostLabels": {
+						"type": "object",
+						"patternProperties": {
+							"^.*$": {
+								"type": "string"
+							}
+						},
+						"description": "Run only on hosts with each of these labels, among the hosts of the pool the kind is in. A new kind goes in the pool whose hosts they select."
+					},
+					"environments": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"maxItems": 10,
+						"description": "Environments each runner starts with, IDs or names in the account, such as one holding a cache token."
+					},
+					"maxRunners": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 500,
+						"description": "The most runners the pool has at once, starting or running. Default 20."
+					},
+					"timeoutMinutes": {
+						"type": "integer",
+						"minimum": 5,
+						"maximum": 4320,
+						"description": "How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360."
+					},
+					"stickyDisks": {
+						"type": "array",
+						"items": {
+							"$ref": "#/components/schemas/GithubRunnerStickyDisk"
+						},
+						"maxItems": 2,
+						"description": "Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`)."
+					},
+					"runnerCommand": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 4096,
+						"description": "The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig \"$KANTEL_RUNNER_JITCONFIG\"`."
+					},
+					"repositories": {
+						"type": "array",
+						"items": {
+							"type": "string",
+							"pattern": "^[^/\\s]+/[^/\\s]+$"
+						},
+						"maxItems": 500,
+						"description": "Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels."
+					}
+				},
+				"title": "PutGithubRunnerKindBody"
 			},
 			"PutProxySettingsBody": {
 				"type": "object",
@@ -23133,6 +23722,21 @@
 					}
 				},
 				"title": "StartDeviceLoginBody"
+			},
+			"StartGithubAppBody": {
+				"type": "object",
+				"properties": {
+					"account": {
+						"type": "string",
+						"description": "The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`."
+					},
+					"owner": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,99}$",
+						"description": "The GitHub organization to make the App on, whose runners join its default runner group. Absent: the person's own GitHub account, with runners on each job's repository."
+					}
+				},
+				"title": "StartGithubAppBody"
 			},
 			"StickyDisk": {
 				"type": "object",
