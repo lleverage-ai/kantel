@@ -159,10 +159,12 @@ func parseCustomSize(name string) (vcpus, memoryMiB, diskGiB int, ok bool) {
 type Config struct {
 	Root        string
 	Firecracker string
-	Kernel      string
-	Rootfs      string
-	Sizes       []proto.Size
-	Network     *network.Manager
+	// Confine starts every VM's Firecracker confined (fc.Confiner); nil, as the host's own user.
+	Confine *fc.Confiner
+	Kernel  string
+	Rootfs  string
+	Sizes   []proto.Size
+	Network *network.Manager
 	// ProxyPort is the host egress proxy's port on each sandbox's gateway address.
 	ProxyPort int
 	// DNS is unused: no sandbox has a route to a DNS server since the proxy became the only way out. Kept so old
@@ -1778,7 +1780,7 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	if err := os.WriteFile(filepath.Join(building, buildSlotFile), []byte(strconv.Itoa(link.Slot)), 0o600); err != nil {
 		return nil, nil, "", err
 	}
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -2128,14 +2130,24 @@ func tail(path string) string {
 	return strings.TrimSpace(string(raw))
 }
 
+// launch starts a VM's Firecracker in vm. reads are the files it is to boot or restore from.
+func (m *Manager) launch(ctx context.Context, vm string, reads ...string) (*fc.Machine, error) {
+	return fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: reads, Tap: true})
+}
+
+// drivesOf are the bundle and sticky drives s's VM has.
+func (m *Manager) drivesOf(s *sandbox) []fc.Drive {
+	return append(bundleDrives(s.meta.BundleDrives), stickyDrives(s.meta.StickyDrives, m.cfg.Discard)...)
+}
+
 // restore starts a VM in dir/vm from a snapshot (state and memory, with dir/vm/disk.ext4 already in place).
-func (m *Manager) restore(ctx context.Context, vmDir, statePath, memPath string, link network.Link, ph *proto.StartPhases) (*fc.Machine, *guest.Client, error) {
+func (m *Manager) restore(ctx context.Context, vmDir, statePath, memPath string, drives []fc.Drive, link network.Link, ph *proto.StartPhases) (*fc.Machine, *guest.Client, error) {
 	start := time.Now()
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vmDir)
+	machine, err := m.launch(ctx, vmDir, statePath, memPath)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := machine.Load(ctx, statePath, memPath, link.Tap); err != nil {
+	if err := machine.Load(ctx, statePath, memPath, link.Tap, drives); err != nil {
 		machine.Kill()
 		return nil, nil, fmt.Errorf("%w (firecracker log: %s)", err, tail(filepath.Join(vmDir, fc.LogFile)))
 	}
@@ -2849,7 +2861,7 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 	if origin.reshape != nil {
 		// The disk, the network and the Firecracker process side by side: none needs another. Its record (meta.json,
 		// starting, with its slot) is written once the link is made, before the snapshot is loaded.
-		machine, client, link, err := m.restoreParallel(ctx, vm, origin.disk, origin.state, origin.mem, egressMode(e), t, ph, func(link network.Link) error {
+		machine, client, link, err := m.restoreParallel(ctx, vm, origin.disk, origin.state, origin.mem, m.drivesOf(s), egressMode(e), t, ph, func(link network.Link) error {
 			s.meta.Slot = link.Slot
 			return m.writeMeta(s)
 		})
@@ -2893,7 +2905,7 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 		t.step("boot", &start)
 		return nil
 	}
-	machine, client, err := m.restore(ctx, vm, origin.state, origin.mem, link, ph)
+	machine, client, err := m.restore(ctx, vm, origin.state, origin.mem, m.drivesOf(s), link, ph)
 	if err != nil {
 		return err
 	}
@@ -2912,7 +2924,7 @@ func (m *Manager) boot(ctx context.Context, s *sandbox, size proto.Size, ph *pro
 	// sandbox from before them).
 	kernel := m.bootKernel(vmRootfs(vm))
 	s.starting = m.runtimeOf(vmRootfs(vm), kernel, s.meta.StickyDrives)
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
 	if err != nil {
 		return err
 	}
@@ -3210,7 +3222,7 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	_, statErr := os.Stat(filepath.Join(vm, "mem"))
 	if s.meta.Memory && statErr == nil && !coldBoot {
 		s.starting = m.restoredRuntime(s.meta.Runtime)
-		machine, client, err := m.restore(ctx, vm, filepath.Join(vm, "state"), filepath.Join(vm, "mem"), link, ph)
+		machine, client, err := m.restore(ctx, vm, filepath.Join(vm, "state"), filepath.Join(vm, "mem"), m.drivesOf(s), link, ph)
 		if err != nil {
 			m.cfg.Network.Remove(link)
 			s.link = nil

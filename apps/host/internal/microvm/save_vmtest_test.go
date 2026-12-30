@@ -50,7 +50,7 @@ func TestDiskOnlySave(t *testing.T) {
 	}
 	logs := &lockedBuffer{}
 	m, err := New(Config{
-		Root: filepath.Join(root, "microvm"), Firecracker: firecracker, Kernel: kernel, Rootfs: rootfs, Initrd: initrd,
+		Root: filepath.Join(root, "microvm"), Firecracker: firecracker, Confine: confined(t, firecracker, ""), Kernel: kernel, Rootfs: rootfs, Initrd: initrd,
 		Sizes: []proto.Size{{Name: "default", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 4}}, Network: netm, ProxyPort: 3129,
 		Discard: true,
 		Log:     slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})),

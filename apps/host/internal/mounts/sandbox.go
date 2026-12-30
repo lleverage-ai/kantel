@@ -21,6 +21,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/bucket"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+	"github.com/lleverage-ai/kantel/apps/host/internal/vsock"
 )
 
 // Sandbox is one sandbox's mounts.
@@ -168,7 +169,7 @@ func (s *Sandbox) Listen(vmDir, udsName string) error {
 	s.closeListener()
 	path := filepath.Join(vmDir, fmt.Sprintf("%s_%d", udsName, guest.MountPort))
 	_ = os.Remove(path)
-	l, err := net.Listen("unix", path)
+	l, err := vsock.ListenHost(path)
 	if err != nil {
 		return fmt.Errorf("mounts socket: %w", err)
 	}

@@ -35,7 +35,7 @@ func TestDeferredDiskGrowth(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{
-		Root: t.TempDir(), Firecracker: firecracker, Kernel: kernel, Rootfs: rootfs, SharedTemplate: true,
+		Root: t.TempDir(), Firecracker: firecracker, Confine: confined(t, firecracker, ""), Kernel: kernel, Rootfs: rootfs, SharedTemplate: true,
 		Sizes: []proto.Size{{Name: "default", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 4}}, Network: netm, ProxyPort: 3129,
 		// Discard on the disk where Firecracker can, as a host has it: the growth patches a drive with discard on.
 		Discard: fc.DiscardSupported(hostinfo.FirecrackerVersion(firecracker)),

@@ -184,6 +184,15 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	}
 	all := len(cfg.Tiers) == 0
 	kvm, _ := hostinfo.KVM()
+	var confine *fc.Confiner
+	if kvm && fileExists(cfg.Firecracker) {
+		if confine, err = confiner(cfg, filepath.Join(cfg.Root, "vmm-trial")); err != nil {
+			if cfg.RequireConfinedVMs {
+				return nil, fmt.Errorf("VMs can't be confined here, and requireConfinedVMs is set: %w", err)
+			}
+			log.Warn("VMs aren't confined: each one's Firecracker runs as kantel-host's own user", "error", err)
+		}
+	}
 	if (all || want[microvm.Tier]) && kvm && fileExists(cfg.Firecracker) && fileExists(cfg.Kernel) && fileExists(cfg.SandboxImage) {
 		netm, err := network.New(cfg.Subnet, cfg.ProxyPort, false)
 		if err != nil {
@@ -198,14 +207,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 		if len(sizes) == 0 {
 			sizes = microvm.DefaultSizes
 		}
-		spoolMax := cfg.SpoolMaxMiB
-		if spoolMax == 0 {
-			spoolMax = min(16384, hostinfo.MemoryMiB()/8)
-		}
-		spoolDir := cfg.SpoolDir
-		if spoolMax < 0 {
-			spoolDir = ""
-		}
+		spoolDir, spoolMax := cfg.spool()
 		initrd := ""
 		if cfg.InjectGuestAgent {
 			// Experimental: any Linux image, with the agent put in at boot.
@@ -229,7 +231,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 			Bundles:         bundleCache, BundleDrives: bundleDrives, FetchBundle: h.fetchBundle, MountEvents: h.mountsEvent,
 			FetchSticky: h.fetchStickyLater, FetchRootfs: h.fetchRootfs, FetchTemplate: h.fetchTemplate,
 			Pool: h.pool, HostImage: h.hostImage,
-			Root: cfg.Root + "/microvm", Firecracker: cfg.Firecracker, Kernel: cfg.Kernel, Rootfs: cfg.SandboxImage,
+			Root: cfg.Root + "/microvm", Firecracker: cfg.Firecracker, Confine: confine, Kernel: cfg.Kernel, Rootfs: cfg.SandboxImage,
 			Sizes: sizes, Network: netm, ProxyPort: cfg.ProxyPort, DNS: cfg.DNS, Log: log, KeepForkSnapshots: cfg.KeepForkSnapshots,
 			PinBase: cfg.ImagePatching, BackgroundTemplates: cfg.ImagePatching,
 			Events:         h.sandboxEvent,
@@ -277,7 +279,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 			isoKernel, isoRootfs = h.isolateImages(cfg)
 		}
 		iso, err := isolate.New(isolate.Config{
-			Root: cfg.Root + "/isolate", Runtime: cfg.IsolateRuntime, Firecracker: cfg.Firecracker, Kernel: isoKernel,
+			Root: cfg.Root + "/isolate", Runtime: cfg.IsolateRuntime, Firecracker: cfg.Firecracker, Confine: confine, Kernel: isoKernel,
 			Rootfs: isoRootfs, Binary: binary, Assets: assets, LegacyWorkerd: legacyWorkerd, LegacyBundle: legacyBundle, Egress: h.proxy,
 			Rules: h.liveRules, Log: log, Events: h.sandboxEvent,
 		})
@@ -307,6 +309,44 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	go h.egressLog.run()
 	go h.signingLog.run()
 	return h, nil
+}
+
+// confiner is what starts the host's VMs' Firecrackers confined, tried out in the directory trial.
+func confiner(cfg Config, trial string) (*fc.Confiner, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	spool, _ := cfg.spool()
+	return fc.NewConfiner(ctx, cfg.Firecracker, trial, spool)
+}
+
+// CheckConfinement adds doctor's check that this machine can run each VM's Firecracker confined, once there is one to
+// try: advice, unless the config requires it.
+func CheckConfinement(cfg Config, checks []hostinfo.Check) []hostinfo.Check {
+	if kvm, _ := hostinfo.KVM(); !kvm || !fileExists(cfg.Firecracker) {
+		return checks
+	}
+	return append(checks, checkConfinement(cfg))
+}
+
+func checkConfinement(cfg Config) hostinfo.Check {
+	c := hostinfo.Check{Name: "confined VMs", State: hostinfo.StateUnknown, Required: cfg.RequireConfinedVMs}
+	if os.Geteuid() != 0 {
+		c.Detail = "needs root to try"
+		return c
+	}
+	trial, err := os.MkdirTemp(cfg.Root, "vmm-doctor-")
+	if err == nil {
+		defer os.RemoveAll(trial)
+		// Without the spool, which is the running host's.
+		cfg.SpoolMaxMiB = -1
+		_, err = confiner(cfg, trial)
+	}
+	if err != nil {
+		c.State, c.Detail = hostinfo.StateFail, "each VM's Firecracker runs as kantel-host's own user: "+err.Error()
+		return c
+	}
+	c.State, c.OK, c.Detail = hostinfo.StateOK, true, "each VM's Firecracker runs as a user of its own, seeing only its VM's files"
+	return c
 }
 
 func fileExists(p string) bool {

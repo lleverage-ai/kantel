@@ -44,6 +44,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+	"github.com/lleverage-ai/kantel/apps/host/internal/vsock"
 )
 
 // Tier is the isolate tier's name.
@@ -61,7 +62,9 @@ type Config struct {
 	// Runtime is "microvm" (the default) or "native".
 	Runtime     string
 	Firecracker string
-	Kernel      string
+	// Confine starts every VM's Firecracker confined (fc.Confiner); nil, as the host's own user.
+	Confine *fc.Confiner
+	Kernel  string
 	// Rootfs is the isolate VM's image (isolate-<arch>.ext4).
 	Rootfs string
 	// VM is the isolate VM's shape.
@@ -768,7 +771,7 @@ func (m *Manager) templateDir(ctx context.Context) (string, error) {
 	if err := newDisk(filepath.Join(vm, fc.DiskFile), 1); err != nil {
 		return "", err
 	}
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: []string{m.cfg.Kernel}})
 	if err != nil {
 		return "", err
 	}
@@ -909,22 +912,31 @@ func (m *Manager) startVM(ctx context.Context, r *runtime) error {
 		return err
 	}
 	// The runtime's ways to the host: Firecracker hands a guest's connection to host port N to <uds>_N.
-	store, err := m.listen(r, "unix", filepath.Join(vm, fmt.Sprintf("%s_%d", fc.VsockSocket, StorePort)))
+	listen := func(port int) (net.Listener, error) {
+		l, err := vsock.ListenHost(filepath.Join(vm, fmt.Sprintf("%s_%d", fc.VsockSocket, port)))
+		if err != nil {
+			return nil, err
+		}
+		r.lns = append(r.lns, l)
+		return l, nil
+	}
+	store, err := listen(StorePort)
 	if err != nil {
 		return err
 	}
-	egressL, err := m.listen(r, "unix", filepath.Join(vm, fmt.Sprintf("%s_%d", fc.VsockSocket, EgressPort)))
+	egressL, err := listen(EgressPort)
 	if err != nil {
 		return err
 	}
 	go m.serveStore(r, store)
 	go m.serveEgress(r, egressL)
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	state, mem := filepath.Join(tpl, "state"), filepath.Join(tpl, "mem")
+	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: []string{state, mem}})
 	if err != nil {
 		return err
 	}
 	r.machine, r.done = machine, machine.Done()
-	if err := machine.Load(ctx, filepath.Join(tpl, "state"), filepath.Join(tpl, "mem"), ""); err != nil {
+	if err := machine.Load(ctx, state, mem, "", nil); err != nil {
 		return err
 	}
 	r.guest = guest.NewClient(filepath.Join(vm, fc.VsockSocket))

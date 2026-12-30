@@ -343,7 +343,7 @@ func checkVirtioMem(ctx context.Context, client *guest.Client) error {
 // restoreParallel makes a new sandbox's disk, its network and its Firecracker process side by side, then restores the
 // snapshot into it; linked, when set, runs once all three are made and before the snapshot loads. The link is
 // returned when it was made, even on an error, for the caller to remove.
-func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, memPath, egress string, t timings, ph *proto.StartPhases, linked func(network.Link) error) (*fc.Machine, *guest.Client, *network.Link, error) {
+func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, memPath string, drives []fc.Drive, egress string, t timings, ph *proto.StartPhases, linked func(network.Link) error) (*fc.Machine, *guest.Client, *network.Link, error) {
 	start := time.Now()
 	var wg sync.WaitGroup
 	var diskErr, netErr, launchErr error
@@ -365,7 +365,7 @@ func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, 
 	}()
 	go func() {
 		defer wg.Done()
-		machine, launchErr = fc.Launch(ctx, m.cfg.Firecracker, vm)
+		machine, launchErr = m.launch(ctx, vm, statePath, memPath)
 		launchMs = elapsed(start)
 	}()
 	wg.Wait()
@@ -392,7 +392,7 @@ func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, 
 			return nil, nil, made, err
 		}
 	}
-	if err := machine.Load(ctx, statePath, memPath, link.Tap); err != nil {
+	if err := machine.Load(ctx, statePath, memPath, link.Tap, drives); err != nil {
 		machine.Kill()
 		return nil, nil, made, fmt.Errorf("%w (firecracker log: %s)", err, tail(filepath.Join(vm, fc.LogFile)))
 	}

@@ -180,7 +180,7 @@ func TestDiscardSupported(t *testing.T) {
 func TestLoadDoesNotAdvanceKvmclock(t *testing.T) {
 	dir, api := serveFake(t, "")
 	m := &Machine{Dir: dir, http: apiClient(dir)}
-	if err := m.Load(context.Background(), "state", "mem", "tap0"); err != nil {
+	if err := m.Load(context.Background(), "state", "mem", "tap0", nil); err != nil {
 		t.Fatal(err)
 	}
 	body, ok := api.puts["/snapshot/load"]
@@ -265,12 +265,12 @@ func TestLaunchEndsAFirecrackerLeftInItsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	left, err := Launch(context.Background(), binary, dir)
+	left, err := Launch(context.Background(), LaunchConfig{Binary: binary, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(left.Kill)
-	next, err := Launch(context.Background(), binary, dir)
+	next, err := Launch(context.Background(), LaunchConfig{Binary: binary, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

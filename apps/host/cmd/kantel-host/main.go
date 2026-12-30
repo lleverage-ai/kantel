@@ -236,6 +236,7 @@ func doctor(args []string) error {
 		cfg.IsolateRuntime = *isolateRuntime
 	}
 	checks := hostinfo.Checks(cfg.Root, cfg.IsolateRuntime == "native")
+	checks = agent.CheckConfinement(cfg, checks)
 	if *asJSON {
 		if err := json.NewEncoder(stdout).Encode(checks); err != nil {
 			return err

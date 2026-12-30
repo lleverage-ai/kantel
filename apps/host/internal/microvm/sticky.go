@@ -410,10 +410,10 @@ func (m *Manager) attachStickyDrive(ctx context.Context, s *sandbox, slot int, s
 		_ = os.Remove(tmp)
 		return "", err
 	}
-	if err := s.machine.UpdateDrive(ctx, stickyDriveID(slot), stickyDriveFile(slot)); err != nil {
+	if err := s.machine.UpdateDrive(ctx, fc.Drive{ID: stickyDriveID(slot), Path: stickyDriveFile(slot)}); err != nil {
 		// The drive is in an unknown state: empty it, so the guest never sees half of a disk.
 		if werr := os.WriteFile(tmp, nil, 0o600); werr == nil && os.Rename(tmp, file) == nil {
-			_ = s.machine.UpdateDrive(ctx, stickyDriveID(slot), stickyDriveFile(slot))
+			_ = s.machine.UpdateDrive(ctx, fc.Drive{ID: stickyDriveID(slot), Path: stickyDriveFile(slot)})
 		}
 		return "", err
 	}
