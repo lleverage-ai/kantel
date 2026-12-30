@@ -7,7 +7,8 @@ export default defineConfig({
 	test: {
 		include: ["packages/*/test/**/*.test.ts", "images/isolate-host/test/**/*.test.ts", "tools/*/test/**/*.test.ts"],
 		environment: "node",
-		testTimeout: 10_000,
+		// As the apps have it: a guard against a hang, so it has to outlast a machine with several builds on it.
+		testTimeout: 20_000,
 		// Hooks open test databases, the first of which can take seconds on a busy machine (@kantel/sql/testing).
 		hookTimeout: 30_000,
 	},

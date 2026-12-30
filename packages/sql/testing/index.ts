@@ -22,8 +22,8 @@ export interface TestDatabase {
 export interface TestDatabaseKind {
 	readonly name: string;
 	/**
-	 * The per-test timeout for suites on this kind, when its fixture is too slow for vitest's 10 s default on a loaded
-	 * host; undefined keeps the default. Pass it as the suite's `timeout` (`describe(name, { timeout }, …)`), or to a
+	 * The per-test timeout for suites on this kind, when its fixture is too slow for vitest's configured limit on a loaded
+	 * host; undefined keeps that. Pass it as the suite's `timeout` (`describe(name, { timeout }, …)`), or to a
 	 * conformance runner with `withTestTimeout` from `@kantel/testing/harness`.
 	 */
 	readonly testTimeoutMs?: number;
