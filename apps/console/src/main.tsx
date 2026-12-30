@@ -1,8 +1,10 @@
 // First: settings this browser stored under harbour.* keys before the rename move to kantel.*.
 import "./legacy-storage.ts";
-import type { ThemePreference } from "@kantel/contracts";
+import { OAUTH_DONE_PARAM, OAUTH_ERROR_PARAM, type ThemePreference } from "@kantel/contracts";
 import {
 	Button,
+	type ComputeSource,
+	type HostingMode,
 	handleVitePreloadError,
 	isChunkLoadError,
 	Notice,
@@ -12,8 +14,9 @@ import {
 	Spinner,
 	themeController,
 	trackDemandedLoad,
+	trackSpeculativeLoad,
 } from "@kantel/ui";
-import { type ComponentType, type ReactNode, StrictMode, useCallback, useEffect, useState } from "react";
+import { type ComponentType, StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
 	browserLanding,
@@ -24,7 +27,15 @@ import {
 	storageChoice,
 	storageTokens,
 } from "./api/identity.ts";
-import { COMPUTE_BASE, ComputeApp, joinLink, legacyComputePath } from "./compute/compute-app.tsx";
+import {
+	COMPUTE_BASE,
+	ComputeApp,
+	hostingMode,
+	joinLink,
+	legacyComputePath,
+	type SpeculativeApi,
+	wantsSampleData,
+} from "./compute/compute-app.tsx";
 import { SOURCE_KEY } from "./compute/tab-query.ts";
 import { orderedSaves, syncTheme } from "./state/theme-sync.ts";
 import { BOOT } from "./ui/shell-styles.ts";
@@ -84,9 +95,10 @@ function SignInScreenLoader(props: SignInScreenProps) {
 // The console is the compute console (compute/compute-app.tsx): sandboxes, snapshots, keys, the egress proxy,
 // webhooks, OpenTelemetry, organisations and, for a super-admin, hosts, on the gateway's compute API under /v1.
 //
-// It asks `GET /v1/me` first (api/identity.ts). A 401 shows Kantel's own sign-in (an email code, and GitHub and Google
-// where they are on) where the deployment signs people in that way, and asks for a reload where Access does it at the
-// edge.
+// It asks `GET /v1/me` (api/identity.ts) in parallel with a speculative `GET /v1/whoami` so the console shell paints
+// immediately and lands on the first page in one fewer round trip. A 401 on `/v1/me` discards the speculative call and
+// shows Kantel's own sign-in (an email code, and GitHub and Google where they are on) where the deployment signs people
+// in that way, or asks for a reload where Access does it at the edge.
 //
 // `?source=recorded` (or `VITE_KANTEL_SOURCE=recorded` for a build) shows the console on @kantel/ui's sample data with
 // no backend and no sign-in, for demos and screenshots.
@@ -110,6 +122,9 @@ if (joinLink.take(location.hash)) history.replaceState(null, "", `${location.pat
 preloadComputePath(location.pathname, COMPUTE_BASE);
 
 const params = new URLSearchParams(location.search);
+// Check OAuth landing params before `createConsoleIdentity` strips them: a provider callback must exchange its
+// short-lived cookie before `/v1/whoami` can run.
+const hasOAuthLanding = params.has(OAUTH_DONE_PARAM) || params.has(OAUTH_ERROR_PARAM);
 const asked = params.get("source");
 if (asked === "api" || asked === "recorded") sessionStorage.setItem(SOURCE_KEY, asked);
 const source =
@@ -135,56 +150,151 @@ function hasStorage(): boolean {
 }
 
 type Boot = ConsoleBoot | { readonly kind: "failed"; readonly message: string };
-const boot = (): Promise<Boot> =>
-	identity.boot().then(
-		(state) => state,
-		(reason: unknown) => ({
-			kind: "failed" as const,
-			message: reason instanceof Error ? reason.message : String(reason),
-		}),
+interface BootRun {
+	readonly promise: Promise<Boot>;
+	readonly speculative: SpeculativeApi | undefined;
+}
+
+/**
+ * Starts `GET /v1/whoami` and loads `api-source.ts` in parallel with `GET /v1/me` so the first load does not wait
+ * for `/v1/me` before asking the compute API who is calling. Discarded cleanly if `/v1/me` answers with sign-in,
+ * organisation choice, or an error; any 401 is held until `/v1/me` confirms the session is signed in.
+ */
+function startSpeculativeApi(headers: () => Record<string, string>, hosting: HostingMode): SpeculativeApi {
+	const controller = new AbortController();
+	let onUnauthenticated: (() => void) | undefined;
+	let sawUnauthenticated = false;
+	// Fire `/v1/whoami` right away so it travels in the same round trip as `/v1/me` while `api-source.js` downloads.
+	const whoamiResponse = fetch("/v1/whoami", {
+		headers: { accept: "application/json", ...headers() },
+		signal: controller.signal,
+	});
+	// Prevent unhandled rejections if `/v1/me` decides to show sign-in or organisation choice and aborts this call.
+	whoamiResponse.catch(() => {});
+
+	let consumed = false;
+	const speculativeFetch: typeof fetch = (input, init) => {
+		if (!consumed && (init?.method ?? "GET").toUpperCase() === "GET") {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
+			if (url === "/v1/whoami" || url.endsWith("/v1/whoami")) {
+				consumed = true;
+				return whoamiResponse;
+			}
+		}
+		return fetch(input, init);
+	};
+
+	const promise: Promise<ComputeSource> = trackSpeculativeLoad(import("./compute/api-source.ts")).then(
+		({ apiCompute }) =>
+			apiCompute({
+				headers,
+				hosting,
+				fetch: speculativeFetch,
+				signal: controller.signal,
+				onUnauthenticated: () => {
+					if (controller.signal.aborted) return;
+					if (onUnauthenticated !== undefined) onUnauthenticated();
+					else sawUnauthenticated = true;
+				},
+			}),
 	);
+	promise.catch(() => {});
+
+	return {
+		promise,
+		abort: () => controller.abort(),
+		bindUnauthenticated: (handler) => {
+			onUnauthenticated = handler;
+			if (sawUnauthenticated && !controller.signal.aborted) {
+				sawUnauthenticated = false;
+				handler();
+			}
+		},
+	};
+}
+
+function startBoot(allowSpeculative: boolean): BootRun {
+	const hosting = hostingMode();
+	const speculative =
+		allowSpeculative && !wantsSampleData(hosting, location.search)
+			? startSpeculativeApi(identity.headers, hosting)
+			: undefined;
+	const promise = identity.boot().then(
+		(state) => {
+			if (state.kind !== "signed-in") speculative?.abort();
+			return state;
+		},
+		(reason: unknown) => {
+			speculative?.abort();
+			return {
+				kind: "failed" as const,
+				message: reason instanceof Error ? reason.message : String(reason),
+			};
+		},
+	);
+	return { promise, speculative };
+}
 
 // Started here, not in render: a component that suspends before it mounts loses its state, so a promise made in
 // render would be made again on every retry.
-const firstBoot: Promise<Boot> | undefined = source === "recorded" ? undefined : boot();
+const firstBoot: BootRun | undefined = source === "recorded" ? undefined : startBoot(!hasOAuthLanding);
 
-/** The app's ground while the console learns who is signed in: no spinner on a reload. */
+/** The app's ground while the console settles a sign-out or OAuth callback: no spinner on a reload. */
 const Ground = () => <div className="kt-app h-dvh" aria-busy="true" />;
 
-/** The console on the API: who is signed in first, then the console, or the way to sign in. */
-function ApiConsole({ first }: { first: Promise<Boot> }) {
-	const [booting, setBooting] = useState(first);
-	const reboot = useCallback(() => setBooting(boot()), []);
+/** The console on the API: boots `/v1/me` and `/v1/whoami` in parallel, showing the shell at once. */
+function ApiConsole({ first }: { first: BootRun }) {
+	const [run, setRun] = useState(first);
+	const reboot = useCallback((allowSpeculative: boolean) => setRun(startBoot(allowSpeculative)), []);
+	const unauthenticatedForRef = useRef<BootRun | undefined>(undefined);
+	const handleUnauthenticated = useCallback(
+		(forRun: BootRun) => {
+			if (unauthenticatedForRef.current === forRun) return;
+			unauthenticatedForRef.current = forRun;
+			identity.forget();
+			reboot(false);
+		},
+		[reboot],
+	);
 	// Awaited in an effect rather than suspended on: React holds a Suspense boundary's fallback for at least 300 ms, which
 	// was most of a reload's wait once `/v1/me` answers in a fraction of that.
-	const [answer, setAnswer] = useState<{ for: Promise<Boot>; state: Boot }>();
+	const [answer, setAnswer] = useState<{ for: BootRun; state: Boot }>();
 	useEffect(() => {
 		let live = true;
-		void booting.then((state) => live && setAnswer({ for: booting, state }));
+		void run.promise.then((state) => live && setAnswer({ for: run, state }));
 		return () => {
 			live = false;
 		};
-	}, [booting]);
-	if (answer?.for !== booting) return <Ground />;
-	const { state } = answer;
-	if (state.kind === "signed-in") {
-		const { signOut } = state.actor;
-		const save = saveTheme(state);
+	}, [run]);
+
+	const settled = answer?.for === run ? answer.state : undefined;
+	if (settled === undefined || settled.kind === "signed-in") {
+		if (settled === undefined && run.speculative === undefined) return <Ground />;
+		const signOut = settled?.actor.signOut;
+		const save = settled === undefined ? undefined : saveTheme(settled);
 		return (
-			<SignedIn state={state}>
+			<>
+				{settled === undefined ? null : <SignedIn state={settled} />}
 				<ComputeApp
+					booting={settled === undefined}
+					{...(run.speculative === undefined ? {} : { prefetchedApi: run.speculative })}
 					{...(save === undefined ? {} : { onThemeChoose: save })}
-					signedInAs={{ name: state.me.name, ...(state.me.email === undefined ? {} : { email: state.me.email }) }}
-					headers={state.headers}
-					onUnauthenticated={() => {
-						identity.forget();
-						reboot();
-					}}
-					{...(signOut === undefined ? {} : { onSignOut: () => void signOut().finally(reboot) })}
+					{...(settled === undefined
+						? {}
+						: {
+								signedInAs: {
+									name: settled.me.name,
+									...(settled.me.email === undefined ? {} : { email: settled.me.email }),
+								},
+								headers: settled.headers,
+								onUnauthenticated: () => handleUnauthenticated(run),
+							})}
+					{...(signOut === undefined ? {} : { onSignOut: () => void signOut().finally(() => reboot(false)) })}
 				/>
-			</SignedIn>
+			</>
 		);
 	}
+	const state = settled;
 	if (state.kind === "choose-organisation") {
 		return (
 			<div className={BOOT}>
@@ -197,7 +307,7 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 							variant="secondary"
 							onClick={() => {
 								state.choose(organisation.id);
-								reboot();
+								reboot(true);
 							}}
 						>
 							{organisation.name}
@@ -212,7 +322,7 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 			<div className={BOOT}>
 				<SignInScreenLoader
 					api={state.api}
-					onSignedIn={reboot}
+					onSignedIn={() => reboot(true)}
 					providers={state.providers}
 					emailCode={state.emailCode}
 					{...(state.providerProblem === undefined ? {} : { providerProblem: state.providerProblem })}
@@ -261,12 +371,12 @@ function saveTheme(state: SignedInBoot): ((preference: ThemePreference) => void)
 	return save;
 }
 
-/** The person's saved theme, once `/v1/me` has said who they are. */
-function SignedIn({ state, children }: { state: SignedInBoot; children: ReactNode }) {
+/** Syncs the person's saved theme once `/v1/me` has said who they are, without wrapping or remounting `<ComputeApp>`. */
+function SignedIn({ state }: { state: SignedInBoot }) {
 	useEffect(() => {
 		syncTheme(themeController(), state.me.preferences, saveTheme(state));
 	}, [state]);
-	return children;
+	return null;
 }
 
 // A demanded page or boot chunk failed to load: a deploy since this tab opened replaced it, or the Access sign-in

@@ -228,6 +228,8 @@ export type ConsoleBoot =
 
 export interface ConsoleIdentity {
 	readonly client: IdentityClient;
+	/** The current session and chosen-organisation headers, for parallel calls made alongside `boot()`. */
+	readonly headers: () => Record<string, string>;
 	/** Asks `/v1/me`, and what to show for the answer. Rejects only when Kantel can't be reached or fails. */
 	boot(signal?: AbortSignal): Promise<ConsoleBoot>;
 	/** Ends this tab's Kantel session (an email code's), and forgets it. */
@@ -294,6 +296,7 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 
 	const identity: ConsoleIdentity = {
 		client,
+		headers,
 		async boot(signal) {
 			end();
 			const landed = landing;

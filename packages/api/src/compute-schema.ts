@@ -119,6 +119,28 @@ export const AccountList = Type.Object({ items: Type.Array(Account) }, { title: 
 
 export const AccountPath = Type.Object({ accountId: id("The account's ID.") }, { title: "AccountPath" });
 
+export const CallerFeatures = Type.Object(
+	{
+		accountHosts: Type.Optional(
+			Type.Boolean({ description: "Whether accounts may add their own hosts (`/v1/hosts`)." }),
+		),
+		mounts: Type.Optional(
+			Type.Boolean({ description: "Whether read-only mounts, bundles and bucket sources are on." }),
+		),
+		stickyDisks: Type.Optional(Type.Boolean({ description: "Whether sticky disks (`/v1/sticky-disks`) are on." })),
+		templates: Type.Optional(Type.Boolean({ description: "Whether templates (`/v1/templates`) are on." })),
+		images: Type.Optional(
+			Type.Boolean({ description: "Whether base image patching (`/v1/admin/hosts/images`) is on." }),
+		),
+	},
+	{
+		title: "CallerFeatures",
+		description:
+			"Which optional deployment features are turned on, so a console or client doesn't have to probe each route. " +
+			"Absent from a gateway older than this field: probe the route and check for `not_supported` or 404.",
+	},
+);
+
 export const Caller = Type.Object(
 	{
 		user: Type.Optional(
@@ -175,6 +197,7 @@ export const Caller = Type.Object(
 					"from a deployment older than this field: try, and read the error.",
 			}),
 		),
+		features: Type.Optional(CallerFeatures),
 	},
 	{
 		title: "Caller",
@@ -5256,6 +5279,7 @@ export type AccountKind = Static<typeof AccountKind>;
 export type MemberRole = Static<typeof MemberRole>;
 export type Member = Static<typeof Member>;
 export type Invite = Static<typeof Invite>;
+export type CallerFeatures = Static<typeof CallerFeatures>;
 export type Caller = Static<typeof Caller>;
 export type SandboxType = Static<typeof SandboxType>;
 export type SandboxState = Static<typeof SandboxState>;

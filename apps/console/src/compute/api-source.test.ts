@@ -115,6 +115,82 @@ describe("apiCompute", () => {
 		await expect(source.accounts.list()).rejects.toMatchObject({ status: 401 });
 		expect(onUnauthenticated).toHaveBeenCalledTimes(1);
 	});
+
+	it("opens with a single /v1/whoami call and no feature probes when the gateway reports features", async () => {
+		const { fetchApi } = setup({
+			accountHosts: true,
+			stickyDisks: true,
+			templates: true,
+		});
+		const paths: string[] = [];
+		const tracedFetch: typeof fetch = (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			paths.push(new URL(url, ORIGIN).pathname);
+			return fetchApi(input, init);
+		};
+
+		const adminSource = await open(tracedFetch, "person-ada");
+		expect(paths).toEqual(["/v1/whoami"]);
+		expect(adminSource.hosts).toBeDefined();
+		expect(adminSource.stickyDisks).toBeDefined();
+		expect(adminSource.templates).toBeDefined();
+		expect(adminSource.mounts).toBeUndefined();
+		expect(adminSource.images).toBeUndefined();
+		// Viewer and accounts are available immediately from `/v1/whoami` without extra round trips.
+		expect(adminSource.accounts.initialViewer).toEqual({ id: "u_ada", name: "Ada", email: "", superAdmin: true });
+		expect(adminSource.accounts.initialAccounts?.map((a) => a.kind)).toEqual(["personal"]);
+
+		paths.length = 0;
+		const memberSource = await open(tracedFetch, "person-bob");
+		expect(paths).toEqual(["/v1/whoami"]);
+		expect(memberSource.hosts).toBeUndefined();
+		expect(memberSource.ownHosts).toBeDefined();
+		expect(memberSource.stickyDisks).toBeDefined();
+		expect(memberSource.templates).toBeDefined();
+	});
+
+	it("falls back to parallel feature probes when an older gateway omits caller.features", async () => {
+		const { fetchApi } = setup({
+			stickyDisks: true,
+			templates: true,
+		});
+		const paths: string[] = [];
+		const olderGatewayFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const pathname = new URL(url, ORIGIN).pathname;
+			paths.push(pathname);
+			const response = await fetchApi(input, init);
+			if (pathname === "/v1/whoami" && response.ok) {
+				const body = (await response.json()) as Record<string, unknown>;
+				const { features: _omitted, ...withoutFeatures } = body;
+				return Response.json(withoutFeatures, { status: response.status });
+			}
+			return response;
+		};
+
+		const source = await open(olderGatewayFetch, "person-ada");
+		expect(paths[0]).toBe("/v1/whoami");
+		// Probes ran for the older gateway and discovered the enabled features accurately.
+		expect(paths.length).toBeGreaterThan(1);
+		expect(source.stickyDisks).toBeDefined();
+		expect(source.templates).toBeDefined();
+		expect(source.mounts).toBeUndefined();
+		expect(source.images).toBeUndefined();
+	});
+
+	it("aborts initial boot when signal is aborted", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		await expect(
+			apiCompute({
+				signal: controller.signal,
+				fetch: async (_input, init) => {
+					if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+					return notFound();
+				},
+			}),
+		).rejects.toMatchObject({ name: "AbortError" });
+	});
 });
 
 describe("accounts", () => {
@@ -1699,7 +1775,13 @@ describe("sticky disks", () => {
 		const { fetchApi } = setup({ stickyDisks: true });
 		const older: typeof fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
-			return url.pathname.startsWith("/v1/sticky-disks") ? notFound() : fetchApi(input, init);
+			if (url.pathname.startsWith("/v1/sticky-disks")) return notFound();
+			const response = await fetchApi(input, init);
+			if (url.pathname === "/v1/whoami" && response.ok) {
+				const { features: _omitted, ...withoutFeatures } = (await response.json()) as Record<string, unknown>;
+				return Response.json(withoutFeatures, { status: response.status });
+			}
+			return response;
 		};
 		expect((await open(older)).stickyDisks).toBeUndefined();
 	});
@@ -1787,14 +1869,21 @@ describe("mounts", () => {
 		const { fetchApi } = setup();
 		const older: typeof fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
-			return url.pathname.startsWith("/v1/bundles") ? notFound() : fetchApi(input, init);
+			if (url.pathname.startsWith("/v1/bundles")) return notFound();
+			const response = await fetchApi(input, init);
+			if (url.pathname === "/v1/whoami" && response.ok) {
+				const { features: _omitted, ...withoutFeatures } = (await response.json()) as Record<string, unknown>;
+				return Response.json(withoutFeatures, { status: response.status });
+			}
+			return response;
 		};
 		expect((await open(older)).mounts).toBeUndefined();
 	});
 
 	it("lists and deletes bundles and bucket sources, and names a sandbox's bucket mounts", async () => {
 		const { api, fetchApi } = setup();
-		// The stub API has mounts off, so these routes answer here, and a sandbox's read gains mounts.
+		// The stub API has mounts off, so `/v1/whoami` advertises mounts on, these routes answer here, and a sandbox's
+		// read gains mounts.
 		const calls: string[] = [];
 		let accountId = "";
 		let sandboxId = "";
@@ -1838,6 +1927,10 @@ describe("mounts", () => {
 				});
 			}
 			const response = await fetchApi(input, init);
+			if (request.method === "GET" && path === "/v1/whoami" && response.ok) {
+				const caller = (await response.json()) as { features?: Record<string, boolean> };
+				return json({ ...caller, features: { ...caller.features, mounts: true } });
+			}
 			if (request.method !== "GET" || sandboxId === "" || path !== `/v1/sandboxes/${sandboxId}`) return response;
 			const sandbox = (await response.json()) as object;
 			return json({
@@ -1875,8 +1968,6 @@ describe("mounts", () => {
 		await mounts.removeBundle(accountId, DIGEST);
 		await mounts.removeBucketSource("bks_7hp3w8rn");
 		expect(calls).toEqual([
-			// The probe, in the caller's own account.
-			"GET /v1/bundles",
 			`GET /v1/bundles?account=${accountId}`,
 			`GET /v1/bucket-sources?account=${accountId}`,
 			`DELETE /v1/bundles/${DIGEST}?account=${accountId}`,
