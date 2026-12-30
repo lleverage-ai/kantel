@@ -238,6 +238,9 @@ func tee(w io.Writer, log *outputLog) io.Writer {
 
 // size is how much of the stream is on the disk.
 func (l *outputLog) size() int64 {
+	if l == nil {
+		return 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.n
