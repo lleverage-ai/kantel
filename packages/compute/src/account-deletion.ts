@@ -104,8 +104,8 @@ export interface AccountDeletion {
 	): Promise<MemberWritten>;
 	finishDeparture(departure: StoredDeparture, principal: Principal | undefined): Promise<void>;
 	revokeEndedKeys(accountId: string, userId: string): Promise<void>;
-	/** Carries on every deletion and departure that is due, and when the next is. */
-	carryOnDeletions(): Promise<void>;
+	/** Carries on every deletion and departure that is due, and answers when the next is (`NEVER` with none). */
+	carryOnDeletions(): Promise<number>;
 	nextDeletionDue(): Promise<number>;
 }
 
@@ -441,6 +441,19 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		return Object.keys(kinds).filter((_kind, at) => answers[at] === true);
 	}
 
+	function deletionsDueAt(
+		deletions: readonly DeletionJob[],
+		organisations: readonly DeletionJob[],
+		departures: readonly Pick<StoredDeparture, "dueAt">[],
+	): number {
+		const running: readonly DeletionJob[] = [...deletions, ...organisations];
+		return Math.min(
+			NEVER,
+			...running.map((deletion) => Math.max(deletion.dueAt, deletion.lease?.until ?? 0)),
+			...departures.map((departure) => departure.dueAt),
+		);
+	}
+
 	/**
 	 * The soonest the next pass of a running deletion's, or of a member's removal, can be taken, or `NEVER` with none:
 	 * its due time, or, while a pass holds it, when that pass's lease runs out (should it die, the next takes over then).
@@ -451,26 +464,29 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			store.organisationDeletions.list(),
 			store.departures.list(),
 		]);
-		const running: readonly DeletionJob[] = [...deletions, ...organisations];
-		return Math.min(
-			NEVER,
-			...running.map((deletion) => Math.max(deletion.dueAt, deletion.lease?.until ?? 0)),
-			...departures.map((departure) => departure.dueAt),
-		);
+		return deletionsDueAt(deletions, organisations, departures);
 	}
 
 	/** Carries on every deletion, and every member's removal, whose pass is due: all at once, each on one gateway. */
-	async function carryOnDeletions(): Promise<void> {
+	async function carryOnDeletions(): Promise<number> {
 		const at = now();
+		const [deletions, organisations, departures] = await Promise.all([
+			store.deletions.list({ stage: "running" }),
+			store.organisationDeletions.list(),
+			store.departures.list(),
+		]);
 		const due = (
 			records: readonly { readonly id: string; readonly dueAt: number }[],
 			carryOn: (id: string) => Promise<void>,
 		) => records.filter((record) => record.dueAt <= at).map((record) => carryOn(record.id).catch(() => undefined));
-		await Promise.all([
-			...due(await store.deletions.list({ stage: "running" }), carryOnDeletion),
-			...due(await store.organisationDeletions.list(), carryOnOrganisationDeletion),
-			...due(await store.departures.list(), carryOnDeparture),
-		]);
+		const work = [
+			...due(deletions, carryOnDeletion),
+			...due(organisations, carryOnOrganisationDeletion),
+			...due(departures, carryOnDeparture),
+		];
+		if (work.length === 0) return deletionsDueAt(deletions, organisations, departures);
+		await Promise.all(work);
+		return nextDeletionDue();
 	}
 
 	/** Asks the deployment to wake for the soonest next deletion pass. */

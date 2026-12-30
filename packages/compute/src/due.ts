@@ -158,10 +158,11 @@ export function evacuationDue(evacuation: Pick<StoredEvacuation, "state" | "leas
 /** One thing the control plane does as it falls due. */
 export interface Duty {
 	readonly name: string;
-	/** Does what is due by now. Two at once must be safe: a wake may come while an earlier one is still at it. */
-	run(): Promise<unknown>;
-	/** When it next has something to do, a past time included; `NEVER` with nothing owed. */
-	dueAt(): Promise<number>;
+	/**
+	 * Does what is due by now and answers when it next has something to do (a past time included; `NEVER` with nothing
+	 * owed). Two at once must be safe: a wake may come while an earlier one is still at it.
+	 */
+	run(): Promise<number>;
 	/** How long what is still due after its turn (its host away, say) is left before the next. */
 	readonly againMs: number;
 }
@@ -226,8 +227,8 @@ function bounded<T>(
 
 /**
  * Gives every duty its turn, all at once, and answers when to wake next (undefined with nothing owed). None waits for
- * another, and one whose work or deadline query fails or takes longer than `turnMs` holds up nothing but itself,
- * falling back to `now() + againMs` so the alarm is never dropped.
+ * another, and one whose work fails or takes longer than `turnMs` holds up nothing but itself, falling back to
+ * `now() + againMs` so the alarm is never dropped.
  */
 export async function runDuties(
 	duties: readonly Duty[],
@@ -235,17 +236,12 @@ export async function runDuties(
 	turnMs = TURN_MS,
 ): Promise<number | undefined> {
 	const wakes = await Promise.all(
-		duties.map(async ({ name, run, dueAt, againMs }) => {
+		duties.map(async ({ name, run, againMs }) => {
 			const failed = (error: unknown) => console.error(`kantel: ${name} failed`, error);
 			try {
-				await bounded(run, turnMs, failed);
-			} catch (error) {
-				failed(error);
-			}
-			try {
-				const answer = await bounded(dueAt, turnMs, failed);
+				const answer = await bounded(run, turnMs, failed);
 				if (answer.timedOut) {
-					console.error(`kantel: ${name} deadline check timed out after ${turnMs} ms`);
+					console.error(`kantel: ${name} timed out after ${turnMs} ms`);
 					return now() + againMs;
 				}
 				return wakeFor(answer.value, againMs, now());

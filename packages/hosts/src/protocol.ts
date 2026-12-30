@@ -1628,6 +1628,11 @@ export interface HostWelcome {
 	 */
 	readonly usageAcks?: boolean;
 	/**
+	 * This Kantel carries forward omitted `stickyDisks`, `holdings` and `fetches` on heartbeats from the host's last
+	 * report on this connection, so a host may omit unchanged holdings between periodic resyncs.
+	 */
+	readonly holdingsDelta?: boolean;
+	/**
 	 * The host's place in its pool's mesh (`HOST_FEATURES.mesh`), sent only to a host with the feature in a pool with sync
 	 * on, in every welcome: a welcome without it takes the host's mesh device down.
 	 */

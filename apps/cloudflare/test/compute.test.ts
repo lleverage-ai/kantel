@@ -643,3 +643,195 @@ describe("onMessages", () => {
 		expect(received).toEqual(["one", 42, 7, "after-blob", 9, "sync-again"]);
 	});
 });
+
+describe("quiet idle alarm and telemetry", () => {
+	it("waits for sweep background work in alarm() within alarmSettleMs", async () => {
+		let clock = 1_700_000_000_000;
+		const compute = await createStackCompute({
+			authenticator: {
+				authenticate: async () => ({
+					method: "cloudflare_access",
+					actor: { kind: "human", userId: "usr_tom" },
+					organisationId: "org_1",
+				}),
+			},
+			identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users")) },
+			now: () => clock,
+			alarmSettleMs: 50,
+		});
+		try {
+			// Seed a stale `creating` saved snapshot past its admission lease so `expireSnapshots` runs via `keepGoing`
+			// inside `sweep()` and must have settled before `alarm()` resolves.
+			const staleId = "snp_stale_creating";
+			await compute.api.store.snapshots.put({
+				id: staleId,
+				sandboxId: "sbx_1",
+				sandboxType: "microvm",
+				accountId: "acc_1",
+				kind: "saved",
+				memory: false,
+				state: "creating",
+				createdAt: clock - 30 * 60_000,
+			});
+			clock += 60 * 60_000;
+			await compute.alarm();
+			// Because alarm() settled sweep background work, the stale creating snapshot is already withdrawn.
+			expect(await compute.api.store.snapshots.get(staleId)).toBeUndefined();
+		} finally {
+			await compute.close();
+		}
+	});
+
+	it("does not keep the telemetry exporter alive on host-only usage ticks with no sandboxes", async () => {
+		vi.useFakeTimers();
+		try {
+			const now = () => Date.now();
+			const compute = await createStackCompute({
+				authenticator: {
+					authenticate: async () => ({
+						method: "cloudflare_access",
+						actor: { kind: "human", userId: "usr_tom" },
+						organisationId: "org_1",
+					}),
+				},
+				identity: {
+					authorize: async () => undefined,
+					getUser: async () => ({
+						id: "usr_tom",
+						organisationId: "org_1",
+						email: ADMIN,
+						name: "Tom",
+						createdAt: now(),
+					}),
+				},
+				adminOrganisationId: "org_1",
+				accountHosts: { publicUrl: BASE },
+				now,
+			});
+			try {
+				const starts = vi.spyOn(compute.api.exporter, "start");
+				const stops = vi.spyOn(compute.api.exporter, "stop");
+				const jtRes = await compute.fetch(
+					new Request(`${BASE}/v1/hosts/join-tokens`, {
+						method: "POST",
+						headers: { authorization: "Bearer person", "content-type": "application/json" },
+						body: JSON.stringify({ name: "idle-h" }),
+					}),
+				);
+				const jt = (await jtRes!.json()) as { token: string };
+				const regRes = await compute.hosts!.fetch(
+					new Request(`${BASE}/v1/hosts/register`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							token: jt.token,
+							name: "idle-h",
+							facts: {
+								version: "0.9.0",
+								protocol: 1,
+								hostname: "idle-h",
+								kernel: "6.8.0",
+								os: "linux",
+								arch: "x86_64",
+								cpus: 4,
+								memoryMiB: 8192,
+								diskGiB: 50,
+								kvm: true,
+								nested: false,
+								tiers: ["microvm"],
+								sizes: [{ name: "default", vcpus: 1, memoryMiB: 1024, diskGiB: 10 }],
+								egress: "open",
+								features: ["usage-acks"],
+							},
+						}),
+					}),
+				);
+				const reg = (await regRes!.json()) as { hostId: string; credential: string };
+				const accepted = await compute.hosts!.connect(reg.credential, {
+					sendText: () => undefined,
+					sendBinary: () => undefined,
+					close: () => undefined,
+				});
+				accepted!.receive(
+					JSON.stringify({
+						type: "hello",
+						hello: {
+							hostId: reg.hostId,
+							facts: {
+								version: "0.9.0",
+								protocol: 1,
+								hostname: "idle-h",
+								kernel: "6.8.0",
+								os: "linux",
+								arch: "x86_64",
+								cpus: 4,
+								memoryMiB: 8192,
+								diskGiB: 50,
+								kvm: true,
+								nested: false,
+								tiers: ["microvm"],
+								sizes: [{ name: "default", vcpus: 1, memoryMiB: 1024, diskGiB: 10 }],
+								egress: "open",
+								features: ["usage-acks"],
+							},
+							sandboxes: [],
+							capacity: { freeMemoryMiB: 7000, freeDiskGiB: 45, running: 0, stopped: 0, load1: 0.1, warm: {} },
+						},
+					}),
+				);
+				await vi.advanceTimersByTimeAsync(100);
+				expect(starts).toHaveBeenCalledTimes(1);
+				// Send valid empty host-only usage ticks every 5 s past IDLE_MS: exporter must stop once IDLE_MS elapses.
+				const sendTick = (seq: number, sandboxes: unknown[] = []) => {
+					accepted!.receive(
+						JSON.stringify({
+							type: "usage",
+							usage: {
+								run: "r1",
+								seq,
+								at: now(),
+								intervalMs: 5_000,
+								host: {
+									cpu: 0.05,
+									memUsedBytes: 512 * 1024 * 1024,
+									memTotalBytes: 8192 * 1024 * 1024,
+									diskUsedBytes: 5 * 1024 * 1024 * 1024,
+									diskTotalBytes: 50 * 1024 * 1024 * 1024,
+								},
+								sandboxes,
+							},
+						}),
+					);
+				};
+				for (let elapsed = 0; elapsed < 7 * 60_000; elapsed += 5_000) {
+					sendTick(elapsed / 5_000 + 1);
+					await vi.advanceTimersByTimeAsync(5_000);
+				}
+				expect(stops).toHaveBeenCalledTimes(1);
+				const startsAfterIdle = starts.mock.calls.length;
+				// More host-only ticks do not restart the exporter.
+				for (let elapsed = 0; elapsed < 60_000; elapsed += 5_000) {
+					sendTick(1000 + elapsed / 5_000);
+					await vi.advanceTimersByTimeAsync(5_000);
+				}
+				expect(starts).toHaveBeenCalledTimes(startsAfterIdle);
+				// A tick carrying sandbox readings DOES restart the telemetry exporter.
+				sendTick(2000, [
+					{
+						id: "sbx_1",
+						kind: "microvm",
+						cpu: 0.25,
+						memUsedBytes: 128 * 1024 * 1024,
+						memLimitBytes: 1024 * 1024 * 1024,
+					},
+				]);
+				await vi.advanceTimersByTimeAsync(100);
+				expect(starts).toHaveBeenCalledTimes(startsAfterIdle + 1);
+			} finally {
+				await compute.close();
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

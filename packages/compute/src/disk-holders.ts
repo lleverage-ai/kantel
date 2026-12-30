@@ -186,6 +186,12 @@ const SNAPSHOT_ID = /^[A-Za-z0-9_-]{1,100}$/;
 /** A map digest: `sha256:` and 64 hex digits. */
 const MAP_DIGEST = /^sha256:[0-9a-f]{64}$/;
 
+/**
+ * How often an unchanged holdings report is reconciled against the store anyway, so holders written or removed by
+ * another gateway are caught up even while a host's own report stays equal.
+ */
+export const HOLDINGS_RECONCILE_MS = 5 * 60_000;
+
 export interface DiskHolders {
 	/**
 	 * Reconciles `hostId`'s holders with what it reported holding at `at`, kind by kind, for each kind the report speaks
@@ -195,9 +201,11 @@ export interface DiskHolders {
 	 * newer than the report could know (`reportGraceMs`). With the report's fetches, a version it is fetching and neither
 	 * holds nor has a holder for becomes `fetching` there (by the same rules as one held), and a `fetching` holder it
 	 * neither reports fetching nor holding is let go. Nothing of sticky disks with them off, nor of root filesystems or
-	 * template snapshots with templates off, nor of saved snapshots with both off.
+	 * template snapshots with templates off, nor of saved snapshots with both off. Answers whether any holder changed.
 	 */
-	recordHoldings(hostId: string, at: number, report: HoldingsReport): Promise<void>;
+	recordHoldings(hostId: string, at: number, report: HoldingsReport): Promise<boolean>;
+	/** Forgets this gateway's cached last-applied holdings report for `hostId` (on reconnect or disconnect). */
+	forgetHost(hostId: string): void;
 	/** A version just committed on `hostId`: the host it was made on holds it. */
 	recordCommit(kind: DiskKind, objectId: string, version: string, hostId: string): Promise<void>;
 	/**
@@ -725,22 +733,66 @@ export function createDiskHolders(options: {
 	 * the report could know (`reportGraceMs`: one `recordSnapshotFetch` wrote as the host was told). Its digest, pool and
 	 * what it was made on come once it is held: a `fetching` holder is never offered to fetch from.
 	 */
+	/**
+	 * Canonical fingerprint of the synced parts of a report that `recordHoldings` acts on (excluding volatile fields such
+	 * as `allocatedBytes` and fetch byte progress), distinguishing an absent kind from an empty list.
+	 */
+	function reportFingerprint(parts: {
+		readonly sticky: StickyHoldingsReport | undefined;
+		readonly rootfs: ObjectHoldingsReport | undefined;
+		readonly template: ObjectHoldingsReport | undefined;
+		readonly snapshot: ObjectHoldingsReport | undefined;
+		readonly fetches: FetchesReport | undefined;
+	}): string {
+		const sortObjects = (
+			list: ObjectHoldingsReport | undefined,
+			fields: (v: ObjectHoldingsReport[number]["versions"][number]) => unknown,
+		) =>
+			list === undefined
+				? null
+				: [...list]
+						.map((o) => [
+							o.objectId,
+							[...o.versions]
+								.sort((a, b) => a.version.localeCompare(b.version))
+								.map((v) => [v.version, v.mapDigest, fields(v)]),
+						])
+						.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+		return JSON.stringify({
+			s:
+				parts.sticky === undefined
+					? null
+					: [...parts.sticky]
+							.map((d) => [d.diskId, [...d.versions].map((v) => v.version).sort()])
+							.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+			r: sortObjects(parts.rootfs, (v) => v.pool ?? ""),
+			t: sortObjects(parts.template, (v) => [v.pool ?? "", v.runtime ?? "", v.cpu ?? null]),
+			n: sortObjects(parts.snapshot, (v) => v.copy === true),
+			f:
+				parts.fetches === undefined
+					? null
+					: [...new Set(parts.fetches.map((f) => `${f.kind}/${f.objectId}/${f.version}`))].sort(),
+		});
+	}
+
+	/**
+	 * Last holdings report applied per host on this gateway, and when an identical report must be reconciled again
+	 * (at most `HOLDINGS_RECONCILE_MS`, or sooner if a holder is waiting out `reportGraceMs` or `SNAPSHOT_ORPHAN_GRACE_MS`).
+	 */
+	const lastApplied = new Map<string, { readonly fingerprint: string; readonly retryAt: number }>();
+
 	async function fetching(
 		hostId: string,
 		at: number,
 		fetches: FetchesReport,
 		current: readonly StoredDiskHolder[],
 		changes: { readonly hold: StoredDiskHolder[]; readonly release: StoredDiskHolder[] },
-	): Promise<void> {
+		host: () => Promise<StoredHost | undefined>,
+	): Promise<number> {
 		const known = new Map(current.map((holder) => [holder.id, holder]));
 		const holding = new Set(changes.hold.map((holder) => holder.id));
 		const released = new Set(changes.release.map((holder) => holder.id));
 		const reported = new Set<string>();
-		let reporter: Promise<StoredHost | undefined> | undefined;
-		const host = () => {
-			reporter ??= options.hosts().then((hosts) => hosts.find((each) => each.id === hostId));
-			return reporter;
-		};
 		const mayHold = async (accountId: string) => {
 			const found = await host();
 			return (
@@ -790,16 +842,24 @@ export function createDiskHolders(options: {
 				...(ref === undefined ? {} : { ref }),
 			});
 		}
+		let earliestDeferred = Number.POSITIVE_INFINITY;
 		for (const holder of current) {
 			if (holder.state !== "fetching" || !synced(holder.kind)) continue;
 			if (reported.has(holder.id) || released.has(holder.id)) continue;
-			if (holder.since > at - options.reportGraceMs) continue;
+			if (holder.since > at - options.reportGraceMs) {
+				earliestDeferred = Math.min(earliestDeferred, holder.since + options.reportGraceMs);
+				continue;
+			}
 			changes.release.push(holder);
 		}
+		return earliestDeferred;
 	}
 
 	return {
 		syncsSnapshots: snapshots && sealer !== undefined,
+		forgetHost(hostId) {
+			lastApplied.delete(hostId);
+		},
 		async recordHoldings(hostId, at, report) {
 			const sticky = options.stickyDisks ? report.stickyDisks : undefined;
 			const rootfs = options.templates ? report.objects?.rootfs : undefined;
@@ -813,9 +873,12 @@ export function createDiskHolders(options: {
 				snapshot === undefined &&
 				fetches === undefined
 			)
-				return;
+				return false;
+			const fingerprint = reportFingerprint({ sticky, rootfs, template, snapshot, fetches });
+			const prior = lastApplied.get(hostId);
+			if (prior !== undefined && prior.fingerprint === fingerprint && at < prior.retryAt) return false;
 			// The newest report wins: one older than a report already taken, here or on another gateway, changes nothing.
-			if (!(await store.diskHolderWrites.claim(hostId, at))) return;
+			if (!(await store.diskHolderWrites.claim(hostId, at))) return false;
 			const current = await store.diskHolders.list({ hostId });
 			const hold: StoredDiskHolder[] = [];
 			const release: StoredDiskHolder[] = [];
@@ -823,11 +886,28 @@ export function createDiskHolders(options: {
 			const orphans = new Set<string>();
 			/** The refs of saved snapshots whose disk the host holds now and didn't. */
 			const nowHeld = new Set<string>();
+			/** Soonest time a holder spared by a grace period will fall due for release or deletion. */
+			let earliestDeferred = Number.POSITIVE_INFINITY;
+			/**
+			 * Set when a reported object has no matching catalogue record yet (e.g., an in-flight save or orphan in
+			 * `deleting`): don't suppress the next report, since the catalogue record may land before the host changes.
+			 */
+			let unstable = false;
+			/** Shared lazy lookup of the reporting host across all kinds in this report. */
+			let reporterPromise: Promise<StoredHost | undefined> | undefined;
+			const reporterHost = () => {
+				reporterPromise ??= options.hosts().then((hosts) => hosts.find((host) => host.id === hostId));
+				return reporterPromise;
+			};
 			// Let go: what it no longer reports, unless it is still fetching it, or its holder may be newer than the report.
 			const letGo = (holders: readonly StoredDiskHolder[], reported: ReadonlySet<string>) => {
 				for (const holder of holders) {
 					if (reported.has(versionKey(holder.objectId, holder.version))) continue;
-					if (holder.state === "fetching" || holder.since > at - options.reportGraceMs) continue;
+					if (holder.state === "fetching") continue;
+					if (holder.since > at - options.reportGraceMs) {
+						earliestDeferred = Math.min(earliestDeferred, holder.since + options.reportGraceMs);
+						continue;
+					}
 					release.push(holder);
 				}
 			};
@@ -841,10 +921,8 @@ export function createDiskHolders(options: {
 				const mine = current.filter((holder) => holder.kind === "sticky");
 				const known = new Map(mine.map((holder) => [versionKey(holder.objectId, holder.version), holder]));
 				// Whether the host may hold an account's data: a shared host any account's, an account's own host only its own.
-				let reporter: Promise<StoredHost | undefined> | undefined;
 				const mayHold = async (accountId: string) => {
-					reporter ??= options.hosts().then((hosts) => hosts.find((host) => host.id === hostId));
-					const host = await reporter;
+					const host = await reporterHost();
 					return (
 						host !== undefined &&
 						host.state !== "revoked" &&
@@ -891,7 +969,7 @@ export function createDiskHolders(options: {
 				}
 				const mine = current.filter((holder) => holder.kind === "rootfs");
 				const known = new Map(mine.map((holder) => [versionKey(holder.objectId, holder.version), holder]));
-				const reporter = (await options.hosts()).find((host) => host.id === hostId);
+				const reporter = reported.size === 0 ? undefined : await reporterHost();
 				const hostPool = reporter?.state === "revoked" ? undefined : reporter?.poolId;
 				for (const [key, { objectId, mapDigest, pool }] of reported) {
 					const holder = known.get(key);
@@ -934,7 +1012,7 @@ export function createDiskHolders(options: {
 				}
 				const mine = current.filter((holder) => holder.kind === "template");
 				const known = new Map(mine.map((holder) => [versionKey(holder.objectId, holder.version), holder]));
-				const reporter = (await options.hosts()).find((host) => host.id === hostId);
+				const reporter = reported.size === 0 ? undefined : await reporterHost();
 				const hostPool = reporter?.state === "revoked" ? undefined : reporter?.poolId;
 				for (const [key, { objectId, version: held }] of reported) {
 					const holder = known.get(key);
@@ -996,7 +1074,7 @@ export function createDiskHolders(options: {
 				}
 				const mine = current.filter((holder) => holder.kind === "snapshot");
 				const known = new Map(mine.map((holder) => [versionKey(holder.objectId, holder.version), holder]));
-				const reporter = (await options.hosts()).find((host) => host.id === hostId);
+				const reporter = reported.size === 0 ? undefined : await reporterHost();
 				const records = new Map<string, { readonly record: StoredSnapshot; readonly ref: string } | undefined>();
 				const others = new Map<string, readonly StoredDiskHolder[]>();
 				const holdersOf = async (objectId: string) => {
@@ -1017,6 +1095,7 @@ export function createDiskHolders(options: {
 					}
 					const found = records.get(objectId);
 					if (found === undefined) {
+						unstable = true;
 						// A snapshot the catalogue has no record of at all, by any ref it could be found by, is deleted from the
 						// host: at once for a copy, after SNAPSHOT_ORPHAN_GRACE_MS for one the host saved, as its save may be under
 						// way (its record has its ref once the save is answered). A row in `deleting` keeps when it was found so,
@@ -1024,7 +1103,10 @@ export function createDiskHolders(options: {
 						if (await anyRecord(objectId, await holdersOf(objectId), hostId)) continue;
 						const marked = holder?.state === "deleting" ? holder : undefined;
 						const due = marked === undefined ? copy : marked.since <= at - SNAPSHOT_ORPHAN_GRACE_MS;
-						if (marked !== undefined && !due) continue;
+						if (marked !== undefined && !due) {
+							earliestDeferred = Math.min(earliestDeferred, marked.since + SNAPSHOT_ORPHAN_GRACE_MS);
+							continue;
+						}
 						if (holder !== undefined) release.push(holder);
 						hold.push({
 							id: diskHolderId("snapshot", objectId, version, hostId),
@@ -1035,6 +1117,7 @@ export function createDiskHolders(options: {
 							state: "deleting",
 							since: at,
 						});
+						earliestDeferred = Math.min(earliestDeferred, at + SNAPSHOT_ORPHAN_GRACE_MS);
 						if (due) orphans.add(objectId);
 						continue;
 					}
@@ -1056,11 +1139,18 @@ export function createDiskHolders(options: {
 				letGo(mine, new Set(reported.keys()));
 			}
 			if (fetches !== undefined) {
-				await fetching(hostId, at, fetches, current, { hold, release });
+				earliestDeferred = Math.min(
+					earliestDeferred,
+					await fetching(hostId, at, fetches, current, { hold, release }, reporterHost),
+				);
 			}
-			if (hold.length > 0 || release.length > 0) await store.diskHolderWrites.reconcile(hostId, at, { hold, release });
+			const changed = hold.length > 0 || release.length > 0;
+			if (changed) await store.diskHolderWrites.reconcile(hostId, at, { hold, release });
 			for (const objectId of orphans) await options.deleteSnapshotCopy?.(hostId, objectId).catch(() => undefined);
 			for (const ref of nowHeld) options.snapshotHeld?.(ref);
+			if (unstable || orphans.size > 0) lastApplied.delete(hostId);
+			else lastApplied.set(hostId, { fingerprint, retryAt: Math.min(at + HOLDINGS_RECONCILE_MS, earliestDeferred) });
+			return changed;
 		},
 		async recordSnapshotFetch(objectId, version, hostId, ref) {
 			const id = diskHolderId("snapshot", objectId, version, hostId);
@@ -1075,6 +1165,7 @@ export function createDiskHolders(options: {
 				since: now(),
 				ref,
 			});
+			lastApplied.delete(hostId);
 			return id;
 		},
 		async recordCommit(kind, objectId, version, hostId) {
@@ -1088,6 +1179,7 @@ export function createDiskHolders(options: {
 				since: now(),
 			};
 			await store.diskHolders.put(holder);
+			lastApplied.delete(hostId);
 		},
 
 		async locate(hostId, request) {
@@ -1199,6 +1291,7 @@ export function createDiskHolders(options: {
 			for (const holder of await store.diskHolders.list({ objectId })) {
 				if (holder.kind !== kind || (version !== undefined && holder.version !== version)) continue;
 				await store.diskHolders.delete(holder.id);
+				lastApplied.delete(holder.hostId);
 			}
 		},
 
@@ -1230,6 +1323,7 @@ export function createDiskHolders(options: {
 				if (holder.kind === "snapshot" && holder.state !== "deleting") recorded = await hasRecord(holder.ref);
 				if (recorded && !revoked.has(holder.hostId)) continue;
 				await store.diskHolders.delete(holder.id);
+				lastApplied.delete(holder.hostId);
 			}
 		},
 	};

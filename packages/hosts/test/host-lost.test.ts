@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 /** A control plane with one host and one running microVM on it; the clock is the compute plane's own, moved by hand. */
-async function setup(options: { readonly lostAfterMs?: number } = {}) {
+async function setup(options: { readonly lostAfterMs?: number; readonly multiReplica?: boolean } = {}) {
 	let offset = 0;
 	const clock = () => Date.now() + offset;
 	const hostStore = createMemoryHostStore();
@@ -36,6 +36,18 @@ async function setup(options: { readonly lostAfterMs?: number } = {}) {
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
 		clock: { now: clock },
+		...(options.multiReplica === true
+			? {
+					cluster: {
+						id: "rep_1",
+						route: (local: unknown) => local,
+						claim: async () => undefined,
+						release: () => undefined,
+						shareUsage: () => undefined,
+						onRemoteChange: () => () => undefined,
+					} as unknown as Parameters<typeof createHostsService>[0]["cluster"],
+				}
+			: {}),
 	});
 	const backend = createHostBackend({
 		hosts: service,
@@ -860,7 +872,7 @@ describe("what a loss covers", () => {
 
 describe("a fence written while its host connected elsewhere", () => {
 	it("is carried out on the host's next heartbeat: the replica holding it finds it in the store", async () => {
-		const { hostStore, service, host, sandbox, pass } = await setup();
+		const { hostStore, service, host, sandbox, pass } = await setup({ multiReplica: true });
 		const heartbeat = () =>
 			host.send({
 				type: "heartbeat",

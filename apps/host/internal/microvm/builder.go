@@ -253,6 +253,7 @@ func (m *Manager) customRootfs(ctx context.Context, build, owner string, img *pr
 		return "", "", "", err
 	}
 	b.stampPool(key, pool)
+	m.noteHoldingsChanged()
 	// Made once the key's lock is let go, for peers to fetch it.
 	m.mapRootfsLater(key)
 	return path, out.imageDigest, key, nil

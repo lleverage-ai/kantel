@@ -426,30 +426,6 @@ export interface TemplateService {
 /** How long a settled template cache may skip full store sweeps before a safety pass runs again (multi-gateway changes). */
 export const TEMPLATE_RECONCILE_SAFETY_MS = 5 * 60_000;
 
-/** Compact fingerprint of the fleet state `reconcileAll` depends on, built from in-memory capabilities and runtimes. */
-function fleetSignature(all: Fleet): string {
-	const runtimes = [...all.runtimes]
-		.map((r) => [r.hostId, r.kernel, r.firecracker, r.customImages === true])
-		.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-	const hosts = [...all.hosts]
-		.map((h) => [
-			h.id,
-			h.connected !== false,
-			h.accountId ?? "",
-			h.poolId ?? "",
-			h.drainedAt ?? 0,
-			h.capacity.vcpus,
-			h.capacity.memoryMb,
-			h.capacity.diskGb,
-			h.disk?.minGb ?? 0,
-			h.disk?.maxGb ?? 0,
-			h.features ?? [],
-			h.sizes ?? [],
-		])
-		.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-	return JSON.stringify({ runtimes, hosts, sizes: all.sizes });
-}
-
 /** The templates, their versions, their snapshot cache and the base channels, over the store and the backend. */
 export function createTemplateService(options: TemplateServiceOptions): TemplateService {
 	const { store, backend, now } = options;
@@ -461,9 +437,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 	let dirty = true;
 	let dirtyVersion = 0;
 	let hasPending = false;
-	let hasTemplates = true;
 	let lastCleanAt = Number.NEGATIVE_INFINITY;
-	let lastFleetSig: string | undefined;
 	const markDirty = (): void => {
 		dirty = true;
 		dirtyVersion += 1;
@@ -1729,20 +1703,18 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			const at = now();
 			const safetyDue = at - lastCleanAt >= TEMPLATE_RECONCILE_SAFETY_MS;
 			const mustRun = dirty || hasPending || building.size > 0 || copying.size > 0 || safetyDue;
-			if (!mustRun && !hasTemplates) return;
-			const all = await fleet();
-			const sig = fleetSignature(all);
-			if (!mustRun && sig === lastFleetSig) return;
+			if (!mustRun) return;
 			const startedVersion = dirtyVersion;
 			hasPending = false;
 			const listed = await store.templates.list();
-			hasTemplates = listed.length > 0;
-			for (const template of listed) {
-				if (template.retiredAt !== undefined) hasPending = true;
-				await reconcile(template.id, all);
+			if (listed.length > 0) {
+				const all = await fleet();
+				for (const template of listed) {
+					if (template.retiredAt !== undefined) hasPending = true;
+					await reconcile(template.id, all);
+				}
 			}
 			if (await retryDeletions()) hasPending = true;
-			lastFleetSig = sig;
 			if (dirtyVersion === startedVersion) dirty = false;
 			if (!dirty && !hasPending && building.size === 0 && copying.size === 0) lastCleanAt = now();
 		})().finally(() => {
