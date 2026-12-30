@@ -12,7 +12,18 @@
 // phone's rows) to stop or delete several at once. Every call goes through the `SandboxesSource` the host binds;
 // stories bind it to fixtures.
 
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	lazy,
+	type MouseEvent,
+	type ReactNode,
+	Suspense,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
 import { CopyButton, inputClass, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
@@ -64,15 +75,16 @@ import {
 	sandboxSpec,
 	shapeCentsPerHour,
 	shapeCreatable,
+	showsCpu,
 	sizeText,
 	stopsInText,
 	type Template,
 	vcpuRangeFor,
 } from "./compute-model.ts";
-import { PoolPicker } from "./host-pools.tsx";
 import { useFollowSandboxes } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
 import { computePage, messageOf, SandboxStateLabel, tableFrame, td, th } from "./parts.tsx";
+import { PoolPicker } from "./pool-picker.tsx";
 import {
 	AUTO_STOP_CHOICES,
 	DeleteDialog,
@@ -98,11 +110,14 @@ import {
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-selection.ts";
-import { buildPollMs, TEMPLATE_POLL_MS } from "./template-view.ts";
-import { resourcesText, templatePickHint } from "./templates-page.tsx";
-import { ROW_USAGE_SPAN_MS, SandboxMetricsDialog, UsageSparkline } from "./usage-metrics.tsx";
+import { buildPollMs, resourcesText, TEMPLATE_POLL_MS, templatePickHint } from "./template-summary.ts";
+import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
+
+const loadMetricsDialog = () => import("./usage-metrics.tsx").then((m) => ({ default: m.SandboxMetricsDialog }));
+const LazySandboxMetricsDialog = /* @__PURE__ */ lazy(loadMetricsDialog);
 
 export { sandboxesShown } from "./sandbox-filters.ts";
+export { showsCpu };
 
 /** A view of one sandbox's page that a row links to. */
 export type SandboxRowView = "overview" | "desktop" | "browser";
@@ -167,13 +182,6 @@ export const QUICK_SANDBOX = { kind: "microvm", autoStopMinutes: 60 } as const s
 	CreateSandboxInput,
 	"accountId"
 >;
-
-/**
- * Whether a sandbox is read live: only while it runs, or has just stopped answering. A stopped, paused or starting one
- * isn't read; its row draws a faint flat line, still a way into its metrics.
- */
-export const showsCpu = (box: Pick<Sandbox, "state">): boolean =>
-	box.state === "running" || box.state === "stopping" || box.state === "error";
 
 /** "in 52m", "Always on", "Now", or a dash: when auto-stop stops it. */
 function stopsText(box: Sandbox, now: number): string {
@@ -470,7 +478,11 @@ export function SandboxesPage({
 				onClose={() => setNewOpen(false)}
 				onCreate={(input) => void create(input)}
 			/>
-			<SandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
+			{metricsBox === undefined ? null : (
+				<Suspense fallback={null}>
+					<LazySandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
+				</Suspense>
+			)}
 		</div>
 	);
 }
@@ -1218,7 +1230,9 @@ function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 			fallback={live.status === "off" ? sandbox.usage : []}
 			loading={live.status === "loading"}
 			running={running}
-			{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id) })}
+			{...(onMetrics === undefined
+				? {}
+				: { onOpen: () => onMetrics(sandbox.id), onIntent: () => void loadMetricsDialog().catch(() => undefined) })}
 		/>
 	);
 }

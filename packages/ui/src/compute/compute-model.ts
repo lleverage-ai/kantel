@@ -2689,3 +2689,33 @@ export const HOST_STATE_LABELS: Readonly<Record<HostState, string>> = {
 
 /** The part of a capacity in use, 0 to 1. */
 export const usedShare = (used: number, total: number): number => (total <= 0 ? 0 : Math.min(1, used / total));
+
+/**
+ * Whether a sandbox is read live: only while it runs, or has just stopped answering. A stopped, paused or starting one
+ * isn't read; its row draws a faint flat line, still a way into its metrics.
+ */
+export const showsCpu = (box: Pick<Sandbox, "state">): boolean =>
+	box.state === "running" || box.state === "stopping" || box.state === "error";
+
+/** The account Egress page's tabs, kept here so the console router doesn't statically import the Egress page. */
+export type EgressTab = "log" | "rules" | "settings";
+export const EGRESS_TABS: readonly EgressTab[] = ["log", "rules", "settings"];
+
+/** A sandbox page's tabs and full-window screen views, kept here so the console router doesn't import SandboxPage. */
+export type SandboxTab = "overview" | "logs" | "egress" | "snapshots" | "files";
+export type SandboxScreenView = "desktop" | "watch" | "browser";
+export type SandboxView = SandboxTab | SandboxScreenView;
+export const SANDBOX_VIEWS: readonly SandboxView[] = [
+	"overview",
+	"logs",
+	"egress",
+	"snapshots",
+	"files",
+	"desktop",
+	"watch",
+	"browser",
+];
+
+/** Plain error text for an unknown thrown value, falling back to `fallback`. */
+export const messageOf = (caught: unknown, fallback: string): string =>
+	caught instanceof Error ? caught.message : fallback;

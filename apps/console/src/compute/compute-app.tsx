@@ -1,11 +1,8 @@
-import { KantelApiError } from "@kantel/api/sdk";
 import type { ThemePreference } from "@kantel/contracts";
 import { Button, ComputeConsole, type ComputeSource, type HostingMode, Notice } from "@kantel/ui";
-import { createComputeFixtures } from "@kantel/ui/compute/fixtures";
 import { useEffect, useState } from "react";
 import { navigate, searchWithout, useHash, usePathname, useSearch } from "../app/router.ts";
 import { NARROW_QUERY, useMedia } from "../app/use-media.ts";
-import { apiCompute } from "./api-source.ts";
 import { createJoinLink } from "./join-link.ts";
 import { HOSTING_KEY, safeSession, tabQueryOf } from "./tab-query.ts";
 
@@ -108,6 +105,7 @@ async function sourceFor(
 ): Promise<Sourced> {
 	const wantsSample = hosting === "hosted" || new URLSearchParams(location.search).get("data") === "sample";
 	if (api !== undefined && !wantsSample) {
+		const { apiCompute, KantelApiError } = await import("./api-source.ts");
 		try {
 			return { source: namedFor(await apiCompute({ ...api, hosting }), signedInAs), sample: false };
 		} catch (error) {
@@ -116,7 +114,9 @@ async function sourceFor(
 		}
 	}
 	// `?data=empty`: the sample data with no sandboxes, snapshots, keys, webhooks or hosts, for the empty states.
+	// Loaded on demand so the sample fixtures never ship in the production first load.
 	const empty = new URLSearchParams(location.search).get("data") === "empty";
+	const { createComputeFixtures } = await import("@kantel/ui/compute/fixtures");
 	return { source: namedFor(createComputeFixtures({ hosting, now: Date.now(), empty }), signedInAs), sample: true };
 }
 

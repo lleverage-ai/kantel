@@ -24,6 +24,7 @@ export {
 	type ComputeRoute,
 	computePath,
 	parseComputePath,
+	preloadComputePath,
 } from "./compute/compute-console.tsx";
 export type {
 	AccountsSource,
@@ -110,24 +111,17 @@ export {
 	sandboxActions,
 	sshWithoutCliCommand,
 } from "./compute/compute-model.ts";
-// Identity: who is signed in, and Kantel's own email-code sign-in.
-export { SignInScreen, type SignInScreenProps } from "./identity/sign-in.tsx";
-export {
-	codeDigits,
-	createSignInFlow,
-	initialSignIn,
-	type ProviderSignInProblem,
-	SIGN_IN_CODE_DIGITS,
-	SIGN_IN_CODE_TTL_MS,
-	SIGN_IN_MAX_CODES,
-	SIGN_IN_MAX_TRIES,
-	type SignInApi,
-	type SignInFlow,
-	type SignInFlowOptions,
-	type SignInProblem,
-	type SignInProviderLink,
-	type SignInState,
-	signInProblem,
+// Identity: who is signed in, and Kantel's own email-code sign-in. SignInScreen itself is exported from
+// `@kantel/ui/sign-in` so a signed-in app loads it only when someone actually needs to sign in.
+export type { SignInScreenProps } from "./identity/sign-in.tsx";
+export type {
+	ProviderSignInProblem,
+	SignInApi,
+	SignInFlow,
+	SignInFlowOptions,
+	SignInProblem,
+	SignInProviderLink,
+	SignInState,
 } from "./identity/sign-in-model.ts";
 export { initials, SignedInAs, type SignedInAsProps } from "./identity/signed-in-as.tsx";
 export { Breadcrumbs, type BreadcrumbsProps, type Crumb } from "./primitives/breadcrumbs.tsx";

@@ -1,0 +1,198 @@
+// Code-split page chunks for the compute console: each page loads on demand in its own bundle so opening Sandboxes
+// pulls only the shell and the Sandboxes list. Preloaded on link hover, keyboard focus, touch start, and when the
+// browser is idle after first paint, while keeping the current page on screen until the next one is ready.
+
+import type { ComputePage, ComputeRoute } from "./compute-console.tsx";
+
+export type ChunkModules = {
+	readonly sandboxes: typeof import("./sandboxes-page.tsx");
+	readonly sandbox: typeof import("./sandbox-page.tsx");
+	readonly snapshots: typeof import("./snapshots-page.tsx");
+	readonly environments: typeof import("./environments-page.tsx");
+	readonly templates: typeof import("./templates-page.tsx");
+	readonly egress: typeof import("./account-egress-page.tsx");
+	readonly "sandbox-egress": typeof import("./egress-page.tsx");
+	readonly keys: typeof import("./api-keys-page.tsx");
+	readonly webhooks: typeof import("./webhooks-page.tsx");
+	readonly telemetry: typeof import("./telemetry-page.tsx");
+	readonly organisation: typeof import("./organisation-page.tsx");
+	readonly profile: typeof import("./profile-page.tsx");
+	readonly billing: typeof import("./billing-page.tsx");
+	readonly mounts: typeof import("./mounts-page.tsx");
+	readonly disks: typeof import("./sticky-disks-page.tsx");
+	readonly hosts: typeof import("./hosts-page.tsx");
+	readonly install: typeof import("./install-page.tsx");
+	readonly images: typeof import("./images-page.tsx");
+	readonly device: typeof import("./device-page.tsx");
+	readonly "first-run": typeof import("./first-run.tsx");
+};
+
+export type ComputeChunkKey = keyof ChunkModules;
+
+export type ChunkLoaders = { readonly [K in ComputeChunkKey]: () => Promise<ChunkModules[K]> };
+
+const DEFAULT_LOADERS: ChunkLoaders = {
+	sandboxes: () => import("./sandboxes-page.tsx"),
+	sandbox: () => import("./sandbox-page.tsx"),
+	snapshots: () => import("./snapshots-page.tsx"),
+	environments: () => import("./environments-page.tsx"),
+	templates: () => import("./templates-page.tsx"),
+	egress: () => import("./account-egress-page.tsx"),
+	"sandbox-egress": () => import("./egress-page.tsx"),
+	keys: () => import("./api-keys-page.tsx"),
+	webhooks: () => import("./webhooks-page.tsx"),
+	telemetry: () => import("./telemetry-page.tsx"),
+	organisation: () => import("./organisation-page.tsx"),
+	profile: () => import("./profile-page.tsx"),
+	billing: () => import("./billing-page.tsx"),
+	mounts: () => import("./mounts-page.tsx"),
+	disks: () => import("./sticky-disks-page.tsx"),
+	hosts: () => import("./hosts-page.tsx"),
+	install: () => import("./install-page.tsx"),
+	images: () => import("./images-page.tsx"),
+	device: () => import("./device-page.tsx"),
+	"first-run": () => import("./first-run.tsx"),
+};
+
+/** Maps a resolved page and route to the chunk that renders it. */
+export function chunkKeyForRoute(page: ComputePage, route: ComputeRoute): ComputeChunkKey {
+	if (page === "sandboxes" && route.sandboxId !== undefined) return "sandbox";
+	if (page === "egress" && route.sandboxId !== undefined) return "sandbox-egress";
+	return page;
+}
+
+export interface ChunkRegistry {
+	/** Synchronously returns a loaded chunk's exports, or undefined if not yet loaded. */
+	get<K extends ComputeChunkKey>(key: K): ChunkModules[K] | undefined;
+	/** Loads a chunk once and caches its exports; clears the in-flight entry on failure so retries try again. */
+	load<K extends ComputeChunkKey>(key: K): Promise<ChunkModules[K]>;
+	/** Starts loading a chunk speculatively without producing an unhandled rejection. */
+	preload(key: ComputeChunkKey): void;
+}
+
+/** Creates an isolated chunk cache around `loaders` (exported for tests). */
+export function createChunkRegistry(loaders: ChunkLoaders = DEFAULT_LOADERS): ChunkRegistry {
+	const loaded = new Map<ComputeChunkKey, unknown>();
+	const pending = new Map<ComputeChunkKey, Promise<unknown>>();
+
+	const load = <K extends ComputeChunkKey>(key: K): Promise<ChunkModules[K]> => {
+		const cached = loaded.get(key);
+		if (cached !== undefined) return Promise.resolve(cached as ChunkModules[K]);
+		const existing = pending.get(key);
+		if (existing !== undefined) return existing as Promise<ChunkModules[K]>;
+		const promise = loaders[key]().then(
+			(mod) => {
+				loaded.set(key, mod);
+				pending.delete(key);
+				return mod;
+			},
+			(error: unknown) => {
+				pending.delete(key);
+				throw error;
+			},
+		);
+		pending.set(key, promise);
+		return promise;
+	};
+
+	return {
+		get: <K extends ComputeChunkKey>(key: K) => loaded.get(key) as ChunkModules[K] | undefined,
+		load,
+		preload: (key) => {
+			if (loaded.has(key) || pending.has(key)) return;
+			void load(key).catch(() => undefined);
+		},
+	};
+}
+
+/** The console's shared chunk cache. */
+export const computeChunks: ChunkRegistry = createChunkRegistry();
+
+type IdleCallbackHandle = number;
+type WindowWithIdle = typeof globalThis & {
+	requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => IdleCallbackHandle;
+	cancelIdleCallback?: (handle: IdleCallbackHandle) => void;
+	requestAnimationFrame?: (cb: () => void) => number;
+	cancelAnimationFrame?: (handle: number) => void;
+};
+
+/** Whether the browser has asked not to preload extra bytes in the background. */
+export function isSaveDataEnabled(): boolean {
+	const nav = globalThis.navigator as { connection?: { saveData?: boolean } } | undefined;
+	return nav?.connection?.saveData === true;
+}
+
+/**
+ * Preloads `keys` one by one when the browser is idle after first paint, so navigating to the main pages feels
+ * instant without competing with the first page's own data fetches. Returns a cancel function.
+ */
+export function scheduleIdlePreload(
+	keys: readonly ComputeChunkKey[],
+	options: {
+		readonly registry?: ChunkRegistry;
+		/** Grace wait after first paint so idle prefetch never competes with the initial page's data fetches. */
+		readonly startDelayMs?: number;
+		/** Delay between sequential chunks when `requestIdleCallback` is unavailable. */
+		readonly fallbackDelayMs?: number;
+		/** Maximum wait before `requestIdleCallback` runs. */
+		readonly idleTimeoutMs?: number;
+	} = {},
+): () => void {
+	if (keys.length === 0 || isSaveDataEnabled()) return () => undefined;
+	const registry = options.registry ?? computeChunks;
+	const startDelayMs = options.startDelayMs ?? 1000;
+	const fallbackDelayMs = options.fallbackDelayMs ?? 250;
+	const idleTimeoutMs = options.idleTimeoutMs ?? 2000;
+	const win = globalThis as WindowWithIdle;
+
+	let cancelled = false;
+	let rafId: number | undefined;
+	let idleId: IdleCallbackHandle | undefined;
+	let timerId: ReturnType<typeof setTimeout> | undefined;
+	let index = 0;
+
+	const scheduleNext = () => {
+		if (cancelled) return;
+		while (index < keys.length && registry.get(keys[index]!) !== undefined) index += 1;
+		if (index >= keys.length) return;
+		const key = keys[index]!;
+		index += 1;
+		const run = () => {
+			if (cancelled) return;
+			void registry
+				.load(key)
+				.catch(() => undefined)
+				.finally(() => {
+					if (!cancelled) scheduleNext();
+				});
+		};
+		if (typeof win.requestIdleCallback === "function") {
+			idleId = win.requestIdleCallback(run, { timeout: idleTimeoutMs });
+		} else {
+			timerId = setTimeout(run, fallbackDelayMs);
+		}
+	};
+
+	// Wait one animation frame plus `startDelayMs` so idle prefetch starts only after first paint and initial API calls.
+	const begin = () => {
+		if (cancelled) return;
+		if (startDelayMs <= 0) {
+			scheduleNext();
+			return;
+		}
+		timerId = setTimeout(scheduleNext, startDelayMs);
+	};
+
+	if (typeof win.requestAnimationFrame === "function") {
+		rafId = win.requestAnimationFrame(begin);
+	} else {
+		begin();
+	}
+
+	return () => {
+		cancelled = true;
+		if (rafId !== undefined && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(rafId);
+		if (idleId !== undefined && typeof win.cancelIdleCallback === "function") win.cancelIdleCallback(idleId);
+		if (timerId !== undefined) clearTimeout(timerId);
+	};
+}

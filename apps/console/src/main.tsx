@@ -1,8 +1,8 @@
 // First: settings this browser stored under harbour.* keys before the rename move to kantel.*.
 import "./legacy-storage.ts";
 import type { ThemePreference } from "@kantel/contracts";
-import { Button, Notice, reloadForNewBuild, SignInScreen, Spinner, themeController } from "@kantel/ui";
-import { type ReactNode, StrictMode, useCallback, useEffect, useState } from "react";
+import { Button, Notice, preloadComputePath, reloadForNewBuild, Spinner, themeController } from "@kantel/ui";
+import { lazy, type ReactNode, StrictMode, Suspense, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
 	browserLanding,
@@ -13,11 +13,15 @@ import {
 	storageChoice,
 	storageTokens,
 } from "./api/identity.ts";
-import { ComputeApp, joinLink, legacyComputePath } from "./compute/compute-app.tsx";
+import { COMPUTE_BASE, ComputeApp, joinLink, legacyComputePath } from "./compute/compute-app.tsx";
 import { SOURCE_KEY } from "./compute/tab-query.ts";
 import { orderedSaves, syncTheme } from "./state/theme-sync.ts";
 import { BOOT } from "./ui/shell-styles.ts";
 import "./ui/styles.css";
+
+const LazySignInScreen = /* @__PURE__ */ lazy(() =>
+	import("@kantel/ui/sign-in").then((mod) => ({ default: mod.SignInScreen })),
+);
 
 // The console is the compute console (compute/compute-app.tsx): sandboxes, snapshots, keys, the egress proxy,
 // webhooks, OpenTelemetry, organisations and, for a super-admin, hosts, on the gateway's compute API under /v1.
@@ -42,6 +46,10 @@ if (moved !== undefined) history.replaceState(null, "", `${moved}${location.sear
 
 // An invite email's link (`/organisation#join=kji_…`): its code waits, through a sign-in if need be, for Join.
 if (joinLink.take(location.hash)) history.replaceState(null, "", `${location.pathname}${location.search}`);
+
+// Start loading the initial page's chunk in parallel with boot so opening Sandboxes (or any deep link) doesn't wait
+// for `/v1/me` and `/v1/whoami` before fetching its page code.
+preloadComputePath(location.pathname, COMPUTE_BASE);
 
 const params = new URLSearchParams(location.search);
 const asked = params.get("source");
@@ -144,13 +152,15 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 	if (state.kind === "sign-in") {
 		return (
 			<div className={BOOT}>
-				<SignInScreen
-					api={state.api}
-					onSignedIn={reboot}
-					providers={state.providers}
-					emailCode={state.emailCode}
-					{...(state.providerProblem === undefined ? {} : { providerProblem: state.providerProblem })}
-				/>
+				<Suspense fallback={<Ground />}>
+					<LazySignInScreen
+						api={state.api}
+						onSignedIn={reboot}
+						providers={state.providers}
+						emailCode={state.emailCode}
+						{...(state.providerProblem === undefined ? {} : { providerProblem: state.providerProblem })}
+					/>
+				</Suspense>
 			</div>
 		);
 	}
