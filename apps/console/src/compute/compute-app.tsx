@@ -7,7 +7,6 @@ import {
 	isChunkLoadError,
 	Notice,
 	reloadForNewBuild,
-	trackDemandedLoad,
 } from "@kantel/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate, searchWithout, useHash, usePathname, useSearch } from "../app/router.ts";
@@ -169,7 +168,6 @@ export interface ResolveComputeSourceDeps {
 		readonly now: number;
 		readonly empty: boolean;
 	}) => Promise<ComputeSource>;
-	readonly apiErrorOf?: (error: unknown) => { readonly status: number; readonly message: string } | undefined;
 }
 
 function defaultFailureMessage(error: unknown): string {
@@ -200,29 +198,21 @@ export async function resolveComputeSource(
 	const loadFixtures =
 		deps.loadFixtures ??
 		(async (fixtureOptions) => {
-			const { createComputeFixtures } = await trackDemandedLoad(import("@kantel/ui/compute/fixtures"));
+			const { createComputeFixtures } = await import("@kantel/ui/compute/fixtures");
 			return createComputeFixtures(fixtureOptions);
 		});
 	const empty = new URLSearchParams(search).get("data") === "empty";
 
 	if (api !== undefined && !wantsSample) {
 		try {
-			let apiErrorOf = deps.apiErrorOf;
-			let connect = deps.connect;
-			if (apiErrorOf === undefined || (prefetched === undefined && connect === undefined)) {
-				const mod = await trackDemandedLoad(import("./api-source.ts"));
-				connect ??= mod.apiCompute;
-				apiErrorOf ??= (error: unknown) =>
-					error instanceof mod.KantelApiError ? { status: error.status, message: error.message } : undefined;
-			}
-			const live = await (prefetched !== undefined ? trackDemandedLoad(prefetched) : connect!({ ...api, hosting }));
+			const connect = async () => (deps.connect ?? (await import("./api-source.ts")).apiCompute)({ ...api, hosting });
+			const live = await (prefetched ?? connect());
 			return { kind: "ready", source: namedFor(live, signedInAs), sample: false };
 		} catch (error) {
 			if (isAbortError(error)) throw error;
 			if (isChunkLoadError(error)) reloadForNewBuild();
-			const apiError = deps.apiErrorOf?.(error) ?? (hasApiStatus(error) ? error : undefined);
-			if (apiError !== undefined) {
-				if (apiError.status === 404) {
+			if (isApiError(error)) {
+				if (error.status === 404) {
 					console.info("kantel: the compute API isn't served here (404), so the console shows sample data.");
 					try {
 						const fixtures = await loadFixtures({ hosting, now: Date.now(), empty });
@@ -232,16 +222,16 @@ export async function resolveComputeSource(
 						return { kind: "failed", message: defaultFailureMessage(fixtureError) };
 					}
 				}
-				if (apiError.status === 403) {
-					return { kind: "refused", message: apiError.message };
+				if (error.status === 403) {
+					return { kind: "refused", message: error.message };
 				}
-				if (apiError.status === 401) {
+				if (error.status === 401) {
 					api.onUnauthenticated?.();
 					return { kind: "unauthenticated" };
 				}
 				return {
 					kind: "failed",
-					message: apiError.message.trim() !== "" ? apiError.message : `The compute API returned ${apiError.status}.`,
+					message: error.message.trim() !== "" ? error.message : `The compute API returned ${error.status}.`,
 				};
 			}
 			return { kind: "failed", message: defaultFailureMessage(error) };
@@ -259,7 +249,8 @@ export async function resolveComputeSource(
 	}
 }
 
-function hasApiStatus(error: unknown): error is { readonly status: number; readonly message: string } {
+/** An answer from the API (`KantelApiError`), told by its shape: its class is in a chunk that may not have loaded. */
+function isApiError(error: unknown): error is Error & { readonly status: number } {
 	return (
 		error instanceof Error &&
 		error.name === "KantelApiError" &&

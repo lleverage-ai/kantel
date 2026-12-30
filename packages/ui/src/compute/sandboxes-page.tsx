@@ -57,12 +57,7 @@ import { SideScroll } from "../primitives/side-scroll.tsx";
 import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
-import {
-	isChunkLoadError,
-	reloadForNewBuild,
-	trackDemandedLoad,
-	trackSpeculativeLoad,
-} from "../primitives/stale-build.ts";
+import { isChunkLoadError, reloadForNewBuild, trackSpeculativeLoad } from "../primitives/stale-build.ts";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
@@ -192,7 +187,7 @@ function MetricsDialogHost({
 		}
 		let live = true;
 		setError(undefined);
-		void trackDemandedLoad(fetchMetricsDialog()).then(
+		void fetchMetricsDialog().then(
 			(loaded) => {
 				if (live) setDialogComponent(() => loaded);
 			},

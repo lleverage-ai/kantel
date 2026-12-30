@@ -2,7 +2,7 @@
 // pulls only the shell and the Sandboxes list. Preloaded on link hover, keyboard focus, touch start, and when the
 // browser is idle after first paint, while keeping the current page on screen until the next one is ready.
 
-import { trackDemandedLoad, trackSpeculativeLoad } from "../primitives/stale-build.ts";
+import { trackSpeculativeLoad } from "../primitives/stale-build.ts";
 import type { ComputePage, ComputeRoute } from "./compute-console.tsx";
 
 export type ChunkModules = {
@@ -98,11 +98,9 @@ export function createChunkRegistry(loaders: ChunkLoaders = DEFAULT_LOADERS): Ch
 
 	return {
 		get: <K extends ComputeChunkKey>(key: K) => loaded.get(key) as ChunkModules[K] | undefined,
-		// Wrap both fresh and joined in-flight loads as demanded so joining a pending preload still triggers
-		// stale-build recovery if that chunk fails.
 		load: <K extends ComputeChunkKey>(key: K) => {
 			if (loaded.has(key)) return Promise.resolve(loaded.get(key) as ChunkModules[K]);
-			return trackDemandedLoad(fetchChunk(key));
+			return fetchChunk(key);
 		},
 		preload: (key) => {
 			if (loaded.has(key)) return Promise.resolve();

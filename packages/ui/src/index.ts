@@ -193,7 +193,6 @@ export {
 	STALE_BUILD_RELOAD_KEY,
 	STALE_BUILD_RELOAD_WINDOW_MS,
 	shouldReloadOnPreloadError,
-	trackDemandedLoad,
 	trackSpeculativeLoad,
 } from "./primitives/stale-build.ts";
 export { Badge, type BadgeTone, StatusDot, StatusLabel } from "./primitives/status.tsx";

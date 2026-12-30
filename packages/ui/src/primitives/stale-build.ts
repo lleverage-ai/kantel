@@ -8,8 +8,8 @@
 // if the page fails the same way straight after, it leaves the error on screen rather than reloading in a loop.
 //
 // Purely speculative preloads (hover, focus, touch, idle) must NEVER reload a healthy page and discard unsaved edits.
-// `trackSpeculativeLoad` and `trackDemandedLoad` distinguish the two so `handleVitePreloadError` only reloads when a
-// user-demanded load (or an uninstrumented import) fails.
+// `trackSpeculativeLoad` marks them, so `handleVitePreloadError` reloads only while none is in flight; a load someone
+// asked for reloads from its own rejection handler.
 
 /** Whether an error is a failed load of the page's own code, not a fault in that code. */
 export function isChunkLoadError(error: unknown): boolean {
@@ -32,21 +32,12 @@ export const STALE_BUILD_RELOAD_KEY = "kantel.stale-build-reload";
 export const STALE_BUILD_RELOAD_WINDOW_MS = 60_000;
 
 let activeSpeculativeLoads = 0;
-let activeDemandedLoads = 0;
 
 /** Marks a speculative preload (hover, focus, touch, idle) as in flight so its failure never triggers a page reload. */
 export function trackSpeculativeLoad<T>(promise: Promise<T>): Promise<T> {
 	activeSpeculativeLoads += 1;
 	return promise.finally(() => {
 		activeSpeculativeLoads = Math.max(0, activeSpeculativeLoads - 1);
-	});
-}
-
-/** Marks a user-demanded load (committed navigation, opened dialog, boot) as in flight so stale-build reload applies. */
-export function trackDemandedLoad<T>(promise: Promise<T>): Promise<T> {
-	activeDemandedLoads += 1;
-	return promise.finally(() => {
-		activeDemandedLoads = Math.max(0, activeDemandedLoads - 1);
 	});
 }
 
