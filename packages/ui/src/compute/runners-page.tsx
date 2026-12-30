@@ -62,15 +62,14 @@ const POLL_MS = 10_000;
 interface Read {
 	readonly connections: readonly RunnersConnection[];
 	readonly jobs: ReadonlyMap<string, readonly RunnerJob[]>;
-	readonly pools: readonly Pool[];
 }
 
 /** The page's read, again every `POLL_MS` while it can be seen. A failed one keeps what the last had, beside its error. */
 function useRunners(source: RunnersSource, accountId: string, live: boolean) {
 	const { state, reload, pending } = useLoad(async (): Promise<Read> => {
-		const [connections, pools] = await Promise.all([source.list(accountId), source.pools(accountId)]);
+		const connections = await source.list(accountId);
 		const jobs = await Promise.all(connections.map(async ({ id }) => [id, await source.jobs(id)] as const));
-		return { connections, pools, jobs: new Map(jobs) };
+		return { connections, jobs: new Map(jobs) };
 	}, [source, accountId]);
 	const last = useRef<Read>(undefined);
 	if (state.status === "ready") last.current = state.value;
@@ -102,6 +101,7 @@ export function RunnersPage({
 	initialDialog,
 }: RunnersPageProps) {
 	const { read, error, reload } = useRunners(source, account.id, fixedNow === undefined);
+	const pools = useLoad(() => source.pools(account.id), [source, account.id]).state;
 	const now = fixedNow ?? Date.now();
 	const [connecting, setConnecting] = useState<"connect" | "by-hand" | undefined>(
 		initialDialog === "kind" ? undefined : initialDialog,
@@ -196,7 +196,7 @@ export function RunnersPage({
 						key={connection.id}
 						connection={connection}
 						jobs={read.jobs.get(connection.id) ?? []}
-						pools={read.pools}
+						pools={pools.status === "ready" ? pools.value : []}
 						source={source}
 						sandboxHref={sandboxHref}
 						templatesHref={templatesHref}
@@ -761,7 +761,8 @@ function KindDialog({
 	const [memory, setMemory] = useState(String((kind?.memoryMb ?? 16 * GB) / GB));
 	const [disk, setDisk] = useState(kind === undefined ? "50" : String(kind.diskGb ?? ""));
 	const [most, setMost] = useState(String(kind?.maxRunners ?? 20));
-	const [pool, setPool] = useState(kind?.poolId ?? pools.find((each) => each.default)?.id);
+	const [pickedPool, setPool] = useState(kind?.poolId);
+	const pool = pickedPool ?? pools.find((each) => each.default)?.id;
 	const named = (ref: string | undefined) => templates.find((each) => each.id === ref || each.name === ref);
 	const template = named(picked) ?? named(kind?.template) ?? (templates.length === 1 ? templates[0] : undefined);
 	const labelError =
