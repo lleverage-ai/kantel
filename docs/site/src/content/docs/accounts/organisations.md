@@ -142,7 +142,7 @@ curl -s -X PATCH "$KANTEL_URL/v1/accounts/acc_7f3k2m9q/members/$USER_ID" \
 
 Only an owner can make someone an owner or take it away, and the last owner stays an owner.
 
-Remove a member with `DELETE /v1/accounts/{accountId}/members/{userId}` (`removeMember`). A member can leave the same way, with their own user ID; the last owner can't. Sandboxes the person kept `private` stay in the organisation, stopped, for an admin to delete or share.
+Remove a member with `DELETE /v1/accounts/{accountId}/members/{userId}` (`removeMember`). A member can leave the same way, with their own user ID; the last owner can't. The API keys they made there stop working at once, and don't work again if they come back. Sandboxes the person kept `private` stay in the organisation, stopped, for an admin to delete or share.
 
 ## Personal access tokens
 

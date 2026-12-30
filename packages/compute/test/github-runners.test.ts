@@ -2039,6 +2039,79 @@ describe("GitHub runners through the API", () => {
 		}
 	});
 
+	it("still deletes the runners of an integration whose maker has left the organisation, and makes no more", async () => {
+		const people: { readonly [bearer: string]: { userId: string; name: string } } = {
+			"Bearer tom-token": { userId: "usr_tom", name: "Tom" },
+			"Bearer ann-token": { userId: "usr_ann", name: "Ann" },
+		};
+		const api = createComputeApi({
+			backend: createStubBackend(),
+			templates: true,
+			githubRunners: { app: fakeGithub().app },
+			authenticatePerson: async (request) => people[request.headers.get("authorization") ?? ""],
+		});
+		opened.push(api);
+		const client = (token: string) =>
+			createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token,
+				fetch: (input, init) =>
+					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+		const [tom, ann] = [client("tom-token"), client("ann-token")];
+		const org = await tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "admin" })).code ?? "" });
+		await tom.createTemplate({ name: "ci", spec: { setup: "true" }, account: org.id });
+		const { githubRunners, webhookSecret } = await ann.createGithubRunners({
+			account: org.id,
+			name: "ci",
+			appId: 1,
+			privateKey: await pem(),
+			owner: "octo-org",
+			runnerGroupId: 7,
+			pools: [{ ...POOL, resources: { vcpus: 2, memoryMb: 4096 } }],
+		});
+		const key = await crypto.subtle.importKey(
+			"raw",
+			new TextEncoder().encode(webhookSecret),
+			{ name: "HMAC", hash: "SHA-256" },
+			false,
+			["sign"],
+		);
+		const queue = async (id: number) => {
+			const body = JSON.stringify({
+				action: "queued",
+				installation: { id: 42 },
+				repository: { full_name: "octo-org/app" },
+				workflow_job: { id, run_id: 2, name: "checks", labels: ["kantel-8vcpu"] },
+			});
+			const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+			await api.fetch(
+				new Request(githubRunners.webhookUrl, {
+					method: "POST",
+					headers: {
+						"x-github-event": "workflow_job",
+						"x-hub-signature-256": `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`,
+					},
+					body,
+				}),
+			);
+			await api.service.idle();
+		};
+		const live = async () =>
+			(await tom.listSandboxes({ account: org.id, all: true })).items.filter(
+				(sandbox) => sandbox.labels[RUNNER_LABEL] === githubRunners.id,
+			);
+		await queue(1);
+		expect(await live()).toHaveLength(1);
+		await tom.removeMember(org.id, "usr_ann");
+		await queue(2);
+		expect((await live()).length).toBeLessThanOrEqual(1);
+		await tom.deleteGithubRunners(githubRunners.id);
+		await api.service.idle();
+		expect(await live()).toEqual([]);
+	});
+
 	it("lets an integration's key commit once a pool commits, granted only by a caller who may grant it", async () => {
 		const api = createComputeApi({
 			backend: createStubBackend(),
