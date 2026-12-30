@@ -128,8 +128,8 @@ export type MemberWritten =
  * The writes that can take an owner from an organisation. Each checks that another stays and writes in one step, so of
  * several at once, on any gateway, the one that would leave none is refused. Whoever is deleting their account (a
  * `StoredDeletion` is recorded) doesn't count as staying, though their membership goes a little later. Every write
- * that may take an owner goes through here. (SQL: one conditional statement; on Postgres after a lock they all take,
- * as two there would each still see the owner the other is removing.)
+ * that may take an owner goes through here. (SQL: one conditional statement; on Postgres they also take turns, as
+ * two there would each still see the owner the other is removing.)
  */
 export interface OwnerWrites {
 	/** Changes a membership as it is now; `change` answers undefined to refuse it, and may run more than once. */

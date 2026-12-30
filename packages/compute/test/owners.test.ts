@@ -179,3 +179,46 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 		expect(await store.members.list({ accountId: "acc_1" })).toEqual([member("b", "owner")]);
 	});
 });
+
+describe.each(testDatabaseKinds())("a change of role in SQL, on $name", ({ open, testTimeoutMs }) => {
+	it(
+		"is made once, though another follows before it is answered",
+		testTimeoutMs === undefined ? {} : { timeout: testTimeoutMs },
+		async () => {
+			const database = await open();
+			closers.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const plain = createSqlComputeStore(database.driver);
+			let followed = false;
+			/** Right after the first write to a membership lands, however it is sent, an owner's next change is made. */
+			const follow = async (text: string) => {
+				if (followed || !text.includes("UPDATE compute_api_records SET data")) return;
+				followed = true;
+				expect((await plain.members.get("acc_1:b"))?.role).toBe("admin");
+				await plain.ownerWrites.update("acc_1:b", (current) => ({ ...current, role: "member" }));
+			};
+			const slow = createSqlComputeStore({
+				dialect: database.driver.dialect,
+				query: async (text, params) => {
+					const rows = await database.driver.query(text, params);
+					await follow(text);
+					return rows as never;
+				},
+				batch: async (statements) => {
+					await database.driver.batch(statements);
+					await follow(statements.map((statement) => statement.sql).join(";"));
+				},
+			});
+			for (const [userId, role] of [
+				["a", "owner"],
+				["b", "member"],
+			] as const) {
+				await plain.members.put({ id: `acc_1:${userId}`, accountId: "acc_1", userId, role, joinedAt: 1 });
+			}
+			const changed = await slow.ownerWrites.update("acc_1:b", (current) => ({ ...current, role: "admin" }));
+			expect(changed).toMatchObject({ member: { role: "admin" } });
+			expect(followed).toBe(true);
+			expect((await plain.members.get("acc_1:b"))?.role).toBe("member");
+		},
+	);
+});

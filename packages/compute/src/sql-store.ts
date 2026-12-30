@@ -61,11 +61,8 @@ function isUniqueViolation(error: unknown): boolean {
 const UPDATE_ATTEMPTS = 50;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
 const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
-/**
- * The lock every write of `OwnerWrites` takes on Postgres, until its batch commits. One for the whole deployment: they
- * are rare and quick, and an account's deletion is about every organisation its person owns.
- */
-const OWNERS_LOCK = "SELECT pg_advisory_xact_lock(7316102021)";
+/** The record whose version every write of `OwnerWrites` moves on, on Postgres: one for the whole deployment. */
+const OWNER_TURNS = "ownerTurns";
 /** A field `list` may filter on in SQL: it is written into the statement, so nothing but a plain name. */
 const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
 
@@ -1163,10 +1160,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 }
 
 /**
- * `OwnerWrites` in SQL: each write is one statement that carries its own check of who else owns the organisation. SQLite
- * (D1 too) has one writer at a time, so that is enough. On Postgres it runs in a batch after `OWNERS_LOCK`: a statement
- * there sees what was committed when it began, so one that waited for the lock sees what the last holder wrote. A batch
- * answers no rows, so what a write did is read back; one lost to another writer is made again from what is there now.
+ * `OwnerWrites` in SQL: each write is one statement that carries its own check of who else owns the organisation, and
+ * answers a row only when it was made, so one that was is never made again. SQLite (D1 too) has one writer at a time,
+ * so that is enough. On Postgres two such statements at once would each still see the owner the other is removing: there
+ * each also takes a turn, moving one record's version on from the one read just before. Of two at once the second waits
+ * for that record, finds its version gone and writes nothing, and is made again seeing what the first did. One record
+ * serves the deployment, as these writes are rare and an account's deletion is about every organisation its person owns.
  */
 function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 	const postgres = driver.dialect === "postgres";
@@ -1203,10 +1202,33 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'deletions')";
 	const insertDeletion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT 'deletions', CAST(? AS TEXT), ${seq}, 1, CAST(? AS TEXT)
-		WHERE NOT EXISTS (${lastOwned})
-		ON CONFLICT (kind, id) DO NOTHING`;
-	const write = (sql: string, params: readonly SqlValue[]) =>
-		driver.batch([...(postgres ? [{ sql: OWNERS_LOCK }] : []), { sql, params }]);
+		WHERE NOT EXISTS (${lastOwned})`;
+	const turnVersion = async (): Promise<number> => {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const [row] = await driver.query(SELECT_VERSIONED, [OWNER_TURNS, "all"]);
+			if (row !== undefined) return sqlNumber(row.version);
+			await driver.query(
+				`INSERT INTO compute_api_records (kind, id, seq, version, data)
+					VALUES (?, 'all', nextval('compute_api_records_seq'), 1, '{"id":"all"}') ON CONFLICT (kind, id) DO NOTHING`,
+				[OWNER_TURNS],
+			);
+		}
+		throw new Error("The record owners' writes take turns on couldn't be made");
+	};
+	/** Runs `sql`, a write ending in its `WHERE`, then `end`; whether it was made. On Postgres, only on its turn. */
+	const write = async (sql: string, params: readonly SqlValue[], end = ""): Promise<boolean> => {
+		if (!postgres) return (await driver.query(`${sql} ${end} RETURNING id`, params)).length > 0;
+		// Read first, so the statement below, on that same turn, sees everything written on the turns before.
+		const version = await turnVersion();
+		const rows = await driver.query(
+			`WITH turn AS (
+				UPDATE compute_api_records SET version = version + 1
+				WHERE kind = '${OWNER_TURNS}' AND id = 'all' AND version = ? RETURNING id
+			) ${sql} AND EXISTS (SELECT 1 FROM turn) ${end} RETURNING id`,
+			[version, ...params],
+		);
+		return rows.length > 0;
+	};
 	const readMember = async (id: string) => {
 		const [row] = await driver.query(SELECT_VERSIONED, ["members", id]);
 		return row === undefined
@@ -1232,17 +1254,13 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 			if (wanted === undefined) return { kept: "refused" };
 			const data = JSON.stringify(wanted.member);
 			const record = [id, read.version, read.data];
-			if (wanted.gone) await write(removeGuarded, record);
-			else await write(wanted.member.role === "owner" ? updateAny : updateGuarded, [data, ...record]);
+			const made = wanted.gone
+				? await write(removeGuarded, record)
+				: await write(wanted.member.role === "owner" ? updateAny : updateGuarded, [data, ...record]);
+			if (made) return { member: wanted.member };
+			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and there
+			// is still no other owner; else it is made again from what is there now.
 			const after = await readMember(id);
-			// Gone, or joined again since (another membership, with a time of its own): this one was removed.
-			if (wanted.gone && (after === undefined || after.member.joinedAt !== read.member.joinedAt)) {
-				return { member: wanted.member };
-			}
-			if (!wanted.gone && after !== undefined && after.version > read.version && after.data === data) {
-				return { member: wanted.member };
-			}
-			// Still exactly as read: the check refused it. Unless another owner has come since, that is the answer.
 			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
 			if (untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) return { kept: "last_owner" };
 		}
@@ -1259,7 +1277,13 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 		async recordDeletion(deletion: StoredDeletion) {
 			const asked: SqlValue[] = [deletion.id, deletion.personalAccountId];
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				await write(insertDeletion, [deletion.id, JSON.stringify(deletion), ...asked]);
+				const made = await write(
+					insertDeletion,
+					[deletion.id, JSON.stringify(deletion), ...asked],
+					"ON CONFLICT (kind, id) DO NOTHING",
+				);
+				if (made) return undefined;
+				// Recorded already, or this person is a last owner; else another write came first, and it is made again.
 				if ((await driver.query(SELECT_DATA, ["deletions", deletion.id])).length > 0) return undefined;
 				const [last] = await driver.query(lastOwned, asked);
 				if (last !== undefined) return { lastOwnerOf: String(last.account) };
