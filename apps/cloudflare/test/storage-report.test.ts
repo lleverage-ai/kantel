@@ -32,7 +32,7 @@ describe("the stack object's storage report", () => {
 	it("says how full it is and estimates what fills it, without reading the whole table", () => {
 		const { db, sql, statements } = objectSql(OBJECT_STORAGE_LIMIT / 4);
 		const put = db.prepare("INSERT INTO compute_api_records VALUES (?, ?, ?)");
-		const command = (state: string) => JSON.stringify({ state, output: "é".repeat(480), exit: 0 });
+		const command = (state: string) => JSON.stringify({ state, output: "é\n".repeat(240), exit: 0 });
 		for (let i = 0; i < 100; i += 1)
 			put.run(
 				...(i % 4 === 0
@@ -50,8 +50,8 @@ describe("the stack object's storage report", () => {
 				rows: 25,
 				bytes: 99.4,
 				fields: [
-					{ name: "output", bytes: 96.1 },
-					{ name: "state", bytes: 0.6 },
+					{ name: "output", bytes: 96.3 },
+					{ name: "state", bytes: 0.8 },
 					{ name: "exit", bytes: 0.1 },
 				],
 				states: [
