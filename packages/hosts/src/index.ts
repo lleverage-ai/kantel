@@ -16,6 +16,7 @@ export * from "./http.ts";
 export * from "./hub.ts";
 export { hashSecret } from "./ids.ts";
 export { type HandoffMountStatus, type MountHandoff, mountHandoff } from "./mount-handoff.ts";
+export type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
 export * from "./protocol.ts";
 export * from "./relay-access.ts";
 export * from "./relay-store.ts";
