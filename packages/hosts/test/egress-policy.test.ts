@@ -20,7 +20,12 @@ afterEach(async () => {
 });
 
 async function setup(features?: readonly string[]) {
-	const service = createHostsService({ store: createMemoryHostStore(), publicUrl: "https://kantel.test" });
+	const service = createHostsService({
+		// A host gone here isn't back: little is waited for it.
+		reconnectWaitMs: 100,
+		store: createMemoryHostStore(),
+		publicUrl: "https://kantel.test",
+	});
 	/** A gateway on the hosts and, given one, another's store; `now`, its clock. */
 	const gateway = (store?: ComputeStore, now?: () => number) =>
 		createComputeApi({

@@ -111,7 +111,13 @@ async function start(
  * naming the request line and the Host it was asked for, then ends the stream (a web server stands in).
  */
 function fakeHost(
-	options: { readonly http?: boolean; failCreates?: number; readonly features?: readonly string[] } = {},
+	options: {
+		readonly http?: boolean;
+		failCreates?: number;
+		readonly features?: readonly string[];
+		/** A stop is taken and never answered, as by a host slow to save a disk. */
+		readonly slowStops?: boolean;
+	} = {},
 ) {
 	const requests = new Map<number, string>();
 	/** Streams that upgraded to a WebSocket: what the server has of their frames so far. */
@@ -152,7 +158,7 @@ function fakeHost(
 				return answer({ id: params.sandboxId, tier: "microvm", size: "default", state: "running", createdAt: 1 });
 			}
 			if (message.method === "sandbox.stop" && sandboxes.has(params.sandboxId)) {
-				return answer({ id: params.snapshotId, sizeBytes: 1 });
+				return options.slowStops === true ? undefined : answer({ id: params.snapshotId, sizeBytes: 1 });
 			}
 			if (message.method === "sandbox.exec") {
 				// Chromium's DevTools, asked whether it's up (`openBrowser`).
@@ -629,14 +635,14 @@ describe("Account hosts on the Worker", () => {
 		};
 		const db = new DatabaseSync(":memory:");
 		const delivered: string[] = [];
-		const open = async () => {
+		const open = async (hostSweepMs = 10) => {
 			const opened = await createStackCompute({
 				authenticator,
 				identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users here")) },
 				sql: objectSql(db),
 				accountHosts: { publicUrl: BASE },
 				now: () => clock,
-				hostSweepMs: 10,
+				hostSweepMs,
 				fetch: async (_url, init) => {
 					delivered.push(String(init?.body));
 					return new Response("ok");
@@ -646,8 +652,8 @@ describe("Account hosts on the Worker", () => {
 			return opened;
 		};
 		const first = await open();
-		const call = async (method: string, path: string, body?: unknown) => {
-			const response = await first.fetch(
+		const call = async (method: string, path: string, body?: unknown, compute = first) => {
+			const response = await compute.fetch(
 				new Request(`${BASE}${path}`, {
 					method,
 					headers: { authorization: "Bearer person", "content-type": "application/json" },
@@ -663,10 +669,10 @@ describe("Account hosts on the Worker", () => {
 		);
 		if (registered === undefined) throw new Error("Registration wasn't served");
 		const { hostId, credential } = (await registered.json()) as { hostId: string; credential: string };
-		const attach = async (compute: StackCompute, running: readonly string[] = []) => {
+		const attach = async (compute: StackCompute, running: readonly string[] = [], slowStops = false) => {
 			const hosts = compute.hosts;
 			if (hosts === undefined) throw new Error("Account hosts are on");
-			const host = fakeHost();
+			const host = fakeHost({ slowStops });
 			for (const id of running) host.sandboxes.add(id);
 			const held = await hosts.connect(credential, host.socket);
 			if (held === undefined) throw new Error("The host's credential was refused");
@@ -707,6 +713,16 @@ describe("Account hosts on the Worker", () => {
 		};
 		expect(await state(timed.id)).toBe("stopped");
 		expect(await state(kept.id)).toBe("running");
+		const last = await call("POST", "/v1/sandboxes", { type: "microvm", autoStopMinutes: 1, wait: true }, second);
+		await second.close();
+
+		// On the object's alarm, a stop its host is slow to answer isn't waited for: the alarm runs one at a time, and the
+		// CI runners' passes and account deletions need it too.
+		const third = await open(60_000);
+		const slow = await attach(third, [String(kept.id), String(last.id)], true);
+		clock += 2 * 60_000;
+		await third.alarm();
+		expect(slow.calls).toContain("sandbox.stop");
 	});
 
 	it("refuses a host's snapshot on the stub rather than booting an empty disk in its place", async () => {

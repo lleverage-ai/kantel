@@ -3793,6 +3793,137 @@
 				}
 			}
 		},
+		"/sandboxes/{sandboxId}/commands/{commandId}/follow": {
+			"get": {
+				"operationId": "followCommand",
+				"summary": "Follow a command",
+				"description": "A command's state and what is new of its output, in one answer that is held until there is something to say: more of a stream than the offset given, or the command's end, or `waitMs`. Call it again from each part's `offset` plus its length until the command is no longer `running`. With no offsets it waits for the end alone. Prefer it to calling `getCommand` on a timer. Output shows within about a second while it comes, and within about two after a quiet spell. Too many held at once, for a sandbox or a caller, is `exhausted`: call `getCommand` every few seconds instead. A key needs `exec`.",
+				"tags": ["commands"],
+				"parameters": [
+					{
+						"name": "sandboxId",
+						"in": "path",
+						"required": true,
+						"description": "The sandbox's ID.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "commandId",
+						"in": "path",
+						"required": true,
+						"description": "The command's ID.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "stdoutOffset",
+						"in": "query",
+						"required": false,
+						"description": "Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered.",
+						"schema": {
+							"type": "integer",
+							"minimum": 0
+						}
+					},
+					{
+						"name": "stderrOffset",
+						"in": "query",
+						"required": false,
+						"description": "The same, for stderr.",
+						"schema": {
+							"type": "integer",
+							"minimum": 0
+						}
+					},
+					{
+						"name": "waitMs",
+						"in": "query",
+						"required": false,
+						"description": "Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now.",
+						"schema": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 25000
+						}
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Its state, and its new output.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/CommandFollow"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"409": {
+						"description": "`conflict`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"429": {
+						"description": "`exhausted`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/sandboxes/{sandboxId}/files": {
 			"get": {
 				"operationId": "readFile",
@@ -16237,6 +16368,23 @@
 				},
 				"title": "Command"
 			},
+			"CommandFollow": {
+				"type": "object",
+				"required": ["command"],
+				"properties": {
+					"command": {
+						"$ref": "#/components/schemas/CommandStatus"
+					},
+					"stdout": {
+						"$ref": "#/components/schemas/CommandOutput"
+					},
+					"stderr": {
+						"$ref": "#/components/schemas/CommandOutput"
+					}
+				},
+				"title": "CommandFollow",
+				"description": "A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why."
+			},
 			"CommandNeedsMicrovm": {
 				"type": "object",
 				"required": ["command", "reason"],
@@ -16335,6 +16483,58 @@
 					}
 				],
 				"title": "CommandState"
+			},
+			"CommandStatus": {
+				"type": "object",
+				"required": ["id", "sandboxId", "command", "state", "startedAt"],
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The command's ID, such as `cmd_9a8b7c`."
+					},
+					"sandboxId": {
+						"type": "string"
+					},
+					"command": {
+						"type": "string"
+					},
+					"cwd": {
+						"type": "string"
+					},
+					"state": {
+						"$ref": "#/components/schemas/CommandState"
+					},
+					"exitCode": {
+						"type": "integer"
+					},
+					"startedAt": {
+						"type": "integer",
+						"description": "Epoch milliseconds, UTC."
+					},
+					"endedAt": {
+						"type": "integer",
+						"description": "Epoch milliseconds, UTC."
+					},
+					"durationMs": {
+						"type": "integer"
+					},
+					"needsMicrovm": {
+						"$ref": "#/components/schemas/CommandNeedsMicrovm"
+					},
+					"terminated": {
+						"$ref": "#/components/schemas/CommandTermination"
+					},
+					"rerunAs": {
+						"type": "string",
+						"description": "It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM."
+					},
+					"rerunOf": {
+						"type": "string",
+						"description": "It is a command run again in the microVM its sandbox was just upgraded to (`autoUpgrade`): the ID of the command that answered `needsMicrovm` in the isolate."
+					}
+				},
+				"title": "CommandStatus",
+				"description": "A command without its output."
 			},
 			"CommandStream": {
 				"anyOf": [

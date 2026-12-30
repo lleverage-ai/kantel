@@ -24,6 +24,14 @@ const (
 	followRetry = 120 * time.Second
 	// followLook is how long one look at a followed command may take before it counts as Kantel out of reach.
 	followLook = 30 * time.Second
+	// followHold is how long Kantel is asked to hold a look (followCommand), and followShortHold how long once looks held
+	// that long keep being cut off.
+	followHold      = 20 * time.Second
+	followShortHold = 5 * time.Second
+	// followPoll and followQuietPoll are the longest waits between looks Kantel can't hold (a gateway from before
+	// followCommand): while output comes, and while none does.
+	followPoll      = time.Second
+	followQuietPoll = 5 * time.Second
 	// execDefaultSeconds is a plain exec's limit when --timeout gives none: the API's default. Kantel enforces it, as
 	// it does any detached command's timeoutMs.
 	execDefaultSeconds = 30
@@ -119,6 +127,21 @@ func transient(err error) string {
 	return ""
 }
 
+// cantHold is whether followCommand was refused for want of it, so the command is looked at with getCommand instead: a
+// gateway from before it answers 404, as it does for an unknown command (which getCommand then says), and one with too
+// many held already 429.
+func cantHold(err error) bool {
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.Status {
+	case 404, 405, 429, 501:
+		return true
+	}
+	return false
+}
+
 // followOptions say how follow follows a command.
 type followOptions struct {
 	// first is the command as its start answered, and raw that answer.
@@ -138,15 +161,18 @@ type followOptions struct {
 	onEnd func(*api.Command)
 }
 
-// follow follows a command by its ID: prints what it has written since the last look, every second or so, until it
-// ends, and answers its exit code. It reads the output by range (readCommandOutput, output.go), as much as Kantel keeps
-// (64 MiB a stream in a microVM on a current kantel-host), or from the command's record (its first 1 MiB) where it can't.
-// Kantel out of reach for a while (a gateway restarting, a network blip, this connection reset) is asked again; given
-// up on, it says the command may still be running and how to follow it again.
+// follow follows a command by its ID: prints what it writes as it comes, until it ends, and answers its exit code.
+// Kantel holds each look until there is more output or the command ends (followCommand). A gateway that can't is looked
+// at every second while output comes, slowing to every 5 s while none does, reading the output by range
+// (readCommandOutput, output.go), or from the command's record (its first 1 MiB) where it can't. Either way it is all
+// Kantel keeps (64 MiB a stream in a microVM on a current kantel-host). Kantel out of reach for a while (a gateway
+// restarting, a network blip, this connection reset) is asked again; given up on, it says the command may still be
+// running and how to follow it again.
 func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o followOptions) error {
 	again := "kantel attach " + sandboxID + " " + commandID
 	raw := o.raw
-	look := func() (*api.Command, error) {
+	// ask is one look, asked again while Kantel is out of reach; an error that is final is answered as it is.
+	ask := func(once func(ctx context.Context, retry bool) error, final func(error) bool) error {
 		// An outage's time so far: from the start of its first failed look, each look's time and each wait's. (The
 		// waits are counted too, as asked for, since a test's sleep returns at once.)
 		var outageFrom time.Time
@@ -169,24 +195,22 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 			// rather than why Kantel was out of reach.
 			limit = max(limit, time.Second)
 			ctx, cancel := context.WithTimeout(c.Ctx, limit)
-			var answer json.RawMessage
-			command, err := client.GetCommand(ctx, sandboxID, commandID, api.Raw(&answer))
+			err := once(ctx, !outageFrom.IsZero())
 			// This look's own deadline, whatever the error it ended with.
 			deadline := ctx.Err() != nil
 			cancel()
 			if err == nil {
-				raw = answer
-				return command, nil
+				return nil
 			}
-			if c.Ctx.Err() != nil {
-				return nil, err
+			if c.Ctx.Err() != nil || (final != nil && final(err)) {
+				return err
 			}
 			why := transient(err)
 			if deadline {
 				why = fmt.Sprintf("Kantel didn't answer within %d s", int(math.Round(limit.Seconds())))
 			}
 			if why == "" {
-				return nil, err
+				return err
 			}
 			if outageFrom.IsZero() {
 				outageFrom = lookFrom
@@ -196,55 +220,138 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 			}
 			left := followRetry - elapsed()
 			if left <= 0 {
-				return nil, cli.Fail(why + "; " + commandID + " may still be running: " + again)
+				return cli.Fail(why + "; " + commandID + " may still be running: " + again)
 			}
 			pause := min(backoff, left)
 			if err := sleep(c, pause); err != nil {
-				return nil, err
+				return err
 			}
 			waited += pause
 			backoff = min(backoff*2, 10*time.Second)
 		}
 	}
-	command := o.first
-	if command == nil {
-		var err error
-		if command, err = look(); err != nil {
+	look := func() (*api.Command, error) {
+		var command *api.Command
+		err := ask(func(ctx context.Context, _ bool) error {
+			var answer json.RawMessage
+			got, err := client.GetCommand(ctx, sandboxID, commandID, api.Raw(&answer))
+			if err == nil {
+				command, raw = got, answer
+			}
 			return err
-		}
+		}, nil)
+		return command, err
 	}
 	if !c.JSON && o.announce {
-		c.Note(fmt.Sprintf("kantel: started %s; Ctrl-C leaves it running, and %s follows it again", command.ID, again))
+		c.Note(fmt.Sprintf("kantel: started %s; Ctrl-C leaves it running, and %s follows it again", commandID, again))
 	}
-	// Its output is read by range (output.go), all Kantel keeps of it; a pseudo-shell's (marker) from its record, which
-	// holds back its trailer.
+	// Its output is read by range (output.go), all Kantel keeps of it; a pseudo-shell's (marker) as text, or from its
+	// record, which holds back its trailer.
 	away := false
 	out := &outputTail{stream: api.CommandStreamStdout, away: &away}
 	errs := &outputTail{stream: api.CommandStreamStderr, away: &away}
 	if o.marker != "" {
 		out.record, errs.record = true, true
 	}
-	// Soon after its start, so a short command's end comes quickly, then every second.
+	showText := func(stdout, stderr string) {
+		end := len(stdout)
+		if o.marker != "" {
+			end = shownLength(stdout, o.marker)
+		}
+		out.fromRecord(c.IO.Stdout, stdout, end)
+		errs.fromRecord(c.IO.Stderr, stderr, len(stderr))
+	}
+	// hold follows it with looks Kantel holds, to its end; nil where Kantel can't hold them.
+	hold := func() (*api.Command, error) {
+		// Looks held long that were cut off after a while with no answer, as by a proxy that allows a request less.
+		cutOff := 0
+		for {
+			var from time.Time
+			var answer *api.CommandFollow
+			err := ask(func(ctx context.Context, retry bool) error {
+				from = time.Now()
+				wait := followHold
+				if retry || cutOff > 1 {
+					wait = followShortHold
+				}
+				query := &api.FollowCommandQuery{WaitMs: api.Ptr(wait.Milliseconds())}
+				// In JSON, only its end is waited for: its record is printed then.
+				if !c.JSON {
+					query.StdoutOffset, query.StderrOffset = api.Ptr(int64(out.read)), api.Ptr(int64(errs.read))
+				}
+				got, err := client.FollowCommand(ctx, sandboxID, commandID, query)
+				if err != nil && wait == followHold && time.Since(from) > followShortHold {
+					cutOff++
+				}
+				answer = got
+				return err
+			}, cantHold)
+			if err != nil {
+				if cantHold(err) {
+					return nil, nil
+				}
+				return nil, err
+			}
+			more := out.take(c.IO.Stdout, answer.Stdout)
+			more = errs.take(c.IO.Stderr, answer.Stderr) || more
+			if o.marker != "" {
+				showText(string(out.text), string(errs.text))
+			}
+			if answer.Command.State == api.CommandStateRunning {
+				// Answered early with nothing new (a gateway closing): not asked again at once.
+				if !more && time.Since(from) < followPoll {
+					if err := sleep(c, followPoll); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
+			if c.JSON {
+				return look()
+			}
+			if out.ended && errs.ended {
+				return commandOf(answer.Command, string(out.text), string(errs.text)), nil
+			}
+			// More of it than one answer holds; else some of it can't be read this way, and is read as below.
+			if !more {
+				return look()
+			}
+		}
+	}
+	command := o.first
+	if command == nil || command.State == api.CommandStateRunning {
+		held, err := hold()
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			command = held
+		} else if command == nil {
+			if command, err = look(); err != nil {
+				return err
+			}
+		}
+	}
+	// Soon after its start, so a short command's end comes quickly, then less and less often.
 	wait := 100 * time.Millisecond
 	for {
+		shown := out.shown + errs.shown
 		if !c.JSON {
 			final := command.State != api.CommandStateRunning
 			out.more(c, client, sandboxID, command.ID, c.IO.Stdout, final)
 			errs.more(c, client, sandboxID, command.ID, c.IO.Stderr, final)
-			end := len(command.Stdout)
-			if o.marker != "" {
-				end = shownLength(command.Stdout, o.marker)
-			}
-			out.fromRecord(c.IO.Stdout, command.Stdout, end)
-			errs.fromRecord(c.IO.Stderr, command.Stderr, len(command.Stderr))
+			showText(command.Stdout, command.Stderr)
 		}
 		if command.State != api.CommandStateRunning {
 			break
 		}
+		if out.shown+errs.shown > shown {
+			wait = min(wait, followPoll)
+		}
 		if err := sleep(c, wait); err != nil {
 			return err
 		}
-		wait = min(wait*2, time.Second)
+		wait = min(wait*2, followQuietPoll)
 		var err error
 		if command, err = look(); err != nil {
 			return err
@@ -286,6 +393,13 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 		noteIsolate(c, command, !o.quietNeedsMicrovm)
 	}
 	return exitWith(exitCodeOf(command))
+}
+
+// commandOf is a command as its last held look gave it, with the text of its output where that was kept.
+func commandOf(s api.CommandStatus, stdout, stderr string) *api.Command {
+	return &api.Command{Command: s.Command, Cwd: s.Cwd, DurationMs: s.DurationMs, EndedAt: s.EndedAt, ExitCode: s.ExitCode,
+		ID: s.ID, NeedsMicrovm: s.NeedsMicrovm, RerunAs: s.RerunAs, RerunOf: s.RerunOf, SandboxID: s.SandboxID,
+		StartedAt: s.StartedAt, State: s.State, Terminated: s.Terminated, Stdout: stdout, Stderr: stderr}
 }
 
 // fileTable is a directory's listing.

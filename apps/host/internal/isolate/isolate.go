@@ -170,6 +170,8 @@ type sandbox struct {
 	// parsing a manifest of thousands of entries for each one made the move quadratic. Under mu; read only.
 	held   Manifest
 	heldBy string
+	// seen is what info last answered, or its start: what a List says of one an operation holds.
+	seen atomic.Pointer[proto.SandboxInfo]
 }
 
 // manifest is the sandbox's manifest, for a read (write false) or to change and write back. A read while it is frozen
@@ -336,7 +338,10 @@ func readManifest(path string) (Manifest, error) {
 }
 
 func (m *Manager) info(s *sandbox) proto.SandboxInfo {
-	return proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
+	info := proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
+	seen := info
+	s.seen.Store(&seen)
+	return info
 }
 
 func (m *Manager) emit(s *sandbox) {
@@ -1108,6 +1113,7 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	began := time.Now()
 	dir := filepath.Join(m.cfg.Root, "sandboxes", p.SandboxID)
 	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
+	m.info(s)
 	m.mu.Lock()
 	if _, ok := m.sandboxes[p.SandboxID]; ok {
 		m.mu.Unlock()
@@ -1293,6 +1299,8 @@ func (m *Manager) Get(id string) (proto.SandboxInfo, error) {
 	return m.info(s), nil
 }
 
+// List is every sandbox of the tier; one an operation holds is answered as it was last seen, not waited for (as the
+// microVM tier's).
 func (m *Manager) List() []proto.SandboxInfo {
 	m.mu.Lock()
 	list := make([]*sandbox, 0, len(m.sandboxes))
@@ -1302,7 +1310,13 @@ func (m *Manager) List() []proto.SandboxInfo {
 	m.mu.Unlock()
 	out := make([]proto.SandboxInfo, 0, len(list))
 	for _, s := range list {
-		s.mu.Lock()
+		if !s.mu.TryLock() {
+			if seen := s.seen.Load(); seen != nil {
+				out = append(out, *seen)
+				continue
+			}
+			s.mu.Lock()
+		}
 		out = append(out, m.info(s))
 		s.mu.Unlock()
 	}

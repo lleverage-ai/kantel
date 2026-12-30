@@ -38,6 +38,8 @@ async function setup(callTimeoutMs?: number) {
 	const store = createMemoryHostStore();
 	const logs: string[] = [];
 	const service = createHostsService({
+		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
+		reconnectWaitMs: 0,
 		store,
 		publicUrl: "https://kantel.example.com/",
 		log: (message) => logs.push(message),
@@ -354,6 +356,7 @@ describe("a create whose answer was lost, in the compute plane", () => {
 	async function computeSetup(wrap?: (backend: SandboxBackend) => SandboxBackend) {
 		let skew = 0;
 		const service = createHostsService({
+			reconnectWaitMs: 0,
 			store: createMemoryHostStore(),
 			publicUrl: "https://kantel.test",
 			log: () => undefined,
@@ -738,6 +741,7 @@ describe("a sandbox whose host deleted it and forgot its placement", () => {
 		});
 		const logs: string[] = [];
 		const service = createHostsService({
+			reconnectWaitMs: 0,
 			store: slowed,
 			publicUrl: "https://kantel.test",
 			log: (line) => logs.push(line),

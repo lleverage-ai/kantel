@@ -147,6 +147,11 @@ export interface StackCompute {
 	 * hosts on; this answers one only with them off.
 	 */
 	servePort(request: Request): Promise<Response>;
+	/**
+	 * Runs the compute sweep on the stack object's alarm (`stack-object.ts`), waits for the stops it started (not with
+	 * account hosts on, whose timers see to what follows), drains queued webhooks and answers when the next sweep pass is due (`nextSweepAt`), or undefined with none.
+	 */
+	alarm(): Promise<number | undefined>;
 	close(): Promise<void>;
 }
 
@@ -420,12 +425,12 @@ export interface StackComputeOptions {
 }
 
 /**
- * With account hosts on, how often sandboxes past their auto-stop time are stopped, and due webhook deliveries sent,
- * compute requests or not: a sandbox on an account's host is a real machine of someone's, which may be used over SSH
- * alone. A connected host keeps the object up (its socket isn't hibernated), so this runs while there's a host to stop
- * anything on, and once more as each connects.
+ * How often the stack object's sweep runs while awake (always when account hosts are on, and while requests come when
+ * they are off), stopping sandboxes past their auto-stop or idle-stop time and sending due webhook deliveries. Kept at
+ * 10 s so an auto-stop is at most 10 s late without sweeping on the request path. When the object goes idle or is
+ * evicted, the Durable Object alarm (`wakeAt` / `alarm`) wakes it at the soonest deadline.
  */
-export const HOST_SWEEP_MS = 30_000;
+export const HOST_SWEEP_MS = 10_000;
 /** How long after a host connects its overdue sandboxes are swept: time for its hello to land. */
 const SWEEP_AFTER_CONNECT_MS = 2000;
 
@@ -647,14 +652,29 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		(grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId),
 		(sandboxId) => api.service.portNotRunning(sandboxId),
 	);
-	const timers = whileBusy(api, now);
 	// The dispatcher runs only while compute requests come (`whileBusy`), so the sweep sends what it queued itself: a
 	// stop's `sandbox.stopped`, on the tick after, and any delivery whose retry has come due.
 	const sweep = () => {
 		void api.service.sweep().catch(() => undefined);
 		void api.dispatcher.drain().catch(() => undefined);
 	};
-	const sweeper = own === undefined ? undefined : setInterval(sweep, options.hostSweepMs ?? HOST_SWEEP_MS);
+	const sweepIntervalMs = options.hostSweepMs ?? HOST_SWEEP_MS;
+	const armNextSweep = () => {
+		if (options.wakeAt === undefined) return;
+		const wakeAt = options.wakeAt;
+		void api.service
+			.nextSweepAt()
+			.then((at) => (at === undefined ? undefined : wakeAt(at)))
+			.catch(() => undefined);
+	};
+	// With account hosts on, the sweep runs on its own interval so a sandbox used over SSH alone still stops on time;
+	// with them off, `whileBusy` runs the sweep only while requests come, and arms the alarm (`wakeAt`) on idle so an
+	// evicted or quiet object still wakes to stop sandboxes on time.
+	const timers = whileBusy(api, now, {
+		...(own === undefined ? { sweep, sweepIntervalMs } : {}),
+		...(options.wakeAt === undefined ? {} : { onIdle: armNextSweep }),
+	});
+	const sweeper = own === undefined ? undefined : setInterval(sweep, sweepIntervalMs);
 	const afterConnect = new Set<ReturnType<typeof setTimeout>>();
 	const hosts: StackHosts | undefined =
 		own === undefined
@@ -684,6 +704,14 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			const answer = await api.fetch(request);
 			if (answer !== undefined) timers.touch();
 			return answer;
+		},
+		async alarm() {
+			// With account hosts on, a connected host keeps the object up and its timer sends what a stop queues, so the alarm
+			// waits for nothing a host does (a stop, a move's disk copied): alarms run one at a time, and a slow host would
+			// hold up the CI runners' passes and account deletions, which run on it too.
+			await api.service.sweep({ wait: own === undefined ? "stops" : "scan" });
+			await api.dispatcher.drain().catch(() => undefined);
+			return api.service.nextSweepAt();
 		},
 		async close() {
 			timers.stop();
@@ -1152,17 +1180,31 @@ function hostImage(request: Request, path: string): Response {
 /**
  * Runs the API's timers from a request until `IDLE_MS` after the last one, then sends what telemetry is queued. A host's
  * usage tick (`touchUsage`) keeps the telemetry export's timer going too, as the metrics export is fed from the ticks.
+ * When `sweep` is given (a hosted gateway with no account hosts), it sweeps on `sweepIntervalMs` while requests come and
+ * calls `onIdle` when the timers stop so the object can arm its alarm (`wakeAt`) for any future auto-stop or lease.
  */
 export function whileBusy(
 	api: Pick<ComputeApi, "dispatcher" | "exporter">,
 	now: () => number,
+	options: {
+		readonly sweep?: () => void;
+		readonly sweepIntervalMs?: number;
+		readonly onIdle?: () => void;
+	} = {},
 ): { touch(): void; touchUsage(): void; stop(): void } {
 	let lastRequest = Number.NEGATIVE_INFINITY;
 	let lastUsage = Number.NEGATIVE_INFINITY;
 	let dispatching = false;
+	let sweeper: ReturnType<typeof setInterval> | undefined;
 	let check: ReturnType<typeof setTimeout> | undefined;
 	const idle = (since: number) => now() - since >= IDLE_MS;
+	const stopSweeper = () => {
+		if (sweeper === undefined) return;
+		clearInterval(sweeper);
+		sweeper = undefined;
+	};
 	const stop = () => {
+		stopSweeper();
 		if (check === undefined) return;
 		clearTimeout(check);
 		check = undefined;
@@ -1175,6 +1217,8 @@ export function whileBusy(
 			if (dispatching && idle(lastRequest)) {
 				dispatching = false;
 				api.dispatcher.stop();
+				stopSweeper();
+				options.onIdle?.();
 			}
 			if (!idle(lastRequest) || !idle(lastUsage)) return watch();
 			stop();
@@ -1191,6 +1235,9 @@ export function whileBusy(
 			if (!dispatching) {
 				dispatching = true;
 				api.dispatcher.start(WEBHOOK_INTERVAL_MS);
+				if (options.sweep !== undefined && sweeper === undefined) {
+					sweeper = setInterval(options.sweep, options.sweepIntervalMs ?? HOST_SWEEP_MS);
+				}
 			}
 			running();
 		},

@@ -377,6 +377,9 @@ type sandbox struct {
 	// suspends counts its stops that kept its memory (a pause, a move that keeps it), so a call to its guest that
 	// broke can tell whether one of them broke it (Exec): the guest's commands carry on in that memory.
 	suspends int
+	// seen is what info last answered, or its start: what a List says of a sandbox an operation holds, without waiting
+	// for its lock. nil for one no one has asked about yet.
+	seen atomic.Pointer[proto.SandboxInfo]
 }
 
 func (s *sandbox) vmDir() string { return filepath.Join(s.dir, "vm") }
@@ -839,6 +842,8 @@ func (m *Manager) info(s *sandbox) proto.SandboxInfo {
 	// cause by a call, it names the machine that ended, so Kantel never takes a late report of it for a later run's.
 	info.HealthAt = s.healthAt
 	info.StickyDisks = stickyStatus(s.meta.StickyDisks)
+	seen := info
+	s.seen.Store(&seen)
 	return info
 }
 
@@ -2500,6 +2505,7 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		return proto.SandboxInfo{}, err
 	}
 	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Size: size.Name, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Egress: p.Egress, Env: p.Env, SSHKeys: p.SSHAuthorizedKeys, GitSigning: p.GitSigning, SigningVersion: signingVersionOf(p.GitSigning, p.SigningVersion), Owner: p.Owner, Mounts: p.Mounts}}
+	s.seen.Store(&proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: s.meta.Size, State: s.meta.State, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner})
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := m.register(s, size); err != nil {
@@ -4395,7 +4401,9 @@ func (m *Manager) Get(id string) (proto.SandboxInfo, error) {
 	return m.info(s), nil
 }
 
-// List is every sandbox of the tier.
+// List is every sandbox of the tier. It doesn't wait for one an operation holds (a create, a stop, a boot: minutes, at
+// worst), which it answers as it was last seen: a host says hello with this list, and one slow operation mustn't keep
+// every other sandbox on it out of reach.
 func (m *Manager) List() []proto.SandboxInfo {
 	m.mu.Lock()
 	list := make([]*sandbox, 0, len(m.sandboxes))
@@ -4405,7 +4413,13 @@ func (m *Manager) List() []proto.SandboxInfo {
 	m.mu.Unlock()
 	out := make([]proto.SandboxInfo, 0, len(list))
 	for _, s := range list {
-		s.mu.Lock()
+		if !s.mu.TryLock() {
+			if seen := s.seen.Load(); seen != nil {
+				out = append(out, *seen)
+				continue
+			}
+			s.mu.Lock()
+		}
 		out = append(out, m.info(s))
 		s.mu.Unlock()
 	}
