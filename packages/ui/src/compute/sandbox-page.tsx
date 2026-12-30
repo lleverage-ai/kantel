@@ -37,11 +37,14 @@ import {
 	idleStopText,
 	imageLacks,
 	SANDBOX_KIND_LABELS,
+	SANDBOX_VIEWS,
 	type Sandbox,
 	type SandboxAccess,
 	type SandboxesSource,
 	type SandboxFeature,
 	type SandboxImage,
+	type SandboxTab,
+	type SandboxView,
 	type SnapshotsSource,
 	sandboxActions,
 	sandboxesPollMs,
@@ -49,6 +52,7 @@ import {
 	sandboxScreen,
 	sandboxSpec,
 	screenUnavailable,
+	showsCpu,
 	sizeText,
 	stoppedByText,
 	stopsInText,
@@ -65,26 +69,10 @@ import { moveProgressText } from "./sandbox-move.tsx";
 import { SandboxPorts } from "./sandbox-ports.tsx";
 import { SandboxViewer, type ScreenView } from "./sandbox-screen.tsx";
 import { SandboxSsh } from "./sandbox-ssh.tsx";
-import { showsCpu } from "./sandboxes-page.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
 import { agoText, SandboxHistory } from "./snapshots-page.tsx";
 
-/** The page's tabs. */
-export type SandboxTab = "overview" | "logs" | "egress" | "snapshots" | "files";
-
-/** Where the page is: one of its tabs, or its desktop or browser full size. */
-export type SandboxView = SandboxTab | ScreenView;
-
-export const SANDBOX_VIEWS: readonly SandboxView[] = [
-	"overview",
-	"logs",
-	"egress",
-	"snapshots",
-	"files",
-	"desktop",
-	"watch",
-	"browser",
-];
+export { SANDBOX_VIEWS, type SandboxTab, type SandboxView };
 
 const isScreen = (view: SandboxView): view is ScreenView =>
 	view === "desktop" || view === "watch" || view === "browser";

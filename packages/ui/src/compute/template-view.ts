@@ -11,28 +11,9 @@
 import type { Loaded } from "../primitives/load.ts";
 import type { Template, TemplateSnapshot, TemplatesSource, TemplateVersion } from "./compute-model.ts";
 import { type TemplateDraft, templateDraft, templateEditorChange, templateEditorInput } from "./template-draft.ts";
+import { buildPollMs, TEMPLATE_POLL_MS } from "./template-summary.ts";
 
-/** How often a view of templates reads them again while a build runs. */
-export const TEMPLATE_POLL_MS = 2000;
-/** And while one is out of date, waiting for Kantel to start its rebuild. */
-const STALE_POLL_MS = 30_000;
-
-/**
- * When a view of templates reads them again: soon while a build runs (a template building, or a snapshot queued or
- * building), now and then while one is out of date and waits to rebuild, and not at all once every build has settled.
- */
-export function buildPollMs(
-	templates: readonly Pick<Template, "build">[],
-	pollMs: number,
-	snapshots: readonly Pick<TemplateSnapshot, "state">[] = [],
-): number | undefined {
-	if (
-		templates.some((template) => template.build.state === "building") ||
-		snapshots.some((entry) => entry.state === "queued" || entry.state === "building")
-	)
-		return pollMs;
-	return templates.some((template) => template.build.state === "stale") ? STALE_POLL_MS : undefined;
-}
+export { buildPollMs, TEMPLATE_POLL_MS };
 
 /** What a template's page reads. */
 export interface TemplateRead {
