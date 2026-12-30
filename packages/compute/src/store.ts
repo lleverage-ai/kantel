@@ -1089,6 +1089,21 @@ export interface StoredDeletion {
 	readonly lease?: { readonly token: string; readonly until: number };
 }
 
+/**
+ * A member's removal from an organisation, or their leaving it, from just before their membership goes until what
+ * follows it is done: their keys there revoked and their private sandboxes stopped. Its ID is the membership's. The call
+ * that removes them finishes it, and the sweep does should that gateway stop first. Nothing waits on it for safety: a
+ * key without its person's membership is refused already (`ownerRemains`).
+ */
+export interface StoredDeparture {
+	readonly id: string;
+	readonly accountId: string;
+	readonly userId: string;
+	readonly startedAt: number;
+	/** When the sweep takes it up, moved on by each pass that takes it: one gateway at a time. */
+	readonly dueAt: number;
+}
+
 /** One sandbox of a host's evacuation (`StoredEvacuation`), as the API's `HostEvacuationSandbox` and what it was. */
 export interface StoredEvacuationSandbox {
 	readonly sandboxId: string;
@@ -1284,6 +1299,8 @@ export interface ComputeStore {
 	pruneUsageClaims?(before: number, limit: number): Promise<number>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
+	/** Members' removals not finished yet (`StoredDeparture`). */
+	readonly departures: Collection<StoredDeparture>;
 	/** Each host's last evacuation (`StoredEvacuation`), by the host's ID. */
 	readonly evacuations: Collection<StoredEvacuation>;
 	/** GitHub Actions runners (`github-runners.ts`): the integrations, the jobs their webhooks told of, and their runners. */
@@ -1814,6 +1831,7 @@ export function createMemoryStore(): ComputeStore {
 		settings: memoryCollection(),
 		usageClaims: memoryCollection(),
 		deletions: memoryCollection(),
+		departures: memoryCollection(),
 		evacuations: memoryCollection(),
 		templates: templates.collection,
 		templateVersions: templateVersions.collection,
