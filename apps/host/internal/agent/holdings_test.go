@@ -15,12 +15,12 @@ import (
 
 type trackedHoldingsTier struct {
 	*fakeTier
-	gen          atomic.Uint64
-	stickyCalls  atomic.Int32
-	rootfsCalls  atomic.Int32
-	stickyNil    atomic.Bool
-	sticky       []proto.StickyDiskHolding
-	rootfs       []proto.ObjectHolding
+	gen         atomic.Uint64
+	stickyCalls atomic.Int32
+	rootfsCalls atomic.Int32
+	stickyNil   atomic.Bool
+	sticky      []proto.StickyDiskHolding
+	rootfs      []proto.ObjectHolding
 }
 
 func (t *trackedHoldingsTier) Usage() (int64, int, int) { return 0, 0, 0 }
@@ -51,8 +51,8 @@ func (t *trackedHoldingsTier) RootfsPartial(string) (string, string, error) {
 func (t *trackedHoldingsTier) PublishFetchedRootfs(string, string, *os.File, []byte, map[string][]byte) error {
 	return nil
 }
-func (t *trackedHoldingsTier) RootfsPartials() []string     { return nil }
-func (t *trackedHoldingsTier) DiscardRootfsPartial(string)  {}
+func (t *trackedHoldingsTier) RootfsPartials() []string                    { return nil }
+func (t *trackedHoldingsTier) DiscardRootfsPartial(string)                 {}
 func (t *trackedHoldingsTier) DeleteSticky(proto.StickyDeleteParams) error { return nil }
 func (t *trackedHoldingsTier) CommitSticky(context.Context, proto.StickyCommitParams) (proto.StickyCommitResult, error) {
 	return proto.StickyCommitResult{}, nil

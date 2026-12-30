@@ -2098,6 +2098,7 @@ func mappedFiles(pid int, dir string) []string {
 			continue
 		}
 		path := strings.TrimSuffix(strings.Join(fields[5:], " "), " (deleted)")
+		path = strings.TrimPrefix(path, fc.Pinned)
 		if strings.HasPrefix(path, dir+"/") && !seen[path] {
 			seen[path] = true
 			out = append(out, path)

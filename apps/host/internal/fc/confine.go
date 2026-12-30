@@ -20,9 +20,10 @@ import (
 
 // A confined VM's Firecracker runs as a user of its own, with no capabilities, in a mount namespace whose root holds
 // only what that VM needs: Firecracker itself, the VM's directory, the files it boots or restores from, the memory
-// spool to write to, /dev/kvm and (with a network) /dev/net/tun. Each is at the path it has on the host, so the API is
-// given the same paths either way, a snapshot made one way restores the other, and a kantel-host from before this one
-// finds the process working in the VM's directory with its sockets there, as it does its own.
+// spool to write to, /dev/kvm and (with a network) /dev/net/tun. Each is at the path it has on the host, so a snapshot
+// made one way restores the other, and a kantel-host from before this one finds the process working in the VM's
+// directory with its sockets there, as it does its own. Only a file it restores from that is in one of those directories
+// is elsewhere (Pinned).
 //
 // The host stays the owner of every file, since it goes on to open them as root. Firecracker is let into them by group:
 //
@@ -44,6 +45,10 @@ const (
 
 // newRoot is where, in a mount namespace with nothing else in it (emptyNamespace), a VM's root is put together.
 const newRoot = "/vm"
+
+// Pinned is what comes before a file's path on the host in a VM's root where it is shown apart from its directory
+// (Confiner.pin), and so in what the kernel says the process maps.
+const Pinned = "/pinned"
 
 // Confiner starts Firecrackers confined. One serves every tier of the host, so no two VMs have the same user.
 type Confiner struct {
@@ -268,26 +273,31 @@ func (c *Confiner) enter(cfg LaunchConfig, id uint32) (*view, error) {
 	if err := c.see(v, cfg.Binary, unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV); err != nil {
 		return nil, err
 	}
-	reads := cfg.Reads
+	var reads []string
 	// The root filesystem is a link in the VM's directory: what it says is opened, so that is a path Firecracker needs.
 	rootfs := filepath.Join(cfg.Dir, RootfsFile)
 	if target, err := os.Readlink(rootfs); err == nil {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(v.dir, target)
 		}
-		reads = append([]string{target}, reads...)
+		reads = append(reads, target)
 	} else if _, err := os.Lstat(rootfs); err == nil {
-		reads = append([]string{rootfs}, reads...)
+		reads = append(reads, rootfs)
 	}
 	if runtime.GOARCH == "arm64" {
 		// The guest's device tree says the CPU's caches, and its model is checked, from here.
-		reads = append([]string{"/sys/devices/system/cpu/cpu0"}, reads...)
+		reads = append(reads, "/sys/devices/system/cpu/cpu0")
 	}
 	for _, path := range reads {
+		if err := c.see(v, path, data|unix.MS_RDONLY); err != nil {
+			return nil, err
+		}
+	}
+	for _, path := range cfg.Reads {
 		if path == "" {
 			continue
 		}
-		if err := c.see(v, path, data|unix.MS_RDONLY); err != nil {
+		if err := c.pin(v, path, data|unix.MS_RDONLY); err != nil {
 			return nil, err
 		}
 	}
@@ -301,9 +311,19 @@ func (c *Confiner) enter(cfg LaunchConfig, id uint32) (*view, error) {
 	return v, dropPrivileges()
 }
 
-// see adds the file or directory at path to what v shows, at the name it resolves to. A file is opened once, and that
-// is the file shown whatever is renamed over its name meanwhile (the spool's, moving to the disk).
+// see adds the file or directory at path to what v shows, at the name it resolves to.
 func (c *Confiner) see(v *view, path string, flags uintptr) error {
+	return c.add(v, path, flags, false)
+}
+
+// pin is see for a file the VM boots or restores from, which stays the file opened here whatever becomes of its name:
+// the spool moves a VM's memory to the disk, and removes the file, as the VM is restored from it. In a directory v shows,
+// where its name would go with it, it is shown under Pinned.
+func (c *Confiner) pin(v *view, path string, flags uintptr) error {
+	return c.add(v, path, flags, true)
+}
+
+func (c *Confiner) add(v *view, path string, flags uintptr, pinned bool) error {
 	path = filepath.Clean(path)
 	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -321,7 +341,7 @@ func (c *Confiner) see(v *view, path string, flags uintptr) error {
 	}
 	dir := st.Mode&unix.S_IFMT == unix.S_IFDIR
 	if !dir {
-		group, err := c.readGroup(fd, self)
+		group, err := c.readGroup(fd, self, flags&unix.MS_NOEXEC == 0)
 		if err != nil {
 			return fmt.Errorf("letting a VM read %s: %w", path, err)
 		}
@@ -329,10 +349,15 @@ func (c *Confiner) see(v *view, path string, flags uintptr) error {
 			v.groups = append(v.groups, group)
 		}
 	}
-	v.names[path] = name
-	if name != path && !v.shows(path) {
-		v.links[path] = name
+	v.alias(path, name)
+	if v.shows(name) {
+		if dir || !pinned {
+			v.names[path] = name
+			return nil
+		}
+		name = Pinned + name
 	}
+	v.names[path] = name
 	if v.shows(name) {
 		return nil
 	}
@@ -342,6 +367,21 @@ func (c *Confiner) see(v *view, path string, flags uintptr) error {
 	}
 	v.mounts = append(v.mounts, viewMount{name: name, tree: tree, dir: dir, flags: flags})
 	return nil
+}
+
+// alias has v show path, which resolves to name, as a link to it, unless it is there already: in something v shows, or
+// under a directory that is such a link itself.
+func (v *view) alias(path, name string) {
+	at := path
+	for link, target := range v.links {
+		if rest, under := strings.CutPrefix(path, link+"/"); under {
+			at = filepath.Join(target, rest)
+			break
+		}
+	}
+	if name != path && !v.shows(at) {
+		v.links[path] = name
+	}
 }
 
 // shows says whether name is in something v has already.
@@ -354,23 +394,44 @@ func (v *view) shows(name string) bool {
 	return false
 }
 
-// readGroup is the group that lets a VM read the file open at fd: 0 when anyone may (the host's images), else one the
-// file is given the first time and keeps.
-func (c *Confiner) readGroup(fd int, self string) (uint32, error) {
+// readGroup is the group that lets a VM read the file open at fd, and run it if it is a program: 0 when anyone may (the
+// host's images), else one the file is given the first time and keeps.
+func (c *Confiner) readGroup(fd int, self string, program bool) (uint32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return 0, err
 	}
+	if program {
+		// The host's own, which it may have to start unconfined: whoever owns it keeps it, and may do what they could.
+		if st.Mode&0o005 == 0o005 {
+			return 0, nil
+		}
+		group := fileGroup(st.Gid)
+		if err := os.Chown(self, -1, int(group)); err != nil {
+			return 0, err
+		}
+		return group, os.Chmod(self, programMode(st.Mode))
+	}
 	if st.Mode&0o004 != 0 {
 		return 0, nil
 	}
-	group := st.Gid
-	if group < fileGroups || group >= fileGroups+fileGroupCount {
-		group = fileGroups + rand.Uint32N(fileGroupCount)
-	}
+	group := fileGroup(st.Gid)
 	return group, chownMode(self, int(group), 0o640)
+}
+
+// fileGroup is gid if it is one given to a file for VMs to read it, else a new one.
+func fileGroup(gid uint32) uint32 {
+	if gid >= fileGroups && gid < fileGroups+fileGroupCount {
+		return gid
+	}
+	return fileGroups + rand.Uint32N(fileGroupCount)
+}
+
+// programMode is mode with its group let read and run it.
+func programMode(mode uint32) os.FileMode {
+	return os.FileMode(mode&0o777 | 0o050)
 }
 
 // build makes v's root, with the devices, in a copy of the namespace empty, and makes both the calling thread's.
