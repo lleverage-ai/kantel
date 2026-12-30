@@ -353,6 +353,28 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(await plan()).toEqual(["SEARCH compute_api_records USING INDEX compute_api_records_order (kind=?)"]);
 	});
 
+	it("deletes idempotency records by the start of their IDs through the primary key", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		let asked: { readonly sql: string; readonly params: readonly SqlValue[] } | undefined;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			batch: (statements) => database.driver.batch(statements),
+			query(sql, params = []) {
+				asked = { sql, params };
+				return database.driver.query(sql, params);
+			},
+		};
+		await createSqlComputeStore(driver).deleteIdempotencyByPrefix("key:a:", 10);
+		const plan = await database.driver.query(`EXPLAIN QUERY PLAN ${asked?.sql}`, asked?.params ?? []);
+		const steps = plan.map((row) => String(row.detail)).filter((step) => step.includes("compute_api_records"));
+		expect(steps).toHaveLength(2);
+		for (const step of steps) {
+			expect(step).toMatch(/^SEARCH .* INDEX sqlite_autoindex_compute_api_records_1 \(kind=\? AND id/);
+		}
+	});
+
 	it("counts snapshot uses from a covering partial index without reading template-backed sandboxes", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());

@@ -284,6 +284,16 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			expect((await items.get("b"))?.count).toBe(5);
 		});
 
+		it("deletes idempotency records by the start of their IDs, as it is written, so many at a time", async () => {
+			const { store } = await open();
+			const all = ["key:a_1:x", "key:a_1:y", "key:a_1:z", "key:A_1:x", "key:ab1:x", "key:a_10:x", "key:a%:x"];
+			for (const id of all) await store.idempotency.put({ id, createdAt: 1 });
+			expect(await store.deleteIdempotencyByPrefix("key:a_1:", 2)).toBe(2);
+			expect(await store.deleteIdempotencyByPrefix("key:a_1:", 2)).toBe(1);
+			expect(await store.deleteIdempotencyByPrefix("key:a_1:", 2)).toBe(0);
+			expect((await store.idempotency.list()).map((kept) => kept.id)).toEqual(all.slice(3));
+		});
+
 		it("refuses to list by a field that isn't a plain name", async () => {
 			const { items } = await open();
 			await expect(items.list({ "group') OR ('1": "x" } as unknown as Partial<Item>)).rejects.toThrow(/no field/);

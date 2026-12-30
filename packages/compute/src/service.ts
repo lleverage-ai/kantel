@@ -9610,9 +9610,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** Forgets the answers kept for callers' retries (`once`), by the start of their IDs. */
 	async function forgetAnswers(callers: readonly string[]): Promise<void> {
-		if (callers.length === 0) return;
-		for (const kept of await store.idempotency.list()) {
-			if (callers.some((caller) => kept.id.startsWith(caller))) await store.idempotency.delete(kept.id);
+		for (const caller of callers) {
+			while ((await store.deleteIdempotencyByPrefix(caller, DELETION_PAGE)) === DELETION_PAGE);
 		}
 	}
 

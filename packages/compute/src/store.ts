@@ -1496,6 +1496,11 @@ export interface ComputeStore {
 	 * Postgres and in memory.
 	 */
 	readonly expiry?: ExpiryWrites;
+	/**
+	 * Deletes up to `limit` of the idempotency records whose IDs start with `prefix` (not empty), in the store, so none is
+	 * read into memory; answers how many it removed.
+	 */
+	deleteIdempotencyByPrefix(prefix: string, limit: number): Promise<number>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
 	/** Members' removals not finished yet (`StoredDeparture`). */
@@ -2044,6 +2049,7 @@ export function createMemoryStore(): ComputeStore {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
+	const idempotency = memoryCollection<StoredIdempotency>();
 	return {
 		users: users.collection,
 		accounts: accounts.collection,
@@ -2076,7 +2082,12 @@ export function createMemoryStore(): ComputeStore {
 		events: events.collection,
 		eventOutbox: eventOutbox.collection,
 		eventWrites: memoryEventWrites(events, eventOutbox, webhooks),
-		idempotency: memoryCollection(),
+		idempotency,
+		async deleteIdempotencyByPrefix(prefix, limit) {
+			const found = (await idempotency.list()).filter((kept) => kept.id.startsWith(prefix)).slice(0, limit);
+			for (const kept of found) await idempotency.delete(kept.id);
+			return found.length;
+		},
 		deviceLogins: memoryCollection(),
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
 		egress: memoryCollection(),
