@@ -260,10 +260,8 @@ export function MetricsChart({
 				onPointerMove={(event) => {
 					if (event.pointerType !== "touch") pickAt(event);
 				}}
-				// A finger lifted leaves too: what it tapped stays until it taps elsewhere.
-				onPointerLeave={(event) => {
-					if (event.pointerType !== "touch") setPicked(undefined);
-				}}
+				onPointerLeave={() => setPicked(undefined)}
+				// A tap's click comes after its finger has left, so the reading it picks stays.
 				onClick={pickAt}
 			>
 				<svg

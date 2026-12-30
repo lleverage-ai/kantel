@@ -419,9 +419,9 @@ export function SandboxesPage({
 	// Enter in the search opens the one sandbox it found, or goes to the first of several, where Up and Down take over.
 	const page = useRef<HTMLDivElement>(null);
 	const toFound = () => {
-		const [first, second] =
-			page.current?.querySelectorAll<HTMLElement>("[data-sandbox] a[href]:not([tabindex='-1'])") ?? [];
-		if (second === undefined && !partial) first?.click();
+		const rows = page.current?.querySelectorAll("[data-sandbox]") ?? [];
+		const first = rows[0]?.querySelector<HTMLElement>("a[href]:not([tabindex='-1'])");
+		if (rows.length === 1 && !partial) first?.click();
 		else first?.focus();
 	};
 
