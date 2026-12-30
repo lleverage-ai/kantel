@@ -2025,7 +2025,7 @@ describe("sandboxes", () => {
 		expect(extended.stopsAt).toBe(clock + 30 * 60_000);
 
 		clock += 31 * 60_000;
-		await tom.getCaller();
+		await api.service.sweep();
 		await api.service.idle();
 		const stopped = await tom.getSandbox(sandbox.id);
 		expect(stopped.state).toBe("stopped");
@@ -2049,6 +2049,257 @@ describe("sandboxes", () => {
 		// Its reason goes once it runs again.
 		expect((await tom.resumeSandbox(sandbox.id, { wait: true })).reason).toBeUndefined();
 	});
+
+	it("does not run a sweep on incoming API requests, and coalesces overlapping sweeps", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		let sweepReads = 0;
+		let releaseRead: (() => void) | undefined;
+		const gatedStore: ComputeStore = {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				async list(where, anyOf) {
+					if (where !== undefined && Object.keys(where).length === 0 && anyOf?.state !== undefined) {
+						sweepReads += 1;
+						if (releaseRead === undefined) {
+							await new Promise<void>((resolve) => {
+								releaseRead = resolve;
+							});
+						}
+					}
+					return store.sandboxes.list(where, anyOf);
+				},
+			},
+		};
+		const api = createComputeApi({
+			store: gatedStore,
+			backend: createStubBackend({ now: () => clock }),
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		const sandbox = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
+
+		// Even past auto-stop and across many requests spaced > 1 s apart, requests never run a sweep.
+		clock += 2 * 60_000;
+		await tom.getCaller();
+		clock += 5_000;
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("running");
+		expect(sweepReads).toBe(0);
+
+		// Two overlapping sweep calls coalesce into one pass rather than piling up.
+		const first = api.service.sweep();
+		const second = api.service.sweep();
+		await expect.poll(() => releaseRead !== undefined).toBe(true);
+		expect(sweepReads).toBe(1);
+		releaseRead?.();
+		await Promise.all([first, second]);
+		await api.service.idle();
+		expect(sweepReads).toBe(1);
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("stopped");
+	});
+
+	it("does not block listSandboxes on backend usageReports catch-up", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend({ now: () => clock });
+		let reportCalls = 0;
+		let releaseReports: (() => void) | undefined;
+		const backend: SandboxBackend = {
+			...stub,
+			async usageReports(since, until) {
+				reportCalls += 1;
+				await new Promise<void>((resolve) => {
+					releaseReports = resolve;
+				});
+				return stub.usageReports ? stub.usageReports(since, until) : [];
+			},
+		};
+		const api = createComputeApi({
+			backend,
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		// With no running sandboxes, listSandboxes doesn't even invoke usageReports.
+		clock += 10_000;
+		expect((await tom.listSandboxes()).items).toEqual([]);
+		expect(reportCalls).toBe(0);
+
+		// With a running sandbox, listSandboxes resolves without waiting for usageReports.
+		await tom.createSandbox({ wait: true });
+		clock += 10_000;
+		const listed = await tom.listSandboxes();
+		expect(listed.items).toHaveLength(1);
+		expect(reportCalls).toBe(1);
+		releaseReports?.();
+		await api.service.idle();
+	});
+
+	it("refreshes getSandbox from the record persisted by catchUpUsage on the first read", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend({ now: () => clock });
+		const api = createComputeApi({
+			backend: stub,
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		const sandbox = await tom.createSandbox({ wait: true, autoStopMinutes: null });
+		// Advance past multiple 5-minute rollup buckets so catchUpUsage persists closed rollups and peaks through patchSandbox.
+		clock += 11 * 60_000;
+		const first = await tom.getSandbox(sandbox.id);
+		const second = await tom.getSandbox(sandbox.id);
+		expect(first.usage?.recentCpu.length ?? 0).toBeGreaterThanOrEqual(2);
+		expect(first.usage?.peakCpu).toBeDefined();
+		expect(first.usage).toEqual(second.usage);
+	});
+
+	it("puts off an overdue stop its host fails, rather than waking the deployment for it at once", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend();
+		let stops = 0;
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async () => {
+				stops++;
+				throw new KantelError("unavailable", "the host disconnected");
+			},
+		};
+		const wakes: number[] = [];
+		const { api, tom } = setup(backend, { now: () => clock, wakeAt: (at) => void wakes.push(at) });
+		const box = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
+		// Its stop time ahead is armed as it is.
+		expect(wakes).toContain(clock + 60_000);
+		clock += 2 * 60_000;
+		wakes.splice(0);
+		await api.service.sweep({ wait: "stops" });
+		expect(stops).toBe(1);
+		expect((await tom.getSandbox(box.id)).state).toBe("running");
+		// Handed back overdue: the alarm keeps the earliest time asked of it, so none may be now.
+		expect(wakes.length).toBeGreaterThan(0);
+		expect(Math.min(...wakes)).toBe(clock + 60_000);
+		expect(await api.service.nextSweepAt()).toBe(clock + 60_000);
+	});
+
+	it("has a waiting sweep wait for a stop an earlier sweep began", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async (...args) => {
+				await held;
+				return stub.stop(...args);
+			},
+		};
+		const { api, tom } = setup(backend, { now: () => clock });
+		const box = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
+		clock += 2 * 60_000;
+		// A timer's sweep doesn't wait for it.
+		await api.service.sweep();
+		expect((await tom.getSandbox(box.id)).state).toBe("stopping");
+		let done = false;
+		const waiting = api.service.sweep({ wait: "stops" }).then(() => {
+			done = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(done).toBe(false);
+		release();
+		await waiting;
+		expect((await tom.getSandbox(box.id)).state).toBe("stopped");
+	});
+
+	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend({ now: () => clock });
+		let settleCalls = 0;
+		let releaseSettle: (() => void) | undefined;
+		const backend: SandboxBackend = {
+			...stub,
+			async settleUpgrade() {
+				settleCalls += 1;
+				await new Promise<void>((resolve) => {
+					releaseSettle = resolve;
+				});
+				return { state: "failed" as const };
+			},
+		};
+		const store = createMemoryStore();
+		const api = createComputeApi({
+			store,
+			backend,
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		const upgrading = await tom.createSandbox({ wait: true, autoStopMinutes: null });
+		const due = await tom.createSandbox({ wait: true, autoStopMinutes: 1 });
+		const storedUpgrading = await store.sandboxes.get(upgrading.id);
+		if (storedUpgrading === undefined) throw new Error("missing upgrading sandbox");
+		await store.sandboxes.put({
+			...storedUpgrading,
+			state: "starting",
+			upgrading: {
+				operationId: "upg_gated",
+				at: clock,
+				heartbeatAt: clock,
+				from: "running",
+				before: { runs: storedUpgrading.runs },
+			},
+		});
+
+		// Advance past UPGRADE_STALE_MS (still before `due`'s 1-minute auto-stop if stale < 60 s, or adjust `due` stopsAt).
+		clock += 3 * 60_000;
+		const storedDue = await store.sandboxes.get(due.id);
+		if (storedDue === undefined) throw new Error("missing due sandbox");
+		await store.sandboxes.put({ ...storedDue, stopsAt: clock + 10_000 });
+
+		// One that waits for its scan alone is over while the settlement it started goes on.
+		await api.service.sweep({ wait: "scan" });
+		await expect.poll(() => settleCalls).toBe(1);
+
+		// While `settleUpgrade` is still held open, advance past `due`'s auto-stop and run a second sweep.
+		clock += 15_000;
+		await api.service.sweep({ wait: "stops" });
+		expect(settleCalls).toBe(1);
+		expect((await store.sandboxes.get(due.id))?.state).toBe("stopped");
+
+		// Now release the gated upgrade settlement, which completes cleanly in the background.
+		releaseSettle?.();
+		await expect.poll(async () => (await store.sandboxes.get(upgrading.id))?.upgrading).toBeUndefined();
+	});
 });
 
 describe("idle stop", () => {
@@ -2068,10 +2319,10 @@ describe("idle stop", () => {
 			fetch: (input, init) =>
 				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
 		});
-		/** Moves the clock on, then lets a request sweep and waits for what it began. */
+		/** Moves the clock on, then sweeps and waits for what it began. */
 		const after = async (ms: number) => {
 			clock.at += ms;
-			await tom.getCaller();
+			await api.service.sweep();
 			await api.service.idle();
 		};
 		return { clock, api, tom, after };
@@ -2271,7 +2522,7 @@ describe("idle stop", () => {
 		api.service.noteActivity(sandbox.id);
 		clock.at += 50_000;
 		// Stored, its last use is over 90 s ago (`used`); seen here, it's 50 s.
-		await tom.getCaller();
+		await api.service.sweep();
 		const during = await tom.getSandbox(sandbox.id);
 		expect(during.state).toBe("running");
 		expect(during.lastActiveAt).toBe(used);
@@ -2306,9 +2557,9 @@ describe("idle stop", () => {
 				fetch: (input, init) =>
 					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
 			});
-			/** Its sweep, now: a request lets it sweep, and it waits for what it began. */
+			/** Its sweep, now, and wait for what it began. */
 			const sweep = async () => {
-				await tom.getCaller();
+				await api.service.sweep();
 				await api.service.idle();
 			};
 			return { api, tom, sweep };

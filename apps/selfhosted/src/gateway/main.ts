@@ -224,6 +224,12 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		const how = "Add it to the control plane's settings: 32 random bytes in base64, from openssl rand -base64 32";
 		console.warn(`[gateway] ${secretsKeyMissing(how).replace(/^kantel: /, "")}`);
 	}
+	// Bun's `fetch`, which sent them before, took these; a connection made to a checked address doesn't go through one.
+	if ((process.env.HTTPS_PROXY ?? process.env.https_proxy ?? "") !== "") {
+		console.warn(
+			"[gateway] HTTPS_PROXY is set, but webhooks and OpenTelemetry exports connect directly, not through it",
+		);
+	}
 	// One mailer for sign-in codes and both kinds of invite: the deployment's organisation's and a compute organisation's.
 	const mailer = cfg.mail === undefined ? undefined : createMailer(cfg.mail);
 	const compute = await gatewayCompute({
@@ -259,6 +265,7 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		...(cfg.compute.stickyDisks === true ? { stickyDisks: true } : {}),
 		...(cfg.compute.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
 		...(cfg.compute.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: cfg.compute.hostLostAfterMs }),
+		...(cfg.compute.outboundAllow === undefined ? {} : { outboundAllow: cfg.compute.outboundAllow }),
 	});
 	seeded = { ...seeded, computeKey: compute.superAdminKey };
 	console.log(
