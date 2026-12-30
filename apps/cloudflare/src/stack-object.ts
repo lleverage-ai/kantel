@@ -37,6 +37,7 @@ import type { PlacementVars } from "./route.ts";
 import type { SignUpRecord } from "./sign-up.ts";
 import { type BootstrapRecord, createStack, type Stack, type StackOptions, type StackStorage } from "./stack.ts";
 import { startOnce } from "./start.ts";
+import { createStorageReporter } from "./storage-report.ts";
 
 export { STACK_NAME } from "./route.ts";
 
@@ -77,6 +78,9 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		reset: (reason) => this.ctx.abort(reason),
 		onStartError: (error) => console.error("kantel: the stack did not start; resetting the object", error),
 	});
+
+	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
+	readonly #reportStorage = createStorageReporter(this.ctx.storage.sql);
 
 	/** How the stack is built beyond its config and storage; the dev entry point adds a mock Access issuer. */
 	protected stackOptions(): Omit<StackOptions, "config" | "storage"> {
@@ -161,6 +165,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		});
 		const next = [swept, deletion, runners].filter((at): at is number => at !== undefined);
 		if (next.length > 0) await this.wakeAt(Math.min(...next));
+		this.#reportStorage();
 	}
 
 	override async fetch(request: Request): Promise<Response> {
