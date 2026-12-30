@@ -2,13 +2,15 @@
 // goes, whatever becomes of the gateway that removed them, and again only with a key made after they are back. Two
 // gateways over one store stand in for a gateway that stops partway and the one that carries on.
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
+import { KantelError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
+import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { bootstrapSuperAdmin } from "../src/serve.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, type StoredApiKey } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -51,10 +53,10 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		const store = await make();
 		const backend = createStubBackend();
 		const clock = { now: 1_800_000_000_000 };
-		const gateway = (over: Partial<ComputeStore> = {}) => {
+		const gateway = (over: Partial<ComputeStore> = {}, hosts: Partial<SandboxBackend> = {}) => {
 			const api = createComputeApi({
 				store: { ...store, ...over },
-				backend,
+				backend: { ...backend, ...hosts },
 				now: () => clock.now,
 				authenticatePerson: async (request) => PEOPLE[request.headers.get("authorization")?.slice(7) ?? ""],
 				fetch: async () => new Response(null, { status: 204 }),
@@ -71,12 +73,12 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		};
 		const first = gateway();
 		const org = await first.tom.createOrganisation({ name: "Acme" });
-		const join = async () => {
-			const { code } = await first.tom.createInvite(org.id, { role: "admin" });
+		const join = async (role: "admin" | "member" = "admin") => {
+			const { code } = await first.tom.createInvite(org.id, { role });
 			await first.ann.joinOrganisation({ code: code ?? "" });
 		};
 		await join();
-		return { store, clock, gateway, org, join, ...first };
+		return { store, backend, clock, gateway, org, join, ...first };
 	}
 	/** A sweep once what a stopped gateway held is due, and what it started. */
 	async function sweepLater(clock: { now: number }, api: ComputeApi) {
@@ -157,24 +159,140 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		});
 	});
 
-	it("never gives a key from before back to someone who joins again, and lets the ones they make then work", async () => {
-		const { store, clock, org, api, client, tom, ann, join } = await setup();
-		const before = await ann.createApiKey({ name: "before", preset: "agent", account: org.id });
+	it("refuses a key being made as its person is removed and joins again with less, and keeps the ones made after", async () => {
+		const { store, gateway, org, tom, client, join } = await setup();
+		const racing = gateway({
+			apiKeys: {
+				...store.apiKeys,
+				// Allowed under the membership they had; written once that has ended and another has begun.
+				put: async (key) => {
+					await tom.removeMember(org.id, "usr_ann");
+					await join("member");
+					await store.apiKeys.put(key);
+				},
+			},
+		});
+		const refused = await failure(racing.ann.createApiKey({ name: "late", preset: "admin", account: org.id }));
+		expect(refused.code).toBe("forbidden");
+		// Nor does it work should the gateway stop before it revokes the key: its secret is never answered, but the
+		// broker acts by a key's ID.
+		const [late] = await store.apiKeys.list({ accountId: org.id, ownerUserId: "usr_ann" });
+		const { revokedAt: _revoked, ...live } = late as StoredApiKey;
+		await store.apiKeys.put(live);
+		const shared = await tom.createSandbox({ account: org.id, wait: true });
+		const { api } = gateway();
+		expect(await api.service.stillAllowed(grantOf(live.id), shared.id)).toBe(false);
+
+		await tom.updateMember(org.id, "usr_ann", { role: "admin" });
+		const after = await client("ann-token").createApiKey({ name: "after", preset: "agent", account: org.id });
+		expect((await client(after.secret).getCaller()).apiKey?.id).toBe(after.key.id);
+	});
+
+	it.each(["kept with its membership", "from before keys kept theirs"] as const)(
+		"never gives a key %s back to someone who joins again",
+		async (which) => {
+			const { store, clock, org, client, tom, ann, join } = await setup();
+			const before = await ann.createApiKey({ name: "before", preset: "agent", account: org.id });
+			await tom.removeMember(org.id, "usr_ann");
+			// As a gateway that stopped before it revoked the key leaves it.
+			await store.apiKeys.update(before.key.id, ({ revokedAt: _revoked, membership, ...key }) => ({
+				...key,
+				...(which === "kept with its membership" ? { membership } : {}),
+			}));
+			await store.departures.put({
+				id: `${org.id}:usr_ann`,
+				accountId: org.id,
+				userId: "usr_ann",
+				startedAt: clock.now,
+				dueAt: clock.now + 60_000,
+			});
+			await join();
+			expect((await failure(client(before.secret).getCaller())).status).toBe(401);
+			expect((await store.apiKeys.get(before.key.id))?.revokedAt).toBeTypeOf("number");
+		},
+	);
+
+	it("lets a key from before keys kept their membership work on while its person stays", async () => {
+		const { store, client, org, ann } = await setup();
+		const old = await ann.createApiKey({ name: "old", preset: "agent", account: org.id });
+		await store.apiKeys.update(old.key.id, ({ membership: _none, ...key }) => key);
+		// The membership too, as an older gateway wrote it.
+		await store.members.update(`${org.id}:usr_ann`, ({ joinId: _joinId, ...member }) => member);
+		expect((await client(old.secret).getCaller()).apiKey?.id).toBe(old.key.id);
+	});
+
+	it("leaves alone what someone back in the organisation has made since, however late the clean-up runs", async () => {
+		const { store, clock, gateway, org, tom, ann, client, join } = await setup();
 		await tom.removeMember(org.id, "usr_ann");
-		// As a gateway that stopped before it revoked the key, or a write that landed late, leaves it.
-		await store.apiKeys.update(before.key.id, ({ revokedAt: _revoked, ...key }) => key);
 		await store.departures.put({
 			id: `${org.id}:usr_ann`,
 			accountId: org.id,
 			userId: "usr_ann",
 			startedAt: clock.now,
-			dueAt: clock.now + 60_000,
+			dueAt: clock.now,
 		});
-		await join();
-		expect((await failure(client(before.secret).getCaller())).status).toBe(401);
-		const after = await ann.createApiKey({ name: "after", preset: "agent", account: org.id });
-		await sweepLater(clock, api);
-		expect((await client(after.secret).getCaller()).apiKey?.id).toBe(after.key.id);
+		// A gateway that takes the clean-up on, and stalls before each of its reads until the person is back and busy.
+		let back: { secret: string; sandboxId: string } | undefined;
+		const returned = async () => {
+			if (back !== undefined) return;
+			await join();
+			const { secret } = await ann.createApiKey({ name: "new", preset: "agent", account: org.id });
+			const sandbox = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+			back = { secret, sandboxId: sandbox.id };
+		};
+		const stalled = gateway({
+			apiKeys: {
+				...store.apiKeys,
+				list: async (where, anyOf) => {
+					if (where?.ownerUserId === "usr_ann") await returned();
+					return store.apiKeys.list(where, anyOf);
+				},
+			},
+		});
+		await sweepLater(clock, stalled.api);
+		if (back === undefined) throw new Error("the clean-up never ran");
+		expect((await client(back.secret).getCaller()).apiKey?.name).toBe("new");
+		expect((await store.sandboxes.get(back.sandboxId))?.state).toBe("running");
+	});
+
+	it.each(["is away", "never hears, its gateway having stopped"] as const)(
+		"stops a leaver's private sandbox in the end when its host %s",
+		async (how) => {
+			const { store, clock, gateway, org, api, ann } = await setup();
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+			const away = () => new KantelError("unavailable", "The host is away");
+			let end = () => {};
+			const unheard = new Promise<never>((_resolve, reject) => {
+				end = () => reject(away());
+			});
+			unheard.catch(() => undefined);
+			const first = gateway({}, { stop: () => (how === "is away" ? Promise.reject(away()) : unheard) });
+			// So the first gateway can close once the test is over.
+			closers.push(async () => end());
+			await first.tom.removeMember(org.id, "usr_ann");
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect((await store.sandboxes.get(theirs.id))?.state).not.toBe("stopped");
+			// Another gateway, its host back: past the first's lease, the stop it owed is carried out.
+			for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		},
+	);
+
+	it("makes one membership of two joins at once, and keeps the keys made under it", async () => {
+		const { store, org, tom, client, gateway } = await setup();
+		await tom.removeMember(org.id, "usr_ann");
+		const codes = await Promise.all(
+			[1, 2].map(async () => (await tom.createInvite(org.id, { role: "admin" })).code ?? ""),
+		);
+		const second = gateway();
+		const joins = await Promise.allSettled([
+			client("ann-token").joinOrganisation({ code: codes[0] as string }),
+			second.ann.joinOrganisation({ code: codes[1] as string }),
+		]);
+		expect(joins.filter((join) => join.status === "fulfilled")).toHaveLength(1);
+		const issued = await second.ann.createApiKey({ name: "new", preset: "agent", account: org.id });
+		expect((await client(issued.secret).getCaller()).apiKey?.id).toBe(issued.key.id);
+		expect(await store.members.list({ accountId: org.id })).toHaveLength(2);
 	});
 
 	it("keeps a demoted member's key working with its scopes, and their own rights those of their role", async () => {

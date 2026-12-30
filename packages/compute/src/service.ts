@@ -46,6 +46,7 @@ import {
 	liveKeyPrincipal,
 	liveTokenPrincipal,
 	memberId,
+	membershipOf,
 	newApiKeySecret,
 	newPersonalTokenSecret,
 	ownerRemains,
@@ -9476,19 +9477,31 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (at !== undefined) await wake(at);
 	}
 
-	/** Revokes every key that acts for a person in an account. */
-	async function revokeKeysOf(accountId: string, userId: string): Promise<void> {
-		for (const key of await store.apiKeys.list({ accountId, ownerUserId: userId })) {
-			if (key.revokedAt !== undefined) continue;
-			await store.apiKeys.update(key.id, (current) =>
-				current.revokedAt === undefined ? { ...current, revokedAt: now() } : undefined,
+	/** What a key made by a call in `acting`'s account keeps of the membership it is made under; none in a personal one. */
+	const boundTo = ({ account, membership }: Acting): Pick<StoredApiKey, "membership"> =>
+		account.kind === "organisation" && membership !== undefined ? { membership } : {};
+
+	/**
+	 * Revokes a person's keys in an organisation whose membership has ended, never one made under the membership they
+	 * have now. The membership is read after the keys: a key listed was made under it or an earlier one, so however long
+	 * this takes, and whoever joins again meanwhile, what it revokes had ended.
+	 */
+	async function revokeEndedKeys(accountId: string, userId: string): Promise<void> {
+		const keys = await store.apiKeys.list({ accountId, ownerUserId: userId });
+		const member = await store.members.get(memberId(accountId, userId));
+		const current = member === undefined ? undefined : membershipOf(member);
+		for (const key of keys) {
+			const ended = key.membership === undefined ? current === undefined : key.membership !== current;
+			if (key.revokedAt !== undefined || !ended) continue;
+			await store.apiKeys.update(key.id, (latest) =>
+				latest.revokedAt === undefined ? { ...latest, revokedAt: now() } : undefined,
 			);
 		}
 	}
 
 	/**
-	 * A key, once stored: revoked and refused if its person left its account (or was removed) as it was being made, so it
-	 * isn't left live for should they join again.
+	 * A key, once stored: revoked and refused if its person left its account (or was removed) as it was being made, though
+	 * they may be back by now. It works nowhere either way (`ownerRemains`); this says so to whoever asked for it.
 	 */
 	async function holdKey(key: StoredApiKey): Promise<void> {
 		if (await ownerRemains(store, key)) return;
@@ -9500,17 +9513,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/**
 	 * What follows a membership's end (`StoredDeparture`): the person's keys in the organisation revoked, then their
-	 * private sandboxes there stopped. Every step finds only what is left, so it can be made again. Nothing is done while
-	 * they are a member: the removal never got as far as their membership, or they have joined again, which finished it
-	 * first (`joinOrganisation`).
+	 * private sandboxes there stopped. Every step finds only what is left, so it can be made again, by two gateways at
+	 * once too. It touches nothing of a member's: the removal may never have got as far as their membership, or they may
+	 * have joined again since.
 	 */
 	async function finishDeparture(departure: StoredDeparture, principal: Principal | undefined): Promise<void> {
-		const { accountId, userId } = departure;
-		if ((await store.members.get(departure.id)) === undefined) {
-			// Their keys first: nothing below keeps them working.
-			await revokeKeysOf(accountId, userId);
-			await stopPrivateSandboxesOf(accountId, userId, principal);
-		}
+		// Their keys first: nothing below keeps them working.
+		await revokeEndedKeys(departure.accountId, departure.userId);
+		await stopPrivateSandboxesOf(departure.accountId, departure.userId, principal);
 		await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
 	}
 
@@ -9523,9 +9533,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * Stops a person's private sandboxes in an organisation they have left: they stay there, stopped. One moving (whose
-	 * stop and boot are its move's) is stopped once it runs wherever its move leaves it: its stop is owed on its move
-	 * (`stopAfter`), which becomes its `stopFor` as it runs again, for the sweep to carry out.
+	 * Stops a person's private sandboxes in an organisation they have left: they stay there, stopped. Each stop is written
+	 * down as owed before it begins, so the sweep carries it out should this gateway stop, or its host be away: on the
+	 * sandbox (`stopFor`), or, for one moving (whose stop and boot are its move's), on its move (`stopAfter`), which
+	 * becomes its `stopFor` as it runs again.
 	 */
 	async function stopPrivateSandboxesOf(
 		accountId: string,
@@ -9533,10 +9544,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		principal: Principal | undefined,
 	): Promise<void> {
 		const left = "Its person left the organisation";
-		// As the record is when written: on its move while it has one, else, a move ended meanwhile, on the sandbox
-		// itself while it runs (`stopFor`); one stopped already is left.
-		const oweStop = (sandboxId: string) =>
-			patchSandbox(sandboxId, (latest) => {
+		const theirs = await store.sandboxes.list({ accountId, ownerUserId: userId });
+		// Read after them: with nobody a member now, none of these is one they made since joining again.
+		if ((await store.members.get(memberId(accountId, userId))) !== undefined) return;
+		const owed = (current: StoredSandbox) => current.stopFor === left;
+		for (const sandbox of theirs) {
+			if (sandbox.visibility !== "private") continue;
+			// As the record is when written: on its move while it has one, else, a move ended meanwhile, on the sandbox
+			// itself while it runs; one stopped already is left.
+			const due = await patchSandbox(sandbox.id, (latest) => {
 				if (latest.moving !== undefined) {
 					return latest.moving.stopAfter !== undefined
 						? undefined
@@ -9544,20 +9560,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				return latest.state === "running" && latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
 			});
-		for (const sandbox of await store.sandboxes.list({ accountId, ownerUserId: userId })) {
-			if (sandbox.visibility !== "private") continue;
-			if (sandbox.moving !== undefined) {
-				await oweStop(sandbox.id);
-				continue;
-			}
-			if (sandbox.state !== "running") continue;
-			const stopping = await beginStop(sandbox, false, left, principal).catch((error: unknown) => {
-				if (!(error instanceof KantelError && error.code === "conflict")) throw error;
-				return undefined;
-			});
-			if (stopping !== undefined) keepGoing(stopping.work);
-			// A move begun since it was read: its stop owed on that move.
-			else await oweStop(sandbox.id);
+			if (due === undefined || due.moving !== undefined) continue;
+			// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
+			const began = await beginStop(due, false, left, principal, owed, true).catch(() => undefined);
+			if (began !== undefined) keepGoing(began.work);
 		}
 	}
 
@@ -10723,7 +10729,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				return deviceLoginView(approved);
 			}
-			const { account, role } = await actingAccount(store, person, body.account);
+			const acting = await actingAccount(store, person, body.account);
+			const { account, role } = acting;
 			requireScope(person, "account:admin", role);
 			const scopes =
 				body.preset === undefined
@@ -10742,6 +10749,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				expiresAt: now() + (body.expiresInDays ?? DEVICE_LOGIN_KEY_DAYS) * DAY_MS,
 				secretHash: hash,
 				ownerUserId: person.userId,
+				...boundTo(acting),
 			};
 			// The key is stored first, as a personal token is above.
 			await store.apiKeys.put(key);
@@ -10878,6 +10886,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					userId: person.userId,
 					role: "owner",
 					joinedAt: now(),
+					joinId: randomId("mbr"),
 				});
 				return accountView(account, "owner");
 			});
@@ -10903,18 +10912,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if ((await store.members.get(id)) !== undefined) {
 				throw new KantelError("conflict", "You are already a member");
 			}
-			// Someone who left and is back: their leaving is finished first, and any key it missed revoked, so none of the
-			// keys they had works again with their new membership.
+			// Someone who left and is back: their leaving is finished first, with any key it missed. A key made since keys
+			// were bound to a membership wouldn't work under the new one anyway; one from before that might.
 			const departure = await store.departures.get(id);
 			if (departure !== undefined) await finishDeparture(departure, undefined);
-			await revokeKeysOf(account.id, person.userId);
-			await store.members.put({
+			await revokeEndedKeys(account.id, person.userId);
+			// Only if they still aren't one: of two joins at once, the second never replaces the first's membership, which
+			// would end the keys made under it.
+			const joined = await store.members.insert({
 				id,
 				accountId: account.id,
 				userId: person.userId,
 				role: invite.role,
 				joinedAt: now(),
+				joinId: randomId("mbr"),
 			});
+			if (!joined) throw new KantelError("conflict", "You are already a member");
 			await store.invites.put({ ...invite, usedAt: now(), usedBy: person.userId });
 			return accountView(account, invite.role);
 		},
@@ -13061,7 +13074,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		createApiKey: async (principal, { body, idempotencyKey }) => {
-			const { account, role } = await actingAccount(store, principal, body.account);
+			const acting = await actingAccount(store, principal, body.account);
+			const { account, role } = acting;
 			requireScope(principal, "account:admin", role);
 			// Checked before `once`, so a retry answered the first call's secret is held to what the caller may grant now.
 			const scopes = unique([
@@ -13089,6 +13103,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						expiresAt: body.expiresInDays === undefined ? undefined : now() + body.expiresInDays * DAY_MS,
 						secretHash: hash,
 						ownerUserId: principal.userId,
+						...boundTo(acting),
 					};
 					await store.apiKeys.put(key);
 					await holdKey(key);
@@ -14000,7 +14015,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		createGithubRunners: async (principal, { body, idempotencyKey }, request) => {
 			requireGithubRunners();
-			const { account, role } = await actingAccount(store, principal, body.account);
+			const acting = await actingAccount(store, principal, body.account);
+			const { account, role } = acting;
 			requireScope(principal, "account:admin", role);
 			const scope = body.scope ?? "organization";
 			if (scope === "organization" && body.runnerGroupId === undefined) {
@@ -14036,6 +14052,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						// Its secret is never shown: only the broker acts as it, by its ID.
 						secretHash: hash,
 						ownerUserId: principal.userId,
+						...boundTo(acting),
 					};
 					await store.apiKeys.put(key);
 					await holdKey(key);

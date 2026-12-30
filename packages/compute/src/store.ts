@@ -142,6 +142,11 @@ export interface StoredMember {
 	readonly userId: string;
 	readonly role: computeSchema.MemberRole;
 	readonly joinedAt: number;
+	/**
+	 * Tells this membership from any other the person has had or will have here, made at random as they join. Absent from
+	 * one an older gateway wrote, which its `joinedAt` tells apart (`membershipOf`).
+	 */
+	readonly joinId?: string;
 }
 
 export interface StoredInvite {
@@ -609,6 +614,12 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts"> & {
 } & SnapshotMadeOn;
 
 export type StoredApiKey = computeSchema.ApiKey & {
+	/**
+	 * The membership of its person's in its organisation that it was made under (`membershipOf`): it ends with that one,
+	 * and works under no later one. Absent for a personal account's key, and for one made before this was kept, which
+	 * works while they are a member, their leaving having revoked those from before.
+	 */
+	readonly membership?: string;
 	/** The SHA-256 hex of the secret. */
 	readonly secretHash: string;
 	/** The person the key acts for: its maker, or its maker key's person. */

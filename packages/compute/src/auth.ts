@@ -20,6 +20,7 @@ import {
 	PERSONAL_ACCOUNT_PREFIX,
 	type StoredAccount,
 	type StoredApiKey,
+	type StoredMember,
 	type StoredPersonalToken,
 	type StoredUser,
 } from "./store.ts";
@@ -54,6 +55,8 @@ export interface KeyPrincipal {
 	/** The person the key acts for. */
 	readonly userId: string;
 	readonly superAdmin: boolean;
+	/** The membership the key was made under (`StoredApiKey.membership`). */
+	readonly membership?: string;
 	/**
 	 * Only for the deployment's own cleanup of what the key made (`cleanupPrincipal`), which goes on once the key, or its
 	 * person's membership, has ended. Never on a call's principal.
@@ -153,6 +156,7 @@ export function keyPrincipal(key: StoredApiKey): KeyPrincipal {
 		limits: key.sandboxIds === undefined ? {} : { sandboxIds: key.sandboxIds },
 		userId: key.ownerUserId,
 		superAdmin: key.scopes.includes("hosts:admin"),
+		...(key.membership === undefined ? {} : { membership: key.membership }),
 	};
 }
 
@@ -200,6 +204,13 @@ export function bearerOf(request: Request): string | undefined {
  * without looking for it, however far a sign-in racing the deletion got.
  */
 export const personalAccountIdOf = (userId: string): string => `${PERSONAL_ACCOUNT_PREFIX}${userId}`;
+
+/** Which membership of a person's in an organisation this is, as a key made under it keeps it (`StoredApiKey`). */
+export const membershipOf = (member: StoredMember): string => member.joinId ?? `at:${member.joinedAt}`;
+
+/** Whether `member`, a person's membership now, is the one a key of theirs was made under. */
+const madeUnder = (key: { readonly membership?: string }, member: StoredMember): boolean =>
+	key.membership === undefined || key.membership === membershipOf(member);
 
 /** A membership's ID. */
 export const memberId = (accountId: string, userId: string): string => `${accountId}:${userId}`;
@@ -338,7 +349,8 @@ export interface AuthenticateOptions {
  * Whether the person a key acts for is still in its account, and hasn't deleted theirs. Leaving an organisation and
  * deleting an account each revoke the keys they find, but a key made meanwhile may be stored after that, and a gateway
  * may stop before it has revoked them all: from the moment the membership goes, or the deletion is accepted (its
- * record, kept for good, `StoredDeletion`), it works nowhere.
+ * record, kept for good, `StoredDeletion`), it works nowhere. Nor does joining again bring it back: a key is good only
+ * under the membership it was made under.
  *
  * A personal account is its person's alone, with nobody to leave it: a key there needs no membership, so one of an
  * account whose membership record is missing still works. That includes the deployment's own bootstrap key, which is in
@@ -346,14 +358,15 @@ export interface AuthenticateOptions {
  */
 export async function ownerRemains(
 	store: ComputeStore,
-	key: Pick<StoredApiKey, "accountId" | "ownerUserId">,
+	key: Pick<StoredApiKey, "accountId" | "ownerUserId" | "membership">,
 ): Promise<boolean> {
 	const [deletion, member] = await Promise.all([
 		store.deletions.get(key.ownerUserId),
 		store.members.get(memberId(key.accountId, key.ownerUserId)),
 	]);
 	if (deletion !== undefined) return false;
-	return member !== undefined || (await store.accounts.get(key.accountId))?.kind === "personal";
+	if (member !== undefined) return madeUnder(key, member);
+	return (await store.accounts.get(key.accountId))?.kind === "personal";
 }
 
 /** The API key a secret is, while it is neither revoked nor expired and its person is still in its account. */
@@ -513,13 +526,25 @@ export async function roleIn(
 	principal: Principal,
 	accountId: string,
 ): Promise<computeSchema.MemberRole | undefined> {
+	return (await standingIn(store, principal, accountId))?.role;
+}
+
+/** The caller's role in an account as `roleIn` has it, with the membership of their person's that gives it. */
+async function standingIn(
+	store: ComputeStore,
+	principal: Principal,
+	accountId: string,
+): Promise<Pick<Acting, "role" | "membership"> | undefined> {
 	if (principal.kind === "key" && principal.accountId !== accountId) return undefined;
 	if ((await tokenRefusal(store, principal, accountId)) !== undefined) return undefined;
 	const member = await store.members.get(memberId(accountId, principal.userId));
-	if (member !== undefined) return member.role;
+	if (principal.kind === "key" && principal.cleanup === true) return { role: member?.role ?? "member" };
+	if (member !== undefined) {
+		if (principal.kind === "key" && !madeUnder(principal, member)) return undefined;
+		return { role: member.role, membership: membershipOf(member) };
+	}
 	if (principal.kind !== "key") return undefined;
-	if (principal.cleanup === true) return "member";
-	return (await store.accounts.get(accountId))?.kind === "personal" ? "member" : undefined;
+	return (await store.accounts.get(accountId))?.kind === "personal" ? { role: "member" } : undefined;
 }
 
 /**
@@ -559,6 +584,8 @@ export function defaultAccountOf(principal: Principal): string {
 export interface Acting {
 	readonly account: StoredAccount;
 	readonly role: computeSchema.MemberRole;
+	/** The membership that gives it (`membershipOf`), which a key made by this call is bound to. */
+	readonly membership?: string;
 }
 
 /**
@@ -577,11 +604,14 @@ export async function actingAccount(
 	const refusal = await tokenRefusal(store, principal, accountId);
 	if (refusal !== undefined) throw new KantelError("forbidden", refusal);
 	// Two reads that don't depend on each other: one round trip.
-	const [role, account] = await Promise.all([roleIn(store, principal, accountId), store.accounts.get(accountId)]);
-	if (role === undefined || account === undefined) {
+	const [standing, account] = await Promise.all([
+		standingIn(store, principal, accountId),
+		store.accounts.get(accountId),
+	]);
+	if (standing === undefined || account === undefined) {
 		throw new KantelError("forbidden", "You are not a member of that account");
 	}
-	return { account, role };
+	return { account, ...standing };
 }
 
 /**
