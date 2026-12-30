@@ -138,8 +138,10 @@ import {
 	IDLE_TICK_MS,
 	kindView,
 	newGithubRunnersId,
+	RUNNER_LABEL,
 	type RunnerPool,
 	type StoredGithubRunners,
+	WAITING_REASONS,
 } from "./github-runners.ts";
 import { createLiveFeed, type LiveRelay, type WatchVerdict, watchResponse, watchSandboxes } from "./live.ts";
 import {
@@ -1792,6 +1794,8 @@ const LOSABLE: readonly computeSchema.SandboxState[] = [
 	"moving",
 	"error",
 ];
+/** The states in which a sandbox has given back what it had of its host's memory and vCPUs. */
+const OFF_HOST: ReadonlySet<computeSchema.SandboxState> = new Set(["stopped", "paused", "error", "lost", "deleted"]);
 /** The scopes of the only calls a lost sandbox takes: reads of it, and its delete. Any other is refused (`sandboxLost`). */
 const LOST_SCOPES: ReadonlySet<computeSchema.ApiKeyScope> = new Set([
 	"sandboxes:read",
@@ -2381,7 +2385,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const store: ComputeStore = {
 		...options.store,
-		sandboxes: watchSandboxes(options.store.sandboxes, (change) => live.publish(change), now),
+		sandboxes: watchSandboxes(
+			options.store.sandboxes,
+			(change) => live.publish(change),
+			now,
+			(record, before) => tellRunners(record, before),
+		),
 	};
 	/**
 	 * The sandboxes `where` names but deleted ones, in one read that names the states it wants, so the store never reads
@@ -2617,6 +2626,32 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("unavailable", "A handler answered a raw response to the broker");
 		return value;
 	};
+	/**
+	 * Tells the broker what a sandbox's change means to it: a runner's own that runs or failed to start, and any that left
+	 * its host, whose room another may take. One that was never on a host gave nothing back.
+	 */
+	function tellRunners(record: StoredSandbox, before: StoredSandbox | undefined): void {
+		if (runnerSettings === undefined || before === undefined || before.state === record.state) return;
+		const integration = record.labels?.[RUNNER_LABEL];
+		if (integration !== undefined && record.createdBy.kind === "api_key") {
+			if (record.state === "running" || (record.state === "error" && before.state === "starting")) {
+				const refused = record.placementReason !== undefined && WAITING_REASONS.has(record.placementReason);
+				githubRunners.moved(integration, record.createdBy.id, record.id, refused);
+			}
+		}
+		if (record.hostId !== undefined && OFF_HOST.has(record.state) && before.state !== "stopped") {
+			githubRunners.freed({ hostId: record.hostId, ...pooled(record.poolId), accountId: record.accountId });
+		}
+	}
+	/** A host connected or takes sandboxes again: there may be room on it for many runners. */
+	async function tellRunnersOfHost(hostId: string): Promise<void> {
+		if (runnerSettings === undefined) return;
+		// One that has only just joined isn't recorded, nor in a pool, until the hosts are read; and a read already under
+		// way may have begun before it joined.
+		const read = async () => (await ensureHosts().catch(() => [])).find((host) => host.id === hostId);
+		const host = (await store.hosts.get(hostId)) ?? (await read()) ?? (await read());
+		githubRunners.freed({ hostId, ...pooled(host?.poolId), many: true });
+	}
 	const githubRunners = createGithubRunners({
 		store,
 		now,
@@ -2635,7 +2670,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					now,
 					...(runnerSettings?.fetch === undefined ? {} : { fetch: runnerSettings.fetch }),
 				})),
-		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
+		wakeAt: async (at) => {
+			runnersDueAt = Math.min(runnersDueAt, at);
+			await options.wakeAt?.(at);
+		},
+		roomAt: async ({ hostId, poolId }) => {
+			const [host, pool] = await Promise.all([
+				store.hosts.get(hostId),
+				poolId === undefined ? undefined : store.pools.get(poolId),
+			]);
+			// What a host that takes no more gives back is room for nobody.
+			if (host === undefined || host.state === "draining" || host.state === "revoked") return undefined;
+			return { labels: host.labels, counted: pool?.vcpusPerCpu !== undefined };
+		},
 		...(runnerSettings?.log === undefined ? {} : { log: runnerSettings.log }),
 		// A webhook's pass runs after its answer, tracked, so `idle()` waits for it.
 		background: keepGoing,
@@ -7972,6 +8019,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				keepGoing(finishOwedDelete(sandbox).catch(() => undefined));
 			}
 		}
+		if (connected) await tellRunnersOfHost(hostId);
 	}
 
 	/**
@@ -9423,6 +9471,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 		if (revoked) throw new KantelError("conflict", "The host is revoked");
 		if (updated === undefined) throw new KantelError("not_found", "No such host");
+		if (body.draining === false || body.labels !== undefined) await tellRunnersOfHost(host.id);
 		return hostView(updated);
 	}
 
@@ -17087,8 +17136,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		async tickGithubRunners() {
 			if (runnerSettings === undefined) return undefined;
+			// A wake asked for while it runs stands.
+			runnersDueAt = now() + IDLE_RUNNER_PASS_MS;
 			const next = await githubRunners.tick();
-			runnersDueAt = next ?? now() + IDLE_RUNNER_PASS_MS;
+			runnersDueAt = Math.min(runnersDueAt, next ?? runnersDueAt);
 			return next;
 		},
 
@@ -17122,7 +17173,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					keepGoing(
 						githubRunners.tick().then(
 							(next) => {
-								runnersDueAt = next ?? now() + IDLE_RUNNER_PASS_MS;
+								runnersDueAt = Math.min(runnersDueAt, next ?? runnersDueAt);
 							},
 							() => undefined,
 						),
