@@ -319,6 +319,12 @@ export async function createGatewayCluster(options: {
 		if (replicaId === undefined || at === undefined || nonce === undefined || signature === undefined) return false;
 		return verify({ replicaId, operation, at: Number(at), nonce, body, signature });
 	};
+	/**
+	 * What is left of the time a peer gave a request, counted from when it came: checking who signed it takes some, and one
+	 * whose time is up by then isn't sent to the host. Its asker has gone.
+	 */
+	const timeLeft = (cameAt: number, timeoutMs: number | undefined) =>
+		timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - cameAt);
 	let recordUsage: ((hostId: string, usage: unknown) => Promise<void>) | undefined;
 	const notFound = () => new Response("Not found", { status: 404 });
 
@@ -331,6 +337,7 @@ export async function createGatewayCluster(options: {
 			if (request.method !== "POST" || !PEER_OPERATIONS.has(operation)) {
 				return notFound();
 			}
+			const cameAt = Date.now();
 			const body = await request.text();
 			if (!(await signedBy(request.headers, operation, body))) return notFound();
 			if (operation === "usage") {
@@ -374,24 +381,33 @@ export async function createGatewayCluster(options: {
 			}
 			const encoder = new TextEncoder();
 			const aborted = new AbortController();
+			const signal = AbortSignal.any([request.signal, aborted.signal]);
+			const left = timeLeft(cameAt, input.timeoutMs);
+			let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+			const line = (value: object) => {
+				try {
+					controller?.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+				} catch {
+					// The caller went away.
+				}
+			};
+			const send = async () => {
+				if (signal.aborted || (left !== undefined && left <= 0)) {
+					throw new HostCallError({ code: "timeout", message: "The call ended before it was sent" });
+				}
+				// Only a host connected here: a call is never sent on to a third replica.
+				return local.call(input.hostId, String(input.method), input.params, {
+					...(left === undefined ? {} : { timeoutMs: left }),
+					...(input.operationId === undefined ? {} : { operationId: input.operationId }),
+					...(input.run === undefined ? {} : { run: input.run }),
+					onEvent: (event) => line({ event }),
+					signal,
+				});
+			};
 			const stream = new ReadableStream<Uint8Array>({
-				start(controller) {
-					const line = (value: object) => {
-						try {
-							controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
-						} catch {
-							// The caller went away.
-						}
-					};
-					// Only a host connected here: a call is never sent on to a third replica.
-					local
-						.call(input.hostId, String(input.method), input.params, {
-							...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-							...(input.operationId === undefined ? {} : { operationId: input.operationId }),
-							...(input.run === undefined ? {} : { run: input.run }),
-							onEvent: (event) => line({ event }),
-							signal: aborted.signal,
-						})
+				start(started) {
+					controller = started;
+					send()
 						.then(
 							(result) => line({ result: result ?? null }),
 							(error: unknown) =>
@@ -415,7 +431,7 @@ export async function createGatewayCluster(options: {
 						)
 						.finally(() => {
 							try {
-								controller.close();
+								controller?.close();
 							} catch {
 								// Already closed.
 							}
@@ -430,6 +446,7 @@ export async function createGatewayCluster(options: {
 		peerUpgrade(incoming, socket, head, sockets) {
 			const url = new URL(incoming.url ?? "/", "http://gateway");
 			if (url.pathname !== `${CLUSTER_PATH}/port`) return false;
+			const cameAt = Date.now();
 			const query = url.search.slice(1);
 			void (async () => {
 				if (incoming.method !== "GET" || !(await signedBy(incoming.headers, "port", query))) {
@@ -439,10 +456,13 @@ export async function createGatewayCluster(options: {
 				const sandboxId = url.searchParams.get("sandbox") ?? "";
 				const port = Number(url.searchParams.get("port"));
 				const timeout = Number(url.searchParams.get("timeout"));
-				const timeoutMs = Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
+				const left = timeLeft(cameAt, Number.isFinite(timeout) && timeout > 0 ? timeout : undefined);
+				if (left !== undefined && left <= 0) {
+					return refuseUpgrade(incoming, socket, head, 504, "The stream took too long to open", sockets);
+				}
 				sockets.handleUpgrade(incoming, socket, head, (accepted) => {
 					let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
-					let done = false;
+					const gone = new AbortController();
 					/** How the host ended it, before it was known to be open: a refusal says more, so it isn't closed by this. */
 					let ended: string | undefined;
 					accepted.on("message", (data) => {
@@ -450,7 +470,7 @@ export async function createGatewayCluster(options: {
 						stream?.write(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
 					});
 					accepted.on("close", () => {
-						done = true;
+						gone.abort();
 						stream?.close();
 					});
 					accepted.on("error", () => accepted.terminate());
@@ -468,21 +488,21 @@ export async function createGatewayCluster(options: {
 									else closeQuietly(accepted, 1000, reason);
 								},
 							},
-							timeoutMs === undefined ? {} : { timeoutMs },
+							{ ...(left === undefined ? {} : { timeoutMs: left }), signal: gone.signal },
 						)
 						.then(
 							(opened) => {
 								stream = opened;
-								if (done) return opened.close();
+								if (gone.signal.aborted) return opened.close();
 								accepted.send("open");
 								if (ended !== undefined) closeQuietly(accepted, 1000, ended);
 							},
 							(error: unknown) => {
 								const notFound = error instanceof HostCallError && error.code === "not_found";
-								const gone = error instanceof HostCallError && error.disconnected;
+								const hostGone = error instanceof HostCallError && error.disconnected;
 								closeQuietly(
 									accepted,
-									notFound ? 4004 : gone ? PEER_HOST_GONE : 1011,
+									notFound ? 4004 : hostGone ? PEER_HOST_GONE : 1011,
 									error instanceof Error ? error.message : "",
 								);
 							},

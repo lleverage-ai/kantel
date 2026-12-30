@@ -345,10 +345,8 @@ export function createReliableHub(
 		/** The first send that went unanswered: what the call fails with if nothing better is learnt of it. */
 		let lost: HostCallError | undefined;
 		let run: string | undefined;
-		let waited = false;
 		try {
 			if (!hub.connected(hostId)) {
-				waited = true;
 				// Not back: the hub says why, not connected or aborted.
 				await reached(hostId, signal, limit);
 			}
@@ -365,14 +363,13 @@ export function createReliableHub(
 						hub.call<T>(hostId, method, params, {
 							...callOptions,
 							signal,
-							...(waited ? { timeoutMs: left } : {}),
+							timeoutMs: left,
 							...(operationId === undefined ? {} : { operationId }),
 							...(run === undefined ? {} : { run }),
 						}),
 					);
 				} catch (error) {
 					if (!(error instanceof HostCallError)) throw error;
-					waited = true;
 					if (lost !== undefined && !error.disconnected) {
 						// The host can't say what came of it, or the wait ended before it was asked: unknown, as it was.
 						if (error.code === UNKNOWN_OPERATION || (signal.aborted && !error.unanswered)) throw lost;
