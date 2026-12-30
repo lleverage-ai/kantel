@@ -62,12 +62,12 @@ interface Kept {
 	readonly cut: boolean;
 }
 
-/** Whether a stream is as long as a backend keeps one (1 MiB, less what is left of a character), so it is one it cut. */
-const filled = (text: string): boolean => {
-	if (text.length === MAX_OUTPUT_CHARS) return true;
-	const bytes = new TextEncoder().encode(text).byteLength;
-	return bytes > MAX_OUTPUT_CHARS - 4 && bytes <= MAX_OUTPUT_CHARS;
-};
+/**
+ * Whether a stream is as long as a backend, or an older gateway, keeps one: 1 MiB, less what is left of a character, or
+ * more of it where bytes that weren't UTF-8 were replaced.
+ */
+const filled = (text: string): boolean =>
+	text.length >= MAX_OUTPUT_CHARS || new TextEncoder().encode(text).byteLength > MAX_OUTPUT_CHARS - 4;
 
 /**
  * What the record keeps of a stream that is `now` this long: its start, up to the caps, but never less than it has, as an
@@ -105,25 +105,31 @@ export function recordOutput(
 	now: { readonly stdout: string; readonly stderr: string; readonly truncated?: boolean },
 	at: "running" | "end",
 ): Pick<StoredCommand, "stdout" | "stderr" | "truncated" | "cut"> {
-	const read = at === "end" ? ended : kept;
+	const running = at === "running";
+	const read = running ? kept : ended;
 	const backendCut = now.truncated === true;
 	const stdout = read(command, "stdout", now.stdout, backendCut);
 	const stderr = read(command, "stderr", now.stderr, backendCut);
-	const cut: CommandStream[] = [
-		...(stdout.cut ? (["stdout"] as const) : []),
-		...(stderr.cut ? (["stderr"] as const) : []),
-	];
-	// Said to be truncated before, and this doesn't have the whole of it to say otherwise.
-	const still = command.truncated && !(now.stdout.startsWith(command.stdout) && now.stderr.startsWith(command.stderr));
+	// Readings of a running command may come out of order, so what one has shown to be cut stays so until its end.
+	const before = running ? (command.cut ?? []) : [];
+	const cut = (["stdout", "stderr"] as const).filter(
+		(stream) => (stream === "stdout" ? stdout : stderr).cut || before.includes(stream),
+	);
+	// Said to be truncated before, and this isn't the whole of it at its end, to say otherwise.
+	const whole = !running && now.stdout.startsWith(command.stdout) && now.stderr.startsWith(command.stderr);
+	const still = command.truncated && !whole;
 	return { stdout: stdout.text, stderr: stderr.text, truncated: backendCut || cut.length > 0 || still, cut };
 }
 
 /**
- * Whether this stream of a command's was cut, rather than the other. Its record says which were, but for one an older
- * gateway wrote: there, one that is as long as a gateway or a backend kept, or longer by why it ended.
+ * Whether this stream of a command's was cut, rather than the other. Its record says which were, but for what an older
+ * gateway wrote, beside this one or before it: there, one with all the characters it kept, or, with neither named, one as
+ * long as a backend keeps (`filled`).
  */
 export function outputCut(command: StoredCommand, stream: CommandStream): boolean {
 	if (!command.truncated) return false;
-	if (command.cut !== undefined && command.cut.length > 0) return command.cut.includes(stream);
-	return command[stream].length >= MAX_OUTPUT_CHARS || filled(command[stream]);
+	const { cut = [] } = command;
+	return (
+		cut.includes(stream) || command[stream].length >= MAX_OUTPUT_CHARS || (cut.length === 0 && filled(command[stream]))
+	);
 }

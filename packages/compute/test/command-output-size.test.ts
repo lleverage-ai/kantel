@@ -216,6 +216,51 @@ describe("how much of a command's output its record keeps", () => {
 		});
 	});
 
+	it("keeps a stream cut though an earlier reading, from before it was, comes late", async () => {
+		const { store, says, box, reader, detached, writes } = await gateways();
+		const id = await detached();
+		says.stdout = "x".repeat(MiB + 1);
+		await reader.getCommand(box.id, id);
+		says.stdout = "x".repeat(MiB);
+		const before = writes();
+		expect(await reader.getCommand(box.id, id)).toMatchObject({ truncated: true });
+		expect(writes()).toBe(before);
+		expect(await store.commands.get(id)).toMatchObject({ truncated: true, cut: ["stdout"] });
+	});
+
+	it("writes nothing for readings no newer than what an older gateway recorded as cut", async () => {
+		const { store, says, box, reader, detached, writes } = await gateways();
+		const id = await detached();
+		says.stdout = "x".repeat(MiB);
+		await store.commands.update(id, (command) => ({ ...command, stdout: says.stdout, truncated: true }));
+		await reader.getCommand(box.id, id);
+		const before = writes();
+		await reader.getCommand(box.id, id);
+		expect(writes()).toBe(before);
+		expect(await store.commands.get(id)).toMatchObject({ truncated: true });
+	});
+
+	it("tells a stream its backend cut by its length, though bytes of it that weren't UTF-8 were replaced", async () => {
+		const { says, box, runner, reader } = await gateways();
+		// 1 MiB of bytes, half of them replaced by three each.
+		says.result = { exitCode: 0, stdout: "x\uFFFD".repeat(MiB / 2), stderr: "tiny", timedOut: false, truncated: true };
+		const { id } = await runner.runCommand(box.id, { command: "noisy" });
+		const read = (stream: "stdout" | "stderr") =>
+			reader.readCommandOutput(box.id, id, { stream, length: 1, encoding: "base64" });
+		expect(await read("stdout")).toMatchObject({ truncated: true });
+		expect(await read("stderr")).toMatchObject({ truncated: false });
+	});
+
+	it("tells a stream an older gateway cut after this one had named the other", async () => {
+		const { store, says, box, reader, detached } = await gateways();
+		const id = await detached();
+		says.stdout = "x".repeat(MiB + 1);
+		await reader.getCommand(box.id, id);
+		await store.commands.update(id, (command) => ({ ...command, state: "exited", stderr: "e".repeat(MiB) }));
+		const read = await reader.readCommandOutput(box.id, id, { stream: "stderr", length: 1 });
+		expect(read).toMatchObject({ truncated: true });
+	});
+
 	it("writes nothing more of a running command's output once its cap is full", async () => {
 		const { says, box, reader, detached, writes } = await gateways();
 		const id = await detached();
