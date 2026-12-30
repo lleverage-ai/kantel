@@ -1,0 +1,225 @@
+import { createKantelClient } from "@kantel/api/sdk";
+import { KantelError } from "@kantel/contracts";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ExecResult } from "../src/backend.ts";
+import { keptOutput, MAX_OUTPUT_BYTES, storedPrefix } from "../src/command-output.ts";
+import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import { createStubBackend } from "../src/stub-backend.ts";
+
+const MiB = 1024 * 1024;
+/** A Durable Object's limit on a row: the smallest of the stores Kantel runs on. */
+const ROW_LIMIT = 8_000_000;
+const LOST = "Kantel lost this command's result";
+const stored = (text: string) => new TextEncoder().encode(JSON.stringify(text)).byteLength - 2;
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+/** Two gateways over one store that refuses a row a Durable Object would, and a backend whose command says `says`. */
+async function gateways() {
+	const db = await nodeSqliteDatabase.open();
+	cleanups.push(() => db.close());
+	await migrateComputeStore(db.driver);
+	let writes = 0;
+	const driver: SqlDriver = {
+		...db.driver,
+		async query<Row extends SqlRow = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<Row[]> {
+			if (/^\s*UPDATE\b/i.test(sql) && params.includes("commands")) writes++;
+			for (const param of params) {
+				if (typeof param === "string" && Buffer.byteLength(param) > ROW_LIMIT) {
+					throw new Error("string or blob too big: SQLITE_TOOBIG");
+				}
+			}
+			return db.driver.query<Row>(sql, params);
+		},
+	};
+	const store = createSqlComputeStore(driver);
+	const says = {
+		/** What a foreground command answers. */
+		result: { exitCode: 0, stdout: "", stderr: "", timedOut: false } as ExecResult,
+		/** What a detached one has written so far. */
+		stdout: "",
+		stderr: "",
+		/** Its end, once it has one. */
+		end: undefined as ExecResult | undefined,
+		lost: false,
+	};
+	let clock = Date.UTC(2026, 11, 30, 12);
+	const releases: (() => void)[] = [];
+	const gateway = () => {
+		const api: ComputeApi = createComputeApi({
+			backend: {
+				...createStubBackend(),
+				commandOutput: undefined,
+				exec: async (_sandboxId, options) =>
+					options.detached !== true
+						? says.result
+						: new Promise<ExecResult>((resolve) => {
+								const end = () => resolve({ exitCode: 137, stdout: "", stderr: "", timedOut: false });
+								releases.push(end);
+								options.signal?.addEventListener("abort", end);
+							}),
+				commandResult: async () => {
+					if (says.lost) throw new KantelError("not_found", "gone");
+					if (says.end !== undefined) return says.end;
+					return { running: true, stdout: says.stdout, stderr: says.stderr, truncated: false };
+				},
+			},
+			store,
+			now: () => clock,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test", superAdmin: true }),
+		});
+		cleanups.push(() => api.close());
+		return createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+	};
+	// The second doesn't follow the first's commands, so it asks the backend for them.
+	const [runner, reader] = [gateway(), gateway()];
+	cleanups.push(() => {
+		for (const release of releases) release();
+	});
+	const box = await runner.createSandbox({ type: "microvm", wait: true });
+	return {
+		store,
+		says,
+		box,
+		runner,
+		reader,
+		writes: () => writes,
+		detached: async () => (await runner.runCommand(box.id, { command: "noisy", detached: true })).id,
+		later: () => {
+			clock += 120_000;
+		},
+		/** The whole of what a stream has from `offset`, as an attach reads on. */
+		from: async (id: string, stream: "stdout" | "stderr", offset: number) => {
+			let content = "";
+			for (let at = offset; ; ) {
+				const part = await reader.readCommandOutput(box.id, id, { stream, offset: at });
+				if (part.content === "") return { content, part };
+				content += part.content;
+				at += Buffer.byteLength(part.content);
+			}
+		},
+	};
+}
+
+describe("how much of a command's output its record keeps", () => {
+	it("measures text as it is stored, and never cuts a character in half", () => {
+		for (const text of [
+			"plain ascii 123",
+			'quotes " and \\ and \n\r\t\b\f',
+			"\u0000\u0007\u001b[31mred\u001b[0m\u007f",
+			"café naïve — 漢語日本語",
+			"emoji 😀🚀🎉 end",
+			"lone \ud800 high and \udfff low",
+		]) {
+			expect(storedPrefix(text, Number.POSITIVE_INFINITY), text).toEqual({ text, bytes: stored(text) });
+			for (let max = 0; max <= stored(text); max++) {
+				const cut = storedPrefix(text, max);
+				expect(text.startsWith(cut.text)).toBe(true);
+				expect(cut.bytes).toBe(stored(cut.text));
+				expect(cut.bytes).toBeLessThanOrEqual(max);
+				// As much as fits: the next character wouldn't have.
+				const next = String.fromCodePoint(text.codePointAt(cut.text.length) ?? 0);
+				if (cut.text !== text) expect(cut.bytes + stored(next)).toBeGreaterThan(max);
+			}
+		}
+		expect(keptOutput("x".repeat(MAX_OUTPUT_BYTES))).toEqual({ text: "x".repeat(MAX_OUTPUT_BYTES), truncated: false });
+		expect(keptOutput("x".repeat(MAX_OUTPUT_BYTES + 1)).truncated).toBe(true);
+	});
+
+	it.each([
+		["ANSI escapes", "\u001b"],
+		["Chinese", "漢"],
+		["plain text", "x"],
+	])("records the end of a command that filled both streams with %s", async (_name, character) => {
+		const { store, says, box, runner, from } = await gateways();
+		says.result = { exitCode: 3, stdout: character.repeat(MiB), stderr: character.repeat(MiB + 1), timedOut: false };
+		// A long command leaves its output's room as it was.
+		const ran = await runner.runCommand(box.id, { command: `noisy # ${"x".repeat(100_000)}` });
+		expect(ran).toMatchObject({ state: "exited", exitCode: 3, truncated: true });
+		expect(await store.commands.get(ran.id)).toMatchObject({ state: "exited", exitCode: 3 });
+		const { part } = await from(ran.id, "stderr", 0);
+		expect(part).toMatchObject({ ended: true, truncated: true, limit: part.size });
+	});
+
+	it("says which of the two streams was cut", async () => {
+		const { says, box, runner, reader } = await gateways();
+		says.result = { exitCode: 0, stdout: "\u001b".repeat(300_000), stderr: "tiny\n", timedOut: false };
+		const { id } = await runner.runCommand(box.id, { command: "noisy" });
+		expect(await reader.readCommandOutput(box.id, id, { stream: "stdout" })).toMatchObject({ truncated: true });
+		expect(await reader.readCommandOutput(box.id, id, { stream: "stderr" })).toMatchObject({
+			truncated: false,
+			content: "tiny\n",
+		});
+	});
+
+	it("writes nothing more of a running command's output once its cap is full", async () => {
+		const { says, box, reader, detached, writes } = await gateways();
+		const id = await detached();
+		says.stdout = "漢".repeat(400_000);
+		const before = writes();
+		const full = await reader.getCommand(box.id, id);
+		expect(full).toMatchObject({ state: "running", truncated: true });
+		expect(writes()).toBe(before + 1);
+		says.stdout = "漢".repeat(800_000);
+		expect((await reader.getCommand(box.id, id)).stdout).toBe(full.stdout);
+		expect(writes()).toBe(before + 1);
+	});
+
+	it("puts why a command ended after all a reader has seen, though the other stream filled up since", async () => {
+		const { says, box, reader, detached, later, from } = await gateways();
+		const id = await detached();
+		says.stderr = "e".repeat(MiB);
+		await reader.getCommand(box.id, id);
+		const seen = (await from(id, "stderr", 0)).content.length;
+		expect(seen).toBe(MiB);
+
+		says.stdout = "o".repeat(MiB);
+		await reader.getCommand(box.id, id);
+		says.lost = true;
+		later();
+		expect((await reader.getCommand(box.id, id)).state).toBe("exited");
+		const rest = await from(id, "stderr", seen);
+		expect(rest.content).toContain(LOST);
+		expect(rest.part.ended).toBe(true);
+		expect((await from(id, "stdout", 0)).content).toBe(says.stdout);
+	});
+
+	it("keeps all an older gateway recorded past the cap, whether the command's end is real or lost", async () => {
+		const older = "漢".repeat(MiB);
+		for (const lost of [true, false]) {
+			const { store, says, box, reader, detached, later, from } = await gateways();
+			const id = await detached();
+			await store.commands.update(id, (command) => ({ ...command, stderr: older, truncated: true }));
+			if (lost) says.lost = true;
+			else says.end = { exitCode: 0, stdout: "", stderr: `${older}漢`, timedOut: false };
+			later();
+			const command = await reader.getCommand(box.id, id);
+			expect(command).toMatchObject({ state: "exited", truncated: true });
+			expect(command.stderr.startsWith(older)).toBe(true);
+			if (lost) expect((await from(id, "stderr", Buffer.byteLength(older))).content).toContain(LOST);
+		}
+	});
+
+	it("says why a command was killed after a full stream", async () => {
+		const { says, box, runner, reader, detached } = await gateways();
+		const id = await detached();
+		says.stderr = "e".repeat(MiB);
+		await reader.getCommand(box.id, id);
+		await runner.stopSandbox(box.id, { keepMemory: true, wait: true });
+		await runner.stopSandbox(box.id, { wait: true });
+		const killed = await runner.getCommand(box.id, id);
+		expect(killed.state).toBe("killed");
+		expect(killed.stderr.startsWith(says.stderr)).toBe(true);
+		expect(killed.stderr).toContain("let go of the memory it was paused with");
+	});
+});
