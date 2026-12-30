@@ -85,6 +85,13 @@ const later = (ms: number, response: () => Response, signal?: AbortSignal | null
 		});
 	});
 
+/**
+ * What `answer` settles to without waiting on a timer or a request: a timer of its own runs only after everything
+ * already settled, so a slow machine can't fail it, as a limit in milliseconds can.
+ */
+const soon = <T>(answer: Promise<T>): Promise<T | "late"> =>
+	Promise.race([answer, new Promise<"late">((resolve) => setTimeout(() => resolve("late"), 0))]);
+
 /** cmd_long runs until it has been polled this many times. */
 let pollsUntilDone = 0;
 
@@ -496,7 +503,6 @@ describe("the MCP server", () => {
 	it("ends a cancelled call at once, even when its request can't be aborted", async () => {
 		const { mcp } = server();
 		const notes: object[] = [];
-		const started = Date.now();
 		const pending = mcp.handle(
 			request(40, "tools/call", {
 				name: "browser_open",
@@ -507,8 +513,7 @@ describe("the MCP server", () => {
 		);
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		await mcp.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 40 } });
-		expect(await pending).toBeUndefined();
-		expect(Date.now() - started).toBeLessThan(250);
+		expect(await soon(pending)).toBeUndefined();
 		const sent = notes.length;
 		await new Promise((resolve) => setTimeout(resolve, 60));
 		expect(notes).toHaveLength(sent);
@@ -517,7 +522,6 @@ describe("the MCP server", () => {
 	it("stops command_get's wait when it is cancelled between polls", async () => {
 		const { mcp, calls } = server({ pollIntervalMs: 1000 });
 		pollsUntilDone = 1_000;
-		const started = Date.now();
 		const pending = mcp.handle(
 			request(41, "tools/call", {
 				name: "command_get",
@@ -527,8 +531,7 @@ describe("the MCP server", () => {
 		// Its first pause between polls is 250 ms: cancel in the middle of it.
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		await mcp.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 41 } });
-		expect(await pending).toBeUndefined();
-		expect(Date.now() - started).toBeLessThan(200);
+		expect(await soon(pending)).toBeUndefined();
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect(calls.filter((call) => call.path.endsWith("/cmd_long"))).toHaveLength(1);
 	});
