@@ -190,19 +190,6 @@ importers:
         specifier: 1.20261027.1
         version: 1.20261027.1
 
-  packages/admin:
-    dependencies:
-      "@kantel/api":
-        specifier: workspace:*
-        version: link:../api
-      "@kantel/cli":
-        specifier: workspace:*
-        version: link:../cli
-    devDependencies:
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
-
   packages/api:
     dependencies:
       "@kantel/contracts":
@@ -250,19 +237,6 @@ importers:
         specifier: workspace:*
         version: link:../testing
 
-  packages/cli:
-    dependencies:
-      "@kantel/api":
-        specifier: workspace:*
-        version: link:../api
-    devDependencies:
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
-      playwright-core:
-        specifier: 1.64.1
-        version: 1.64.1
-
   packages/compute:
     dependencies:
       "@kantel/api":
@@ -300,9 +274,6 @@ importers:
       "@kantel/api":
         specifier: workspace:*
         version: link:../api
-      "@kantel/cli":
-        specifier: workspace:*
-        version: link:../cli
 
   packages/identity:
     dependencies:

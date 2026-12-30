@@ -1,7 +1,6 @@
 package kantel
 
-// kantel ssh to an isolate, which has no SSH: a pseudo-shell over the commands API. packages/cli/src/shell.ts and
-// isolateShell in packages/cli/src/commands.ts are the TypeScript CLI's copy; keep them alike.
+// kantel ssh to an isolate, which has no SSH: a pseudo-shell over the commands API.
 //
 // An isolate keeps no shell between commands, so each line is one command. To carry cd and export over to the next
 // line, the line is followed by a trailer: a marker that can't be in the output by chance, the line's exit status, pwd

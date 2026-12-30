@@ -1,8 +1,8 @@
 # apps/cli: kantel and kantel-admin, in Go
 
 Kantel's command lines as native binaries, with no Node.js: `kantel` (sandboxes, from a terminal, a script or a
-coding agent, and its MCP server) and `kantel-admin` (running a self-hosted Kantel). They keep to the conventions in
-[packages/cli/CONVENTIONS.md](../../packages/cli/CONVENTIONS.md).
+coding agent, and its MCP server) and `kantel-admin` (running a self-hosted Kantel). The conventions both keep to
+are said, and kept, in [internal/cli/program.go](internal/cli/program.go).
 
 ```sh
 go build -o kantel ./cmd/kantel      # about 8 ms to start, one static binary

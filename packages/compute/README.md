@@ -41,7 +41,7 @@ node packages/compute/src/serve.ts --port 58190
 
 It serves the API over the stub backend, makes a super-admin (`admin@localhost`) with an API key holding every scope,
 and prints `KANTEL_URL=…` and `KANTEL_API_KEY=ksk_…` (`KANTEL_COMPUTE_BOOTSTRAP_KEY` fixes the secret). The CLI
-(`packages/cli`) and its MCP server work against it:
+(`apps/cli`) and its MCP server work against it:
 
 ```sh
 kantel login --url http://127.0.0.1:58190 --key ksk_…

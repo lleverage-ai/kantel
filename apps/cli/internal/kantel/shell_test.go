@@ -14,8 +14,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// kantel ssh to an isolate: the pseudo-shell (the "ssh to an isolate" part of packages/cli/test/cli.test.ts, and
-// packages/cli/test/shell.test.ts for its script and trailer).
+// kantel ssh to an isolate: the pseudo-shell, its script and trailer.
 
 const testMarker = "__kantel_00ff__"
 

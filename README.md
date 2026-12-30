@@ -23,10 +23,11 @@ Each package, app and target has a README, and each component package has a `CON
 | `apps/selfhosted` | The self-hosted gateway: the console, the compute plane's API, identity and audit |
 | `apps/cloudflare` | The Cloudflare Worker: the console, identity and audit. Its Durable Objects, D1 and R2 stay, and the agent plane's objects are inert |
 | `apps/console` | The console, the web app people use |
+| `apps/cli` | `kantel`, the command line and its MCP server, and `kantel-admin`, for running a self-hosted Kantel (Go) |
 | `apps/host` | `kantel-host`, which runs sandboxes on a Linux machine, and the guest image's agent (Go) |
 | `apps/site` | kantel.dev: the marketing page, the install script and the docs |
 | `packages/compute`, `packages/hosts` | The compute plane's API, and its host registry, placement and dispatch to `kantel-host` |
-| `packages/api`, `packages/cli`, `packages/admin` | The public API with its OpenAPI document and SDK, the `kantel` CLI and MCP server, and `kantel-admin` |
+| `packages/api` | The public API with its OpenAPI document and SDK |
 | `packages/identity`, `packages/audit`, `packages/sql` | Organisations, projects, people, roles and API keys; the audit log; the SQL seam under both |
 | `packages/contracts`, `packages/testing` | The TypeScript interfaces the components implement, and their conformance suites |
 | `packages/ui` | The component library and the compute console |

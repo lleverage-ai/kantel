@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Upgrading an isolate to a microVM (the upgrade part of packages/cli/test/cli.test.ts): kantel upgrade, kantel new
+// Upgrading an isolate to a microVM: kantel upgrade, kantel new
 // --auto-upgrade and --auto-upgrade-from, and what kantel exec says of a command that needed a microVM.
 
 func TestUpgradeSendsWhatWasAsked(t *testing.T) {

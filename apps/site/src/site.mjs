@@ -19,7 +19,7 @@ export const CONSOLE_URL = "https://app.kantel.dev";
 export const CLI_INSTALL_COMMAND = `curl -fsSL ${SITE_URL}/cli.sh | sh`;
 
 /**
- * What to run once the CLI is in (packages/cli/src/commands.ts): sign in to the hosted console through the browser,
+ * What to run once the CLI is in (apps/cli/internal/kantel): sign in to the hosted console through the browser,
  * then make a sandbox on one of your hosts.
  */
 export const CLI_NEXT_COMMANDS = [

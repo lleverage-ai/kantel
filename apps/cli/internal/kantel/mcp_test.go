@@ -1,7 +1,6 @@
 package kantel
 
-// The MCP server: its JSON-RPC handshake, its tools and their arguments, and Kantel's errors as tool results
-// (packages/cli/test/mcp.test.ts).
+// The MCP server: its JSON-RPC handshake, its tools and their arguments, and Kantel's errors as tool results.
 
 import (
 	"bytes"

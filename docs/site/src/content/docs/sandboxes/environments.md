@@ -296,4 +296,4 @@ The [API reference](/api/reference/) has every field. The console edits the same
 
 Protected values and secret files need the deployment to have a secrets key. Where it has none, setting one is refused with `not_supported` ("This deployment doesn't support protected variables or secret files"), plain variables still work, and `GET /v1/whoami` says `protectedValues: false`: the CLI and console check it and say so before writing anything. On a self-hosted install the key is `KANTEL_SECRETS_KEY` on the control plane; see [Your own settings](/self-hosting/install/#your-own-settings).
 
-<!-- Sources: the TASK-4826 contract (protected environment variables); packages/cli/src/commands.ts and packages/cli/src/environments.ts for the commands and their output. -->
+<!-- Sources: the TASK-4826 contract (protected environment variables); apps/cli/internal/kantel/environments.go for the commands and their output. -->

@@ -2,8 +2,7 @@ package kantel
 
 // The docs site's command reference, docs/site/src/content/docs/tools/cli-reference.md, made from kantel's command
 // table (what `kantel help --json` prints), so it can't drift from the commands. `go run ./cmd/kantel-docs` writes it,
-// and TestReferenceIsCurrent fails when the committed page is stale. The format is the TypeScript CLI's
-// (packages/cli/scripts/reference.ts).
+// and TestReferenceIsCurrent fails when the committed page is stale.
 
 import (
 	"errors"

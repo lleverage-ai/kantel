@@ -1,6 +1,6 @@
 // Package cli is what kantel and kantel-admin are built on: a table of commands, from which their help, their JSON
 // description (help --json), their shell completion and their docs reference are all made, and the conventions they
-// keep to (packages/cli/CONVENTIONS.md): answers on stdout, everything else on stderr, the exit codes, --json errors,
+// keep to: answers on stdout, everything else on stderr, the exit codes, --json errors,
 // "did you mean", and colour only for a person at a terminal.
 package cli
 

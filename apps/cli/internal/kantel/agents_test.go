@@ -1,6 +1,6 @@
 package kantel
 
-// kantel agents and kantel init (the agents part of packages/cli/test/cli.test.ts).
+// kantel agents and kantel init.
 
 import (
 	"bytes"

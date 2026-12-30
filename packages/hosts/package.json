@@ -32,7 +32,6 @@
 		"@kantel/sql": "workspace:*"
 	},
 	"devDependencies": {
-		"@kantel/api": "workspace:*",
-		"@kantel/cli": "workspace:*"
+		"@kantel/api": "workspace:*"
 	}
 }
