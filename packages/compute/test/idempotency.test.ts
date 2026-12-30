@@ -13,7 +13,7 @@ import {
 	canonicalJson,
 	IDEMPOTENCY_CLAIM_MS,
 	IDEMPOTENCY_TTL_MS,
-} from "../src/service.ts";
+} from "../src/idempotency.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
