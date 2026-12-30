@@ -1317,6 +1317,40 @@ export interface ComputeStore {
 	readonly diskHolderWrites: DiskHolderWrites;
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
+	/**
+	 * Deletes up to `limit` stored commands of `sandboxId` directly in the database without loading command output
+	 * into memory; answers how many rows were removed.
+	 */
+	deleteCommandsForSandbox?(sandboxId: string, limit: number): Promise<number>;
+	/**
+	 * Deletes up to `limit` webhook deliveries of `webhookId` directly in the database without loading delivery
+	 * records into memory; answers how many rows were removed.
+	 */
+	deleteDeliveriesForWebhook?(webhookId: string, limit: number): Promise<number>;
+	/**
+	 * Deletes up to `limit` records of an account's history collection (`deliveries`, `events`, `eventOutbox` or
+	 * `egress`) directly in the database without loading them into memory; answers how many rows were removed.
+	 */
+	deleteAccountHistory?(
+		kind: "deliveries" | "events" | "eventOutbox" | "egress",
+		accountId: string,
+		limit: number,
+	): Promise<number>;
+	/**
+	 * Deletes up to `limit` expired signed file URLs (`expiresAt <= before`) directly in the database without loading
+	 * the collection into memory; answers how many rows were removed.
+	 */
+	pruneExpiredFileUrls?(before: number, limit: number): Promise<number>;
+	/**
+	 * Deletes up to `limit` expired device sign-ins (`expiresAt <= before`) directly in the database without loading
+	 * the collection into memory; answers how many rows were removed.
+	 */
+	pruneExpiredDeviceLogins?(before: number, limit: number): Promise<number>;
+	/**
+	 * Counts active pending device sign-ins (`state === "pending" && expiresAt > at`) directly in the database
+	 * without loading device login records into memory.
+	 */
+	countPendingDeviceLogins?(at: number): Promise<number>;
 }
 
 /**

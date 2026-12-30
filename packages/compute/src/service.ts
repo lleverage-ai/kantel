@@ -180,6 +180,7 @@ import {
 } from "./secrets.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
 import {
+	type Collection,
 	type ComputeStore,
 	diskHolderId,
 	type OOMPending,
@@ -8175,14 +8176,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	> {
 		if (sandbox.type !== "microvm") return NOT_RECREATED.isolate;
 		if (sandbox.hostPin !== undefined) return NOT_RECREATED.pinned;
-		const saved = (await store.snapshots.list({ sandboxId: sandbox.id }))
-			.filter(
-				(snapshot) =>
-					snapshot.kind === "saved" &&
-					snapshot.state === "ready" &&
-					snapshot.ref !== undefined &&
-					(snapshot.sandboxType ?? "microvm") === "microvm",
-			)
+		const saved = (await store.snapshots.list({ sandboxId: sandbox.id, kind: "saved", state: "ready" }))
+			.filter((snapshot) => snapshot.ref !== undefined && (snapshot.sandboxType ?? "microvm") === "microvm")
 			.sort((a, b) => b.createdAt - a.createdAt);
 		const snapshot = saved[0];
 		if (snapshot === undefined) return NOT_RECREATED.snapshot;
@@ -9273,6 +9268,28 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const accountClosed = (): KantelError => new KantelError("conflict", "This account is being deleted");
 
 	/**
+	 * Visits every record matching `where` in bounded pages (using `listNewest` when available) so teardown paths never
+	 * load an unbounded history into memory at once.
+	 */
+	async function forEachPage<T extends { readonly id: string }>(
+		collection: Collection<T>,
+		where: Partial<T>,
+		visit: (record: T) => Promise<void>,
+	): Promise<void> {
+		if (collection.listNewest !== undefined) {
+			let beforeSeq: number | undefined;
+			for (;;) {
+				const page = await collection.listNewest(where, { limit: 100, beforeSeq });
+				for (const record of page.items) await visit(record);
+				if (page.nextBeforeSeq === undefined) break;
+				beforeSeq = page.nextBeforeSeq;
+			}
+			return;
+		}
+		for (const record of await collection.list(where)) await visit(record);
+	}
+
+	/**
 	 * A sandbox of an account being deleted: its machine destroyed (a boot under way destroys what it makes once it finds
 	 * the record gone), then its snapshots, commands and record.
 	 */
@@ -9281,11 +9298,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await killCommandsOf(sandbox.id);
 			await backend.destroy(sandbox.id, sandbox.hostId === undefined ? undefined : { hostId: sandbox.hostId });
 		}
-		for (const snapshot of await store.snapshots.list({ sandboxId: sandbox.id })) {
+		await forEachPage(store.snapshots, { sandboxId: sandbox.id }, async (snapshot) => {
 			await forgetSnapshot(snapshot);
 			await releaseRef(snapshot);
+		});
+		if (store.deleteCommandsForSandbox !== undefined) {
+			while ((await store.deleteCommandsForSandbox(sandbox.id, 200)) === 200) {
+				// Bounded SQL batches without loading command stdout/stderr JSON into memory.
+			}
+		} else {
+			for (const command of await store.commands.list({ sandboxId: sandbox.id }))
+				await store.commands.delete(command.id);
 		}
-		for (const command of await store.commands.list({ sandboxId: sandbox.id })) await store.commands.delete(command.id);
 		if (store.egressWrites !== undefined) await store.egressWrites.deleteForSandbox(sandbox.id);
 		else for (const entry of await store.egress.list({ sandboxId: sandbox.id })) await store.egress.delete(entry.id);
 		await store.sandboxes.delete(sandbox.id);
@@ -9394,11 +9418,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		);
 		for (const token of await store.joinTokens.list({ accountId })) await store.joinTokens.delete(token.id);
 		// Sandboxes (their machines destroyed), saved snapshots, bundles (bytes and all).
-		for (const sandbox of await store.sandboxes.list({ accountId })) await forgetSandbox(sandbox);
-		for (const snapshot of await store.snapshots.list({ accountId })) {
+		await forEachPage(store.sandboxes, { accountId }, forgetSandbox);
+		await forEachPage(store.snapshots, { accountId }, async (snapshot) => {
 			await forgetSnapshot(snapshot);
 			await releaseRef(snapshot);
-		}
+		});
 		for (const bundle of await store.bundles.list({ accountId })) {
 			if (mounts === undefined) throw new KantelError("unavailable", "Bundles can't be deleted while mounts are off");
 			await mounts.forgetBundle(bundle);
@@ -9422,17 +9446,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		for (const host of own) await revokeStoredHost(host);
 		for (const source of await store.bucketSources.list({ accountId })) await store.bucketSources.delete(source.id);
 		for (const invite of await store.invites.list({ accountId })) await store.invites.delete(invite.id);
+		const clearHistory = async <T extends { readonly id: string; readonly accountId?: string }>(
+			kind: "deliveries" | "events" | "eventOutbox" | "egress",
+			collection: Collection<T>,
+		) => {
+			if (store.deleteAccountHistory !== undefined) {
+				while ((await store.deleteAccountHistory(kind, accountId, 200)) === 200) {
+					// Bounded SQL batches without loading history rows into memory.
+				}
+				return;
+			}
+			for (const record of await collection.list({ accountId } as Partial<T>)) await collection.delete(record.id);
+		};
 		for (const webhook of await store.webhooks.list({ accountId })) await store.webhooks.delete(webhook.id);
-		for (const delivery of await store.deliveries.list({ accountId })) await store.deliveries.delete(delivery.id);
+		await clearHistory("deliveries", store.deliveries);
 		// Its GitHub runners' and sticky disks' records: their sandboxes went with the account's.
 		await forgetGithubRunners(accountId);
 		await forgetStickyDisks(accountId);
 		for (const environment of await store.environments.list({ accountId })) {
 			await store.environments.delete(environment.id);
 		}
-		for (const pending of await store.eventOutbox.list({ accountId })) await store.eventOutbox.delete(pending.id);
-		for (const event of await store.events.list({ accountId })) await store.events.delete(event.id);
-		for (const entry of await store.egress.list({ accountId })) await store.egress.delete(entry.id);
+		await clearHistory("eventOutbox", store.eventOutbox);
+		await clearHistory("events", store.events);
+		await clearHistory("egress", store.egress);
 		await store.telemetry.delete(accountId);
 		await store.proxies.delete(accountId);
 		for (const pool of await store.pools.list({ owner: accountId })) await store.pools.delete(pool.id);
@@ -10514,9 +10550,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		startDeviceLogin: async (_none, { body }, request) => {
 			const at = now();
 			let waiting = 0;
-			for (const login of await store.deviceLogins.list()) {
-				if (login.expiresAt <= at) await store.deviceLogins.delete(login.id);
-				else if (login.state === "pending") waiting++;
+			if (store.pruneExpiredDeviceLogins !== undefined && store.countPendingDeviceLogins !== undefined) {
+				// Prune a bounded batch of expired logins per start request and count active pending logins in SQL
+				// without loading expired or completed sign-ins into memory.
+				await store.pruneExpiredDeviceLogins(at, 100);
+				waiting = await store.countPendingDeviceLogins(at);
+			} else {
+				for (const login of await store.deviceLogins.list()) {
+					if (login.expiresAt <= at) await store.deviceLogins.delete(login.id);
+					else if (login.state === "pending") waiting++;
+				}
 			}
 			if (waiting >= MAX_PENDING_DEVICE_LOGINS) {
 				throw new KantelError("exhausted", "Too many sign-ins are waiting; try again in a few minutes");
@@ -13785,8 +13828,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		deleteWebhook: async (principal, { params }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
-			for (const delivery of await store.deliveries.list({ webhookId: webhook.id })) {
-				await store.deliveries.delete(delivery.id);
+			if (store.deleteDeliveriesForWebhook !== undefined) {
+				while ((await store.deleteDeliveriesForWebhook(webhook.id, 200)) === 200) {
+					// Bounded SQL batches so deleting a busy webhook never loads its delivery history into memory.
+				}
+			} else {
+				for (const delivery of await store.deliveries.list({ webhookId: webhook.id })) {
+					await store.deliveries.delete(delivery.id);
+				}
 			}
 			await store.webhooks.delete(webhook.id);
 			return undefined;
