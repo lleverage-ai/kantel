@@ -1,0 +1,76 @@
+/**
+ * Hosts' errors as Kantel's, and what is known of a call that failed beyond its code: whether its host answered it, was
+ * there at all, or let go of the sandbox's memory.
+ */
+import { KantelError, placementError } from "@kantel/contracts";
+import { HostCallError } from "./hub.ts";
+
+/** Kantel's errors for host calls that were sent and never answered (`HostCallError.unanswered`). */
+export const unansweredErrors = new WeakSet<object>();
+
+/**
+ * Whether `error` is a host call that was sent and never answered: its link dropped, it timed out or was aborted, or the
+ * replica holding the host lost it. The host may have carried it out, so nothing it would have changed is undone.
+ */
+export function unanswered(error: unknown): boolean {
+	return typeof error === "object" && error !== null && unansweredErrors.has(error);
+}
+
+/** Kantel's errors for host calls whose host wasn't there to answer (`HostCallError.disconnected`). */
+const awayErrors = new WeakSet<object>();
+
+/**
+ * Whether `error` is a host call whose host wasn't there, as this replica saw it: not connected, or gone while the call
+ * waited. A peer replica's relay of the call doesn't carry it.
+ */
+export function hostWasAway(error: unknown): boolean {
+	return typeof error === "object" && error !== null && awayErrors.has(error);
+}
+
+/** Kantel's errors for commands whose host said their sandbox was stopped keeping its memory as they ran. */
+const suspendedErrors = new WeakSet<object>();
+
+/**
+ * Whether `error` is a host's answer that a command's call broke as its sandbox was stopped keeping its memory (a pause,
+ * or a move to another host that keeps it): the command carries on in that memory (`HostErrorCode` `suspended`). It is
+ * `unavailable` as Kantel's error, as it is to a control plane from before.
+ */
+export function suspendedOnHost(error: unknown): boolean {
+	return typeof error === "object" && error !== null && suspendedErrors.has(error);
+}
+
+/** Kantel's errors for starts whose host said it let go of the sandbox's memory before they failed. */
+const memoryDroppedErrors = new WeakSet<object>();
+
+/**
+ * Whether `error` is a host's answer that a failed start let go of the memory the sandbox was stopped with
+ * (`HostError.memoryDropped`, `HOST_FEATURES.startMemoryDropped`).
+ */
+export function memoryDroppedOnHost(error: unknown): boolean {
+	return typeof error === "object" && error !== null && memoryDroppedErrors.has(error);
+}
+
+/** A host's error as Kantel's: the codes line up where they can. */
+export function kantelErrorFromHost(error: unknown): unknown {
+	if (!(error instanceof HostCallError)) return error;
+	const mapped = kantelCodeError(error);
+	if (error.unanswered) unansweredErrors.add(mapped);
+	if (error.disconnected) awayErrors.add(mapped);
+	if (error.code === "suspended") suspendedErrors.add(mapped);
+	if (error.memoryDropped) memoryDroppedErrors.add(mapped);
+	return mapped;
+}
+
+function kantelCodeError(error: HostCallError): KantelError {
+	const code =
+		error.code === "not_found" || error.code === "invalid" || error.code === "conflict"
+			? error.code
+			: error.code === "capacity"
+				? "exhausted"
+				: error.code === "unsupported"
+					? "not_supported"
+					: "unavailable";
+	return code === "exhausted"
+		? placementError(code, "insufficient_capacity", error.message)
+		: new KantelError(code, error.message);
+}

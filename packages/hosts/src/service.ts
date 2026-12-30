@@ -14,17 +14,18 @@ import {
 } from "@kantel/compute";
 import { type Clock, isKantelError, KantelError, placementError, systemClock } from "@kantel/contracts";
 import type { HostCluster } from "./cluster.ts";
+import type { HostBundle, HostComputeLink, HostHoldingsReport, PoolPlacement } from "./compute-link.ts";
 import {
 	cpuFingerprintText,
 	parseHostCapacity,
 	parseHostFacts,
 	parseHostUsage,
-	parseMountStatuses,
 	storedCapacity,
 	storedFacts,
 	withoutAdmission,
 } from "./facts.ts";
 import { createReliableHub, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
+import { hostWasAway, kantelErrorFromHost, unanswered, unansweredErrors } from "./host-errors.ts";
 import {
 	type CallOptions,
 	createHostHub,
@@ -36,13 +37,14 @@ import {
 	type PortSink,
 	type PortStream,
 } from "./hub.ts";
+import { hashSecret, secret, shortId } from "./ids.ts";
 import { meshAddressFor, meshPeerChanged, meshPeersAmong, meshPrefix, runsMesh } from "./mesh.ts";
+import { mountHandoff, mountsParam } from "./mount-handoff.ts";
 import { type MoveMemoryWay, moveLinkRate, moveMemoryWay, movePauseMs } from "./move-memory.ts";
 import {
 	GUEST_FEATURES,
 	HOST_CLOSE_REVOKED,
 	HOST_FEATURES,
-	type HostBucketSource,
 	type HostCapacity,
 	type HostDiskFetchParams,
 	type HostDiskLimits,
@@ -50,15 +52,12 @@ import {
 	type HostDiskLocateResult,
 	type HostDiskUsage,
 	type HostEgress,
-	type HostEgressRecord,
-	type HostEnvAnswer,
 	type HostExecResult,
 	type HostFacts,
 	type HostFetchProgress,
 	type HostGitSigning,
 	type HostGrantKey,
 	type HostHello,
-	type HostImageChannel,
 	type HostIsolateRuntime,
 	type HostMemoryReport,
 	type HostMeshHealth,
@@ -71,10 +70,6 @@ import {
 	type HostSandboxExportParams,
 	type HostSandboxExportResult,
 	type HostSandboxMemory,
-	type HostSandboxUsage,
-	type HostSecrets,
-	type HostSigningKey,
-	type HostSigningRecord,
 	type HostSize,
 	type HostStickyDisk,
 	type HostStickyHolding,
@@ -82,7 +77,6 @@ import {
 	type HostTemplateBuild,
 	type HostTemplateBuilt,
 	type HostUpdateFailure,
-	type HostUsageReport,
 	type HostWelcome,
 	type HostWelcomeMesh,
 	needsEgressPolicy,
@@ -96,6 +90,7 @@ import {
 	plainVersion,
 	type ReleaseCheck,
 } from "./releases.ts";
+import { buildsTemplateImages, enforcesPolicy, runsTemplates, sane, supportsGitSigning } from "./reported-host.ts";
 import {
 	bootsFreshInstead,
 	buildFitsOn,
@@ -112,81 +107,6 @@ import {
 } from "./scheduler.ts";
 import { snapshotRef } from "./snapshot-refs.ts";
 import { admits, type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
-
-/** Whether a host reports enforcing egress grants and protected variables. */
-export const enforcesPolicy = (host: HostRecord): boolean =>
-	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.egressPolicy) === true;
-
-/** Whether a host reports supporting host-side Git signing. */
-export const supportsGitSigning = (host: HostRecord): boolean =>
-	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.gitSigning) === true;
-
-/** The feature a host needs to mount each kind of source, and what a mount it can't do says. */
-const MOUNT_KINDS = {
-	bundle: { feature: HOST_FEATURES.mountsBundle, refusal: "This host can't mount bundles yet" },
-	bucket: { feature: HOST_FEATURES.mountsBucket, refusal: "This host can't mount buckets yet" },
-	manifest: { feature: HOST_FEATURES.mountsManifest, refusal: "This host can't mount manifests yet" },
-} as const;
-
-/** A boot's mounts as a host with some features takes them. */
-export interface MountHandoff {
-	/** The mounts the host can do, for the call's `mounts` (sent only when there are some). */
-	readonly send: readonly HostMount[];
-	/**
-	 * Every mount's status once the host answered with `sandbox`, in the order given: `failed` (and `unsent`) for one it
-	 * can't do, else what it reported for that path, or `pending`. Undefined when there were no mounts.
-	 */
-	status(sandbox: HostSandbox | undefined): HandoffMountStatus[] | undefined;
-}
-
-/**
- * A mount's status after a hand-off. `unsent`: the host was never sent it (it can't do that kind), so this `failed` is
- * the only word it will get, whatever the order of the host's own reports.
- */
-export type HandoffMountStatus = HostMountStatus & { readonly unsent?: true };
-
-/**
- * Splits `mounts` by what a host with `features` can mount. A host that predates mounts would ignore the field and
- * answer as if it had mounted them, so it is sent only those it reports doing, and the others are `failed` at once.
- */
-export function mountHandoff(
-	features: readonly string[] | undefined,
-	mounts: readonly HostMount[] | undefined,
-): MountHandoff {
-	const all = mounts ?? [];
-	const can = (mount: HostMount) => features?.includes(MOUNT_KINDS[mount.kind].feature) === true;
-	return {
-		send: all.filter(can),
-		status(sandbox) {
-			if (all.length === 0) return undefined;
-			const reported = new Map((parseMountStatuses(sandbox?.mounts) ?? []).map((status) => [status.path, status]));
-			return all.map((mount): HandoffMountStatus => {
-				if (!can(mount)) {
-					return { path: mount.path, status: "failed", error: MOUNT_KINDS[mount.kind].refusal, unsent: true };
-				}
-				return reported.get(mount.path) ?? { path: mount.path, status: "pending" };
-			});
-		},
-	};
-}
-
-/** `mounts` for a call's params: present only when there are some. */
-const mountsParam = (handoff: MountHandoff) => (handoff.send.length === 0 ? {} : { mounts: handoff.send });
-
-/** A bundle's tar as the compute plane answers it for a host. */
-export interface HostBundle {
-	readonly sizeBytes: number;
-	readonly body: ReadableStream<Uint8Array>;
-}
-/** Whether a host reports templates (`HOST_FEATURES.templates`): only such a host is sent a build or a template create. */
-export const runsTemplates = (host: HostRecord): boolean =>
-	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.templates) === true;
-/**
- * Whether a host builds templates' custom images in a build microVM (`HOST_FEATURES.templateImages`, beside
- * `templates`): only such a host is sent a custom image's build or create.
- */
-export const buildsTemplateImages = (host: HostRecord): boolean =>
-	runsTemplates(host) && storedFacts(host.facts)?.features?.includes(HOST_FEATURES.templateImages) === true;
 
 export const JOIN_TOKEN_PREFIX = "kth_";
 export const HOST_CREDENTIAL_PREFIX = "khc_";
@@ -262,12 +182,6 @@ export interface JoinTokenView {
 	readonly token: string;
 	readonly command: string;
 	readonly expiresAt: number;
-}
-
-/** A pool's placement settings, as the compute plane keeps them (`Pool.vcpusPerCpu`, `Pool.placement` balanced). */
-export interface PoolPlacement {
-	readonly vcpusPerCpu?: number;
-	readonly balanced?: boolean;
 }
 
 export interface CreateSandboxInput {
@@ -698,157 +612,6 @@ export interface ExternalJoinTokens {
 	>;
 }
 
-/**
- * What hosts ask of the compute plane over their link, which owns the sandboxes' records: their protected values, and
- * keeping their egress logs. Each is given the host the connection was checked against.
- */
-export interface HostComputeLink {
-	/** A sandbox's protected values, or `undefined` unless the sandbox is on `hostId`. */
-	secrets(hostId: string, sandboxId: string): Promise<HostSecrets | undefined>;
-	/** A sandbox's env as the compute plane has it now, or `undefined` unless the sandbox is on `hostId`. */
-	env?(hostId: string, sandboxId: string): Promise<HostEnvAnswer | undefined>;
-	/** A sandbox's Git signing key for host memory only, or `undefined` unless the sandbox is on `hostId`. */
-	signing?(hostId: string, sandboxId: string): Promise<HostSigningKey | undefined>;
-	recordEgress(hostId: string, records: readonly HostEgressRecord[]): Promise<void>;
-	recordSigning?(hostId: string, records: readonly HostSigningRecord[]): Promise<void>;
-	/**
-	 * Fills in the bases a host reports for its own sandboxes (`HostSandbox.base`, image patching: its hello and events)
-	 * and snapshots (its snapshot list, read once a connection), so what was made before it versioned its images shows
-	 * its base without another boot (`ComputeService.recordBases`). A snapshot is named by its ref (`snapshotRef`:
-	 * `<hostId>/<id>`, or a saved snapshot's ID alone).
-	 */
-	recordBases?(
-		hostId: string,
-		reports: {
-			readonly sandboxes?: readonly { readonly sandboxId: string; readonly base: string; readonly baseAt?: number }[];
-			readonly snapshots?: readonly { readonly ref: string; readonly base: string }[];
-		},
-	): Promise<void>;
-	/**
-	 * Updates the sizes of a host's snapshots to what they take on its disk now (`HOST_FEATURES.snapshotSizes`), from its
-	 * snapshot list, read once a connection and every `SNAPSHOT_SIZES_REFRESH_MS`: each snapshot's bytes and what of them
-	 * are its own, and the files several share, by their refs. A snapshot is named by its ref (`snapshotRef`:
-	 * `<hostId>/<id>`, or a saved snapshot's ID alone) (`ComputeService.recordSnapshotSizes`).
-	 */
-	recordSnapshotSizes?(
-		hostId: string,
-		sizes: readonly { readonly ref: string; readonly sizeBytes: number; readonly uniqueBytes?: number }[],
-		shared?: readonly { readonly refs: readonly string[]; readonly bytes: number }[],
-	): Promise<void>;
-	/**
-	 * A host's `bucket.fetch`: the bucket source with its credentials opened, or `undefined` unless the sandbox is on
-	 * `hostId` and mounts it (`ComputeService.bucketSourceForHost`).
-	 */
-	bucketSource?(hostId: string, sandboxId: string, bucketSourceId: string): Promise<HostBucketSource | undefined>;
-	/**
-	 * A host's holdings, from each hello and heartbeat that says what it holds, received at `at`: the catalogue's copies
-	 * on that host are made what it reports (`ComputeService.recordHoldings`). Called by the gateway holding the
-	 * connection alone.
-	 */
-	recordHoldings?(hostId: string, at: number, holdings: HostHoldingsReport): Promise<void>;
-	/** A host's `disk.locate` (`ComputeService.locateDisk`). */
-	locateDisk?(hostId: string, params: HostDiskLocateParams): Promise<HostDiskLocateResult>;
-	/**
-	 * A grant for host `to` to fetch a version of an object of `accountId`'s from the hosts `from`
-	 * (`ComputeService.grantFetch`), signed with the control plane's grant key: a move's (kind `sandbox`), whose holders
-	 * the registry knows. `not_supported` while there is no grant key.
-	 */
-	grantFetch?(grant: {
-		readonly kind: "sandbox" | typeof SANDBOX_MEMORY_KIND;
-		readonly objectId: string;
-		readonly version: string;
-		readonly accountId: string;
-		readonly from: readonly string[];
-		readonly to: string;
-	}): Promise<string>;
-	/**
-	 * The grant keys hosts accept fetch grants from, for their welcomes (`ComputeService.grantKeys`): the one that signs
-	 * first, then those rotated out. Undefined while there are none. A failure is logged and the welcome goes without, so
-	 * a host still connects (and keeps the keys it has).
-	 */
-	grantKeys?(): Promise<readonly HostGrantKey[] | undefined>;
-	/**
-	 * A host's later word on a sandbox's mounts, a `sandbox.mounts` event (`ComputeService.reportMounts`): only for a
-	 * sandbox whose placement is on that host. `mountsAt` is when the host set them (absent from an older host).
-	 */
-	reportMounts?(
-		hostId: string,
-		sandboxId: string,
-		mounts: readonly HostMountStatus[],
-		mountsAt?: number,
-	): Promise<void>;
-	/**
-	 * A host's word on whether a running microVM's guest agent answers (`HOST_FEATURES.guestHealth`): `health`
-	 * `unresponsive` with its `reason` while it doesn't, absent once it does (`ComputeService.reportHealth`), `healthAt`
-	 * ordering them. Only for a sandbox whose placement is on that host.
-	 */
-	reportHealth?(
-		hostId: string,
-		sandboxId: string,
-		health: string | undefined,
-		reason: string | undefined,
-		healthAt?: number,
-	): Promise<void>;
-	/**
-	 * A host's word that a sandbox's machine there ended without Kantel asking: it reports the sandbox `stopped` (or
-	 * `error`) with an `error` saying why, in an event when the VM exits (its memory guard, the kernel's OOM killer at
-	 * its limit, a crash) or in its hello after a restart (`ComputeService.reportExit`). A stop Kantel asks for leaves
-	 * no error, so it is never sent for one; the compute plane takes it only for a sandbox it has `running` there, and
-	 * only for the machine its run booted: `healthAt` is the host's last health stamp for the machine that ended
-	 * (absent from a host that predates sending it with a stopped sandbox).
-	 */
-	reportExit?(hostId: string, sandboxId: string, error: string, healthAt?: number): Promise<void>;
-	/**
-	 * A host connected here (its hello welcomed) or its connection here ended: whether its sandboxes can be reached
-	 * changed (`ComputeService.reportHostConnection`). Called by the gateway holding the connection alone.
-	 */
-	hostConnection?(hostId: string, connected: boolean): Promise<void>;
-	/**
-	 * A lost host's fenced sandbox is about to be deleted on it (`sandboxes.fence`): the compute plane records it as lost,
-	 * with its event, if a loss pass hadn't yet (`ComputeService.reportSandboxLost`), and answers whether the host may
-	 * delete it now: false while a move or upgrade under way defers its loss, when it stays fenced, to be asked again. A
-	 * failure leaves it fenced, and the host unused, to be tried again.
-	 */
-	sandboxLost?(hostId: string, sandboxId: string, attempt?: number): Promise<boolean>;
-	/**
-	 * Whether a pool has sync on (`ComputeService.poolSync`): only its hosts that run the mesh get their place in it
-	 * (`HostWelcome.mesh`) and their peers (`mesh.peers`). Absent, no pool has.
-	 */
-	poolSync?(poolId: string): Promise<boolean>;
-	/**
-	 * A pool's placement settings (`ComputeService.poolPlacement`): the most vCPUs it lets each of its hosts book for each
-	 * of its CPUs, past which placement counts a host as full, and whether it balances its sandboxes evenly over its hosts
-	 * rather than preferring those with a sticky disk's head or a template's snapshot. Undefined, or absent, neither.
-	 */
-	poolPlacement?(poolId: string): Promise<PoolPlacement | undefined>;
-	/**
-	 * A bundle's tar for a host, or `undefined` unless the sandbox is on `hostId` and mounts it
-	 * (`ComputeService.bundleForHost`).
-	 */
-	bundle?(hostId: string, sandboxId: string, digest: string): Promise<HostBundle | undefined>;
-	/**
-	 * A use of a sandbox through the relay (`ComputeService.noteActivity`, for its idle stop): a port stream opened to it
-	 * (`sandboxes.openPort`: SSH, the desktop or browser, a hosted port's request or WebSocket), and each frame either
-	 * way. Called for every frame, so it must be cheap. Absent: nothing counts.
-	 */
-	activity?(sandboxId: string): void;
-	/**
-	 * Keeps a host's usage tick, checked (`parseHostUsage`). `shared`: it came from the replica holding the host's
-	 * connection, not from the host (`recordSharedUsage`). Absent: ticks are dropped.
-	 */
-	recordUsage?(
-		hostId: string,
-		usage: HostUsageReport & { readonly sandboxes: readonly HostSandboxUsage[] },
-		options?: { readonly shared?: boolean },
-	): Promise<void>;
-	/**
-	 * The host images Kantel wants hosts on, for their welcome (image patching, experimental): from the base image index's
-	 * `host` entry, its `stable` version. Absent (the feature off), or undefined (no such version), the welcome has none
-	 * and hosts keep the images they have. A failure is logged and the welcome goes without, so a host still connects.
-	 */
-	images?(): Promise<HostImageChannel | undefined>;
-}
-
 export interface HostsServiceOptions {
 	readonly store: HostStore;
 	readonly clock?: Clock;
@@ -916,17 +679,6 @@ export interface SandboxPlacement {
 	 * to one, or for one that wasn't, where it landed. Absent where the registry doesn't know the host's pool yet.
 	 */
 	readonly poolId?: string;
-}
-
-/**
- * What a capacity report says a host holds: its sticky disks' versions (`HostCapacity.stickyDisks`), its objects of
- * other kinds (`HostCapacity.holdings`), and the versions it is fetching (`HostCapacity.fetches`). Each absent says
- * nothing.
- */
-export interface HostHoldingsReport {
-	readonly stickyDisks?: readonly HostStickyHolding[];
-	readonly objects?: HostCapacity["holdings"];
-	readonly fetches?: HostCapacity["fetches"];
 }
 
 /**
@@ -1170,24 +922,6 @@ export interface HostsService {
 	close(): void;
 }
 
-function base64url(bytes: Uint8Array): string {
-	let binary = "";
-	for (const byte of bytes) binary += String.fromCharCode(byte);
-	return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-}
-
-const secret = (prefix: string) => `${prefix}${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
-const shortId = (prefix: string) =>
-	`${prefix}_${base64url(crypto.getRandomValues(new Uint8Array(9)))
-		.toLowerCase()
-		.replace(/[^a-z0-9]/g, "")}`;
-
-/** A secret's SHA-256, hex: what the records keep. */
-export async function hashSecret(value: string): Promise<string> {
-	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 const DEFAULT_JOIN_COMMAND =
 	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
 const LABEL_KEY = /^[a-z0-9][a-z0-9._/-]{0,62}$/i;
@@ -1349,81 +1083,11 @@ function shapeIn(shape: Shape, tier: SandboxTier): Shape {
 	return { vcpus, memoryMiB, diskGiB };
 }
 
-/** Kantel's errors for host calls that were sent and never answered (`HostCallError.unanswered`). */
-const unansweredErrors = new WeakSet<object>();
-
 /**
  * Refusals of a create's or fork's answer that came after its admission was taken (`settleAdmitted`): what it made is
  * dealt with there, and the placement as it is now (another's) is never removed for it (`unplace`).
  */
 const lateErrors = new WeakSet<object>();
-
-/**
- * Whether `error` is a host call that was sent and never answered: its link dropped, it timed out or was aborted, or the
- * replica holding the host lost it. The host may have carried it out, so nothing it would have changed is undone.
- */
-export function unanswered(error: unknown): boolean {
-	return typeof error === "object" && error !== null && unansweredErrors.has(error);
-}
-
-/** Kantel's errors for host calls whose host wasn't there to answer (`HostCallError.disconnected`). */
-const awayErrors = new WeakSet<object>();
-
-/**
- * Whether `error` is a host call whose host wasn't there, as this replica saw it: not connected, or gone while the call
- * waited. A peer replica's relay of the call doesn't carry it.
- */
-export function hostWasAway(error: unknown): boolean {
-	return typeof error === "object" && error !== null && awayErrors.has(error);
-}
-
-/** Kantel's errors for commands whose host said their sandbox was stopped keeping its memory as they ran. */
-const suspendedErrors = new WeakSet<object>();
-
-/**
- * Whether `error` is a host's answer that a command's call broke as its sandbox was stopped keeping its memory (a pause,
- * or a move to another host that keeps it): the command carries on in that memory (`HostErrorCode` `suspended`). It is
- * `unavailable` as Kantel's error, as it is to a control plane from before.
- */
-export function suspendedOnHost(error: unknown): boolean {
-	return typeof error === "object" && error !== null && suspendedErrors.has(error);
-}
-
-/** Kantel's errors for starts whose host said it let go of the sandbox's memory before they failed. */
-const memoryDroppedErrors = new WeakSet<object>();
-
-/**
- * Whether `error` is a host's answer that a failed start let go of the memory the sandbox was stopped with
- * (`HostError.memoryDropped`, `HOST_FEATURES.startMemoryDropped`).
- */
-export function memoryDroppedOnHost(error: unknown): boolean {
-	return typeof error === "object" && error !== null && memoryDroppedErrors.has(error);
-}
-
-/** A host's error as Kantel's: the codes line up where they can. */
-export function kantelErrorFromHost(error: unknown): unknown {
-	if (!(error instanceof HostCallError)) return error;
-	const mapped = kantelCodeError(error);
-	if (error.unanswered) unansweredErrors.add(mapped);
-	if (error.disconnected) awayErrors.add(mapped);
-	if (error.code === "suspended") suspendedErrors.add(mapped);
-	if (error.memoryDropped) memoryDroppedErrors.add(mapped);
-	return mapped;
-}
-
-function kantelCodeError(error: HostCallError): KantelError {
-	const code =
-		error.code === "not_found" || error.code === "invalid" || error.code === "conflict"
-			? error.code
-			: error.code === "capacity"
-				? "exhausted"
-				: error.code === "unsupported"
-					? "not_supported"
-					: "unavailable";
-	return code === "exhausted"
-		? placementError(code, "insufficient_capacity", error.message)
-		: new KantelError(code, error.message);
-}
 
 export function createHostsService(options: HostsServiceOptions): HostsService {
 	/** The newest report of each host connected here that isn't stored yet, which every read of a host below has over what is. */
@@ -2557,18 +2221,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			joinedAt: host.joinedAt,
 			...(host.lastSeenAt === undefined ? {} : { lastSeenAt: host.lastSeenAt }),
 			...(host.draining && host.drainedAt !== undefined ? { drainedAt: host.drainedAt } : {}),
-		};
-	};
-
-	/** A stored host with its reports checked: one that isn't shaped as a report counts as none, so it can't break placement. */
-	const sane = (host: HostRecord): HostRecord => {
-		const { facts: _facts, capacity: _capacity, ...rest } = host;
-		const facts = storedFacts(host.facts);
-		const capacity = storedCapacity(host.capacity);
-		return {
-			...rest,
-			...(facts === undefined ? {} : { facts }),
-			...(capacity === undefined ? {} : { capacity }),
 		};
 	};
 

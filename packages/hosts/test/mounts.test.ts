@@ -5,6 +5,7 @@ import type { BackendMount, SandboxBackend, SandboxSpec } from "@kantel/compute"
 import { isKantelError, type KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend, fileStreamEnd } from "../src/backend.ts";
+import type { HostComputeLink } from "../src/compute-link.ts";
 import { createHostsApi, HOSTS_BUNDLES_PATH } from "../src/http.ts";
 import {
 	createHostHub,
@@ -30,7 +31,7 @@ import {
 	type HostMountStatus,
 } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
-import { createHostsService, type HostComputeLink, type HostsService } from "../src/service.ts";
+import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
 import { FakeHost, facts } from "./fake-host.ts";

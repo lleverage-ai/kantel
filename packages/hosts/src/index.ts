@@ -1,5 +1,6 @@
 export * from "./backend.ts";
 export * from "./cluster.ts";
+export type { HostBundle, HostComputeLink, HostHoldingsReport, PoolPlacement } from "./compute-link.ts";
 export {
 	cpuFingerprint,
 	cpuFingerprintText,
@@ -9,12 +10,16 @@ export {
 	sameCpu,
 } from "./facts.ts";
 export { HOST_RETURN_WAIT_MS, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
+export { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, suspendedOnHost, unanswered } from "./host-errors.ts";
 export * from "./http.ts";
 export * from "./hub.ts";
+export { hashSecret } from "./ids.ts";
+export { type HandoffMountStatus, type MountHandoff, mountHandoff } from "./mount-handoff.ts";
 export * from "./protocol.ts";
 export * from "./relay-access.ts";
 export * from "./relay-store.ts";
 export * from "./releases.ts";
+export { buildsTemplateImages, enforcesPolicy, runsTemplates, supportsGitSigning } from "./reported-host.ts";
 export * from "./scheduler.ts";
 export * from "./service.ts";
 export * from "./snapshot-refs.ts";

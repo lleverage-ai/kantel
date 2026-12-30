@@ -13,6 +13,7 @@ import { isKantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { parseHostFacts } from "../src/facts.ts";
+import { unanswered } from "../src/host-errors.ts";
 import { HOST_FEATURES } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { customSizeName } from "../src/scheduler.ts";
@@ -21,7 +22,6 @@ import {
 	type HostsService,
 	TEMPLATE_BUILD_TIMEOUT_MS,
 	TEMPLATE_IMAGE_BUILD_TIMEOUT_MS,
-	unanswered,
 } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";

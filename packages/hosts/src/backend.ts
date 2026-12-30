@@ -63,7 +63,9 @@ import {
 	parseStartPhases,
 	withoutAdmission,
 } from "./facts.ts";
+import { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, suspendedOnHost, unanswered } from "./host-errors.ts";
 import { type FileStreamHandle, HOST_DISCONNECTED, type PortSink } from "./hub.ts";
+import { mountHandoff } from "./mount-handoff.ts";
 import type { PortRouter } from "./ports.ts";
 import {
 	FILE_PART_CALL_MAX_BYTES,
@@ -103,18 +105,7 @@ import {
 	type SandboxTier,
 	SNAPSHOT_VERSIONS,
 } from "./protocol.ts";
-import {
-	type CreateSandboxInput,
-	DISK_COPY_TIMEOUT_MS,
-	type HostsService,
-	hostWasAway,
-	kantelErrorFromHost,
-	memoryDroppedOnHost,
-	mountHandoff,
-	type SandboxPlacement,
-	suspendedOnHost,
-	unanswered,
-} from "./service.ts";
+import { type CreateSandboxInput, DISK_COPY_TIMEOUT_MS, type HostsService, type SandboxPlacement } from "./service.ts";
 import { parseSnapshotRef, savedSnapshotId, snapshotRef } from "./snapshot-refs.ts";
 import { type DesktopMode, HOSTS_TUNNEL_PATH, MAX_TUNNEL_MINUTES, type TunnelTickets } from "./tunnel.ts";
 
