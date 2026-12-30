@@ -188,10 +188,25 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--sandboxes-page--metrics-mobile",
 		page: phone,
 		run: async (page) => {
-			const at = await page.getByRole("slider", { name: /^api-server's CPU/ }).boundingBox();
-			if (at === null) throw new Error("no chart");
-			await page.touchscreen.tap(at.x + at.width / 3, at.y + at.height / 2);
-			await page.locator(".kt-metrics-reading").waitFor();
+			const chart = page.getByRole("slider", { name: /^api-server's CPU/ });
+			let was = await chart.getAttribute("aria-valuenow");
+			for (const across of [0.1, 0.5, 0.9]) {
+				const at = await chart.boundingBox();
+				if (at === null) throw new Error("no chart");
+				await page.touchscreen.tap(at.x + at.width * across, at.y + at.height / 2);
+				await page.locator(`[role=slider]:not([aria-valuenow="${was}"])`).waitFor();
+				was = await chart.getAttribute("aria-valuenow");
+				// Both at once, in the page: two reads can fall either side of an update.
+				const [left, right] = await page.evaluate(() => {
+					const reading = document.querySelector(".kt-metrics-reading");
+					const [box, plot] = [reading?.getBoundingClientRect(), reading?.parentElement?.getBoundingClientRect()];
+					return box === undefined || plot === undefined
+						? [-1000, -1000]
+						: [box.left - plot.left, plot.right - box.right];
+				});
+				if (left < -1 || right < -1)
+					throw new Error(`tapped ${across} across, its reading is ${left}px and ${right}px inside the chart`);
+			}
 		},
 	},
 	{
@@ -210,12 +225,13 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("button", { name: /^Metrics of api-server/ }).click();
 			const dialog = page.getByRole("dialog", { name: "Metrics of api-server" });
 			await dialog.waitFor();
-			const shape = await dialog.boundingBox();
+			const size = () => dialog.evaluate((element) => JSON.stringify(element.getBoundingClientRect()));
+			const shape = await size();
 			is("charts before its code", await page.locator(".kt-metrics-chart").count(), 0);
 			load();
 			await page.locator(".kt-metrics-chart").waitFor();
 			await page.locator(".kt-processes").waitFor();
-			is("its place and size", JSON.stringify(await dialog.boundingBox()), JSON.stringify(shape));
+			is("its place and size", await size(), shape);
 		},
 	},
 ];
@@ -236,10 +252,22 @@ export function runFlows(browser: Browser, url: string, only?: readonly string[]
 				await flow.before?.(page);
 				await page.goto(`${url}?story=${story}&mode=preview`);
 				await page.waitForSelector(".kt-app", { timeout: 60_000 });
+				// The story can be there before its styles, and then nothing is the size or in the place it will be.
+				await until(
+					page,
+					"the story's styles load",
+					() =>
+						[...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet]")].every(
+							(link) => link.sheet !== null,
+						) && getComputedStyle(document.documentElement).getPropertyValue("--kt-canvas") !== "",
+				);
+				await page.evaluate(() => document.fonts.ready);
 				await flow.run(page);
 				return { name, story };
 			} catch (cause) {
-				const error = cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+				// The first lines: a time-out's next ones say what it was waiting for.
+				const said = cause instanceof Error ? cause.message : String(cause);
+				const error = said.split("\n").slice(0, 4).join(" ");
 				return { name, story, error };
 			} finally {
 				await page.close();

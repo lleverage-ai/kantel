@@ -4,7 +4,15 @@
 // (Tom, 5 Nov 2026). A metric the sandbox's host doesn't measure yet is never drawn as a zero: the row leaves its line
 // out and the dialog says it isn't measured.
 
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+	type CSSProperties,
+	type KeyboardEvent,
+	type MouseEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import { ReconnectIcon } from "../primitives/lucide.tsx";
@@ -319,9 +327,10 @@ export function MetricsChart({
 								/>
 							);
 						})}
+						{/* Beside the reading, on the side with room; a phone has room on neither, so it slides along over it. */}
 						<span
-							className={`kt-metrics-reading pointer-events-none absolute top-2 flex w-max flex-col gap-1 rounded-control border border-border-strong bg-raised px-2.5 py-1.5 text-xs shadow-float ${readingX > 60 ? "-translate-x-full -ml-2" : "ml-2"}`}
-							style={{ left: `${readingX}%` }}
+							className={`kt-metrics-reading pointer-events-none absolute top-2 flex w-max flex-col gap-1 rounded-control border border-border-strong bg-raised px-2.5 py-1.5 text-xs shadow-float ${readingX > 60 ? "-translate-x-full -ml-2" : "ml-2"} max-sm:mx-0 max-sm:translate-x-(--reading-shift)`}
+							style={{ left: `${readingX}%`, "--reading-shift": `${-readingX}%` } as CSSProperties}
 						>
 							<span className="text-muted tabular-nums">{when(reading.at)}</span>
 							<Readings
