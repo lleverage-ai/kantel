@@ -33,6 +33,7 @@ import {
 	HOST_CLOSE_REPLACED,
 	HOST_CLOSE_SILENT,
 	HOST_EVENT_MOUNTS,
+	HOST_FEATURES,
 	HOST_PROTOCOL_VERSION,
 	type HostBucketSource,
 	type HostCapacity,
@@ -88,13 +89,19 @@ export class HostCallError extends Error {
 	readonly unanswered: boolean;
 	/** The host said its failed start let go of the sandbox's memory (`HostError.memoryDropped`). */
 	readonly memoryDropped: boolean;
-	constructor(error: HostError, how: { readonly disconnected?: boolean } = {}) {
+	/**
+	 * For an operation (`CallOptions.operationId`) whose link dropped: the run of the host it was sent to, which can be
+	 * asked again what came of it. Absent from a host that keeps no operations.
+	 */
+	readonly run?: string;
+	constructor(error: HostError, how: { readonly disconnected?: boolean; readonly run?: string } = {}) {
 		super(error.message);
 		this.name = "HostCallError";
 		this.code = error.code;
 		this.disconnected = how.disconnected === true;
 		this.unanswered = error.unanswered === true;
 		this.memoryDropped = error.memoryDropped === true;
+		if (how.run !== undefined) this.run = how.run;
 	}
 }
 
@@ -108,6 +115,13 @@ export interface CallOptions {
 	 * `sandbox.exec.kill` (`HOST_FEATURES.execControl`).
 	 */
 	readonly signal?: AbortSignal;
+	/** Names a call that changes something, so its host carries it out once (`HOST_FEATURES.operations`). */
+	readonly operationId?: string;
+	/**
+	 * With `operationId`, for a call asked again: the run of the host it was first sent to (`HostCallError.run`). It is
+	 * sent only to that run, and is `unknown_operation` on any other, which can't say what came of it.
+	 */
+	readonly run?: string;
 }
 
 /** One end of a port stream: bytes from the sandbox's port arrive at `data`. */
@@ -156,6 +170,9 @@ export interface OpenedFile {
 	readonly stream: FileStreamHandle;
 	readonly size?: number;
 }
+
+/** How a stream ends whose host's link dropped (`PortSink.end`). */
+export const HOST_DISCONNECTED = "the host disconnected";
 
 /** How much a file stream's writer lets wait in the host's socket before it waits too. */
 export const FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -288,6 +305,8 @@ export interface HostHub {
 interface Pending {
 	resolve(value: unknown): void;
 	reject(error: Error): void;
+	/** It is an operation, sent to a host that keeps them. */
+	readonly operation: boolean;
 	onEvent?: (event: HostEvent) => void;
 	timer: ReturnType<typeof setTimeout>;
 }
@@ -295,6 +314,8 @@ interface Pending {
 interface Connection {
 	readonly hostId: string;
 	readonly socket: HostSocket;
+	/** The run of the host it is of, from a host that keeps operations (`HOST_FEATURES.operations`). */
+	run?: string;
 	welcomed: boolean;
 	closed: boolean;
 	/**
@@ -318,7 +339,13 @@ interface Connection {
 	silence?: ReturnType<typeof setTimeout>;
 }
 
-const DEFAULT_CALL_TIMEOUT_MS = 120_000;
+/** What an operation its host can't speak for is answered with (`HostErrorCode`). */
+export const UNKNOWN_OPERATION = "unknown_operation";
+
+const keepsOperations = (facts: HostHello["facts"]): boolean =>
+	Array.isArray(facts?.features) && facts.features.includes(HOST_FEATURES.operations);
+
+export const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 const DEFAULT_HELLO_TIMEOUT_MS = 30_000;
 /** What kantel-host beats at when its welcome names no interval (apps/host/internal/agent/conn.go). */
 const DEFAULT_HEARTBEAT_SECONDS = 15;
@@ -448,14 +475,17 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			pending.reject(
 				new HostCallError(
 					{ code: "unavailable", message: `The host disconnected: ${reason}`, unanswered: true },
-					{ disconnected: true },
+					{
+						disconnected: true,
+						...(pending.operation && connection.run !== undefined ? { run: connection.run } : {}),
+					},
 				),
 			);
 			connection.pending.delete(id);
 		}
 		for (const [id, sink] of connection.streams) {
 			connection.streams.delete(id);
-			sink.end("the host disconnected");
+			sink.end(HOST_DISCONNECTED);
 		}
 		if (held.get(connection.hostId) === connection) {
 			held.delete(connection.hostId);
@@ -502,6 +532,12 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				reject(new HostCallError({ code: "timeout", message: `${method} was aborted` }));
 				return;
 			}
+			const { operationId, run } = callOptions;
+			if (run !== undefined && run !== connection.run) {
+				const message = `Host ${connection.hostId} restarted before it answered ${method}`;
+				reject(new HostCallError({ code: UNKNOWN_OPERATION, message, unanswered: true }));
+				return;
+			}
 			nextCall += 1;
 			const id = `c${nextCall}`;
 			const timeoutMs = callOptions.timeoutMs ?? callTimeout;
@@ -533,10 +569,17 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				resolve: settled(resolve as (value: unknown) => void),
 				reject: settled(reject),
 				timer,
+				operation: operationId !== undefined,
 				...(callOptions.onEvent === undefined ? {} : { onEvent: callOptions.onEvent }),
 			});
 			signal?.addEventListener("abort", onAbort, { once: true });
-			send(connection, { type: "call", id, method, params });
+			send(connection, {
+				type: "call",
+				id,
+				method,
+				params,
+				...(operationId === undefined ? {} : { operationId, ...(run === undefined ? {} : { run }) }),
+			});
 		});
 
 	const current = (hostId: string): Connection => {
@@ -827,6 +870,9 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			if (message.hostId !== "" && message.hostId !== connection.hostId) {
 				throw new Error("The hello names another host than the credential");
+			}
+			if (typeof message.run === "string" && message.run !== "" && keepsOperations(message.facts)) {
+				connection.run = message.run;
 			}
 			const welcome = await options.onHello(connection.hostId, message);
 			if (connection.closed) return;

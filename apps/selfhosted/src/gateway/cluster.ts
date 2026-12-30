@@ -62,6 +62,9 @@ export function replicaUrl(env: NodeJS.ProcessEnv, port: number): string {
 	return `http://127.0.0.1:${port}`;
 }
 
+/** What a replica asks another (`POST /…/{operation}`). */
+const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "disconnect", "usage"]);
+
 const SIGNATURE_HEADERS = ["x-kantel-replica", "x-kantel-at", "x-kantel-nonce", "x-kantel-signature"] as const;
 
 const signedHeaders = (signed: { replica: string; at: string; nonce: string; signature: string }) => ({
@@ -111,11 +114,15 @@ export function createPeerTransport(options: {
 		async call(peer, hostId, method, params, callOptions) {
 			const response = await post(
 				peer,
-				"call",
+				// An operation asked again goes to a route of its own: a replica from before operations would drop its ID and
+				// have the host do it again, where it answers that route 404.
+				callOptions.run === undefined ? "call" : "call-again",
 				{
 					hostId,
 					method,
 					params,
+					...(callOptions.operationId === undefined ? {} : { operationId: callOptions.operationId }),
+					...(callOptions.run === undefined ? {} : { run: callOptions.run }),
 					...(callOptions.timeoutMs === undefined ? {} : { timeoutMs: callOptions.timeoutMs }),
 				},
 				callOptions.signal,
@@ -154,13 +161,17 @@ export function createPeerTransport(options: {
 							unanswered?: boolean;
 							disconnected?: boolean;
 							memoryDropped?: boolean;
+							run?: string;
 						};
 					};
 					if (message.event !== undefined) callOptions.onEvent?.(message.event);
 					else if (message.error !== undefined) {
 						await reader.cancel().catch(() => undefined);
-						const { disconnected, ...error } = message.error;
-						throw new HostCallError(error, { disconnected: disconnected === true });
+						const { disconnected, run, ...error } = message.error;
+						throw new HostCallError(error, {
+							disconnected: disconnected === true,
+							...(typeof run === "string" ? { run } : {}),
+						});
 					} else if ("result" in message) {
 						await reader.cancel().catch(() => undefined);
 						return message.result;
@@ -272,7 +283,7 @@ export async function createGatewayCluster(options: {
 			const path = new URL(request.url).pathname;
 			if (!path.startsWith(`${CLUSTER_PATH}/`)) return undefined;
 			const operation = path.slice(CLUSTER_PATH.length + 1);
-			if (request.method !== "POST" || !["call", "rewelcome", "remesh", "disconnect", "usage"].includes(operation)) {
+			if (request.method !== "POST" || !PEER_OPERATIONS.has(operation)) {
 				return notFound();
 			}
 			const body = await request.text();
@@ -298,6 +309,8 @@ export async function createGatewayCluster(options: {
 				method?: string;
 				params?: unknown;
 				timeoutMs?: number;
+				operationId?: string;
+				run?: string;
 				welcome?: HostWelcome;
 				code?: number;
 				reason?: string;
@@ -329,6 +342,8 @@ export async function createGatewayCluster(options: {
 					local
 						.call(input.hostId, String(input.method), input.params, {
 							...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+							...(input.operationId === undefined ? {} : { operationId: input.operationId }),
+							...(input.run === undefined ? {} : { run: input.run }),
 							onEvent: (event) => line({ event }),
 							signal: aborted.signal,
 						})
@@ -347,6 +362,8 @@ export async function createGatewayCluster(options: {
 													...(error.disconnected ? { disconnected: true } : {}),
 													// Whether a failed start let go of the sandbox's memory, for its commands to end with it.
 													...(error.memoryDropped ? { memoryDropped: true } : {}),
+													// The run of the host an operation was sent to, for the caller to ask it again.
+													...(error.run === undefined ? {} : { run: error.run }),
 												}
 											: { code: "internal", message: "The call failed on the replica holding the host" },
 								}),
