@@ -174,12 +174,20 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 }
 
 /**
- * Creates the store's table if it is missing, in one batch. On Postgres the batch takes an advisory lock first: two
- * `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ * Creates the store's table and indexes where they are missing. On Postgres it is one batch, which takes an advisory lock
+ * first: two `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ *
+ * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
+ * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
+ * would be undone and begun again at each start, for ever. Apart, a start that is cut short keeps those it finished, and
+ * the next goes on from there. Nothing is served until all of them are built.
  */
 export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	await driver.batch(driver.dialect === "postgres" ? [{ sql: MIGRATE_LOCK }, ...statements] : statements);
+	if (driver.dialect === "postgres") return driver.batch([{ sql: MIGRATE_LOCK }, ...statements]);
+	const index = ({ sql }: { readonly sql: string }) => /^CREATE (?:UNIQUE )?INDEX/.test(sql);
+	await driver.batch(statements.filter((statement) => !index(statement)));
+	for (const statement of statements.filter(index)) await driver.batch([statement]);
 }
 
 const parse = <T>(row: { readonly [column: string]: unknown }): T => JSON.parse(String(row.data)) as T;
