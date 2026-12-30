@@ -120,3 +120,122 @@ func TestAttachDrainsOutputPastItsRecordsEnd(t *testing.T) {
 	eq(t, "stdout", never.Stdout, "first\n")
 	contains(t, "stderr", never.Stderr, "kantel: more of its stdout may still come: kantel attach sbx_test1 cmd_1")
 }
+
+const commandFollow = "GET /v1/sandboxes/sbx_test1/commands/cmd_1/follow"
+
+// step is one of a command's answers to followCommand: its streams so far, and how it ended, if it has.
+type step struct {
+	stdout, stderr string
+	end            map[string]any
+}
+
+// followed answers followCommand a step a call, the last again and again, noting what each asked.
+func followed(asked *[]string, steps ...step) func(call) any {
+	n := 0
+	return func(c call) any {
+		q := url.Values(c.Query)
+		*asked = append(*asked, q.Get("stdoutOffset")+" "+q.Get("stderrOffset")+" "+q.Get("waitMs"))
+		s := steps[min(n, len(steps)-1)]
+		n++
+		status := running(nil)
+		if s.end != nil {
+			status = command(s.end)
+		}
+		answer := map[string]any{"command": status}
+		for stream, kept := range map[string]string{"stdout": s.stdout, "stderr": s.stderr} {
+			offset, err := strconv.Atoi(q.Get(stream + "Offset"))
+			if err != nil || (s.end == nil && offset >= len(kept)) {
+				continue
+			}
+			end := min(offset+1<<20, len(kept))
+			answer[stream] = map[string]any{
+				"commandId": "cmd_1", "stream": stream, "encoding": "base64",
+				"content": base64.StdEncoding.EncodeToString([]byte(kept[offset:end])),
+				"offset":  offset, "size": len(kept), "ended": s.end != nil, "truncated": false, "limit": 64 << 20,
+			}
+		}
+		return answer
+	}
+}
+
+func TestFollowsWithLooksKantelHolds(t *testing.T) {
+	var asked []string
+	r := run(t, []string{"exec", "sbx_test1", "--", "./build"}, opts{routes: routes{
+		commands: func(call) any { return running(nil) },
+		commandFollow: followed(&asked, step{stdout: "one\n"}, step{stdout: "one\n"}, step{stdout: "one\ntwo\n", stderr: "warn\n"},
+			step{stdout: "one\ntwo\nthree\n", stderr: "warn\n", end: map[string]any{"exitCode": 4}}),
+	}})
+	eq(t, "exit", r.Code, 4)
+	eq(t, "stdout", r.Stdout, "one\ntwo\nthree\n")
+	eq(t, "stderr", r.Stderr, "warn\n")
+	// Asked for from where each stream was, and for nothing else.
+	eq(t, "asked", strings.Join(asked, ", "), "0 0 20000, 4 0 20000, 4 0 20000, 8 5 20000")
+	eq(t, "calls", len(r.Calls), 5)
+	// One answered at once with nothing new (a gateway closing) isn't asked again at once.
+	eq(t, "slept", sum(r.Slept), followPoll)
+}
+
+func TestFollowsPastOneAnswerAndInJSONToTheEndAlone(t *testing.T) {
+	var asked []string
+	large := strings.Repeat("a", 1<<20) + strings.Repeat("b", 1<<20) + "end\n"
+	big := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
+		commandFollow: followed(&asked, step{stdout: large, end: map[string]any{}}),
+	}})
+	eq(t, "exit", big.Code, 0)
+	if big.Stdout != large {
+		t.Fatalf("stdout: %d bytes, want all %d", len(big.Stdout), len(large))
+	}
+	asked = nil
+	record := command(map[string]any{"exitCode": 2, "stdout": "x"})
+	j := run(t, []string{"attach", "sbx_test1", "cmd_1", "--json"}, opts{routes: routes{
+		commandFollow: followed(&asked, step{stdout: "x"}, step{stdout: "x", end: map[string]any{"exitCode": 2}}),
+		commandOne:    func(call) any { return record },
+	}})
+	eq(t, "json exit", j.Code, 2)
+	contains(t, "json", j.Stdout, `"stdout": "x"`)
+	eq(t, "json asked", asked[0], "  20000")
+}
+
+func TestFollowsOnWhereAGatewayStopsHolding(t *testing.T) {
+	var asked []string
+	hold := followed(&asked, step{stdout: "one\n"})
+	r := run(t, []string{"exec", "sbx_test1", "--", "./build"}, opts{routes: routes{
+		commands: func(call) any { return running(nil) },
+		commandFollow: func(c call) any {
+			if len(asked) > 0 {
+				return kantelError(404, "not_found", "No such route")
+			}
+			return hold(c)
+		},
+		commandOne:    func(call) any { return command(map[string]any{"stdout": "one\ntwo\n"}) },
+		commandOutput: keptOutput("one\ntwo\n", "", true),
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "stdout", r.Stdout, "one\ntwo\n")
+}
+
+func TestSlowsItsLooksAtAQuietCommandKantelCantHold(t *testing.T) {
+	var views []any
+	for range 12 {
+		views = append(views, running(nil))
+	}
+	for _, out := range []string{"a", "ab", "abc"} {
+		views = append(views, running(map[string]any{"stdout": out}))
+	}
+	n := 0
+	r := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{commandOne: func(call) any {
+		n++
+		if n > len(views) {
+			return command(map[string]any{"stdout": "abc"})
+		}
+		return views[n-1]
+	}}})
+	eq(t, "stdout", r.Stdout, "abc")
+	for _, d := range r.Slept {
+		if d > followQuietPoll {
+			t.Errorf("slept %v", d)
+		}
+	}
+	eq(t, "slowed to", r.Slept[len(r.Slept)-5], followQuietPoll)
+	eq(t, "while output comes", r.Slept[len(r.Slept)-1], followPoll)
+}

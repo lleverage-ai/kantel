@@ -117,6 +117,8 @@ import {
 import { type LiveSandboxes, liveSandboxes } from "./live-sandboxes.ts";
 import { liveUsage, withUsage } from "./live-usage.ts";
 
+export { KantelApiError };
+
 // `@kantel/ui` exports the sources but not every record they carry, so the records are read off the sources' methods.
 type UiMember = Awaited<ReturnType<AccountsSource["members"]>>[number];
 type UiInvite = Awaited<ReturnType<AccountsSource["invites"]>>[number];

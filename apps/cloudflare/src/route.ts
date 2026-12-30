@@ -211,14 +211,33 @@ async function routeOnce<StackId>(request: Request, env: RouteEnv<StackId>): Pro
 /** Where the console's build puts its scripts, styles and fonts, each named by a hash of its contents. */
 export const CONSOLE_ASSETS_PREFIX = "/assets/";
 
+/** Content-hashed build assets never change; HTML entry pages are always revalidated. */
+const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
+const REVALIDATE_CACHE = "no-cache";
+
+function withConsoleCache(pathname: string, response: Response, spaFallback: boolean): Response {
+	if (response.status !== 200 && response.status !== 304) return response;
+	const contentType = response.headers.get("content-type") ?? "";
+	const desired =
+		!spaFallback && pathname.startsWith(CONSOLE_ASSETS_PREFIX)
+			? IMMUTABLE_CACHE
+			: spaFallback || pathname === "/" || pathname === "/index.html" || contentType.startsWith("text/html")
+				? REVALIDATE_CACHE
+				: undefined;
+	if (desired === undefined || response.headers.get("cache-control") === desired) return response;
+	const headers = new Headers(response.headers);
+	headers.set("cache-control", desired);
+	return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 /**
  * The console: the file the build holds at the path; else, outside `/assets/`, its page (`/`), which routes in the
  * browser. A missing build file is a plain 404 the browser never caches, so a stale tab's dynamic import fails as one.
  */
 export async function consoleAsset(request: Request, env: Pick<RouteEnv, "ASSETS">): Promise<Response> {
-	const answer = await env.ASSETS.fetch(request);
-	if (answer.status !== 404) return answer;
 	const path = new URL(request.url).pathname;
+	const answer = await env.ASSETS.fetch(request);
+	if (answer.status !== 404) return withConsoleCache(path, answer, false);
 	if (path.startsWith(CONSOLE_ASSETS_PREFIX) || (request.method !== "GET" && request.method !== "HEAD")) {
 		await answer.body?.cancel().catch(() => undefined);
 		return new Response(request.method === "HEAD" ? null : "Not found", {
@@ -227,5 +246,8 @@ export async function consoleAsset(request: Request, env: Pick<RouteEnv, "ASSETS
 		});
 	}
 	await answer.body?.cancel().catch(() => undefined);
-	return env.ASSETS.fetch(new Request(new URL("/", request.url), { method: request.method, headers: request.headers }));
+	const page = await env.ASSETS.fetch(
+		new Request(new URL("/", request.url), { method: request.method, headers: request.headers }),
+	);
+	return withConsoleCache(path, page, true);
 }

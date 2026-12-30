@@ -1,11 +1,17 @@
-import { KantelApiError } from "@kantel/api/sdk";
 import type { ThemePreference } from "@kantel/contracts";
-import { Button, ComputeConsole, type ComputeSource, type HostingMode, Notice } from "@kantel/ui";
-import { createComputeFixtures } from "@kantel/ui/compute/fixtures";
+import {
+	Button,
+	ComputeConsole,
+	type ComputeSource,
+	type HostingMode,
+	isChunkLoadError,
+	Notice,
+	reloadForNewBuild,
+	trackDemandedLoad,
+} from "@kantel/ui";
 import { useEffect, useState } from "react";
 import { navigate, searchWithout, useHash, usePathname, useSearch } from "../app/router.ts";
 import { NARROW_QUERY, useMedia } from "../app/use-media.ts";
-import { apiCompute, isUnavailable } from "./api-source.ts";
 import { createJoinLink } from "./join-link.ts";
 import { HOSTING_KEY, safeSession, tabQueryOf } from "./tab-query.ts";
 
@@ -97,12 +103,14 @@ type Sourced =
 	/** The gateway serves compute, but not to this person (403): say so, never the sample data in its place. */
 	| { readonly refused: string }
 	/** Kantel can't answer now (a 5xx): say so, with a way to try again, their session kept. */
-	| { readonly unavailable: string };
+	| { readonly unavailable: string }
+	/** Loading the source code chunk itself failed (e.g. stale build or offline): show a recoverable error. */
+	| { readonly failed: string };
 
 /**
  * The compute API when this gateway serves it and the tab wants it, else the sample data. A refusal is not "not
  * served": someone signed in who may not use compute here sees why, rather than a demo that looks like theirs. Nor is
- * an outage.
+ * an outage, or a failed code chunk import.
  */
 async function sourceFor(
 	hosting: HostingMode,
@@ -111,17 +119,41 @@ async function sourceFor(
 ): Promise<Sourced> {
 	const wantsSample = hosting === "hosted" || new URLSearchParams(location.search).get("data") === "sample";
 	if (api !== undefined && !wantsSample) {
+		let mod: typeof import("./api-source.ts");
 		try {
-			return { source: namedFor(await apiCompute({ ...api, hosting }), signedInAs), sample: false };
+			mod = await trackDemandedLoad(import("./api-source.ts"));
 		} catch (error) {
-			if (error instanceof KantelApiError && error.status === 403) return { refused: error.message };
-			if (isUnavailable(error)) return { unavailable: error.message };
+			if (isChunkLoadError(error)) reloadForNewBuild();
+			return {
+				failed:
+					error instanceof Error && error.message !== ""
+						? error.message
+						: "Couldn't load the console. Try again in a moment.",
+			};
+		}
+		try {
+			return { source: namedFor(await mod.apiCompute({ ...api, hosting }), signedInAs), sample: false };
+		} catch (error) {
+			if (error instanceof mod.KantelApiError && error.status === 403) return { refused: error.message };
+			if (mod.isUnavailable(error)) return { unavailable: error.message };
 			console.info("kantel: the compute API isn't served here, so the console shows sample data:", error);
 		}
 	}
 	// `?data=empty`: the sample data with no sandboxes, snapshots, keys, webhooks or hosts, for the empty states.
+	// Loaded on demand so the sample fixtures never ship in the production first load.
 	const empty = new URLSearchParams(location.search).get("data") === "empty";
-	return { source: namedFor(createComputeFixtures({ hosting, now: Date.now(), empty }), signedInAs), sample: true };
+	try {
+		const { createComputeFixtures } = await trackDemandedLoad(import("@kantel/ui/compute/fixtures"));
+		return { source: namedFor(createComputeFixtures({ hosting, now: Date.now(), empty }), signedInAs), sample: true };
+	} catch (error) {
+		if (isChunkLoadError(error)) reloadForNewBuild();
+		return {
+			failed:
+				error instanceof Error && error.message !== ""
+					? error.message
+					: "Couldn't load the console. Try again in a moment.",
+		};
+	}
 }
 
 export function ComputeApp({
@@ -160,27 +192,39 @@ export function ComputeApp({
 	};
 	// One source for the tab's life: what a person does on one page (a new sandbox, a revoked key) shows on the next.
 	const [sourced, setSourced] = useState<Sourced>();
-	// Moved on to ask again after an outage.
 	const [attempt, setAttempt] = useState(0);
 	// What a new tab (a screen's page) needs to show the same, read when the tab opened.
 	const [tabQuery] = useState(() => tabQueryOf(location.search, safeSession()));
-	// biome-ignore lint/correctness/useExhaustiveDependencies: chosen once (again after an outage); who is signed in doesn't change under it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: chosen once per retry; who is signed in doesn't change under it.
 	useEffect(() => {
 		let live = true;
 		const api =
 			headers === undefined
 				? undefined
 				: { headers, ...(onUnauthenticated === undefined ? {} : { onUnauthenticated }) };
-		void sourceFor(hostingMode(), signedInAs, api).then((chosen) => {
-			if (live) setSourced(chosen);
-		});
+		void sourceFor(hostingMode(), signedInAs, api).then(
+			(chosen) => {
+				if (live) setSourced(chosen);
+			},
+			(error: unknown) => {
+				if (isChunkLoadError(error)) reloadForNewBuild();
+				if (live) {
+					setSourced({
+						failed:
+							error instanceof Error && error.message !== ""
+								? error.message
+								: "Couldn't load the console. Try again in a moment.",
+					});
+				}
+			},
+		);
 		return () => {
 			live = false;
 		};
 	}, [attempt]);
 	// The app's ground while the console asks the gateway, which takes one call: no spinner, and not the session shell.
 	if (sourced === undefined) return <div className="kt-app h-dvh" aria-busy="true" />;
-	if ("unavailable" in sourced) {
+	if ("failed" in sourced || "unavailable" in sourced) {
 		return (
 			<div className="kt-app flex h-dvh items-center justify-center p-6">
 				<div className="flex w-full max-w-md flex-col gap-3">
@@ -198,7 +242,8 @@ export function ComputeApp({
 							</Button>
 						}
 					>
-						Kantel can't open the console right now. {sourced.unavailable}. You're still signed in.
+						Kantel can't open the console right now.{" "}
+						{"failed" in sourced ? sourced.failed : `${sourced.unavailable}. You're still signed in.`}
 					</Notice>
 				</div>
 			</div>

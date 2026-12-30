@@ -285,7 +285,12 @@ afterEach(async () => {
 });
 
 function setup(options: { ports?: boolean; baseImages?: Parameters<typeof createComputeApi>[0]["baseImages"] } = {}) {
-	const service = createHostsService({ store: createMemoryHostStore(), publicUrl: "https://kantel.test" });
+	const service = createHostsService({
+		// A host gone here isn't back: it isn't waited for.
+		reconnectWaitMs: 0,
+		store: createMemoryHostStore(),
+		publicUrl: "https://kantel.test",
+	});
 	const relay = createMemoryRelayStore();
 	const tickets = createTunnelTickets(relay);
 	// The compute API comes after the router, as on a gateway: it is bound once there is one.

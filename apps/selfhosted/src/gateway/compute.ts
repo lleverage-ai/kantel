@@ -75,6 +75,11 @@
  *                                Default off: their routes answer 501 not_supported
  *   KANTEL_SNAPSHOT_EXPIRY       `on` deletes automatic snapshots past their expiry, on hosts that keep their own copies
  *                                (off by default; a replicated install turns it on once every gateway runs this version)
+ *   KANTEL_OUTBOUND_ALLOW        where webhooks and OpenTelemetry exports may go besides public HTTPS endpoints: host
+ *                                names, addresses and ranges (CIDR), separated by commas, such as
+ *                                `collector.internal:4318, 10.20.0.0/16` (`parseOutboundAllow`), over http:// too. Default
+ *                                none. One saved already that isn't allowed is named in the log at start and keeps its
+ *                                settings (`refusedDestinations`)
  *   KANTEL_HOST_LOST_AFTER_MINUTES
  *                                how long a host may stay disconnected before it counts as lost (default 5, at least 1):
  *                                its sandboxes move to `lost`, with a `sandbox.lost` event each, and it deletes them when
@@ -120,11 +125,16 @@ import {
 	imagePatchingSwitch,
 	joinTokenSpender,
 	type LiveRelay,
+	OUTBOUND_ALLOW_SETTING,
+	type OutboundAllow,
 	type PersonDirectory,
+	parseOutboundAllow,
 	personSignedIn,
+	refusedDestinations,
 	type SandboxBackend,
 } from "@kantel/compute";
 import { createDirBundleStore, createMemoryBundleStore } from "@kantel/compute/bundles";
+import { createNodeOutbound } from "@kantel/compute/outbound-node";
 import { bootstrapSuperAdmin } from "@kantel/compute/serve";
 import { createStubBackend } from "@kantel/compute/stub";
 import {
@@ -225,6 +235,8 @@ export interface ComputeConfig {
 	 * default, 5 minutes.
 	 */
 	readonly hostLostAfterMs?: number;
+	/** Where webhooks and exports may go besides public HTTPS endpoints, from KANTEL_OUTBOUND_ALLOW. Absent, nowhere. */
+	readonly outboundAllow?: OutboundAllow;
 }
 
 /**
@@ -245,7 +257,9 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 		...(experimentalSwitch(env.KANTEL_GITHUB_RUNNERS, "KANTEL_GITHUB_RUNNERS") ? { githubRunners: true } : {}),
 		...(experimentalSwitch(env.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS") ? { stickyDisks: true } : {}),
 	};
+	const allow = parseOutboundAllow(env[OUTBOUND_ALLOW_SETTING]);
 	const expiry = {
+		...(allow.length === 0 ? {} : { outboundAllow: allow }),
 		...(snapshotExpirySwitch(env.KANTEL_SNAPSHOT_EXPIRY) ? { snapshotExpiry: true } : {}),
 		...hostLostAfter(env[HOST_LOST_AFTER_SETTING]),
 	};
@@ -598,6 +612,8 @@ export async function gatewayCompute(options: {
 	readonly stickyDisks?: boolean;
 	/** Expiry of automatic snapshots (KANTEL_SNAPSHOT_EXPIRY=on). Default off. */
 	readonly snapshotExpiry?: boolean;
+	/** Where webhooks and exports may go besides public HTTPS endpoints (KANTEL_OUTBOUND_ALLOW). Default nowhere. */
+	readonly outboundAllow?: OutboundAllow;
 	/** How long a host may stay disconnected before it is lost (KANTEL_HOST_LOST_AFTER_MINUTES). Default 5 minutes. */
 	readonly hostLostAfterMs?: number;
 	/** Sandboxes' live changes from the other replicas over the database (live-relay.ts); absent, this gateway's only. */
@@ -636,9 +652,11 @@ export async function gatewayCompute(options: {
 			: bundlesDir === undefined
 				? createMemoryBundleStore()
 				: createDirBundleStore(bundlesDir);
+	const outbound = createNodeOutbound(options.outboundAllow);
 	const api = createComputeApi({
 		store,
 		backend,
+		outbound,
 		// A person who is admin across the deployment's organisation is the compute plane's super-admin, who sees and adds
 		// hosts.
 		authenticatePerson: (request) =>
@@ -705,6 +723,14 @@ export async function gatewayCompute(options: {
 	// With several gateways, the one holding a host's connection passes its usage ticks on, so a poll on any has them.
 	if (hosts !== undefined) hosts.cluster?.useUsage((hostId, usage) => hosts.service.recordSharedUsage(hostId, usage));
 	const superAdminKey = await bootstrapSuperAdmin(api.store, options.superAdminKey, (options.now ?? Date.now)());
+	// Webhooks and exports saved before the guard (or the setting) that it doesn't send to: the operator is told which, and
+	// what allows them. Not waited for, as it resolves their names.
+	void refusedDestinations(api.store, outbound).then(
+		(lines) => {
+			for (const line of lines) console.warn(`[compute] ${line}`);
+		},
+		() => undefined,
+	);
 	api.dispatcher.start(WEBHOOK_INTERVAL_MS);
 	api.exporter.start(TELEMETRY_INTERVAL_MS);
 	if (hosts !== undefined) {
@@ -719,8 +745,8 @@ export async function gatewayCompute(options: {
 		TICKET_SWEEP_MS,
 	);
 	sweepTickets.unref();
-	// The compute sweep runs on a timer too, not only as requests come: a host back after a drop gets the egress
-	// updates it missed (and sandboxes due to stop are stopped) though nobody calls the API meanwhile.
+	// The compute sweep runs on a timer off the request path: auto-stops, idle stops, stuck boots and egress a host
+	// missed while it was away are reconciled every COMPUTE_SWEEP_MS without slowing any request.
 	const sweepCompute = setInterval(() => void api.service.sweep().catch(() => undefined), COMPUTE_SWEEP_MS);
 	sweepCompute.unref();
 	let hostRoutes: GatewayCompute["hostRoutes"];

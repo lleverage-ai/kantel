@@ -86,6 +86,31 @@ console.log(now.state, now.stdout);
 await kantel.killCommand("sbx_4kq9x2mt", server.id); // state: "killed"
 ```
 
+### Follow it as it runs
+
+To show a command's output as it comes, or wait for it to end, call `followCommand` rather than `getCommand` on a timer. Kantel holds the call until there is more output than you have, or the command ends, or `waitMs` is up (20 seconds unless you say, at most 25), so a quiet command costs a few calls a minute and its end reaches you at once:
+
+```ts
+const read = { stdout: 0, stderr: 0 };
+for (;;) {
+	const { command, stdout, stderr } = await kantel.followCommand("sbx_4kq9x2mt", server.id, {
+		stdoutOffset: read.stdout,
+		stderrOffset: read.stderr,
+	});
+	for (const part of [stdout, stderr]) {
+		if (part === undefined) continue;
+		const bytes = Buffer.from(part.content, "base64");
+		process[part.stream].write(bytes);
+		read[part.stream] = part.offset + bytes.length;
+	}
+	if (command.state !== "running" && [stdout, stderr].every((part) => !part || read[part.stream] >= part.size)) break;
+}
+```
+
+The answer is a [CommandFollow](/api/reference/types/#commandfollow): the command without its output, and each stream you gave an offset for, when there is more of it. Output shows within about a second while it comes, and within about two after a quiet spell. Leave the offsets out to wait for the end alone. Once the command has ended, a stream that isn't in the answer can't be read now, and [`readCommandOutput`](#read-output-past-1-mib) says why. A gateway holds at most 32 of these calls for a sandbox and 256 for a caller at once; past that it answers `429` with `exhausted`, so call `getCommand` every few seconds instead. A control plane from before this route answers `404`.
+
+`kantel exec`, `kantel attach` and the MCP server's `command_get` with `waitMs` follow commands this way.
+
 A kill ends the command and every process it started. Killing a command that has already ended answers it as it is. A stop ends every running command, so after a resume from a stop, start your servers again. A paused sandbox's programs carry on when it resumes, and so do its commands: each stays `running` while it is paused, with its ID, and a detached one's status, output and kill work once it has resumed. A call waiting on a foreground one waits through the pause and gets its real output and exit code once it has resumed. A kill made while it is paused reaches the command as it resumes. Whatever lets a paused sandbox's memory go (a stop, a delete, a start rather than a resume, a restart on the latest base, or a move that restarts it) kills its running commands, and each one's `stderr` says why. A foreground command carries on through a pause only where the sandbox's kantel-host and guest image are recent enough; otherwise its call ends with the pause.
 
 A detached command doesn't keep its sandbox running: the sandbox still stops at its `stopsAt` (see [auto-stop](/sandboxes/lifecycle/#auto-stop-and-extending)), so give a long job a sandbox with a later stop time, or none.
