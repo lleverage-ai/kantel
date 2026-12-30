@@ -346,11 +346,12 @@ export interface AuthenticateOptions {
 }
 
 /**
- * Whether the person a key acts for is still in its account, and hasn't deleted theirs. Leaving an organisation and
- * deleting an account each revoke the keys they find, but a key made meanwhile may be stored after that, and a gateway
- * may stop before it has revoked them all: from the moment the membership goes, or the deletion is accepted (its
- * record, kept for good, `StoredDeletion`), it works nowhere. Nor does joining again bring it back: a key is good only
- * under the membership it was made under.
+ * Whether the person a key acts for is still in its account, that account is still there, and they haven't deleted
+ * theirs. Leaving an organisation, deleting one and deleting an account each revoke the keys they find, but a key made
+ * meanwhile may be stored after that, and a gateway may stop before it has revoked them all: from the moment the
+ * membership goes, the organisation closes, or the person's deletion is accepted (its record, kept for good,
+ * `StoredDeletion`), it works nowhere. Nor does joining again bring it back: a key is good only under the membership it
+ * was made under.
  *
  * A personal account is its person's alone, with nobody to leave it: a key there needs no membership, so one of an
  * account whose membership record is missing still works. That includes the deployment's own bootstrap key, which is in
@@ -360,13 +361,13 @@ export async function ownerRemains(
 	store: ComputeStore,
 	key: Pick<StoredApiKey, "accountId" | "ownerUserId" | "membership">,
 ): Promise<boolean> {
-	const [deletion, member] = await Promise.all([
+	const [deletion, member, account] = await Promise.all([
 		store.deletions.get(key.ownerUserId),
 		store.members.get(memberId(key.accountId, key.ownerUserId)),
+		store.accounts.get(key.accountId),
 	]);
-	if (deletion !== undefined) return false;
-	if (member !== undefined) return madeUnder(key, member);
-	return (await store.accounts.get(key.accountId))?.kind === "personal";
+	if (deletion !== undefined || account === undefined || beingDeleted(account)) return false;
+	return account.kind === "personal" || (member !== undefined && madeUnder(key, member));
 }
 
 /** The API key a secret is, while it is neither revoked nor expired and its person is still in its account. */
@@ -525,8 +526,10 @@ export async function roleIn(
 	store: ComputeStore,
 	principal: Principal,
 	accountId: string,
+	/** The account, where the caller is reading it too. */
+	reading: Promise<StoredAccount | undefined> = store.accounts.get(accountId),
 ): Promise<computeSchema.MemberRole | undefined> {
-	return (await standingIn(store, principal, accountId))?.role;
+	return (await standingIn(store, principal, accountId, reading))?.role;
 }
 
 /** The caller's role in an account as `roleIn` has it, with the membership of their person's that gives it. */
@@ -534,17 +537,24 @@ async function standingIn(
 	store: ComputeStore,
 	principal: Principal,
 	accountId: string,
+	reading: Promise<StoredAccount | undefined>,
 ): Promise<Pick<Acting, "role" | "membership"> | undefined> {
+	reading.catch(() => undefined);
 	if (principal.kind === "key" && principal.accountId !== accountId) return undefined;
+	// Both reads under way before anything is waited for: one round trip.
+	const finding = store.members.get(memberId(accountId, principal.userId));
+	finding.catch(() => undefined);
 	if ((await tokenRefusal(store, principal, accountId)) !== undefined) return undefined;
-	const member = await store.members.get(memberId(accountId, principal.userId));
+	const [member, account] = await Promise.all([finding, reading]);
+	// The deployment's own clean-up acts as the key that made what it clears, whatever has become of its person or account.
 	if (principal.kind === "key" && principal.cleanup === true) return { role: member?.role ?? "member" };
+	// Nobody has a role in an organisation being deleted, however far its deletion has got with its members and keys.
+	if (account !== undefined && beingDeleted(account)) return undefined;
 	if (member !== undefined) {
 		if (principal.kind === "key" && !madeUnder(principal, member)) return undefined;
 		return { role: member.role, membership: membershipOf(member) };
 	}
-	if (principal.kind !== "key") return undefined;
-	return (await store.accounts.get(accountId))?.kind === "personal" ? { role: "member" } : undefined;
+	return principal.kind === "key" && account?.kind === "personal" ? { role: "member" } : undefined;
 }
 
 /**
@@ -580,6 +590,13 @@ export function defaultAccountOf(principal: Principal): string {
 	return principal.personalAccountId;
 }
 
+/**
+ * Whether an account is an organisation whose deletion has closed it: gone to everyone from then, though what it had is
+ * still being cleared. (A person whose account is being deleted can't sign in at all.)
+ */
+export const beingDeleted = (account: StoredAccount): boolean =>
+	account.kind === "organisation" && account.closedAt !== undefined;
+
 /** An account the caller acts in, and their role there. */
 export interface Acting {
 	readonly account: StoredAccount;
@@ -604,10 +621,8 @@ export async function actingAccount(
 	const refusal = await tokenRefusal(store, principal, accountId);
 	if (refusal !== undefined) throw new KantelError("forbidden", refusal);
 	// Two reads that don't depend on each other: one round trip.
-	const [standing, account] = await Promise.all([
-		standingIn(store, principal, accountId),
-		store.accounts.get(accountId),
-	]);
+	const reading = store.accounts.get(accountId);
+	const [standing, account] = await Promise.all([standingIn(store, principal, accountId, reading), reading]);
 	if (standing === undefined || account === undefined) {
 		throw new KantelError("forbidden", "You are not a member of that account");
 	}
@@ -619,7 +634,8 @@ export async function actingAccount(
  * in it, so its existence isn't given away.
  */
 export async function accountById(store: ComputeStore, principal: Principal, accountId: string): Promise<Acting> {
-	const [role, account] = await Promise.all([roleIn(store, principal, accountId), store.accounts.get(accountId)]);
+	const reading = store.accounts.get(accountId);
+	const [role, account] = await Promise.all([roleIn(store, principal, accountId, reading), reading]);
 	if (role === undefined || account === undefined) throw new KantelError("not_found", "No such account");
 	return { account, role };
 }

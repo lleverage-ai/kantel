@@ -238,10 +238,17 @@ export interface StoredAccount {
 	readonly snapshotCopies?: boolean;
 	readonly createdAt: number;
 	/**
-	 * When its person's account deletion closed it (`deleteCaller`), for good: from then on nothing new is stored in it,
-	 * and the deletion, made again if it fails, clears it and removes it.
+	 * When its deletion closed it, for good: its person's account deletion (`deleteCaller`), or an organisation's own
+	 * (`deleteOrganisation`). From then on nothing new is stored in it, and the deletion, made again if it fails, clears
+	 * it and removes it.
 	 */
 	readonly closedAt?: number;
+	/**
+	 * Since when an organisation's deletion is being decided: while it is, nothing its people must delete themselves is
+	 * newly made in it (a sandbox, a saved snapshot, a bundle), so that none lands as it is checked for them. Everything
+	 * else goes on as before, as the deletion may be refused: then this goes, and else it closes (`closedAt`).
+	 */
+	readonly closingAt?: number;
 }
 
 /** A person's role in an account; its ID is `<accountId>:<userId>`. */
@@ -1204,8 +1211,7 @@ export interface StoredSetting {
  * The deletion is carried on from here, by the call that started it and then by the sweep, never by the person (who
  * can't sign in once it exists), so one that fails partway is finished all the same.
  */
-export interface StoredDeletion {
-	readonly id: string;
+export interface StoredDeletion extends DeletionJob {
 	/**
 	 * `running` until its last pass is done; then `done`, kept for good, with nothing of the person's but their user ID,
 	 * so that ID is never let in, made afresh or honoured on a key again (`authenticate`, `ownerRemains`).
@@ -1214,6 +1220,19 @@ export interface StoredDeletion {
 	readonly personalAccountId: string;
 	readonly name: string;
 	readonly email?: string;
+}
+
+/**
+ * An organisation's deletion, from when its owner asks for it until everything it had has gone: its ID is the account's.
+ * It is carried on as a person's is, and removed once done: an account's ID is random, and never made again.
+ */
+export interface StoredOrganisationDeletion extends DeletionJob {
+	readonly stage: "running";
+}
+
+/** What carrying on a deletion, pass by pass, keeps of how far it is and who has it. */
+export interface DeletionJob {
+	readonly id: string;
 	readonly startedAt: number;
 	/** When its first pass finished; its last pass, which clears what writes already under way left, comes after. */
 	readonly clearedAt?: number;
@@ -1489,10 +1508,17 @@ export interface ComputeStore {
 	 * Postgres and in memory.
 	 */
 	readonly expiry?: ExpiryWrites;
+	/**
+	 * Deletes up to `limit` of the idempotency records whose IDs start with `prefix` (not empty), in the store, so none is
+	 * read into memory; answers how many it removed.
+	 */
+	deleteIdempotencyByPrefix(prefix: string, limit: number): Promise<number>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
 	/** Members' removals not finished yet (`StoredDeparture`). */
 	readonly departures: Collection<StoredDeparture>;
+	/** Organisations' deletions under way (`StoredOrganisationDeletion`). */
+	readonly organisationDeletions: Collection<StoredOrganisationDeletion>;
 	/** Each host's last evacuation (`StoredEvacuation`), by the host's ID. */
 	readonly evacuations: Collection<StoredEvacuation>;
 	/** GitHub Actions runners (`github-runners.ts`): the integrations, the jobs their webhooks told of, and their runners. */
@@ -2035,6 +2061,7 @@ export function createMemoryStore(): ComputeStore {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
+	const idempotency = memoryCollection<StoredIdempotency>();
 	return {
 		users: users.collection,
 		accounts: accounts.collection,
@@ -2067,7 +2094,12 @@ export function createMemoryStore(): ComputeStore {
 		events: events.collection,
 		eventOutbox: eventOutbox.collection,
 		eventWrites: memoryEventWrites(events, eventOutbox, webhooks),
-		idempotency: memoryCollection(),
+		idempotency,
+		async deleteIdempotencyByPrefix(prefix, limit) {
+			const found = (await idempotency.list()).filter((kept) => kept.id.startsWith(prefix)).slice(0, limit);
+			for (const kept of found) await idempotency.delete(kept.id);
+			return found.length;
+		},
 		deviceLogins: memoryCollection(),
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
 		egress: memoryCollection(),
@@ -2079,6 +2111,7 @@ export function createMemoryStore(): ComputeStore {
 		deletions: deletions.collection,
 		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures),
 		departures: departures.collection,
+		organisationDeletions: memoryCollection(),
 		evacuations: memoryCollection(),
 		templates: templates.collection,
 		templateVersions: templateVersions.collection,

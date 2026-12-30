@@ -457,6 +457,13 @@ const WEBHOOKS = "webhooks";
 const likeLiteral = (text: string) => text.replace(/[!%_]/g, (char) => `!${char}`);
 
 /**
+ * The least string after every one that starts with `prefix` (not empty), so SQLite finds them by the primary key: its
+ * `LIKE` ignores case.
+ */
+const afterPrefix = (prefix: string) =>
+	prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+
+/**
  * `EventWrites` in SQL: the event's upsert and its outbox record's together, in one database request. In Postgres that
  * is one statement, the event's upsert a data-modifying `WITH` before the outbox record's, so atomic by itself: a batch
  * there is `BEGIN`, each statement and `COMMIT`, a request each (`postgresPoolDriver`). Elsewhere it is one batch, which
@@ -1266,6 +1273,10 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					AND json_extract(data, '$.updatedAt') < ?
 				LIMIT ?
 			) RETURNING id`;
+	const deleteIdempotencySql = `DELETE FROM compute_api_records WHERE kind = 'idempotency' AND id IN (
+			SELECT id FROM compute_api_records
+			WHERE kind = 'idempotency' AND ${postgres ? "id LIKE ? ESCAPE '!'" : "id >= ? AND id < ?"} LIMIT ?
+		) RETURNING id`;
 	return {
 		persistent: true,
 		users: sqlCollection(driver, "users"),
@@ -1293,6 +1304,10 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		egress,
 		egressWrites: sqlEgressWrites(driver, egress, sandboxes),
 		...(postgres ? {} : { expiry: sqliteExpiryWrites(driver) }),
+		async deleteIdempotencyByPrefix(prefix, limit) {
+			const starts = postgres ? [`${likeLiteral(prefix)}%`] : [prefix, afterPrefix(prefix)];
+			return (await driver.query(deleteIdempotencySql, [...starts, limit])).length;
+		},
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls: sqlCollection(driver, "fileUrls"),
@@ -1433,6 +1448,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		},
 		deletions: sqlCollection(driver, "deletions"),
 		departures: sqlCollection(driver, "departures"),
+		organisationDeletions: sqlCollection(driver, "organisationDeletions"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
 		ownerWrites: sqlOwnerWrites(driver),
