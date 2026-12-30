@@ -1473,7 +1473,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const settleLeaseMs = 2 * (options.callTimeoutMs ?? 120_000) + 60_000;
 	const moveLimits = options.upgradeMoveLimits ?? UPGRADE_MOVE_LIMITS;
 	let joinTokens: ExternalJoinTokens = store;
-	let compute: HostComputeLink | undefined;
+	/** The compute plane, once linked (`useCompute`): it is made after this service, so each use reads it afresh. */
+	const compute: { link?: HostComputeLink } = {};
 	/**
 	 * What this replica placed on each host, each stamped with when, until the host's next report. A report clears it here
 	 * when it comes in on this replica's connection; for a host whose connection another replica holds, a placement
@@ -1536,7 +1537,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		...(options.updateUrl === undefined ? {} : { updateUrl: options.updateUrl }),
 		// Ticks are acknowledged once this gateway's compute plane has taken them (`onUsage`): with none linked, nothing
 		// would be, so the host is told nothing and does as with an older Kantel.
-		...(compute?.recordUsage === undefined ? {} : { usageAcks: true }),
+		...(compute.link?.recordUsage === undefined ? {} : { usageAcks: true }),
 		holdingsDelta: true,
 	});
 	/**
@@ -1544,7 +1545,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 * a compute plane linked that says which pools have sync on.
 	 */
 	const meshable = (host: HostRecord): host is HostRecord & { readonly poolId: string } =>
-		runsMesh(host) && host.poolId !== undefined && compute?.poolSync !== undefined;
+		runsMesh(host) && host.poolId !== undefined && compute.link?.poolSync !== undefined;
 
 	/**
 	 * The host as written with its mesh address in its pool: the one it has there, or a new one none of the pool's other
@@ -1582,7 +1583,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		hosts?: readonly HostRecord[],
 	): Promise<HostWelcomeMesh | undefined> => {
 		if (!meshable(host)) return undefined;
-		if ((await compute?.poolSync?.(host.poolId)) !== true) return undefined;
+		if ((await compute.link?.poolSync?.(host.poolId)) !== true) return undefined;
 		const addressed = await withMeshAddress(host);
 		if (addressed.mesh === undefined || addressed.mesh.poolId !== host.poolId) return undefined;
 		return {
@@ -1600,7 +1601,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		const host = await store.getHost(hostId);
 		if (host === undefined || !meshable(host)) return undefined;
 		const peers =
-			(await compute?.poolSync?.(host.poolId)) === true ? meshPeersAmong(host, await store.listHosts()) : [];
+			(await compute.link?.poolSync?.(host.poolId)) === true ? meshPeersAmong(host, await store.listHosts()) : [];
 		const told = meshTold.get(hostId);
 		if (told !== undefined) meshTold.set(hostId, { ...told, peers: JSON.stringify(peers) });
 		return peers;
@@ -1642,7 +1643,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 */
 	const reconcileMesh = (hostId: string) => {
 		const told = meshTold.get(hostId);
-		if (told === undefined || compute?.poolSync === undefined) return;
+		if (told === undefined || compute.link?.poolSync === undefined) return;
 		const at = clock.now();
 		if (at - (meshCheckedAt.get(hostId) ?? Number.NEGATIVE_INFINITY) < MESH_REFRESH_MS) return;
 		meshCheckedAt.set(hostId, at);
@@ -1691,7 +1692,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 */
 	const reconcileGrantKeys = (hostId: string) => {
 		const told = grantKeysTold.get(hostId);
-		const read = compute?.grantKeys;
+		const read = compute.link?.grantKeys;
 		if (told === undefined || read === undefined) return;
 		const at = clock.now();
 		// A key it was told of begins signing: checked on this heartbeat, with a read of its own, so a host that holds one
@@ -1732,7 +1733,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 * still saying hello has its welcome read again once sent.
 	 */
 	const remeshPool = async (poolId: string | undefined, except?: string) => {
-		if (poolId === undefined || (await compute?.poolSync?.(poolId)) !== true) return;
+		if (poolId === undefined || (await compute.link?.poolSync?.(poolId)) !== true) return;
 		for (const member of await store.listHosts()) {
 			if (member.id === except || member.poolId !== poolId || !runsMesh(member)) continue;
 			hub.remesh(member.id);
@@ -1759,8 +1760,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// hello and its answer.
 	const welcomeFor = (host: HostRecord): HostWelcome | Promise<HostWelcome> => {
 		const base = baseWelcome(host);
-		const images = welcomePart(host, "images", compute?.images);
-		const grantKeys = welcomePart(host, "grant keys", compute?.grantKeys);
+		const images = welcomePart(host, "images", compute.link?.images);
+		const grantKeys = welcomePart(host, "grant keys", compute.link?.grantKeys);
 		// The mesh isn't left out when it can't be read, as the others are: a welcome without it takes the host's mesh down
 		// (`meshFor`).
 		const mesh = meshable(host) ? meshFor(host) : undefined;
@@ -1829,7 +1830,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 * and the host pins them when image patching starts), and their sizes on the disk now, from a host that measures them.
 	 */
 	const readSnapshots = (hostId: string) => {
-		const link = compute;
+		const link = compute.link;
 		const bases = snapshotBasesDue.delete(hostId) && link?.recordBases !== undefined;
 		const at = clock.now();
 		const sizes =
@@ -1879,7 +1880,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const refreshImages = (hostId: string) => {
-		if (compute?.images === undefined) return;
+		if (compute.link?.images === undefined) return;
 		const now = clock.now();
 		const told = imagesToldAt.get(hostId);
 		if (told === undefined) {
@@ -1926,7 +1927,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		};
 	};
 	const recordHoldings = (hostId: string, at: number, capacity: HostCapacity) => {
-		const link = compute;
+		const link = compute.link;
 		const { stickyDisks, holdings: objects, fetches } = capacity;
 		if (
 			link?.recordHoldings === undefined ||
@@ -2071,9 +2072,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			if (exit !== undefined && sandbox !== undefined) {
 				exits.push({ sandboxId: placement.sandboxId, error: exit, healthAt: healthAtOf(sandbox) });
 			}
-			if (watchesHealth && sandbox?.state === "running" && compute?.reportHealth !== undefined) {
+			if (watchesHealth && sandbox?.state === "running" && compute.link?.reportHealth !== undefined) {
 				report(
-					compute.reportHealth(
+					compute.link.reportHealth(
 						hostId,
 						placement.sandboxId,
 						healthOf(sandbox),
@@ -2088,8 +2089,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			}
 			held.delete(placement.sandboxId);
 		}
-		if (bases.length > 0 && compute?.recordBases !== undefined) {
-			report(compute.recordBases(hostId, { sandboxes: bases }));
+		if (bases.length > 0 && compute.link?.recordBases !== undefined) {
+			report(compute.link.recordBases(hostId, { sandboxes: bases }));
 		}
 		// Taken before the host is welcomed, so no call reaches it until they are, after the exits its events here are still
 		// reporting (from its last connection): one landing after a start of its sandbox would put the run that start
@@ -2097,7 +2098,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		// doesn't. One that fails is logged, and the host connects.
 		await Promise.allSettled([...(exitsReporting.get(hostId) ?? [])]);
 		for (const exit of exits) {
-			await compute?.reportExit?.(hostId, exit.sandboxId, exit.error, exit.healthAt).catch((error: unknown) => {
+			await compute.link?.reportExit?.(hostId, exit.sandboxId, exit.error, exit.healthAt).catch((error: unknown) => {
 				const why = error instanceof Error ? error.message : String(error);
 				log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
 			});
@@ -2247,7 +2248,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				if (placement === undefined || placement.hostId !== hostId || placement.fenced !== undefined) return;
 				const base = (sandbox as { base?: unknown }).base;
 				if (typeof base === "string" && base !== "" && sandbox.state !== "deleted") {
-					await compute?.recordBases?.(hostId, {
+					await compute.link?.recordBases?.(hostId, {
 						sandboxes: [{ sandboxId: sandbox.id, base, ...baseAtOf(sandbox as { baseAt?: unknown }) }],
 					});
 				}
@@ -2265,7 +2266,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				await applyReport(sandbox.id, hostId, tier, sandbox, await store.getHost(hostId));
 				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
 				if (sandbox.state === "running") {
-					await compute?.reportHealth?.(
+					await compute.link?.reportHealth?.(
 						hostId,
 						sandbox.id,
 						healthOf(sandbox),
@@ -2276,7 +2277,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				// Its machine ended without Kantel asking (its memory guard, an OOM kill, a crash): the compute plane has it
 				// running until told.
 				const exit = exitOf(sandbox);
-				if (exit !== undefined) await compute?.reportExit?.(hostId, sandbox.id, exit, healthAtOf(sandbox));
+				if (exit !== undefined) await compute.link?.reportExit?.(hostId, sandbox.id, exit, healthAtOf(sandbox));
 			})();
 			if (sandbox.state === "deleted") {
 				const before = deletionsApplying.get(sandbox.id);
@@ -2303,37 +2304,37 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			report(work);
 		},
 		async secrets(hostId, sandboxId) {
-			if (compute === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.secrets(hostId, sandboxId);
+			if (compute.link === undefined) throw new Error("The compute plane isn't linked yet");
+			return compute.link.secrets(hostId, sandboxId);
 		},
 		async env(hostId, sandboxId) {
-			if (compute?.env === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.env(hostId, sandboxId);
+			if (compute.link?.env === undefined) throw new Error("The compute plane isn't linked yet");
+			return compute.link.env(hostId, sandboxId);
 		},
 		async signing(hostId, sandboxId) {
-			if (compute?.signing === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.signing(hostId, sandboxId);
+			if (compute.link?.signing === undefined) throw new Error("The compute plane isn't linked yet");
+			return compute.link.signing(hostId, sandboxId);
 		},
 		onEgress(hostId, records) {
-			if (compute !== undefined) report(compute.recordEgress(hostId, records));
+			if (compute.link !== undefined) report(compute.link.recordEgress(hostId, records));
 		},
 		onSigning(hostId, records) {
-			if (compute?.recordSigning !== undefined) report(compute.recordSigning(hostId, records));
+			if (compute.link?.recordSigning !== undefined) report(compute.link.recordSigning(hostId, records));
 		},
 		async bucketSource(hostId, sandboxId, bucketSourceId) {
-			if (compute?.bucketSource === undefined) throw new Error("The compute plane keeps no bucket sources here");
-			return compute.bucketSource(hostId, sandboxId, bucketSourceId);
+			if (compute.link?.bucketSource === undefined) throw new Error("The compute plane keeps no bucket sources here");
+			return compute.link.bucketSource(hostId, sandboxId, bucketSourceId);
 		},
 		async diskLocate(hostId, params) {
 			// A move's export: where it is the registry knows, not the catalogue.
 			if (params.kind === "sandbox" || params.kind === SANDBOX_MEMORY_KIND) return locateMove(hostId, params);
-			if (compute?.locateDisk === undefined) {
+			if (compute.link?.locateDisk === undefined) {
 				throw new KantelError("not_supported", "The compute plane keeps no disk catalogue here");
 			}
-			return compute.locateDisk(hostId, params);
+			return compute.link.locateDisk(hostId, params);
 		},
 		onMounts(hostId, sandboxId, mounts, mountsAt) {
-			const link = compute;
+			const link = compute.link;
 			if (link?.reportMounts === undefined) return;
 			// Only for a sandbox placed on this host, by its placement record, which is written before the host is asked
 			// to boot it: a report can come before the compute plane has recorded the boot's host (a first create's, or a
@@ -2346,7 +2347,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			);
 		},
 		onUsage(hostId, reported): Promise<void> | undefined {
-			if (compute?.recordUsage === undefined && cluster === undefined) return undefined;
+			if (compute.link?.recordUsage === undefined && cluster === undefined) return undefined;
 			const parsed = parseHostUsage(reported);
 			if (!parsed.ok) {
 				// A tick comes every few seconds: say so once an hour per host, not every time.
@@ -2360,7 +2361,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			// Taken here, by the replica holding the host's connection, which exports it: what the hub acknowledges once
 			// it resolves. Passing it on to the other replicas is for their graphs, and isn't waited for; it goes once the
 			// tick is taken here (in the order taken), so a replica that has a tick passed on has it from one that took it.
-			const taken = compute?.recordUsage?.(hostId, parsed.value);
+			const taken = compute.link?.recordUsage?.(hostId, parsed.value);
 			if (taken === undefined) {
 				cluster?.shareUsage(hostId, parsed.value);
 				return undefined;
@@ -2398,8 +2399,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			);
 			// When the control plane itself is stopping (`close()`), hosts were closed by us, not lost: don't stamp them gone
 			// so they keep their reconnect grace after the restart.
-			if (!closing.signal.aborted && compute?.hostConnection !== undefined) {
-				report(compute.hostConnection(hostId, false));
+			if (!closing.signal.aborted && compute.link?.hostConnection !== undefined) {
+				report(compute.link.hostConnection(hostId, false));
 			}
 		},
 		async onFence(hostId, call) {
@@ -2414,7 +2415,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			// A fence written after `onFence` read them, while this connection wasn't yet connected: done now.
 			fencesCheckedAt.set(hostId, clock.now());
 			report(fenceConnected(hostId));
-			if (compute?.hostConnection !== undefined) report(compute.hostConnection(hostId, true));
+			if (compute.link?.hostConnection !== undefined) report(compute.link.hostConnection(hostId, true));
 		},
 		...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
 		...(options.heartbeatDeadlineMs === undefined ? {} : { heartbeatDeadlineMs: options.heartbeatDeadlineMs }),
@@ -2471,7 +2472,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				};
 	// A host another replica gained or lost: this one's answer for it changed only now, perhaps after a console here read
 	// its sandboxes on the word of the replica that held it, so it's said again from here.
-	cluster?.onRemoteChange((hostId) => compute?.hostConnection?.(hostId, hub.connected(hostId)));
+	cluster?.onRemoteChange((hostId) => compute.link?.hostConnection?.(hostId, hub.connected(hostId)));
 
 	// Read the latest release now, so the first list after a start has it rather than starting the read itself.
 	options.releases?.known();
@@ -3068,9 +3069,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		const placed = await store.placementsOnHosts(hosts.map((host) => host.id));
 		// Each pool's vCPU cap, read once for its hosts.
 		const settings = new Map<string, PoolPlacement | undefined>();
-		if (tier === "microvm" && compute?.poolPlacement !== undefined) {
+		if (tier === "microvm" && compute.link?.poolPlacement !== undefined) {
 			for (const poolId of new Set(hosts.flatMap((host) => (host.poolId === undefined ? [] : [host.poolId])))) {
-				settings.set(poolId, await compute.poolPlacement(poolId));
+				settings.set(poolId, await compute.link.poolPlacement(poolId));
 			}
 		}
 		const candidates: Candidate[] = await Promise.all(
@@ -3596,7 +3597,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			// A late copy of a deleted sandbox (`orphan`) is only deleted: its sandbox wasn't lost.
 			if (
 				placement.orphan !== true &&
-				(await compute?.sandboxLost?.(hostId, placement.sandboxId, placement.attempt)) === false
+				(await compute.link?.sandboxLost?.(hostId, placement.sandboxId, placement.attempt)) === false
 			) {
 				deferred += 1;
 				continue;
@@ -3823,7 +3824,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					: `The sandbox's host ${sourceHost.name} can't move sandboxes; upgrade its kantel-host`,
 			);
 		}
-		if (!meshed(sourceHost) || !(await (compute?.poolSync?.(sourceHost.poolId ?? "") ?? false))) {
+		if (!meshed(sourceHost) || !(await (compute.link?.poolSync?.(sourceHost.poolId ?? "") ?? false))) {
 			throw new KantelError(
 				"not_supported",
 				"The sandbox's host isn't in its pool's mesh: turn the pool's sync on to move sandboxes between its hosts",
@@ -3932,11 +3933,11 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		if (address === undefined) {
 			throw new KantelError("unavailable", "The sandbox's host has no address in its pool's mesh");
 		}
-		if (compute?.grantFetch === undefined) {
+		if (compute.link?.grantFetch === undefined) {
 			throw new KantelError("not_supported", "The compute plane signs no fetch grants here");
 		}
 		if (placement.owner === undefined) throw new KantelError("invalid", "The sandbox has no account");
-		const grant = await compute.grantFetch({
+		const grant = await compute.link.grantFetch({
 			kind: memory ? SANDBOX_MEMORY_KIND : "sandbox",
 			objectId: placement.sandboxId,
 			version,
@@ -4073,13 +4074,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			joinTokens = tokens;
 		},
 		useCompute(link) {
-			compute = link;
+			compute.link = link;
 		},
 		async recordSharedUsage(hostId, usage) {
-			if (compute?.recordUsage === undefined) return;
+			if (compute.link?.recordUsage === undefined) return;
 			const parsed = parseHostUsage(usage);
 			if (!parsed.ok) throw new KantelError("invalid", `The usage tick isn't valid: ${parsed.reason}`);
-			await compute.recordUsage(hostId, parsed.value, { shared: true });
+			await compute.link.recordUsage(hostId, parsed.value, { shared: true });
 		},
 		async register(input) {
 			if (typeof input.token !== "string" || !input.token.startsWith(JOIN_TOKEN_PREFIX)) {
@@ -4120,8 +4121,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			return { hostId, credential };
 		},
 		async bundle(hostId, sandboxId, digest) {
-			if (compute?.bundle === undefined) throw new KantelError("unavailable", "This gateway keeps no bundles");
-			return compute.bundle(hostId, sandboxId, digest);
+			if (compute.link?.bundle === undefined) throw new KantelError("unavailable", "This gateway keeps no bundles");
+			return compute.link.bundle(hostId, sandboxId, digest);
 		},
 		async authenticate(credential) {
 			if (!credential.startsWith(HOST_CREDENTIAL_PREFIX)) return undefined;
@@ -4253,7 +4254,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			}
 		},
 		async poolChanged(poolId) {
-			if (compute?.poolSync === undefined) return;
+			if (compute.link?.poolSync === undefined) return;
 			for (const member of await store.listHosts()) {
 				if (member.poolId !== poolId || !runsMesh(member)) continue;
 				// Its peers (none with sync off), then its welcome, which brings its mesh up with them or takes it down. Asked
@@ -5425,7 +5426,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				const placement = await placementOf(sandboxId);
 				// Every relayed stream is someone using the sandbox: its opening, and its bytes either way, count toward its
 				// idle stop. An open stream that carries nothing (an SSH session left alone) doesn't.
-				const used = () => compute?.activity?.(sandboxId);
+				const used = () => compute.link?.activity?.(sandboxId);
 				let stream: PortStream;
 				try {
 					stream = await hub.openPort(placement.hostId, sandboxId, port, {
