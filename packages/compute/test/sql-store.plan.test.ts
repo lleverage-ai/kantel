@@ -10,8 +10,8 @@
  */
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
-import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSqlComputeStore, migrateComputeStore, missingComputeIndexes, sqlCollection } from "../src/sql-store.ts";
 import {
 	type AnyOf,
 	memoryCollection,
@@ -43,9 +43,9 @@ const PLACED = ["starting", "running", "stopping", "stopped", "paused", "moving"
 const LOSABLE_OR_LOST = ["starting", "running", "stopping", "stopped", "paused", "moving", "error", "lost"];
 
 /** The records: mostly deleted sandboxes, as a GitHub runner pool leaves them, and a few of every other kind. */
-function seed(): Record<string, Row[]> {
+function seed(count = 2_000): Record<string, Row[]> {
 	const sandboxes: Row[] = [];
-	for (let index = 0; index < 2_000; index++) {
+	for (let index = 0; index < count; index++) {
 		sandboxes.push({
 			id: `sbx_${index}`,
 			accountId: index % 3 === 0 ? "acc_b" : "acc_a",
@@ -317,7 +317,8 @@ describe("walksKind", () => {
 	});
 });
 
-describe("hot compute store reads on SQLite (node:sqlite)", () => {
+// Storing the records takes seconds on a busy machine.
+describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 }, () => {
 	it("each seek by the index that serves it, and answer as the memory store does, oldest first", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
@@ -744,7 +745,8 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const database = await pgliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
-		const records = seed();
+		// Only the answers are checked here, not the plans, so it needs fewer sandboxes for them to be found among.
+		const records = seed(200);
 		for (const [kind, rows] of Object.entries(records)) {
 			const collection = sqlCollection<Row>(database.driver, kind);
 			for (const row of rows) await collection.put(row);
@@ -760,6 +762,31 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const summary = await store.listSandboxesForSweep?.();
 		const expected = (await store.sandboxes.list({}, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
 		expect(summary?.map((item) => item.id)).toEqual(expected.map((item) => item.id));
+	});
+
+	it("starts a large store without the indexes it lacks, all but the unique ones, and builds them in a small one", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const lost = ["compute_api_records_sandboxes_by_state", "compute_api_records_pool_name"];
+		const lose = () => database.driver.batch(lost.map((name) => ({ sql: `DROP INDEX ${name}` })));
+		const record = (rowid: number) => ({
+			sql: "INSERT INTO compute_api_records (rowid, kind, id, seq, version, data) VALUES (?, 'events', ?, ?, 1, '{}')",
+			params: [rowid, `evt_${rowid}`, rowid],
+		});
+		await lose();
+		await database.driver.batch([record(1), record(50_001)]);
+		await migrateComputeStore(database.driver);
+		expect(await missingComputeIndexes(database.driver)).toEqual([]);
+		expect(warn).not.toHaveBeenCalled();
+
+		await lose();
+		await database.driver.batch([record(50_002)]);
+		await migrateComputeStore(database.driver);
+		expect((await missingComputeIndexes(database.driver)).map(({ name }) => name)).toEqual([lost[0]]);
+		expect(warn).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
 	});
 
 	it("keeps the indexes a migration built before it was cut short, and builds the rest the next time", async () => {

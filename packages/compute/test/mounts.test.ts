@@ -341,10 +341,11 @@ describe("a tar's check", () => {
 	it("checks many links in time linear in the archive", () => {
 		const entries: TarEntry[] = [{ name: "inside/", type: "5" }];
 		for (let index = 0; index < 20_000; index++) entries.push({ name: `l${index}`, type: "2", link: "inside" });
-		const started = performance.now();
+		const started = process.cpuUsage();
 		expect(check(entries).symlinks).toBe(20_000);
-		// A scan of every earlier link each time would be 200 million comparisons.
-		expect(performance.now() - started).toBeLessThan(5_000);
+		// A scan of every earlier link each time would be 200 million comparisons. In CPU time, which waiting for a turn
+		// on a busy machine doesn't add to.
+		expect(process.cpuUsage(started).user / 1_000).toBeLessThan(5_000);
 	});
 
 	it("refuses links whose paths would come to too many nodes, however short their names", () => {

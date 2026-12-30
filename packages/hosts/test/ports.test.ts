@@ -517,6 +517,34 @@ describe("HTTP over a port's stream", () => {
 		return proxyHttp((sink) => port.openPort("sbx_1", 3000, sink), request, { host: "p.test" });
 	};
 
+	it("tells the host what its reader has taken, and no more, so a slow client holds the sandbox back", async () => {
+		const acks: number[] = [];
+		let sink: PortSink | undefined;
+		const head = "HTTP/1.1 200 OK\r\n\r\n";
+		const piece = 512 * 1024;
+		const answered = proxyHttp(
+			async (given) => {
+				sink = given;
+				return {
+					stream: 1,
+					write: () => given.data(encoder.encode(head)),
+					close: () => undefined,
+					ack: (taken) => acks.push(taken),
+				};
+			},
+			new Request("http://port.test/"),
+			{ host: "port.test" },
+		);
+		const reader = (await answered).body?.getReader();
+		expect(sink?.acks).toBe(true);
+		for (let n = 0; n < 8; n += 1) sink?.data(new Uint8Array(piece));
+		// Nobody has read any of it: what arrived once there was a mebibyte waiting isn't said to be taken.
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(acks.at(-1) ?? 0).toBeLessThanOrEqual(2 * piece);
+		for (let n = 0; n < 8; n += 1) await reader?.read();
+		await expect.poll(() => acks.at(-1)).toBe(head.length + 8 * piece);
+	});
+
 	it("reads a chunked body, skips a 100 Continue, and drops hop-by-hop headers", async () => {
 		const answer = await send(
 			"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\nX-App: 1\r\n\r\n" +
