@@ -148,8 +148,8 @@ export interface StackCompute {
 	 */
 	servePort(request: Request): Promise<Response>;
 	/**
-	 * Runs the compute sweep on the stack object's alarm (`stack-object.ts`), waits for any stops it started, drains
-	 * queued webhooks and answers when the next sweep pass is due (`nextSweepAt`), or undefined with none.
+	 * Runs the compute sweep on the stack object's alarm (`stack-object.ts`), waits for the stops it started (not with
+	 * account hosts on, whose timers see to what follows), drains queued webhooks and answers when the next sweep pass is due (`nextSweepAt`), or undefined with none.
 	 */
 	alarm(): Promise<number | undefined>;
 	close(): Promise<void>;
@@ -706,7 +706,10 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			return answer;
 		},
 		async alarm() {
-			await api.service.sweep({ waitStops: true });
+			// With account hosts on, a connected host keeps the object up and its timer sends what a stop queues, so the alarm
+			// doesn't wait for one: alarms run one at a time, and a host slow to stop a sandbox would hold up the CI runners'
+			// passes and account deletions, which run on it too.
+			await api.service.sweep({ waitStops: own === undefined });
 			await api.dispatcher.drain().catch(() => undefined);
 			return api.service.nextSweepAt();
 		},
