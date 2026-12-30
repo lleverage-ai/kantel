@@ -18,6 +18,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
+import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	type Collection,
@@ -138,9 +139,12 @@ function hasUncastableJsonChar(value: string): boolean {
  * `\u0000` (`22P05`) or lone UTF-16 surrogates (`22P02`) replaces only those invalid escape sequences with U+FFFD so
  * clean metadata fields (`accountId`, `sandboxId`, `state`, timestamps) stay indexed and queryable while the raw
  * `data` TEXT column stays untouched. Falls back to NULL if `raw` is not JSON at all, so writes never fail.
+ *
+ * Not for parallel plans: catching an error starts a subtransaction, which Postgres before 17 refuses in one, so a
+ * query it chose such a plan for would fail.
  */
 const POSTGRES_SAFE_JSONB_FN = String.raw`CREATE OR REPLACE FUNCTION compute_api_jsonb(raw text) RETURNS jsonb
-LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL UNSAFE AS $$
 BEGIN
 	RETURN raw::jsonb;
 EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
@@ -296,29 +300,11 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 	];
 }
 
-/** Whether `error` is Postgres saying `CONCURRENTLY` cannot run inside a transaction block (`25001`). */
-function isInTransactionBlock(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const { code, cause } = error as { code?: unknown; cause?: unknown };
-	return code === "25001" || (cause !== undefined && cause !== error && isInTransactionBlock(cause));
-}
-
-/** Whether `error` is Postgres saying another concurrent replica just created the same index (`42P07` or `23505`). */
-function isConcurrentIndexRace(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const { code, cause } = error as { code?: unknown; cause?: unknown };
-	return (
-		code === "42P07" || code === "23505" || (cause !== undefined && cause !== error && isConcurrentIndexRace(cause))
-	);
-}
-
 /**
  * Creates the store's table and indexes where they are missing, then drops replaced ones.
  *
- * On Postgres, table/sequence/function DDL runs in one short advisory-locked batch, then each missing index is built
- * `CONCURRENTLY` outside a transaction so an existing large table is never write-locked (invalid indexes left by an
- * aborted build are dropped first, and concurrent startup races ignore duplicate-index errors). If a caller already
- * holds a transaction (`25001`), index DDL falls back to non-concurrent statements.
+ * On Postgres the table, sequence and function are made in one short batch under a lock, then the indexes without
+ * locking out writes, one gateway at a time (`migratePostgresIndexes`, which says what it asks of `driver`).
  *
  * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
  * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
@@ -333,50 +319,8 @@ export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const base = statements.filter(({ sql }) => createIndexOf(sql) === undefined && dropIndexOf(sql) === undefined);
 	if (driver.dialect === "postgres") {
 		await driver.batch([{ sql: MIGRATE_LOCK }, ...base]);
-		const existing = new Map<string, boolean>(
-			(
-				await driver.query<{ name: string; valid: boolean }>(
-					`SELECT c.relname AS name, i.indisvalid AS valid
-					FROM pg_index i
-					JOIN pg_class c ON c.oid = i.indexrelid
-					JOIN pg_class t ON t.oid = i.indrelid
-					JOIN pg_namespace n ON n.oid = c.relnamespace
-					WHERE t.relname = 'compute_api_records' AND n.nspname = current_schema()`,
-				)
-			).map(({ name, valid }) => [name, valid === true]),
-		);
-		const runConcurrent = async (concurrentSql: string, fallbackSql: string) => {
-			try {
-				await driver.query(concurrentSql);
-			} catch (error) {
-				if (isInTransactionBlock(error)) {
-					await driver.query(fallbackSql);
-					return;
-				}
-				if (isConcurrentIndexRace(error)) return;
-				throw error;
-			}
-		};
-		for (const statement of statements) {
-			const name = createIndexOf(statement.sql);
-			if (name === undefined) continue;
-			const valid = existing.get(name);
-			if (valid === true) continue;
-			if (valid === false) {
-				await runConcurrent(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`, `DROP INDEX IF EXISTS ${name}`);
-			}
-			const concurrentSql = statement.sql.replace(
-				/^CREATE (UNIQUE )?INDEX IF NOT EXISTS /,
-				(_, unique: string | undefined) => `CREATE ${unique ?? ""}INDEX CONCURRENTLY IF NOT EXISTS `,
-			);
-			await runConcurrent(concurrentSql, statement.sql);
-		}
-		for (const statement of statements) {
-			const name = dropIndexOf(statement.sql);
-			if (name === undefined || !existing.has(name)) continue;
-			await runConcurrent(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`, statement.sql);
-		}
-		return;
+		const indexes = statements.map(({ sql }) => sql).filter(isIndexStatement);
+		return migratePostgresIndexes(driver, ["compute_api_records"], indexes);
 	}
 	await driver.batch(base);
 	const built = new Set(
