@@ -4,8 +4,9 @@ import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostComputeLink } from "../src/compute-link.ts";
 import type { HostGrantKey } from "../src/protocol.ts";
-import { createHostsService, GRANT_KEYS_REFRESH_MS } from "../src/service.ts";
+import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
+import { GRANT_KEYS_REFRESH_MS } from "../src/welcomes.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const closers: (() => void)[] = [];

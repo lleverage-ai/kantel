@@ -10,9 +10,10 @@ import { parseHostFacts } from "../src/facts.ts";
 import { formatIPv6, meshAddressCandidate, meshAddressFor, meshPrefix } from "../src/mesh.ts";
 import { HOST_FEATURES, type HostMeshFacts, type HostMeshPeer, type HostWelcome } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
-import { createHostsService, MESH_REFRESH_MS } from "../src/service.ts";
+import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { MESH_REFRESH_MS } from "../src/welcomes.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {

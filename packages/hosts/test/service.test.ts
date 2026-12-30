@@ -8,8 +8,9 @@ import { SNAPSHOT_SIZES_REFRESH_MS } from "../src/host-snapshots.ts";
 import { createHostsApi } from "../src/http.ts";
 import { HostCallError } from "../src/hub.ts";
 import { HOST_CLOSE_REPLACED, HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
-import { createHostsService, type HostsService, IMAGES_REFRESH_MS } from "../src/service.ts";
+import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
+import { IMAGES_REFRESH_MS } from "../src/welcomes.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const services: HostsService[] = [];
