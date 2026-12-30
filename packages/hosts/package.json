@@ -19,6 +19,7 @@
 		"./tunnel": "./src/tunnel.ts",
 		"./http": "./src/http.ts",
 		"./hub": "./src/hub.ts",
+		"./fair-budget": "./src/fair-budget.ts",
 		"./protocol": "./src/protocol.ts",
 		"./scheduler": "./src/scheduler.ts",
 		"./service": "./src/service.ts",

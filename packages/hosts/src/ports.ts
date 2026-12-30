@@ -127,7 +127,14 @@ export interface PortRouter {
 	 */
 	forget(sandboxId: string, keep?: readonly number[]): Promise<void>;
 	/** The answer for a request to a port's name; undefined when the request isn't for one. */
-	fetch(request: Request, client?: { readonly address?: string }): Promise<Response | undefined>;
+	fetch(
+		request: Request,
+		client?: {
+			readonly address?: string;
+			/** Told whose port it is once the request is let in, before its body is read. */
+			readonly admitted?: (sandboxId: string) => void;
+		},
+	): Promise<Response | undefined>;
 	/**
 	 * For a WebSocket upgrade: undefined when it isn't for a port's name. `from` is what the request says about where it
 	 * comes from: the cookie counts only from this port's name or another port of the same sandbox.
@@ -340,6 +347,7 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 					});
 				}
 			}
+			client?.admitted?.(exposure.sandboxId);
 			const forwarded: Record<string, string> = { "x-forwarded-proto": scheme, "x-forwarded-host": url.host };
 			if (client?.address !== undefined) forwarded["x-forwarded-for"] = client.address;
 			try {

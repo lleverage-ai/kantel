@@ -6,12 +6,15 @@
  *
  * - **Uploads.** The router's proxy reads a request's whole body before sending it on (`proxyHttp`), so a body is at
  *   most `PORT_BODY_LIMIT` (413 past it, declared or counted), and at most `PORT_UPLOADS` are read at once (503, with
- *   `Retry-After`, past that). A body is read only once the router has let the request in, and its place is held until
+ *   `Retry-After`, past that or past its account's part of them). A body is read only once the router has let the request in, and its place is held until
  *   its reading has ended and the proxy has sent it or given up (a timed-out proxy cancels it and sends nothing).
  * - **Answers.** Host frames arrive as fast as the sandbox sends them, with no backpressure to the host, and the proxy
  *   queues them for the client. They are taken off that queue as they come and held here, counted: once a client has
- *   fallen `PORT_ANSWER_QUEUE_LIMIT` bytes behind, or all answers together `PORT_ANSWER_QUEUE_BUDGET`, that answer is
- *   cut off (its host stream closed), rather than the object running out of memory.
+ *   fallen `PORT_ANSWER_QUEUE_LIMIT` bytes behind, or there is no more room in what all answers may hold together
+ *   (`PORT_ANSWER_QUEUE_BUDGET`) or in its account's part, that answer is cut off (its host stream closed), rather than
+ *   the object running out of memory.
+ * - **Accounts.** Uploads' places and answers' room are shared fairly between the accounts whose sandboxes they are to
+ *   (`@kantel/hosts/fair-budget`), so one account's ports leave some for everyone else's.
  * - **Encoding.** The answer's body is the sandbox's bytes as sent, compressed or not, so it leaves with
  *   `encodeBody: "manual"` when it names a `Content-Encoding`: Workers would otherwise compress it again.
  * - **WebSockets** (a dev server's hot reload) are the stack object's, which passes them through with account hosts on
@@ -19,6 +22,7 @@
  *
  * Portable (no `cloudflare:workers`), so the tests run it in Node.
  */
+import { type BudgetShare, createFairBudget } from "@kantel/hosts/fair-budget";
 import { PortHttpError } from "@kantel/hosts/port-http";
 import type { PortRouter } from "@kantel/hosts/ports";
 
@@ -44,29 +48,19 @@ const text = (status: number, body: string, headers: Record<string, string> = {}
 		headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...headers },
 	});
 
-/** Answers requests on port names with `ports` (undefined while account hosts are off: every name is a 404). */
+/**
+ * Answers requests on port names with `ports` (undefined while account hosts are off: every name is a 404). `accountOf`
+ * says which account a sandbox is, for its part of what they share.
+ */
 export function createPortServing(
 	ports: PortRouter | undefined,
+	accountOf: (sandboxId: string) => Promise<string>,
 	limits: PortServingLimits = {},
 ): (request: Request) => Promise<Response> {
 	const bodyLimit = limits.bodyLimit ?? PORT_BODY_LIMIT;
-	const maxUploads = limits.uploads ?? PORT_UPLOADS;
-	const queue = {
-		limit: limits.answerQueueLimit ?? PORT_ANSWER_QUEUE_LIMIT,
-		budget: limits.answerQueueBudget ?? PORT_ANSWER_QUEUE_BUDGET,
-		queued: 0,
-	};
-	const slots = {
-		taken: 0,
-		take: () => {
-			if (slots.taken >= maxUploads) return false;
-			slots.taken += 1;
-			return true;
-		},
-		release: () => {
-			slots.taken -= 1;
-		},
-	};
+	const answerLimit = limits.answerQueueLimit ?? PORT_ANSWER_QUEUE_LIMIT;
+	const uploads = createFairBudget(limits.uploads ?? PORT_UPLOADS);
+	const answers = createFairBudget(limits.answerQueueBudget ?? PORT_ANSWER_QUEUE_BUDGET);
 
 	return async (request) => {
 		if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -81,10 +75,17 @@ export function createPortServing(
 			}
 		}
 		const address = request.headers.get("cf-connecting-ip");
-		const body = upload ? gatedBody(request, bodyLimit, slots) : undefined;
+		let sandboxId: string | undefined;
+		const account = () => (sandboxId === undefined ? Promise.resolve("") : accountOf(sandboxId));
+		const body = upload ? gatedBody(request, bodyLimit, async () => uploads.share(await account())) : undefined;
 		let answer: Response | undefined;
 		try {
-			answer = await ports.fetch(body?.request ?? request, address === null ? undefined : { address });
+			answer = await ports.fetch(body?.request ?? request, {
+				...(address === null ? {} : { address }),
+				admitted: (id) => {
+					sandboxId = id;
+				},
+			});
 		} finally {
 			// Answered or given up on: a body still unread is cancelled, and its place is free once its reading has ended.
 			body?.settled();
@@ -101,32 +102,33 @@ export function createPortServing(
 			headers: answer.headers,
 			...(encoded ? { encodeBody: "manual" } : {}),
 		};
-		return new Response(answer.body === null ? null : boundedQueue(answer.body, queue), init);
+		if (answer.body === null) return new Response(null, init);
+		return new Response(boundedQueue(answer.body, answerLimit, answers.share(await account())), init);
 	};
 }
 
 /**
  * The request with a body read only as the router's proxy asks for it, so nothing is read for a request the router
- * refuses first (a name nobody exposed, a wrong token). Its first read takes one of `slots` (refused, with a 503, when
- * none is free), every read is counted against `limit` (past it, a 413), and the place is held until both the body's
+ * refuses first (a name nobody exposed, a wrong token). Its first read takes a place from its account's `places`
+ * (refused, with a 503, when there is none for it), every read is counted against `limit` (past it, a 413), and the place is held until both the body's
  * reading has ended (read to the end, failed, or cancelled) and the request is `settled`: the proxy holds what it
  * read until it has sent it or given up. `settled` cancels a body still unread.
  */
 function gatedBody(
 	request: Request,
 	limit: number,
-	slots: { take(): boolean; release(): void },
+	places: () => Promise<BudgetShare>,
 ): { request: Request; settled(): void; refused(): boolean } {
 	const source = (request.body as ReadableStream<Uint8Array>).getReader();
 	let size = 0;
-	let holding = false;
+	let place: BudgetShare | undefined;
 	let refused = false;
 	let read = false;
 	let answered = false;
 	const release = () => {
-		if (holding && read && answered) {
-			holding = false;
-			slots.release();
+		if (read && answered) {
+			place?.give(1);
+			place = undefined;
 		}
 	};
 	const ended = (cancel: boolean) => {
@@ -138,13 +140,16 @@ function gatedBody(
 	const body = new ReadableStream<Uint8Array>(
 		{
 			async pull(controller) {
-				if (!holding) {
-					if (!slots.take()) {
+				if (place === undefined) {
+					const mine = await places();
+					// Cancelled while it asked.
+					if (read) return;
+					if (!mine.take(1)) {
 						refused = true;
 						ended(true);
 						return controller.error(new PortHttpError(503, "Too many uploads to exposed ports at once"));
 					}
-					holding = true;
+					place = mine;
 				}
 				let chunk: ReadableStreamReadResult<Uint8Array>;
 				try {
@@ -195,13 +200,10 @@ function gatedBody(
 
 /**
  * `body` read as fast as it comes, and handed on as the client asks: what the client hasn't taken yet is counted against
- * the answer's `limit` and everyone's `budget`, and past either the answer is cut off (`body` cancelled, which closes
- * its host stream) and the client's stream errors.
+ * the answer's `limit` and its account's part of what all may hold (`share`), and past either the answer is cut off
+ * (`body` cancelled, which closes its host stream) and the client's stream errors.
  */
-function boundedQueue(
-	body: ReadableStream<Uint8Array>,
-	shared: { readonly limit: number; readonly budget: number; queued: number },
-): ReadableStream<Uint8Array> {
+function boundedQueue(body: ReadableStream<Uint8Array>, limit: number, share: BudgetShare): ReadableStream<Uint8Array> {
 	const reader = body.getReader();
 	const held: Uint8Array[] = [];
 	let queued = 0;
@@ -214,7 +216,7 @@ function boundedQueue(
 		waiting?.();
 	};
 	const release = () => {
-		shared.queued -= queued;
+		share.give(queued);
 		queued = 0;
 		held.length = 0;
 	};
@@ -230,12 +232,14 @@ function boundedQueue(
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (done || failure !== undefined) break;
-				held.push(value);
-				queued += value.byteLength;
-				shared.queued += value.byteLength;
-				if (queued > shared.limit || shared.queued > shared.budget) {
+				if (queued + value.byteLength > limit) {
 					return fail(new Error("The client fell too far behind the sandbox's answer"));
 				}
+				if (!share.take(value.byteLength)) {
+					return fail(new Error("Too much is on its way to clients of exposed ports at once: try again shortly"));
+				}
+				held.push(value);
+				queued += value.byteLength;
 				nudge();
 			}
 		} catch (error) {
@@ -256,7 +260,7 @@ function boundedQueue(
 				const chunk = held.shift();
 				if (chunk === undefined) return controller.close();
 				queued -= chunk.byteLength;
-				shared.queued -= chunk.byteLength;
+				share.give(chunk.byteLength);
 				controller.enqueue(chunk);
 			},
 			cancel() {

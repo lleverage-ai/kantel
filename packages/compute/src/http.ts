@@ -20,7 +20,7 @@ import {
 } from "@kantel/api";
 import { isKantelError } from "@kantel/contracts";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
-import { createDutyTimer, type DutySchedule, type DutyTimer } from "./due.ts";
+import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due.ts";
 import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
@@ -188,6 +188,12 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	});
 	service = created;
 	dutyTimer?.start();
+	// No write wakes the deployment for what was stored before it started.
+	if (secrets.dueAt() !== NEVER) {
+		Promise.resolve()
+			.then(() => wakeAt?.(now()))
+			.catch((error: unknown) => console.error("kantel: could not schedule sealing stored secrets", error));
+	}
 	const publicIds = new Set<string>(Object.keys(publicComputeRoutes));
 	const signedInRoutes = Object.fromEntries(
 		Object.entries(computeRoutes).filter(([id]) => !publicIds.has(id)),
