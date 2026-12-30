@@ -4,11 +4,14 @@
  * `sql-store.ts`) keeps them in SQL, so a gateway keeps them across restarts and its replicas share them, and the
  * service doesn't change. Records are copied in and out, so a caller changes one only by putting it back.
  *
- * No secret is kept in the clear except a webhook's signing secret, which signing needs, and an approved device
- * sign-in's key secret until the device collects it (at most 15 minutes): API keys, invite codes, device codes and
- * host join tokens are kept as the SHA-256 hex of the secret, and header values (the proxy's upstream, the telemetry
- * endpoint's) are kept but never answered. An environment's protected variable values and secret files are kept sealed
- * (AES-256-GCM, `secrets.ts`), and opened only to send them to a sandbox's host.
+ * API keys, invite codes, device codes and host join tokens are kept as the SHA-256 hex of the secret. What has to be
+ * read again is kept sealed (AES-256-GCM, `secrets.ts`) and opened only to use it: an environment's protected variable
+ * values and secret files, to send them to a sandbox's host; and webhooks' signing secrets and the header values of
+ * telemetry exports and proxies' upstreams, to send with them (`stored-secrets.ts`). Those last three are in the clear
+ * on a deployment without a secrets key, and until it turns their sealing on (`KANTEL_SEAL_STORED_SECRETS`).
+ *
+ * Kept in the clear besides: an approved device sign-in's key secret, until the device collects it (at most 15 minutes).
+ * No secret kept is ever answered again, but that one.
  */
 
 import type { computeSchema } from "@kantel/api";
@@ -623,8 +626,13 @@ export type StoredPersonalToken = computeSchema.PersonalToken & {
 };
 
 export type StoredWebhook = computeSchema.Webhook & {
-	/** `whsec_…`: kept, as signing needs it; never answered after it is made. */
-	readonly secret: string;
+	/**
+	 * `whsec_…`, in the clear: as versions before sealing wrote it, and as a deployment that doesn't seal it does. Read and
+	 * written through `StoredSecrets.webhook`; never answered after it is made.
+	 */
+	readonly secret?: string;
+	/** The same, sealed at `sealedAt("webhooks", id, "secret")`. `secret` wins where a record has both. */
+	readonly sealedSecret?: SealedValue;
 	/** Deliveries in a row that failed every attempt; the webhook is disabled at `DISABLE_AFTER_FAILURES`. */
 	readonly consecutiveFailures: number;
 };
@@ -646,15 +654,19 @@ export type StoredDelivery = computeSchema.WebhookDelivery & {
 /** An account's telemetry export; its ID is the account's. */
 export type StoredTelemetry = computeSchema.TelemetryExport & {
 	readonly id: string;
-	/** Never answered. */
+	/** In the clear, or empty when they are sealed. Read and written through `StoredSecrets.telemetry`; never answered. */
 	readonly headers: { readonly [name: string]: string };
+	/** The headers' JSON, sealed at `sealedAt("telemetry", id, "headers")`; their names are in `headerNames`. */
+	readonly sealedHeaders?: SealedValue;
 };
 
 /** An account's proxy settings; its ID is the account's. */
 export type StoredProxy = computeSchema.ProxySettings & {
 	readonly id: string;
-	/** The upstream's header values. Never answered. */
+	/** The upstream's headers, as `StoredTelemetry.headers`. Through `StoredSecrets.upstream`; never answered. */
 	readonly upstreamHeaders?: { readonly [name: string]: string };
+	/** The same, sealed at `sealedAt("proxies", id, "upstreamHeaders")`; their names are in `upstream.headerNames`. */
+	readonly sealedUpstreamHeaders?: SealedValue;
 };
 
 /** An environment's variable: a plain one's value, or a protected one's sealed. */

@@ -1,6 +1,6 @@
 /**
  * Sealing for what the compute plane must keep but never show: environments' protected variable values and secret
- * files. AES-256-GCM through WebCrypto (`crypto.subtle`), so it runs on Node, Bun and Cloudflare Workers alike.
+ * files, and what it sends to webhooks, telemetry collectors and proxies' upstreams (`stored-secrets.ts`). AES-256-GCM through WebCrypto (`crypto.subtle`), so it runs on Node, Bun and Cloudflare Workers alike.
  *
  * The key is the deployment's `KANTEL_SECRETS_KEY`: 32 bytes, base64. Each value is sealed with a fresh 96-bit IV and
  * with additional data naming where it is kept, `<collection>:<recordId>:<field>` (`sealedAt`), so a sealed value
@@ -9,7 +9,8 @@
  *
  * Without a key, a store that lasts only as long as the process (memory) seals with a key made at random for the
  * process (`createEphemeralSealer`); a store that outlasts it (SQL) seals nothing, as what it sealed would be
- * unreadable after a restart: the service refuses protected values and secret files there.
+ * unreadable after a restart: the service refuses protected values and secret files there, and keeps webhook secrets and
+ * header values in the clear.
  */
 import { KantelError } from "@kantel/contracts";
 import { base64ToBytes, bytesToBase64 } from "./util.ts";
@@ -105,6 +106,18 @@ function sealerOver(raw: Uint8Array<ArrayBuffer>): Sealer {
 /** A sealer over `KANTEL_SECRETS_KEY`'s text; throws at once when it isn't a key (`parseSecretsKey`). */
 export function createSealer(keyText: string): Sealer {
 	return sealerOver(parseSecretsKey(keyText));
+}
+
+/**
+ * The deployment's sealer: over its secrets key, or with none, over one made for the process where the records last no
+ * longer than it. Undefined with neither: a store that outlasts the process seals nothing without the deployment's key.
+ */
+export function sealerFor(
+	store: { readonly persistent?: boolean },
+	secretsKey: string | undefined,
+): Sealer | undefined {
+	if (secretsKey !== undefined) return createSealer(secretsKey);
+	return store.persistent === true ? undefined : createEphemeralSealer();
 }
 
 /** A sealer over a key made at random now: only for a store that lasts as long as the process. */

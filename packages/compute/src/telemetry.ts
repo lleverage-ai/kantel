@@ -7,6 +7,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import type { ComputeStore } from "./store.ts";
+import { createStoredSecrets, type StoredSecrets } from "./stored-secrets.ts";
 
 /** A reading of one running sandbox, for the metrics export. */
 export interface TelemetryUsageSample {
@@ -46,6 +47,8 @@ export interface TelemetryResult {
 
 export interface TelemetryExporterOptions {
 	readonly store: ComputeStore;
+	/** Opens exports' header values. Default one that reads only those in the clear. */
+	readonly secrets?: Pick<StoredSecrets, "telemetry">;
 	/** Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
@@ -200,6 +203,7 @@ const groupBy = <T extends { readonly accountId: string }>(items: readonly T[]):
 /** The exporter of every account's telemetry to its OTLP endpoint. */
 export function createTelemetryExporter(options: TelemetryExporterOptions): TelemetryExporter {
 	const { store } = options;
+	const secrets = options.secrets ?? createStoredSecrets({ store });
 	const now = options.now ?? (() => Date.now());
 	const doFetch: typeof fetch = options.fetch ?? globalThis.fetch;
 	const timeoutMs = options.timeoutMs ?? 10_000;
@@ -231,17 +235,21 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	): Promise<TelemetryResult | undefined> {
 		const config = await store.telemetry.get(accountId);
 		if (config === undefined || !config.signals.includes(signal)) return undefined;
-		const result = await post(config, signal === "logs" ? "/v1/logs" : "/v1/metrics", body);
-		const latest = (await store.telemetry.get(accountId)) ?? config;
-		await store.telemetry.put({
-			...latest,
-			lastExport: {
-				at: now(),
-				ok: result.ok,
-				...(result.status === undefined ? {} : { status: result.status }),
-				...(result.error === undefined ? {} : { error: result.error }),
-			},
-		});
+		const result = await secrets.telemetry.open(config).then(
+			(headers) => post({ ...config, headers }, signal === "logs" ? "/v1/logs" : "/v1/metrics", body),
+			(error: unknown): TelemetryResult => ({
+				ok: false,
+				error: error instanceof Error ? error.message : "The export's header values can't be read",
+			}),
+		);
+		const lastExport = {
+			at: now(),
+			ok: result.ok,
+			...(result.status === undefined ? {} : { status: result.status }),
+			...(result.error === undefined ? {} : { error: result.error }),
+		};
+		// Onto the export as it is now: a change made while the request was out stays, its headers above all.
+		await store.telemetry.update(accountId, (current) => ({ ...current, lastExport }));
 		return result;
 	}
 

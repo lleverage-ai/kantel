@@ -26,16 +26,26 @@ opaque JSON document.
 | `commands` | a command run in a sandbox, its state and output | none |
 | `snapshots` | automatic (stop) and saved snapshots, with the backend's opaque `ref` | none |
 | `apiKeys` | `ksk_` keys with scopes, `revokedAt`, `expiresAt` | SHA-256 only |
-| `webhooks`, `deliveries` | endpoints and queued deliveries | the signing secret in full (signing needs it) |
-| `telemetry`, `proxies` | OTLP export and egress proxy settings per account | as configured |
+| `webhooks`, `deliveries` | endpoints and queued deliveries | the signing secret, sealed or in the clear (below) |
+| `telemetry`, `proxies` | OTLP export and egress proxy settings per account | header values, sealed or in the clear (below) |
 | `hosts`, `joinTokens` | the API's view of hosts (name, labels, drain, revoke) and join tokens | SHA-256 only |
 | `events` | the event log | none |
 | `eventOutbox` | events whose webhook deliveries may not be queued yet, written with the event (`eventWrites`) | none |
-| `idempotency` | an idempotent call's claim on its key while it works, then its first answer, by caller, operation and key | none |
+| `idempotency` | an idempotent call's claim on its key while it works, then its first answer, by caller, operation and key | an answer holding a secret is sealed, or without a secrets key not kept; a webhook's secret is then in the clear, as are those kept by versions before it was sealed |
 | `deviceLogins` | device sign-in (RFC 8628 style) | a key secret, until collected (at most 15 minutes) |
 
 `HostStore` keeps hosts (credential as SHA-256), join tokens (as SHA-256) and placements: which host each sandbox is
 on, with its tier, size and resources. A sandbox never moves host, because its disk and memory are there.
+
+**Webhooks' secrets and header values** (`stored-secrets.ts`) are what the control plane has to read again to send with.
+A record holds one of two forms, and a gateway reads both: in the clear (`secret`, `headers`, `upstreamHeaders`), or
+sealed with the deployment's secrets key (`sealedSecret`, `sealedHeaders`, `sealedUpstreamHeaders`: AES-256-GCM, bound to
+the record and field). Where a record has both, an older gateway wrote the clear one after the sealing, and it wins.
+Which form is written is the deployment's (`KANTEL_SEAL_STORED_SECRETS`), because a gateway from before the sealed form
+can't read it: `off` until every gateway reads both, then `on`, and `undo` before going back. With `on` or `undo` each
+gateway's sweep converts the stored records, a page of 100 at a time and again every hour. A conversion is an `update`
+(§2) that writes only over the value it read, so it never undoes a rotation and any number of gateways may run it.
+Without a secrets key they stay in the clear.
 
 Nothing in the store may be logged.
 
@@ -283,7 +293,7 @@ A Worker backend is equivalent if:
 3. **Reads see every resolved write** (§2): no read replicas and no KV in front of the records. D1's read replication,
    if turned on, must not serve these reads.
 4. **Order** is first insertion, kept across replaces (§2).
-5. **Secrets** are kept only as the hashes listed in §1, and records are never logged.
+5. **Secrets** are kept only in the forms listed in §1, and records are never logged.
 6. **Revocation** reaches open relay sessions within 2 s plus one check (§7), by polling `stillAllowed` or by pushing.
 7. **Host connections** (§8): a Durable Object per host holding the host's (hibernatable) WebSocket gives each host one
    owner, and every Worker request can reach it by the host's ID. That meets §8 without anything forwarding between

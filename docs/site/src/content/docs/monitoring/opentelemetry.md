@@ -41,7 +41,7 @@ if (!test.ok) console.error("The collector refused the test export:", test.statu
 
 When you save it, Kantel sends the collector an empty export and answers with what came back, in `test`: `ok`, the HTTP `status`, and an `error` if it failed. A wrong URL or header shows up here, straight away.
 
-Header values are kept encrypted and never shown again; the export lists only their names, in `headerNames`.
+Header values are never shown again, and are kept encrypted where the deployment [has it on](/self-hosting/install/#your-own-settings); the export lists only their names, in `headerNames`.
 
 ## Send to your own collector
 

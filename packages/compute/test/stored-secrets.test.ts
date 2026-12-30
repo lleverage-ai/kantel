@@ -1,0 +1,289 @@
+import { createKantelClient } from "@kantel/api/sdk";
+import type { SqlDriver } from "@kantel/sql";
+import { testDatabaseKinds } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BackendEgress, SandboxBackend } from "../src/backend.ts";
+import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { createSealer } from "../src/secrets.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import { type ComputeStore, createMemoryStore, type StoredWebhook } from "../src/store.ts";
+import { createStoredSecrets, parseSealMode, SEAL_PAGE, type SealMode } from "../src/stored-secrets.ts";
+import { createStubBackend } from "../src/stub-backend.ts";
+import { verifyWebhook } from "../src/webhooks.ts";
+
+const KEY = Buffer.alloc(32, 7).toString("base64");
+const OTHER_KEY = Buffer.alloc(32, 9).toString("base64");
+const NOW = Date.UTC(2026, 11, 30, 12);
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+/** A database as a gateway leaves it, and everything it holds as text, whichever table it is in. */
+async function database() {
+	// SQLite, which starts at once: what is sealed is the same on every database.
+	const kind = testDatabaseKinds().find((each) => each.name === "SQLite (node:sqlite)");
+	if (kind === undefined) throw new Error("no test database");
+	const opened = await kind.open();
+	cleanups.push(() => opened.close());
+	const driver: SqlDriver = opened.driver;
+	await migrateComputeStore(driver);
+	return {
+		store: createSqlComputeStore(driver),
+		dump: async () => JSON.stringify(await driver.query("SELECT * FROM compute_api_records", [])),
+	};
+}
+
+interface Sent {
+	readonly url: string;
+	readonly headers: Headers;
+	readonly body: string;
+}
+
+/** A gateway over `store`, with what it sends and what it gives a sandbox's host. */
+function gateway(store: ComputeStore, mode: SealMode | undefined, secretsKey: string | undefined = KEY) {
+	const sent: Sent[] = [];
+	const egress: (BackendEgress | undefined)[] = [];
+	const stub = createStubBackend();
+	const backend: SandboxBackend = {
+		...stub,
+		create: (input, ...rest) => {
+			egress.push(input.egress);
+			return stub.create(input, ...rest);
+		},
+	};
+	const api: ComputeApi = createComputeApi({
+		store,
+		backend,
+		...(secretsKey === undefined || secretsKey === "" ? {} : { secretsKey }),
+		...(mode === undefined ? {} : { sealStoredSecrets: mode }),
+		authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.com" }),
+		fetch: async (input, init) => {
+			const request = new Request(input, init);
+			sent.push({ url: request.url, headers: request.headers, body: await request.text() });
+			return new Response(null, { status: 204 });
+		},
+	});
+	cleanups.push(() => api.close());
+	const client = createKantelClient({
+		baseUrl: "http://gateway.test/v1",
+		token: "tom",
+		fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+	});
+	/** Sweeps until the migration has been through every kind of record. */
+	const migrate = async () => {
+		for (let step = 0; step < 6; step++) {
+			await api.service.sweep();
+			await api.service.idle();
+		}
+	};
+	return { api, client, sent, egress, migrate };
+}
+
+const HOOK = { name: "hook", url: "https://hooks.example/in", events: ["sandbox.created" as const] };
+const CANARY = "canary-7f3a9c";
+const OTEL = { endpoint: "https://otel.example", headers: { "x-otel": `${CANARY}-otel` } };
+const PROXY = {
+	enabled: true,
+	upstream: { url: "http://proxy.example:3128", headers: { "x-proxy": `${CANARY}-proxy` } },
+};
+
+/** Uses all three secrets, and checks that each reaches where it is for. */
+async function expectWorking(made: ReturnType<typeof gateway>, webhookId: string, secret: string) {
+	made.sent.length = 0;
+	expect((await made.client.testWebhook(webhookId)).state).toBe("delivered");
+	const hook = made.sent.at(-1);
+	expect(await verifyWebhook(secret, hook?.headers ?? new Headers(), hook?.body ?? "")).toBe(true);
+	await made.client.createSandbox({ wait: true });
+	expect(made.egress.at(-1)?.upstream?.headers).toEqual(PROXY.upstream.headers);
+	await made.api.service.idle();
+	await made.api.exporter.flush();
+	expect(made.sent.findLast((each) => each.url.startsWith(OTEL.endpoint))?.headers.get("x-otel")).toBe(
+		OTEL.headers["x-otel"],
+	);
+	expect((await made.client.getTelemetry()).headerNames).toEqual(["x-otel"]);
+	expect((await made.client.getProxySettings()).upstream?.headerNames).toEqual(["x-proxy"]);
+}
+
+describe("with sealing on", () => {
+	it("keeps no secret readable in a record, an event, an answer kept for retries or the log", async () => {
+		const { store, dump } = await database();
+		const logged: unknown[] = [];
+		const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+			vi.spyOn(console, level).mockImplementation((...parts) => void logged.push(...parts)),
+		);
+		try {
+			const made = gateway(store, "on");
+			const { client } = made;
+			await client.putTelemetry(OTEL);
+			await client.putProxySettings(PROXY);
+			const first = await client.createWebhook(HOOK, { idempotencyKey: "make" });
+			await expectWorking(made, first.webhook.id, first.secret);
+			const rotated = await client.rotateWebhookSecret(first.webhook.id, { idempotencyKey: "rotate" });
+			await expectWorking(made, first.webhook.id, rotated.secret);
+			// A retry is still answered, from the sealed answer.
+			expect((await client.createWebhook(HOOK, { idempotencyKey: "make" })).secret).toBe(first.secret);
+			// Changes that keep the values they don't name.
+			await client.updateWebhook(first.webhook.id, { name: "renamed" });
+			await client.putTelemetry({ endpoint: OTEL.endpoint });
+			await client.putProxySettings({ enabled: true, upstream: { url: PROXY.upstream.url } });
+			await expectWorking(made, first.webhook.id, rotated.secret);
+
+			const everywhere = [
+				await dump(),
+				JSON.stringify(await client.listEvents({ limit: 100 })),
+				JSON.stringify(logged),
+			];
+			for (const text of everywhere) {
+				for (const secret of [CANARY, first.secret, rotated.secret].flatMap((each) => [each, each.slice(6)])) {
+					expect(text.includes(secret)).toBe(false);
+				}
+			}
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	});
+
+	it("seals what an earlier gateway stored, and `undo` leaves it as that gateway reads it", async () => {
+		const { store, dump } = await database();
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		try {
+			const off = gateway(store, undefined);
+			await off.client.putTelemetry(OTEL);
+			await off.client.putProxySettings(PROXY);
+			const { webhook, secret } = await off.client.createWebhook(HOOK);
+			await off.migrate();
+			// Off by default: written as every version before wrote it.
+			const before = {
+				webhook: (await store.webhooks.get(webhook.id))?.secret,
+				telemetry: (await store.telemetry.get(webhook.accountId))?.headers,
+				upstream: (await store.proxies.get(webhook.accountId))?.upstreamHeaders,
+			};
+			expect(before).toEqual({ webhook: secret, telemetry: OTEL.headers, upstream: PROXY.upstream.headers });
+
+			const on = gateway(store, "on");
+			await on.migrate();
+			const sealed = await dump();
+			expect(sealed).not.toContain(CANARY);
+			expect(sealed).not.toContain(secret);
+			await expectWorking(on, webhook.id, secret);
+			// A gateway that only reads both, as during the restart that turned it on, still sends.
+			await expectWorking(gateway(store, "off"), webhook.id, secret);
+			expect(log.mock.calls.flat().join("\n")).toMatch(/sealed 3 stored/);
+
+			const undone = gateway(store, "undo");
+			await undone.migrate();
+			expect({
+				webhook: (await store.webhooks.get(webhook.id))?.secret,
+				telemetry: (await store.telemetry.get(webhook.accountId))?.headers,
+				upstream: (await store.proxies.get(webhook.accountId))?.upstreamHeaders,
+			}).toEqual(before);
+			expect(await dump()).not.toMatch(/"?sealed(?:Secret|Headers|UpstreamHeaders)/);
+			expect(log.mock.calls.flat().join("\n")).toMatch(/none of the stored .* is sealed now/);
+		} finally {
+			log.mockRestore();
+		}
+	});
+});
+
+describe("without a secrets key", () => {
+	it("works as before on a database, a retry's answer included, and refuses to be asked to seal", async () => {
+		const { store } = await database();
+		const made = gateway(store, undefined, "");
+		await made.client.putTelemetry(OTEL);
+		await made.client.putProxySettings(PROXY);
+		const { webhook, secret } = await made.client.createWebhook(HOOK, { idempotencyKey: "make" });
+		expect((await made.client.createWebhook(HOOK, { idempotencyKey: "make" })).secret).toBe(secret);
+		await expectWorking(made, webhook.id, secret);
+		for (const mode of ["on", "undo"] as const) {
+			expect(() => gateway(store, mode, "")).toThrow(/KANTEL_SECRETS_KEY/);
+		}
+	});
+});
+
+describe("a value that can't be opened", () => {
+	it("fails what needs it, saying what to do, and is put right by setting it again", async () => {
+		const { store } = await database();
+		const { client } = gateway(store, "on");
+		await client.putTelemetry(OTEL);
+		await client.putProxySettings(PROXY);
+		const { webhook } = await client.createWebhook(HOOK);
+
+		const changed = gateway(store, "on", OTHER_KEY);
+		expect(await changed.client.testWebhook(webhook.id)).toMatchObject({
+			state: "pending",
+			lastError: expect.stringContaining("rotate it"),
+		});
+		expect(changed.sent).toEqual([]);
+		// Never sent on without the header the upstream decides by.
+		await expect(changed.client.createSandbox({ wait: true })).rejects.toThrow(/set them again/);
+		await expect(changed.client.putTelemetry({ endpoint: OTEL.endpoint })).rejects.toThrow(/set them again/);
+
+		await changed.client.putTelemetry(OTEL);
+		await changed.client.putProxySettings(PROXY);
+		const { secret } = await changed.client.rotateWebhookSecret(webhook.id);
+		await expectWorking(changed, webhook.id, secret);
+	});
+});
+
+describe("the migration", () => {
+	const hook = (id: string, secret: string): StoredWebhook => ({
+		...HOOK,
+		id,
+		accountId: "acc_1",
+		enabled: true,
+		createdAt: NOW,
+		secret,
+		consecutiveFailures: 0,
+	});
+	const sealer = createSealer(KEY);
+
+	it("reads a page of records at a time", async () => {
+		const { store } = await database();
+		for (let index = 0; index < SEAL_PAGE + 5; index++)
+			await store.webhooks.put(hook(`whk_${index}`, `whsec_${index}`));
+		const secrets = createStoredSecrets({ store, sealer, mode: "on", now: () => NOW });
+		const left = async () => (await store.webhooks.list()).filter((each) => each.secret !== undefined).length;
+		await secrets.pass();
+		expect(await left()).toBe(5);
+		await secrets.pass();
+		expect(await left()).toBe(0);
+	});
+
+	it("leaves a secret rotated under it, and takes a clear value over the sealed one an older gateway left beside it", async () => {
+		const store = createMemoryStore();
+		await store.webhooks.put(hook("whk_1", "whsec_old"));
+		const read = (await store.webhooks.get("whk_1")) as StoredWebhook;
+		const secrets = createStoredSecrets({ store, sealer, mode: "on", now: () => NOW });
+		await store.webhooks.put({ ...read, secret: "whsec_new" });
+		expect(await secrets.webhook.convert(read)).toBe(false);
+		expect((await store.webhooks.get("whk_1"))?.secret).toBe("whsec_new");
+
+		await secrets.pass();
+		const sealed = (await store.webhooks.get("whk_1")) as StoredWebhook;
+		expect(sealed.secret).toBeUndefined();
+		// An older gateway's rotation: the record as it read it, with a clear secret put in.
+		await store.webhooks.put({ ...sealed, secret: "whsec_older" });
+		const both = (await store.webhooks.get("whk_1")) as StoredWebhook;
+		expect(await secrets.webhook.open(both)).toBe("whsec_older");
+		expect(await secrets.webhook.convert(both)).toBe(true);
+		const again = (await store.webhooks.get("whk_1")) as StoredWebhook;
+		expect(again.secret).toBeUndefined();
+		expect(await secrets.webhook.open(again)).toBe("whsec_older");
+	});
+
+	it("opens a sealed value only in the record it was sealed for", async () => {
+		const store = createMemoryStore();
+		const secrets = createStoredSecrets({ store, sealer, mode: "on" });
+		const { secret: _secret, ...bare } = hook("whk_1", "");
+		const mine = (await secrets.webhook.keep("whk_1", "whsec_mine"))(bare);
+		expect(await secrets.webhook.open(mine)).toBe("whsec_mine");
+		await expect(secrets.webhook.open({ ...mine, id: "whk_2" })).rejects.toMatchObject({ code: "unavailable" });
+	});
+});
+
+it("reads KANTEL_SEAL_STORED_SECRETS strictly", () => {
+	expect([undefined, "", " off ", "ON", "undo"].map(parseSealMode)).toEqual(["off", "off", "off", "on", "undo"]);
+	expect(() => parseSealMode("true")).toThrow(/KANTEL_SEAL_STORED_SECRETS/);
+});

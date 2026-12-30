@@ -21,6 +21,7 @@ import {
 	type StoredWebhook,
 	webhookWants,
 } from "./store.ts";
+import { createStoredSecrets, type StoredSecrets } from "./stored-secrets.ts";
 import { base64ToBytes, bytesToBase64, randomId } from "./util.ts";
 
 export const WEBHOOK_SECRET_PREFIX = "whsec_";
@@ -135,6 +136,8 @@ export function deliveryView(delivery: StoredDelivery): computeSchema.WebhookDel
 
 export interface WebhookDispatcherOptions {
 	readonly store: ComputeStore;
+	/** Opens webhooks' signing secrets. Default one that reads only those in the clear. */
+	readonly secrets?: Pick<StoredSecrets, "webhook">;
 	/** Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
@@ -167,6 +170,7 @@ export interface WebhookDispatcher {
 /** The dispatcher of an account's events to its webhooks. */
 export function createWebhookDispatcher(options: WebhookDispatcherOptions): WebhookDispatcher {
 	const { store } = options;
+	const secrets = options.secrets ?? createStoredSecrets({ store });
 	const now = options.now ?? (() => Date.now());
 	const doFetch: typeof fetch = options.fetch ?? globalThis.fetch;
 	const timeoutMs = options.timeoutMs ?? DELIVERY_TIMEOUT_MS;
@@ -209,6 +213,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		let status: number | undefined;
 		let error: string | undefined;
 		try {
+			const secret = await secrets.webhook.open(webhook);
 			const response = await doFetch(webhook.url, {
 				method: "POST",
 				headers: {
@@ -216,7 +221,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 					"user-agent": "Kantel-Webhooks/1",
 					"webhook-id": delivery.eventId,
 					"webhook-timestamp": String(timestamp),
-					"webhook-signature": await signWebhook(webhook.secret, delivery.eventId, timestamp, delivery.body),
+					"webhook-signature": await signWebhook(secret, delivery.eventId, timestamp, delivery.body),
 				},
 				body: delivery.body,
 				signal: AbortSignal.timeout(timeoutMs),

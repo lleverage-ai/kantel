@@ -344,6 +344,7 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 		...(options.config.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
 		...(options.config.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.config.hostLostAfterMs }),
 		...(options.config.secretsKey === undefined ? {} : { secretsKey: options.config.secretsKey }),
+		...(options.config.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.config.sealStoredSecrets }),
 		now: () => clock.now(),
 	});
 	phase("compute");
