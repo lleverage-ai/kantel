@@ -4,6 +4,7 @@ import { OAUTH_DONE_PARAM, OAUTH_ERROR_PARAM, type ThemePreference } from "@kant
 import {
 	Button,
 	type ComputeSource,
+	Dialog,
 	type HostingMode,
 	handleVitePreloadError,
 	isChunkLoadError,
@@ -267,14 +268,45 @@ function ApiConsole({ first }: { first: BootRun }) {
 		};
 	}, [run]);
 
+	// Signing out that didn't end the session leaves them signed in, and says so, until it does or they let it be. Kept
+	// here, as the gateway that wouldn't end it may well refuse the next call too and put the sign-in screen up.
+	const [signingOut, setSigningOut] = useState<"asked" | "failed" | "again">();
+	const signOut = () => {
+		setSigningOut((before) => (before === undefined ? "asked" : "again"));
+		void identity.signOut().then(
+			() => {
+				setSigningOut(undefined);
+				reboot(false);
+			},
+			() => setSigningOut("failed"),
+		);
+	};
+	const stillSignedIn = (
+		<Dialog
+			open={signingOut === "failed" || signingOut === "again"}
+			title="You're still signed in"
+			onClose={() => setSigningOut(undefined)}
+			actions={
+				<>
+					<Button onClick={() => setSigningOut(undefined)}>Close</Button>
+					<Button variant="primary" busy={signingOut === "again"} onClick={signOut}>
+						Try again
+					</Button>
+				</>
+			}
+		>
+			<p>Kantel couldn't end your session, so this browser can still open the console. Try again in a moment.</p>
+		</Dialog>
+	);
+
 	const settled = answer?.for === run ? answer.state : undefined;
 	if (settled === undefined || settled.kind === "signed-in") {
 		if (settled === undefined && run.speculative === undefined) return <Ground />;
-		const signOut = settled?.actor.signOut;
 		const save = settled === undefined ? undefined : saveTheme(settled);
 		return (
 			<>
 				{settled === undefined ? null : <SignedIn state={settled} />}
+				{stillSignedIn}
 				<ComputeApp
 					booting={settled === undefined}
 					{...(run.speculative === undefined ? {} : { prefetchedApi: run.speculative })}
@@ -289,7 +321,7 @@ function ApiConsole({ first }: { first: BootRun }) {
 								headers: settled.headers,
 								onUnauthenticated: () => handleUnauthenticated(run),
 							})}
-					{...(signOut === undefined ? {} : { onSignOut: () => void signOut().finally(() => reboot(false)) })}
+					{...(settled?.actor.signOut === undefined ? {} : { onSignOut: signOut })}
 				/>
 			</>
 		);
@@ -320,6 +352,7 @@ function ApiConsole({ first }: { first: BootRun }) {
 	if (state.kind === "sign-in") {
 		return (
 			<div className={BOOT}>
+				{stillSignedIn}
 				<SignInScreenLoader
 					api={state.api}
 					onSignedIn={() => reboot(true)}

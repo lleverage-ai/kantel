@@ -51,7 +51,10 @@ export type ConsoleActor = {
 	readonly email?: string;
 	/** True while sign-in is a stand-in, so the shell can say so. */
 	readonly stubbed: boolean;
-	/** Ends the session, when the console signed in itself (an email code). Access ends its own at the edge. */
+	/**
+	 * Ends the session, when the console signed in itself (an email code). Access ends its own at the edge. Rejects when
+	 * the session couldn't be ended: they are still signed in, and may try again.
+	 */
 	readonly signOut?: () => Promise<void>;
 };
 
@@ -246,7 +249,10 @@ export interface ConsoleIdentity {
 	readonly headers: () => Record<string, string>;
 	/** Asks `/v1/me`, and what to show for the answer. Rejects only when Kantel can't be reached or fails. */
 	boot(signal?: AbortSignal): Promise<ConsoleBoot>;
-	/** Ends this tab's Kantel session (an email code's), and forgets it. */
+	/**
+	 * Ends this browser's Kantel session (an email code's), then forgets it. Rejects, forgetting nothing, when no gateway
+	 * said it has ended: the page can't end it without its half, and one from before the cookie takes no key.
+	 */
 	signOut(): Promise<void>;
 	/** Forgets the session after a 401 elsewhere, so the next boot asks to sign in. */
 	forget(): void;
@@ -266,10 +272,12 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 		const key = cookieRefused ? undefined : keys.get();
 		return key === undefined ? {} : { [SESSION_KEY_HEADER]: key };
 	};
-	const headers = (): Record<string, string> => {
+	/** `signed`, what signs a call in, with the organisation chosen. */
+	const inChosen = (signed: Record<string, string>): Record<string, string> => {
 		const chosen = choice.get();
-		return { ...credential(), ...(chosen === undefined ? {} : { [ORGANISATION_HEADER]: chosen }) };
+		return { ...signed, ...(chosen === undefined ? {} : { [ORGANISATION_HEADER]: chosen }) };
 	};
+	const headers = () => inChosen(credential());
 	const clientWith = (headers: () => Record<string, string>) =>
 		createIdentityClient({
 			baseUrl: options.baseUrl ?? "",
@@ -279,27 +287,30 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 	const client = clientWith(headers);
 
 	/**
-	 * Trades the token for the cookie and its key, and forgets it once the key has signed a call in. Whatever goes wrong,
-	 * the token stays and still works.
+	 * Trades the token for the cookie and its key, and forgets it once the key has signed a call in. Answers as that call
+	 * did, who is signed in or that they have an organisation to choose, so `boot` needn't ask again. Whatever else goes
+	 * wrong, the token stays and still works, and nothing is answered.
 	 */
-	async function moveToCookie(signal?: AbortSignal): Promise<void> {
+	async function moveToCookie(signal?: AbortSignal): Promise<MeResponse | undefined> {
 		const token = tokens.get();
-		if (token === undefined) return;
+		if (token === undefined) return undefined;
 		// Whoever signed in last is who this browser is: never fall back to someone else's session.
 		keys.clear();
-		if (cookieRefused) return;
+		if (cookieRefused) return undefined;
 		try {
 			const { key, expiresAt } = await clientWith(() => ({ authorization: `Bearer ${token}` })).tradeSession(signal);
-			await clientWith(() => ({ [SESSION_KEY_HEADER]: key }))
-				.me(signal)
-				.catch((error: unknown) => {
-					// Signed in, with an organisation still to choose.
-					if (authenticationFailureOf(error) !== "organisation") throw error;
-				});
+			const me = clientWith(() => inChosen({ [SESSION_KEY_HEADER]: key })).me(signal);
+			await me.catch((error: unknown) => {
+				// Signed in, with an organisation still to choose.
+				if (authenticationFailureOf(error) !== "organisation") throw error;
+			});
 			keys.set(key, expiresAt);
 			tokens.clear();
+			// Not awaited here: that refusal is the caller's to read.
+			return me;
 		} catch {
 			// Tried again on the next page load.
+			return undefined;
 		}
 	}
 
@@ -362,10 +373,9 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 					: landed?.kind === "failed"
 						? landed.problem
 						: undefined;
-			await moveToCookie(signal);
 			let me: MeResponse;
 			try {
-				me = await client.me(signal);
+				me = (await moveToCookie(signal)) ?? (await client.me(signal));
 			} catch (error) {
 				const failure = authenticationFailureOf(error);
 				if (failure === "organisation") {
@@ -406,15 +416,15 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 			return { kind: "signed-in", me, actor, headers, setPreferences };
 		},
 		async signOut() {
+			const token = tokens.get();
+			// Whether or not a gateway has refused it: the session it is half of may be live all the same.
+			const key = keys.get();
+			if (token !== undefined) await clientWith(() => ({ authorization: `Bearer ${token}` })).endSession();
+			else if (key !== undefined) await clientWith(() => ({ [SESSION_KEY_HEADER]: key })).endSession();
 			end();
-			const ending = credential();
 			tokens.clear();
 			keys.clear();
 			choice.clear();
-			if (Object.keys(ending).length === 0) return;
-			await clientWith(() => ending)
-				.endSession()
-				.catch(() => {});
 		},
 		forget: () => {
 			end();

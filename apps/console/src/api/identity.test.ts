@@ -198,6 +198,44 @@ describe("the console's session, out of reach of scripts", () => {
 		expectKind(await openPage().boot(), "sign-in");
 	});
 
+	it("doesn't call someone signed out while the gateway hasn't ended their session, and ends it when asked again", async () => {
+		const { openPage, signInOn, gateway, keys, browser } = await world();
+		const page = openPage();
+		await signInOn(page);
+		const booted = expectKind(await page.boot(), "signed-in");
+		const kept = { key: keys.get() ?? "", cookie: browser.cookie ?? "" };
+		// A gateway from before the cookie, which can't tell whose session the key is for.
+		gateway.older = () => true;
+		await expect(booted.actor.signOut?.()).rejects.toThrow();
+		// Nor when that gateway has since had the page ask to sign in.
+		expectKind(await page.boot(), "sign-in");
+		await expect(page.signOut()).rejects.toThrow();
+		expect(keys.get()).toBe(kept.key);
+
+		gateway.older = () => false;
+		await page.signOut();
+		expect(keys.get()).toBeUndefined();
+		// Over at the server, whoever kept both halves.
+		keys.set(kept.key, Date.now() + 60_000);
+		browser.cookie = kept.cookie;
+		expectKind(await openPage().boot(), "sign-in");
+	});
+
+	it("asks who is signed in once as it trades the token, in the organisation they chose", async () => {
+		const { signInOn, openPage, requests, fetch, tokens, keys } = await world();
+		await signInOn(openPage());
+		const choice = memoryChoice();
+		const page = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys, choice });
+		const organisationId = expectKind(await openPage().boot(), "signed-in").me.organisationId;
+		await openPage().signOut();
+		await signInOn(page);
+		choice.set(organisationId);
+		requests.length = 0;
+		expect(expectKind(await page.boot(), "signed-in").me.organisationId).toBe(organisationId);
+		expect(requests.map((request) => new URL(request.url).pathname)).toEqual([SESSION_COOKIE_PATH, "/v1/me"]);
+		expect(requests[1]?.headers.get("kantel-organisation")).toBe(organisationId);
+	});
+
 	it("never falls back to the last person's session once another's token is refused", async () => {
 		const { openPage, signInOn, tokens, keys } = await world();
 		const page = openPage();
