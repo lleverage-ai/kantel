@@ -264,4 +264,27 @@ describe("revoking access across gateway replicas", { timeout: 30_000 }, () => {
 		await expectAllCut(opened);
 		expect(await again()).toEqual({ desktop: `close ${RELAY_CLOSE_REVOKED}`, port: "close 4403" });
 	});
+
+	it.each(["hidden", "exposed again with a new token"] as const)(
+		"cuts a port's sessions on the other replica when it is %s, and leaves the rest",
+		async (how) => {
+			const { a, b } = await cluster();
+			const sandbox = await a.client("tom").createSandbox({ wait: true });
+			const grantee = encodeGrantee({
+				kind: "person",
+				...TOM,
+				session: "session-tom",
+				superAdmin: false,
+				personalAccountId: "",
+			});
+			const { opened } = await sessions(b, sandbox.id, grantee);
+			const { port, ...rest } = opened;
+			await expect(within(port.closed, 500)).rejects.toThrow("still open");
+
+			if (how === "hidden") await a.hosts.ports?.hide(sandbox.id, 5173);
+			else await a.hosts.ports?.expose(sandbox.id, 5173, { public: false, subdomain: "brave-otter-ab12cd", grantee });
+			await expectAllCut({ port });
+			for (const session of Object.values(rest)) expect(session.socket.readyState).toBe(WebSocket.OPEN);
+		},
+	);
 });

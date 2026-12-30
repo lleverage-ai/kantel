@@ -280,6 +280,7 @@ describe("an exposed port's name", () => {
 			port: 5173,
 			path: "/hmr?x=1",
 			host,
+			exposure: { label: "5173-brave-otter-ab12cd", tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
 		});
 		expect(await router.upgrade(`${host}:443`, `/hmr?_token=${token}`, undefined, {})).toMatchObject({
 			ok: true,

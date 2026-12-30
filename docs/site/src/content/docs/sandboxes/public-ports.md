@@ -65,7 +65,7 @@ curl -s "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/ports" \
   -H "authorization: Bearer $KANTEL_API_KEY" | jq '.items[] | {port, url, public}'
 ```
 
-Hiding a port stops its URL working at once:
+Hiding a port stops its URL working at once, and closes any WebSocket open on it within about 2 seconds:
 
 ```sh
 curl -s -X DELETE "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/ports/3000" \
