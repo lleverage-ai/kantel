@@ -1,0 +1,280 @@
+/**
+ * What hosts say of the sandboxes on them, in their hellos and events: applied to their placements, and passed on to
+ * the compute plane (their bases, guest health, and exits nobody asked for).
+ */
+import { type Clock, KantelError } from "@kantel/contracts";
+import { type OnHost, TEMPLATE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
+import type { LinkedCompute } from "./compute-link.ts";
+import type { LeftCopies } from "./left-copies.ts";
+import { asReported, type PlacementRecords } from "./placement-records.ts";
+import { HOST_FEATURES, type HostEvent, type HostFacts, HostMethods, type HostSandbox } from "./protocol.ts";
+import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
+
+/** How often a host still making a sandbox its hello named is asked what came of it (`followStarting`). */
+const STARTING_POLL_MS = 1_000;
+
+export interface SandboxReportsOptions {
+	readonly store: HostStore;
+	readonly onHost: OnHost;
+	readonly applyReport: PlacementRecords["applyReport"];
+	readonly forgetPlacement: LeftCopies["forgetPlacement"];
+	readonly compute: LinkedCompute;
+	/** Aborted as the service closes. */
+	readonly closing: Pick<AbortController, "signal">;
+	/** Resolves after `ms`, or at once when the service closes. */
+	readonly pauseUnlessClosed: (ms: number) => Promise<void>;
+	readonly clock: Clock;
+	readonly log: (message: string) => void;
+	readonly report: (work: Promise<unknown>) => void;
+}
+
+export interface SandboxReports {
+	/**
+	 * Takes a hello's `sandboxes`, from the host with `facts`, stored as `reported`. Answers those with no placement there
+	 * (`held`), and the copies left there of sandboxes deleted since (`leftovers`).
+	 */
+	reconcile(
+		hostId: string,
+		sandboxes: readonly HostSandbox[],
+		facts: HostFacts,
+		reported: HostRecord,
+		now: number,
+	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
+	onEvent(hostId: string, event: HostEvent): void;
+	/** Follows what the host's hello said it was still making. */
+	onWelcomed(hostId: string): void;
+	/** Settles once the `deleted` events of a sandbox that have come are applied. */
+	deletionApplied(sandboxId: string): Promise<void> | undefined;
+}
+
+export function createSandboxReports(options: SandboxReportsOptions): SandboxReports {
+	const { store, onHost, applyReport, forgetPlacement, compute, closing, pauseUnlessClosed, clock, log, report } =
+		options;
+
+	/** A host sandbox's `baseAt`, when it says one. */
+	const baseAtOf = (sandbox: { baseAt?: unknown }): { baseAt?: number } =>
+		typeof sandbox.baseAt === "number" && sandbox.baseAt > 0 ? { baseAt: sandbox.baseAt } : {};
+	/** A host sandbox's guest health (`HostSandbox.health`), when it says one. */
+	const healthOf = (sandbox: { health?: unknown }): string | undefined =>
+		typeof sandbox.health === "string" && sandbox.health !== "" ? sandbox.health.slice(0, 40) : undefined;
+	/** Why, in words, at most 1,000 characters. */
+	const healthReasonOf = (sandbox: { healthReason?: unknown }): string | undefined =>
+		typeof sandbox.healthReason === "string" && sandbox.healthReason !== ""
+			? sandbox.healthReason.slice(0, 1000)
+			: undefined;
+	/**
+	 * Why a host's report says the sandbox's machine there ended without Kantel asking, in the host's words (at most
+	 * 1,000 characters): it is `stopped` or `error` with an `error`. A stop Kantel asked for clears the error, so it has
+	 * none; every exit the host didn't cause by a call (its memory guard, an OOM kill, a crash, its restart) has one.
+	 */
+	const exitOf = (sandbox: { state: string; error?: unknown }): string | undefined =>
+		(sandbox.state === "stopped" || sandbox.state === "error") &&
+		typeof sandbox.error === "string" &&
+		sandbox.error.trim() !== ""
+			? sandbox.error.slice(0, 1000)
+			: undefined;
+	/** Each host's events here whose exit report is still being taken (`onEvent`), which its next hello waits for. */
+	const exitsReporting = new Map<string, Set<Promise<void>>>();
+	/**
+	 * Hosts' `deleted` events still being applied, by sandbox: a delete whose answer was lost waits for them before it
+	 * judges, from the placement, whether its host said it was done (`sandboxes.delete`).
+	 */
+	const deletionsApplying = new Map<string, Promise<void>>();
+	/** When it last changed, when the host says. */
+	const healthAtOf = (sandbox: { healthAt?: unknown }): number | undefined =>
+		typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0
+			? sandbox.healthAt
+			: undefined;
+
+	/** The placements each host's hello said it was still making, followed once it is welcomed (`followStarting`). */
+	const startingOn = new Map<string, PlacementRecord[]>();
+	/**
+	 * What came of a create or fork its host was still making as it said hello: the host carries it on past the link it was
+	 * asked on, and one that fails then is said to nobody (the gateway that asked may have gone). Its host is asked, which
+	 * answers once it is made; one it then doesn't have is `lost`, as one missing from its hello is. Only over the
+	 * placement as the hello found it, and only while the host stays: its next hello starts again.
+	 */
+	const followStarting = async (placement: PlacementRecord): Promise<void> => {
+		const { sandboxId, hostId } = placement;
+		const still = (latest: PlacementRecord | undefined): latest is PlacementRecord =>
+			latest?.hostId === hostId &&
+			latest.createdAt === placement.createdAt &&
+			latest.state === "starting" &&
+			latest.fenced === undefined;
+		while (!closing.signal.aborted && still(await store.getPlacement(sandboxId))) {
+			let state = "lost";
+			let size: unknown;
+			try {
+				const sandbox = await onHost<HostSandbox>(
+					hostId,
+					HostMethods.get,
+					{ sandboxId },
+					{ timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS },
+				);
+				({ state, size } = sandbox);
+			} catch (error) {
+				if (!(error instanceof KantelError && error.code === "not_found")) return;
+			}
+			if (state !== "starting") {
+				const host = await store.getHost(hostId);
+				const at = clock.now();
+				await store.updatePlacement(sandboxId, (latest) =>
+					still(latest) ? { ...asReported(latest, { state, size }, host, at), updatedAt: at } : undefined,
+				);
+				return;
+			}
+			await pauseUnlessClosed(STARTING_POLL_MS);
+		}
+	};
+
+	return {
+		async reconcile(hostId, sandboxes, facts, reported, now) {
+			// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
+			const held = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+			const bases: { sandboxId: string; base: string; baseAt?: number }[] = [];
+			// Its running sandboxes' guest health, where it watches it: one that went unresponsive, or answered again, while
+			// it was away is caught up.
+			const watchesHealth = facts.features?.includes(HOST_FEATURES.guestHealth) === true;
+			const exits: { sandboxId: string; error: string; healthAt?: number }[] = [];
+			// What is left here of sandboxes deleted since their upgrade, isolates still to delete (`forgetPlacement`): owed
+			// this host, not reconciled as its sandboxes are, on any gateway, after any restart.
+			const leftovers = new Set<string>();
+			const starting: PlacementRecord[] = [];
+			for (const placement of await store.placementsOn(hostId)) {
+				if (isLeftover(placement)) {
+					leftovers.add(placement.sandboxId);
+					held.delete(placement.sandboxId);
+					continue;
+				}
+				// Lost with its host (`sandboxes.fence`): nothing the host says of it is taken, as it is deleted there before the
+				// host is used (`onFence`).
+				if (placement.fenced !== undefined) {
+					held.delete(placement.sandboxId);
+					continue;
+				}
+				const sandbox = held.get(placement.sandboxId);
+				if (sandbox?.state === "starting" && placement.state === "starting") starting.push(placement);
+				const latest = asReported(placement, sandbox ?? { state: "lost" }, reported, now);
+				if (latest !== placement) {
+					await applyReport(
+						placement.sandboxId,
+						hostId,
+						sandbox?.tier ?? placement.tier,
+						sandbox ?? { state: "lost" },
+						reported,
+					);
+				}
+				// One whose machine ended while the host was away, or that the host's restart ended (`the host restarted while
+				// it ran`), is caught up: the compute plane may still have it running.
+				const exit = sandbox === undefined ? undefined : exitOf(sandbox);
+				if (exit !== undefined && sandbox !== undefined) {
+					exits.push({ sandboxId: placement.sandboxId, error: exit, healthAt: healthAtOf(sandbox) });
+				}
+				if (watchesHealth && sandbox?.state === "running" && compute.link?.reportHealth !== undefined) {
+					report(
+						compute.link.reportHealth(
+							hostId,
+							placement.sandboxId,
+							healthOf(sandbox),
+							healthReasonOf(sandbox),
+							healthAtOf(sandbox),
+						),
+					);
+				}
+				// What its disk is on, where the host says (one without image patching doesn't, and nothing is erased).
+				if (typeof sandbox?.base === "string" && sandbox.base !== "") {
+					bases.push({ sandboxId: placement.sandboxId, base: sandbox.base, ...baseAtOf(sandbox) });
+				}
+				held.delete(placement.sandboxId);
+			}
+			if (bases.length > 0 && compute.link?.recordBases !== undefined) {
+				report(compute.link.recordBases(hostId, { sandboxes: bases }));
+			}
+			// Taken before the host is welcomed, so no call reaches it until they are, after the exits its events here are still
+			// reporting (from its last connection): one landing after a start of its sandbox would put the run that start
+			// booted in error. Each is also fenced to the machine it names (`healthAt`), which a host that predates sending it
+			// doesn't. One that fails is logged, and the host connects.
+			await Promise.allSettled([...(exitsReporting.get(hostId) ?? [])]);
+			for (const exit of exits) {
+				await compute.link?.reportExit?.(hostId, exit.sandboxId, exit.error, exit.healthAt).catch((error: unknown) => {
+					const why = error instanceof Error ? error.message : String(error);
+					log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
+				});
+			}
+			if (starting.length > 0) startingOn.set(hostId, starting);
+			else startingOn.delete(hostId);
+			return { held, leftovers };
+		},
+		onEvent(hostId, event) {
+			const sandbox = event.sandbox;
+			if (typeof sandbox !== "object" || sandbox === null) return;
+			if (typeof sandbox.id !== "string" || typeof sandbox.state !== "string") return;
+			const work = (async () => {
+				const placement = await store.getPlacement(sandbox.id);
+				// A fenced one is lost, whatever its host says of it: its fence deletes it there.
+				if (placement === undefined || placement.hostId !== hostId || placement.fenced !== undefined) return;
+				const base = (sandbox as { base?: unknown }).base;
+				if (typeof base === "string" && base !== "" && sandbox.state !== "deleted") {
+					await compute.link?.recordBases?.(hostId, {
+						sandboxes: [{ sandboxId: sandbox.id, base, ...baseAtOf(sandbox as { baseAt?: unknown }) }],
+					});
+				}
+				// The call that caused the event usually recorded it already (a create's `running`). Applied to the placement
+				// as it is now, still this host's and of the sandbox's tier: an upgrade's handover since stands.
+				const tier = (sandbox as { tier?: unknown }).tier ?? placement.tier;
+				if (sandbox.state === "deleted") {
+					// What was left here of a sandbox deleted since its upgrade: its isolate is gone, as this host says.
+					if (await store.removePlacementIf(sandbox.id, (latest) => isLeftover(latest) && latest.hostId === hostId)) {
+						return;
+					}
+					await forgetPlacement(sandbox.id, (latest) => latest.hostId === hostId && latest.tier === tier);
+					return;
+				}
+				await applyReport(sandbox.id, hostId, tier, sandbox, await store.getHost(hostId));
+				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
+				if (sandbox.state === "running") {
+					await compute.link?.reportHealth?.(
+						hostId,
+						sandbox.id,
+						healthOf(sandbox),
+						healthReasonOf(sandbox),
+						healthAtOf(sandbox),
+					);
+				}
+				// Its machine ended without Kantel asking (its memory guard, an OOM kill, a crash): the compute plane has it
+				// running until told.
+				const exit = exitOf(sandbox);
+				if (exit !== undefined) await compute.link?.reportExit?.(hostId, sandbox.id, exit, healthAtOf(sandbox));
+			})();
+			if (sandbox.state === "deleted") {
+				const before = deletionsApplying.get(sandbox.id);
+				const applying = (before === undefined ? work : Promise.allSettled([before, work]).then(() => undefined)).catch(
+					() => undefined,
+				);
+				deletionsApplying.set(sandbox.id, applying);
+				void applying.finally(() => {
+					if (deletionsApplying.get(sandbox.id) === applying) deletionsApplying.delete(sandbox.id);
+				});
+			}
+			// An exit's, until it is taken: the host's next hello here waits for it (`reconcile`).
+			if (exitOf(sandbox) !== undefined) {
+				const reporting = exitsReporting.get(hostId) ?? new Set<Promise<void>>();
+				exitsReporting.set(hostId, reporting);
+				reporting.add(work);
+				void work
+					.finally(() => {
+						reporting.delete(work);
+						if (reporting.size === 0 && exitsReporting.get(hostId) === reporting) exitsReporting.delete(hostId);
+					})
+					.catch(() => undefined);
+			}
+			report(work);
+		},
+		onWelcomed(hostId) {
+			const starting = startingOn.get(hostId) ?? [];
+			startingOn.delete(hostId);
+			for (const placement of starting) report(followStarting(placement));
+		},
+		deletionApplied: (sandboxId) => deletionsApplying.get(sandboxId),
+	};
+}

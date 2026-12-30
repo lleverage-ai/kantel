@@ -1,0 +1,126 @@
+/**
+ * A call to a host about a sandbox: refused for a host that wouldn't enforce what it carries, without what only the
+ * operator's own hosts may have, and failing with Kantel's errors.
+ */
+import { KantelError, placementError } from "@kantel/contracts";
+import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
+import { kantelErrorFromHost } from "./host-errors.ts";
+import { HostCallError } from "./hub.ts";
+import { type HostEgress, type HostGitSigning, HostMethods, needsEgressPolicy } from "./protocol.ts";
+import { enforcesPolicy, supportsGitSigning } from "./reported-host.ts";
+import type { HostRecord, HostStore } from "./store.ts";
+
+/**
+ * How long a template build may take: its base image pulled, a boot, and its setup (which the host bounds at 30
+ * minutes). A create from a template is given as long: booting fresh, it pulls the image and runs the setup too.
+ */
+export const TEMPLATE_BUILD_TIMEOUT_MS = 50 * 60_000;
+/** How long a custom image's template build may take: its build microVM (which the host bounds at 45 minutes) too. */
+export const TEMPLATE_IMAGE_BUILD_TIMEOUT_MS = 100 * 60_000;
+/**
+ * How long a fork, or a create from a sandbox's snapshot, may take: the host writes the machine's memory and copies its
+ * disk, gigabytes each, which on a busy disk took 150-300 s for a 4 vCPU / 16 GB microVM with 16 GB on its disk. Past
+ * the default call timeout the sandbox was put in `error` while its host went on and started it.
+ */
+export const DISK_COPY_TIMEOUT_MS = 30 * 60_000;
+
+/** The calls that boot a sandbox on its host: its create, fork, start and resume. */
+const BOOTS: ReadonlySet<string> = new Set([
+	HostMethods.create,
+	HostMethods.fork,
+	HostMethods.start,
+	HostMethods.resume,
+]);
+
+export interface CheckedCallsOptions {
+	readonly store: HostStore;
+	readonly hub: Pick<ReliableHub, "call">;
+}
+
+/** Calls `method` on a host. `known` is the host's record, where the caller has just read it. */
+export type OnHost = <T>(
+	hostId: string,
+	method: string,
+	params: object,
+	callOptions?: HostCallOptions,
+	known?: HostRecord,
+) => Promise<T>;
+
+export function createCheckedCalls(options: CheckedCallsOptions): OnHost {
+	const { store, hub } = options;
+
+	/**
+	 * The deployment's attribution key signs headers any account's upstream trusts, so only the operator's own (shared)
+	 * hosts get it. An account's own host is that account's machine: it gets the account's
+	 * rules and upstream headers, unsigned. Every egress a host receives (create, fork, start, resume, a live update)
+	 * passes here.
+	 */
+	const trusted = async (hostId: string, params: object, known?: HostRecord): Promise<object> => {
+		const egress = (params as { egress?: HostEgress | null }).egress;
+		if (egress === undefined || egress === null || egress.attributionKey === undefined) return params;
+		const host = known ?? (await store.getHost(hostId));
+		if (host !== undefined && host.accountId === undefined) return params;
+		const { attributionKey: _, ...unsigned } = egress;
+		return { ...params, egress: unsigned };
+	};
+
+	/**
+	 * Refuses an egress with grants or protected variables for a host that doesn't report enforcing them: a host that
+	 * predates them would drop the fields and answer as if it had applied them.
+	 */
+	const requireEnforced = async (hostId: string, params: object, known?: HostRecord, boot = false): Promise<void> => {
+		if (!needsEgressPolicy((params as { egress?: HostEgress | null }).egress)) return;
+		const host = known ?? (await store.getHost(hostId));
+		if (host !== undefined && enforcesPolicy(host)) return;
+		const message = `The host ${host?.name ?? hostId} doesn't enforce egress grants or protected variables; upgrade its kantel-host`;
+		throw boot
+			? placementError("not_supported", "no_host_enforces_egress", message)
+			: new KantelError("not_supported", message);
+	};
+
+	const requireGitSigning = async (hostId: string, params: object, known?: HostRecord, boot = false): Promise<void> => {
+		const hasSigning =
+			(params as { gitSigning?: HostGitSigning }).gitSigning !== undefined ||
+			((params as { signing?: HostGitSigning | null }).signing !== undefined &&
+				(params as { signing?: HostGitSigning | null }).signing !== null);
+		if (!hasSigning) return;
+		const host = known ?? (await store.getHost(hostId));
+		if (host !== undefined && supportsGitSigning(host)) return;
+		const message = `The host ${host?.name ?? hostId} doesn't support host-side Git signing; upgrade its kantel-host`;
+		throw boot
+			? placementError("not_supported", "no_host_for_type", message)
+			: new KantelError("not_supported", message);
+	};
+
+	const onHost = async <T>(
+		hostId: string,
+		method: string,
+		params: object,
+		callOptions?: HostCallOptions,
+		known?: HostRecord,
+	): Promise<T> => {
+		// A boot puts a sandbox on a host: when that host can't take it, the error says why, as a placement's does.
+		const boot = BOOTS.has(method);
+		await requireEnforced(hostId, params, known, boot);
+		await requireGitSigning(hostId, params, known, boot);
+		try {
+			return await hub.call<T>(hostId, method, await trusted(hostId, params, known), callOptions);
+		} catch (error) {
+			const converted = kantelErrorFromHost(error);
+			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went
+			// while it waited may have been done there, which isn't known, so it isn't said to have failed (`unplace`).
+			if (
+				boot &&
+				error instanceof HostCallError &&
+				error.disconnected &&
+				!error.unanswered &&
+				converted instanceof KantelError
+			) {
+				throw placementError(converted.code, "host_unavailable", converted.message);
+			}
+			throw converted;
+		}
+	};
+
+	return onHost;
+}

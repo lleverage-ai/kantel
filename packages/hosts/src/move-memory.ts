@@ -10,7 +10,6 @@
  * (`HostMeshPeerHealth.fetchBytesPerSecond`). The target's rate from the source is used, else the source's from the
  * target (the same link the other way), else, with neither measured yet, 1 Gbit/s, the hosts' usual link.
  */
-
 import { memoryRestoresOn, sameCpu } from "./facts.ts";
 import { HOST_FEATURES, type HostSandboxMemory } from "./protocol.ts";
 import type { HostRecord } from "./store.ts";

@@ -16,9 +16,10 @@ import {
 import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CREATE_LOST, createHostBackend } from "../src/backend.ts";
+import { unanswered } from "../src/host-errors.ts";
 import type { HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
-import { createHostsService, type HostsService, unanswered } from "../src/service.ts";
+import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
 import { FakeHost, facts } from "./fake-host.ts";

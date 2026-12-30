@@ -226,7 +226,7 @@ wait=180 until_ok online "$h1" || fail "h1 didn't come back: $(api GET "/admin/h
 echo "h1 online $((SECONDS - returned)) s after its start"
 emptied() { [ -z "$(held_on "$c1")" ]; }
 wait=60 until_ok emptied || fail "h1 still holds $(held_on "$c1" | tr '\n' ' ')"
-# Deleted by the fence (packages/hosts/src/service.ts, runFences), saved's as the copy its replacement owed h1.
+# Deleted by the fence (packages/hosts/src/left-copies.ts, runFences), saved's as the copy its replacement owed h1.
 for id in "$unsaved" "$lost"; do
 	grep -qF "sandbox $id deleted on host $h1, which was lost with it" "$dir/gateway.log" ||
 		fail "the fence didn't delete $id on h1"
