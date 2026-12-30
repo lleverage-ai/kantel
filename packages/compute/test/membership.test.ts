@@ -278,6 +278,68 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
+	it("stops a leaver's private sandbox in the end though the first try failed before its host was asked", async () => {
+		const { store, clock, gateway, org, api, ann } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		const failing = gateway({
+			commands: { ...store.commands, list: () => Promise.reject(new Error("the database is away")) },
+		});
+		await failing.tom.removeMember(org.id, "usr_ann");
+		await failing.api.service.idle();
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+		await sweepLater(clock, api);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+	});
+
+	it("stops one that was still starting as its person left, once it runs", async () => {
+		const { store, clock, org, api, tom, ann } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		const as = (state: "starting" | "running") =>
+			store.sandboxes.update(theirs.id, (current) => ({
+				...current,
+				state,
+				lifecycle: (current.lifecycle ?? 0) + 1,
+			}));
+		await as("starting");
+		await tom.removeMember(org.id, "usr_ann");
+		expect(await store.departures.list()).toHaveLength(1);
+		await as("running");
+		await sweepLater(clock, api);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		expect(await store.departures.list()).toEqual([]);
+	});
+
+	it("leaves running a sandbox its person restarted once back, however late the clean-up gets to it", async () => {
+		const { store, clock, gateway, org, api, ann, tom, join } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		// A gateway that finds them gone, and stalls there until they are back and have restarted it.
+		let stalled = false;
+		const slow = gateway({
+			sandboxes: {
+				...store.sandboxes,
+				update: async (id, change, expected) => {
+					if (!stalled && id === theirs.id) {
+						stalled = true;
+						await store.sandboxes.update(id, (current) => ({
+							...current,
+							stopFor: "Its person left the organisation",
+						}));
+						await sweepLater(clock, api);
+						await join();
+						await ann.startSandbox(id, { wait: true });
+					}
+					return store.sandboxes.update(id, change, expected);
+				},
+			},
+		});
+		await slow.tom.removeMember(org.id, "usr_ann");
+		await slow.api.service.idle();
+		expect(stalled).toBe(true);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+		expect((await store.sandboxes.get(theirs.id))?.stopFor).toBeUndefined();
+		expect((await tom.listMembers(org.id)).items).toHaveLength(2);
+	});
+
 	it("makes one membership of two joins at once, and keeps the keys made under it", async () => {
 		const { store, org, tom, client, gateway } = await setup();
 		await tom.removeMember(org.id, "usr_ann");

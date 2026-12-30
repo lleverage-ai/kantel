@@ -8726,6 +8726,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 		}
 		const work = track([sandbox.id], async () => {
+			// Whether its host has been asked: until then its machine is as it was, whatever fails here.
+			let asked = false;
 			try {
 				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
 				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
@@ -8737,6 +8739,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				} else await killCommandsOf(sandbox.id);
 				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
+				asked = true;
 				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
@@ -8792,8 +8795,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					},
 				});
 			} catch (error) {
-				if (handBack && error instanceof KantelError && error.code === "unavailable") {
-					// The stop wasn't carried out (its host away, its connection lost or replaced on the way, a replica's view of
+				if (handBack && (!asked || (error instanceof KantelError && error.code === "unavailable"))) {
+					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out (its host away, its connection lost or replaced on the way, a replica's view of
 					// it stale, no answer in time), so the machine may still be running there: it is running again as it was
 					// (its stop time and run unchanged), for a later sweep to stop. What the host refused outright (`conflict`,
 					// `not_found`, ...) is an error as before. It is decided by the failure, not by whether the host is connected
@@ -9544,27 +9547,57 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		principal: Principal | undefined,
 	): Promise<void> {
 		const left = "Its person left the organisation";
-		const theirs = await store.sandboxes.list({ accountId, ownerUserId: userId });
-		// Read after them: with nobody a member now, none of these is one they made since joining again.
-		if ((await store.members.get(memberId(accountId, userId))) !== undefined) return;
-		const owed = (current: StoredSandbox) => current.stopFor === left;
-		for (const sandbox of theirs) {
-			if (sandbox.visibility !== "private") continue;
-			// As the record is when written: on its move while it has one, else, a move ended meanwhile, on the sandbox
-			// itself while it runs; one stopped already is left.
-			const due = await patchSandbox(sandbox.id, (latest) => {
-				if (latest.moving !== undefined) {
-					return latest.moving.stopAfter !== undefined
-						? undefined
-						: { ...latest, moving: { ...latest.moving, stopAfter: left } };
+		/** Whether they are out: asked after a sandbox is read, so what was read is from before any return of theirs. */
+		const out = async () => (await store.members.get(memberId(accountId, userId))) === undefined;
+		let unsettled = false;
+		for (const listed of await store.sandboxes.list({ accountId, ownerUserId: userId })) {
+			let sandbox: StoredSandbox | undefined = listed;
+			for (let attempt = 0; sandbox !== undefined; attempt++) {
+				const seen: StoredSandbox = sandbox;
+				if (seen.visibility !== "private") break;
+				if (seen.moving === undefined && seen.state !== "running") {
+					// On its way to running: looked at again once it has got there, or failed to.
+					if (seen.state === "starting") unsettled = true;
+					break;
 				}
-				return latest.state === "running" && latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
-			});
-			if (due === undefined || due.moving !== undefined) continue;
-			// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
-			const began = await beginStop(due, false, left, principal, owed, true).catch(() => undefined);
-			if (began !== undefined) keepGoing(began.work);
+				if (!(await out())) return;
+				// Only while it is as it was read. One that has moved on (a move ended, or they are back and restarted it) is
+				// read again, and so is whether they are out.
+				let changed = false;
+				const due: StoredSandbox | undefined = await patchSandbox(seen.id, (latest) => {
+					changed =
+						(latest.lifecycle ?? 0) !== (seen.lifecycle ?? 0) ||
+						latest.state !== seen.state ||
+						latest.visibility !== seen.visibility ||
+						latest.moving?.operationId !== seen.moving?.operationId;
+					if (changed) return undefined;
+					if (latest.moving !== undefined) {
+						return latest.moving.stopAfter !== undefined
+							? undefined
+							: { ...latest, moving: { ...latest.moving, stopAfter: left } };
+					}
+					return latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
+				});
+				if (changed) {
+					if (attempt >= 4) {
+						unsettled = true;
+						break;
+					}
+					sandbox = await store.sandboxes.get(seen.id);
+					continue;
+				}
+				if (due !== undefined && due.moving === undefined) {
+					// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
+					const owed = (current: StoredSandbox) =>
+						current.stopFor === left && (current.lifecycle ?? 0) === (due.lifecycle ?? 0);
+					const began = await beginStop(due, false, left, principal, owed, true).catch(() => undefined);
+					if (began !== undefined) keepGoing(began.work);
+				}
+				break;
+			}
 		}
+		// The removal isn't finished: it is kept, and made again.
+		if (unsettled) throw new KantelError("unavailable", "Some of their sandboxes are still starting");
 	}
 
 	async function carryOnDeletion(userId: string): Promise<void> {
