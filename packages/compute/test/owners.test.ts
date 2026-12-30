@@ -6,7 +6,13 @@ import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, type StoredDeletion, type StoredMember } from "../src/store.ts";
+import {
+	type ComputeStore,
+	createMemoryStore,
+	type StoredDeletion,
+	type StoredDeparture,
+	type StoredMember,
+} from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
 const closers: (() => Promise<void>)[] = [];
@@ -38,6 +44,12 @@ const STORES: readonly {
 		},
 	})),
 ];
+
+/** What a removal of the membership `id` writes as it goes. */
+const departureOf = (id: string, startedAt = 1): StoredDeparture => {
+	const [accountId = "", userId = ""] = id.split(":");
+	return { id, accountId, userId, startedAt, dueAt: startedAt + 1 };
+};
 
 const codeOf = (error: unknown) => (error instanceof KantelApiError ? error.code : String(error));
 
@@ -257,8 +269,8 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 		});
 		await store.members.put(member("a", "owner"));
 		await store.members.put(member("b", "member"));
-		expect(await store.ownerWrites.remove("acc_1:nobody")).toEqual({ kept: "missing" });
-		expect(await store.ownerWrites.remove("acc_1:b", () => false)).toEqual({ kept: "refused" });
+		expect(await store.ownerWrites.remove(departureOf("acc_1:nobody"))).toEqual({ kept: "missing" });
+		expect(await store.ownerWrites.remove(departureOf("acc_1:b"), () => false)).toEqual({ kept: "refused" });
 		expect(await store.ownerWrites.update("acc_1:a", (current) => ({ ...current, role: "admin" }))).toEqual({
 			kept: "last_owner",
 		});
@@ -267,9 +279,42 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 		expect(await store.ownerWrites.update("acc_1:b", (current) => ({ ...current, role: "owner" }))).toEqual({
 			member: member("b", "owner"),
 		});
-		expect(await store.ownerWrites.remove("acc_1:a")).toEqual({ member: member("a", "owner") });
-		expect(await store.ownerWrites.remove("acc_1:b")).toEqual({ kept: "last_owner" });
+		expect(await store.ownerWrites.remove(departureOf("acc_1:a"))).toEqual({ member: member("a", "owner") });
+		expect(await store.ownerWrites.remove(departureOf("acc_1:b"))).toEqual({ kept: "last_owner" });
 		expect(await store.members.list({ accountId: "acc_1" })).toEqual([member("b", "owner")]);
+	});
+
+	it("leave a departure exactly when they are taken out, which no removal that isn't made touches", timed, async () => {
+		const [store, other] = await open();
+		const member = (userId: string, role: StoredMember["role"], joinedAt = 1): StoredMember => ({
+			id: `acc_1:${userId}`,
+			accountId: "acc_1",
+			userId,
+			role,
+			joinedAt,
+		});
+		await store.members.put(member("a", "owner"));
+		await store.members.put(member("b", "member"));
+		await store.ownerWrites.remove(departureOf("acc_1:a"));
+		await store.ownerWrites.remove(departureOf("acc_1:b"), () => false);
+		await store.ownerWrites.remove(departureOf("acc_1:nobody"));
+		expect(await store.departures.list()).toEqual([]);
+
+		// Several at once: one takes them out, and the departure is its own.
+		const tried = [1, 2, 3, 4].map((startedAt) => departureOf("acc_1:b", startedAt));
+		const results = await Promise.all(
+			tried.map((departure, index) => (index % 2 === 0 ? store : other).ownerWrites.remove(departure)),
+		);
+		expect(results.filter((result) => "member" in result)).toEqual([{ member: member("b", "member") }]);
+		const made = tried.filter((_departure, index) => "member" in (results[index] ?? {}));
+		expect(await store.departures.list()).toEqual(made);
+		expect(await store.members.get("acc_1:b")).toBeUndefined();
+
+		// Back and removed again, the earlier one not finished: the later one takes its place.
+		await store.members.put(member("b", "member", 2));
+		expect(await store.ownerWrites.remove(departureOf("acc_1:b", 9))).toEqual({ member: member("b", "member", 2) });
+		expect(await store.departures.list()).toEqual([departureOf("acc_1:b", 9)]);
+		expect(await store.members.list({ accountId: "acc_1" })).toEqual([member("a", "owner")]);
 	});
 });
 
@@ -339,7 +384,7 @@ describe.each(testDatabaseKinds())("a change of role in SQL, on $name", ({ open,
 				query: async (text, params) => {
 					if (
 						before !== undefined &&
-						/(UPDATE|DELETE FROM) compute_api_records[\s\S]*kind = 'members' AND id/.test(text)
+						/(UPDATE( OR REPLACE)?|DELETE FROM) compute_api_records[\s\S]*kind = 'members' AND id/.test(text)
 					) {
 						const elsewhere = before;
 						before = undefined;
@@ -352,7 +397,7 @@ describe.each(testDatabaseKinds())("a change of role in SQL, on $name", ({ open,
 			const kept = await slow.ownerWrites.update("acc_1:a", (current) => ({ ...current, role: "owner" }));
 			expect(kept).toMatchObject({ member: { role: "owner" } });
 			before = () => plain.ownerWrites.update("acc_2:b", (current) => ({ ...current, role: "admin" }));
-			expect(await slow.ownerWrites.remove("acc_3:a")).toMatchObject({ member: { id: "acc_3:a" } });
+			expect(await slow.ownerWrites.remove(departureOf("acc_3:a"))).toMatchObject({ member: { id: "acc_3:a" } });
 			expect(before).toBeUndefined();
 		},
 	);

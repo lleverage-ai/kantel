@@ -9788,13 +9788,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (token.revokedAt === undefined) await store.personalTokens.put({ ...token, revokedAt: now() });
 		}
 		for (const accountId of personal) await clearAccount(accountId, job, hold);
-		// They leave each organisation as anyone does. An owner too: `recordDeletion` saw that it keeps another.
+		// They leave each organisation as anyone does: their private sandboxes stay, stopped. What that leaves to do is
+		// written down with it, as later passes no longer find their membership.
 		for (const member of memberships) {
-			if (personal.has(member.accountId)) continue;
-			await depart(member, principal, async () => {
-				await store.members.delete(member.id);
-				return { member };
-			});
+			if (!personal.has(member.accountId)) await depart(member, principal);
 		}
 		// And the answers kept for their retries (`once`), theirs, their keys' and their tokens': some hold what they made.
 		await forgetAnswers([
@@ -10180,8 +10177,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/**
 	 * What follows a membership's end (`StoredDeparture`): the person's keys in the organisation revoked, then their
 	 * private sandboxes there stopped. Every step finds only what is left, so it can be made again, by two gateways at
-	 * once too. It touches nothing of a member's: the removal may never have got as far as their membership, or they may
-	 * have joined again since.
+	 * once too. It touches nothing of a member's, as they may have joined again since. Then it is forgotten, unless it is
+	 * a later removal's by now.
 	 */
 	async function finishDeparture(departure: StoredDeparture, principal: Principal | undefined): Promise<void> {
 		// Their keys first: nothing below keeps them working.
@@ -10191,29 +10188,25 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * Takes someone out of an organisation with `remove`, and does what follows (`finishDeparture`). Written down first,
-	 * with a wake for it, so it is finished whatever becomes of this gateway. One that can't be written down fails before
-	 * anything changes. One `remove` refuses stays written down for the sweep to clear, which does nothing to someone who
-	 * is still a member: of two removals at once there is one record, and the other may be counting on it.
+	 * Takes `target` out of an organisation and does what follows (`finishDeparture`), which is written down as their
+	 * membership goes, in one write, with a wake for it asked for first. So it is finished whatever becomes of this
+	 * gateway, and a removal that isn't made, here or on another gateway, has written nothing and has nothing to take back.
 	 */
 	async function depart(
 		{ id, accountId, userId }: StoredMember,
 		principal: Principal,
-		remove: () => Promise<MemberWritten>,
+		should?: (current: StoredMember) => boolean,
 	): Promise<MemberWritten> {
-		const departure: StoredDeparture = {
-			id,
-			accountId,
-			userId,
-			startedAt: now(),
-			dueAt: now() + DEPARTURE_RETRY_MS,
-		};
+		const startedAt = now();
+		const departure: StoredDeparture = { id, accountId, userId, startedAt, dueAt: startedAt + DEPARTURE_RETRY_MS };
 		await wake(departure.dueAt);
-		await store.departures.put(departure);
-		const removed = await remove();
+		const removed = await store.ownerWrites.remove(departure, should);
 		if ("kept" in removed) return removed;
-		// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on.
-		await finishDeparture(departure, principal).catch(() => undefined);
+		// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on. A wake again
+		// then, in case the write took so long that the first has gone.
+		await finishDeparture(departure, principal)
+			.catch(() => wakeForDeletions())
+			.catch(() => undefined);
 		return removed;
 	}
 
@@ -11960,11 +11953,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			const removed = await depart(target, principal, () =>
-				store.ownerWrites.remove(
-					target.id,
-					(current) => leaving || current.role !== "owner" || acting.role === "owner",
-				),
+			const removed = await depart(
+				target,
+				principal,
+				(current) => leaving || current.role !== "owner" || acting.role === "owner",
 			);
 			if ("kept" in removed) {
 				if (removed.kept === "refused") throw new KantelError("forbidden", "Only an owner removes an owner");
