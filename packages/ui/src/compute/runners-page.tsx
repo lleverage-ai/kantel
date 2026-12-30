@@ -225,7 +225,7 @@ export function RunnersPage({
 }
 
 /** Why something waits, under its state: it wraps, so the columns after it stay in view. */
-const reason = "wrap-anywhere sm:max-w-(--kt-popover-width)";
+const reason = "wrap-anywhere whitespace-normal sm:w-64";
 
 /** A section's name with its actions. */
 function Heading({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
@@ -420,7 +420,7 @@ function Connection({
 									<td className={td}>
 										{pools.find((pool) => pool.id === kind.poolId)?.name ?? <None className="text-faint" />}
 									</td>
-									<td className={`${td} whitespace-normal`}>
+									<td className={td}>
 										{kind.waitingSince === undefined ? (
 											<span className="text-muted">None</span>
 										) : (
@@ -557,7 +557,7 @@ function Jobs({
 										{job.repository}, on {job.kind ?? job.labels.join(", ")}
 									</span>
 								</td>
-								<td className={`${td} whitespace-normal`}>
+								<td className={td}>
 									<StatusLabel status={state.status}>{state.text}</StatusLabel>
 									{state.why === undefined ? null : <span className={`${cellSub} ${reason}`}>{state.why}</span>}
 								</td>

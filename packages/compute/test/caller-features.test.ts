@@ -28,6 +28,7 @@ async function whoami(api: ComputeApi, token: string) {
 			readonly stickyDisks: boolean;
 			readonly templates: boolean;
 			readonly images: boolean;
+			readonly githubRunners: boolean;
 		};
 	};
 }
@@ -47,6 +48,7 @@ describe("GET /v1/whoami features", () => {
 			stickyDisks: false,
 			templates: false,
 			images: false,
+			githubRunners: false,
 		});
 	});
 
@@ -57,6 +59,7 @@ describe("GET /v1/whoami features", () => {
 			accountHosts: true,
 			stickyDisks: true,
 			templates: true,
+			githubRunners: {},
 			baseImages: {
 				indexUrl: "https://images.kantel.test/index.json",
 				index: async () => undefined,
@@ -74,6 +77,7 @@ describe("GET /v1/whoami features", () => {
 			stickyDisks: true,
 			templates: true,
 			images: true,
+			githubRunners: true,
 		});
 
 		// Create an API key and verify key callers receive the same deployment feature flags.
@@ -94,6 +98,7 @@ describe("GET /v1/whoami features", () => {
 			stickyDisks: true,
 			templates: true,
 			images: true,
+			githubRunners: true,
 		});
 	});
 });
