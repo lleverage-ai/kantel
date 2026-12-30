@@ -108,7 +108,9 @@ describe("hosts by pool", () => {
 
 	it("says what a pool's hosts hold, or that it has none", () => {
 		expect(poolSummaryText([])).toBe("No hosts");
-		expect(poolSummaryText(HOSTS.slice(0, 2))).toBe("2 hosts, 1 online, 50 of 128 vCPU in use, 133 sandboxes");
+		expect(poolSummaryText(HOSTS.slice(0, 2))).toBe(
+			"2 hosts, 2 connected, 1 taking new sandboxes, 50 of 128 vCPU in use, 133 sandboxes",
+		);
 	});
 
 	it("takes a pool's name only as the API does", () => {

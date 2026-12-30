@@ -54,14 +54,15 @@ with the library's rules from a test (see `apps/console/src/ui/tokens.test.ts`),
 pnpm --filter @kantel/ui dev               # Ladle on http://localhost:61000
 pnpm --filter @kantel/ui build:workbench   # static build in packages/ui/build
 node packages/ui/scripts/shoot.ts           # screenshots of every story at 1280px and 420px
-node packages/ui/loop/gates.ts              # axe, keyboard and alignment gates on every story
+node packages/ui/loop/gates.ts              # axe, keyboard and alignment gates on every story, and the flows
 ```
 
 Both scripts read the static build, so run `build:workbench` first. They drive a headless Chromium (`/usr/bin/chromium`,
 or the path in `CHROMIUM`). `shoot.ts` writes `<story>-1280.png` and `<story>-420.png` for each story to
 `packages/ui/loop/out/shots` (`--out` to change it, `--only` for chosen stories). `gates.ts` checks every story at
 1280px and 420px for WCAG 2.2 A and AA violations with axe, Tab order and a visible focus ring, icons and labels
-centred on their text within 1px, and a story for every required state; `--only` limits it to chosen stories and
+centred on their text within 1px, then presses, types and tabs through a few of them (`loop/flows.ts`: focus after a page
+change, dialogs, busy buttons, tick boxes, a chart's keys); `--only` limits it to chosen stories and
 `--json <file>` writes the results. CI runs the gates on a pull request that changes this package or the console, and on
 main (`.github/workflows/browser-gates.yml`). The token and copy lint is `scripts/token-lint.ts`, run by
 `pnpm --filter @kantel/ui test`.

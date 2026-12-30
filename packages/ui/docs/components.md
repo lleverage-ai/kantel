@@ -446,7 +446,8 @@ memory shows nothing.
 
 The hosts grouped by the pool they are in (`src/compute/host-pools.tsx`), where the `HostsSource` has `pools`. Each
 pool has a heading over its hosts (`PoolHeading`): its name, which wraps rather than being cut short, Default on the
-default pool, a line of what its hosts hold (hosts, online, vCPU in use of the total, sandboxes), and its menu: Add host
+default pool, a line of what its hosts hold (hosts, how many are connected and, where some of those are draining, how many take new sandboxes, vCPU in use of the
+total, sandboxes), and its menu: Add host
 here, Rename, Make default (not on the default) and Delete, greyed out with why ("Default", "Has hosts") unless the pool
 is empty and not the default. A pool with no hosts says so under its heading, with Add host here (`EmptyPool`). The
 default pool comes first, then the rest by name, and a host in no pool the page has read is in the default, as Kantel

@@ -62,7 +62,7 @@ import {
 import { EgressPage } from "./egress-page.tsx";
 import { useFollowSandboxes } from "./live-sandboxes.ts";
 import { gbBytes, gbText, lineOf, seriesOf, USAGE_KEEP_MS, useLiveUsage } from "./live-usage.ts";
-import { computePage, messageOf, SandboxStateLabel, SectionHeading, UsageGraph } from "./parts.tsx";
+import { ACTING_STATES, computePage, messageOf, SandboxStateLabel, SectionHeading, UsageGraph } from "./parts.tsx";
 import { type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
 import { SandboxEnvironments } from "./sandbox-environments.tsx";
 import { SandboxLogs } from "./sandbox-logs.tsx";
@@ -195,9 +195,6 @@ function useAccess(source: SandboxesSource, sandboxId: string, reachable: boolea
 	const stale = () => access !== undefined && access.value !== "loading" && youngAccess(access) === undefined;
 	return { access, read, fresh, stale };
 }
-
-/** What a sandbox shows as while a call that changes its state is on its way. */
-const ACTING_STATES = { stop: "stopping", resume: "starting", recover: "starting" } as const;
 
 /** The live graphs' edges: they span the last ten minutes. */
 const GRAPH_ENDS = ["10m ago", "Now"] as const;
@@ -574,13 +571,13 @@ export function SandboxPage({
 			{crumbs(<span>{sandbox.name}</span>)}
 			<header className="kt-sandbox-header flex min-w-0 flex-col gap-3">
 				<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-3">
-					<h1 className="m-0 min-w-0 truncate text-heading font-strong leading-tight text-fg">{sandbox.name}</h1>
+					<h1 className="m-0 min-w-0 wrap-anywhere text-heading font-strong leading-tight text-fg">{sandbox.name}</h1>
 					<SandboxStateLabel sandbox={acting === undefined ? sandbox : { state: ACTING_STATES[acting] }} />
-					<div className={`flex items-center gap-2 ${narrow ? "w-full" : "ml-auto"}`}>{actions}</div>
+					<div className={`flex items-center gap-2 ${narrow ? "w-full justify-end" : "ml-auto"}`}>{actions}</div>
 				</div>
 				<div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1 text-sm text-muted">
 					{sandbox.hostname === "" ? null : (
-						<span className="min-w-0 truncate font-mono text-code">{sandbox.hostname}</span>
+						<span className="min-w-0 wrap-anywhere font-mono text-code">{sandbox.hostname}</span>
 					)}
 					{sandbox.environments === undefined || sandbox.environments.length === 0 ? null : (
 						<span

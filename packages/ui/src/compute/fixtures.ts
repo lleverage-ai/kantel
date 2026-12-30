@@ -1911,6 +1911,8 @@ export interface ComputeFixtureOptions {
 	readonly now?: number;
 	/** Every read waits forever: a loading state. */
 	readonly hang?: boolean;
+	/** A stop or a resume is never answered, and a second of one sandbox is refused: a button pressed and still busy. */
+	readonly slow?: boolean;
 	/** Every read fails: an error state. */
 	readonly fail?: boolean;
 	/** No sandboxes, snapshots, keys, webhooks, hosts, images, bundles or bucket sources: the empty states. */
@@ -2313,6 +2315,14 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 		await new Promise((resolve) => setTimeout(resolve, 60));
 		return make();
 	};
+	const asked = new Set<string>();
+	/** A stop's or a resume's answer: with `slow`, none to the first. */
+	const answer = <T>(call: string, make: () => T): Promise<T> => {
+		if (options.slow !== true) return gate(make);
+		if (asked.has(call)) return Promise.reject(new Error("Asked twice."));
+		asked.add(call);
+		return new Promise<T>(() => {});
+	};
 	const templates =
 		options.templates === true
 			? createTemplateFixtures({ now: at(base), clock: now, empty, gate, accountId: LLEVERAGE.id })
@@ -2697,7 +2707,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					return box;
 				}),
 			stop: (id) =>
-				gate(() => {
+				answer(`stop ${id}`, () => {
 					const box = put({ ...find(sandboxes, id, "sandbox"), state: "stopping" });
 					settle(id, (current) => {
 						const snap = snapshotNow(current, "stop");
@@ -2707,7 +2717,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					return box;
 				}),
 			resume: (id) =>
-				gate(() => {
+				answer(`resume ${id}`, () => {
 					const { error: _, ...current } = find(sandboxes, id, "sandbox");
 					const box = put({ ...current, state: "starting", stopsAt: now() + HOUR });
 					settle(id, (latest) => {
