@@ -360,7 +360,7 @@ describe("the compute records in the stack object's SQLite", () => {
 				exec: () => ({ toArray: () => [{ id: "only-one-returned" }], rowsRead: 42 }),
 			},
 			(work) => work(),
-			(statements, rowsRead) => reported.push({ statements, rowsRead }),
+			{ onQuery: (statements, rowsRead) => reported.push({ statements, rowsRead }) },
 		);
 		await fakeDriver.query("SELECT 1");
 		await fakeDriver.batch([{ sql: "SELECT 1" }, { sql: "SELECT 2" }]);

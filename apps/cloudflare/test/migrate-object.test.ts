@@ -16,7 +16,9 @@ const OBJECT = `
 		async fetch(request) {
 			const { storage } = this.ctx;
 			const { pathname, searchParams } = new URL(request.url);
-			const own = objectSqlDriver(storage.sql, (work) => storage.transactionSync(work), () => storage.sync());
+			const own = objectSqlDriver(storage.sql, (work) => storage.transactionSync(work), {
+				sync: () => storage.sync(),
+			});
 			const stop = () => this.ctx.abort("exceeded its CPU time limit");
 			let flushes = 0;
 			let left = Number(searchParams.get("stopAfter") ?? Number.POSITIVE_INFINITY);
