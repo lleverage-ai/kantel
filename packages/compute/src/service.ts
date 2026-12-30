@@ -8764,6 +8764,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					latestSnapshotId: undefined,
 					latestSnapshotAt: undefined,
 					pausedSnapshotId: undefined,
+					// Kept only to make it again, which a deleted one never is, and often most of its record.
+					templateBoot: undefined,
 				}),
 			);
 			if (!("moved" in result)) return;
