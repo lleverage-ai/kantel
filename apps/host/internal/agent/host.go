@@ -111,6 +111,8 @@ type Host struct {
 	guestKernelCache atomic.Pointer[cachedGuestKernel]
 	// updating is one binary update at a time (gatewayUpdate): they all stage the same kantel-host.new.
 	updating sync.Mutex
+	// updateFailed is how the last of them failed, until the next begins; nil when none has.
+	updateFailed atomic.Pointer[proto.UpdateFailure]
 	// templateBuilds counts the template.build calls being answered, from their arrival until their answer is sent:
 	// a reconnect to report new runtimes waits for them (reconnectOnRuntimes).
 	templateBuilds atomic.Int64
@@ -130,6 +132,8 @@ type Host struct {
 	usage *usageSampler
 	// disk is what takes the space on the host's disk, measured now and then for the heartbeat (diskusage.go).
 	disk diskMeasure
+	// holdings caches the microVM tier's on-disk holdings between mutations and periodic refreshes (holdings.go).
+	holdings holdingsCache
 	// plan is the host's account of its memory (memory.go), from once its facts are known.
 	plan *memplan.Plan
 	// guard acts when memory runs short, with memory over-commit on (memory.go).
@@ -147,8 +151,8 @@ type Host struct {
 	// welcomePool is the pool the last welcome named the host in ("" for none), which templates' root filesystems it
 	// makes are stamped with (microvm.Config.Pool).
 	welcomePool atomic.Pointer[string]
-	// welcomeMu is one welcome's mesh and peer sync server applied at a time (applyWelcome).
-	welcomeMu sync.Mutex
+	// meshChanges applies the mesh and peer sync server the welcomes say.
+	meshChanges meshChanges
 }
 
 // New starts the tiers the host can run.
@@ -182,6 +186,15 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	}
 	all := len(cfg.Tiers) == 0
 	kvm, _ := hostinfo.KVM()
+	var confine *fc.Confiner
+	if kvm && fileExists(cfg.Firecracker) {
+		if confine, err = confiner(cfg, filepath.Join(cfg.Root, "vmm-trial")); err != nil {
+			if cfg.RequireConfinedVMs {
+				return nil, fmt.Errorf("VMs can't be confined here, and requireConfinedVMs is set: %w", err)
+			}
+			log.Warn("VMs aren't confined: each one's Firecracker runs as kantel-host's own user", "error", err)
+		}
+	}
 	if (all || want[microvm.Tier]) && kvm && fileExists(cfg.Firecracker) && fileExists(cfg.Kernel) && fileExists(cfg.SandboxImage) {
 		netm, err := network.New(cfg.Subnet, cfg.ProxyPort, false)
 		if err != nil {
@@ -196,14 +209,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 		if len(sizes) == 0 {
 			sizes = microvm.DefaultSizes
 		}
-		spoolMax := cfg.SpoolMaxMiB
-		if spoolMax == 0 {
-			spoolMax = min(16384, hostinfo.MemoryMiB()/8)
-		}
-		spoolDir := cfg.SpoolDir
-		if spoolMax < 0 {
-			spoolDir = ""
-		}
+		spoolDir, spoolMax := cfg.spool()
 		initrd := ""
 		if cfg.InjectGuestAgent {
 			// Experimental: any Linux image, with the agent put in at boot.
@@ -227,7 +233,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 			Bundles:         bundleCache, BundleDrives: bundleDrives, FetchBundle: h.fetchBundle, MountEvents: h.mountsEvent,
 			FetchSticky: h.fetchStickyLater, FetchRootfs: h.fetchRootfs, FetchTemplate: h.fetchTemplate,
 			Pool: h.pool, HostImage: h.hostImage,
-			Root: cfg.Root + "/microvm", Firecracker: cfg.Firecracker, Kernel: cfg.Kernel, Rootfs: cfg.SandboxImage,
+			Root: cfg.Root + "/microvm", Firecracker: cfg.Firecracker, Confine: confine, Kernel: cfg.Kernel, Rootfs: cfg.SandboxImage,
 			Sizes: sizes, Network: netm, ProxyPort: cfg.ProxyPort, DNS: cfg.DNS, Log: log, KeepForkSnapshots: cfg.KeepForkSnapshots,
 			PinBase: cfg.ImagePatching, BackgroundTemplates: cfg.ImagePatching,
 			Events:         h.sandboxEvent,
@@ -275,7 +281,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 			isoKernel, isoRootfs = h.isolateImages(cfg)
 		}
 		iso, err := isolate.New(isolate.Config{
-			Root: cfg.Root + "/isolate", Runtime: cfg.IsolateRuntime, Firecracker: cfg.Firecracker, Kernel: isoKernel,
+			Root: cfg.Root + "/isolate", Runtime: cfg.IsolateRuntime, Firecracker: cfg.Firecracker, Confine: confine, Kernel: isoKernel,
 			Rootfs: isoRootfs, Binary: binary, Assets: assets, LegacyWorkerd: legacyWorkerd, LegacyBundle: legacyBundle, Egress: h.proxy,
 			Rules: h.liveRules, Log: log, Events: h.sandboxEvent,
 		})
@@ -305,6 +311,44 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	go h.egressLog.run()
 	go h.signingLog.run()
 	return h, nil
+}
+
+// confiner is what starts the host's VMs' Firecrackers confined, tried out in the directory trial.
+func confiner(cfg Config, trial string) (*fc.Confiner, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	spool, _ := cfg.spool()
+	return fc.NewConfiner(ctx, cfg.Firecracker, trial, spool)
+}
+
+// CheckConfinement adds doctor's check that this machine can run each VM's Firecracker confined, once there is one to
+// try: advice, unless the config requires it.
+func CheckConfinement(cfg Config, checks []hostinfo.Check) []hostinfo.Check {
+	if kvm, _ := hostinfo.KVM(); !kvm || !fileExists(cfg.Firecracker) {
+		return checks
+	}
+	return append(checks, checkConfinement(cfg))
+}
+
+func checkConfinement(cfg Config) hostinfo.Check {
+	c := hostinfo.Check{Name: "confined VMs", State: hostinfo.StateUnknown, Required: cfg.RequireConfinedVMs}
+	if os.Geteuid() != 0 {
+		c.Detail = "needs root to try"
+		return c
+	}
+	trial, err := os.MkdirTemp(cfg.Root, "vmm-doctor-")
+	if err == nil {
+		defer os.RemoveAll(trial)
+		// Without the spool, which is the running host's.
+		cfg.SpoolMaxMiB = -1
+		_, err = confiner(cfg, trial)
+	}
+	if err != nil {
+		c.State, c.Detail = hostinfo.StateFail, "each VM's Firecracker runs as kantel-host's own user: "+err.Error()
+		return c
+	}
+	c.State, c.OK, c.Detail = hostinfo.StateOK, true, "each VM's Firecracker runs as a user of its own, seeing only its VM's files"
+	return c
 }
 
 func fileExists(p string) bool {
@@ -340,7 +384,7 @@ func (h *Host) makeFacts() proto.Facts {
 	}
 	total := hostinfo.MemoryMiB()
 	reserve := h.cfg.reserveMemoryMiB(total)
-	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSandboxEnv, proto.FeatureOperations}
+	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSandboxEnv, proto.FeatureOperations, proto.FeaturePortAcks}
 	// File streams are served for a tier's sandboxes only when it streams files (the microVM tier); a call for another's
 	// is refused as unsupported.
 	for _, name := range h.order {
@@ -492,33 +536,8 @@ func (h *Host) Capacity() proto.Capacity {
 		}
 	}
 	c.Disk = h.diskUsage()
-	if t, ok := h.tiers[microvm.Tier].(StickyDisks); ok {
-		c.StickyDisks = t.StickyHoldings()
-	}
-	// Templates' root filesystems, with FeatureRootfsSync, and template snapshots, with FeatureTemplateSync: what the
-	// host holds of other kinds is reported only while it serves them.
-	if t, ok := h.tiers[microvm.Tier].(RootfsFetcher); ok && h.fetches(proto.DiskKindRootfs) {
-		if held := t.RootfsHoldings(); held != nil {
-			c.Holdings = map[string][]proto.ObjectHolding{proto.DiskKindRootfs: held}
-		}
-	}
-	if t, ok := h.tiers[microvm.Tier].(TemplateFetcher); ok && h.fetches(proto.DiskKindTemplate) {
-		if held := t.TemplateHoldings(); held != nil {
-			if c.Holdings == nil {
-				c.Holdings = map[string][]proto.ObjectHolding{}
-			}
-			c.Holdings[proto.DiskKindTemplate] = held
-		}
-	}
-	// Saved snapshots, with FeatureSnapshotSync.
-	if t, ok := h.tiers[microvm.Tier].(SnapshotFetcher); ok && h.fetches(proto.DiskKindSnapshot) {
-		if held := t.SnapshotHoldings(); held != nil {
-			if c.Holdings == nil {
-				c.Holdings = map[string][]proto.ObjectHolding{}
-			}
-			c.Holdings[proto.DiskKindSnapshot] = held
-		}
-	}
+	c.UpdateFailed = h.updateFailed.Load()
+	c.StickyDisks, c.Holdings = h.readHoldings()
 	// The fetches under way, waiting or failed (FeatureDiskSync), of the kinds the host fetches: [] for none, so the
 	// control plane lets go of those it no longer lists.
 	if kinds := h.syncKinds(); h.fetcher != nil && len(kinds) > 0 {
@@ -596,6 +615,7 @@ func (h *Host) WaitTemplate(ctx context.Context, tier string, p proto.CreatePara
 
 func (h *Host) Close() {
 	h.stopImagePatching()
+	h.meshChanges.close()
 	if h.peers != nil {
 		h.peers.Close()
 		h.syncStop()
@@ -1115,7 +1135,7 @@ func (h *Host) Call(ctx context.Context, method string, params json.RawMessage, 
 		if err != nil {
 			return nil, err
 		}
-		return h.commandStatus(ctx, p)
+		return h.commandStatus(ctx, p, onEvent)
 	case proto.MethodExecKill:
 		p, err := decode[proto.ExecRef](params)
 		if err != nil {

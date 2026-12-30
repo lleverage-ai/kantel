@@ -253,6 +253,7 @@ func (m *Manager) customRootfs(ctx context.Context, build, owner string, img *pr
 		return "", "", "", err
 	}
 	b.stampPool(key, pool)
+	m.noteHoldingsChanged()
 	// Made once the key's lock is let go, for peers to fetch it.
 	m.mapRootfsLater(key)
 	return path, out.imageDigest, key, nil
@@ -488,7 +489,7 @@ func (m *Manager) bootBuilder(ctx context.Context, job builderJob) (builderOutpu
 	bld := &sandbox{meta: meta{ID: job.id, Egress: job.egress, Owner: job.owner}, link: &link}
 	m.attach(bld, link.Slot)
 	defer m.detach(link.Slot)
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
 	if err != nil {
 		return builderOutput{}, err
 	}

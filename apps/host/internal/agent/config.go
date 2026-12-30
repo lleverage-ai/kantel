@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/hostinfo"
 	"github.com/lleverage-ai/kantel/apps/host/internal/images"
 	"github.com/lleverage-ai/kantel/apps/host/internal/memplan"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -34,6 +35,9 @@ type Config struct {
 	SandboxImage string `json:"sandboxImage,omitempty"`
 	IsolateImage string `json:"isolateImage,omitempty"`
 	Firecracker  string `json:"firecracker,omitempty"`
+	// RequireConfinedVMs refuses to start on a machine where each VM's Firecracker can't run as a user of its own,
+	// seeing only that VM's files (fc.Confiner). Off (the default), such a host says so once and runs them as itself.
+	RequireConfinedVMs bool `json:"requireConfinedVMs,omitempty"`
 	// IsolateBinary and IsolateAssets are the native isolate runtime's kantel-isolate and its assets directory
 	// (default Root/bin/kantel-isolate and Root/isolate-assets); the VM runtime has both in its image.
 	IsolateBinary string `json:"isolateBinary,omitempty"`
@@ -104,6 +108,10 @@ type Config struct {
 	BundleDrives int `json:"bundleDrives,omitempty"`
 	// AutoUpdate lets the control plane move the host to the version it wants (default true).
 	AutoUpdate *bool `json:"autoUpdate,omitempty"`
+	// AllowUnverifiedUpdates installs an update without checking that Kantel's release workflow built it, for a
+	// deployment that serves its hosts binaries it built itself (default false). Only the host's operator can set it:
+	// the control plane, which says where an update is, can't.
+	AllowUnverifiedUpdates bool `json:"allowUnverifiedUpdates,omitempty"`
 	// TemplateRegistry is the operator's registry templates' Kantel base images are pulled from, by digest, such as
 	// ghcr.io/lleverage-ai (no default). Unset, the host makes templates only from SandboxImage, and refuses a template
 	// whose base is pinned to a digest.
@@ -269,10 +277,25 @@ func (c *Config) Defaults() {
 	set(&c.ImageSignatures, images.PolicyRequire)
 	set(&c.ImageIdentity, images.DefaultIdentity)
 	set(&c.ImageIssuer, images.DefaultIssuer)
-	set(&c.Cosign, filepath.Join(c.Root, "bin", "cosign"))
+	set(&c.Cosign, c.OwnCosign())
 	set(&c.ImagesDir, imageDir)
 	set(&c.ControlSocket, DefaultControlSocket)
 }
+
+// spool is where memory snapshots go first, and the most it holds; "" when that is off.
+func (c Config) spool() (dir string, maxMiB int64) {
+	maxMiB = c.SpoolMaxMiB
+	if maxMiB == 0 {
+		maxMiB = min(16384, hostinfo.MemoryMiB()/8)
+	}
+	if maxMiB <= 0 {
+		return "", maxMiB
+	}
+	return c.SpoolDir, maxMiB
+}
+
+// OwnCosign is Kantel's own copy of cosign, kept at the version kantel-host pins (images.FetchCosign).
+func (c Config) OwnCosign() string { return filepath.Join(c.Root, "bin", "cosign") }
 
 // legacyNativeRuntime is the workerd binary and isolate worker directory a native host installed before
 // kantel-isolate has (Workerd and IsolateBundle as its config saved them, else their old defaults), or empty when

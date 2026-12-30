@@ -171,6 +171,7 @@ func newStickyFixture(t *testing.T, id string, m *Manager) *stickyFixture {
 		}))
 	}()
 	cmd := exec.Command("sleep", "60")
+	cmd.Dir = vm
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

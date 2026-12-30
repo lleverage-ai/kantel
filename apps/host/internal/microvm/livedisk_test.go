@@ -115,6 +115,7 @@ func liveDiskSetup(t *testing.T, api *fakeVMAPI, syncStatus int) (*Manager, *san
 	}
 	api.serve(t, s.vmDir())
 	cmd := exec.Command("sleep", "60")
+	cmd.Dir = s.vmDir()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

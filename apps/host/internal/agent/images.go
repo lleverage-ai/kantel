@@ -149,7 +149,8 @@ func PrepareImages(ctx context.Context, cfg Config, firecrackerVersion string, l
 	if !cfg.ImagePatching {
 		return
 	}
-	if cfg.ImageSignatures != images.PolicyOff && !fileExists(cfg.Cosign) {
+	// Kantel's own copy is the pinned one or it goes; one the operator named elsewhere is theirs to choose.
+	if cfg.ImageSignatures != images.PolicyOff && (cfg.Cosign == cfg.OwnCosign() || !fileExists(cfg.Cosign)) {
 		if err := images.FetchCosign(ctx, cfg.Cosign); err != nil {
 			log.Warn("couldn't fetch cosign: host images can't be checked, so updates are refused under imageSignatures require", "cosign", cfg.Cosign, "error", err)
 		}

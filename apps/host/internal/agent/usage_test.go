@@ -374,6 +374,43 @@ func TestUsageSampleMicroVMOOMKillsAndMemoryPressure(t *testing.T) {
 	}
 }
 
+// Firecrackers that don't answer cost the memory guard one guestMemoryTimeout in all, not one each: they are read by their
+// resident memory, and the others by their guests' own figures.
+func TestUsageSampleGuestMemoryAskedAtOnce(t *testing.T) {
+	const vms = 6
+	f := &fakeProc{host: usage.HostCPU{Total: 1_000, Idle: 500}, procs: map[int]usage.ProcCPU{}, rss: map[int]int64{}}
+	for i := range vms {
+		pid := 100 + i
+		f.procs[pid], f.rss[pid] = usage.ProcCPU{Ticks: 10, Start: 7}, 900<<20
+		f.vms = append(f.vms, usage.Process{SandboxID: fmt.Sprintf("sbx_%d", i), Pid: pid, CPUs: 1, MemLimitBytes: 1 << 30,
+			ReadGuest: func(ctx context.Context) (usage.Memory, error) {
+				if i%2 == 0 {
+					<-ctx.Done()
+					return usage.Memory{}, ctx.Err()
+				}
+				return usage.Memory{Total: 1 << 30, Available: 824 << 20}, nil
+			}})
+	}
+	s := f.sampler()
+	started := time.Now()
+	s.sample(time.Unix(10_000, 0))
+	if took := time.Since(started); took > 2*guestMemoryTimeout {
+		t.Fatalf("a pass with %d stuck Firecrackers took %v", vms/2, took)
+	}
+	if len(s.memory) != vms {
+		t.Fatalf("read %+v", s.memory)
+	}
+	for i, got := range s.memory {
+		want := int64(900)
+		if i%2 == 1 {
+			want = 200
+		}
+		if got.UsedMiB != want || got.Guest != (i%2 == 1) || got.RSSMiB != 900 {
+			t.Errorf("sbx_%d: %+v", i, got)
+		}
+	}
+}
+
 // Guests that don't answer cost a pass one guestStatsTimeout in all, not one each, and the others' figures still come.
 func TestUsageSampleGuestStatsAskedAtOnce(t *testing.T) {
 	const vms = 20

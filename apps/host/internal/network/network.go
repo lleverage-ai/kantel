@@ -262,7 +262,8 @@ func (m *Manager) Add(egress string) (Link, error) {
 	}
 	link := m.LinkFor(slot, egress)
 	_ = m.run("ip", "link", "del", link.Tap)
-	if err := m.run("ip", "tuntap", "add", "dev", link.Tap, "mode", "tap"); err != nil {
+	// Root's until its VM's Firecracker is given it: a device that is no one's is anyone's to open.
+	if err := m.run("ip", "tuntap", "add", "dev", link.Tap, "mode", "tap", "user", "0"); err != nil {
 		m.release(slot)
 		return Link{}, err
 	}

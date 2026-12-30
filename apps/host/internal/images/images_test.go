@@ -498,6 +498,27 @@ func TestFetchCosign(t *testing.T) {
 	}
 }
 
+// Another cosign in the pinned one's place is neither run nor left for a check to run, whatever version it prints.
+func TestFetchCosignTrustsOnlyThePinnedDigest(t *testing.T) {
+	dir := t.TempDir()
+	dst, ran := filepath.Join(dir, "cosign"), filepath.Join(dir, "ran")
+	touch(t, dst, []byte("#!/bin/sh\ntouch '"+ran+"'\necho "+CosignVersion+"\n"))
+	if err := os.Chmod(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	offline, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := FetchCosign(offline, dst); err == nil {
+		t.Error("another cosign was kept")
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("another cosign was run")
+	}
+	if _, err := os.Stat(dst); err == nil {
+		t.Error("another cosign was left to be run")
+	}
+}
+
 // The updater's prune removes the staging of installs that didn't finish, all but the newest, which a retry reuses.
 func TestUpdaterPruneRemovesSupersededStaging(t *testing.T) {
 	store := Store{Dir: t.TempDir()}

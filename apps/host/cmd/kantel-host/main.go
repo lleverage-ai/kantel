@@ -168,6 +168,9 @@ func run(args []string) error {
 	defer host.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if cfg.AllowUnverifiedUpdates {
+		log.Warn("updates to kantel-host are installed without checking who built them (allowUnverifiedUpdates)")
+	}
 	log.Info("kantel-host started", "version", version, "tiers", host.Tiers(), "controlPlane", cfg.ControlPlane)
 	if *controlSocket != "" {
 		cfg.ControlSocket = *controlSocket
@@ -200,7 +203,7 @@ func run(args []string) error {
 			return nil
 		}
 	}
-	err = host.Run(ctx, selfUpdater(log))
+	err = host.Run(ctx, selfUpdater(newBinaryUpdater(cfg, cfg.AllowUnverifiedUpdates), log))
 	if errors.Is(err, agent.ErrRevoked) {
 		log.Error("stopping: " + err.Error())
 		// Exit 0 so systemd doesn't restart into the same refusal.
@@ -233,6 +236,7 @@ func doctor(args []string) error {
 		cfg.IsolateRuntime = *isolateRuntime
 	}
 	checks := hostinfo.Checks(cfg.Root, cfg.IsolateRuntime == "native")
+	checks = agent.CheckConfinement(cfg, checks)
 	if *asJSON {
 		if err := json.NewEncoder(stdout).Encode(checks); err != nil {
 			return err

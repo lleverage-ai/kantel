@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
 // waitEnded polls a command's status until it has ended.
@@ -401,5 +403,55 @@ func TestAKillThatOvertakesItsStartKeepsItFromRunning(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the command ran: %v", err)
+	}
+}
+
+// A get that waits is told how much there is to read of a command's output, at once and as it grows, no more often than
+// proto.ExecMoreEvery, whichever way the command was started; one that doesn't ask is told nothing.
+func TestAWaitIsToldHowMuchOutputThereIs(t *testing.T) {
+	for _, kind := range []string{"detached", "foreground"} {
+		t.Run(kind, func(t *testing.T) {
+			client := clientFor(t, (&Server{OutputDir: t.TempDir()}).Handler())
+			req := ExecRequest{Cwd: os.TempDir(), ID: "cmd_a", Command: "printf ab; sleep 0.4; for i in $(seq 100); do echo $i; done; echo no >&2; sleep 1; echo end; sleep 1.5"}
+			if kind == "detached" {
+				if _, err := client.StartCommand(context.Background(), req); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				go func() { _, _ = client.Exec(context.Background(), req) }()
+				for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+					if _, err := client.CommandStatus(context.Background(), "cmd_a", 0); err == nil {
+						break
+					}
+				}
+			}
+			var told []ExecMore
+			var at []time.Time
+			status, err := client.WatchCommand(context.Background(), "cmd_a", 20*time.Second, func(m ExecMore) {
+				told, at = append(told, m), append(at, time.Now())
+			})
+			if err != nil || (kind == "detached" && status.State != ExecEnded) {
+				t.Fatalf("%+v, %v", status, err)
+			}
+			var kept ExecMore
+			for stream, size := range map[string]*int64{"stdout": &kept.Stdout, "stderr": &kept.Stderr} {
+				out, err := client.CommandOutput(context.Background(), "cmd_a", stream, 0, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				*size = out.Size
+			}
+			if last := told[len(told)-1]; last != kept || kept.Stdout != 2+292+4 {
+				t.Fatalf("last told %+v of %+v, with %+v kept", last, told, kept)
+			}
+			if len(told) > 5 {
+				t.Fatalf("told %d times: %+v", len(told), told)
+			}
+			for i := 1; i < len(at); i++ {
+				if gap := at[i].Sub(at[i-1]); gap < proto.ExecMoreEvery*8/10 {
+					t.Fatalf("told again after %v", gap)
+				}
+			}
+		})
 	}
 }

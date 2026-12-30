@@ -19,8 +19,8 @@ type Objects interface {
 type Kinds map[string]Objects
 
 var (
-	_ Source = Kinds(nil)
-	_ Store  = Kinds(nil)
+	_ Source      = Kinds(nil)
+	_ Store       = Kinds(nil)
 	_ Parted      = Kinds(nil)
 	_ PartNearest = Kinds(nil)
 )

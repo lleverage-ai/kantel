@@ -521,7 +521,7 @@ func (m *Manager) setDrive(ctx context.Context, s *sandbox, i int, digest string
 	} else if _, _, err := m.cfg.Bundles.Link(ctx, digest, file, m.fetchFor(s.meta.ID)); err != nil {
 		return err
 	}
-	return s.machine.UpdateDrive(ctx, bundleDriveID(i), bundleDriveFile(i))
+	return s.machine.UpdateDrive(ctx, bundleDrives(i + 1)[i])
 }
 
 // finishBundles attaches a sandbox's pending bundles once their images are built, and tells the control plane.

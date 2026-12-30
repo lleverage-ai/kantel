@@ -63,7 +63,8 @@ var commands = []command{
 		details: "Runs journalctl -u kantel-host with --follow and --lines, so the unit's name needn't be known."},
 	{name: "update", group: "Running",
 		summary: "Update kantel-host now and restart the service (as root)",
-		details: "The service also updates itself when Kantel asks it to. Its sandboxes keep running."},
+		details: "It installs only what Kantel's release workflow built, unless --unverified says otherwise. The service\n" +
+			"also updates itself when Kantel asks it to. Its sandboxes keep running."},
 	{name: "run", group: "Internal",
 		summary: "Run the daemon itself (the kantel-host service runs this)"},
 	{name: "bench", group: "Internal",
@@ -184,13 +185,6 @@ func newFlags(name string) *cmdFlags {
 	c.SetOutput(&c.out)
 	c.Usage = func() { c.printHelp(c.Output()) }
 	return c
-}
-
-// hide leaves flags out of help: kept for older scripts, or aliases.
-func (c *cmdFlags) hide(names ...string) {
-	for _, n := range names {
-		c.hidden[n] = true
-	}
 }
 
 // alias makes -short another name for the flag --long, shown in help as "-short, --long".

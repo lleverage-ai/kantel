@@ -61,7 +61,7 @@ func TestSpooledForkDiskMatchesMemory(t *testing.T) {
 	}
 	logs := &lockedBuffer{}
 	cfg := Config{
-		Root: t.TempDir(), Firecracker: firecracker, Kernel: kernel, Rootfs: rootfs, SharedTemplate: true,
+		Root: t.TempDir(), Firecracker: firecracker, Confine: confined(t, firecracker, spoolDir), Kernel: kernel, Rootfs: rootfs, SharedTemplate: true,
 		Sizes: []proto.Size{{Name: "default", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 4}}, Network: netm, ProxyPort: 3129,
 		// Discard on the disk where Firecracker can, as a host has it.
 		Discard:  fc.DiscardSupported(hostinfo.FirecrackerVersion(firecracker)),

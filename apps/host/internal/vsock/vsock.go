@@ -21,6 +21,21 @@ import (
 // AgentPort is the guest agent's vsock port.
 const AgentPort = 1024
 
+// ListenHost listens on the host for its guest's connections to a port, at path: `<uds_path>_<port>`, where Firecracker
+// hands them over. Its mode lets anyone connect, as Firecracker may run as a user of its own (fc.Confiner); the VM's
+// directory, which it is in, is that user's and the host's alone.
+func ListenHost(path string) (net.Listener, error) {
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
 // Listen listens on a vsock port inside a guest, for any CID.
 func Listen(port uint32) (net.Listener, error) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)

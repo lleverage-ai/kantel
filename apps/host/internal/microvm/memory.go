@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"syscall"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
@@ -247,5 +246,5 @@ func (m *Manager) KillForMemory(id string, pid int) error {
 	defer s.mu.Unlock()
 	s.killedFor, s.killed = KilledForMemory, machine
 	m.log.Warn("stopping a sandbox's VM: the host is short of memory", "sandbox", id, "pid", pid)
-	return syscall.Kill(pid, syscall.SIGKILL)
+	return machine.End()
 }

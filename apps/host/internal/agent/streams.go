@@ -15,7 +15,9 @@ import (
 
 // A connection's one reader takes every frame Kantel sends: calls, and the bytes of every open port and file. It never
 // writes to a stream itself, as one whose sandbox takes nothing would hold up every other call on the host. Each stream
-// has a queue and a writer of its own (stream), and the reader waits only for a full queue that is being emptied.
+// has a queue and a writer of its own (stream), whose stream.acks say how much of it the sandbox has taken. A Kantel
+// that heeds them (FeaturePortAcks) sends no more than the queues hold, so the reader never waits; for one from before,
+// it waits only for a full queue that is being emptied.
 
 const (
 	// streamQueueBytes is how much a stream may have waiting before the reader holds back. A frame is taken whole while
@@ -25,8 +27,11 @@ const (
 	connectionQueueBytes = 64 << 20
 	// frameOverhead is what a queued frame counts beyond its bytes, so empty and tiny ones aren't free.
 	frameOverhead = 64
-	// streamWriteBytes is the most written at once.
+	// streamWriteBytes is the most written at once, and the most small frames are joined into.
 	streamWriteBytes = 64 << 10
+	// portAckIdleBytes is how much a sandbox may have taken unacked once nothing waits for it: less than Kantel lets
+	// every port have on its way whatever the others do (PORT_LEAST_BYTES), so none waits for an ack that doesn't come.
+	portAckIdleBytes = 16 << 10
 )
 
 var (
@@ -203,8 +208,14 @@ func (s *session) queueFrame(id uint32, payload []byte) {
 			if st.queued == 0 {
 				st.tookAt = time.Now()
 			}
-			size := len(payload) + frameOverhead
-			st.queue = append(st.queue, payload)
+			size := len(payload)
+			// Joined to the last where both are small, unless that is the one being written, so tiny ones cost no more.
+			if last := len(st.queue) - 1; last > 0 && len(st.queue[last])+size <= streamWriteBytes {
+				st.queue[last] = append(st.queue[last], payload...)
+			} else {
+				st.queue = append(st.queue, payload)
+				size += frameOverhead
+			}
 			st.queued += size
 			s.queued += size
 			full = nil
@@ -273,6 +284,14 @@ func (s *session) writeStream(st *stream) {
 	inputEnded := false
 	// written is how much of the oldest frame waiting has been.
 	written := 0
+	// taken is how much the sandbox has taken in all, and acked how much of that Kantel has been told.
+	var taken, acked int64
+	ack := func(owed int64) {
+		if taken-acked >= owed {
+			acked = taken
+			_ = s.send(context.Background(), proto.Message{Type: "stream.ack", Stream: st.id, Acked: acked})
+		}
+	}
 	for {
 		s.mu.Lock()
 		if st.over {
@@ -283,9 +302,11 @@ func (s *session) writeStream(st *stream) {
 			ended, draining := st.ending, st.draining
 			s.mu.Unlock()
 			if draining {
+				ack(1)
 				s.endStream(st)
 				return
 			}
+			ack(portAckIdleBytes)
 			if ended && !inputEnded {
 				inputEnded = true
 				if c, ok := st.conn.(interface{ CloseWrite() error }); ok {
@@ -331,6 +352,8 @@ func (s *session) writeStream(st *stream) {
 		}
 		s.mu.Unlock()
 		signal(s.space)
+		taken += int64(n)
+		ack(proto.FileStreamAckBytes)
 		// A file write whose tier gave up on its input still owns its stream: its transfer reports how it went.
 		var input *errFileInput
 		if err != nil && !errors.As(err, &input) {

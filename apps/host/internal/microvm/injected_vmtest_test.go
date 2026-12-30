@@ -82,7 +82,7 @@ func TestInjectedAgent(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			m, err := New(Config{
-				Root: filepath.Join(root, name), Firecracker: firecracker, Kernel: kernel, Rootfs: path, Initrd: initrd,
+				Root: filepath.Join(root, name), Firecracker: firecracker, Confine: confined(t, firecracker, ""), Kernel: kernel, Rootfs: path, Initrd: initrd,
 				Sizes: []proto.Size{{Name: "default", VCPUs: 2, MemoryMiB: 2048, DiskGiB: 4}}, Network: netm, ProxyPort: 3129,
 				Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 			})
