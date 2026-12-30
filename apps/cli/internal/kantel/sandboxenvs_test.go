@@ -29,13 +29,13 @@ func sandboxEnv(id, name string, pending bool, variables, files, repos []any) ma
 
 func TestNewTakesSeveralEnvironmentsInOrder(t *testing.T) {
 	create := routes{"POST /v1/sandboxes": func(call) any { return sandbox(nil) }}
-	several := run(t, []string{"new", "--env", "backend", "-e", "A=1", "--env", "env_npm1"}, opts{routes: create})
+	several := run(t, []string{"new", "--type", "isolate", "--env", "backend", "-e", "A=1", "--env", "env_npm1"}, opts{routes: create})
 	eq(t, "exit", several.Code, 0)
-	jsonEq(t, "body", several.Calls[0].Body, `{"environments":["backend","env_npm1"],"env":{"A":"1"},"wait":true}`)
+	jsonEq(t, "body", several.Calls[0].Body, `{"environments":["backend","env_npm1"],"env":{"A":"1"},"type":"isolate","wait":true}`)
 
-	one := run(t, []string{"new", "--env", "backend"}, opts{routes: create})
+	one := run(t, []string{"new", "--type", "isolate", "--env", "backend"}, opts{routes: create})
 	eq(t, "one exit", one.Code, 0)
-	jsonEq(t, "one body", one.Calls[0].Body, `{"environment":"backend","wait":true}`)
+	jsonEq(t, "one body", one.Calls[0].Body, `{"environment":"backend","type":"isolate","wait":true}`)
 
 	help := run(t, []string{"new", "--help"}, opts{})
 	contains(t, "help", help.Stdout, "Give --env <env> more than once")

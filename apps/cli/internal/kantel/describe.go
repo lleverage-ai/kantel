@@ -252,7 +252,7 @@ func describeShapes(c *cli.Context, shapes api.SandboxShapes) string {
 			fmt.Sprintf("Other shapes, with --vcpus and --memory: %d to %d vCPUs and %s to %s GB of memory, %s to %s GB a vCPU.",
 				int64(m.VCPUs.Min), int64(m.VCPUs.Max), gbOf(int64(m.MemoryMb.Min)), gbOf(int64(m.MemoryMb.Max)),
 				gbOf(int64(m.MemoryMbPerVCPU.Min)), gbOf(int64(m.MemoryMbPerVCPU.Max))),
-			"  kantel new --type microvm --vcpus 8 --memory 16")
+			"  kantel new --vcpus 8 --memory 16")
 	} else {
 		lines = append(lines, "No other shapes: these hosts make only their named sizes.")
 	}

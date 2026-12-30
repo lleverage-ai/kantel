@@ -349,7 +349,7 @@ func newCommand() *cli.Command {
 		Summary: "Create a sandbox and wait until it runs",
 		Flags: []cli.Flag{
 			{Name: "type", Type: cli.String, Value: "<isolate|microvm>", Choices: []string{"isolate", "microvm"},
-				Description: "isolate (default): starts in milliseconds; microvm: a full Linux with Docker and SSH"},
+				Description: "microvm (default where a host offers one): a full Linux with Docker and SSH; isolate: starts in milliseconds"},
 			sizeFlag,
 			{Name: "disk", Type: cli.String, Value: "<GB>", Description: "A microVM's disk in GB, whatever its size (default: its size's); within the hosts' limits"},
 			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "A microVM's vCPUs, in place of --size; with --memory"},
@@ -374,11 +374,12 @@ func newCommand() *cli.Command {
 				Description: "If its host is lost: recreate makes a microVM again on another host in its pool from its newest saved snapshot; lost (default) leaves it lost"},
 			noWaitFlag,
 		},
-		Details: "It makes an isolate unless you give --type microvm (or --from a microVM's snapshot). An isolate starts in\n" +
-			"milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager. A\n" +
-			"microVM is a whole Linux machine, which starts in seconds. kantel upgrade turns the first into the second.\n\n" +
-			"--auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command\n" +
-			"needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and run that\n" +
+		Details: "It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a\n" +
+			"snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An\n" +
+			"isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or\n" +
+			"package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a microVM.\n\n" +
+			"--auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a command\n" +
+			"needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and runs that\n" +
 			"command again there, once. Without it the command says it needs a microVM, and the isolate stays one.\n" +
 			"--auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by\n" +
 			"hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so\n" +
@@ -389,13 +390,12 @@ func newCommand() *cli.Command {
 			"Give --env <env> more than once for several environments, in order (up to 10): where two set the same\n" +
 			"variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their\n" +
 			"grants add up. kantel env attach and kantel env detach change a sandbox's environments later.\n\n" +
-			"--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large\n" +
-			"--disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to\n" +
-			"--disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never\n" +
+			"--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --size large --disk 60). A\n" +
+			"sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never\n" +
 			"smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.\n\n" +
 			"--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and\n" +
-			"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --type\n" +
-			"microvm --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about\n" +
+			"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new\n" +
+			"--vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about\n" +
 			"16 GB, and its tests about 32.\n\n" +
 			"--from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for\n" +
 			"kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A\n" +
@@ -408,8 +408,9 @@ func newCommand() *cli.Command {
 			"--on puts it on one host: one of the account's own hosts, or for a super-admin any host. It stays there,\n" +
 			"as every sandbox stays on the host it was placed on. Without it, Kantel picks the host.",
 		Examples: []cli.Example{
-			{What: "A microVM: a full Linux with root, Docker and SSH", Line: "kantel new --type microvm"},
-			{What: "A bigger one, with a name, that stops after 30 minutes unused", Line: "kantel new --type microvm --vcpus 8 --memory 16 --name ci --idle-stop 30"},
+			{What: "A microVM: a full Linux with root, Docker and SSH", Line: "kantel new"},
+			{What: "A bigger one, with a name, that stops after 30 minutes unused", Line: "kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30"},
+			{What: "An isolate, for commands that need no more than a shell, Node.js or Python", Line: "kantel new --type isolate"},
 			{What: "One from a saved snapshot, keeping only its ID for a script", Line: "id=$(kantel new --from monorepo-ci --json | jq -r .id)"},
 			{What: "One with two environments, where npm wins over backend", Line: "kantel new --env backend --env npm"},
 		},
@@ -437,13 +438,16 @@ func runNew(c *cli.Context) error {
 		body.Type = &t
 	}
 	_, from := c.Str("from")
+	into := StrPtr(c, "auto-upgrade-from")
+	// An isolate was asked for by name, or with --auto-upgrade, which only an isolate does.
+	upgrades := c.Bool("auto-upgrade") || into != nil
+	isolate := typ == "isolate" || (upgrades && !from)
 	disk, err := Whole(c, "disk", 1)
 	if err != nil {
 		return err
 	}
-	// From a snapshot, its type is the snapshot's: a microVM's, or Kantel refuses an isolate's disk.
-	if disk != nil && typ != "microvm" && (hasType || !from) {
-		return cli.Usage("--disk is a microVM's: add --type microvm (an isolate has no disk of its own)")
+	if disk != nil && isolate {
+		return cli.Usage("--disk is a microVM's: an isolate has no disk of its own")
 	}
 	vcpus, err := Whole(c, "vcpus", 1)
 	if err != nil {
@@ -462,9 +466,8 @@ func runNew(c *cli.Context) error {
 		return cli.Usage("give --vcpus and --memory together")
 	}
 	if vcpus != nil {
-		// From a snapshot, its type is the snapshot's: a microVM's, or Kantel refuses an isolate's shape.
-		if typ != "microvm" && (hasType || !from) {
-			return cli.Usage("--vcpus and --memory are a microVM's: add --type microvm")
+		if isolate {
+			return cli.Usage("--vcpus and --memory are a microVM's, not an isolate's")
 		}
 		if _, ok := c.Str("size"); ok {
 			return cli.Usage("give --size or --vcpus and --memory, not both")
@@ -479,8 +482,7 @@ func runNew(c *cli.Context) error {
 	if len(hosts) > 0 && c.Bool("no-wait") {
 		return cli.Usage("--port needs the sandbox running")
 	}
-	into := StrPtr(c, "auto-upgrade-from")
-	if c.Bool("auto-upgrade") || into != nil {
+	if upgrades {
 		if typ == "microvm" {
 			return cli.Usage("--auto-upgrade is an isolate's: a microVM is one already")
 		}
@@ -531,6 +533,18 @@ func runNew(c *cli.Context) error {
 	client, err := Client(c)
 	if err != nil {
 		return err
+	}
+	// From a snapshot, its type is the snapshot's, which Kantel knows.
+	if !hasType && !from && !upgrades {
+		// These are a microVM's alone, so one is meant.
+		if body.Resources != nil || body.Size != nil || body.Image != nil {
+			body.Type = api.Ptr(api.SandboxTypeMicrovm)
+		} else if body.Type, err = typeOffered(c, client, body); err != nil {
+			return err
+		}
+	}
+	if body.Type != nil {
+		typ = string(*body.Type)
 	}
 	what := "a sandbox"
 	switch typ {
@@ -621,6 +635,25 @@ func runNew(c *cli.Context) error {
 		return cli.ExitCode(cli.ExitFailed)
 	}
 	return nil
+}
+
+// typeOffered is what kantel new makes when it isn't told: a microVM where a host it may go on offers one, or else an
+// isolate, saying so on stderr. It is nil, leaving the type to Kantel, where the caller may not read what the hosts
+// offer or Kantel is too old to say; a host or pool that isn't there is the create's to refuse.
+func typeOffered(c *cli.Context, client *api.Client, body api.CreateSandboxBody) (*api.SandboxType, error) {
+	shapes, err := client.GetSandboxShapes(c.Ctx, &api.GetSandboxShapesQuery{Account: body.Account, Host: body.Host, Pool: body.Pool})
+	var refused *api.Error
+	if errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if shapes.Microvm != nil {
+		return api.Ptr(api.SandboxTypeMicrovm), nil
+	}
+	c.Note("No host this sandbox may use offers microVMs now, so it is an isolate. --type microvm makes a microVM or fails.")
+	return api.Ptr(api.SandboxTypeIsolate), nil
 }
 
 func listCommand() *cli.Command {
