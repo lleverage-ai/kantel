@@ -228,7 +228,7 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		/** Three minutes go by, and the other gateway looks for work. */
 		const slow = async () => {
 			clock.now += 3 * 60_000;
-			await other.api.service.carryOnDeletions();
+			await other.api.service.runDuties();
 		};
 		const slowly = gateway({
 			webhooks: {
@@ -282,7 +282,7 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		// A gateway whose deletes of it come to nothing says so rather than calling it done.
 		const failing = gateway({ bucketSources: { ...store.bucketSources, delete: async () => true } });
 		clock.now += 15 * 60_000;
-		await failing.api.service.carryOnDeletions();
+		await failing.api.service.runDuties();
 		expect(await store.organisationDeletions.list()).toMatchObject([
 			{ id: account, attempts: 1, lastError: expect.stringContaining("bucket sources") },
 		]);
@@ -463,7 +463,7 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		await store.apiKeys.update(own.key.id, ({ revokedAt: _revoked, ...live }) => live);
 		const { api } = gateway();
 		clock.now += 15 * 60_000;
-		await api.service.carryOnDeletions();
+		await api.service.runDuties();
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 		expect((await store.apiKeys.get(own.key.id))?.revokedAt).toBeTypeOf("number");
 		expect(await store.accounts.get(personal)).toBeUndefined();

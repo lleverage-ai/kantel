@@ -16,9 +16,10 @@ import {
 	type UpgradeSpec,
 	upgradeOutcomeUnknown,
 } from "../src/backend.ts";
+import { UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { needsMicrovmOf } from "../src/needs-microvm.ts";
-import { HOST_REVOKED_REASON, PLACEHOLDER_RATES, UPGRADE_STALE_MS } from "../src/service.ts";
+import { HOST_REVOKED_REASON, PLACEHOLDER_RATES } from "../src/service.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TarCheck, writeTar } from "../src/tar.ts";

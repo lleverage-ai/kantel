@@ -10,17 +10,19 @@
  * Every stored event is delivered, even when the gateway that stored it dies before queueing its deliveries: an event is
  * written with its outbox record (`EventWrites.put`), which `enqueue` deletes only once the deliveries are queued, and
  * `drain()` queues the deliveries of any record still there `OUTBOX_GRACE_MS` after its event, on whichever gateway gets
- * there first. A delivery's ID comes from its event's and its webhook's (`deliveryId`) and is inserted only when absent,
+ * there first. A started dispatcher (`start`) polls for nothing: it drains as it queues, and when the next is due. A delivery's ID comes from its event's and its webhook's (`deliveryId`) and is inserted only when absent,
  * so queueing an event again (that, a retry or an event stored again under its ID) adds no delivery. Receivers drop
  * duplicates by `webhook-id`, the event's ID, the same on every attempt and every redelivery.
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { NEVER, wakeFor } from "./due.ts";
 import { createOutbound, type Outbound, type OutboundResult } from "./outbound.ts";
 import {
 	type ComputeStore,
+	OUTBOX_GRACE_MS,
+	outboxDue,
 	type StoredDelivery,
-	type StoredEventOutbox,
 	type StoredWebhook,
 	webhookWants,
 } from "./store.ts";
@@ -47,11 +49,10 @@ const PRUNE_INTERVAL_MS = 60_000;
 export const DISABLE_AFTER_FAILURES = 5;
 /** The default tolerance `verifyWebhook` allows between the timestamp and now. */
 export const DEFAULT_TOLERANCE_SECONDS = 300;
-/**
- * How long an event's outbox record is left to the gateway that stored it before `drain()` queues its deliveries, and
- * how long a dispatcher that does holds it. Queueing normally takes milliseconds; a slower one queued twice adds nothing.
- */
-export const OUTBOX_GRACE_MS = 30_000;
+/** How long a drain goes on starting deliveries; those it began are finished, and the rest are the next drain's. */
+export const DRAIN_MS = 10_000;
+/** How soon after a drain the next follows, where more is due already. */
+const DRAIN_AGAIN_MS = 1000;
 
 /** The ID of `eventId`'s delivery to `webhookId`: the same every time, so an event is queued to a webhook once. */
 export async function deliveryId(eventId: string, webhookId: string): Promise<string> {
@@ -159,6 +160,11 @@ export interface WebhookDispatcherOptions {
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
 	readonly now?: () => number;
+	/**
+	 * Has the deployment `drain()` at `at`, where it sleeps meanwhile (the stack object's alarm). Absent, a started
+	 * dispatcher does by a timer of its own.
+	 */
+	readonly wakeAt?: (at: number) => Promise<void> | void;
 	/** Default 10 000. */
 	readonly timeoutMs?: number;
 	/** Maximum deliveries in flight across all endpoints at once. Default `DEFAULT_MAX_CONCURRENCY` (6). */
@@ -185,12 +191,14 @@ export interface WebhookDispatcher {
 	/** Sends a signed `sandbox.created` event for a made-up sandbox to the webhook now, and answers the delivery. */
 	test(webhookId: string): Promise<StoredDelivery>;
 	/**
-	 * Queues the deliveries of every event whose outbox record is `OUTBOX_GRACE_MS` old (its gateway never did), then
-	 * attempts every delivery that is due by `now()`.
+	 * Queues the deliveries of events whose outbox record is `OUTBOX_GRACE_MS` old (its gateway never did), then attempts
+	 * those due by `now()`: up to a batch of each, and none begun once `DRAIN_MS` have passed.
 	 */
 	drain(): Promise<void>;
-	/** Drains every `intervalMs` (default 1000) until `stop`. */
-	start(intervalMs?: number): void;
+	/** When the next delivery, or event whose deliveries were never queued, is due; `NEVER` with none. */
+	dueAt(): Promise<number>;
+	/** Has events sent as they are queued, and retries as they fall due, until `stop`. */
+	start(): void;
 	stop(): void;
 }
 
@@ -206,7 +214,9 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	const batchSize = Math.max(1, options.batchSize ?? DEFAULT_DRAIN_BATCH);
 	const pruneBatchSize = Math.max(1, options.pruneBatchSize ?? DEFAULT_PRUNE_BATCH);
 	const retentionMs = Math.max(0, options.retentionMs ?? DELIVERY_RETENTION_MS);
-	let timer: ReturnType<typeof setInterval> | undefined;
+	let started = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timerAt = NEVER;
 	let activeDrain: Promise<void> | undefined;
 	let lastPrunedAt: number | undefined;
 
@@ -326,14 +336,29 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		return updated ?? delivery;
 	}
 
-	/** When an outbox record is due to have its deliveries queued here: past its grace period, or its claim. */
-	const outboxDue = (record: StoredEventOutbox) => record.claimedUntil ?? record.createdAt + OUTBOX_GRACE_MS;
+	/** Once started, has `drain()` run at `at`, or sooner where that was asked for. */
+	function wakeAt(at: number): void {
+		if (!started || at === NEVER) return;
+		if (options.wakeAt !== undefined) {
+			Promise.resolve(options.wakeAt(at)).catch(() => undefined);
+			return;
+		}
+		if (at >= timerAt) return;
+		if (timer !== undefined) clearTimeout(timer);
+		timerAt = at;
+		timer = setTimeout(
+			() => {
+				timerAt = NEVER;
+				dispatcher.drain().catch(() => undefined);
+			},
+			Math.max(0, at - now()),
+		);
+		(timer as { unref?: () => void }).unref?.();
+	}
 
 	/** Queues the deliveries of events whose gateway didn't (it died, or failed to), each claimed at its own time. */
 	async function queueStranded(): Promise<void> {
-		const initialAt = now();
-		const stranded = (await store.eventOutbox.list()).filter((record) => outboxDue(record) <= initialAt);
-		for (const record of stranded) {
+		for (const record of await store.listDueOutbox(now(), batchSize)) {
 			try {
 				const claimAt = now();
 				// Claimed as deliveries are: another dispatcher then leaves it, and one that dies holding it lets it fall due again.
@@ -409,7 +434,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			};
 
 			const schedule = () => {
-				while (inFlightTotal < maxConcurrency) {
+				while (inFlightTotal < maxConcurrency && now() - at < DRAIN_MS) {
 					const index = remaining.findIndex(
 						(delivery) => (inFlightByEndpoint.get(endpointOf(delivery.webhookId)) ?? 0) < maxPerEndpoint,
 					);
@@ -458,10 +483,12 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 
 	/** Queues `event`'s deliveries, each unless it is queued already, and answers those it queued. */
 	async function queueDeliveries(event: computeSchema.Event, written: Promise<unknown> | undefined) {
-		const [webhooks] = await Promise.all([store.webhooks.list({ accountId: event.accountId, enabled: true }), written]);
-		const deliveries = await Promise.all(
-			webhooks.filter((webhook) => webhookWants(webhook, event)).map((webhook) => newDelivery(webhook, event)),
-		);
+		const webhooks = await store.webhooks.list({ accountId: event.accountId, enabled: true });
+		const wanted = webhooks.filter((webhook) => webhookWants(webhook, event));
+		// Should this gateway go before they are queued, its outbox record is due then.
+		if (wanted.length > 0) wakeAt(now() + OUTBOX_GRACE_MS);
+		await written;
+		const deliveries = await Promise.all(wanted.map((webhook) => newDelivery(webhook, event)));
 		// Inserted, not put: a delivery queued before (this event queued again) is left as it is.
 		const inserted = await Promise.all(deliveries.map((delivery) => store.deliveries.insert(delivery)));
 		return { deliveries, made: deliveries.filter((_, index) => inserted[index]) };
@@ -474,6 +501,11 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			// when a webhook wants the event, as only then was one written. One written for a webhook that changed meanwhile
 			// is cleared by `drain()`.
 			if (deliveries.length > 0) await store.eventOutbox.delete(event.id);
+			if (started && made.length > 0) {
+				// One under way may have read what is due before these were there: they are the next's.
+				if (activeDrain === undefined) dispatcher.drain().catch(() => undefined);
+				else wakeAt(now() + DRAIN_AGAIN_MS);
+			}
 			return made;
 		},
 
@@ -497,30 +529,45 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 				claimId: randomId("clm"),
 			};
 			await store.deliveries.put(delivery);
+			// A failed one is retried as any is.
+			wakeAt(at + (RETRY_DELAYS_MS[0] ?? 0));
 			return attempt(delivery, true, webhook);
 		},
 
 		drain() {
 			// Single-flight: never overlap drains or accumulate an unbounded promise chain when a drain outlasts the tick.
 			if (activeDrain !== undefined) return activeDrain;
-			const run = runDue().finally(() => {
-				if (activeDrain === run) activeDrain = undefined;
-			});
+			const run = runDue()
+				.then(async () => {
+					if (started) wakeAt(wakeFor(await dispatcher.dueAt(), DRAIN_AGAIN_MS, now()));
+				})
+				.finally(() => {
+					if (activeDrain === run) activeDrain = undefined;
+				});
 			activeDrain = run;
 			return run;
 		},
 
-		start(intervalMs = 1000) {
-			if (timer !== undefined) return;
-			timer = setInterval(() => {
-				if (activeDrain === undefined) dispatcher.drain().catch(() => undefined);
-			}, intervalMs);
-			(timer as { unref?: () => void }).unref?.();
+		async dueAt() {
+			const [[delivery], [record]] = await Promise.all([
+				store.listDueDeliveries(Number.MAX_SAFE_INTEGER, 1),
+				store.listDueOutbox(Number.MAX_SAFE_INTEGER, 1),
+			]);
+			return Math.min(
+				delivery === undefined ? NEVER : (delivery.nextAttemptAt ?? 0),
+				record === undefined ? NEVER : outboxDue(record),
+			);
+		},
+
+		start() {
+			started = true;
+			dispatcher.drain().catch(() => undefined);
 		},
 
 		stop() {
-			if (timer !== undefined) clearInterval(timer);
-			timer = undefined;
+			started = false;
+			if (timer !== undefined) clearTimeout(timer);
+			timerAt = NEVER;
 		},
 	};
 	return dispatcher;

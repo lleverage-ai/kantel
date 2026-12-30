@@ -122,6 +122,12 @@ writes only while the sandbox is still in the state the call read it in:
 - **The auto-stop sweep** still runs on every gateway. Its move to `stopping` is conditional on the sandbox being
   `running` *and* still past its `stopsAt`, so exactly one gateway stops an expired sandbox, and one that another
   gateway extended meanwhile isn't stopped.
+- **Every stop is claimed.** The move to `stopping` writes when (`stopClaimedAt`) and what was asked (`stopAsked`: its
+  reason, whether it keeps the memory), whoever asked, and its gateway moves the claim on every 20 s while it is at it.
+  One quiet for 5 minutes is a stop whose gateway died: any gateway's sweep hands the sandbox back as `running`, owed
+  that stop (`stopFor`), and makes it again. The first gateway's late writes are fenced by `lifecycle`.
+- **What is owed, and when, is one table** (`src/due.ts`). The sweep acts on what it says is due, and a gateway that
+  sleeps between requests is woken (`wakeAt`) for the soonest of the rest, armed on every write of a sandbox.
 - **Writes of other fields** (`updateSandbox`, port exposures, usage samples, `latestSnapshotId`) are `update`s too,
   so they never put back a state they read before a transition.
 
@@ -212,9 +218,10 @@ across gateways.
 - **Every stored event is delivered (LLE-19603).** An event and its outbox record (`eventOutbox`, the event's ID) are
   written together or not at all (`eventWrites.put`: one statement in Postgres, one batch in D1 and SQLite, one turn in
   memory), when a webhook wants the
-  event. Its deliveries are queued once the write has landed, and only then is the record deleted. A record still
-  there `OUTBOX_GRACE_MS` (30 s) after its event is one whose gateway died, or failed to queue, in between: any
-  dispatcher's `drain()` claims it (leased, as deliveries are), queues the event's deliveries and deletes it. A
+  event. It is held for the gateway that wrote it (`claimedUntil`) for `OUTBOX_GRACE_MS` (30 s). Its deliveries are
+  queued once the write has landed, and only then is the record deleted. A record still there after that is one whose
+  gateway died, or failed to queue, in between: any dispatcher's `drain()` claims it (leased, as deliveries are), queues
+  the event's deliveries and deletes it. A
   delivery's ID comes from its event's and its webhook's, and is `insert`ed, so queueing an event twice (that
   catch-up, a retry, or an event stored again under its ID) adds no delivery. Receivers drop the duplicates that
   at-least-once delivery still allows by `webhook-id`, which is the event's ID on every attempt. A webhook created as

@@ -1,22 +1,23 @@
 import type { computeSchema } from "@kantel/api";
 import type { SqlDriver } from "@kantel/sql";
 import { type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, type StoredWebhook } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, OUTBOX_GRACE_MS, type StoredWebhook } from "../src/store.ts";
 import {
 	createWebhookDispatcher,
 	DELIVERY_CLAIM_GRACE_MS,
 	DELIVERY_RETENTION_MS,
 	DELIVERY_TIMEOUT_MS,
 	DISABLE_AFTER_FAILURES,
+	DRAIN_MS,
 	deliveryId,
 	newWebhookSecret,
-	OUTBOX_GRACE_MS,
 	RETRY_DELAYS_MS,
 	signWebhook,
 	verifyWebhook,
 	type WebhookDispatcher,
+	type WebhookDispatcherOptions,
 } from "../src/webhooks.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -90,7 +91,10 @@ interface Sent {
 	readonly body: string;
 }
 
-async function dispatcherWith(statuses: readonly number[]) {
+async function dispatcherWith(
+	statuses: readonly number[],
+	options: Pick<WebhookDispatcherOptions, "wakeAt"> & { readonly takesMs?: number } = {},
+) {
 	const store = createMemoryStore();
 	const clock = { now: NOW };
 	const secret = newWebhookSecret();
@@ -110,9 +114,16 @@ async function dispatcherWith(statuses: readonly number[]) {
 	const fakeFetch: typeof fetch = async (input, init) => {
 		const request = new Request(input, init);
 		sent.push({ url: request.url, headers: request.headers, body: await request.text() });
-		return new Response("", { status: statuses[sent.length - 1] ?? statuses[statuses.length - 1] ?? 200 });
+		const status = statuses[sent.length - 1] ?? statuses[statuses.length - 1] ?? 200;
+		clock.now += options.takesMs ?? 0;
+		return new Response("", { status });
 	};
-	const dispatcher = createWebhookDispatcher({ store, fetch: fakeFetch, now: () => clock.now });
+	const dispatcher = createWebhookDispatcher({
+		store,
+		fetch: fakeFetch,
+		now: () => clock.now,
+		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
+	});
 	return { store, clock, secret, sent, dispatcher, fetch: fakeFetch };
 }
 
@@ -246,8 +257,8 @@ describe("the dispatcher", () => {
 			fetch: async () => {
 				callCount++;
 				if (callCount === 1) {
-					// Advance past the first claim's lease before the second delivery is claimed.
-					clock.now += DELIVERY_TIMEOUT_MS + DELIVERY_CLAIM_GRACE_MS + 10_000;
+					// As long as a drain goes on starting deliveries for, or nearly.
+					clock.now += DRAIN_MS - 1;
 				} else {
 					const second = await store.deliveries.get(await deliveryId("evt_2", "whk_1"));
 					observedSecondClaim = second?.nextAttemptAt;
@@ -408,7 +419,73 @@ describe("the dispatcher", () => {
 		expect(peakByEndpoint.get("https://fast.example/hook")).toBeLessThanOrEqual(2);
 	});
 
-	it("does not overlap or stack drains when drain() or start() fires while a drain is running", async () => {
+	it("sends as events are queued and as retries fall due once started, and reads nothing meanwhile", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		cleanups.push(async () => void vi.useRealTimers());
+		const settled = async () => {
+			for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve));
+		};
+		const { store, clock, sent, dispatcher } = await dispatcherWith([500, 200]);
+		let reads = 0;
+		const { listDueDeliveries } = store;
+		Object.assign(store, {
+			listDueDeliveries: (at: number, limit: number) => {
+				reads++;
+				return listDueDeliveries(at, limit);
+			},
+		});
+		dispatcher.start();
+		await settled();
+		reads = 0;
+		clock.now += 3_600_000;
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		await settled();
+		expect(reads).toBe(0);
+
+		await dispatcher.enqueue(event);
+		await settled();
+		expect(sent).toHaveLength(1);
+		const retryIn = RETRY_DELAYS_MS[0] ?? 0;
+		clock.now += retryIn;
+		await vi.advanceTimersByTimeAsync(retryIn);
+		await settled();
+		expect(sent).toHaveLength(2);
+		expect((await store.deliveries.list())[0]).toMatchObject({ state: "delivered" });
+
+		dispatcher.stop();
+		await dispatcher.enqueue({ ...event, id: "evt_2" });
+		await settled();
+		expect(sent).toHaveLength(2);
+	});
+
+	it("has a deployment that sleeps wake for an event before it is stored, and for each retry", async () => {
+		const wakes: number[] = [];
+		const { clock, sent, dispatcher } = await dispatcherWith([500], { wakeAt: (at) => void wakes.push(at) });
+		dispatcher.start();
+		await dispatcher.drain();
+		expect(wakes).toEqual([]);
+		// The gateway may go as the event is written: its outbox record, should it land, is due then.
+		const queued = dispatcher.enqueue(event, new Promise(() => {}));
+		await vi.waitFor(() => expect(wakes).toEqual([NOW + OUTBOX_GRACE_MS]));
+		void queued;
+		await dispatcher.enqueue({ ...event, id: "evt_2" });
+		await dispatcher.drain();
+		expect(sent).toHaveLength(1);
+		expect(wakes).toContain(clock.now + (RETRY_DELAYS_MS[0] ?? 0));
+		expect(await dispatcher.dueAt()).toBe(clock.now + (RETRY_DELAYS_MS[0] ?? 0));
+	});
+
+	it("ends a drain of an endpoint that doesn't answer after a while, leaving the rest due", async () => {
+		const { store, sent, dispatcher } = await dispatcherWith([500], { takesMs: DELIVERY_TIMEOUT_MS });
+		for (let at = 0; at < 20; at++) await dispatcher.enqueue({ ...event, id: `evt_${at}` });
+		await dispatcher.drain();
+		expect(DELIVERY_TIMEOUT_MS).toBeGreaterThanOrEqual(DRAIN_MS);
+		expect(sent.length).toBeLessThanOrEqual(2);
+		expect((await store.deliveries.list({ attempts: 0 })).length).toBe(20 - sent.length);
+		expect(await dispatcher.dueAt()).toBe(NOW);
+	});
+
+	it("does not overlap or stack drains when drain() is called while one is running", async () => {
 		const store = createMemoryStore();
 		const clock = { now: NOW };
 		await store.webhooks.put({
@@ -442,13 +519,11 @@ describe("the dispatcher", () => {
 			},
 		});
 		await dispatcher.enqueue(event);
-		dispatcher.start(5);
 		const first = dispatcher.drain();
 		const second = dispatcher.drain();
 		expect(second).toBe(first);
 		await new Promise((resolve) => setTimeout(resolve, 25));
 		expect(listCalls).toBe(1);
-		dispatcher.stop();
 		releaseFetch();
 		await first;
 		// After the drain completes, no queued backlog drains run on their own.

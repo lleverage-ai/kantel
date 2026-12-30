@@ -251,6 +251,44 @@ describe("the compute API on the gateway", () => {
 		await close();
 	});
 
+	it("has an endpoint that doesn't answer hold up neither its alarm nor an account's deletion", async () => {
+		const wakes: number[] = [];
+		const answer = Promise.withResolvers<Response>();
+		const compute = await createStackCompute({
+			authenticator: {
+				authenticate: async () => ({
+					method: "cloudflare_access",
+					actor: { kind: "human", userId: "usr_tom" },
+					organisationId: "org_1",
+				}),
+			},
+			identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users here")) },
+			sql: objectSql(new DatabaseSync(":memory:")),
+			wakeAt: (at) => void wakes.push(at),
+			fetch: () => answer.promise,
+		});
+		const post = (path: string, body: unknown) =>
+			compute.fetch(
+				new Request(`${BASE}${path}`, {
+					method: "POST",
+					headers: { authorization: "Bearer person", "content-type": "application/json" },
+					body: JSON.stringify(body),
+				}),
+			);
+		await post("/v1/webhooks", { name: "hook", url: "https://hooks.example.test/x", events: ["sandbox.running"] });
+		await post("/v1/sandboxes", { wait: true });
+		const { store } = compute.api;
+		const departure = { id: "acc_1:usr_1", accountId: "acc_1", userId: "usr_1", startedAt: 1, dueAt: 1 };
+		await store.departures.put(departure);
+		const alarm = compute.alarm();
+		await expect.poll(() => store.departures.list()).toEqual([]);
+		// The alarm ends with the delivery still waiting, and wakes for what is owed next.
+		expect(await alarm).toBeGreaterThan(Date.now());
+		expect((await store.deliveries.list())[0]).toMatchObject({ state: "pending", attempts: 0 });
+		answer.resolve(new Response("ok"));
+		await compute.close();
+	}, 30_000);
+
 	it("leaves every other API path to identity, audit or a 404", async () => {
 		const { call, close } = await start();
 		expect((await call("GET", "/v1/me")).status).toBe(200);
@@ -315,13 +353,16 @@ describe("the compute API on the gateway", () => {
 		// Simulated Durable Object eviction: a fresh instance over the same SQLite, with no incoming requests.
 		const second = await open();
 		clock = stopsAt;
-		const next = await second.compute.alarm();
-		expect(next).toBeUndefined();
+		await second.compute.alarm();
+		await expect
+			.poll(() => delivered.some((body) => body.includes('"sandbox.stopped"') && body.includes(sandboxId)))
+			.toBe(true);
 		expect((await second.call("GET", `/v1/sandboxes/${sandboxId}`)).body).toMatchObject({
 			state: "stopped",
 			reason: "auto-stop",
 		});
-		expect(delivered.some((body) => body.includes('"sandbox.stopped"') && body.includes(sandboxId))).toBe(true);
+		await second.compute.api.service.idle();
+		expect(await second.compute.alarm()).toBeUndefined();
 		await second.compute.close();
 
 		// While awake (requests coming, no account hosts), the busy sweep timer stops overdue sandboxes on time.
