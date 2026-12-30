@@ -102,7 +102,7 @@ import {
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
-import { keptOutput, MAX_OUTPUT_BYTES, outputCut } from "./command-output.ts";
+import { endStream, keptOutput, MAX_OUTPUT_CHARS, outputCut } from "./command-output.ts";
 import {
 	createDiskHolders,
 	type DiskLocateRequest,
@@ -1966,34 +1966,14 @@ function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", ran
 	const text = command[stream];
 	const bytes = new TextEncoder().encode(text);
 	const offset = Math.min(range.offset, bytes.byteLength);
-	const truncated = outputCut(command, stream);
+	const truncated = outputCut(command, stream, bytes.byteLength);
 	return {
 		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
 		offset,
 		size: bytes.byteLength,
 		ended: command.state !== "running",
 		truncated,
-		limit: truncated ? Math.min(MAX_OUTPUT_BYTES, bytes.byteLength) : MAX_OUTPUT_BYTES,
-	};
-}
-
-/**
- * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
- * recorded (its backend keeps the start of each stream), and is kept to the cap, but never to less than was recorded:
- * an older gateway's cap let more by. Any other is an end Kantel made up,
- * such as its result lost, which says why: what was recorded is kept whole, and the reason follows it, past the cap if
- * it must be, so it is never cut off and an attach that has shown what was recorded shows it next.
- */
-function endStream(recorded: string, final: string): { text: string; truncated: boolean } {
-	if (final.startsWith(recorded)) {
-		const kept = keptOutput(final);
-		return kept.text.length >= recorded.length ? kept : { text: recorded, truncated: true };
-	}
-	if (final === "") return { text: recorded, truncated: false };
-	const reason = keptOutput(final);
-	return {
-		text: recorded === "" || recorded.endsWith("\n") ? recorded + reason.text : `${recorded}\n${reason.text}`,
-		truncated: reason.truncated,
+		limit: truncated ? Math.min(MAX_OUTPUT_CHARS, bytes.byteLength) : MAX_OUTPUT_CHARS,
 	};
 }
 

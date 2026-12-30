@@ -1,15 +1,20 @@
 /**
- * How much of a command's output its record keeps. A record is one row of JSON, and the smallest limit on a row among
- * the stores Kantel runs on is a Durable Object's: 8 MB. So a stream is measured as it is stored there, where a
- * character takes from one byte to six (an ANSI escape is `\u001b`), not in characters.
+ * How much of a command's output its record keeps: the start of each stream, up to `MAX_OUTPUT_CHARS`. A record is one
+ * row of JSON, and the smallest limit on a row among the stores Kantel runs on is a Durable Object's: 8 MB. There a
+ * character takes from one byte to six (an ANSI escape is `\u001b`), so output made mostly of those is cut sooner
+ * (`MAX_STORED_BYTES`), or the write that records the command's end would be refused with it.
  *
- * Each stream has a cap of its own, which nothing else in the record moves. What is kept of one therefore only ever
+ * Each stream has caps of its own, which nothing else in the record moves. What is kept of one therefore only ever
  * grows, and someone following it by offset never finds that what comes next was put before where they are.
  */
 import type { StoredCommand } from "./store.ts";
 
-/** The most of each stream a record keeps, in bytes as stored: for plain text, as many characters. */
-export const MAX_OUTPUT_BYTES = 1024 * 1024;
+/** The most of each stream a record keeps. */
+export const MAX_OUTPUT_CHARS = 1024 * 1024;
+/** The most either stream takes as stored: both, with the rest of the record, fit in a Durable Object's row. */
+export const MAX_STORED_BYTES = 3_500_000;
+/** The most an end's own words take as stored, after a stream that is full already. */
+const MAX_REASON_BYTES = 16 * 1024;
 
 /** The most bytes one character takes as stored. */
 const WIDEST = 6;
@@ -41,13 +46,42 @@ export function storedPrefix(text: string, max: number): { readonly text: string
 	return { text, bytes };
 }
 
-/** What a record keeps of a stream: its start, up to the cap. */
+/** What a record keeps of a stream: its start, up to the caps. */
 export function keptOutput(text: string): { text: string; truncated: boolean } {
-	if (text.length * WIDEST <= MAX_OUTPUT_BYTES) return { text, truncated: false };
-	const kept = storedPrefix(text, MAX_OUTPUT_BYTES).text;
+	const start = text.slice(0, MAX_OUTPUT_CHARS);
+	const kept = start.length * WIDEST <= MAX_STORED_BYTES ? start : storedPrefix(start, MAX_STORED_BYTES).text;
 	return { text: kept, truncated: kept.length < text.length };
 }
 
-/** Whether this stream of a command's is one its record cut, rather than the other: it filled its cap. */
-export const outputCut = (command: StoredCommand, stream: "stdout" | "stderr"): boolean =>
-	command.truncated && storedPrefix(command[stream], Number.POSITIVE_INFINITY).bytes > MAX_OUTPUT_BYTES - WIDEST;
+const storedBytes = (text: string): number => storedPrefix(text, Number.POSITIVE_INFINITY).bytes;
+
+/**
+ * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
+ * recorded (its backend keeps the start of each stream), and is kept to the caps, but never to less than was recorded:
+ * an older gateway let more by. Any other is an end Kantel made up, such as its result lost, which says why: what was
+ * recorded is kept whole, and the reason follows it, past the caps if it must be, so it is never cut off and an attach
+ * that has shown what was recorded shows it next.
+ */
+export function endStream(recorded: string, final: string): { text: string; truncated: boolean } {
+	if (final.startsWith(recorded)) {
+		const kept = keptOutput(final);
+		return kept.text.length >= recorded.length ? kept : { text: recorded, truncated: final.length > recorded.length };
+	}
+	if (final === "") return { text: recorded, truncated: false };
+	const reason = storedPrefix(final, Math.max(MAX_REASON_BYTES, MAX_STORED_BYTES - storedBytes(recorded))).text;
+	return {
+		text: recorded === "" || recorded.endsWith("\n") ? recorded + reason : `${recorded}\n${reason}`,
+		truncated: reason.length < final.length,
+	};
+}
+
+/** Whether this stream of a command's is one its record cut, rather than the other: it filled a cap (within a character). */
+export function outputCut(command: StoredCommand, stream: "stdout" | "stderr", utf8Bytes: number): boolean {
+	const text = command[stream];
+	return (
+		command.truncated &&
+		(text.length >= MAX_OUTPUT_CHARS ||
+			utf8Bytes > MAX_OUTPUT_CHARS - 4 ||
+			storedBytes(text) > MAX_STORED_BYTES - WIDEST)
+	);
+}
