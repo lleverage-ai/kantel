@@ -49,9 +49,10 @@ type Message struct {
 	// stream.close (either way): a port stream ended; Reason says why.
 	Stream uint32 `json:"stream,omitempty"`
 	Reason string `json:"reason,omitempty"`
-	// stream.ack, on a file stream (FeatureFileStreams): the bytes of it its receiver has taken so far. Host → Kantel on
-	// a write, the sandbox's, sent every FileStreamAckBytes or so; Kantel → host on a read, its reader's. The sender
-	// keeps within FileStreamWindowBytes of it.
+	// stream.ack, on a file stream (FeatureFileStreams) or a port's (FeaturePortAcks): the bytes of it its receiver has
+	// taken so far. Host → Kantel on a write or what a port is sent, the sandbox's, sent every FileStreamAckBytes or so
+	// and once nothing waits for it; Kantel → host on a read or what a port sends (Acks), its reader's. The sender keeps
+	// within FileStreamWindowBytes of it.
 	Acked int64 `json:"acked,omitempty"`
 
 	// usage (host → Kantel): one tick of the host's and its sandboxes' readings. Its answer, on a connection whose
@@ -65,7 +66,7 @@ type Message struct {
 	Peers []MeshPeer `json:"peers,omitempty"`
 }
 
-// FileStreamAckBytes is about how often a host sends a file write stream's stream.ack.
+// FileStreamAckBytes is about how often a host sends a stream.ack of what a sandbox has taken.
 const FileStreamAckBytes = 512 << 10
 
 // FileStreamWindowBytes is how far a file stream's sender may get ahead of its receiver's stream.ack: a read's host of
@@ -688,6 +689,11 @@ const FeatureIsolateFreeze = "isolate-freeze"
 // connection it came on, and answers the same ID asked again with what it did, on any later connection of the same run
 // (Hello.Run). A control plane asks again only a host that reports it.
 const FeatureOperations = "operations"
+
+// FeaturePortAcks (HOST_FEATURES.portAcks): the host acks what a port's sandbox has taken of what Kantel sends it
+// (stream.ack), as it does a file write's, so Kantel keeps within a window of it and a slow port holds up no call. The
+// acks need no asking: a Kantel from before them ignores them.
+const FeaturePortAcks = "port-acks"
 
 // FeatureGitSigning (HOST_FEATURES.gitSigning): the host signs a microVM's Git commits and annotated tags with the
 // sandbox's signing key, which it fetches from Kantel (signing.fetch) and holds in memory only. It takes
