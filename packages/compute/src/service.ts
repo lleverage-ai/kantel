@@ -7332,7 +7332,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					output.stdout === latest.stdout &&
 					output.stderr === latest.stderr &&
 					output.truncated === latest.truncated &&
-					(["stdout", "stderr"] as const).every((stream) => output.cut?.includes(stream) === outputCut(latest, stream));
+					String(output.cut) === String(latest.cut ?? []);
 				return same ? undefined : { ...latest, ...output };
 			})
 			.then(async (written) => written ?? (await store.commands.get(commandId)));
