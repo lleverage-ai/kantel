@@ -1899,6 +1899,7 @@ A bucket mount as the sandbox shows it after a refresh.
 | `stdin` | string | no |  |
 | `timeoutMs` | integer | no | Default 30 000; at most 600 000 (10 minutes). A detached command has no limit unless this gives one. (minimum 1, maximum 600000) |
 | `detached` | boolean | no | Start it and answer at once; it runs with no time limit unless `timeoutMs` gives one. Read it back by its ID. |
+| `waitMs` | integer | no | For a detached command: hold the answer up to this long for its end, so a short one's output comes with it. One still running then is answered `running`, to follow by its ID. (minimum 0, maximum 5000) |
 
 ### Sandbox
 

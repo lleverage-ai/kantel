@@ -2464,6 +2464,8 @@ type RunCommandBody struct {
 	Stdin    *string           `json:"stdin,omitempty"`
 	// Default 30 000; at most 600 000 (10 minutes). A detached command has no limit unless this gives one.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
+	// For a detached command: hold the answer up to this long for its end, so a short one's output comes with it. One still running then is answered `running`, to follow by its ID.
+	WaitMs *int64 `json:"waitMs,omitempty"`
 }
 
 type SSHAccess struct {

@@ -35,6 +35,9 @@ const (
 	// execDefaultSeconds is a plain exec's limit when --timeout gives none: the API's default. Kantel enforces it, as
 	// it does any detached command's timeoutMs.
 	execDefaultSeconds = 30
+	// execHold is how long Kantel is asked to hold a command's start for its end, so a short one is a single call. A longer
+	// one's first output waits for this, so it is no more than a person takes for at once.
+	execHold = 500 * time.Millisecond
 )
 
 // exitCodeOf is the exit code kantel exits with for a command: its own, 124 when it timed out, 137 when killed.
@@ -250,7 +253,7 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 	away := false
 	out := &outputTail{stream: api.CommandStreamStdout, away: &away}
 	errs := &outputTail{stream: api.CommandStreamStderr, away: &away}
-	if o.marker != "" {
+	if o.marker != "" || wholeRecord(o.first) {
 		out.record, errs.record = true, true
 	}
 	showText := func(stdout, stderr string) {
@@ -393,6 +396,13 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 		noteIsolate(c, command, !o.quietNeedsMicrovm)
 	}
 	return exitWith(exitCodeOf(command))
+}
+
+// wholeRecord is whether a command's record holds all it wrote, as its bytes: it ended by itself or at its limit (a
+// kill's output may still be coming), nothing was cut, and no U+FFFD may stand for bytes that weren't UTF-8.
+func wholeRecord(command *api.Command) bool {
+	return command != nil && (command.State == api.CommandStateExited || command.State == api.CommandStateTimedOut) &&
+		!command.Truncated && !strings.ContainsRune(command.Stdout+command.Stderr, utf8.RuneError)
 }
 
 // commandOf is a command as its last held look gave it, with the text of its output where that was kept.
@@ -775,7 +785,7 @@ func runExec(c *cli.Context) error {
 	}
 	unlimited := seconds != nil && *seconds == 0
 	detach := c.Bool("detach")
-	// Every command is started detached, so its ID comes back at once, and followed by it unless --detach: a plain one
+	// Every command is started detached, so its ID outlives the connection, and followed by it unless --detach: a plain one
 	// with its limit (Kantel's default unless --timeout gives one), --timeout 0 with none. Its output comes as it is
 	// written, and a reconnect or a reset connection on the way loses neither it nor its ID. A detached one runs with
 	// no limit unless --timeout gives one, as MCP's sandbox_exec does.
@@ -795,6 +805,10 @@ func runExec(c *cli.Context) error {
 	}
 	if limit != nil {
 		body.TimeoutMs = api.Ptr(*limit * 1000)
+	}
+	// One with no limit is a long job: its ID is said at once.
+	if !detach && !unlimited {
+		body.WaitMs = api.Ptr(execHold.Milliseconds())
 	}
 	if c.Bool("stdin") {
 		input, err := io.ReadAll(c.IO.Stdin)

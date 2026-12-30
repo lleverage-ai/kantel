@@ -2282,6 +2282,8 @@ export interface RunCommandBody {
 	readonly timeoutMs?: number;
 	/** Start it and answer at once; it runs with no time limit unless `timeoutMs` gives one. Read it back by its ID. */
 	readonly detached?: boolean;
+	/** For a detached command: hold the answer up to this long for its end, so a short one's output comes with it. One still running then is answered `running`, to follow by its ID. */
+	readonly waitMs?: number;
 }
 
 export interface Sandbox {

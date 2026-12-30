@@ -13034,9 +13034,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		// Commands and files.
 
-		runCommand: async (principal, { params, body, idempotencyKey }) => {
+		runCommand: async (principal, { params, body, idempotencyKey }, request) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
-			return once(principal, "runCommand", { params, body, idempotencyKey }, async () => {
+			const started = await once(principal, "runCommand", { params, body, idempotencyKey }, async () => {
 				let rerun: StoredCommand | undefined;
 				// An isolate with `autoUpgrade` whose command needed a microVM: upgraded, and the command run again there,
 				// once, where it ran (`/workspace` is the same files in the microVM), before the first is recorded as ended,
@@ -13103,6 +13103,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const first = await runCommandOnce(principal, sandbox.id, body, { beforeEnd });
 				return commandView(rerun ?? first);
 			});
+			if (started.state !== "running" || body.detached !== true || (body.waitMs ?? 0) === 0) return started;
+			// Held only once its start is kept under its key, so a retry after a dropped connection waits for the same command.
+			// Whatever keeps it from being held (too many are), it has started: its caller follows it.
+			const held = await follows
+				.follow({
+					caller: encodeGrantee(principal),
+					read: followedBy(principal, sandbox.id, started.id),
+					offsets: {},
+					waitMs: body.waitMs ?? 0,
+					signal: request.signal,
+				})
+				.catch(() => undefined);
+			return held === undefined ? started : commandView(held.command);
 		},
 
 		listCommands: async (principal, { params, query }) => {
@@ -13171,23 +13184,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		followCommand: async (principal, { params, query }, request) => {
-			let checked = false;
 			const followed = await follows.follow({
 				caller: encodeGrantee(principal),
-				read: async () => {
-					// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
-					// key or token was revoked or has run out, or whose sign-in has ended, is told no more.
-					const current = checked ? await watcherNow(principal) : principal;
-					checked = true;
-					if (current === undefined) throw new UnauthenticatedError("The credentials are no longer valid");
-					const { sandbox } = await sandboxFor(current, params.sandboxId, "exec");
-					const stored = await store.commands.get(params.commandId);
-					if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
-					const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;
-					// Followed, it is a use of its sandbox for as long as the call is held, written no more often than any.
-					if (command.state === "running") noteActivity(sandbox.id);
-					return { sandbox, command };
-				},
+				read: followedBy(principal, params.sandboxId, params.commandId),
 				offsets: { stdout: query.stdoutOffset, stderr: query.stderrOffset },
 				waitMs: query.waitMs ?? computeSchema.FOLLOW_DEFAULT_WAIT_MS,
 				signal: request.signal,
@@ -15307,6 +15306,25 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return user === undefined
 			? undefined
 			: { id: user.id, name: personName({ userId: user.id, name: user.name, email: user.email }), email: user.email };
+	}
+
+	/** A command and its sandbox for a call held on them (`follows`), read as its caller may see them each time. */
+	function followedBy(principal: Principal, sandboxId: string, commandId: string) {
+		let checked = false;
+		return async () => {
+			// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
+			// key or token was revoked or has run out, or whose sign-in has ended, is told no more.
+			const current = checked ? await watcherNow(principal) : principal;
+			checked = true;
+			if (current === undefined) throw new UnauthenticatedError("The credentials are no longer valid");
+			const { sandbox } = await sandboxFor(current, sandboxId, "exec");
+			const stored = await store.commands.get(commandId);
+			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
+			const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;
+			// Followed, it is a use of its sandbox for as long as the call is held, written no more often than any.
+			if (command.state === "running") noteActivity(sandbox.id);
+			return { sandbox, command };
+		};
 	}
 
 	/**
