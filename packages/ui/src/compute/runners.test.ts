@@ -34,9 +34,9 @@ describe("the queue in words", () => {
 		expect(oldestWait([kind({ waitingSince: NOW - 12 * MINUTE })], NOW)).toEqual({ text: "12m", stuck: true });
 	});
 
-	it("gives a waiting job its kind's reason, and one whose kind was removed that", () => {
+	it("leaves a waiting job's reason to its kind, and gives one whose kind was removed that", () => {
 		const full = kind({ waitingFor: "The hosts are full" });
-		expect(jobState(job("a"), [full], NOW).why).toBe("The hosts are full");
+		expect(jobState(job("a"), [full], NOW).why).toBeUndefined();
 		expect(jobState(job("a"), [], NOW).why).toBe("No runner is labelled small");
 	});
 

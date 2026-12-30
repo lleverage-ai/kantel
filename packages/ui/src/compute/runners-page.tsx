@@ -52,7 +52,7 @@ export interface RunnersPageProps {
 	/** A fixed time, for stories, which also stops the page reading again by itself. */
 	readonly now?: number;
 	/** The dialog open when the page opens, for stories. */
-	readonly initialDialog?: "connect" | "by-hand" | "kind";
+	readonly initialDialog?: "connect" | "by-hand" | "kind" | "secret";
 }
 
 /** How often the queue is read again while the page can be seen. */
@@ -104,7 +104,7 @@ export function RunnersPage({
 	const pools = useLoad(() => source.pools(account.id), [source, account.id]).state;
 	const now = fixedNow ?? Date.now();
 	const [connecting, setConnecting] = useState<"connect" | "by-hand" | undefined>(
-		initialDialog === "kind" ? undefined : initialDialog,
+		initialDialog === "connect" || initialDialog === "by-hand" ? initialDialog : undefined,
 	);
 	const [secret, setSecret] = useState<{ readonly secret: string; readonly webhookUrl: string }>();
 	const [failure, setFailure] = useState<string>();
@@ -145,7 +145,7 @@ export function RunnersPage({
 					secret={secret.secret}
 					secretLabel="Webhook secret"
 					copyLabel="Copy secret"
-					warning="Kantel shows the secret only once. If it's lost, disconnect GitHub and connect it again."
+					warning="Kantel shows the secret only once. If it's lost, make another with New webhook secret in the connection's menu."
 					acknowledgeLabel="Done"
 					onAcknowledge={() => setSecret(undefined)}
 				>
@@ -202,7 +202,8 @@ export function RunnersPage({
 						templatesHref={templatesHref}
 						now={now}
 						onChanged={reload}
-						adding={initialDialog === "kind" && index === 0}
+						onSecret={(made) => setSecret({ secret: made, webhookUrl: connection.webhookUrl })}
+						{...(index === 0 && (initialDialog === "kind" || initialDialog === "secret") ? { initialDialog } : {})}
 					/>
 				))
 			)}
@@ -226,6 +227,8 @@ export function RunnersPage({
 
 /** Why something waits, under its state: it wraps, so the columns after it stay in view. */
 const reason = "wrap-anywhere whitespace-normal sm:w-64";
+/** Its cell on a phone (table.css): a line of its own, with the reason on the next. */
+const reasonLine = { "data-phone": "line" } as const;
 
 /** A section's name with its actions. */
 function Heading({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
@@ -247,7 +250,8 @@ function Connection({
 	templatesHref,
 	now,
 	onChanged,
-	adding,
+	onSecret,
+	initialDialog,
 }: {
 	connection: RunnersConnection;
 	jobs: readonly RunnerJob[];
@@ -257,14 +261,18 @@ function Connection({
 	templatesHref: string;
 	now: number;
 	onChanged: () => void;
-	adding: boolean;
+	/** Shows a new webhook secret, once. */
+	onSecret: (secret: string) => void;
+	initialDialog?: "kind" | "secret";
 }) {
 	const { id, owner, kinds } = connection;
 	// Asked of GitHub when the page opens and when something it depends on changes, not with every poll.
 	const check = useLoad(() => source.check(id), [source, id, connection.runnerGroupId]);
 	const checked = check.state.status === "ready" ? check.state.value : undefined;
-	const [editing, setEditing] = useState<RunnerKind | "new" | undefined>(adding ? "new" : undefined);
-	const [asking, setAsking] = useState<"disconnect" | "group" | RunnerKind>();
+	const [editing, setEditing] = useState<RunnerKind | "new" | undefined>(initialDialog === "kind" ? "new" : undefined);
+	const [asking, setAsking] = useState<"disconnect" | "group" | "secret" | RunnerKind | undefined>(
+		initialDialog === "secret" ? "secret" : undefined,
+	);
 	const [failure, setFailure] = useState<string>();
 	const changed = useCallback(() => {
 		setEditing(undefined);
@@ -314,6 +322,7 @@ function Connection({
 												onSelect: () => setAsking("group"),
 											},
 										]),
+								{ kind: "item", id: "secret", label: "New webhook secret", onSelect: () => setAsking("secret") },
 								{ kind: "separator", id: "sep" },
 								{
 									kind: "item",
@@ -333,7 +342,20 @@ function Connection({
 			</Heading>
 			{failure === undefined ? null : <Notice level="error">{failure}</Notice>}
 			{problems.map((problem) => (
-				<Notice key={problem} level="warning" announce={false}>
+				<Notice
+					key={problem}
+					level="warning"
+					announce={false}
+					{...(problem === checked?.secretProblem
+						? {
+								action: (
+									<Button size="xs" onClick={() => setAsking("secret")}>
+										New webhook secret
+									</Button>
+								),
+							}
+						: {})}
+				>
 					{problem}
 				</Notice>
 			))}
@@ -420,7 +442,7 @@ function Connection({
 									<td className={td}>
 										{pools.find((pool) => pool.id === kind.poolId)?.name ?? <None className="text-faint" />}
 									</td>
-									<td className={td}>
+									<td className={td} {...(kind.waitingFor === undefined ? {} : reasonLine)}>
 										{kind.waitingSince === undefined ? (
 											<span className="text-muted">None</span>
 										) : (
@@ -502,6 +524,23 @@ function Connection({
 					running finish.
 				</AskDialog>
 			)}
+			{asking === "secret" ? (
+				<AskDialog
+					title="New webhook secret?"
+					action="Replace"
+					onClose={() => setAsking(undefined)}
+					onDo={() =>
+						source.newSecret(id).then((made) => {
+							onSecret(made);
+							check.reload();
+							changed();
+						})
+					}
+				>
+					Kantel refuses GitHub's webhooks from now until you give the App the new secret on GitHub. Runners carry on
+					with the jobs they have.
+				</AskDialog>
+			) : null}
 			{asking === "disconnect" ? (
 				<AskDialog
 					title={`Disconnect ${owner}?`}
@@ -557,7 +596,7 @@ function Jobs({
 										{job.repository}, on {job.kind ?? job.labels.join(", ")}
 									</span>
 								</td>
-								<td className={td}>
+								<td className={td} {...(state.why === undefined ? {} : reasonLine)}>
 									<StatusLabel status={state.status}>{state.text}</StatusLabel>
 									{state.why === undefined ? null : <span className={`${cellSub} ${reason}`}>{state.why}</span>}
 								</td>

@@ -2508,7 +2508,6 @@ export function NewSandboxDialog({
 					value={name}
 					onChange={(event) => setName(event.currentTarget.value)}
 					placeholder="Optional"
-					mono
 					{...(valid ? {} : { error: "Use lowercase letters, digits and dashes, up to 40." })}
 				/>
 				<div className="flex flex-col gap-1.5">

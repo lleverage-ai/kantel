@@ -2485,6 +2485,23 @@ export const checkGithubRunners = defineRoute({
 	errors: [...readErrors, "not_supported"],
 });
 
+export const rotateGithubRunnersSecret = defineRoute({
+	operationId: "rotateGithubRunnersSecret",
+	method: "POST",
+	path: "/github-runners/{githubRunnersId}/rotate",
+	tag: "github-runners",
+	summary: "Replace a GitHub runner integration's webhook secret",
+	description: describe(
+		"Answers a new webhook secret (shown once) to give the App. The old one is refused from now, so GitHub's webhooks",
+		"are too until the App has the new one. Runners already made carry on.",
+		scope("account:admin"),
+	),
+	params: GithubRunnersPath,
+	idempotent: true,
+	answer: { status: 200, description: "The integration and its new webhook secret.", schema: GithubRunnersWithSecret },
+	errors: [...readErrors, "not_supported"],
+});
+
 export const putGithubRunnerKind = defineRoute({
 	operationId: "putGithubRunnerKind",
 	method: "PUT",
@@ -2524,6 +2541,7 @@ export const githubRunnerRoutes = {
 	deleteGithubRunners,
 	listGithubRunnerJobs,
 	checkGithubRunners,
+	rotateGithubRunnersSecret,
 	putGithubRunnerKind,
 	deleteGithubRunnerKind,
 } as const;

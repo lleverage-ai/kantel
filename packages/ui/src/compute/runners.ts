@@ -73,6 +73,8 @@ export interface RunnerGroup {
 /** What GitHub says of the App: what is wrong, in sentences, and where to install it. */
 export interface RunnersCheck {
 	readonly problems: readonly string[];
+	/** The one of `problems` that a new webhook secret puts right. */
+	readonly secretProblem?: string;
 	readonly installUrl?: string;
 	readonly runnerGroups?: readonly RunnerGroup[];
 }
@@ -98,6 +100,8 @@ export interface RunnersSource {
 		readonly runnerGroupId?: number;
 	}): Promise<{ readonly connection: RunnersConnection; readonly webhookSecret: string }>;
 	update(id: string, change: { readonly enabled?: boolean; readonly runnerGroupId?: number }): Promise<void>;
+	/** Replaces the webhook secret, and answers the new one: GitHub's webhooks are refused until the App has it. */
+	newSecret(id: string): Promise<string>;
 	/** Deletes its runners, whatever they are running. The App stays on GitHub. */
 	disconnect(id: string): Promise<void>;
 	/** Adds the kind, or changes it: the others, and what the page doesn't show of this one, stay as they are. */
@@ -171,7 +175,7 @@ const CONCLUSIONS: { readonly [conclusion: string]: { status: Status; text: stri
 	skipped: { status: "idle", text: "Skipped" },
 };
 
-/** A job's state in words, why, and since when. */
+/** A job's state in words, why, and since when. Why its kind has no runner for it is the kind's to say, once. */
 export function jobState(
 	job: RunnerJob,
 	kinds: readonly RunnerKind[],
@@ -180,13 +184,12 @@ export function jobState(
 	const why = (reason: string | undefined) => (reason === undefined ? {} : { why: reason });
 	const ago = (at: number) => (now - at < MINUTE ? "just now" : `${compactAge(at, now)} ago`);
 	if (job.state === "queued") {
-		const kind = kinds.find((each) => each.label === job.kind);
+		const taken = kinds.some((each) => each.label === job.kind);
 		const stuck = now - job.queuedAt >= STUCK_MS;
-		const reason = kind === undefined ? `No runner is labelled ${job.kind ?? job.labels.join(", ")}` : kind.waitingFor;
 		return {
 			status: stuck ? "approval" : "waiting",
 			text: stuck ? "Still waiting" : "Waiting",
-			...why(reason),
+			...why(taken ? undefined : `No runner is labelled ${job.kind ?? job.labels.join(", ")}`),
 			when: waitText(job.queuedAt, now),
 		};
 	}

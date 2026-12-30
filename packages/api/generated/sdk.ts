@@ -1380,6 +1380,8 @@ export interface GithubRunners {
 export interface GithubRunnersCheck {
 	/** What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found. */
 	readonly problems: readonly string[];
+	/** The one of `problems` that a new webhook secret puts right (`rotateGithubRunnersSecret`). */
+	readonly secretProblem?: string;
 	/** Where to install the App: it isn't on `owner` yet, so nothing runs. */
 	readonly installUrl?: string;
 	/** The organization's runner groups, once the App is installed there. */
@@ -4291,6 +4293,8 @@ export interface KantelClient {
 	listGithubRunnerJobs(githubRunnersId: string, options?: CallOptions): Promise<GithubRunnerJobList>;
 	/** Check a GitHub runner integration with GitHub. Asks GitHub whether the App is installed, sends its webhooks here, may register runners and had its last webhook taken. A key needs `account:admin`. `GET /github-runners/{githubRunnersId}/check` */
 	checkGithubRunners(githubRunnersId: string, options?: CallOptions): Promise<GithubRunnersCheck>;
+	/** Replace a GitHub runner integration's webhook secret. Answers a new webhook secret (shown once) to give the App. The old one is refused from now, so GitHub's webhooks are too until the App has the new one. Runners already made carry on. A key needs `account:admin`. Idempotent with `options.idempotencyKey`. `POST /github-runners/{githubRunnersId}/rotate` */
+	rotateGithubRunnersSecret(githubRunnersId: string, options?: CallOptions): Promise<GithubRunnersWithSecret>;
 	/** Add or change one runner kind. Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already made finish as they were made. A key needs `account:admin`. `PUT /github-runners/{githubRunnersId}/kinds/{label}` */
 	putGithubRunnerKind(
 		githubRunnersId: string,
@@ -4888,6 +4892,12 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			send(
 				options,
 				{ method: "GET", path: `/github-runners/${encodeURIComponent(githubRunnersId)}/check` },
+				callOptions,
+			),
+		rotateGithubRunnersSecret: (githubRunnersId, callOptions) =>
+			send(
+				options,
+				{ method: "POST", path: `/github-runners/${encodeURIComponent(githubRunnersId)}/rotate`, idempotent: true },
 				callOptions,
 			),
 		putGithubRunnerKind: (githubRunnersId, label, body, callOptions) =>

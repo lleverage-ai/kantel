@@ -2610,6 +2610,7 @@ function runnersSource({ api }: Context): RunnersSource {
 		update: async (id, change) => {
 			await api.updateGithubRunners(id, change);
 		},
+		newSecret: async (id) => (await api.rotateGithubRunnersSecret(id)).webhookSecret,
 		disconnect: (id) => api.deleteGithubRunners(id),
 		// What the page doesn't show of the kind (its sticky disks, repositories, command) stays as it is now.
 		setKind: async (id, label, { vcpus, memoryMb, diskGb, poolId, ...input }) => {

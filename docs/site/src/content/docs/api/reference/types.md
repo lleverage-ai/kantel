@@ -1192,6 +1192,7 @@ A GitHub App whose `workflow_job` webhooks Kantel answers with ephemeral runners
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `problems` | string[] | yes | What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found. |
+| `secretProblem` | string | no | The one of `problems` that a new webhook secret puts right (`rotateGithubRunnersSecret`). |
 | `installUrl` | string | no | Where to install the App: it isn't on `owner` yet, so nothing runs. |
 | `runnerGroups` | [GithubRunnerGroup](/api/reference/types/#githubrunnergroup)[] | no | The organization's runner groups, once the App is installed there. |
 

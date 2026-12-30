@@ -1537,6 +1537,8 @@ type GithubRunnersCheck struct {
 	Problems []string `json:"problems"`
 	// The organization's runner groups, once the App is installed there.
 	RunnerGroups []GithubRunnerGroup `json:"runnerGroups,omitzero"`
+	// The one of `problems` that a new webhook secret puts right (`rotateGithubRunnersSecret`).
+	SecretProblem *string `json:"secretProblem,omitempty"`
 }
 
 // The last failure talking to GitHub or making a runner.

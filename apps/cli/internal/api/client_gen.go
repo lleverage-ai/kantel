@@ -1416,6 +1416,15 @@ func (c *Client) PutGithubRunnerKind(ctx context.Context, githubRunnersID string
 	return &out, nil
 }
 
+// RotateGithubRunnersSecret POST /github-runners/{githubRunnersId}/rotate: Replace a GitHub runner integration's webhook secret. Answers a new webhook secret (shown once) to give the App. The old one is refused from now, so GitHub's webhooks are too until the App has the new one. Runners already made carry on. A key needs `account:admin`.
+func (c *Client) RotateGithubRunnersSecret(ctx context.Context, githubRunnersID string, opts ...CallOption) (*GithubRunnersWithSecret, error) {
+	var out GithubRunnersWithSecret
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/github-runners/%s/rotate", url.PathEscape(githubRunnersID)), Query: nil, Idempotent: true, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListHostUsage GET /host-usage: Get several hosts' usage. `getAccountHostUsage` for each host named, in one call; for a super-admin (scope `hosts:admin`), any host. One the caller may not see is left out. A key needs `account:read`.
 func (c *Client) ListHostUsage(ctx context.Context, query *ListHostUsageQuery, opts ...CallOption) (*HostUsageList, error) {
 	var out HostUsageList

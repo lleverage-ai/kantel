@@ -11398,6 +11398,118 @@
 				}
 			}
 		},
+		"/github-runners/{githubRunnersId}/rotate": {
+			"post": {
+				"operationId": "rotateGithubRunnersSecret",
+				"summary": "Replace a GitHub runner integration's webhook secret",
+				"description": "Answers a new webhook secret (shown once) to give the App. The old one is refused from now, so GitHub's webhooks are too until the App has the new one. Runners already made carry on. A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"parameters": [
+					{
+						"name": "githubRunnersId",
+						"in": "path",
+						"required": true,
+						"description": "The runner integration's ID.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "A key of your choosing, unique per call, such as a UUID. A retry with the same key gets the first call's answer and does nothing again. While the first call is still working, a retry is `conflict` (`details.idempotencyKey` `in_progress`): retry it later. A first call that didn't finish (it failed part way, or stopped answering) is never done again under its key: a retry is `conflict` (`held`), so check, then use a new key. The same key with a different request is `refused`.",
+						"schema": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 255
+						}
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "The integration and its new webhook secret.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/GithubRunnersWithSecret"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"409": {
+						"description": "`conflict`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"422": {
+						"description": "`refused`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/github-runners/{githubRunnersId}/kinds/{label}": {
 			"put": {
 				"operationId": "putGithubRunnerKind",
@@ -19568,6 +19680,10 @@
 							"type": "string"
 						},
 						"description": "What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found."
+					},
+					"secretProblem": {
+						"type": "string",
+						"description": "The one of `problems` that a new webhook secret puts right (`rotateGithubRunnersSecret`)."
 					},
 					"installUrl": {
 						"type": "string",

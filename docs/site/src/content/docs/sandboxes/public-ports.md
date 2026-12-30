@@ -35,7 +35,7 @@ The answer is an [ExposedPort](/api/reference/types/#exposedport) with the URL. 
 
 Every port name under one ports domain is the same site to browsers unless the domain is on the Public Suffix List, and `kantel.run` isn't. So a page one sandbox serves can set cookies another sandbox's pages receive: don't rely on your app's own cookies being private between sandboxes. Kantel's token cookie is protected from that: another sandbox's page can't use it, plant it or shadow it ([the port's own cookie](/self-hosting/security/#the-ports-own-cookie)). [Security model](/self-hosting/security/#the-ports-domain) has the details.
 
-`kantel.run` is a separate registrable domain from the hosted console's (`app.kantel.dev`), so a port's page is never the same site as the console. On your own install, a ports domain under the console's registrable domain would be. Either way, the console doesn't depend on cookies or `SameSite` to stay safe: its session is never a cookie, and it refuses a browser's changes from any origin but its own ([the console and the ports domain](/self-hosting/security/#the-console-and-the-ports-domain)).
+`kantel.run` is a separate registrable domain from the hosted console's (`app.kantel.dev`), so a port's page is never the same site as the console. On your own install, a ports domain under the console's registrable domain would be. Either way, the console doesn't depend on `SameSite` or a separate domain to stay safe: its session cookie signs nobody in without a key only the console's page has, and it refuses a browser's changes from any origin but its own ([the console and the ports domain](/self-hosting/security/#the-console-and-the-ports-domain)).
 
 ## Tokens and public URLs
 
