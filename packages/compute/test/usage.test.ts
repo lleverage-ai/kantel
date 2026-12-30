@@ -1849,7 +1849,7 @@ describe("an account's usage", () => {
 					const rows = await database.driver.query(sql, params);
 					const then = between;
 					// Just after the first of the two reads.
-					if (then !== undefined && /^SELECT json(b_build)?_object\(/.test(sql)) {
+					if (then !== undefined && /\bSELECT json(b_build)?_object\(/.test(sql)) {
 						between = undefined;
 						await then();
 					}
