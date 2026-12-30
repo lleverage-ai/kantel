@@ -104,7 +104,6 @@ export const QUEUED_JOB_TTL_MS = 24 * 3_600_000;
 export const ENDED_JOB_TTL_MS = 3 * 24 * 3_600_000;
 /** Job states a live runner pass or reconcile acts on: ended jobs (`completed`, `ignored`) are never scanned per pass. */
 const ACTIVE_JOB_STATES: readonly computeSchema.GithubRunnerJobState[] = ["queued", "in_progress"];
-const ENDED_JOB_STATES: readonly computeSchema.GithubRunnerJobState[] = ["completed", "ignored"];
 /** How often expired ended jobs are pruned per integration, and how many each pass deletes at most. */
 const JOB_PRUNE_EVERY_MS = 5 * 60_000;
 const JOB_PRUNE_BATCH = 500;
@@ -1330,16 +1329,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 		if (t - (prunedJobsAt.get(record.id) ?? Number.NEGATIVE_INFINITY) >= JOB_PRUNE_EVERY_MS) {
 			const cutoff = t - ENDED_JOB_TTL_MS;
-			if (store.pruneGithubRunnerJobs !== undefined) {
-				const removed = await store.pruneGithubRunnerJobs(record.id, cutoff, JOB_PRUNE_BATCH).catch(() => 0);
-				if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(record.id, t);
-			} else {
-				const ended = await store.githubRunnerJobs.list({ integrationId: record.id }, { state: ENDED_JOB_STATES });
-				for (const job of ended) {
-					if (job.updatedAt < cutoff) await store.githubRunnerJobs.delete(job.id);
-				}
-				prunedJobsAt.set(record.id, t);
-			}
+			const removed = await store.pruneGithubRunnerJobs(record.id, cutoff, JOB_PRUNE_BATCH).catch(() => 0);
+			if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(record.id, t);
 		}
 		activeJobs.sort((a, b) => a.queuedAt - b.queuedAt || a.jobId - b.jobId);
 		logQueue(
@@ -2732,12 +2723,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		},
 
 		async jobs(integrationId) {
-			const jobs =
-				store.listRecentGithubRunnerJobs !== undefined
-					? await store.listRecentGithubRunnerJobs(integrationId, JOBS_LISTED)
-					: (await store.githubRunnerJobs.list({ integrationId }))
-							.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
-							.slice(0, JOBS_LISTED);
+			const jobs = await store.listRecentGithubRunnerJobs(integrationId, JOBS_LISTED);
 			return jobs.map((job) => ({
 				id: String(job.jobId),
 				runId: job.runId,

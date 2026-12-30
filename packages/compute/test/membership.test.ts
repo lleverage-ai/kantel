@@ -370,7 +370,10 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 					await tom.removeMember(org.id, "usr_ann");
 				}
 				for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
-				expect((await store.sandboxes.get(sandbox.id))?.state).toBe("stopped");
+				// Made again as it was asked for: a pause keeps its memory.
+				expect((await store.sandboxes.get(sandbox.id))?.state).toBe(
+					pausing && by !== "the removal" ? "paused" : "stopped",
+				);
 				await join();
 				await ann.startSandbox(sandbox.id, { wait: true });
 				const finish = async () => {
