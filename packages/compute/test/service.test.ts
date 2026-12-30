@@ -20,7 +20,6 @@ import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
 import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
 import {
-	AUTOMATIC_SNAPSHOT_TTL_MS,
 	HOST_REVOKED_REASON,
 	type InviteMail,
 	inviteForSomeoneElse,
@@ -38,6 +37,7 @@ import {
 	SAVE_ADMISSION_LEASE_MS,
 	SNAPSHOT_EXPIRY_EVERY_MS,
 } from "../src/snapshot-bytes.ts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS } from "../src/snapshots.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	type AnyOf,
