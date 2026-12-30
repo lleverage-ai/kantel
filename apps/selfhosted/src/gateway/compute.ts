@@ -175,6 +175,7 @@ import { createPortRouter, type PortRouter } from "@kantel/hosts/ports";
 import { HOST_CLOSE_REVOKED, HOST_MAX_MESSAGE_BYTES } from "@kantel/hosts/protocol";
 import {
 	createRelayAccess,
+	type PortExposure,
 	RELAY_CLOSE_REVOKED,
 	RELAY_REVOKED_REASON,
 	type RelayAccess,
@@ -488,6 +489,14 @@ export interface GatewayHostsBackend {
 	): void;
 }
 
+/** A relayed session as an upgrade opens it, for `RelayAccess.track`. */
+interface HeldSession {
+	readonly sandboxId: string;
+	readonly kind: string;
+	readonly grantee: string | undefined;
+	readonly exposure?: PortExposure;
+}
+
 /** The `hosts` backend's relay over `store`: tickets, exposed ports (with a ports domain) and the access check. */
 export function gatewayRelay(
 	config: ComputeHostsConfig,
@@ -500,6 +509,7 @@ export function gatewayRelay(
 	const access = createRelayAccess({
 		// Nothing is let through before the compute API can answer.
 		stillAllowed: (grantee, sandboxId) => check?.(grantee, sandboxId) ?? Promise.resolve(false),
+		stillExposed: async (exposure) => (await ports?.stillExposed(exposure)) ?? false,
 		...(options.intervalMs === undefined ? {} : { intervalMs: options.intervalMs }),
 		...(options.now === undefined ? {} : { now: options.now }),
 	});
@@ -874,7 +884,12 @@ export function withHostUpgrades(
 				});
 				if (port === undefined) return gatewayUpgrade();
 				if (!port.ok) return refuseUpgrade(incoming, socket, head, port.status, port.reason, sockets);
-				const held = { sandboxId: port.sandboxId, kind: `port ${port.port}`, grantee: port.grantee };
+				const held = {
+					sandboxId: port.sandboxId,
+					kind: `port ${port.port}`,
+					grantee: port.grantee,
+					exposure: port.exposure,
+				};
 				return passThrough(port.sandboxId, port.port, port.path, port.host, held);
 			})().catch(() =>
 				refuseUpgrade(incoming, socket, head, 502, "The gateway could not check the port's token", sockets),
@@ -930,15 +945,12 @@ export function withHostUpgrades(
 		}
 
 		/** Holds a session in `hosts.access` while it is open. */
-		function hold(
-			accepted: WebSocket,
-			session: { sandboxId: string; kind: string; grantee: string | undefined },
-			end: (reason: string) => void,
-		) {
+		function hold(accepted: WebSocket, session: HeldSession, end: (reason: string) => void) {
 			const release = access.track({
 				sandboxId: session.sandboxId,
 				kind: session.kind,
 				...(session.grantee === undefined ? {} : { grantee: session.grantee }),
+				...(session.exposure === undefined ? {} : { exposure: session.exposure }),
 				end,
 			});
 			accepted.on("close", () => release());
@@ -995,11 +1007,7 @@ export function withHostUpgrades(
 		}
 
 		/** The port's bytes as binary WebSocket frames. */
-		function rawTunnel(
-			sandboxId: string,
-			port: number,
-			session: { sandboxId: string; kind: string; grantee: string | undefined },
-		) {
+		function rawTunnel(sandboxId: string, port: number, session: HeldSession) {
 			sockets.handleUpgrade(incoming, socket, head, (accepted) => {
 				hold(accepted, session, (reason) => accepted.close(RELAY_CLOSE_REVOKED, reason));
 				const pending: Uint8Array[] = [];
@@ -1044,7 +1052,7 @@ export function withHostUpgrades(
 			port: number,
 			rest: string,
 			host: string | undefined,
-			session: { sandboxId: string; kind: string; grantee: string | undefined },
+			session: HeldSession,
 			desktop?: DesktopSocket,
 		) {
 			// An exposed port's path comes with its query (less the token); a tunnel's takes the request's.

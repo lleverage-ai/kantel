@@ -95,7 +95,12 @@ import {
 	type PortRouter,
 } from "@kantel/hosts/ports";
 import { HOST_CLOSE_REVOKED } from "@kantel/hosts/protocol";
-import { createRelayAccess, RELAY_CLOSE_REVOKED, RELAY_REVOKED_REASON } from "@kantel/hosts/relay-access";
+import {
+	createRelayAccess,
+	type PortExposure,
+	RELAY_CLOSE_REVOKED,
+	RELAY_REVOKED_REASON,
+} from "@kantel/hosts/relay-access";
 import { createMemoryRelayStore, createSqlRelayStore, migrateRelay } from "@kantel/hosts/relay-store";
 import { createHostReleases, createSqlHostReleasesStore } from "@kantel/hosts/releases";
 import { createHostsService, type HostsService } from "@kantel/hosts/service";
@@ -223,6 +228,8 @@ export interface SocketTarget {
 	/** What the relay's access log calls it: `desktop`, `cdp`, `port 3000`. */
 	readonly kind: string;
 	readonly grantee?: string;
+	/** An exposed port's: the relay ends with that exposure. */
+	readonly exposure?: PortExposure;
 	/**
 	 * Headers for the sandbox's server: an exposed port's application cookies (Kantel's gate cookie taken out) and
 	 * `Authorization`, as its pages get them. None for a desktop or CDP, which never get the console's credentials.
@@ -758,6 +765,7 @@ async function accountHostsSide(
 	// Its timer runs only while a session is held, so it never keeps the object awake on its own.
 	const access = createRelayAccess({
 		stillAllowed: (grantee, sandboxId) => check?.(grantee, sandboxId) ?? Promise.resolve(false),
+		stillExposed: (exposure) => ports.stillExposed(exposure),
 		now,
 	});
 	// Exposures are kept in the relay store beside the tickets, so a port's URL outlasts the object being evicted.
@@ -786,13 +794,14 @@ async function accountHostsSide(
 	const relayBudget = { limit: relayLimits.budgetBytes ?? RELAY_BUDGET, held: 0 };
 	/** Holds a session in the relay's access while it is open; the answer lets go of it. */
 	const held = (
-		session: { sandboxId: string; kind: string; grantee?: string | undefined },
+		session: Pick<SocketTarget, "sandboxId" | "kind" | "grantee" | "exposure">,
 		end: (reason: string) => void,
 	) => {
 		const release = access.track({
 			sandboxId: session.sandboxId,
 			kind: session.kind,
 			...(session.grantee === undefined ? {} : { grantee: session.grantee }),
+			...(session.exposure === undefined ? {} : { exposure: session.exposure }),
 			end,
 		});
 		access.start();
@@ -870,6 +879,7 @@ async function accountHostsSide(
 						host: port.host,
 						kind: `port ${port.port}`,
 						...(port.grantee === undefined ? {} : { grantee: port.grantee }),
+						exposure: port.exposure,
 						headers: portSocketHeaders(request.headers, url),
 					};
 				}

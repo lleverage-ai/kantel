@@ -6,11 +6,14 @@ import { createRelayAccess, RELAY_REVOKED_REASON } from "../src/relay-access.ts"
 const KEY_1 = JSON.stringify({ kind: "key", keyId: "key_1" });
 const KEY_2 = JSON.stringify({ kind: "key", keyId: "key_2" });
 
+const stillExposed = async () => true;
+
 describe("relayed access", () => {
 	it("ends the held sessions of a grantee who lost access, and only theirs", async () => {
 		const revoked = new Set<string>();
 		const asked: string[] = [];
 		const access = createRelayAccess({
+			stillExposed,
 			stillAllowed: async (grantee, sandboxId) => {
 				asked.push(`${grantee}@${sandboxId}`);
 				return !revoked.has(grantee ?? "");
@@ -36,8 +39,43 @@ describe("relayed access", () => {
 		expect(access.size).toBe(1);
 	});
 
+	it("ends the sessions of a port no longer exposed as it was, and no others of the same grantee", async () => {
+		const gone = new Set<string>();
+		const asked: string[] = [];
+		const access = createRelayAccess({
+			stillAllowed: async () => true,
+			stillExposed: async ({ label, tokenHash }) => {
+				asked.push(`${label} ${tokenHash}`);
+				return !gone.has(tokenHash ?? "");
+			},
+			log: () => undefined,
+		});
+		const ended: string[] = [];
+		const session = (kind: string, tokenHash?: string) =>
+			access.track({
+				sandboxId: "sbx_1",
+				grantee: KEY_1,
+				kind,
+				...(tokenHash === undefined ? {} : { exposure: { label: "3000-brave-otter", tokenHash } }),
+				end: () => ended.push(kind),
+			});
+		session("ssh");
+		session("old", "hash-1");
+		session("old too", "hash-1");
+		session("new", "hash-2");
+		await access.check();
+		expect(ended).toEqual([]);
+		// One question per exposure.
+		expect(asked.sort()).toEqual(["3000-brave-otter hash-1", "3000-brave-otter hash-2"]);
+		gone.add("hash-1");
+		await access.check();
+		expect(ended.sort()).toEqual(["old", "old too"]);
+		expect(access.size).toBe(2);
+	});
+
 	it("ends a session when the check itself fails", async () => {
 		const access = createRelayAccess({
+			stillExposed,
 			stillAllowed: async () => {
 				throw new Error("database down");
 			},
@@ -55,6 +93,7 @@ describe("relayed access", () => {
 		let allowed = true;
 		let asked = 0;
 		const access = createRelayAccess({
+			stillExposed,
 			stillAllowed: async () => {
 				asked += 1;
 				return allowed;
@@ -73,7 +112,12 @@ describe("relayed access", () => {
 
 	it("checks on its own every interval once started", async () => {
 		let allowed = true;
-		const access = createRelayAccess({ stillAllowed: async () => allowed, intervalMs: 20, log: () => undefined });
+		const access = createRelayAccess({
+			stillExposed,
+			stillAllowed: async () => allowed,
+			intervalMs: 20,
+			log: () => undefined,
+		});
 		const ended: string[] = [];
 		access.track({ sandboxId: "sbx_1", grantee: KEY_1, kind: "desktop", end: (reason) => ended.push(reason) });
 		access.start();

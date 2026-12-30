@@ -37,6 +37,7 @@ import { KantelError } from "@kantel/contracts";
 import { consoleCookieName, setConsoleCookie } from "@kantel/identity/cookies";
 import { closeReason, type PortSink, type PortStream } from "./hub.ts";
 import { PortHttpError, proxyHttp } from "./port-http.ts";
+import type { PortExposure } from "./relay-access.ts";
 import type { ExposureRecord, RelayStore } from "./relay-store.ts";
 import { sameSecret, sha256Hex } from "./tunnel.ts";
 
@@ -98,6 +99,8 @@ export type PortUpgrade =
 			readonly host: string;
 			/** Who exposed it, as JSON, when they were named. */
 			readonly grantee?: string;
+			/** What let it in, for `stillExposed` while it is open. */
+			readonly exposure: PortExposure;
 	  }
 	| { readonly ok: false; readonly status: number; readonly reason: string };
 
@@ -135,6 +138,8 @@ export interface PortRouter {
 		cookie: string | undefined,
 		from: UpgradeSource,
 	): Promise<PortUpgrade | undefined>;
+	/** Whether a port is exposed as it was when it let an upgrade in: neither hidden nor given another token since. */
+	stillExposed(exposure: PortExposure): Promise<boolean>;
 }
 
 function base64url(bytes: Uint8Array): string {
@@ -393,7 +398,15 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				path: `${url.pathname}${url.search}`,
 				host,
 				...(exposure.grantee === undefined ? {} : { grantee: exposure.grantee }),
+				exposure: {
+					label: exposure.label,
+					...(exposure.tokenHash === undefined ? {} : { tokenHash: exposure.tokenHash }),
+				},
 			};
+		},
+		async stillExposed({ label, tokenHash }) {
+			const exposure = await store.getExposure(label);
+			return exposure !== undefined && exposure.tokenHash === tokenHash;
 		},
 	};
 }

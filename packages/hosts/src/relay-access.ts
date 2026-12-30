@@ -5,9 +5,11 @@
  *
  * A new tunnel or port request asks first. A session already open (a WebSocket, an SSH connection) is held here and
  * asked about again every `intervalMs` (default 2 s): once its grantee's key is revoked, they sign out, they leave the
- * account or lose sight of the sandbox, it is closed. The answer is the compute API's records, which every gateway
- * replica shares, so access revoked on one replica ends on all of them within one interval.
+ * account or lose sight of the sandbox, it is closed. So is a port's, once the port is hidden or exposed again with
+ * another token (`stillExposed`). The answers are the compute API's and the relay's records, which every gateway replica
+ * shares, so access revoked on one replica ends on all of them within one interval.
  */
+import type { ExposureRecord } from "./relay-store.ts";
 
 /** The close code for a session whose grantee lost access, as for a ticket that isn't valid. */
 export const RELAY_CLOSE_REVOKED = 4003;
@@ -16,6 +18,8 @@ export const RELAY_REVOKED_REASON = "Access to this sandbox was revoked";
 export interface RelayAccessOptions {
 	/** Whether `grantee` may still open `sandboxId`'s access (`ComputeService.stillAllowed`). */
 	stillAllowed(grantee: string | undefined, sandboxId: string): Promise<boolean>;
+	/** Whether a port is still exposed as it was when a session on it opened (`PortRouter.stillExposed`). */
+	stillExposed(exposure: PortExposure): Promise<boolean>;
 	/** How long an answer is reused for new requests; default 1 s. */
 	readonly cacheMs?: number;
 	readonly intervalMs?: number;
@@ -23,10 +27,15 @@ export interface RelayAccessOptions {
 	readonly log?: (message: string) => void;
 }
 
+/** The exposure a port's session came in by: its name, and its token's hash unless it is public. */
+export type PortExposure = Pick<ExposureRecord, "label" | "tokenHash">;
+
 /** A session held open: `end` closes it. */
 export interface RelaySession {
 	readonly sandboxId: string;
 	readonly grantee?: string;
+	/** An exposed port's: held to that exposure too. */
+	readonly exposure?: PortExposure;
 	/** What it is, for the log: `desktop`, `ssh`, `cdp`, `port 3000`. */
 	readonly kind: string;
 	end(reason: string): void;
@@ -70,10 +79,16 @@ export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 		return allowed;
 	}
 
-	async function sweep(): Promise<void> {
+	/** Asks `holds` of the held sessions, once for all those with the same key, and ends those it doesn't hold for. */
+	async function endUnless(
+		keyed: (session: RelaySession) => string | undefined,
+		holds: (session: RelaySession) => Promise<boolean>,
+		why: string,
+	): Promise<void> {
 		const groups = new Map<string, RelaySession[]>();
 		for (const session of sessions) {
-			const key = keyOf(session.grantee, session.sandboxId);
+			const key = keyed(session);
+			if (key === undefined) continue;
 			const group = groups.get(key);
 			if (group === undefined) groups.set(key, [session]);
 			else group.push(session);
@@ -81,11 +96,10 @@ export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 		await Promise.all(
 			[...groups.values()].map(async (group) => {
 				const [first] = group;
-				if (first === undefined) return;
-				if (await ask(first.grantee, first.sandboxId)) return;
+				if (first === undefined || (await holds(first))) return;
 				for (const session of group) {
 					if (!sessions.delete(session)) continue;
-					log(`[relay] ended a ${session.kind} session on ${session.sandboxId}: its grantee lost access`);
+					log(`[relay] ended a ${session.kind} session on ${session.sandboxId}: ${why}`);
 					try {
 						session.end(RELAY_REVOKED_REASON);
 					} catch {
@@ -94,6 +108,30 @@ export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 				}
 			}),
 		);
+	}
+
+	async function exposed({ exposure, sandboxId }: RelaySession): Promise<boolean> {
+		try {
+			return exposure === undefined || (await options.stillExposed(exposure));
+		} catch (error) {
+			log(`[relay] could not check a port of ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
+	}
+
+	async function sweep(): Promise<void> {
+		await Promise.all([
+			endUnless(
+				({ grantee, sandboxId }) => keyOf(grantee, sandboxId),
+				({ grantee, sandboxId }) => ask(grantee, sandboxId),
+				"its grantee lost access",
+			),
+			endUnless(
+				({ exposure }) => exposure && `${exposure.label}\n${exposure.tokenHash ?? ""}`,
+				exposed,
+				"its port was hidden or exposed again",
+			),
+		]);
 		for (const [key, answer] of answers) if (now() - answer.at > cacheMs * 10) answers.delete(key);
 	}
 

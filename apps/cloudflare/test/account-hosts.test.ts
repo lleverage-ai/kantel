@@ -1392,6 +1392,13 @@ describe("Account hosts on the Worker", () => {
 		// A message from the sandbox bigger than the Worker holds is refused on its head, before its bytes arrive.
 		hot.send("huge");
 		await expect.poll(() => vite.closed()).toMatchObject({ code: 1009 });
+		// One open when its port is exposed again, with a new token, is closed within a check of it.
+		const before = await upgrade("/hmr", { cookie, origin: `https://${name}` });
+		if (before === undefined || "refused" in before) throw new Error("The port's socket was refused");
+		const replaced = socketClient();
+		expect(await hosts.relay(before, replaced.client).ready).toEqual({});
+		expect((await call("POST", `/v1/sandboxes/${sandboxId}/ports`, { port: 3000 })).status).toBe(201);
+		await expect.poll(() => replaced.closed(), { timeout: 5000 }).toMatchObject({ code: 4003 });
 		// One that reaches the page server itself (account hosts off) is still refused.
 		expect((await page("/", { cookie, upgrade: "websocket" })).status).toBe(501);
 
