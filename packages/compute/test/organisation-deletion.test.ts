@@ -290,6 +290,25 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		await expectNothingLeft(store, account);
 	});
 
+	it("leaves no sandbox's samples behind, whenever a gateway still keeping a mean stores them", async () => {
+		const { store, clock, account, tom, api, gateway } = await setup();
+		const late = (id: string) => ({ id, accountId: account, samples: [{ at: clock.now, cpu: 0.1, memoryMb: 1 }] });
+		await tom.deleteOrganisation(account);
+		// By this version, however late: taken out again as it lands.
+		await expect(api.store.sandboxSamples.insert(late("sbx_late"))).rejects.toThrow("being deleted");
+		expect(await store.sandboxSamples.get("sbx_late")).toBeUndefined();
+		// By a gateway that stopped before it could: cleared by the last pass, which isn't done until they are.
+		await store.sandboxSamples.put(late("sbx_stray"));
+		const failing = gateway({ deleteAccountHistory: async () => 0 });
+		clock.now += 15 * 60_000;
+		await failing.api.service.runDuties();
+		expect(await store.organisationDeletions.list()).toMatchObject([
+			{ id: account, lastError: expect.stringContaining("sandbox samples") },
+		]);
+		await carryOn(store, clock, [gateway().api]);
+		await expectNothingLeft(store, account);
+	});
+
 	it("is closed to its members, their tokens and its keys though its clean-up gets nowhere", async () => {
 		const { store, clock, account, tom, ann, client, key, gateway } = await setup();
 		const [environment] = (await ann.listEnvironments({ account })).items;

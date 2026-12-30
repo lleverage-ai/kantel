@@ -128,6 +128,8 @@ export interface StoredSampleSummary {
 	readonly weightMs: number;
 	readonly recent: readonly { readonly at: number; readonly cpu: number; readonly memoryMb: number }[];
 	readonly lastAt: number;
+	/** The `revision` of the samples it is of (`StoredSandboxSamples`). */
+	readonly revision?: number;
 }
 
 /** A sandbox's full kept metric samples, stored in its own record (`kind = 'sandboxSamples'`, keyed by sandbox ID). */
@@ -135,6 +137,8 @@ export interface StoredSandboxSamples {
 	readonly id: string;
 	readonly accountId: string;
 	readonly samples: readonly StoredSample[];
+	/** One more each time `samples` is written, so summaries of them are kept in order. Absent from an older record. */
+	readonly revision?: number;
 }
 
 /** Lightweight projection of a host's placed sandbox for 5 s usage tick ingestion (`listHostSandboxesForUsage`). */
@@ -796,8 +800,8 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts"> & {
 export type StoredApiKey = computeSchema.ApiKey & {
 	/**
 	 * The membership of its person's in its organisation that it was made under (`membershipOf`): it ends with that one,
-	 * and works under no later one. Absent for a personal account's key, and for one made before this was kept, which
-	 * works while they are a member, their leaving having revoked those from before.
+	 * and works under no later one. Absent for a personal account's key, and for one an older gateway made, which is
+	 * taken as made under theirs now unless it is older than that (`madeUnder`).
 	 */
 	readonly membership?: string;
 	/** The SHA-256 hex of the secret. */
@@ -1674,11 +1678,11 @@ export interface ComputeStore {
 	 */
 	deleteDeliveriesForWebhook(webhookId: string, limit: number): Promise<number>;
 	/**
-	 * Deletes up to `limit` records of an account's history collection (`deliveries`, `events`, `eventOutbox` or
-	 * `egress`) directly in the database without loading them into memory; answers how many rows were removed.
+	 * Deletes up to `limit` records of an account's history collection (`deliveries`, `events`, `eventOutbox`,
+	 * `egress` or `sandboxSamples`) directly in the database without loading them into memory; answers how many rows were removed.
 	 */
 	deleteAccountHistory(
-		kind: "deliveries" | "events" | "eventOutbox" | "egress",
+		kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples",
 		accountId: string,
 		limit: number,
 	): Promise<number>;
@@ -2340,7 +2344,7 @@ export function createMemoryStore(): ComputeStore {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
-	const historyTables = { deliveries, events, eventOutbox, egress } as const;
+	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
 		users: users.collection,
 		async loadPerson(userId) {
@@ -2735,7 +2739,7 @@ export const ACCOUNT_CLOSED_MESSAGE = "This account is being deleted";
 
 /**
  * The store, with the records an account keeps beside its sandboxes (environments, bucket sources, webhooks and their
- * deliveries, telemetry, proxy settings, join tokens, pools, events and their outbox, GitHub runner integrations and their jobs, new sticky disks) fenced against its deletion: a write is checked once it
+ * deliveries, telemetry, proxy settings, join tokens, pools, events and their outbox, GitHub runner integrations and their jobs, new sticky disks, sandboxes' samples) fenced against its deletion: a write is checked once it
  * has landed, and one that landed in an account that has closed or gone is taken out again and refused. So a write
  * already under way when the account closed, however late it lands, never leaves a record behind, and an update never
  * brings a deleted record back (`update` writes only a record that is there). Sandboxes, snapshots and commands have
@@ -2832,6 +2836,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 					.catch(() => undefined);
 			},
 		},
+		sandboxSamples: fenced(store.sandboxSamples, byAccount),
 		// Keyed by their account.
 		telemetry: fenced(store.telemetry, isAccount),
 		proxies: fenced(store.proxies, isAccount),

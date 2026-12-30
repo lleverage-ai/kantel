@@ -7,7 +7,7 @@
  * leaving `StoredSandbox.samples` as `[]` so older gateways during a rolling upgrade or rollback never crash and any
  * rollups an older gateway writes into `StoredSandbox.samples` merge cleanly when read or updated by a newer one.
  */
-import type { StoredSample, StoredSampleSummary, StoredSandbox } from "./store.ts";
+import type { StoredSample, StoredSampleSummary, StoredSandbox, StoredSandboxSamples } from "./store.ts";
 import { ROLLUP_MS, type Rollup, SPARKLINE_POINTS } from "./usage-series.ts";
 
 const MIB = 1024 * 1024;
@@ -95,7 +95,10 @@ function sampleWeightMs(sample: StoredSample): number {
 }
 
 /** Compact summary kept on `StoredSandbox` so `sandboxView` renders sparklines and `cpuSeconds` without loading full samples. */
-export function summarizeSamples(samples: readonly StoredSample[]): StoredSampleSummary | undefined {
+export function summarizeSamples({
+	samples,
+	revision,
+}: Pick<StoredSandboxSamples, "samples" | "revision">): StoredSampleSummary | undefined {
 	const last = samples[samples.length - 1];
 	if (last === undefined) return undefined;
 	let weightMs = 0;
@@ -110,7 +113,7 @@ export function summarizeSamples(samples: readonly StoredSample[]): StoredSample
 		cpu: sample.cpu,
 		memoryMb: sample.memoryMb,
 	}));
-	return { cpuWeighted, weightMs, recent, lastAt: last.at };
+	return { cpuWeighted, weightMs, recent, lastAt: last.at, ...(revision === undefined ? {} : { revision }) };
 }
 
 /** Sparklines from `sampleSummary` (plus any newer legacy `sandbox.samples` and the live in-memory partial rollup). */

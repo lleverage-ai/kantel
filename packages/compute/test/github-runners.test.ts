@@ -64,6 +64,7 @@ const PRINCIPAL: KeyPrincipal = {
 	limits: {},
 	userId: "usr_admin",
 	superAdmin: false,
+	createdAt: 0,
 };
 
 /**

@@ -57,6 +57,7 @@ export interface KeyPrincipal {
 	readonly superAdmin: boolean;
 	/** The membership the key was made under (`StoredApiKey.membership`). */
 	readonly membership?: string;
+	readonly createdAt: number;
 	/**
 	 * Only for the deployment's own cleanup of what the key made (`cleanupPrincipal`), which goes on once the key, or its
 	 * person's membership, has ended. Never on a call's principal.
@@ -156,6 +157,7 @@ export function keyPrincipal(key: StoredApiKey): KeyPrincipal {
 		limits: key.sandboxIds === undefined ? {} : { sandboxIds: key.sandboxIds },
 		userId: key.ownerUserId,
 		superAdmin: key.scopes.includes("hosts:admin"),
+		createdAt: key.createdAt,
 		...(key.membership === undefined ? {} : { membership: key.membership }),
 	};
 }
@@ -208,9 +210,12 @@ export const personalAccountIdOf = (userId: string): string => `${PERSONAL_ACCOU
 /** Which membership of a person's in an organisation this is, as a key made under it keeps it (`StoredApiKey`). */
 export const membershipOf = (member: StoredMember): string => member.joinId ?? `at:${member.joinedAt}`;
 
-/** Whether `member`, a person's membership now, is the one a key of theirs was made under. */
-const madeUnder = (key: { readonly membership?: string }, member: StoredMember): boolean =>
-	key.membership === undefined || key.membership === membershipOf(member);
+/**
+ * Whether `member`, a person's membership of an organisation now, is the one a key of theirs was made under. A key with
+ * none on it (an older gateway's) was made under this one only if it is no older.
+ */
+export const madeUnder = (key: Pick<StoredApiKey, "membership" | "createdAt">, member: StoredMember): boolean =>
+	key.membership === undefined ? key.createdAt >= member.joinedAt : key.membership === membershipOf(member);
 
 /** A membership's ID. */
 export const memberId = (accountId: string, userId: string): string => `${accountId}:${userId}`;
@@ -382,7 +387,7 @@ export interface AuthenticateOptions {
  */
 export async function ownerRemains(
 	store: ComputeStore,
-	key: Pick<StoredApiKey, "accountId" | "ownerUserId" | "membership">,
+	key: Pick<StoredApiKey, "accountId" | "ownerUserId" | "membership" | "createdAt">,
 ): Promise<boolean> {
 	const [deletion, member, account] = await Promise.all([
 		store.deletions.get(key.ownerUserId),
@@ -390,7 +395,7 @@ export async function ownerRemains(
 		store.accounts.get(key.accountId),
 	]);
 	if (deletion !== undefined || account === undefined || beingDeleted(account)) return false;
-	return member === undefined ? account.kind === "personal" : madeUnder(key, member);
+	return account.kind === "personal" || (member !== undefined && madeUnder(key, member));
 }
 
 /** The API key a secret is, while it is neither revoked nor expired and its person is still in its account. */
@@ -574,7 +579,7 @@ async function standingIn(
 	// Nobody has a role in an organisation being deleted, however far its deletion has got with its members and keys.
 	if (account !== undefined && beingDeleted(account)) return undefined;
 	if (member !== undefined) {
-		if (principal.kind === "key" && !madeUnder(principal, member)) return undefined;
+		if (principal.kind === "key" && account?.kind !== "personal" && !madeUnder(principal, member)) return undefined;
 		return { role: member.role, membership: membershipOf(member) };
 	}
 	return principal.kind === "key" && account?.kind === "personal" ? { role: "member" } : undefined;

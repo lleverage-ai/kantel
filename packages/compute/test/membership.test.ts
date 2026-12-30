@@ -126,6 +126,67 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
+	it.each(["finds them gone", "is refused just before"] as const)(
+		"finishes a removal whose gateway stopped, though someone else's at the same time %s",
+		async (loses) => {
+			const { store, clock, gateway, org, api, tom, ann, client } = await setup();
+			const { code } = await tom.createInvite(org.id, { role: "admin" });
+			await client("bob-token").joinOrganisation({ code: code ?? "" });
+			// Only an owner removes an owner, so Bob's removal of one is refused.
+			if (loses === "is refused just before") await tom.updateMember(org.id, "usr_ann", { role: "owner" });
+			const issued = await ann.createApiKey({ name: "theirs", preset: "agent", account: org.id });
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+
+			let bobAsked = () => {};
+			const asked = new Promise<void>((resolve) => {
+				bobAsked = resolve;
+			});
+			let removed = () => {};
+			const gone = new Promise<void>((resolve) => {
+				removed = resolve;
+			});
+			const bobs = gateway({
+				ownerWrites: {
+					...store.ownerWrites,
+					remove: async (id, should) => {
+						if (loses === "finds them gone") {
+							bobAsked();
+							await gone;
+							return store.ownerWrites.remove(id, should);
+						}
+						const refused = await store.ownerWrites.remove(id, should);
+						bobAsked();
+						await gone;
+						return refused;
+					},
+				},
+			}).client("bob-token");
+			let bobsRemoval: Promise<unknown> = Promise.resolve();
+			// Tom's writes the removal down, then Bob's does; Tom's takes them out, and its gateway stops there.
+			const stopped = gateway({
+				ownerWrites: {
+					...store.ownerWrites,
+					remove: async (id, should) => {
+						clock.now += 1;
+						bobsRemoval = failure(bobs.removeMember(org.id, "usr_ann"));
+						await asked;
+						return store.ownerWrites.remove(id, should);
+					},
+				},
+				apiKeys: { ...store.apiKeys, update: () => Promise.reject(new Error("the gateway stopped")) },
+			});
+			await stopped.tom.removeMember(org.id, "usr_ann");
+			removed();
+			expect(await bobsRemoval).toMatchObject({ code: loses === "finds them gone" ? "not_found" : "forbidden" });
+			expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeUndefined();
+
+			await sweepLater(clock, api);
+			expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeTypeOf("number");
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+			expect(await store.departures.list()).toEqual([]);
+		},
+	);
+
 	it("leaves a member whose removal stopped before it took them out as they were", async () => {
 		const { store, clock, gateway, org, api, client, ann } = await setup();
 		const issued = await ann.createApiKey({ name: "theirs", preset: "agent", account: org.id });
@@ -220,6 +281,28 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		// The membership too, as an older gateway wrote it.
 		await store.members.update(`${org.id}:usr_ann`, ({ joinId: _joinId, ...member }) => member);
 		expect((await client(old.secret).getCaller()).apiKey?.id).toBe(old.key.id);
+	});
+
+	it("refuses a key an older gateway stored once its person had left and joined again, and revokes it as they leave", async () => {
+		const { store, clock, gateway, org, tom, ann, client, join } = await setup();
+		const made = await ann.createApiKey({ name: "late", preset: "agent", account: org.id });
+		// As an older gateway writes one: with no membership, begun under the one that then ended.
+		const { membership: _none, ...late } = (await store.apiKeys.get(made.key.id)) as StoredApiKey;
+		clock.now += 1000;
+		await tom.removeMember(org.id, "usr_ann");
+		await join();
+		await store.apiKeys.put(late);
+		const shared = await tom.createSandbox({ account: org.id, wait: true });
+
+		expect((await failure(client(made.secret).getCaller())).status).toBe(401);
+		expect(await gateway().api.service.stillAllowed(grantOf(late.id), shared.id)).toBe(false);
+
+		// One it makes under the membership they have now works, and ends with that membership.
+		const after = await ann.createApiKey({ name: "after", preset: "agent", account: org.id });
+		await store.apiKeys.update(after.key.id, ({ membership: _bound, ...key }) => key);
+		expect((await client(after.secret).getCaller()).apiKey?.id).toBe(after.key.id);
+		await tom.removeMember(org.id, "usr_ann");
+		for (const id of [late.id, after.key.id]) expect((await store.apiKeys.get(id))?.revokedAt).toBeTypeOf("number");
 	});
 
 	it("leaves alone what someone back in the organisation has made since, however late the clean-up runs", async () => {
@@ -727,5 +810,14 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		}
 		expect((await client(own.secret).listSandboxes({ account: personal })).items).toEqual([]);
 		expect((await client(secret).listHosts()).items).toBeDefined();
+		// Nor does one made again since, later than the key, end it.
+		await store.members.put({
+			id: `${personal}:usr_ann`,
+			accountId: personal,
+			userId: "usr_ann",
+			role: "owner",
+			joinedAt: clock.now + 1000,
+		});
+		expect((await client(own.secret).listSandboxes({ account: personal })).items).toEqual([]);
 	});
 });

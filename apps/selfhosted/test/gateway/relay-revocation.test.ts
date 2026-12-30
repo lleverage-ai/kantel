@@ -204,6 +204,7 @@ describe("revoking access across gateway replicas", { timeout: 30_000 }, () => {
 			kind: "key",
 			keyId: issued.key.id,
 			keyName: "agent",
+			createdAt: 0,
 			accountId: sandbox.accountId,
 			scopes: [],
 			limits: {},

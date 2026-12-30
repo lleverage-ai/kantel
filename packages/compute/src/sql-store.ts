@@ -274,6 +274,8 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Egress: per-sandbox trim & list, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (${k(`${str("sandboxId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'egress'`,
+		// Samples kept beside sandboxes: account teardown.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sandbox_samples_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'sandboxSamples'`,
 		// Usage claims, idempotency expiry & GitHub runners.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (${k(num("keepUntil"))}) WHERE kind = 'usageClaims'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_idempotency_created_at ON compute_api_records (${k(num("createdAt"))}) WHERE kind = 'idempotency'`,
@@ -1479,7 +1481,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				WHERE kind = 'deliveries' AND json_extract(data, '$.webhookId') = ?
 				LIMIT ?
 			) RETURNING id`;
-	const deleteAccountHistorySqlFor = (kind: "deliveries" | "events" | "eventOutbox" | "egress") =>
+	const deleteAccountHistorySqlFor = (kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples") =>
 		postgres
 			? `DELETE FROM compute_api_records
 				WHERE kind = '${kind}' AND id IN (
@@ -1498,6 +1500,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		events: deleteAccountHistorySqlFor("events"),
 		eventOutbox: deleteAccountHistorySqlFor("eventOutbox"),
 		egress: deleteAccountHistorySqlFor("egress"),
+		sandboxSamples: deleteAccountHistorySqlFor("sandboxSamples"),
 	} as const;
 	const pruneExpiredFileUrlsSql = postgres
 		? `DELETE FROM compute_api_records
@@ -2226,7 +2229,7 @@ function sqlPersonWrites(driver: SqlDriver): PersonWrites {
 					`WITH joined AS (
 						INSERT INTO compute_api_records (kind, id, seq, version, data)
 						SELECT 'members', CAST(? AS TEXT), nextval('compute_api_records_seq'), 1, CAST(? AS TEXT)
-						FROM ${from} WHERE ${joinable} AND (u.data::jsonb ->> 'retiredAt') IS NULL
+						FROM ${from} WHERE ${joinable} AND (compute_api_jsonb(u.data) ->> 'retiredAt') IS NULL
 						FOR UPDATE OF i FOR SHARE OF a, u
 						ON CONFLICT (kind, id) DO NOTHING RETURNING id
 					) ${useInvite} AND EXISTS (SELECT 1 FROM joined) RETURNING id`,

@@ -46,8 +46,8 @@ import {
 	keyPrincipal,
 	liveKeyPrincipal,
 	liveTokenPrincipal,
+	madeUnder,
 	memberId,
-	membershipOf,
 	newApiKeySecret,
 	newPersonalTokenSecret,
 	ownerRemains,
@@ -246,6 +246,7 @@ import {
 	type StoredProxy,
 	type StoredSample,
 	type StoredSandbox,
+	type StoredSandboxSamples,
 	type StoredSnapshot,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
@@ -9614,7 +9615,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// Bounded SQL batches without loading command stdout/stderr JSON into memory.
 		}
 		await store.egressWrites.deleteForSandbox(sandbox.id);
-		await store.sandboxSamples.delete(sandbox.id);
 		await store.sandboxes.delete(sandbox.id);
 	}
 
@@ -9785,7 +9785,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** Deletes an account's records of a kind that grows without end, in bounded batches. */
 	async function forgetHistory(
-		kind: "deliveries" | "events" | "eventOutbox" | "egress",
+		kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples",
 		accountId: string,
 		hold: HoldDeletion,
 	): Promise<void> {
@@ -9844,6 +9844,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		await forgetHistory("eventOutbox", accountId, hold);
 		await forgetHistory("events", accountId, hold);
 		await forgetHistory("egress", accountId, hold);
+		await forgetHistory("sandboxSamples", accountId, hold);
 		await store.telemetry.delete(accountId);
 		await store.proxies.delete(accountId);
 		for (const pool of await store.pools.list({ owner: accountId })) await store.pools.delete(pool.id);
@@ -9891,6 +9892,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			events: owned(store.events),
 			"events to deliver": owned(store.eventOutbox),
 			egress: owned(store.egress),
+			"sandbox samples": owned(store.sandboxSamples),
 			telemetry: store.telemetry.get(accountId).then((found) => found !== undefined),
 			"proxy settings": store.proxies.get(accountId).then((found) => found !== undefined),
 			pools: store.pools.list({ owner: accountId }).then((found) => found.length > 0),
@@ -10018,10 +10020,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function revokeEndedKeys(accountId: string, userId: string): Promise<void> {
 		const keys = await store.apiKeys.list({ accountId, ownerUserId: userId });
 		const member = await store.members.get(memberId(accountId, userId));
-		const current = member === undefined ? undefined : membershipOf(member);
 		for (const key of keys) {
-			const ended = key.membership === undefined ? current === undefined : key.membership !== current;
-			if (key.revokedAt !== undefined || !ended) continue;
+			if (key.revokedAt !== undefined || (member !== undefined && madeUnder(key, member))) continue;
 			await store.apiKeys.update(key.id, (latest) =>
 				latest.revokedAt === undefined ? { ...latest, revokedAt: now() } : undefined,
 			);
@@ -10056,8 +10056,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/**
 	 * Takes someone out of an organisation with `remove`, and does what follows (`finishDeparture`). Written down first,
 	 * with a wake for it, so it is finished whatever becomes of this gateway. One that can't be written down fails before
-	 * anything changes; one `remove` refuses is taken back, and does nothing to someone who is still a member should that
-	 * fail.
+	 * anything changes. One `remove` refuses stays written down for the sweep to clear, which does nothing to someone who
+	 * is still a member: of two removals at once there is one record, and the other may be counting on it.
 	 */
 	async function depart(
 		{ id, accountId, userId }: StoredMember,
@@ -10074,10 +10074,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		await wake(departure.dueAt);
 		await store.departures.put(departure);
 		const removed = await remove();
-		if ("kept" in removed) {
-			await store.departures.deleteIf(id, (current) => current.startedAt === departure.startedAt);
-			return removed;
-		}
+		if ("kept" in removed) return removed;
 		// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on.
 		await finishDeparture(departure, principal).catch(() => undefined);
 		return removed;
@@ -10542,7 +10539,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (!rollup.local) return;
 		const sandbox = await store.sandboxes.get(sandboxId);
 		if (sandbox === undefined) return;
-		let writtenSamples: readonly StoredSample[] | undefined;
+		let written: StoredSandboxSamples | undefined;
 		if (sandbox.state !== "deleted") {
 			// Full sample history lives in `sandboxSamples` so sandbox metadata stays ~1 KiB. Any legacy inline samples
 			// (from before upgrade or written by an older gateway during a rolling upgrade) merge in before applying `rollup`.
@@ -10557,42 +10554,39 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (existing === undefined) {
 					const nextSamples = applyTo([]);
 					if (nextSamples === undefined) break;
-					const created = { id: sandboxId, accountId: sandbox.accountId, samples: nextSamples };
+					const created = { id: sandboxId, accountId: sandbox.accountId, samples: nextSamples, revision: 1 };
 					if (await store.sandboxSamples.insert(created)) {
-						writtenSamples = nextSamples;
+						written = created;
 						break;
 					}
 					continue;
 				}
-				const updated = await store.sandboxSamples.update(
+				written = await store.sandboxSamples.update(
 					sandboxId,
 					(current) => {
 						const nextSamples = applyTo(current.samples);
-						return nextSamples === undefined ? undefined : { ...current, samples: nextSamples };
+						return nextSamples === undefined
+							? undefined
+							: { ...current, samples: nextSamples, revision: (current.revision ?? 0) + 1 };
 					},
 					existing,
 				);
-				if (updated !== undefined) writtenSamples = updated.samples;
 				break;
 			}
 		}
-		const summary = writtenSamples === undefined ? undefined : summarizeSamples(writtenSamples);
+		const summary = written === undefined ? undefined : summarizeSamples(written);
+		// Exactly what `written` took in: what an older gateway has put on the sandbox since stays, for the next mean.
+		const moved = new Set(written === undefined ? [] : sandbox.samples.map((sample) => JSON.stringify(sample)));
 		await patchSandbox(sandboxId, (latest) => {
 			const peak = peakWith(latest.peak, rollup);
 			const peakChanged = peak !== latest.peak;
 			// A deleted sandbox keeps no more means, but its last 5 minutes (closed once it stopped reporting) may hold its peak.
 			if (latest.state === "deleted") return peakChanged ? { ...latest, peak } : undefined;
-			const nextSummary = summary ?? latest.sampleSummary;
-			const summaryChanged =
-				summary !== undefined && JSON.stringify(nextSummary) !== JSON.stringify(latest.sampleSummary);
-			const clearLegacy = latest.samples.length > 0 && writtenSamples !== undefined;
-			if (!peakChanged && !summaryChanged && !clearLegacy) return undefined;
-			return {
-				...latest,
-				peak,
-				...(nextSummary === undefined ? {} : { sampleSummary: nextSummary }),
-				...(clearLegacy ? { samples: [] } : {}),
-			};
+			// Never over the summary of samples written since `written`, which another gateway may have stored first.
+			const newer = (summary?.revision ?? 0) > (latest.sampleSummary?.revision ?? 0) ? summary : undefined;
+			const samples = latest.samples.filter((sample) => !moved.has(JSON.stringify(sample)));
+			if (!peakChanged && newer === undefined && samples.length === latest.samples.length) return undefined;
+			return { ...latest, peak, samples, ...(newer === undefined ? {} : { sampleSummary: newer }) };
 		});
 	}
 

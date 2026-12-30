@@ -217,7 +217,8 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 			createdAt: 1,
 		};
 		await store.invites.insert(invite);
-		await store.users.insert(user("a"));
+		// A name Postgres can't cast to `jsonb` as it is.
+		await store.users.insert({ ...user("a"), name: "A\u0000" });
 		await store.users.insert(user("b"));
 		await store.users.insert({ ...user("gone"), retiredAt: 1 });
 		const join = (userId: string, from = invite) => store.personWrites.join(from, member(userId), 2);

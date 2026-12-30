@@ -1149,11 +1149,13 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			bytesUp: 0,
 			bytesDown: 0,
 		});
+		await store.sandboxSamples.put({ id: "sbx_x", accountId: "acc_del", samples: [] });
 		for (const [kind, indexName] of [
 			["deliveries", "compute_api_records_deliveries_by_account"],
 			["events", "compute_api_records_events_by_account_seq"],
 			["eventOutbox", "compute_api_records_event_outbox_by_account"],
 			["egress", "compute_api_records_egress_by_account"],
+			["sandboxSamples", "compute_api_records_sandbox_samples_by_account"],
 		] as const) {
 			expect(await store.deleteAccountHistory?.(kind, "acc_del", 10)).toBe(1);
 			expect(await planOfLast()).toContain(indexName);
@@ -1679,7 +1681,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const trimStmt = captured.find((q) => q.sql.startsWith("DELETE FROM compute_api_records"));
 		await expectIndexed("egressWrites trim", trimStmt!, "compute_api_records_egress_by_sandbox_at");
 
-		// 11. deleteCommandsForSandbox, deleteDeliveriesForWebhook, deleteAccountHistory (all 4 kinds)
+		// 11. deleteCommandsForSandbox, deleteDeliveriesForWebhook, deleteAccountHistory (every kind)
 		captured.splice(0);
 		await tracedStore.deleteCommandsForSandbox("sbx_2", 2);
 		await expectIndexed("deleteCommandsForSandbox", captured[0]!, "compute_api_records_commands_by_sandbox_");
@@ -1697,6 +1699,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			["events", "compute_api_records_events_by_account_seq"],
 			["eventOutbox", "compute_api_records_event_outbox_by_account"],
 			["egress", "compute_api_records_egress_by_account"],
+			["sandboxSamples", "compute_api_records_sandbox_samples_by_account"],
 		] as const) {
 			captured.splice(0);
 			await tracedStore.deleteAccountHistory(kind, "acc_3", 2);

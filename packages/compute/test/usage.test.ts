@@ -940,6 +940,78 @@ describe("usage ticks across gateway replicas over one store", () => {
 		expect(samples[0]?.cpu).toBeCloseTo(0.4, 10);
 	});
 
+	it("keep a mean an older gateway writes on the sandbox while a newer one moves its samples off it", async () => {
+		let clock = T0;
+		const { store, id } = await replicas(() => clock);
+		const older = (at: number) => ({ at, cpu: 0.7, memoryMb: 1, cpuMax: 0.7, memoryMbMax: 1, readings: 60 });
+		await store.sandboxes.update(id, (current) => ({ ...current, samples: [older(T0 - 2 * ROLLUP_MS)] }));
+		let between = async () => {};
+		const newer = setup(hostless(() => clock).backend, () => clock, {
+			...store,
+			sandboxSamples: {
+				...store.sandboxSamples,
+				insert: async (record) => {
+					await between();
+					return store.sandboxSamples.insert(record);
+				},
+			},
+		}).api;
+		// The older gateway's mean lands once the newer has read the sandbox, before it takes the samples off it.
+		between = async () => {
+			await store.sandboxes.update(id, (current) => ({
+				...current,
+				samples: [...current.samples, older(T0 - ROLLUP_MS)],
+			}));
+		};
+		await newer.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		clock = T0 + ROLLUP_MS;
+		await newer.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		// What was moved is off the sandbox; what came meanwhile still counts there, and moves with the next mean.
+		expect((await store.sandboxes.get(id))?.samples).toEqual([older(T0 - ROLLUP_MS)]);
+		clock = T0 + 2 * ROLLUP_MS;
+		await newer.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		expect((await store.sandboxes.get(id))?.samples).toEqual([]);
+		expect((await store.sandboxSamples.get(id))?.samples.map((each) => each.at)).toEqual([
+			T0 - 2 * ROLLUP_MS,
+			T0 - ROLLUP_MS,
+			T0,
+			T0 + ROLLUP_MS,
+		]);
+	});
+
+	it("keep the summary of the newest samples, whichever replica writes its own last", async () => {
+		let clock = T0;
+		const { b, store, id } = await replicas(() => clock);
+		let hold: Promise<void> | undefined;
+		const slow = setup(hostless(() => clock).backend, () => clock, {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				update: async (sandboxId, change, expected) => {
+					await hold;
+					return store.sandboxes.update(sandboxId, change, expected);
+				},
+			},
+		}).api;
+		await slow.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		let release = () => {};
+		hold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		// One replica keeps the first 5 minutes' mean, and is held before it writes its summary on the sandbox.
+		clock = T0 + ROLLUP_MS;
+		const first = slow.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.1)]));
+		await b.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.5)]));
+		await expect.poll(async () => (await store.sandboxSamples.get(id))?.samples.length).toBe(1);
+		// The other keeps the next, and its summary of both.
+		clock = T0 + 2 * ROLLUP_MS;
+		await b.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.5)]));
+		expect((await store.sandboxes.get(id))?.sampleSummary?.lastAt).toBe(T0 + ROLLUP_MS);
+		release();
+		await first;
+		expect((await store.sandboxes.get(id))?.sampleSummary?.recent.map((each) => each.at)).toEqual([T0, T0 + ROLLUP_MS]);
+	});
+
 	for (const order of ["fuller first", "shorter first"] as const) {
 		it(`keep the highest readings of both replicas' means of the same 5 minutes, ${order}`, async () => {
 			let clock = T0;

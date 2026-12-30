@@ -1,5 +1,6 @@
 // The compute plane's records behave the same in memory and on every SQL driver a target uses: records copied in and
 // out, `list` oldest first by first insertion, and `update` atomic, so several gateways can share one database.
+import { readFile } from "node:fs/promises";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import type { SqlDriver } from "@kantel/sql";
 import { pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
@@ -685,7 +686,8 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			bytesUp: 0,
 			bytesDown: 0,
 		});
-		for (const kind of ["deliveries", "events", "eventOutbox", "egress"] as const) {
+		await store.sandboxSamples.put({ id: "sbx_x", accountId: "acc_del", samples: [] });
+		for (const kind of ["deliveries", "events", "eventOutbox", "egress", "sandboxSamples"] as const) {
 			expect(await store.deleteAccountHistory(kind, "acc_del", 10), kind).toBe(1);
 		}
 
@@ -1080,4 +1082,18 @@ describe("two compute APIs over one database", {
 		expect(await store.idempotency.get(`user:${TOM.userId}:createSandbox:k-bad`)).toBeUndefined();
 		expect((await refusal(first.createSandbox(bad, { idempotencyKey: "k-bad" }))).code).toBe("invalid");
 	});
+});
+
+// A record holding an escaped NUL or a lone surrogate, as a name or a command's output may, fails a plain cast, and with
+// it every query that makes one over that record.
+it("casts a record to jsonb only through compute_api_jsonb, but for the three unique indexes from before it", async () => {
+	const source = await readFile(new URL("../src/sql-store.ts", import.meta.url), "utf8");
+	const cast = source
+		.split("\n")
+		.filter((line) => /\bdata\b\)*::jsonb|\bdata AS jsonb/i.test(line) && !/^\s*\/?[/*]/.test(line));
+	expect(cast.map((line) => /INDEX IF NOT EXISTS (\w+)/.exec(line)?.[1] ?? line.trim())).toEqual([
+		"compute_api_records_environment_name",
+		"compute_api_records_template_name",
+		"compute_api_records_pool_name",
+	]);
 });
