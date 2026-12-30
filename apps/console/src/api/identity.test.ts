@@ -1,8 +1,9 @@
 // The console's sign-in against identity's real routes, in process: `/v1/me` and `/v1/projects`
 // (`@kantel/identity/http`) and the email one-time PIN routes (`@kantel/identity/otp/http`) over an in-memory
 // directory, stores and mailer, as a self-hosted deployment serves them.
-import type { CallContext, SignInMethod } from "@kantel/contracts";
+import { type CallContext, SESSION_COOKIE_PATH, SESSION_KEY_HEADER, type SignInMethod } from "@kantel/contracts";
 import { createAuthenticator } from "@kantel/identity/authenticator";
+import { admitConsole } from "@kantel/identity/console-session";
 import { createIdentityHandler } from "@kantel/identity/http";
 import { createMemoryIdentity } from "@kantel/identity/memory";
 import { createOAuthSignIn } from "@kantel/identity/oauth";
@@ -11,6 +12,7 @@ import { createOtpHandler } from "@kantel/identity/otp/http";
 import { createMockOAuth, MockCookieJar, mockOAuthSignIn } from "@kantel/identity/testing/oauth";
 import { createSignInFlow } from "@kantel/ui/sign-in";
 import { describe, expect, it, vi } from "vitest";
+import { moveLegacyKeys } from "../legacy-storage.ts";
 import { orderedSaves } from "../state/theme-sync.ts";
 import {
 	type ConsoleBoot,
@@ -18,6 +20,7 @@ import {
 	type LandingPage,
 	memoryChoice,
 	memoryTokens,
+	storageKeys,
 	storageTokens,
 	takeProviderLanding,
 } from "./identity.ts";
@@ -25,6 +28,17 @@ import {
 const bootstrap: CallContext = { actor: { kind: "system", component: "test" }, organisationId: "bootstrap" };
 const ORIGIN = "https://kantel.test";
 const ADA = "ada@kantel.test";
+
+/** A browser's locks: one holder at a time, in the order asked. */
+function tabLocks(): Pick<LockManager, "request"> {
+	let last: Promise<unknown> = Promise.resolve();
+	const request = (_name: string, _options: LockOptions, run: () => Promise<unknown>) => {
+		const turn = last.then(run);
+		last = turn.catch(() => undefined);
+		return turn;
+	};
+	return { request: request as LockManager["request"] };
+}
 
 async function world(signIn: readonly SignInMethod[] = ["email_otp"]) {
 	const identity = createMemoryIdentity();
@@ -46,27 +60,383 @@ async function world(signIn: readonly SignInMethod[] = ["email_otp"]) {
 		authenticator: createAuthenticator({ identity, providers: [kantelSessionProvider(stores)] }),
 		signIn,
 	});
+	/** This browser's cookie for the console's session, which a page can't read. */
+	const jar = new Map<string, string>();
+	const browser = {
+		keepsCookies: true,
+		get cookie(): string | undefined {
+			return jar.size === 0 ? undefined : [...jar].map((pair) => pair.join("=")).join("; ");
+		},
+		set cookie(pair: string) {
+			jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+		},
+	};
+	/** Whether the gateway that answers next is from before the cookie. */
+	const gateway: { older: () => boolean } = { older: () => false };
+	const requests: Request[] = [];
+	/** The next answer to a path here reaches the browser only once its promise resolves. */
+	const held = new Map<string, Promise<void>>();
+	const arrives = async (path: string) => {
+		const until = held.get(path);
+		held.delete(path);
+		await until;
+	};
+	/** Holds the next answer to `path`: `sent` once it is made, and `release` lets it go. */
+	const hold = (path: string) => {
+		let release = () => {};
+		held.set(path, new Promise((resolve) => (release = resolve)));
+		const sent = () => vi.waitFor(() => expect(held.has(path)).toBe(false));
+		return { sent, release };
+	};
 	const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-		const request = new Request(input, init);
-		const path = new URL(request.url).pathname;
-		if (path.startsWith("/auth/")) return otpRoutes(request);
-		if (path === "/v1/me" || path === "/v1/projects") return identityRoutes(request);
+		const sent = new Request(input, init);
+		requests.push(sent);
+		const path = new URL(sent.url).pathname;
+		if (gateway.older()) {
+			if (path === SESSION_COOKIE_PATH) return new Response("Method not allowed", { status: 405 });
+			if (path.startsWith("/auth/")) return otpRoutes(sent);
+			return identityRoutes(sent);
+		}
+		const headers = new Headers(sent.headers);
+		if (sent.method !== "GET") headers.set("origin", ORIGIN);
+		if (browser.cookie !== undefined) headers.set("cookie", browser.cookie);
+		const request = admitConsole(new Request(sent, { headers }));
+		if (request instanceof Response) return request;
+		if (path.startsWith("/auth/")) {
+			const answer = await otpRoutes(request);
+			await arrives(path);
+			for (const set of browser.keepsCookies ? answer.headers.getSetCookie() : []) {
+				if (set.includes("Max-Age=0")) jar.delete(set.slice(0, set.indexOf("=")));
+				else browser.cookie = set.split(";")[0] ?? "";
+			}
+			return answer;
+		}
+		if (path === "/v1/me" || path === "/v1/projects") {
+			const answer = await identityRoutes(request);
+			await arrives(path);
+			return answer;
+		}
 		// The session API, for the projects' recency: no sessions yet.
 		return Response.json({ items: [] });
 	};
 	const tokens = memoryTokens();
-	const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens });
+	const keys = memoryTokens();
+	/** The console in a page of this browser; each call is a page load, or another tab. */
+	const openPage = (locks = tabLocks()) => createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys, locks });
+	const consoleIdentity = openPage();
 	const mailed = async () => {
 		await Promise.all(sending.splice(0));
 		return mailer.lastCodeFor(ADA) ?? "";
 	};
-	return { consoleIdentity, tokens, mailed, fetch };
+	/** Signs Ada in on `page`, as the sign-in screen does; what it shows next is another boot. */
+	const signInOn = async (page: ReturnType<typeof openPage>) => {
+		const { api } = expectKind(await page.boot(), "sign-in");
+		await api.start(ADA);
+		await api.verify(ADA, await mailed());
+	};
+	return { consoleIdentity, tokens, keys, mailed, fetch, openPage, signInOn, browser, gateway, requests, hold };
 }
 
 function expectKind<K extends ConsoleBoot["kind"]>(boot: ConsoleBoot, kind: K): Extract<ConsoleBoot, { kind: K }> {
 	expect(boot.kind).toBe(kind);
 	return boot as Extract<ConsoleBoot, { kind: K }>;
 }
+
+describe("the console's session, out of reach of scripts", () => {
+	it("trades the token for a cookie and its key, and keeps the token nowhere", async () => {
+		const { openPage, signInOn, tokens, keys, browser } = await world();
+		const page = openPage();
+		await signInOn(page);
+		const token = tokens.get() ?? "";
+		const booted = expectKind(await page.boot(), "signed-in");
+		expect(tokens.get()).toBeUndefined();
+		expect(booted.headers()).toEqual({ [SESSION_KEY_HEADER]: keys.get() });
+		expect(`${keys.get()} ${browser.cookie}`).not.toContain(token.slice(4));
+		expect(booted.actor.signOut).toBeDefined();
+		// A reload, and another tab.
+		expectKind(await openPage().boot(), "signed-in");
+	});
+
+	it("keeps someone signed in whose token an older console stored, trading it once", async () => {
+		const { openPage, signInOn, tokens, gateway, requests } = await world();
+		gateway.older = () => true;
+		const before = openPage();
+		await signInOn(before);
+		expectKind(await before.boot(), "signed-in");
+		gateway.older = () => false;
+		expectKind(await openPage().boot(), "signed-in");
+		expect(tokens.get()).toBeUndefined();
+		requests.length = 0;
+		expectKind(await openPage().boot(), "signed-in");
+		expect(requests.map((request) => new URL(request.url).pathname)).toEqual(["/v1/me"]);
+	});
+
+	it("keeps two tabs that trade at the same moment signed in", async () => {
+		const { openPage, signInOn, tokens, gateway } = await world();
+		gateway.older = () => true;
+		await signInOn(openPage());
+		gateway.older = () => false;
+		const [one, two] = [openPage(), openPage()];
+		await Promise.all([one.boot(), two.boot()]);
+		expect(tokens.get()).toBeUndefined();
+		expectKind(await one.boot(), "signed-in");
+		expectKind(await two.boot(), "signed-in");
+	});
+
+	it("stays on the bearer with an older gateway, and in a browser that keeps no cookies", async () => {
+		for (const without of ["route", "cookies"] as const) {
+			const { openPage, signInOn, tokens, gateway, browser } = await world();
+			if (without === "route") gateway.older = () => true;
+			else browser.keepsCookies = false;
+			const page = openPage();
+			await signInOn(page);
+			const booted = expectKind(await page.boot(), "signed-in");
+			expect(booted.headers(), without).toEqual({ authorization: `Bearer ${tokens.get()}` });
+			expectKind(await openPage().boot(), "signed-in");
+			await booted.actor.signOut?.();
+			expectKind(await page.boot(), "sign-in");
+		}
+	});
+
+	it("lets someone sign in, once, while older and newer gateways answer in turn", async () => {
+		const { openPage, signInOn, gateway } = await world();
+		await signInOn(openPage());
+		const page = openPage();
+		expectKind(await page.boot(), "signed-in");
+		// An older replica refuses the cookie: the page asks to sign in, and from then on every gateway takes it.
+		gateway.older = () => true;
+		await signInOn(page);
+		// The newer one answers just long enough to trade the token for a cookie again.
+		let answers = 0;
+		gateway.older = () => answers++ >= 2;
+		for (let count = 0; count < 3; count++) expectKind(await page.boot(), "signed-in");
+	});
+
+	it("is signed in again by a reload once the older gateway has gone", async () => {
+		const { openPage, signInOn, gateway } = await world();
+		const page = openPage();
+		await signInOn(page);
+		expectKind(await page.boot(), "signed-in");
+		gateway.older = () => true;
+		expectKind(await openPage().boot(), "sign-in");
+		gateway.older = () => false;
+		expectKind(await openPage().boot(), "signed-in");
+	});
+
+	it("signs out on the server and in the browser", async () => {
+		const { openPage, signInOn, keys, browser } = await world();
+		const page = openPage();
+		await signInOn(page);
+		const booted = expectKind(await page.boot(), "signed-in");
+		const kept = { key: keys.get() ?? "", cookie: browser.cookie };
+		await booted.actor.signOut?.();
+		expect(keys.get()).toBeUndefined();
+		expect(browser.cookie).toBeUndefined();
+		// Even with both halves kept by something, the session is over.
+		keys.set(kept.key, Date.now() + 60_000);
+		browser.cookie = kept.cookie ?? "";
+		expectKind(await openPage().boot(), "sign-in");
+	});
+
+	it("doesn't call someone signed out while the gateway hasn't ended their session, and ends it when asked again", async () => {
+		const { openPage, signInOn, gateway, keys, browser } = await world();
+		const page = openPage();
+		await signInOn(page);
+		const booted = expectKind(await page.boot(), "signed-in");
+		const kept = { key: keys.get() ?? "", cookie: browser.cookie ?? "" };
+		// A gateway from before the cookie, which can't tell whose session the key is for.
+		gateway.older = () => true;
+		await expect(booted.actor.signOut?.()).rejects.toThrow();
+		// Nor when that gateway has since had the page ask to sign in.
+		expectKind(await page.boot(), "sign-in");
+		await expect(page.signOut()).rejects.toThrow();
+		expect(keys.get()).toBe(kept.key);
+
+		gateway.older = () => false;
+		await page.signOut();
+		expect(keys.get()).toBeUndefined();
+		// Over at the server, whoever kept both halves.
+		keys.set(kept.key, Date.now() + 60_000);
+		browser.cookie = kept.cookie;
+		expectKind(await openPage().boot(), "sign-in");
+	});
+
+	it("asks who is signed in once as it trades the token, in the organisation they chose", async () => {
+		const { signInOn, openPage, requests, fetch, tokens, keys } = await world();
+		await signInOn(openPage());
+		const choice = memoryChoice();
+		const page = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys, choice });
+		const organisationId = expectKind(await openPage().boot(), "signed-in").me.organisationId;
+		await openPage().signOut();
+		await signInOn(page);
+		choice.set(organisationId);
+		requests.length = 0;
+		expect(expectKind(await page.boot(), "signed-in").me.organisationId).toBe(organisationId);
+		expect(requests.map((request) => new URL(request.url).pathname)).toEqual([SESSION_COOKIE_PATH, "/v1/me"]);
+		expect(requests[1]?.headers.get("kantel-organisation")).toBe(organisationId);
+	});
+
+	it("never falls back to the last person's session once another's token is refused", async () => {
+		const { openPage, signInOn, tokens, keys } = await world();
+		const page = openPage();
+		await signInOn(page);
+		expectKind(await page.boot(), "signed-in");
+		expect(keys.get()).toBeDefined();
+		tokens.set("kts_someone-else-now-signed-out", Date.now() + 60_000);
+		expectKind(await openPage().boot(), "sign-in");
+		expectKind(await openPage().boot(), "sign-in");
+	});
+});
+
+/** No locks, as in a page over plain http: each change takes its turn at once. */
+const NO_LOCKS: Pick<LockManager, "request"> = {
+	request: ((_name: string, _options: LockOptions, run: () => Promise<unknown>) => run()) as LockManager["request"],
+};
+
+describe("two tabs changing the session at once", () => {
+	const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+	const both = [
+		["with the browser's locks", tabLocks],
+		["without locks", () => NO_LOCKS],
+	] as const;
+
+	it.each(both)("keeps the newer sign-in when an older session's trade ends late, %s", async (_, locksOf) => {
+		const { openPage, signInOn, hold, mailed, tokens, keys } = await world();
+		const locks = locksOf();
+		const { api } = expectKind(await openPage(locks).boot(), "sign-in");
+		await signInOn(openPage(locks));
+		const older = tokens.get();
+		const answer = hold("/v1/me");
+		const trading = openPage(locks).boot();
+		await answer.sent();
+		// Signed out and in again in another tab, before the first hears who it is.
+		const again = openPage(locks)
+			.signOut()
+			.then(async () => {
+				await api.start(ADA);
+				await api.verify(ADA, await mailed());
+			});
+		await settled();
+		answer.release();
+		await Promise.all([trading, again]);
+		expect(tokens.get()).toMatch(/^kts_/);
+		expect(tokens.get()).not.toBe(older);
+		expectKind(await openPage(locks).boot(), "signed-in");
+		expect(tokens.get()).toBeUndefined();
+		expect(keys.get()).toBeDefined();
+	});
+
+	it.each(both)("keeps the newer sign-in when an older one's sign-out ends late, %s", async (_, locksOf) => {
+		const { openPage, signInOn, hold, mailed, browser } = await world();
+		const locks = locksOf();
+		const { api } = expectKind(await openPage(locks).boot(), "sign-in");
+		await signInOn(openPage(locks));
+		expectKind(await openPage(locks).boot(), "signed-in");
+		const answer = hold("/auth/session/end");
+		const out = openPage(locks).signOut();
+		await answer.sent();
+		await api.start(ADA);
+		const again = api.verify(ADA, await mailed()).then(() => openPage(locks).boot());
+		await settled();
+		answer.release();
+		await out;
+		expectKind(await again, "signed-in");
+		expect(browser.cookie).toBeDefined();
+		expectKind(await openPage(locks).boot(), "signed-in");
+	});
+
+	it.each(both)("keeps the newer sign-in when an older one's cookie arrives late, %s", async (_, locksOf) => {
+		const { openPage, signInOn, hold, mailed, tokens } = await world();
+		const locks = locksOf();
+		const { api } = expectKind(await openPage(locks).boot(), "sign-in");
+		await signInOn(openPage(locks));
+		const older = hold(SESSION_COOKIE_PATH);
+		const trading = openPage(locks).boot();
+		await older.sent();
+		await api.start(ADA);
+		const again = api.verify(ADA, await mailed()).then(() => openPage(locks).boot());
+		await settled();
+		older.release();
+		await trading;
+		expectKind(await again, "signed-in");
+		// Its cookie is the one that counts, on every page from here.
+		expect(tokens.get()).toBeUndefined();
+		expectKind(await openPage(locks).boot(), "signed-in");
+	});
+
+	it("is whoever signed in meanwhile when an older session is refused late", async () => {
+		const { openPage, signInOn, hold, tokens } = await world();
+		await signInOn(openPage());
+		const newer = tokens.get() ?? "";
+		tokens.set("kts_over-long-ago", Date.now() + 60_000);
+		const answer = hold("/v1/me");
+		const page = openPage();
+		const booting = page.boot();
+		await answer.sent();
+		tokens.set(newer, Date.now() + 60_000);
+		answer.release();
+		expectKind(await booting, "signed-in");
+	});
+
+	it("goes ahead when another tab never finishes", async () => {
+		const { signInOn, fetch, tokens, keys } = await world();
+		const stuck = (async (_name: string, { signal }: LockOptions) => {
+			expect(signal).toBeDefined();
+			throw new DOMException("waited too long", "TimeoutError");
+		}) as LockManager["request"];
+		const page = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys, locks: { request: stuck } });
+		await signInOn(page);
+		expectKind(await page.boot(), "signed-in");
+		await page.signOut();
+		expectKind(await page.boot(), "sign-in");
+	});
+});
+
+describe("a session kept under its name before the rename", () => {
+	const browserStorage = () => {
+		const items = new Map<string, string>();
+		return {
+			get length() {
+				return items.size;
+			},
+			key: (index: number) => [...items.keys()][index] ?? null,
+			getItem: (key: string) => items.get(key) ?? null,
+			setItem: (key: string, value: string) => void items.set(key, value),
+			removeItem: (key: string) => void items.delete(key),
+			clear: () => items.clear(),
+		} satisfies Storage;
+	};
+	const names = ["harbour.console.session", "kantel.console.session"];
+
+	it("goes from both names once it is traded, and stays while it can't be", async () => {
+		const { openPage, signInOn, tokens, fetch, gateway } = await world();
+		await signInOn(openPage());
+		const storage = browserStorage();
+		storage.setItem(names[0] ?? "", JSON.stringify({ token: tokens.get(), expiresAt: Date.now() + 60_000 }));
+		storage.setItem("harbour.console.sidebar", "narrow");
+		/** A page load: what an older console kept is moved first. */
+		const load = () => {
+			moveLegacyKeys(storage);
+			return createConsoleIdentity({
+				baseUrl: ORIGIN,
+				fetch,
+				tokens: storageTokens(storage),
+				keys: storageKeys(storage),
+			}).boot();
+		};
+		gateway.older = () => true;
+		expectKind(await load(), "signed-in");
+		expect(names.map((name) => storage.getItem(name) !== null)).toEqual([true, true]);
+		gateway.older = () => false;
+		for (let loads = 0; loads < 2; loads += 1) {
+			expectKind(await load(), "signed-in");
+			expect(names.map((name) => storage.getItem(name))).toEqual([null, null]);
+		}
+		moveLegacyKeys(storage);
+		expect(names.map((name) => storage.getItem(name))).toEqual([null, null]);
+		expect(storage.getItem("harbour.console.sidebar")).toBe("narrow");
+	});
+});
 
 describe("the console's sign-in", () => {
 	it("asks for an email code after a 401 that names it, then knows who is signed in", async () => {
@@ -86,7 +456,6 @@ describe("the console's sign-in", () => {
 		expect(booted.actor).toMatchObject({ name: "Ada Lovelace", email: ADA, stubbed: false });
 		expect(booted.actor.signOut).toBeDefined();
 		expect(booted.me.method).toBe("harbour_session");
-		expect(booted.headers()).toEqual({ authorization: `Bearer ${tokens.get()}` });
 	});
 
 	it("signs out: the session ends at the server and the next boot asks again", async () => {
@@ -157,7 +526,7 @@ describe("the console's sign-in", () => {
 		};
 		const tokens = memoryTokens();
 		const choice = memoryChoice();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, choice });
+		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys: memoryTokens(), choice });
 		const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 		await signIn.api.start(ADA);
 		await Promise.all(sending.splice(0));
@@ -214,7 +583,7 @@ describe("the console's sign-in", () => {
 			return identityRoutes(request);
 		};
 		const tokens = memoryTokens();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens });
+		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys: memoryTokens() });
 		const signInAs = async (email: string) => {
 			const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 			await signIn.api.start(email);
@@ -261,6 +630,7 @@ describe("the console's sign-in", () => {
 			baseUrl: ORIGIN,
 			fetch: () => Promise.reject(new TypeError("offline")),
 			tokens: memoryTokens(),
+			keys: memoryTokens(),
 		});
 		await expect(consoleIdentity.boot()).rejects.toMatchObject({ code: "unavailable" });
 	});
@@ -319,7 +689,12 @@ describe("the console's sign-in with GitHub and Google", () => {
 
 	it("offers each provider the 401 names, as a link to its start", async () => {
 		const { fetch } = await providerWorld();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens() });
+		const consoleIdentity = createConsoleIdentity({
+			baseUrl: ORIGIN,
+			fetch,
+			tokens: memoryTokens(),
+			keys: memoryTokens(),
+		});
 		const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 		expect(signIn.emailCode).toBe(true);
 		expect(signIn.providers).toEqual([
@@ -332,7 +707,7 @@ describe("the console's sign-in with GitHub and Google", () => {
 	it("shows the sign-in screen with providers alone when codes are off", async () => {
 		const { fetch } = await providerWorld(["github"]);
 		const signIn = expectKind(
-			await createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens() }).boot(),
+			await createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens(), keys: memoryTokens() }).boot(),
 			"sign-in",
 		);
 		expect(signIn.emailCode).toBe(false);
@@ -350,7 +725,13 @@ describe("the console's sign-in with GitHub and Google", () => {
 		});
 		const page = landingAt(`${landing.search}&tab=keys`);
 		const tokens = memoryTokens();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, landing: page });
+		const consoleIdentity = createConsoleIdentity({
+			baseUrl: ORIGIN,
+			fetch,
+			tokens,
+			keys: memoryTokens(),
+			landing: page,
+		});
 		expect(page.current()).toBe("?tab=keys");
 		const booted = expectKind(await consoleIdentity.boot(), "signed-in");
 		expect(booted.actor).toMatchObject({ name: "Ada Lovelace", email: ADA });
@@ -363,7 +744,13 @@ describe("the console's sign-in with GitHub and Google", () => {
 	it("says the sign-in lapsed when there is no session to pick up", async () => {
 		const { fetch } = await providerWorld();
 		const page = landingAt("?signed_in=google");
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens(), landing: page });
+		const consoleIdentity = createConsoleIdentity({
+			baseUrl: ORIGIN,
+			fetch,
+			tokens: memoryTokens(),
+			keys: memoryTokens(),
+			landing: page,
+		});
 		const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 		expect(signIn.providerProblem).toEqual({ error: "state_mismatch", provider: "google" });
 		expect(page.current()).toBe("");
@@ -375,7 +762,13 @@ describe("the console's sign-in with GitHub and Google", () => {
 		const { fetch } = await providerWorld();
 		const page = landingAt("?sign_in_error=unverified_email&provider=github");
 		const signIn = expectKind(
-			await createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens(), landing: page }).boot(),
+			await createConsoleIdentity({
+				baseUrl: ORIGIN,
+				fetch,
+				tokens: memoryTokens(),
+				keys: memoryTokens(),
+				landing: page,
+			}).boot(),
 			"sign-in",
 		);
 		expect(signIn.providerProblem).toEqual({ error: "unverified_email", provider: "github" });

@@ -560,6 +560,75 @@ export function createSqlIdentity(options: SqlIdentityOptions): IdentityDirector
 		if ((await resolveRole(ctx.actor, ctx.organisationId, projectId)) === undefined) throw notFound("project");
 	}
 
+	type SignInLookupRow = UserRow & {
+		readonly created_org_exists: unknown;
+		readonly binding_org_id: unknown;
+		readonly binding_role: unknown;
+		readonly binding_scope: unknown;
+		readonly binding_org_exists: unknown;
+	};
+
+	const isTruthy = (value: unknown): boolean => value === true || value === 1 || value === "1" || value === "t";
+
+	/**
+	 * Looks up a user by `externalSubject` together with their organisation memberships and organisation-wide admin
+	 * status in a single SQL statement, avoiding a second D1 round trip on every warm signed-in request.
+	 */
+	async function signInLookup(externalSubject: string): Promise<
+		| {
+				readonly stored: StoredUser;
+				readonly organisationIds: readonly OrganisationId[];
+				readonly adminOrganisationIds: readonly OrganisationId[];
+		  }
+		| undefined
+	> {
+		const rows = await driver.query<SignInLookupRow>(
+			`WITH matched AS (
+				SELECT ${USER_COLUMNS} FROM identity_users WHERE external_subject = ?
+				UNION ALL
+				SELECT ${USER_COLUMNS_OF_U} FROM identity_user_subjects s JOIN identity_users u ON u.id = s.user_id
+				WHERE s.external_subject = ?
+			)
+			SELECT
+				m.id, m.name, m.email, m.external_subject, m.created_in_organisation_id, m.created_at,
+				EXISTS(SELECT 1 FROM identity_organisations o WHERE o.id = m.created_in_organisation_id) AS created_org_exists,
+				b.organisation_id AS binding_org_id,
+				b.role AS binding_role,
+				b.scope AS binding_scope,
+				EXISTS(SELECT 1 FROM identity_organisations bo WHERE bo.id = b.organisation_id) AS binding_org_exists
+			FROM matched m
+			LEFT JOIN identity_role_bindings b
+				ON b.principal_kind = 'user' AND b.principal_id = m.id
+			ORDER BY b.seq`,
+			[externalSubject, externalSubject],
+		);
+		const first = rows[0];
+		if (first === undefined) return undefined;
+		const stored = storedUserOf(first);
+		const organisationIds = new Set<OrganisationId>();
+		const adminOrganisationIds = new Set<OrganisationId>();
+		if (isTruthy(first.created_org_exists)) organisationIds.add(stored.createdInOrganisationId);
+		for (const row of rows) {
+			// One user at most has a subject, but no one is ever given another's roles.
+			if (row.id !== first.id || row.binding_org_id === null || row.binding_org_id === undefined) continue;
+			const orgId = String(row.binding_org_id);
+			organisationIds.add(orgId);
+			if (
+				row.binding_scope === ORGANISATION_SCOPE &&
+				isTruthy(row.binding_org_exists) &&
+				typeof row.binding_role === "string" &&
+				roleSatisfies(row.binding_role as Role, "admin")
+			) {
+				adminOrganisationIds.add(orgId);
+			}
+		}
+		return {
+			stored,
+			organisationIds: [...organisationIds],
+			adminOrganisationIds: [...adminOrganisationIds],
+		};
+	}
+
 	/** The user whose subject `externalSubject` is, or who was linked to it (`identity_user_subjects`): one statement. */
 	async function userBySubject(externalSubject: string): Promise<StoredUser | undefined> {
 		const [row] = await driver.query<UserRow>(
@@ -1653,11 +1722,20 @@ export function createSqlIdentity(options: SqlIdentityOptions): IdentityDirector
 			// Every pending invite to the verified email is accepted below, so it is one indexed read on each sign-in. It and
 			// the user's read go out together: every API call signs in, and on D1 each read is a round trip (TASK-4486).
 			// `external_subject` is UNIQUE, so at most one user matches.
-			const [pending, found] = await Promise.all([pendingInvitesTo(email), userBySubject(externalSubject)]);
+			const [pending, looked] = await Promise.all([pendingInvitesTo(email), signInLookup(externalSubject)]);
+			const found = looked?.stored;
 			// A stored sign-in (`userId`) is its user's by its subject, or no one's: never linked, made or matched by email,
 			// so one from before its user was deleted changes nothing for whoever has that email now.
 			if (identity.userId !== undefined && found?.user.id !== identity.userId) {
 				throw forbidden("no user matches this sign-in");
+			}
+			// Warm path: known user with no pending invites to accept — reuse memberships and admin status from the lookup.
+			if (looked !== undefined && pending.length === 0) {
+				return {
+					user: looked.stored.user,
+					organisationIds: looked.organisationIds,
+					adminOrganisationIds: looked.adminOrganisationIds,
+				};
 			}
 			let stored = found;
 			// Someone who signs in with this email another of Kantel's ways (an email code, GitHub, Google) is this person.
@@ -1702,17 +1780,37 @@ export function createSqlIdentity(options: SqlIdentityOptions): IdentityDirector
 			const userId = stored.user.id;
 			for (const invite of pending) await acceptInvite(invite, userId);
 			const organisationIds = new Set<OrganisationId>();
+			const adminOrganisationIds = new Set<OrganisationId>();
 			// Both reads at once, as above; the organisation of creation still comes first in the answer.
 			const [created, bound] = await Promise.all([
 				exists("SELECT 1 AS found FROM identity_organisations WHERE id = ?", [stored.createdInOrganisationId]),
-				driver.query<{ organisation_id: unknown }>(
-					"SELECT organisation_id FROM identity_role_bindings WHERE principal_kind = ? AND principal_id = ? ORDER BY seq",
+				driver.query<{ organisation_id: unknown; role: unknown; scope: unknown; org_exists: unknown }>(
+					`SELECT b.organisation_id, b.role, b.scope,
+						EXISTS(SELECT 1 FROM identity_organisations o WHERE o.id = b.organisation_id) AS org_exists
+					FROM identity_role_bindings b
+					WHERE b.principal_kind = ? AND b.principal_id = ?
+					ORDER BY b.seq`,
 					["user", userId],
 				),
 			]);
 			if (created) organisationIds.add(stored.createdInOrganisationId);
-			for (const row of bound) organisationIds.add(String(row.organisation_id));
-			return { user: stored.user, organisationIds: [...organisationIds] };
+			for (const row of bound) {
+				const orgId = String(row.organisation_id);
+				organisationIds.add(orgId);
+				if (
+					row.scope === ORGANISATION_SCOPE &&
+					isTruthy(row.org_exists) &&
+					typeof row.role === "string" &&
+					roleSatisfies(row.role as Role, "admin")
+				) {
+					adminOrganisationIds.add(orgId);
+				}
+			}
+			return {
+				user: stored.user,
+				organisationIds: [...organisationIds],
+				adminOrganisationIds: [...adminOrganisationIds],
+			};
 		},
 
 		async deleteUser(ctx, userId) {

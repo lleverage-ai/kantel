@@ -1,9 +1,8 @@
 /**
  * Cookies the console's origin sets for itself (TASK-4842).
  *
- * Kantel's sessions are not cookies: the console sends its session (`kts_…`) as a bearer and keeps it in the page's
- * localStorage, which no other origin can read, and neither gateway reads a session from a cookie. A cookie the
- * console's origin does need (a sign-in's short-lived state, say) goes through here, so a page under a sibling name (a
+ * Every cookie the console's origin sets (half of its session, `console-session.ts`; a sign-in's short-lived state)
+ * goes through here, so a page under a sibling name (a
  * sandbox's port on a self-hosted install whose ports domain shares the console's registrable domain; hosted ports are
  * on `kantel.run`, a registrable domain of their own, and never share the console's site) can neither set it nor
  * shadow it:
@@ -70,11 +69,18 @@ export function readConsoleCookie(
 	name: string,
 	options: Pick<ConsoleCookieOptions, "secure">,
 ): string | undefined {
-	const wanted = consoleCookieName(name, options.secure);
-	const values: string[] = [];
-	for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-		const index = part.indexOf("=");
-		if (index > 0 && part.slice(0, index).trim() === wanted) values.push(part.slice(index + 1).trim());
-	}
+	const values = cookieValues(request, consoleCookieName(name, options.secure));
 	return values.length === 1 ? values[0] : undefined;
+}
+
+/** Every value `request` has for the cookie called exactly `name`. */
+export const cookieValues = (request: Request, name: string): string[] =>
+	cookies(request).flatMap((cookie) => (cookie.name === name ? [cookie.value] : []));
+
+/** Every cookie `request` has, in order: a name may come more than once. */
+export function cookies(request: Request): { readonly name: string; readonly value: string }[] {
+	return (request.headers.get("cookie") ?? "").split(";").flatMap((part) => {
+		const index = part.indexOf("=");
+		return index > 0 ? [{ name: part.slice(0, index).trim(), value: part.slice(index + 1).trim() }] : [];
+	});
 }

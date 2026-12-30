@@ -3,6 +3,7 @@ import "./legacy-storage.ts";
 import type { ThemePreference } from "@kantel/contracts";
 import {
 	Button,
+	Dialog,
 	handleVitePreloadError,
 	isChunkLoadError,
 	Notice,
@@ -22,6 +23,7 @@ import {
 	memoryChoice,
 	memoryTokens,
 	storageChoice,
+	storageKeys,
 	storageTokens,
 } from "./api/identity.ts";
 import { COMPUTE_BASE, ComputeApp, joinLink, legacyComputePath } from "./compute/compute-app.tsx";
@@ -120,8 +122,8 @@ const source =
 
 const identity = createConsoleIdentity({
 	...(hasStorage()
-		? { tokens: storageTokens(localStorage), choice: storageChoice(localStorage) }
-		: { tokens: memoryTokens(), choice: memoryChoice() }),
+		? { tokens: storageTokens(localStorage), keys: storageKeys(localStorage), choice: storageChoice(localStorage) }
+		: { tokens: memoryTokens(), keys: memoryTokens(), choice: memoryChoice() }),
 	// Back from GitHub or Google: the session to pick up, or why it failed.
 	...(source === "recorded" ? {} : { landing: browserLanding() }),
 });
@@ -165,13 +167,45 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 			live = false;
 		};
 	}, [booting]);
+
+	// Signing out that didn't end the session leaves them signed in, and says so, until it does or they let it be. Kept
+	// here, as the gateway that wouldn't end it may well refuse the next call too and put the sign-in screen up.
+	const [signingOut, setSigningOut] = useState<"asked" | "failed" | "again">();
+	const signOut = () => {
+		setSigningOut((before) => (before === undefined ? "asked" : "again"));
+		void identity.signOut().then(
+			() => {
+				setSigningOut(undefined);
+				reboot();
+			},
+			() => setSigningOut("failed"),
+		);
+	};
+	const stillSignedIn = (
+		<Dialog
+			open={signingOut === "failed" || signingOut === "again"}
+			title="You're still signed in"
+			onClose={() => setSigningOut(undefined)}
+			actions={
+				<>
+					<Button onClick={() => setSigningOut(undefined)}>Close</Button>
+					<Button variant="primary" busy={signingOut === "again"} onClick={signOut}>
+						Try again
+					</Button>
+				</>
+			}
+		>
+			<p>Kantel couldn't end your session, so this browser can still open the console. Try again in a moment.</p>
+		</Dialog>
+	);
+
 	if (answer?.for !== booting) return <Ground />;
 	const { state } = answer;
 	if (state.kind === "signed-in") {
-		const { signOut } = state.actor;
 		const save = saveTheme(state);
 		return (
 			<SignedIn state={state}>
+				{stillSignedIn}
 				<ComputeApp
 					{...(save === undefined ? {} : { onThemeChoose: save })}
 					signedInAs={{ name: state.me.name, ...(state.me.email === undefined ? {} : { email: state.me.email }) }}
@@ -180,7 +214,7 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 						identity.forget();
 						reboot();
 					}}
-					{...(signOut === undefined ? {} : { onSignOut: () => void signOut().finally(reboot) })}
+					{...(state.actor.signOut === undefined ? {} : { onSignOut: signOut })}
 				/>
 			</SignedIn>
 		);
@@ -210,6 +244,7 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 	if (state.kind === "sign-in") {
 		return (
 			<div className={BOOT}>
+				{stillSignedIn}
 				<SignInScreenLoader
 					api={state.api}
 					onSignedIn={reboot}

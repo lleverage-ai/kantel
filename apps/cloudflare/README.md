@@ -124,7 +124,8 @@ With `KANTEL_PUBLIC_URL` and `KANTEL_SIGN_IN_FROM` set (repository variables, wr
 deploy), the Worker also answers on a public origin with no Access in front, such as `https://app.kantel.dev`:
 
 - People sign in there with an email code (`POST /auth/otp/start`, `/auth/otp/verify`, `/auth/session/end`), which the
-  console asks for when `GET /v1/me`'s 401 names `email_otp`. The session (`kts_…`, 12 hours) is a bearer.
+  console asks for when `GET /v1/me`'s 401 names `email_otp`. The session (`kts_…`, 12 hours) is a bearer, which the
+  console trades (`/auth/session/cookie`) for an HttpOnly cookie and a key (`@kantel/identity/console-session`).
 - Sign-up is open (`src/sign-up.ts`): someone new gets a user of their own and a personal space, an organisation named
   Personal that they administer, with a Default project. Someone with a pending invite joins the inviting organisation
   instead, as self-hosted. Administering a personal space doesn't make anyone the compute plane's super-admin: only an
