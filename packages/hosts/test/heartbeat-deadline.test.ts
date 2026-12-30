@@ -144,6 +144,8 @@ describe("the heartbeat deadline", () => {
 describe("a host that goes silent", () => {
 	it("is shown unreachable within the deadline, and online again once it reconnects", async () => {
 		const service = createHostsService({
+			// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
+			reconnectWaitMs: 0,
 			store: createMemoryHostStore(),
 			publicUrl: "https://kantel.example.com/",
 			log: () => undefined,

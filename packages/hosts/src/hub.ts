@@ -33,6 +33,7 @@ import {
 	HOST_CLOSE_REPLACED,
 	HOST_CLOSE_SILENT,
 	HOST_EVENT_MOUNTS,
+	HOST_FEATURES,
 	HOST_PROTOCOL_VERSION,
 	type HostBucketSource,
 	type HostCapacity,
@@ -88,14 +89,42 @@ export class HostCallError extends Error {
 	readonly unanswered: boolean;
 	/** The host said its failed start let go of the sandbox's memory (`HostError.memoryDropped`). */
 	readonly memoryDropped: boolean;
-	constructor(error: HostError, how: { readonly disconnected?: boolean } = {}) {
+	/**
+	 * For an operation (`CallOptions.operationId`) whose link dropped: the run of the host it was sent to, which can be
+	 * asked again what came of it. Absent from a host that keeps no operations.
+	 */
+	readonly run?: string;
+	constructor(error: HostError, how: { readonly disconnected?: boolean; readonly run?: string } = {}) {
 		super(error.message);
 		this.name = "HostCallError";
 		this.code = error.code;
 		this.disconnected = how.disconnected === true;
 		this.unanswered = error.unanswered === true;
 		this.memoryDropped = error.memoryDropped === true;
+		if (how.run !== undefined) this.run = how.run;
 	}
+}
+
+/**
+ * What `work` answers, unless `signal` aborts first: for a wait before a call is sent (finding the replica that holds its
+ * host, signing it), so one whose caller has gone or whose time is up by then never is.
+ */
+export function beforeSend<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+	if (signal === undefined) return work;
+	return new Promise((resolve, reject) => {
+		const stop = () => reject(new HostCallError({ code: "timeout", message: "The call ended before it was sent" }));
+		if (signal.aborted) return stop();
+		signal.addEventListener("abort", stop, { once: true });
+		work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+	});
+}
+
+/** How long a stream may take to open. */
+export interface OpenOptions {
+	/** Default `OPEN_TIMEOUT_MS`. */
+	readonly timeoutMs?: number;
+	/** Ends the wait for it, as `CallOptions.signal` does. */
+	readonly signal?: AbortSignal;
 }
 
 export interface CallOptions {
@@ -108,6 +137,13 @@ export interface CallOptions {
 	 * `sandbox.exec.kill` (`HOST_FEATURES.execControl`).
 	 */
 	readonly signal?: AbortSignal;
+	/** Names a call that changes something, so its host carries it out once (`HOST_FEATURES.operations`). */
+	readonly operationId?: string;
+	/**
+	 * With `operationId`, for a call asked again: the run of the host it was first sent to (`HostCallError.run`). It is
+	 * sent only to that run, and is `unknown_operation` on any other, which can't say what came of it.
+	 */
+	readonly run?: string;
 }
 
 /** One end of a port stream: bytes from the sandbox's port arrive at `data`. */
@@ -157,6 +193,9 @@ export interface OpenedFile {
 	readonly size?: number;
 }
 
+/** How a stream ends whose host's link dropped (`PortSink.end`). */
+export const HOST_DISCONNECTED = "the host disconnected";
+
 /** How much a file stream's writer lets wait in the host's socket before it waits too. */
 export const FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
 // How far a file stream's writer may get ahead of what the sandbox has taken (the host's `stream.ack`) is
@@ -164,7 +203,8 @@ export const FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
 // again, and a send past its backpressure limit is queued and may be sent twice. Kept well under that limit (16 MiB),
 // so a write never reaches it.
 const DRAIN_POLL_MS = 10;
-const OPEN_TIMEOUT_MS = 20_000;
+/** How long opening a stream may take. */
+export const OPEN_TIMEOUT_MS = 20_000;
 
 export interface HostHubOptions {
 	/**
@@ -268,12 +308,12 @@ export interface HostHub {
 	connectedHosts(): string[];
 	call<T = unknown>(hostId: string, method: string, params: unknown, options?: CallOptions): Promise<T>;
 	/** Connects a stream to a port of a sandbox on the host. */
-	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
+	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink, opening?: OpenOptions): Promise<PortStream>;
 	/**
 	 * Opens a file of a sandbox on the host as a stream (`sandbox.files.open`): a read's bytes arrive at `sink.data`, and
 	 * either way the host's `stream.close` reason (`ok <size>` or `error <code>: <message>`) at `sink.end`.
 	 */
-	openFile(hostId: string, params: FileOpenParams, sink: PortSink): Promise<OpenedFile>;
+	openFile(hostId: string, params: FileOpenParams, sink: PortSink, opening?: OpenOptions): Promise<OpenedFile>;
 	/** Sends a welcome again, such as with a drain or a desired version. */
 	rewelcome(hostId: string, welcome: HostWelcome): void;
 	/**
@@ -288,6 +328,8 @@ export interface HostHub {
 interface Pending {
 	resolve(value: unknown): void;
 	reject(error: Error): void;
+	/** It is an operation, sent to a host that keeps them. */
+	readonly operation: boolean;
 	onEvent?: (event: HostEvent) => void;
 	timer: ReturnType<typeof setTimeout>;
 }
@@ -295,6 +337,8 @@ interface Pending {
 interface Connection {
 	readonly hostId: string;
 	readonly socket: HostSocket;
+	/** The run of the host it is of, from a host that keeps operations (`HOST_FEATURES.operations`). */
+	run?: string;
 	welcomed: boolean;
 	closed: boolean;
 	/**
@@ -318,7 +362,13 @@ interface Connection {
 	silence?: ReturnType<typeof setTimeout>;
 }
 
-const DEFAULT_CALL_TIMEOUT_MS = 120_000;
+/** What an operation its host can't speak for is answered with (`HostErrorCode`). */
+export const UNKNOWN_OPERATION = "unknown_operation";
+
+const keepsOperations = (facts: HostHello["facts"]): boolean =>
+	Array.isArray(facts?.features) && facts.features.includes(HOST_FEATURES.operations);
+
+export const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 const DEFAULT_HELLO_TIMEOUT_MS = 30_000;
 /** What kantel-host beats at when its welcome names no interval (apps/host/internal/agent/conn.go). */
 const DEFAULT_HEARTBEAT_SECONDS = 15;
@@ -448,14 +498,22 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			pending.reject(
 				new HostCallError(
 					{ code: "unavailable", message: `The host disconnected: ${reason}`, unanswered: true },
-					{ disconnected: true },
+					{
+						disconnected: true,
+						...(pending.operation && connection.run !== undefined ? { run: connection.run } : {}),
+					},
 				),
 			);
 			connection.pending.delete(id);
 		}
 		for (const [id, sink] of connection.streams) {
 			connection.streams.delete(id);
-			sink.end("the host disconnected");
+			// One that fails keeps none of the others, nor the host's going, from being told.
+			try {
+				sink.end(HOST_DISCONNECTED);
+			} catch {
+				// Its client is gone.
+			}
 		}
 		if (held.get(connection.hostId) === connection) {
 			held.delete(connection.hostId);
@@ -502,6 +560,12 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				reject(new HostCallError({ code: "timeout", message: `${method} was aborted` }));
 				return;
 			}
+			const { operationId, run } = callOptions;
+			if (run !== undefined && run !== connection.run) {
+				const message = `Host ${connection.hostId} restarted before it answered ${method}`;
+				reject(new HostCallError({ code: UNKNOWN_OPERATION, message, unanswered: true }));
+				return;
+			}
 			nextCall += 1;
 			const id = `c${nextCall}`;
 			const timeoutMs = callOptions.timeoutMs ?? callTimeout;
@@ -533,10 +597,17 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				resolve: settled(resolve as (value: unknown) => void),
 				reject: settled(reject),
 				timer,
+				operation: operationId !== undefined,
 				...(callOptions.onEvent === undefined ? {} : { onEvent: callOptions.onEvent }),
 			});
 			signal?.addEventListener("abort", onAbort, { once: true });
-			send(connection, { type: "call", id, method, params });
+			send(connection, {
+				type: "call",
+				id,
+				method,
+				params,
+				...(operationId === undefined ? {} : { operationId, ...(run === undefined ? {} : { run }) }),
+			});
 		});
 
 	const current = (hostId: string): Connection => {
@@ -828,6 +899,9 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			if (message.hostId !== "" && message.hostId !== connection.hostId) {
 				throw new Error("The hello names another host than the credential");
 			}
+			if (typeof message.run === "string" && message.run !== "" && keepsOperations(message.facts)) {
+				connection.run = message.run;
+			}
 			const welcome = await options.onHello(connection.hostId, message);
 			if (connection.closed) return;
 			// The first welcome decides it for the connection, as it does on the host: a rewelcome forwarded by an older
@@ -1019,18 +1093,23 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			return callOn<T>(connection, method, params, callOptions);
 		},
-		async openPort(hostId, sandboxId, port, sink) {
+		async openPort(hostId, sandboxId, port, sink, opening) {
 			const connection = current(hostId);
 			const stream = register(connection, sink);
 			try {
-				await this.call(hostId, HostMethods.portOpen, { sandboxId, port, stream }, { timeoutMs: OPEN_TIMEOUT_MS });
+				await this.call(
+					hostId,
+					HostMethods.portOpen,
+					{ sandboxId, port, stream },
+					{ timeoutMs: OPEN_TIMEOUT_MS, ...opening },
+				);
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;
 			}
 			return portStream(connection, stream);
 		},
-		async openFile(hostId, params, sink) {
+		async openFile(hostId, params, sink, opening) {
 			const connection = current(hostId);
 			// Registered before the call: a read's bytes may follow its answer before the caller has the stream.
 			const stream = register(connection, sink);
@@ -1039,7 +1118,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				// A read says its reader acks (`handle.ack`), so the host keeps within its window; one from an older Kantel,
 				// which doesn't, is sent as fast as the host can.
 				const call: HostFileOpen = { ...params, stream, ...(params.op === "read" ? { acks: true } : {}) };
-				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs: OPEN_TIMEOUT_MS });
+				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs: OPEN_TIMEOUT_MS, ...opening });
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;

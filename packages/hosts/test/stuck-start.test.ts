@@ -59,6 +59,8 @@ const failingPublish =
 async function setup(features?: readonly string[]) {
 	let skew = 0;
 	const service = createHostsService({
+		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
+		reconnectWaitMs: 0,
 		store: createMemoryHostStore(),
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
