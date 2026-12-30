@@ -46,53 +46,84 @@ export function storedPrefix(text: string, max: number): { readonly text: string
 	return { text, bytes };
 }
 
-/** What a record keeps of a stream: its start, up to the caps. */
-export function keptOutput(text: string): { text: string; truncated: boolean } {
+/** The start of a stream that fits the caps. */
+export function withinCaps(text: string): string {
 	const start = text.slice(0, MAX_OUTPUT_CHARS);
-	const kept = start.length * WIDEST <= MAX_STORED_BYTES ? start : storedPrefix(start, MAX_STORED_BYTES).text;
-	return { text: kept, truncated: kept.length < text.length };
+	return start.length * WIDEST <= MAX_STORED_BYTES ? start : storedPrefix(start, MAX_STORED_BYTES).text;
 }
 
 const storedBytes = (text: string): number => storedPrefix(text, Number.POSITIVE_INFINITY).bytes;
 
+export type CommandStream = "stdout" | "stderr";
+
+/** What a record keeps of a stream, and whether some of the stream was left out. */
+interface Kept {
+	readonly text: string;
+	readonly cut: boolean;
+}
+
+/** Whether a stream is as long as a backend keeps one (1 MiB, less what is left of a character), so it is one it cut. */
+const filled = (text: string): boolean => {
+	if (text.length === MAX_OUTPUT_CHARS) return true;
+	const bytes = new TextEncoder().encode(text).byteLength;
+	return bytes > MAX_OUTPUT_CHARS - 4 && bytes <= MAX_OUTPUT_CHARS;
+};
+
 /**
- * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
- * recorded (its backend keeps the start of each stream), and is kept to the caps, but never to less than was recorded:
- * an older gateway let more by. Any other is an end Kantel made up, such as its result lost, which says why: what was
- * recorded is kept whole, and the reason follows it, past the caps if it must be, so it is never cut off and an attach
- * that has shown what was recorded shows it next.
+ * What the record keeps of a stream that is `now` this long: its start, up to the caps, but never less than it has, as an
+ * older gateway let more by. This alone judges whether it is cut, by what there is of it: `backendCut` says its backend
+ * cut one of the command's streams before that.
  */
-export function endStream(recorded: string, final: string): { text: string; truncated: boolean } {
-	if (final.startsWith(recorded)) {
-		const kept = keptOutput(final);
-		return kept.text.length >= recorded.length ? kept : { text: recorded, truncated: final.length > recorded.length };
-	}
-	if (final === "") return { text: recorded, truncated: false };
+function kept(command: StoredCommand, stream: CommandStream, now: string, backendCut: boolean): Kept {
+	const recorded = command[stream];
+	const fits = withinCaps(now);
+	const text = fits.length > recorded.length ? fits : recorded;
+	// A reading from before what is recorded says nothing of its end.
+	if (text === recorded && !now.startsWith(recorded)) return { text, cut: outputCut(command, stream) };
+	return { text, cut: text.length < now.length || (backendCut && filled(now)) };
+}
+
+/**
+ * A stream at its command's end. A real end's starts with what was recorded (its backend keeps the start of each stream).
+ * Any other is an end Kantel made up, such as its result lost, which says why: what was recorded is kept whole, and the
+ * reason follows it, past the caps if it must be, so it is never cut off and an attach that has shown what was recorded
+ * shows it next.
+ */
+function ended(command: StoredCommand, stream: CommandStream, final: string, backendCut: boolean): Kept {
+	const recorded = command[stream];
+	if (final.startsWith(recorded)) return kept(command, stream, final, backendCut);
+	const cut = outputCut(command, stream);
+	if (final === "") return { text: recorded, cut };
 	const reason = storedPrefix(final, Math.max(MAX_REASON_BYTES, MAX_STORED_BYTES - storedBytes(recorded))).text;
-	return {
-		text: recorded === "" || recorded.endsWith("\n") ? recorded + reason : `${recorded}\n${reason}`,
-		truncated: reason.length < final.length,
-	};
+	const joined = recorded === "" || recorded.endsWith("\n") ? recorded + reason : `${recorded}\n${reason}`;
+	return { text: joined, cut: cut || reason.length < final.length };
 }
 
-/** The streams of a command its record has cut (`StoredCommand.cut`), with those `now` cut as well. */
-export function cutWith(
-	{ cut = [] }: StoredCommand,
-	now: { readonly stdout: boolean; readonly stderr: boolean },
-): Pick<StoredCommand, "cut"> {
-	const all = (["stdout", "stderr"] as const).filter((stream) => now[stream] || cut.includes(stream));
-	return all.length === 0 ? {} : { cut: all };
+/** A command's output as its record keeps it: of one still running (`kept`), or at its end (`ended`). */
+export function recordOutput(
+	command: StoredCommand,
+	now: { readonly stdout: string; readonly stderr: string; readonly truncated?: boolean },
+	at: "running" | "end",
+): Pick<StoredCommand, "stdout" | "stderr" | "truncated" | "cut"> {
+	const read = at === "end" ? ended : kept;
+	const backendCut = now.truncated === true;
+	const stdout = read(command, "stdout", now.stdout, backendCut);
+	const stderr = read(command, "stderr", now.stderr, backendCut);
+	const cut: CommandStream[] = [
+		...(stdout.cut ? (["stdout"] as const) : []),
+		...(stderr.cut ? (["stderr"] as const) : []),
+	];
+	// Said to be truncated before, and this doesn't have the whole of it to say otherwise.
+	const still = command.truncated && !(now.stdout.startsWith(command.stdout) && now.stderr.startsWith(command.stderr));
+	return { stdout: stdout.text, stderr: stderr.text, truncated: backendCut || cut.length > 0 || still, cut };
 }
 
 /**
- * Whether this stream of a command's was cut, rather than the other: its record says so, or, where its backend or an
- * older gateway cut it, it has as much as they keep (within a character).
+ * Whether this stream of a command's was cut, rather than the other. Its record says which were, but for one an older
+ * gateway wrote: there, one that is as long as a gateway or a backend kept, or longer by why it ended.
  */
-export function outputCut(command: StoredCommand, stream: "stdout" | "stderr", utf8Bytes: number): boolean {
+export function outputCut(command: StoredCommand, stream: CommandStream): boolean {
 	if (!command.truncated) return false;
-	return (
-		command.cut?.includes(stream) === true ||
-		command[stream].length >= MAX_OUTPUT_CHARS ||
-		utf8Bytes > MAX_OUTPUT_CHARS - 4
-	);
+	if (command.cut !== undefined && command.cut.length > 0) return command.cut.includes(stream);
+	return command[stream].length >= MAX_OUTPUT_CHARS || filled(command[stream]);
 }
