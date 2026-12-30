@@ -280,7 +280,7 @@ const READS: readonly Read[] = [
 		name: "a sandbox's commands",
 		kind: "commands",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_commands_by_sandbox_started",
+		index: "compute_api_records_commands_by_sandbox_state",
 		fields: 1,
 	},
 	{

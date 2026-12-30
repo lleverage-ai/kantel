@@ -361,7 +361,8 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		await api.service.sweep();
 		const sweepStats = counter.stats();
 		expect(sweepStats.statements, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(60);
-		expect(sweepStats.rowsRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(300);
+		// 500 of them the IDs alone of one page of the egress log, looked over for what may go.
+		expect(sweepStats.rowsRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(800);
 		expect(sweepStats.bytesRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThan(512 * 1024);
 	});
 

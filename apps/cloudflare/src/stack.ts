@@ -20,6 +20,7 @@
  */
 import { createMemoryAuditStore } from "@kantel/audit/memory";
 import { createSqlAuditStore, migrateAudit } from "@kantel/audit/sql";
+import { createRequestTimingLogger, instrumentSqlDriver, type RequestTiming } from "@kantel/compute";
 import {
 	type AuditStore,
 	type Authenticator,
@@ -156,6 +157,10 @@ export interface StackOptions {
 	};
 	/** Wakes the stack object for the next account deletion pass: its alarm (`stack-object.ts`). */
 	readonly wakeAt?: (at: number) => Promise<void> | void;
+	/** Per-request handler timing sink shared by compute and gateway routes. Default `createRequestTimingLogger()`. */
+	readonly onRequest?: (timing: RequestTiming) => void;
+	/** When the hosting stack object started, for host link-close uptime logging. */
+	readonly startedAt?: number;
 }
 
 /** Email-code sign-in and open sign-up on the public origin (`config.emailSignIn`). */
@@ -193,13 +198,16 @@ export interface Stack {
 	readonly emailSignIn?: StackEmailSignIn;
 	/** How long each part of the start took, in ms, for the object's start log. */
 	readonly startedIn: Readonly<Record<string, number>>;
+	/** Per-request handler timing sink shared by the compute API and the gateway. */
+	readonly onRequest: (timing: RequestTiming) => void;
 }
 
 /** Builds the stack and bootstraps one organisation with one project and its first admin (invited by email). */
 export async function createStack(options: StackOptions): Promise<Stack> {
 	const clock = options.clock ?? systemClock;
 	const storage = options.storage ?? {};
-	const driver = storage.sql;
+	const driver = storage.sql === undefined ? undefined : instrumentSqlDriver(storage.sql);
+	const onRequest = options.onRequest ?? createRequestTimingLogger();
 	const startedIn: Record<string, number> = {};
 	let phaseStart = performance.now();
 	const phase = (name: string) => {
@@ -344,6 +352,8 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 		...(options.config.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
 		...(options.config.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.config.hostLostAfterMs }),
 		...(options.config.secretsKey === undefined ? {} : { secretsKey: options.config.secretsKey }),
+		onRequest,
+		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 		now: () => clock.now(),
 	});
 	phase("compute");
@@ -404,6 +414,7 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 		compute,
 		...(emailSignIn === undefined ? {} : { emailSignIn }),
 		startedIn,
+		onRequest,
 	};
 }
 

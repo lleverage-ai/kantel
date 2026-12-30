@@ -18,6 +18,7 @@
  * is answered and not armed again.
  */
 import { DurableObject } from "cloudflare:workers";
+import { markSqlDriverInstrumented, recordStoreQuery } from "@kantel/compute";
 import { withKantelEnv } from "@kantel/contracts/env";
 import { d1Driver } from "@kantel/sql/sqlite";
 import { objectSqlDriver } from "./audit-outbox.ts";
@@ -56,6 +57,8 @@ const MAIL_COUNT_PREFIX = "kantel.mail.";
 const SIGN_UP_PREFIX = "kantel.sign-up.";
 
 export abstract class KantelStackBase extends DurableObject<Env> {
+	readonly #startedAt = Date.now();
+
 	// A deployment's HARBOUR_* vars and secrets from before the rename still count: every KANTEL_* left unset takes its
 	// old name's value.
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -82,9 +85,10 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	protected stackOptions(): Omit<StackOptions, "config" | "storage"> {
 		const binding = this.env.SIGN_IN_MAIL;
 		const wakeAt = (at: number) => this.wakeAt(at);
+		const startedAt = this.#startedAt;
 		return binding === undefined
-			? { wakeAt }
-			: { wakeAt, mail: { binding, counts: this.mailCounts(), defer: (work) => this.ctx.waitUntil(work) } };
+			? { wakeAt, startedAt }
+			: { wakeAt, startedAt, mail: { binding, counts: this.mailCounts(), defer: (work) => this.ctx.waitUntil(work) } };
 	}
 
 	/** Arms the alarm for `at`, unless one is armed sooner already. */
@@ -110,13 +114,16 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	/** The stack's storage over this object's bindings and its own SQLite. */
 	protected stackStorage(): StackStorage {
 		const storage = this.ctx.storage;
-		const own = objectSqlDriver(
-			storage.sql,
-			(work) => storage.transactionSync(work),
-			() => storage.sync(),
+		// Both adapters report native rows read directly (`cursor.rowsRead` / `meta.rows_read`), so mark them
+		// instrumented to prevent generic wrappers from double-counting.
+		const own = markSqlDriverInstrumented(
+			objectSqlDriver(storage.sql, (work) => storage.transactionSync(work), {
+				sync: () => storage.sync(),
+				onQuery: recordStoreQuery,
+			}),
 		);
 		return {
-			sql: d1Driver(this.env.DB),
+			sql: markSqlDriverInstrumented(d1Driver(this.env.DB, recordStoreQuery)),
 			// Audit events queue in this object's SQLite and drain to D1 after the answer (src/audit-outbox.ts).
 			auditOutbox: {
 				driver: own,
