@@ -8,6 +8,13 @@ export type Loaded<T> =
 	| { readonly status: "error"; readonly error: unknown }
 	| { readonly status: "ready"; readonly value: T };
 
+export interface UseLoadOptions<T> {
+	/** Value already known when the hook mounts or `deps` change, avoiding a duplicate initial fetch. `reload()` still fetches. */
+	readonly initial?: T | undefined;
+	/** Do not run `load()` while true (for example, while the console shell renders before its source is ready). */
+	readonly skip?: boolean;
+}
+
 /**
  * Reads `load()` when `deps` change and on `reload()`. A read that a newer one replaced, or that finishes after the
  * component unmounted, never touches the state. While a reload runs the last value stays on screen, and `pending`
@@ -16,20 +23,37 @@ export type Loaded<T> =
 export function useLoad<T>(
 	load: () => Promise<T>,
 	deps: DependencyList,
+	options?: UseLoadOptions<T>,
 ): { readonly state: Loaded<T>; readonly reload: () => void; readonly pending: boolean } {
-	const [state, setState] = useState<Loaded<T>>({ status: "loading" });
-	const [pending, setPending] = useState(true);
+	const initial = options?.initial;
+	const skip = options?.skip === true;
+	const [state, setState] = useState<Loaded<T>>(() =>
+		!skip && initial !== undefined ? { status: "ready", value: initial } : { status: "loading" },
+	);
+	const [pending, setPending] = useState(!skip && initial === undefined);
 	const [generation, setGeneration] = useState(0);
 	const latest = useRef(load);
 	latest.current = load;
+	const latestInitial = useRef(initial);
+	latestInitial.current = initial;
 	const seen = useRef<number | undefined>(undefined);
 	// `deps` are the caller's, as for useEffect; `generation` is reload.
 	useEffect(() => {
+		const reloading = seen.current !== undefined && seen.current !== generation;
+		seen.current = generation;
+		if (skip) {
+			setState({ status: "loading" });
+			setPending(false);
+			return;
+		}
+		if (!reloading && latestInitial.current !== undefined) {
+			setState({ status: "ready", value: latestInitial.current });
+			setPending(false);
+			return;
+		}
 		let live = true;
 		// A change of what is read shows the skeleton again; a reload of the same thing keeps the last value.
-		const reloading = seen.current !== undefined && seen.current !== generation;
-		if (seen.current !== undefined && !reloading) setState({ status: "loading" });
-		seen.current = generation;
+		if (!reloading) setState({ status: "loading" });
 		setPending(true);
 		latest.current().then(
 			(value) => {
@@ -46,7 +70,7 @@ export function useLoad<T>(
 		return () => {
 			live = false;
 		};
-	}, [...deps, generation]);
+	}, [...deps, generation, skip]);
 	const reload = useCallback(() => setGeneration((value) => value + 1), []);
 	return { state, reload, pending };
 }

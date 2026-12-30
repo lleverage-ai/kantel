@@ -16105,6 +16105,9 @@
 					"protectedValues": {
 						"type": "boolean",
 						"description": "Whether the deployment keeps environments' protected variables and secret files (and bucket sources' credentials). `false`: setting one is refused with `not_supported`, and plain variables still work. Absent from a deployment older than this field: try, and read the error."
+					},
+					"features": {
+						"$ref": "#/components/schemas/CallerFeatures"
 					}
 				},
 				"title": "Caller",
@@ -16129,6 +16132,33 @@
 				},
 				"title": "CallerApiKey",
 				"description": "The key the call was signed in with, when it was a key."
+			},
+			"CallerFeatures": {
+				"type": "object",
+				"properties": {
+					"accountHosts": {
+						"type": "boolean",
+						"description": "Whether accounts may add their own hosts (`/v1/hosts`)."
+					},
+					"mounts": {
+						"type": "boolean",
+						"description": "Whether read-only mounts, bundles and bucket sources are on."
+					},
+					"stickyDisks": {
+						"type": "boolean",
+						"description": "Whether sticky disks (`/v1/sticky-disks`) are on."
+					},
+					"templates": {
+						"type": "boolean",
+						"description": "Whether templates (`/v1/templates`) are on."
+					},
+					"images": {
+						"type": "boolean",
+						"description": "Whether base image patching (`/v1/admin/hosts/images`) is on."
+					}
+				},
+				"title": "CallerFeatures",
+				"description": "Which optional deployment features are turned on, so a console or client doesn't have to probe each route. Absent from a gateway older than this field: probe the route and check for `not_supported` or 404."
 			},
 			"CallerPersonalToken": {
 				"type": "object",
