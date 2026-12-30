@@ -336,7 +336,7 @@ describe("the console's sign-in", () => {
 		};
 		const tokens = memoryTokens();
 		const choice = memoryChoice();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, choice });
+		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys: memoryTokens(), choice });
 		const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 		await signIn.api.start(ADA);
 		await Promise.all(sending.splice(0));
@@ -393,7 +393,7 @@ describe("the console's sign-in", () => {
 			return identityRoutes(request);
 		};
 		const tokens = memoryTokens();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens });
+		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys: memoryTokens() });
 		const signInAs = async (email: string) => {
 			const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 			await signIn.api.start(email);
@@ -440,6 +440,7 @@ describe("the console's sign-in", () => {
 			baseUrl: ORIGIN,
 			fetch: () => Promise.reject(new TypeError("offline")),
 			tokens: memoryTokens(),
+			keys: memoryTokens(),
 		});
 		await expect(consoleIdentity.boot()).rejects.toMatchObject({ code: "unavailable" });
 	});
@@ -498,7 +499,12 @@ describe("the console's sign-in with GitHub and Google", () => {
 
 	it("offers each provider the 401 names, as a link to its start", async () => {
 		const { fetch } = await providerWorld();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens() });
+		const consoleIdentity = createConsoleIdentity({
+			baseUrl: ORIGIN,
+			fetch,
+			tokens: memoryTokens(),
+			keys: memoryTokens(),
+		});
 		const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 		expect(signIn.emailCode).toBe(true);
 		expect(signIn.providers).toEqual([
@@ -511,7 +517,7 @@ describe("the console's sign-in with GitHub and Google", () => {
 	it("shows the sign-in screen with providers alone when codes are off", async () => {
 		const { fetch } = await providerWorld(["github"]);
 		const signIn = expectKind(
-			await createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens() }).boot(),
+			await createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens(), keys: memoryTokens() }).boot(),
 			"sign-in",
 		);
 		expect(signIn.emailCode).toBe(false);
@@ -529,7 +535,13 @@ describe("the console's sign-in with GitHub and Google", () => {
 		});
 		const page = landingAt(`${landing.search}&tab=keys`);
 		const tokens = memoryTokens();
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, landing: page });
+		const consoleIdentity = createConsoleIdentity({
+			baseUrl: ORIGIN,
+			fetch,
+			tokens,
+			keys: memoryTokens(),
+			landing: page,
+		});
 		expect(page.current()).toBe("?tab=keys");
 		const booted = expectKind(await consoleIdentity.boot(), "signed-in");
 		expect(booted.actor).toMatchObject({ name: "Ada Lovelace", email: ADA });
@@ -542,7 +554,13 @@ describe("the console's sign-in with GitHub and Google", () => {
 	it("says the sign-in lapsed when there is no session to pick up", async () => {
 		const { fetch } = await providerWorld();
 		const page = landingAt("?signed_in=google");
-		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens(), landing: page });
+		const consoleIdentity = createConsoleIdentity({
+			baseUrl: ORIGIN,
+			fetch,
+			tokens: memoryTokens(),
+			keys: memoryTokens(),
+			landing: page,
+		});
 		const signIn = expectKind(await consoleIdentity.boot(), "sign-in");
 		expect(signIn.providerProblem).toEqual({ error: "state_mismatch", provider: "google" });
 		expect(page.current()).toBe("");
@@ -554,7 +572,13 @@ describe("the console's sign-in with GitHub and Google", () => {
 		const { fetch } = await providerWorld();
 		const page = landingAt("?sign_in_error=unverified_email&provider=github");
 		const signIn = expectKind(
-			await createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens: memoryTokens(), landing: page }).boot(),
+			await createConsoleIdentity({
+				baseUrl: ORIGIN,
+				fetch,
+				tokens: memoryTokens(),
+				keys: memoryTokens(),
+				landing: page,
+			}).boot(),
 			"sign-in",
 		);
 		expect(signIn.providerProblem).toEqual({ error: "unverified_email", provider: "github" });

@@ -142,7 +142,7 @@ const source =
 const identity = createConsoleIdentity({
 	...(hasStorage()
 		? { tokens: storageTokens(localStorage), keys: storageKeys(localStorage), choice: storageChoice(localStorage) }
-		: { tokens: memoryTokens(), choice: memoryChoice() }),
+		: { tokens: memoryTokens(), keys: memoryTokens(), choice: memoryChoice() }),
 	// Back from GitHub or Google: the session to pick up, or why it failed.
 	...(source === "recorded" ? {} : { landing: browserLanding() }),
 });

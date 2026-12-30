@@ -196,8 +196,8 @@ export type ConsoleIdentityOptions = {
 	readonly baseUrl?: string;
 	readonly fetch?: typeof fetch;
 	readonly tokens: TokenStore;
-	/** The session cookie's key. Default in memory. */
-	readonly keys?: TokenStore;
+	/** The session cookie's key. Kept as long as `tokens` is, or a reload signs the person out. */
+	readonly keys: TokenStore;
 	/** The organisation chosen, for someone in several. Default in memory. */
 	readonly choice?: ChoiceStore;
 	/**
@@ -259,8 +259,7 @@ export interface ConsoleIdentity {
 }
 
 export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleIdentity {
-	const { tokens } = options;
-	const keys = options.keys ?? memoryTokens();
+	const { tokens, keys } = options;
 	const choice = options.choice ?? memoryChoice();
 	// Set once a session whose cookie should still work was refused: it was ended elsewhere, or an older gateway answered
 	// (one of several, midway through an upgrade). This page then signs in with a bearer, which every gateway takes.
