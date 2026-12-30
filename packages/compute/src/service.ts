@@ -32,6 +32,7 @@ import {
 	placementError,
 	placementReasonOf,
 } from "@kantel/contracts";
+import { createAccountFence } from "./account-fence.ts";
 import { createActivity } from "./activity.ts";
 import {
 	type Acting,
@@ -3743,6 +3744,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		recordSnapshotSizes,
 	} = snapshotBytes;
 
+	// What may still be made in an account being deleted (`account-fence.ts`).
+	const fence = createAccountFence({ store, now, records, snapshotBytes });
+	const { accountOpen, takesNew, accountClosed, holdSnapshot, holdAccount, holdStart, holdKey, boundTo } = fence;
+
 	/** Mounts, bundles, bucket sources, file URLs and archives, when the deployment turned them on. */
 	const mounts =
 		options.mounts === undefined
@@ -6364,26 +6369,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * Whether an account takes new records: it exists, and its person's account deletion hasn't closed it
-	 * (`StoredAccount.closedAt`). Closing is for good, so what lands in a closed account is always the deletion's to
-	 * clear: a write checks before it starts and again once it has written, and undoes itself if the account closed
-	 * meanwhile. Of a write and a deletion that overlap, one always sees the other: the deletion's sweep finds what was
-	 * written before its close, and anything written after finds the account closed.
-	 */
-	async function accountOpen(accountId: string): Promise<boolean> {
-		const account = await store.accounts.get(accountId);
-		return account !== undefined && account.closedAt === undefined;
-	}
-
-	/** Whether an account takes new sandboxes, saved snapshots and bundles: open, and its deletion not being decided. */
-	async function takesNew(accountId: string, reading = store.accounts.get(accountId)): Promise<boolean> {
-		const account = await reading;
-		return account !== undefined && account.closedAt === undefined && account.closingAt === undefined;
-	}
-
-	const accountClosed = (): KantelError => new KantelError("conflict", "This account is being deleted");
-
-	/**
 	 * Visits every record matching `where`, a page at a time where the store can, so a whole history is never in memory
 	 * at once. Older each time, whatever a page holds: what is stored newer meanwhile isn't visited.
 	 */
@@ -6821,10 +6806,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (at !== NEVER) await wake(at);
 	}
 
-	/** What a key made by a call in `acting`'s account keeps of the membership it is made under; none in a personal one. */
-	const boundTo = ({ account, membership }: Acting): Pick<StoredApiKey, "membership"> =>
-		account.kind === "organisation" && membership !== undefined ? { membership } : {};
-
 	/**
 	 * Revokes a person's keys in an organisation whose membership has ended, never one made under the membership they
 	 * have now. The membership is read after the keys: a key listed was made under it or an earlier one, so however long
@@ -6839,18 +6820,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				latest.revokedAt === undefined ? { ...latest, revokedAt: now() } : undefined,
 			);
 		}
-	}
-
-	/**
-	 * A key, once stored: revoked and refused if its person left its account (or was removed) as it was being made, though
-	 * they may be back by now. It works nowhere either way (`ownerRemains`); this says so to whoever asked for it.
-	 */
-	async function holdKey(key: StoredApiKey): Promise<void> {
-		if (await ownerRemains(store, key)) return;
-		await store.apiKeys.update(key.id, (current) =>
-			current.revokedAt === undefined ? { ...current, revokedAt: now() } : undefined,
-		);
-		throw new KantelError("forbidden", "You are not a member of that account");
 	}
 
 	/**
@@ -7065,57 +7034,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await wakeForDeletions();
 		} else await finish(mine);
 	}
-
-	/**
-	 * A snapshot, once stored: forgotten, its bytes released as a delete does (`forgetSnapshot`, `releaseRef`), if its
-	 * account has closed or gone meanwhile, so a snapshot taken as the account was deleted never outlives it.
-	 */
-	async function holdSnapshot(snapshot: StoredSnapshot): Promise<void> {
-		// A stop's own snapshot is its sandbox's disk, and that sandbox refuses the deletion: only a new save waits on it.
-		const { accountId } = snapshot;
-		if (await (snapshot.kind === "saved" ? takesNew(accountId) : accountOpen(accountId))) return;
-		await forgetSnapshot(snapshot);
-		await releaseRef(snapshot);
-		throw accountClosed();
-	}
-
-	/**
-	 * What a call will boot (new sandboxes, or one on its way to running again), once stored and before anything boots:
-	 * undone and refused if its account has closed, or whoever asked may no longer act there. Of this and their departure,
-	 * one sees the other: `stopPrivateSandboxesOf` finds what was stored before their membership went.
-	 */
-	async function holdAccount(principal: Principal, accountId: string, undo: () => Promise<unknown>): Promise<void> {
-		const reading = store.accounts.get(accountId);
-		const [open, role] = await Promise.all([
-			takesNew(accountId, reading),
-			roleIn(store, principal, accountId, reading),
-		]);
-		if (open && role !== undefined) return;
-		await undo();
-		throw open ? new KantelError("forbidden", "You are not a member of that account") : accountClosed();
-	}
-
-	/**
-	 * `holdAccount` for a sandbox a call moved to `starting` from `was`: put back as it was, but for what else changed on it
-	 * since, its machine never asked for anything.
-	 */
-	const holdStart = (principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void> =>
-		holdAccount(principal, starting.accountId, () => {
-			const fields = Object.keys({ ...was, ...starting }) as (keyof StoredSandbox)[];
-			const written = fields.filter((field) => JSON.stringify(was[field]) !== JSON.stringify(starting[field]));
-			const before = Object.fromEntries(written.map((field) => [field, was[field]]));
-			return transition(
-				starting.id,
-				"starting",
-				(latest) => ({
-					...latest,
-					...before,
-					lifecycle: (latest.lifecycle ?? 0) + 1,
-					egressRevision: latest.egressRevision,
-				}),
-				(latest) => latest.lifecycle === starting.lifecycle,
-			);
-		});
 
 	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
 		if (backend.revokeHost !== undefined) await backend.revokeHost(host.id);
