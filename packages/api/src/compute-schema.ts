@@ -4453,7 +4453,22 @@ export const Host = Type.Object(
 					title: "HostUpdate",
 					description:
 						"An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it " +
-						"has, or after 10 minutes, when it didn't take.",
+						"has, once it says it failed (`updateFailed`), or after 10 minutes, when it didn't take.",
+				},
+			),
+		),
+		updateFailed: Type.Optional(
+			Type.Object(
+				{
+					version: Type.String({ description: "The version it was to move to." }),
+					reason: Type.String({ description: "Why it didn't, as the host says." }),
+					at: Timestamp,
+				},
+				{
+					title: "HostUpdateFailure",
+					description:
+						"How its last update failed. Absent when none has since its host agent started, while another is under " +
+						"way, and from a host agent from before it said.",
 				},
 			),
 		),

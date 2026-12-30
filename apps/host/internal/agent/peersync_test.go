@@ -58,6 +58,7 @@ func TestPeerSyncFollowsTheWelcome(t *testing.T) {
 		t.Fatalf("a pool before a welcome: %q", h.pool())
 	}
 	h.applyWelcome(context.Background(), &proto.Welcome{HostID: "host_a", PoolID: "pool_a", GrantKey: "key", Mesh: &proto.WelcomeMesh{Address: "::1", Prefix: "::/48"}}, nil)
+	h.meshChanges.settle(context.Background())
 	if err := dial(); err != nil {
 		t.Fatalf("not listening with the mesh up: %v", err)
 	}
@@ -69,6 +70,7 @@ func TestPeerSyncFollowsTheWelcome(t *testing.T) {
 		t.Fatalf("after a welcome: %q %q", h.selfID(), keys())
 	}
 	h.applyWelcome(context.Background(), &proto.Welcome{HostID: "host_a"}, nil)
+	h.meshChanges.settle(context.Background())
 	if err := dial(); err == nil {
 		t.Fatal("still listening with the mesh down")
 	}
@@ -79,14 +81,17 @@ func TestPeerSyncFollowsTheWelcome(t *testing.T) {
 	// up and a welcome drops it.
 	rotated := []proto.GrantKey{{ID: "k2", PublicKey: "new"}, {ID: "k1", PublicKey: "key", Until: 99}}
 	h.applyWelcome(context.Background(), &proto.Welcome{HostID: "host_a", GrantKey: "new", GrantKeys: rotated}, nil)
+	h.meshChanges.settle(context.Background())
 	if keys() != "k2:new:0 k1:key:99" {
 		t.Fatalf("after a rotation: %q", keys())
 	}
 	h.applyWelcome(context.Background(), &proto.Welcome{HostID: "host_a", GrantKey: "new", GrantKeys: rotated[:1]}, nil)
+	h.meshChanges.settle(context.Background())
 	if keys() != "k2:new:0" {
 		t.Fatalf("after the old key's time: %q", keys())
 	}
 	h.applyWelcome(context.Background(), &proto.Welcome{HostID: "host_a"}, nil)
+	h.meshChanges.settle(context.Background())
 	if keys() != "k2:new:0" {
 		t.Fatalf("a welcome without grant keys dropped them: %q", keys())
 	}

@@ -2048,6 +2048,8 @@ export interface Host {
 	readonly updateAvailable?: string;
 	/** An update asked for that it hasn't come back on yet: the version, and when it was asked for. */
 	readonly updating?: { readonly version: string; readonly since: number };
+	/** How its last update failed: the version it was to move to, why, and when. */
+	readonly updateFailed?: { readonly version: string; readonly reason: string; readonly at: number };
 	readonly vcpus: number;
 	readonly memoryGb: number;
 	readonly diskGb: number;

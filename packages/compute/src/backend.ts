@@ -276,6 +276,8 @@ export interface BackendHost {
 	readonly latestVersion?: string;
 	/** It runs an older version than `latestVersion`, so `updateHostAgent` can move it. */
 	readonly updateAvailable?: boolean;
+	/** How the last update asked of it failed, once it has said (`Host.updateFailed`). */
+	readonly updateFailed?: { readonly version: string; readonly reason: string; readonly at: number };
 	readonly os?: string;
 	readonly arch?: "x86_64" | "aarch64";
 	readonly tiers: readonly computeSchema.SandboxType[];

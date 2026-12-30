@@ -433,15 +433,15 @@ Every connected host on another version then fetches that version from Kantel's 
 
 A host installs an update only if all of these hold, and otherwise stays on the version it has and says why:
 
-- **Kantel's release workflow built it.** GitHub attests every file that workflow releases, in Sigstore's public log. The host asks GitHub for the attestation of the exact file it downloaded and checks it with `cosign`: the certificate must be the release workflow's, on Kantel's main branch. `SHA256SUMS` alone couldn't show this, since it is published beside the binary.
+- **Kantel's release workflow built it.** GitHub attests every file that workflow releases, in Sigstore's public log. The host reads the attestation released beside the file it downloaded, or asks GitHub for it, and checks it with `cosign`: the certificate must be the release workflow's, on Kantel's main branch, and the attestation must name that exact file as `kantel-host` for the host's architecture. `SHA256SUMS` alone couldn't show this, since it is published beside the binary.
 - **It matches the release's `SHA256SUMS`**, when it comes from Kantel's GitHub Release.
 - **It runs, and is the version asked for.**
 
 The host does this itself, so neither the control plane nor whoever serves the file can have it install something else. It doesn't stop a move to an older release that Kantel did build, which is how a host is rolled back.
 
-The check needs outbound HTTPS to `github.com` and `api.github.com`, the hosts GitHub redirects downloads to, and Sigstore's `tuf-repo-cdn.sigstore.dev`. The first one also downloads `cosign` (about 140 MB) into `/var/lib/kantel-host/bin`, checked against a SHA-256 built into `kantel-host`. GitHub answers 60 such requests an hour from one address, so update a large number of hosts behind one address in batches.
+The check needs outbound HTTPS to `github.com` and `api.github.com`, the hosts GitHub redirects downloads to, and Sigstore's `tuf-repo-cdn.sigstore.dev`. The first one also downloads `cosign` (about 140 MB) into `/var/lib/kantel-host/bin`, checked against a SHA-256 built into `kantel-host`. A release from before the attestation was released with it, or a mirror without `attestation.sigstore.json` beside the binary, has the host ask GitHub's API, which answers 60 such requests an hour from one address: update a large number of hosts behind one address in batches then.
 
-When the check can't be made, nothing changes on the host, and the update can be asked for again. To go ahead without it, on the machine:
+When the check can't be made, nothing changes on the host, and the update can be asked for again. The console's Hosts page marks a host whose last update failed, and shows why when you open it. To go ahead without it, on the machine:
 
 ```sh
 sudo kantel-host update --version 0.2.0 --unverified

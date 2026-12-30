@@ -111,6 +111,8 @@ type Host struct {
 	guestKernelCache atomic.Pointer[cachedGuestKernel]
 	// updating is one binary update at a time (gatewayUpdate): they all stage the same kantel-host.new.
 	updating sync.Mutex
+	// updateFailed is how the last of them failed, until the next begins; nil when none has.
+	updateFailed atomic.Pointer[proto.UpdateFailure]
 	// templateBuilds counts the template.build calls being answered, from their arrival until their answer is sent:
 	// a reconnect to report new runtimes waits for them (reconnectOnRuntimes).
 	templateBuilds atomic.Int64
@@ -147,8 +149,8 @@ type Host struct {
 	// welcomePool is the pool the last welcome named the host in ("" for none), which templates' root filesystems it
 	// makes are stamped with (microvm.Config.Pool).
 	welcomePool atomic.Pointer[string]
-	// welcomeMu is one welcome's mesh and peer sync server applied at a time (applyWelcome).
-	welcomeMu sync.Mutex
+	// meshChanges applies the mesh and peer sync server the welcomes say.
+	meshChanges meshChanges
 }
 
 // New starts the tiers the host can run.
@@ -492,6 +494,7 @@ func (h *Host) Capacity() proto.Capacity {
 		}
 	}
 	c.Disk = h.diskUsage()
+	c.UpdateFailed = h.updateFailed.Load()
 	if t, ok := h.tiers[microvm.Tier].(StickyDisks); ok {
 		c.StickyDisks = t.StickyHoldings()
 	}
@@ -596,6 +599,7 @@ func (h *Host) WaitTemplate(ctx context.Context, tier string, p proto.CreatePara
 
 func (h *Host) Close() {
 	h.stopImagePatching()
+	h.meshChanges.close()
 	if h.peers != nil {
 		h.peers.Close()
 		h.syncStop()

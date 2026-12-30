@@ -1325,6 +1325,7 @@ A machine that runs sandboxes. It dials out to the control plane; it takes no in
 | `latestVersion` | string | no | The version hosts should run: the deployment's `KANTEL_HOST_VERSION` when it sets one, otherwise Kantel's latest release. Absent when neither is known. |
 | `updateAvailable` | boolean | no | True when it runs an older version than `latestVersion` (any other, when the deployment sets `KANTEL_HOST_VERSION`), so it can be updated. Absent otherwise. |
 | `updating` | [HostUpdate](/api/reference/types/#hostupdate) | no |  |
+| `updateFailed` | [HostUpdateFailure](/api/reference/types/#hostupdatefailure) | no |  |
 | `os` | string | no |  |
 | `arch` | `"x86_64"` or `"aarch64"` | no |  |
 | `tiers` | [SandboxType](/api/reference/types/#sandboxtype)[] | yes | The sandbox types it runs. |
@@ -1507,12 +1508,22 @@ One of: `"online"` or `"unreachable"` or `"draining"` or `"revoked"`.
 
 ### HostUpdate
 
-An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, or after 10 minutes, when it didn't take.
+An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, once it says it failed (`updateFailed`), or after 10 minutes, when it didn't take.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `version` | string | yes | The version it's moving to. |
 | `requestedAt` | integer | yes | Epoch milliseconds, UTC. |
+
+### HostUpdateFailure
+
+How its last update failed. Absent when none has since its host agent started, while another is under way, and from a host agent from before it said.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `version` | string | yes | The version it was to move to. |
+| `reason` | string | yes | Why it didn't, as the host says. |
+| `at` | integer | yes | Epoch milliseconds, UTC. |
 
 ### HostUsage
 

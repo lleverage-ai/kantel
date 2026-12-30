@@ -32,6 +32,7 @@ import type {
 	HostSandboxUsage,
 	HostSize,
 	HostStickyHolding,
+	HostUpdateFailure,
 	HostUsageReport,
 	HostUsageTotals,
 	SandboxTier,
@@ -305,7 +306,20 @@ function capacity(value: unknown): HostCapacity {
 		...objectHoldings(value.holdings),
 		...fetchProgress(value.fetches),
 		...meshHealth(value.mesh),
+		...updateFailure(value.updateFailed),
 	};
+}
+
+/** A reason is cosign's or a download's error with how to go on: this keeps all of any of them. */
+const MAX_UPDATE_REASON = 2_000;
+
+/** A capacity's failed update (`HostUpdateFailure`): left out, not refused, when it isn't one, its reason clipped. */
+function updateFailure(value: unknown): { updateFailed?: HostUpdateFailure } {
+	if (!isObject(value)) return {};
+	const { version, reason, at } = value;
+	if (!meshText(version) || typeof reason !== "string" || typeof at !== "number" || !Number.isSafeInteger(at))
+		return {};
+	return { updateFailed: { version, reason: reason.slice(0, MAX_UPDATE_REASON), at } };
 }
 
 /** The most mesh peers a capacity report's `mesh` keeps: more than a pool has hosts. */

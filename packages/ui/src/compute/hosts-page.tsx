@@ -857,7 +857,7 @@ function Capacity({ used, total }: { used: number; total: number }) {
 	);
 }
 
-/** Beside a host's state, a mark while its agent updates or is out of date: the versions are in its tooltip. */
+/** Beside a host's state, a mark while its agent updates, couldn't, or is out of date: the versions are in its tooltip. */
 function AgentMark({ host }: { host: Host }) {
 	if (host.updating !== undefined)
 		return (
@@ -865,6 +865,15 @@ function AgentMark({ host }: { host: Host }) {
 				<span className="flex-none text-muted">
 					<Spinner size="sm" />
 					<span className="kt-sr-only">Updating</span>
+				</span>
+			</Tooltip>
+		);
+	if (host.updateFailed !== undefined)
+		return (
+			<Tooltip content={`Updating its agent to ${host.updateFailed.version} failed. Open the host to see why.`}>
+				<span className="flex-none text-status-error">
+					<AlertIcon size="sm" />
+					<span className="kt-sr-only">Update failed</span>
 				</span>
 			</Tooltip>
 		);
@@ -878,6 +887,19 @@ function AgentMark({ host }: { host: Host }) {
 				<span className="kt-sr-only">Agent out of date</span>
 			</span>
 		</Tooltip>
+	);
+}
+
+/** In an opened host, why its agent's last update failed. */
+function UpdateFailure({ host, now }: { host: Host; now: number }) {
+	if (host.updateFailed === undefined) return null;
+	const { version, reason, at } = host.updateFailed;
+	const age = compactAge(at, now);
+	return (
+		<Notice level="error" announce={false}>
+			Updating to {version} failed {age === "now" ? "just now" : `${age} ago`}, so it's still on {host.version}. The
+			host said: {reason}
+		</Notice>
 	);
 }
 
@@ -1013,6 +1035,7 @@ function HostRow({
 				<tr className="kt-host-graphs bg-hover" id={graphsId}>
 					<td className={`${cell} max-w-0 pt-1 pb-4 pl-8 whitespace-normal!`} colSpan={COLUMNS}>
 						<div className="flex min-w-0 flex-col gap-6">
+							<UpdateFailure host={host} now={now} />
 							<HostEvacuationSection
 								host={host}
 								source={source}
@@ -1088,6 +1111,8 @@ function HostPhoneRow({
 						<span>{count(running(host), "sandbox", "sandboxes")}</span>
 						{host.updating !== undefined ? (
 							<span>Updating to {host.updating.version}</span>
+						) : host.updateFailed !== undefined ? (
+							<span className="text-status-error">Update failed</span>
 						) : host.updateAvailable === undefined ? null : (
 							<span className="text-status-approval">Out of date</span>
 						)}
@@ -1097,6 +1122,7 @@ function HostPhoneRow({
 			</div>
 			{open ? (
 				<div id={graphsId} className="flex min-w-0 flex-col gap-6">
+					<UpdateFailure host={host} now={now} />
 					<HostEvacuationSection
 						host={host}
 						source={source}

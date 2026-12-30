@@ -20078,6 +20078,9 @@
 					"updating": {
 						"$ref": "#/components/schemas/HostUpdate"
 					},
+					"updateFailed": {
+						"$ref": "#/components/schemas/HostUpdateFailure"
+					},
 					"os": {
 						"type": "string"
 					},
@@ -20733,7 +20736,27 @@
 					}
 				},
 				"title": "HostUpdate",
-				"description": "An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, or after 10 minutes, when it didn't take."
+				"description": "An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, once it says it failed (`updateFailed`), or after 10 minutes, when it didn't take."
+			},
+			"HostUpdateFailure": {
+				"type": "object",
+				"required": ["version", "reason", "at"],
+				"properties": {
+					"version": {
+						"type": "string",
+						"description": "The version it was to move to."
+					},
+					"reason": {
+						"type": "string",
+						"description": "Why it didn't, as the host says."
+					},
+					"at": {
+						"type": "integer",
+						"description": "Epoch milliseconds, UTC."
+					}
+				},
+				"title": "HostUpdateFailure",
+				"description": "How its last update failed. Absent when none has since its host agent started, while another is under way, and from a host agent from before it said."
 			},
 			"HostUsage": {
 				"type": "object",

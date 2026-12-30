@@ -114,6 +114,23 @@ export const Updating: Story = () => (
 	/>
 );
 
+const FAILED_UPDATE: ComputeFixtureOptions = {
+	hostOverrides: {
+		hst_hetzner_2: {
+			updateFailed: {
+				version: "0.4.2",
+				reason:
+					"not installing https://github.com/lleverage-ai/kantel/releases/download/v0.4.2/kantel-host-linux-amd64: can't check " +
+					"who built it: GitHub answered 403 Forbidden: this address may have asked it too often, so try again in an hour",
+				at: FIXTURE_NOW - 4 * 60_000,
+			},
+		},
+	},
+};
+
+/** A host whose update failed: marked in its row, and why once it's opened. */
+export const UpdateFailed: Story = () => <Scenario options={FAILED_UPDATE} opened="hst_hetzner_2" />;
+
 /** Where the source has no live usage: what's allocated on each, as bars. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
 
@@ -160,6 +177,10 @@ export const MobileUpdating: Story = () => (
 	/>
 );
 MobileUpdating.meta = { width: 390 };
+
+/** A phone with a host whose update failed, opened. */
+export const MobileUpdateFailed: Story = () => <Scenario narrow options={FAILED_UPDATE} opened="hst_hetzner_2" />;
+MobileUpdateFailed.meta = { width: 390 };
 
 /** The saved snapshot limit dialog on a phone. */
 export const MobileSnapshotLimit: Story = () => <Scenario narrow limiting="hst_home" />;

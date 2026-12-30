@@ -420,8 +420,9 @@ func register(cfg agent.Config, token string) (string, string, error) {
 // binaryUpdater replaces the kantel-host at dst with one Kantel's release workflow built.
 type binaryUpdater struct {
 	dst string
-	// verify refuses a binary (at path, whose SHA-256 is sum) that isn't one; nil checks nothing, as the operator chose.
-	verify func(ctx context.Context, path, sum string) error
+	// verify refuses a binary (at path, from url, whose SHA-256 is sum) that isn't one; nil checks nothing, as the
+	// operator chose.
+	verify func(ctx context.Context, url, path, sum string) error
 }
 
 func newBinaryUpdater(cfg agent.Config, unverified bool) binaryUpdater {
@@ -429,7 +430,7 @@ func newBinaryUpdater(cfg agent.Config, unverified bool) binaryUpdater {
 	if !unverified {
 		// Kantel's own copy, kept at the pinned version: never the one an operator named for images (cfg.Cosign), which
 		// fetching would replace.
-		u.verify = newProvenance(filepath.Join(cfg.Root, "bin", "cosign")).verify
+		u.verify = newProvenance(cfg.OwnCosign()).verify
 	}
 	return u
 }
@@ -462,6 +463,9 @@ func selfUpdater(updater binaryUpdater, log *slog.Logger) agent.Updater {
 
 // releaseRepo is where Kantel's releases are: each carries kantel-host-linux-{amd64,arm64} and SHA256SUMS.
 const releaseRepo = "https://github.com/lleverage-ai/kantel/releases"
+
+// hostAsset is this machine's kantel-host in a release.
+func hostAsset() string { return "kantel-host-linux-" + archName() }
 
 // releaseBase is the download URL of a release's files: "latest" or a version such as 0.2.0.
 func releaseBase(version string) string {
@@ -545,18 +549,24 @@ func (b binaryUpdater) install(ctx context.Context, u, want, version string) err
 		return err
 	}
 	if b.verify != nil {
-		if err := b.verify(ctx, tmp, sum); err != nil {
+		if err := b.verify(ctx, u, tmp, sum); err != nil {
 			return fmt.Errorf("not installing %s: %w", u, err)
 		}
 	}
-	out, err := exec.Command(tmp, "version").Output()
+	// Its help begins "kantel-host <version>:", as every release's has: the CLIs print the same bare version.
+	out, err := exec.Command(tmp, "help").Output()
 	if err != nil {
 		return fmt.Errorf("the new binary doesn't run: %v", err)
 	}
-	fmt.Fprintf(os.Stderr, "new binary: %s", out)
-	if got := strings.TrimSpace(string(out)); version != "" && got != strings.TrimPrefix(version, "v") {
+	is, _, _ := strings.Cut(string(out), ":")
+	got, ok := strings.CutPrefix(is, "kantel-host ")
+	if !ok {
+		return fmt.Errorf("not installing %s: it isn't kantel-host", u)
+	}
+	if version != "" && got != strings.TrimPrefix(version, "v") {
 		return fmt.Errorf("not installing %s: it is kantel-host %s, not %s", u, got, version)
 	}
+	fmt.Fprintf(os.Stderr, "new binary: %s\n", is)
 	return os.Rename(tmp, b.dst)
 }
 
@@ -586,7 +596,7 @@ func updateCmd(args []string) error {
 			wantVersion = *ver
 		}
 		base := releaseBase(*ver)
-		asset := "kantel-host-linux-" + archName()
+		asset := hostAsset()
 		sum, err := releaseSum(ctx, base, asset)
 		if err != nil {
 			return err

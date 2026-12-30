@@ -1960,6 +1960,7 @@ function hostOf(host: Host): UiHost {
 		...(host.updating === undefined
 			? {}
 			: { updating: { version: host.updating.version, since: host.updating.requestedAt } }),
+		...(host.updateFailed === undefined ? {} : { updateFailed: host.updateFailed }),
 		vcpus: host.capacity.vcpus,
 		memoryGb: host.capacity.memoryMb / 1024,
 		diskGb: host.capacity.diskGb,

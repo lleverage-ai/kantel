@@ -3505,7 +3505,8 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 								if (host.updateAvailable === undefined) throw new Error(`${host.name} is up to date.`);
 								if (host.state === "offline")
 									throw new Error(`${host.name} isn't connected: update it once it's back.`);
-								const next = { ...host, updating: { version: host.updateAvailable, since: now() } };
+								const { updateFailed: _, ...rest } = host;
+								const next = { ...rest, updating: { version: host.updateAvailable, since: now() } };
 								hosts.set(id, next);
 								updateDone.set(id, Date.now() + 8_000);
 								return next;

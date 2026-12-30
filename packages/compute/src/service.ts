@@ -1662,9 +1662,26 @@ export function requireMaker(
 /** How long an update asked for is shown as under way before it's taken not to have happened: 10 minutes. */
 const HOST_UPDATE_WINDOW_MS = 10 * 60 * 1000;
 
-/** The version a host should run, as its backend says, and whether it's behind it. */
-function hostVersions(host: BackendHost): Pick<StoredHost, "latestVersion" | "updateAvailable"> {
+/**
+ * Whether the update asked of a host is still under way: the host isn't on it yet, hasn't said since that one failed,
+ * and has had less than `HOST_UPDATE_WINDOW_MS`.
+ */
+function isUpdating(
+	{ version, updating, updateFailed }: Pick<StoredHost, "version" | "updating" | "updateFailed">,
+	at: number,
+): boolean {
+	return (
+		updating !== undefined &&
+		updating.version !== version &&
+		(updateFailed === undefined || updateFailed.at < updating.requestedAt) &&
+		at - updating.requestedAt < HOST_UPDATE_WINDOW_MS
+	);
+}
+
+/** The version a host should run, as its backend says, whether it's behind it, and how its last update failed. */
+function hostVersions(host: BackendHost): Pick<StoredHost, "latestVersion" | "updateAvailable" | "updateFailed"> {
 	return {
+		...(host.updateFailed === undefined ? {} : { updateFailed: { ...host.updateFailed } }),
 		...(host.latestVersion === undefined ? {} : { latestVersion: host.latestVersion }),
 		...(host.updateAvailable === true ? { updateAvailable: true } : {}),
 	};
@@ -3770,11 +3787,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const refresh = (current: StoredHost): StoredHost => {
 					const held = current.state === "revoked" || current.state === "draining";
 					const owner = current.accountId ?? accountId;
-					// The version to run is the backend's now; an update under way ends once the host is on it, or isn't
-					// after `HOST_UPDATE_WINDOW_MS` (the host couldn't, and says so in its log).
+					// The version to run, and how an update failed, are the backend's now.
 					const {
 						latestVersion: _latest,
 						updateAvailable: _available,
+						updateFailed: _failed,
 						updating,
 						diskUsage: keptDisk,
 						cpuFingerprint: _cpu,
@@ -3784,10 +3801,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					} = current;
 					const nextState = held ? current.state : reachable ? "online" : "unreachable";
 					const drainedAt = nextState === "draining" ? (keptDrainedAt ?? host.drainedAt) : undefined;
-					const pending =
-						updating !== undefined &&
-						updating.version !== host.version &&
-						now() - updating.requestedAt < HOST_UPDATE_WINDOW_MS;
+					const pending = isUpdating({ version: host.version, updating, updateFailed: host.updateFailed }, now());
 					return {
 						...rest,
 						...(owner === undefined ? {} : { accountId: owner }),
@@ -3796,7 +3810,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						state: nextState,
 						...(drainedAt === undefined ? {} : { drainedAt }),
 						...hostVersions(host),
-						...(pending ? { updating } : {}),
+						...(pending && updating !== undefined ? { updating } : {}),
 						version: host.version,
 						os: host.os,
 						arch: host.arch,
@@ -6007,6 +6021,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// An update that hasn't happened in its window isn't under way, whether or not the record was refreshed since.
 		const {
 			updating,
+			updateFailed,
 			diskUsage,
 			drainEpoch: _drain,
 			poolSince: _since,
@@ -6014,14 +6029,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			drainedAt,
 			...rest
 		} = host;
-		const pending = updating !== undefined && now() - updating.requestedAt < HOST_UPDATE_WINDOW_MS;
+		const pending = isUpdating(host, now());
 		const evacuation = await store.evacuations.get(host.id);
 		return {
 			...rest,
 			...(host.state === "draining" && drainedAt !== undefined ? { drainedAt } : {}),
 			...(evacuation === undefined ? {} : { evacuation: evacuationProgress(evacuation) }),
 			...(diskUsage === undefined ? {} : { diskUsage: await diskView(host.id, diskUsage) }),
-			...(pending ? { updating } : {}),
+			// One under way again says nothing of the last.
+			...(pending ? { updating } : updateFailed === undefined ? {} : { updateFailed }),
 			usage: hostSparklines(host.id),
 			...hostMemoryOf(host.id),
 			// A revoked or dropped host's last report says nothing about now (a revoke answers before the next read).
@@ -9551,8 +9567,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (backend.updateHostAgent === undefined) {
 			throw new KantelError("not_supported", "This deployment's hosts aren't updated from the control plane");
 		}
+		// From before it is asked, so a failure the host says after is this one's, however long the answer took.
+		const requestedAt = now();
 		const { version } = await backend.updateHostAgent(host.id);
-		const updating = { version, requestedAt: now() };
+		const updating = { version, requestedAt };
 		const updated = await store.hosts.update(host.id, (current) => ({ ...current, updating }));
 		return hostView(updated ?? { ...host, updating });
 	}

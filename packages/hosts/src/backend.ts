@@ -1343,6 +1343,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 					...(host.version === undefined ? {} : { version: host.version }),
 					...(host.latestVersion === undefined ? {} : { latestVersion: host.latestVersion }),
 					...(host.updateAvailable === true ? { updateAvailable: true } : {}),
+					...(host.updateFailed === undefined ? {} : { updateFailed: { ...host.updateFailed } }),
 					...(host.os === undefined ? {} : { os: host.os }),
 					...(host.arch === undefined ? {} : { arch: host.arch }),
 					tiers: [...host.tiers],

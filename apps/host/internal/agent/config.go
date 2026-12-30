@@ -273,10 +273,13 @@ func (c *Config) Defaults() {
 	set(&c.ImageSignatures, images.PolicyRequire)
 	set(&c.ImageIdentity, images.DefaultIdentity)
 	set(&c.ImageIssuer, images.DefaultIssuer)
-	set(&c.Cosign, filepath.Join(c.Root, "bin", "cosign"))
+	set(&c.Cosign, c.OwnCosign())
 	set(&c.ImagesDir, imageDir)
 	set(&c.ControlSocket, DefaultControlSocket)
 }
+
+// OwnCosign is Kantel's own copy of cosign, kept at the version kantel-host pins (images.FetchCosign).
+func (c Config) OwnCosign() string { return filepath.Join(c.Root, "bin", "cosign") }
 
 // legacyNativeRuntime is the workerd binary and isolate worker directory a native host installed before
 // kantel-isolate has (Workerd and IsolateBundle as its config saved them, else their old defaults), or empty when

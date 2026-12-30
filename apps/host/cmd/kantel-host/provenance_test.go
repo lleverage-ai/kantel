@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -21,9 +22,10 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// program is a stand-in kantel-host: it prints version, and leaves a mark when it is run at all.
-func program(version, ran string) string {
-	return fmt.Sprintf("#!/bin/sh\ntouch '%s'\necho %s\n", ran, version)
+// program is a stand-in for one of a release's binaries: its help names it and its version, and it leaves a mark when it
+// is run at all.
+func program(name, version, ran string) string {
+	return fmt.Sprintf("#!/bin/sh\ntouch '%s'\necho '%s %s: what it does.'\n", ran, name, version)
 }
 
 func sumOf(s string) string {
@@ -36,9 +38,12 @@ type updates struct {
 	*testing.T
 	url, dst, ran string
 	binary        string
-	// attested has the bundles GitHub answers for a digest; status, when set, is its answer instead.
+	// attested has the bundles GitHub answers for a digest; status, when set, is its answer instead. asked counts what it
+	// was asked, and released is the attestation beside the binary, when there is one.
 	attested map[string]string
 	status   int
+	asked    int
+	released string
 	// cosign says whether a bundle checks out; args are its last call's.
 	cosign   func(bundle string) error
 	says     string
@@ -49,9 +54,9 @@ type updates struct {
 func newUpdates(t *testing.T, version string) *updates {
 	dir := t.TempDir()
 	u := &updates{T: t, dst: filepath.Join(dir, "kantel-host"), ran: filepath.Join(dir, "ran"), attested: map[string]string{}}
-	u.binary, u.says = program(version, u.ran), "Error: no matching CertificateIdentity found"
+	u.binary, u.says = program("kantel-host", version, u.ran), "Error: no matching CertificateIdentity found"
 	u.cosign = func(bundle string) error {
-		if bundle == `{"built":"by the release workflow"}` {
+		if strings.Contains(bundle, `"by the release workflow"`) {
 			return nil
 		}
 		return errors.New("exit status 1")
@@ -60,7 +65,15 @@ func newUpdates(t *testing.T, version string) *updates {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/attestation.sigstore.json" {
+			if u.released == "" {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			io.WriteString(w, u.released)
+			return
+		}
 		if sum, ok := strings.CutPrefix(r.URL.Path, "/attestations/"); ok {
+			u.asked++
 			bundles, found := u.attested[sum]
 			switch {
 			case u.status != 0:
@@ -79,14 +92,23 @@ func newUpdates(t *testing.T, version string) *updates {
 	return u
 }
 
-const (
-	good  = `{"bundle":{"built":"by the release workflow"}}`
-	other = `{"bundle":{"built":"by someone else"}}`
-)
+const other = `{"bundle":{"built":"by someone else"}}`
+
+// bundle is the release workflow's attestation of the binary, under the names given, and of another file.
+func (u *updates) bundle(names ...string) string {
+	statement := `{"subject":[{"name":"install.sh","digest":{"sha256":"` + sumOf("install.sh") + `"}}`
+	for _, name := range names {
+		statement += `,{"name":"` + name + `","digest":{"sha256":"` + sumOf(u.binary) + `"}}`
+	}
+	return `{"built":"by the release workflow","dsseEnvelope":{"payload":"` + base64.StdEncoding.EncodeToString([]byte(statement+"]}")) + `"}}`
+}
+
+// attest has GitHub answer with the release workflow's attestation of the binary as this machine's kantel-host.
+func (u *updates) attest() { u.attested[sumOf(u.binary)] = `{"bundle":` + u.bundle(hostAsset()) + `}` }
 
 func (u *updates) updater() binaryUpdater {
 	p := provenance{
-		cosign: "/opt/cosign", attestations: u.url + "/attestations/",
+		asset: hostAsset(), cosign: "/opt/cosign", attestations: u.url + "/attestations/",
 		fetch: func(context.Context, string) error { return u.fetchErr },
 		run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			u.args = args
@@ -126,7 +148,8 @@ func (u *updates) refused(err error, why string) {
 func TestUpdateInstallsWhatTheReleaseWorkflowBuilt(t *testing.T) {
 	u := newUpdates(t, "0.18.0")
 	// A release that was run again has two.
-	u.attested[sumOf(u.binary)] = other + "," + good
+	u.attest()
+	u.attested[sumOf(u.binary)] = other + "," + u.attested[sumOf(u.binary)]
 	if err := u.updater().install(context.Background(), u.url+"/bin", "", "v0.18.0"); err != nil {
 		t.Fatal(err)
 	}
@@ -155,10 +178,11 @@ func TestUpdateRefusesWhatItCantShowTheReleaseWorkflowBuilt(t *testing.T) {
 	}{
 		"no attestation":        {func(*updates) {}, "GitHub has no attestation"},
 		"attested by another":   {func(u *updates) { u.attested[sumOf(u.binary)] = other }, "doesn't show that Kantel's release workflow built it"},
+		"the user CLI's":        {func(u *updates) { u.released = u.bundle("kantel-linux-" + archName()) }, "GitHub has no attestation"},
 		"an attestation of nil": {func(u *updates) { u.attested[sumOf(u.binary)] = `{"bundle":null}` }, "GitHub has no attestation"},
 		"asked too often":       {func(u *updates) { u.status = 403 }, "try again in an hour"},
 		"GitHub is down":        {func(u *updates) { u.status = 502 }, "502"},
-		"no cosign":             {func(u *updates) { u.attested[sumOf(u.binary)] = good; u.fetchErr = errors.New("offline") }, "fetching cosign: offline"},
+		"no cosign":             {func(u *updates) { u.attest(); u.fetchErr = errors.New("offline") }, "fetching cosign: offline"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := newUpdates(t, "0.18.0")
@@ -166,6 +190,43 @@ func TestUpdateRefusesWhatItCantShowTheReleaseWorkflowBuilt(t *testing.T) {
 			// The control plane vouches for the digest, which says nothing about who built it.
 			u.refused(u.ask("0.18.0"), c.why)
 		})
+	}
+}
+
+// The workflow attests every file of a release at once: another of them, genuine and of the right version, isn't this
+// machine's kantel-host.
+func TestUpdateRefusesAnotherOfTheReleasesFiles(t *testing.T) {
+	for _, name := range []string{"kantel-linux-" + archName(), "kantel-host-linux-other"} {
+		u := newUpdates(t, "0.18.0")
+		u.attested[sumOf(u.binary)] = `{"bundle":` + u.bundle(name) + `}`
+		u.refused(u.ask("0.18.0"), `Kantel released it as "`+name+`", not `+hostAsset())
+		// The same bytes under both names are the host's too.
+		u.attested[sumOf(u.binary)] = `{"bundle":` + u.bundle(name, hostAsset()) + `}`
+		if err := u.updater().install(context.Background(), u.url+"/bin", "", "0.18.0"); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The release's own copy of the attestation is enough, so GitHub's API, which answers an address only so many an hour,
+// is asked only without one that shows it.
+func TestUpdateReadsTheAttestationBesideTheBinaryFirst(t *testing.T) {
+	u := newUpdates(t, "0.18.0")
+	u.status = http.StatusForbidden
+	u.released = u.bundle(hostAsset())
+	if err := u.updater().install(context.Background(), u.url+"/bin", "", "0.18.0"); err != nil {
+		t.Fatal(err)
+	}
+	if u.asked != 0 {
+		t.Errorf("GitHub's API was asked %d times", u.asked)
+	}
+	for name, released := range map[string]string{"none": "", "someone else's": `{"built":"by someone else"}`, "not one": "<html>"} {
+		u := newUpdates(t, "0.18.0")
+		u.released = released
+		u.attest()
+		if err := u.updater().install(context.Background(), u.url+"/bin", "", "0.18.0"); err != nil || u.asked != 1 {
+			t.Errorf("%s: err = %v, GitHub's API asked %d times", name, err, u.asked)
+		}
 	}
 }
 
@@ -184,9 +245,22 @@ func TestUpdateSaysHowToGoOnOnlyWhenItCouldntCheck(t *testing.T) {
 
 func TestUpdateRefusesAnotherVersion(t *testing.T) {
 	u := newUpdates(t, "0.9.0")
-	u.attested[sumOf(u.binary)] = good
+	u.attest()
 	err := u.ask("0.18.0")
 	if err == nil || !strings.Contains(err.Error(), "it is kantel-host 0.9.0, not 0.18.0") {
+		t.Errorf("err = %v", err)
+	}
+	if raw, _ := os.ReadFile(u.dst); string(raw) != "installed" {
+		t.Error("the installed binary was replaced")
+	}
+}
+
+// Unchecked, it is still kantel-host or it isn't installed.
+func TestUpdateUnverifiedRefusesAnotherProgram(t *testing.T) {
+	u := newUpdates(t, "0.18.0")
+	u.binary = program("kantel", "0.18.0", u.ran)
+	updater := binaryUpdater{dst: u.dst}
+	if err := updater.install(context.Background(), u.url+"/bin", "", "0.18.0"); err == nil || !strings.Contains(err.Error(), "it isn't kantel-host") {
 		t.Errorf("err = %v", err)
 	}
 	if raw, _ := os.ReadFile(u.dst); string(raw) != "installed" {
@@ -220,7 +294,8 @@ func TestVerifyAPublishedRelease(t *testing.T) {
 	if cosign == "" {
 		cosign = filepath.Join(dir, "cosign")
 	}
-	u := binaryUpdater{dst: filepath.Join(dir, "kantel-host"), verify: newProvenance(cosign).verify}
+	p := newProvenance(cosign)
+	u := binaryUpdater{dst: filepath.Join(dir, "kantel-host"), verify: p.verify}
 	url := releaseBase("0.17.1") + "/kantel-host-linux-" + images.Arch()
 	if err := u.install(ctx, url, "", "0.17.1"); err != nil {
 		t.Fatal(err)
@@ -229,16 +304,41 @@ func TestVerifyAPublishedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Beside it are the user CLI and the other architecture's: genuine, of the same version, and not it.
+	otherArch := map[string]string{"amd64": "arm64", "arm64": "amd64"}[images.Arch()]
+	for _, name := range []string{"kantel-linux-" + images.Arch(), "kantel-host-linux-" + otherArch} {
+		if err := u.install(ctx, releaseBase("0.17.1")+"/"+name, "", "0.17.1"); err == nil || !strings.Contains(err.Error(), "released it as \""+name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The same attestation published beside the binary does without GitHub's API.
+	bundles, err := p.bundles(ctx, sumOf(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/"+attestationAsset {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Write(bundles[0])
+	}))
+	defer mirror.Close()
+	alone := p
+	alone.attestations = mirror.URL + "/attestations/"
+	if err := alone.verify(ctx, mirror.URL+"/"+hostAsset(), u.dst, sumOf(string(raw))); err != nil {
+		t.Errorf("with the attestation beside it: %v", err)
+	}
 	// Its attestation doesn't cover a changed copy, even when asked for by the real one's digest.
 	changed := filepath.Join(dir, "changed")
 	if err := os.WriteFile(changed, append(slices.Clone(raw), 'x'), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.verify(ctx, changed, sumOf(string(raw))); err == nil || !strings.Contains(err.Error(), "doesn't show") {
+	if err := u.verify(ctx, url, changed, sumOf(string(raw))); err == nil || !strings.Contains(err.Error(), "doesn't show") {
 		t.Errorf("a changed binary: %v", err)
 	}
 	// What someone else built has none.
-	if err := u.verify(ctx, changed, sumOf(string(raw)+"x")); err == nil || !strings.Contains(err.Error(), "no attestation") {
+	if err := u.verify(ctx, url, changed, sumOf(string(raw)+"x")); err == nil || !strings.Contains(err.Error(), "no attestation") {
 		t.Errorf("another binary: %v", err)
 	}
 }

@@ -971,6 +971,18 @@ export interface HostCapacity {
 	 * (`Host.mesh`). Absent from a host without the feature, or whose mesh is down (its pool's sync off).
 	 */
 	readonly mesh?: HostMeshHealth;
+	/**
+	 * How the last kantel-host update asked of it failed, until another begins: checking one can take longer than
+	 * `host.update` is waited for. Absent when none has failed since kantel-host started, and from an older host.
+	 */
+	readonly updateFailed?: HostUpdateFailure;
+}
+
+/** A kantel-host update that didn't happen: the version asked for, why, and when (Unix ms, by the host's clock). */
+export interface HostUpdateFailure {
+	readonly version: string;
+	readonly reason: string;
+	readonly at: number;
 }
 
 /** How a host reaches its mesh peers (`MeshHealth` in proto.go): its own mesh address, and each peer. */

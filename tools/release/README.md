@@ -10,6 +10,7 @@ A Kantel release is one version of everything, on the GitHub Release `v<version>
 | `kantel-host-linux-amd64`, `kantel-host-linux-arm64`, the host agent | `apps/host` | `install.sh` downloads it |
 | `install.sh`, the host installer | `apps/host/install.sh` | the join command: `curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh \| sudo sh -s -- --url … --token kth_…` |
 | `SHA256SUMS` | | both installers check what they download against it |
+| `attestation.sigstore.json`, the build provenance attestation of every file above | the release workflow | hosts check an update with it |
 
 Both one-liners work pasted into bash, zsh and fish: the scripts run under `sh`.
 
@@ -102,8 +103,10 @@ KANTEL_RELEASE_CHECK_TOKEN=… tools/release/check-control-plane.sh 0.3.1
 ## What hosts check
 
 `kantel-host` installs an update only when the file's GitHub attestation shows that `.github/workflows/release.yml` on
-main built it (`apps/host/cmd/kantel-host/provenance.go`), whatever URL it came from. So the workflow's path, its branch
-and the attestation step are part of what hosts in the field rely on. Before renaming the workflow or releasing from
+main built it, as `kantel-host-linux-<arch>` for the host's own architecture (`apps/host/cmd/kantel-host/provenance.go`),
+whatever URL it came from. It reads `attestation.sigstore.json` from beside the binary, and asks GitHub's API when that
+isn't there or doesn't show it; hosts from before that file ask the API alone. So the workflow's path, its branch, the
+attestation step and the binaries' names are part of what hosts in the field rely on. Before renaming the workflow or releasing from
 another branch, ship a `kantel-host` that accepts the new identity too, and wait for hosts to be on it: older ones
 refuse everything after the change until someone runs `kantel-host update --unverified` or the installer on them.
 

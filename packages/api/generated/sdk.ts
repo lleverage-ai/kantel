@@ -1538,8 +1538,10 @@ export interface Host {
 	readonly latestVersion?: string;
 	/** True when it runs an older version than `latestVersion` (any other, when the deployment sets `KANTEL_HOST_VERSION`), so it can be updated. Absent otherwise. */
 	readonly updateAvailable?: boolean;
-	/** An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, or after 10 minutes, when it didn't take. */
+	/** An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, once it says it failed (`updateFailed`), or after 10 minutes, when it didn't take. */
 	readonly updating?: HostUpdate;
+	/** How its last update failed. Absent when none has since its host agent started, while another is under way, and from a host agent from before it said. */
+	readonly updateFailed?: HostUpdateFailure;
 	readonly os?: string;
 	readonly arch?: "x86_64" | "aarch64";
 	/** The sandbox types it runs. */
@@ -1771,12 +1773,22 @@ export interface HostReleaseCheck {
 /** `online`: connected and taking sandboxes. `unreachable`: its connection dropped; its sandboxes can't be reached until it is back. `draining`: connected, but takes no new sandboxes. `revoked`: its credential is revoked. */
 export type HostState = "online" | "unreachable" | "draining" | "revoked";
 
-/** An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, or after 10 minutes, when it didn't take. */
+/** An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, once it says it failed (`updateFailed`), or after 10 minutes, when it didn't take. */
 export interface HostUpdate {
 	/** The version it's moving to. */
 	readonly version: string;
 	/** Epoch milliseconds, UTC. */
 	readonly requestedAt: number;
+}
+
+/** How its last update failed. Absent when none has since its host agent started, while another is under way, and from a host agent from before it said. */
+export interface HostUpdateFailure {
+	/** The version it was to move to. */
+	readonly version: string;
+	/** Why it didn't, as the host says. */
+	readonly reason: string;
+	/** Epoch milliseconds, UTC. */
+	readonly at: number;
 }
 
 /** A host's readings as they came, for a live graph: poll with `since` set to the last point's `at` for only the newer ones. */

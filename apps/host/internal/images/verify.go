@@ -128,16 +128,21 @@ const (
 	cosignARM64SHA256 = "ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2"
 )
 
-// FetchCosign installs cosign at dst from its GitHub release, checked against the pinned digest; one that already
-// reports CosignVersion is kept.
+// FetchCosign installs cosign at dst from its GitHub release, checked against the pinned digest; one there that has it
+// already is kept, and any other goes without being run, so nothing runs it even when the download fails.
 func FetchCosign(ctx context.Context, dst string) error {
-	if out, err := exec.CommandContext(ctx, dst, "version").CombinedOutput(); err == nil && reports(string(out), CosignVersion) {
-		return nil
-	}
 	arch := Arch()
 	want := cosignAMD64SHA256
 	if arch == "arm64" {
 		want = cosignARM64SHA256
+	}
+	if sum, err := fileSHA256(dst); err == nil {
+		if sum == want {
+			return nil
+		}
+		if err := os.Remove(dst); err != nil {
+			return err
+		}
 	}
 	u := "https://github.com/sigstore/cosign/releases/download/" + CosignVersion + "/cosign-linux-" + arch
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -175,12 +180,15 @@ func FetchCosign(ctx context.Context, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
-// reports says whether a version command's output names version as a word of its own (v3.1.4, not v3.1.40).
-func reports(out, version string) bool {
-	for _, f := range strings.Fields(out) {
-		if f == version {
-			return true
-		}
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	return false
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

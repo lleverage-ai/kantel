@@ -5262,6 +5262,41 @@ describe("hosts", () => {
 		expect(back.updateAvailable).toBeUndefined();
 	});
 
+	it("ends an update once the host says it failed since it was asked for, and says why", async () => {
+		const stub = createStubBackend();
+		let updateFailed: { version: string; reason: string; at: number } | undefined;
+		const { root } = setup({
+			...stub,
+			async capabilities() {
+				const capabilities = await stub.capabilities();
+				return {
+					...capabilities,
+					hosts: (capabilities.hosts ?? []).map((host) => ({
+						...host,
+						version: "0.4.1",
+						latestVersion: "0.4.2",
+						updateAvailable: true,
+						...(updateFailed === undefined ? {} : { updateFailed }),
+					})),
+				};
+			},
+			updateHostAgent: async () => ({ version: "0.4.2" }),
+		});
+		await root.listHosts();
+		// Its last one's failure, which its next report no longer has, doesn't end this one.
+		updateFailed = { version: "0.4.2", reason: "GitHub is down", at: Date.now() - 60_000 };
+		expect((await root.getHost(STUB_HOST_ID)).updateFailed).toEqual(updateFailed);
+		await root.updateHostAgent(STUB_HOST_ID);
+		const under = await root.getHost(STUB_HOST_ID);
+		expect(under.updating?.version).toBe("0.4.2");
+		expect(under.updateFailed).toBeUndefined();
+
+		updateFailed = { version: "0.4.2", reason: "it isn't Kantel's", at: Date.now() + 1 };
+		const failed = await root.getHost(STUB_HOST_ID);
+		expect(failed.updating).toBeUndefined();
+		expect(failed.updateFailed).toEqual(updateFailed);
+	});
+
 	it("checks for host updates for the super-admin only, where the backend reads releases", async () => {
 		const stub = createStubBackend();
 		let checks = 0;

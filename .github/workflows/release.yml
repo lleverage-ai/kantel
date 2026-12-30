@@ -1,7 +1,7 @@
 name: Release
 
 # Releases Kantel, everything at one version, on a GitHub Release tagged v<version>, each file with a build
-# provenance attestation: `kantel-host` for Linux x86_64 and arm64 (apps/host), the user CLI `kantel-<os>-<arch>` and
+# provenance attestation, itself released as `attestation.sigstore.json`: `kantel-host` for Linux x86_64 and arm64 (apps/host), the user CLI `kantel-<os>-<arch>` and
 # the operator CLI `kantel-admin-<os>-<arch>` for Linux and macOS on x86_64 and arm64 (apps/cli), all static Go
 # binaries, the host installer `install.sh` (apps/host/install.sh), the CLIs' installer `install-cli.sh`
 # (apps/cli/install-cli.sh) and `SHA256SUMS`. tools/release/README.md says why, and how to check a release.
@@ -146,8 +146,16 @@ jobs:
       # Hosts install only a kantel-host attested by this workflow, by this path, on main (tools/release/README.md, "What
       # hosts check").
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
         with:
           subject-checksums: ${{ runner.temp }}/release/github/SHA256SUMS
+
+      # The attestation, one for all of them, is released beside them: hosts read it there first, as GitHub's API answers
+      # an address only so many requests an hour. It proves itself, so it isn't in SHA256SUMS.
+      - name: Release the attestation too
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$RUNNER_TEMP/release/github/attestation.sigstore.json"
 
       - name: Release
         env:

@@ -81,6 +81,7 @@ import {
 	type HostTemplateBoot,
 	type HostTemplateBuild,
 	type HostTemplateBuilt,
+	type HostUpdateFailure,
 	type HostUsageReport,
 	type HostWelcome,
 	type HostWelcomeMesh,
@@ -200,6 +201,8 @@ export interface HostView {
 	readonly latestVersion?: string;
 	/** It runs an older version than `latestVersion` (any other, when the operator set it), so it can be updated. */
 	readonly updateAvailable?: boolean;
+	/** How its last update failed (`HostUpdateFailure`), as it last said. */
+	readonly updateFailed?: HostUpdateFailure;
 	readonly os?: string;
 	readonly arch?: "x86_64" | "aarch64";
 	readonly tiers: readonly SandboxTier[];
@@ -2430,6 +2433,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			},
 			...(reported === undefined ? {} : { freeDiskGb: reported.freeDiskGiB }),
 			...(reported?.disk === undefined ? {} : { diskUsage: { ...reported.disk } }),
+			...(reported?.updateFailed === undefined ? {} : { updateFailed: { ...reported.updateFailed } }),
 			...(reported?.memory === undefined ? {} : { memory: withoutAdmission(reported.memory) }),
 			...(reported?.mesh === undefined || !hub.connected(host.id) || state === "revoked"
 				? {}

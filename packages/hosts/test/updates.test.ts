@@ -242,6 +242,26 @@ describe("updating a host", () => {
 		expect(await asked).toEqual({ version: "0.4.2" });
 	});
 
+	it("says how an update the host was still checking failed, until the host says otherwise", async () => {
+		const { service, join } = await setup({ releases: released("0.4.2") });
+		const { hostId, host } = await join("box", "0.4.1");
+		const capacity = { freeMemoryMiB: 1, freeDiskGiB: 1, running: 0, stopped: 0, load1: 0 };
+		const beat = async (updateFailed?: unknown) => {
+			host.connection.receive(
+				JSON.stringify({ type: "heartbeat", heartbeat: { capacity: { ...capacity, updateFailed } } }),
+			);
+			await tick();
+			return service.get(hostId);
+		};
+		const failed = { version: "0.4.2", reason: "it isn't Kantel's", at: 1_000 };
+		expect((await beat()).updateFailed).toBeUndefined();
+		expect((await beat(failed)).updateFailed).toEqual(failed);
+		expect((await beat({ ...failed, reason: "x".repeat(5_000) })).updateFailed?.reason).toHaveLength(2_000);
+		// One that isn't shaped as a failure says nothing, and the rest of the report still stands.
+		expect(await beat({ version: 4 })).toMatchObject({ freeDiskGb: 1 });
+		expect((await beat({ version: 4 })).updateFailed).toBeUndefined();
+	});
+
 	it("passes on the host's refusal", async () => {
 		const { service, join } = await setup({ releases: released("0.4.2") });
 		const { hostId, host } = await join("box", "0.4.1");

@@ -875,6 +875,16 @@ type Capacity struct {
 	Memory *MemoryReport `json:"memory,omitempty"`
 	// Mesh is how the host reaches its mesh peers (FeatureMesh), while its mesh device is up.
 	Mesh *MeshHealth `json:"mesh,omitempty"`
+	// UpdateFailed is how the last kantel-host update Kantel asked for failed, until another begins: a check can take
+	// longer than Kantel waits for host.update's answer. Absent when none has failed since kantel-host started.
+	UpdateFailed *UpdateFailure `json:"updateFailed,omitempty"`
+}
+
+// UpdateFailure is a kantel-host update that didn't happen: the version asked for, why, and when (Unix milliseconds).
+type UpdateFailure struct {
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
+	At      int64  `json:"at"`
 }
 
 // MemoryModeReserved and MemoryModeUsed are MemoryReport.Mode: the host admits sandboxes by the memory they were

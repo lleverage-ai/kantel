@@ -393,7 +393,7 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 	case "mesh.peers":
 		// The pool's hosts now: the mesh's peers made to match.
 		if s.host.mesh != nil {
-			s.host.mesh.SetPeers(m.Peers)
+			s.host.meshChanges.setPeers(func() { s.host.mesh.SetPeers(m.Peers) })
 		}
 	case "usage.ack":
 		// Kantel has taken the usage ticks up to this one: the backlog lets them go.
@@ -408,37 +408,48 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 	}
 }
 
+// applyWelcome takes what a welcome says, on the link's reader: all of it is in place before the next message, but for
+// what takes a while, the network's changes (meshChanges) and updates, which go on behind it.
 func (h *Host) applyWelcome(ctx context.Context, w *proto.Welcome, update Updater) {
 	if h.signing != nil {
 		h.signing.Store().InvalidateAll()
 	}
 	h.followImages(ctx, w.Images)
-	// The mesh and the peer sync server follow one welcome at a time: the server listens where the mesh is now.
-	h.welcomeMu.Lock()
+	h.keepIdentity(w)
 	if h.mesh != nil {
-		// Up with the welcome's mesh, or down without one (the host's pool has sync off).
-		if err := h.mesh.Apply(w.Mesh); err != nil {
-			h.log.Error("the mesh couldn't be brought up", "error", err)
-		}
+		h.meshChanges.setWelcome(func() {
+			// Up with the welcome's mesh, or down without one (the host's pool has sync off).
+			if err := h.mesh.Apply(w.Mesh); err != nil {
+				h.log.Error("the mesh couldn't be brought up", "error", err)
+			}
+			h.followPeerSync()
+		})
 	}
-	h.followPeerSync(w)
-	h.welcomeMu.Unlock()
 	if update != nil && h.cfg.autoUpdate() && w.DesiredVersion != "" && w.DesiredVersion != h.version && w.UpdateURL != "" {
 		h.log.Info("updating", "from", h.version, "to", w.DesiredVersion)
 		go func() {
-			if err := h.gatewayUpdate(ctx, proto.UpdateParams{Version: w.DesiredVersion, URL: w.UpdateURL}, update); err != nil {
-				h.log.Error("update failed", "error", err)
-			}
+			_ = h.gatewayUpdate(ctx, proto.UpdateParams{Version: w.DesiredVersion, URL: w.UpdateURL}, update)
 		}()
 	}
 }
 
 // gatewayUpdate runs an update the gateway asked for (a welcome's version, or host.update), one at a time: each one
-// downloads to, probes and renames the same staging file, so two at once could install bytes neither checked.
+// downloads to, probes and renames the same staging file, so two at once could install bytes neither checked. How one
+// failed goes out with the host's capacity, since the call that asked may have stopped waiting for it.
 func (h *Host) gatewayUpdate(ctx context.Context, p proto.UpdateParams, update Updater) error {
 	h.updating.Lock()
 	defer h.updating.Unlock()
-	return update(ctx, p)
+	h.updateFailed.Store(nil)
+	err := update(ctx, p)
+	if err != nil {
+		h.log.Error("update failed", "to", p.Version, "error", err)
+		reason := err.Error()
+		if ctx.Err() != nil {
+			reason = "the host's connection to Kantel ended before it was done"
+		}
+		h.updateFailed.Store(&proto.UpdateFailure{Version: p.Version, Reason: reason, At: time.Now().UnixMilli()})
+	}
+	return err
 }
 
 func toError(err error) *proto.Error {
