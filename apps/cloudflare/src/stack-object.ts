@@ -19,6 +19,7 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import { withKantelEnv } from "@kantel/contracts/env";
+import type { SqlDriver } from "@kantel/sql";
 import { d1Driver } from "@kantel/sql/sqlite";
 import { objectSqlDriver } from "./audit-outbox.ts";
 import {
@@ -32,6 +33,7 @@ import {
 import type { GatewayVars } from "./config.ts";
 import { gatewayConfig } from "./config.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
+import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
 import type { PlacementVars } from "./route.ts";
 import type { SignUpRecord } from "./sign-up.ts";
@@ -89,6 +91,9 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
 	readonly #storageReporter = createStorageReporter(this.ctx.storage);
 
+	/** Builds the compute store's missing indexes, one at a time (`index-builds.ts`). */
+	readonly #indexBuilder = createIndexBuilder(this.ctx.storage, this.#ownSql());
+
 	/** How the stack is built beyond its config and storage; the dev entry point adds a mock Access issuer. */
 	protected stackOptions(): Omit<StackOptions, "config" | "storage"> {
 		const binding = this.env.SIGN_IN_MAIL;
@@ -118,14 +123,20 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		};
 	}
 
-	/** The stack's storage over this object's bindings and its own SQLite. */
-	protected stackStorage(): StackStorage {
+	/** This object's own SQLite. */
+	#ownSql(): SqlDriver {
 		const storage = this.ctx.storage;
-		const own = objectSqlDriver(
+		return objectSqlDriver(
 			storage.sql,
 			(work) => storage.transactionSync(work),
 			() => storage.sync(),
 		);
+	}
+
+	/** The stack's storage over this object's bindings and its own SQLite. */
+	protected stackStorage(): StackStorage {
+		const storage = this.ctx.storage;
+		const own = this.#ownSql();
 		return {
 			sql: d1Driver(this.env.DB),
 			// Audit events queue in this object's SQLite and drain to D1 after the answer (src/audit-outbox.ts).
@@ -154,7 +165,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 
 	/**
 	 * Runs the compute sweep (stopping overdue sandboxes and draining webhooks), carries on account deletions whose pass
-	 * is due, and runs the GitHub runner broker's pass, then arms the alarm for whichever is next: they go on even across
+	 * is due, runs the GitHub runner broker's pass, reports the storage and builds a missing index, then arms the alarm for whichever is next: they go on even across
 	 * eviction or when no request comes. (An alarm an older version armed, for a session's wake or a schedule, finds
 	 * nothing due and isn't armed again.)
 	 */
@@ -170,7 +181,8 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 			console.error("kantel: the GitHub runner pass failed", error);
 			return Date.now() + 60_000;
 		});
-		const next = [swept, deletion, runners, this.#storageReporter.report()].filter((at) => at !== undefined);
+		const reported = this.#storageReporter.report();
+		const next = [swept, deletion, runners, reported, await this.#indexBuilder.pass()].filter((at) => at !== undefined);
 		await this.wakeAt(Math.min(...next));
 	}
 
