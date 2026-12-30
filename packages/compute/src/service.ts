@@ -102,6 +102,7 @@ import {
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
+import { MAX_OUTPUT_CHARS, noted, outputCut, recordOutput } from "./command-output.ts";
 import {
 	createDiskHolders,
 	type DiskLocateRequest,
@@ -1023,8 +1024,6 @@ export const DEVICE_LOGIN_KEY_DAYS = 90;
 export const MAX_PENDING_DEVICE_LOGINS = 1000;
 
 export const MAX_FILE_BYTES = 1024 * 1024;
-/** The most output a command keeps per stream. */
-export const MAX_OUTPUT_CHARS = 1024 * 1024;
 /** A command's default time limit. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 /** How long after its start a detached command its backend doesn't know is taken as lost, not as not yet started. */
@@ -1988,41 +1987,21 @@ function decodeUtf8(bytes: Uint8Array, path: string): string {
 }
 
 /**
- * A part of a command's stream as its record holds it (`stdout` or `stderr`): its first `MAX_OUTPUT_CHARS`. Cut when the
- * record is and this stream filled it.
+ * A part of a command's stream as its record holds it (`stdout` or `stderr`): as much of its start as a record keeps
+ * (`keptOutput`), and what followed it when Kantel ended the command.
  */
 function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", range: FileRange): CommandOutputPart {
 	const text = command[stream];
 	const bytes = new TextEncoder().encode(text);
 	const offset = Math.min(range.offset, bytes.byteLength);
+	const truncated = outputCut(command, stream);
 	return {
 		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
 		offset,
 		size: bytes.byteLength,
 		ended: command.state !== "running",
-		// A record cut at its cap: this stream filled it (within a character), the other may not have.
-		truncated: command.truncated && (text.length >= MAX_OUTPUT_CHARS || bytes.byteLength > MAX_OUTPUT_CHARS - 4),
-		limit: MAX_OUTPUT_CHARS,
-	};
-}
-
-const truncate = (text: string): { text: string; truncated: boolean } =>
-	text.length > MAX_OUTPUT_CHARS
-		? { text: text.slice(0, MAX_OUTPUT_CHARS), truncated: true }
-		: { text, truncated: false };
-
-/**
- * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
- * recorded (its backend keeps the start of each stream), and is kept to the cap. Any other is an end Kantel made up,
- * such as its result lost, which says why: what was recorded is kept whole, and the reason follows it, past the cap if
- * it must be, so it is never cut off and an attach that has shown what was recorded shows it next.
- */
-function endStream(recorded: string, final: string): { text: string; truncated: boolean } {
-	if (final.startsWith(recorded)) return truncate(final);
-	if (final === "") return { text: recorded, truncated: false };
-	return {
-		text: recorded === "" || recorded.endsWith("\n") ? recorded + final : `${recorded}\n${final}`,
-		truncated: false,
+		truncated,
+		limit: truncated ? Math.min(MAX_OUTPUT_CHARS, bytes.byteLength) : MAX_OUTPUT_CHARS,
 	};
 }
 
@@ -7077,20 +7056,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const at = now();
 		const ended = await settleCommand(commandId, (latest) => {
 			if (!owner && heldForRerun(latest, result, at)) return undefined;
-			const stdout = endStream(latest.stdout, result.stdout);
-			const stderr = endStream(latest.stderr, result.stderr);
 			return {
 				...latest,
 				state: result.timedOut ? "timed_out" : "exited",
 				exitCode: result.exitCode,
-				stdout: stdout.text,
-				stderr: stderr.text,
-				// One whose recorded output was cut, and that kept it, still has it cut.
-				truncated:
-					stdout.truncated ||
-					stderr.truncated ||
-					result.truncated === true ||
-					(latest.truncated && !(result.stdout.startsWith(latest.stdout) && result.stderr.startsWith(latest.stderr))),
+				...recordOutput(latest, result, "end"),
 				endedAt: at,
 				durationMs: at - latest.startedAt,
 				...(result.needsMicrovm === undefined
@@ -7216,18 +7186,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * (its backend keeps the start of each stream, so it only grows).
 	 */
 	async function recordProgress(commandId: string, progress: CommandProgress): Promise<StoredCommand | undefined> {
-		const stdout = truncate(progress.stdout);
-		const stderr = truncate(progress.stderr);
 		return store.commands
 			.update(commandId, (latest) => {
 				if (latest.state !== "running") return undefined;
-				if (stdout.text.length <= latest.stdout.length && stderr.text.length <= latest.stderr.length) return undefined;
-				return {
-					...latest,
-					stdout: stdout.text.length > latest.stdout.length ? stdout.text : latest.stdout,
-					stderr: stderr.text.length > latest.stderr.length ? stderr.text : latest.stderr,
-					truncated: latest.truncated || stdout.truncated || stderr.truncated || progress.truncated === true,
-				};
+				const output = recordOutput(latest, progress, "running");
+				// Nothing new of it: most of a full command's readings.
+				const same =
+					output.stdout === latest.stdout &&
+					output.stderr === latest.stderr &&
+					output.truncated === latest.truncated &&
+					(["stdout", "stderr"] as const).every(
+						(stream) => output.cut?.[stream]?.cut === (latest.cut?.[stream]?.cut ?? false),
+					);
+				return same ? undefined : { ...latest, ...output };
 			})
 			.then(async (written) => written ?? (await store.commands.get(commandId)));
 	}
@@ -7317,11 +7288,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Only while it is still pending: once another attempt has delivered it, a late failure changes nothing.
 		const written = await store.commands.update(command.id, (latest) => {
 			if (latest.state !== "killed" || latest.killPending !== true) return undefined;
-			const stderr =
-				note === undefined || latest.stderr.includes(note) ? latest.stderr : truncate(`${latest.stderr}${note}`).text;
-			if (!final) return { ...latest, stderr, killPending: true };
-			const { killPending: _, ...done } = latest;
-			return { ...done, stderr };
+			const next = note === undefined || latest.stderr.includes(note) ? latest : { ...latest, ...noted(latest, note) };
+			if (!final) return { ...next, killPending: true };
+			const { killPending: _, ...done } = next;
+			return done;
 		});
 		return written ?? (await store.commands.get(command.id)) ?? command;
 	}
@@ -7395,12 +7365,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			runningCommands.delete(command.id);
 		}
 	}
-
-	/** A command's stderr with `note` added, cut to what a command keeps. */
-	const noted = (command: StoredCommand, note: string): Pick<StoredCommand, "stderr" | "truncated"> => {
-		const stderr = truncate(`${command.stderr}${note}`);
-		return { stderr: stderr.text, truncated: command.truncated || stderr.truncated };
-	};
 
 	/**
 	 * What a running command's failure adds when its sandbox was being moved, from its stop on (`moving.phase` past

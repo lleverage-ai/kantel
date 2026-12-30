@@ -671,6 +671,13 @@ export type StoredCommand = computeSchema.Command & {
 	 * it reaches its run again (`killCommand`), which itself starts only while this one still runs.
 	 */
 	readonly rerunStarting?: string;
+	/**
+	 * Whether some of each stream was left out as it was recorded (`command-output.ts`), and how long what is kept was
+	 * then: `truncated` says only that one was. A gateway from before this leaves it as it is while the stream grows.
+	 */
+	readonly cut?: {
+		readonly [stream in "stdout" | "stderr"]?: { readonly length: number; readonly cut: boolean };
+	};
 };
 
 /**
