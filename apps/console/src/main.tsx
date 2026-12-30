@@ -1,8 +1,19 @@
 // First: settings this browser stored under harbour.* keys before the rename move to kantel.*.
 import "./legacy-storage.ts";
 import type { ThemePreference } from "@kantel/contracts";
-import { Button, Notice, reloadForNewBuild, SignInScreen, Spinner, themeController } from "@kantel/ui";
-import { type ReactNode, StrictMode, useCallback, useEffect, useState } from "react";
+import {
+	Button,
+	handleVitePreloadError,
+	isChunkLoadError,
+	Notice,
+	preloadComputePath,
+	reloadForNewBuild,
+	type SignInScreenProps,
+	Spinner,
+	themeController,
+	trackDemandedLoad,
+} from "@kantel/ui";
+import { type ComponentType, type ReactNode, StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
 	browserLanding,
@@ -13,11 +24,62 @@ import {
 	storageChoice,
 	storageTokens,
 } from "./api/identity.ts";
-import { ComputeApp, joinLink, legacyComputePath } from "./compute/compute-app.tsx";
+import { COMPUTE_BASE, ComputeApp, joinLink, legacyComputePath } from "./compute/compute-app.tsx";
 import { SOURCE_KEY } from "./compute/tab-query.ts";
 import { orderedSaves, syncTheme } from "./state/theme-sync.ts";
 import { BOOT } from "./ui/shell-styles.ts";
 import "./ui/styles.css";
+
+type SignInScreenComponent = ComponentType<SignInScreenProps>;
+let cachedSignInScreen: SignInScreenComponent | undefined;
+
+function SignInScreenLoader(props: SignInScreenProps) {
+	const [Screen, setScreen] = useState<SignInScreenComponent | undefined>(() => cachedSignInScreen);
+	const [error, setError] = useState<unknown>();
+	const [attempt, setAttempt] = useState(0);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally retries a fresh import after failure.
+	useEffect(() => {
+		if (cachedSignInScreen !== undefined) {
+			setScreen(() => cachedSignInScreen);
+			setError(undefined);
+			return;
+		}
+		let live = true;
+		setError(undefined);
+		void trackDemandedLoad(import("@kantel/ui/sign-in")).then(
+			(mod) => {
+				cachedSignInScreen = mod.SignInScreen;
+				if (live) setScreen(() => mod.SignInScreen);
+			},
+			(caught: unknown) => {
+				if (isChunkLoadError(caught)) reloadForNewBuild();
+				if (live) setError(caught);
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [attempt]);
+
+	if (Screen !== undefined) return <Screen {...props} />;
+	if (error !== undefined) {
+		return (
+			<Notice
+				level="error"
+				action={
+					<Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
+						Try again
+					</Button>
+				}
+			>
+				Kantel couldn't load the sign-in screen.{" "}
+				{error instanceof Error && error.message !== "" ? error.message : "Try again in a moment."}
+			</Notice>
+		);
+	}
+	return <Ground />;
+}
 
 // The console is the compute console (compute/compute-app.tsx): sandboxes, snapshots, keys, the egress proxy,
 // webhooks, OpenTelemetry, organisations and, for a super-admin, hosts, on the gateway's compute API under /v1.
@@ -42,6 +104,10 @@ if (moved !== undefined) history.replaceState(null, "", `${moved}${location.sear
 
 // An invite email's link (`/organisation#join=kji_…`): its code waits, through a sign-in if need be, for Join.
 if (joinLink.take(location.hash)) history.replaceState(null, "", `${location.pathname}${location.search}`);
+
+// Start loading the initial page's chunk in parallel with boot so opening Sandboxes (or any deep link) doesn't wait
+// for `/v1/me` and `/v1/whoami` before fetching its page code.
+preloadComputePath(location.pathname, COMPUTE_BASE);
 
 const params = new URLSearchParams(location.search);
 const asked = params.get("source");
@@ -144,7 +210,7 @@ function ApiConsole({ first }: { first: Promise<Boot> }) {
 	if (state.kind === "sign-in") {
 		return (
 			<div className={BOOT}>
-				<SignInScreen
+				<SignInScreenLoader
 					api={state.api}
 					onSignedIn={reboot}
 					providers={state.providers}
@@ -203,11 +269,11 @@ function SignedIn({ state, children }: { state: SignedInBoot; children: ReactNod
 	return children;
 }
 
-// A page's code that loads on demand failed to load: a deploy since this tab opened replaced it, or the Access sign-in
-// expired. Vite reports it here; reloading once picks up the new build or signs in again (`reloadForNewBuild`). The
-// import still fails as it would have (no `preventDefault`), so its caller shows its error until the page goes.
+// A demanded page or boot chunk failed to load: a deploy since this tab opened replaced it, or the Access sign-in
+// expired. Vite reports it here; reloading once picks up the new build or signs in again (`handleVitePreloadError`),
+// while purely speculative background preloads (hover, focus, touch, idle) never reload the active page.
 window.addEventListener("vite:preloadError", () => {
-	reloadForNewBuild();
+	handleVitePreloadError();
 });
 
 createRoot(document.getElementById("root")!).render(
