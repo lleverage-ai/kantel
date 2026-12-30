@@ -16,6 +16,7 @@
  *
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
+import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
@@ -42,8 +43,11 @@ import {
 	type StoredTemplate,
 	type StoredTemplateVersion,
 	type StoredUsageClaim,
+	SWEEP_SANDBOX_STATES,
+	type SweepSandboxSummary,
 	stickyDiskNameId,
 	stickyRunNoted,
+	sweepSummaryOf,
 	type TemplateWrites,
 	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
@@ -172,6 +176,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 			? []
 			: [
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
+					// A covering partial index for the sweep's single read of live sandboxes: only the states the sweep checks,
+					// ordered by `seq`, projecting its scalar fields so the sweep never reads overflow pages or parses `samples`.
+					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (kind, seq, id, json_extract(data, '$.state'), json_extract(data, '$.type'), json_extract(data, '$.hostId'), json_extract(data, '$.latestSnapshotId'), json_extract(data, '$.stopsAt'), json_extract(data, '$.stopFor'), json_extract(data, '$.stopClaimedAt'), json_extract(data, '$.idleStopMinutes'), json_extract(data, '$.lastActiveAt'), json_extract(data, '$.startedAt'), json_extract(data, '$.egressRevision'), json_extract(data, '$.egressApplied'), json_extract(data, '$.signingFloor'), json_extract(data, '$.signingApplied'), json_extract(data, '$.signingAppliedState'), json_extract(data, '$.environmentId'), json_extract(data, '$.environmentIds'), json_extract(data, '$.memoryDropped.at'), json_extract(data, '$.moving.heartbeatAt'), json_extract(data, '$.upgrading.heartbeatAt'), json_extract(data, '$.booting.heartbeatAt'), json_extract(data, '$.recreating.heartbeatAt'), json_extract(data, '$.deleteOwed.at'), json_extract(data, '$.deleteOwed.claimedAt'), json_extract(data, '$.losing') IS NOT NULL, json_extract(data, '$.lostEvent') IS NOT NULL) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.source.snapshotId'), json_extract(data, '$.upgradedFrom.snapshotId')) WHERE kind = 'sandboxes' AND (json_extract(data, '$.source.snapshotId') IS NOT NULL OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)",
@@ -1027,6 +1034,69 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
+	const sandboxesForSweepSql = postgres
+		? `SELECT id,
+				(data::jsonb ->> 'state') AS state,
+				(data::jsonb ->> 'type') AS type,
+				(data::jsonb ->> 'hostId') AS host_id,
+				(data::jsonb ->> 'latestSnapshotId') AS latest_snapshot_id,
+				(data::jsonb ->> 'stopsAt') AS stops_at,
+				(data::jsonb ->> 'stopFor') AS stop_for,
+				(data::jsonb ->> 'stopClaimedAt') AS stop_claimed_at,
+				(data::jsonb ->> 'idleStopMinutes') AS idle_stop_minutes,
+				(data::jsonb ->> 'lastActiveAt') AS last_active_at,
+				(data::jsonb ->> 'startedAt') AS started_at,
+				(data::jsonb ->> 'egressRevision') AS egress_revision,
+				(data::jsonb ->> 'egressApplied') AS egress_applied,
+				(data::jsonb ->> 'signingFloor') AS signing_floor,
+				(data::jsonb ->> 'signingApplied') AS signing_applied,
+				(data::jsonb ->> 'signingAppliedState') AS signing_applied_state,
+				(data::jsonb ->> 'environmentId') AS environment_id,
+				(data::jsonb ->> 'environmentIds') AS environment_ids,
+				(data::jsonb -> 'memoryDropped' ->> 'at') AS memory_dropped_at,
+				(data::jsonb -> 'moving' ->> 'heartbeatAt') AS moving_heartbeat_at,
+				(data::jsonb -> 'upgrading' ->> 'heartbeatAt') AS upgrading_heartbeat_at,
+				(data::jsonb -> 'booting' ->> 'heartbeatAt') AS booting_heartbeat_at,
+				(data::jsonb -> 'recreating' ->> 'heartbeatAt') AS recreating_heartbeat_at,
+				(data::jsonb -> 'deleteOwed' ->> 'at') AS delete_owed_at,
+				(data::jsonb -> 'deleteOwed' ->> 'claimedAt') AS delete_owed_claimed_at,
+				((data::jsonb -> 'losing') IS NOT NULL) AS has_losing,
+				((data::jsonb -> 'lostEvent') IS NOT NULL) AS has_lost_event
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (data::jsonb ->> 'state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
+			ORDER BY seq`
+		: `SELECT id,
+				json_extract(data, '$.state') AS state,
+				json_extract(data, '$.type') AS type,
+				json_extract(data, '$.hostId') AS host_id,
+				json_extract(data, '$.latestSnapshotId') AS latest_snapshot_id,
+				json_extract(data, '$.stopsAt') AS stops_at,
+				json_extract(data, '$.stopFor') AS stop_for,
+				json_extract(data, '$.stopClaimedAt') AS stop_claimed_at,
+				json_extract(data, '$.idleStopMinutes') AS idle_stop_minutes,
+				json_extract(data, '$.lastActiveAt') AS last_active_at,
+				json_extract(data, '$.startedAt') AS started_at,
+				json_extract(data, '$.egressRevision') AS egress_revision,
+				json_extract(data, '$.egressApplied') AS egress_applied,
+				json_extract(data, '$.signingFloor') AS signing_floor,
+				json_extract(data, '$.signingApplied') AS signing_applied,
+				json_extract(data, '$.signingAppliedState') AS signing_applied_state,
+				json_extract(data, '$.environmentId') AS environment_id,
+				json_extract(data, '$.environmentIds') AS environment_ids,
+				json_extract(data, '$.memoryDropped.at') AS memory_dropped_at,
+				json_extract(data, '$.moving.heartbeatAt') AS moving_heartbeat_at,
+				json_extract(data, '$.upgrading.heartbeatAt') AS upgrading_heartbeat_at,
+				json_extract(data, '$.booting.heartbeatAt') AS booting_heartbeat_at,
+				json_extract(data, '$.recreating.heartbeatAt') AS recreating_heartbeat_at,
+				json_extract(data, '$.deleteOwed.at') AS delete_owed_at,
+				json_extract(data, '$.deleteOwed.claimedAt') AS delete_owed_claimed_at,
+				(json_extract(data, '$.losing') IS NOT NULL) AS has_losing,
+				(json_extract(data, '$.lostEvent') IS NOT NULL) AS has_lost_event
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
+			ORDER BY seq`;
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -1123,6 +1193,85 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		fileUrls: sqlCollection(driver, "fileUrls"),
 		settings: sqlCollection(driver, "settings"),
 		usageClaims,
+		async listSandboxesForSweep() {
+			const optString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+			const optNumber = (value: unknown): number | undefined => {
+				if (value === null || value === undefined) return undefined;
+				const parsed = typeof value === "number" ? value : Number(value);
+				return Number.isFinite(parsed) ? parsed : undefined;
+			};
+			const optStringArray = (value: unknown): string[] | undefined => {
+				if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+				if (typeof value !== "string") return undefined;
+				try {
+					const parsed: unknown = JSON.parse(value);
+					return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : undefined;
+				} catch {
+					return undefined;
+				}
+			};
+			const flag = (value: unknown): boolean => value === true || value === 1 || value === "1";
+			try {
+				const rows = await driver.query(sandboxesForSweepSql);
+				return rows.map((row): SweepSandboxSummary => {
+					const hostId = optString(row.host_id);
+					const latestSnapshotId = optString(row.latest_snapshot_id);
+					const stopsAt = optNumber(row.stops_at);
+					const stopFor = optString(row.stop_for);
+					const stopClaimedAt = optNumber(row.stop_claimed_at);
+					const idleStopMinutes = optNumber(row.idle_stop_minutes);
+					const lastActiveAt = optNumber(row.last_active_at);
+					const startedAt = optNumber(row.started_at);
+					const egressRevision = optNumber(row.egress_revision);
+					const egressApplied = optNumber(row.egress_applied);
+					const signingFloor = optNumber(row.signing_floor);
+					const signingApplied = optNumber(row.signing_applied);
+					const signingAppliedState = optString(row.signing_applied_state);
+					const environmentId = optString(row.environment_id);
+					const environmentIds = optStringArray(row.environment_ids);
+					const memoryDroppedAt = optNumber(row.memory_dropped_at);
+					const movingHeartbeatAt = optNumber(row.moving_heartbeat_at);
+					const upgradingHeartbeatAt = optNumber(row.upgrading_heartbeat_at);
+					const bootingHeartbeatAt = optNumber(row.booting_heartbeat_at);
+					const recreatingHeartbeatAt = optNumber(row.recreating_heartbeat_at);
+					const deleteOwedAt = optNumber(row.delete_owed_at);
+					const deleteOwedClaimedAt = optNumber(row.delete_owed_claimed_at);
+					return {
+						id: String(row.id),
+						state: String(row.state) as computeSchema.SandboxState,
+						type: String(row.type) as computeSchema.SandboxType,
+						...(hostId === undefined ? {} : { hostId }),
+						...(latestSnapshotId === undefined ? {} : { latestSnapshotId }),
+						...(stopsAt === undefined ? {} : { stopsAt }),
+						...(stopFor === undefined ? {} : { stopFor }),
+						...(stopClaimedAt === undefined ? {} : { stopClaimedAt }),
+						...(idleStopMinutes === undefined ? {} : { idleStopMinutes }),
+						...(lastActiveAt === undefined ? {} : { lastActiveAt }),
+						...(startedAt === undefined ? {} : { startedAt }),
+						...(egressRevision === undefined ? {} : { egressRevision }),
+						...(egressApplied === undefined ? {} : { egressApplied }),
+						...(signingFloor === undefined ? {} : { signingFloor }),
+						...(signingApplied === undefined ? {} : { signingApplied }),
+						...(signingAppliedState === undefined ? {} : { signingAppliedState }),
+						...(environmentId === undefined ? {} : { environmentId }),
+						...(environmentIds === undefined ? {} : { environmentIds }),
+						...(memoryDroppedAt === undefined ? {} : { memoryDroppedAt }),
+						...(movingHeartbeatAt === undefined ? {} : { movingHeartbeatAt }),
+						...(upgradingHeartbeatAt === undefined ? {} : { upgradingHeartbeatAt }),
+						...(bootingHeartbeatAt === undefined ? {} : { bootingHeartbeatAt }),
+						...(recreatingHeartbeatAt === undefined ? {} : { recreatingHeartbeatAt }),
+						...(deleteOwedAt === undefined ? {} : { deleteOwedAt }),
+						...(deleteOwedClaimedAt === undefined ? {} : { deleteOwedClaimedAt }),
+						...(flag(row.has_losing) ? { hasLosing: true } : {}),
+						...(flag(row.has_lost_event) ? { hasLostEvent: true } : {}),
+					};
+				});
+			} catch (error) {
+				if (!postgres) throw error;
+				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
+				return (await sandboxes.list(undefined, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
+			}
+		},
 		async snapshotUses(accountId) {
 			const uses = new Map<string, number>();
 			try {
