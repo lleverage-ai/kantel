@@ -110,7 +110,11 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	/** The stack's storage over this object's bindings and its own SQLite. */
 	protected stackStorage(): StackStorage {
 		const storage = this.ctx.storage;
-		const own = objectSqlDriver(storage.sql, (work) => storage.transactionSync(work));
+		const own = objectSqlDriver(
+			storage.sql,
+			(work) => storage.transactionSync(work),
+			() => storage.sync(),
+		);
 		return {
 			sql: d1Driver(this.env.DB),
 			// Audit events queue in this object's SQLite and drain to D1 after the answer (src/audit-outbox.ts).

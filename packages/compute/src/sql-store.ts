@@ -174,12 +174,31 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 }
 
 /**
- * Creates the store's table if it is missing, in one batch. On Postgres the batch takes an advisory lock first: two
- * `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ * Creates the store's table and indexes where they are missing. On Postgres it is one batch, which takes an advisory lock
+ * first: two `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ *
+ * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
+ * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
+ * would be undone and begun again at each start, for ever. Apart, each kept (`flush`) before the next begins, a start
+ * that is cut short loses only the one it was on, and the next goes on from there. Nothing is served until all of them
+ * are built. Those there already are passed over, so a start with none to build waits for nothing.
  */
 export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	await driver.batch(driver.dialect === "postgres" ? [{ sql: MIGRATE_LOCK }, ...statements] : statements);
+	if (driver.dialect === "postgres") return driver.batch([{ sql: MIGRATE_LOCK }, ...statements]);
+	const indexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+	await driver.batch(statements.filter(({ sql }) => indexOf(sql) === undefined));
+	const built = new Set(
+		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
+			({ name }) => name,
+		),
+	);
+	for (const statement of statements) {
+		const name = indexOf(statement.sql);
+		if (name === undefined || built.has(name)) continue;
+		await driver.batch([statement]);
+		await driver.flush?.();
+	}
 }
 
 const parse = <T>(row: { readonly [column: string]: unknown }): T => JSON.parse(String(row.data)) as T;

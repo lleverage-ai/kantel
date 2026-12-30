@@ -607,4 +607,36 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			);
 		}
 	});
+
+	it("keeps the indexes a migration built before it was cut short, and builds the rest the next time", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		const indexes = async () =>
+			(await database.driver.query("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")).length;
+		let left = 3;
+		const cut: SqlDriver = {
+			...database.driver,
+			async batch(statements) {
+				if (statements.some(({ sql }) => sql.includes("INDEX IF NOT EXISTS")) && left-- === 0) {
+					throw new Error("exceeded its CPU time limit");
+				}
+				return database.driver.batch(statements);
+			},
+		};
+		await expect(migrateComputeStore(cut)).rejects.toThrow("CPU time limit");
+		expect(await indexes()).toBe(3);
+		// The store works meanwhile, and the next start finishes it.
+		await createSqlComputeStore(database.driver).users.put({
+			id: "usr_1",
+			name: "Tom",
+			superAdmin: false,
+			personalAccountId: "acc_1",
+			createdAt: 1,
+		});
+		await migrateComputeStore(database.driver);
+		const built = await indexes();
+		expect(built).toBeGreaterThan(3);
+		await migrateComputeStore(database.driver);
+		expect(await indexes()).toBe(built);
+	});
 });
