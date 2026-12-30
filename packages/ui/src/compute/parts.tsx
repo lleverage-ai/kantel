@@ -9,6 +9,7 @@ import { StatusLabel } from "../primitives/status.tsx";
 import {
 	HOST_UNREACHABLE_LABEL,
 	HOST_UNREACHABLE_STATUS,
+	messageOf,
 	SANDBOX_STATE_LABELS,
 	SANDBOX_STATE_STATUS,
 	type Sandbox,
@@ -16,6 +17,8 @@ import {
 	UNRESPONSIVE_LABEL,
 } from "./compute-model.ts";
 import "./table.css";
+
+export { messageOf };
 
 /**
  * A compute page: its header, notices and sections one under another, in one column at most --kt-page-width wide,
@@ -178,9 +181,6 @@ export function TableFrame({
 		</div>
 	);
 }
-
-export const messageOf = (caught: unknown, fallback: string): string =>
-	caught instanceof Error ? caught.message : fallback;
 
 type LineTone = "done" | "idle" | "working" | "muted" | "error" | "warning";
 

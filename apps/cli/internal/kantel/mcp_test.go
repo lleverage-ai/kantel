@@ -553,6 +553,24 @@ func TestMCPCommandGetWaits(t *testing.T) {
 	eq(t, "polls", n, 3)
 }
 
+func TestMCPCommandGetWaitsWithACallKantelHolds(t *testing.T) {
+	polls := &atomic.Int64{}
+	rs := mcpRoutes(polls)
+	var waits []string
+	rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/follow"] = func(c call) any {
+		waits = append(waits, url.Values(c.Query).Encode())
+		return map[string]any{"command": command(map[string]any{"id": "cmd_long"})}
+	}
+	f := newFake(t, rs)
+	s := newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil)
+	done := resultOf(t, (&mcpFixture{server: s, fake: f, polls: polls}).handle(t,
+		toolCall(37, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 60000}), nil))
+	eq(t, "state", done.structured["state"], any("exited"))
+	// No offsets: output is no reason to answer.
+	eq(t, "waits", strings.Join(waits, " "), "waitMs=20000")
+	eq(t, "calls", len(f.Calls()), 2)
+}
+
 func TestMCPCommandStillRunning(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	f.polls.Store(1000)

@@ -252,7 +252,12 @@ afterEach(async () => {
 type SandboxCall = ReturnType<typeof createHostsService>["sandboxes"]["call"];
 
 async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => SandboxCall, features: string[] = []) {
-	const service = createHostsService({ store: createMemoryHostStore(), publicUrl: "https://kantel.test" });
+	const service = createHostsService({
+		// A host gone here isn't back: little is waited for it.
+		reconnectWaitMs: 100,
+		store: createMemoryHostStore(),
+		publicUrl: "https://kantel.test",
+	});
 	const call = service.sandboxes.call.bind(service.sandboxes);
 	const hosts =
 		wrapCall === undefined
@@ -755,7 +760,13 @@ describe("commands on kantel-host hosts", () => {
  * `kantel exec`, the CLI, against this gateway: what it prints as it goes, and its exit code. `drop` makes the CLI's own
  * connection to the gateway reset for each call it says yes to. Its waits are cut short, so following is quick.
  */
-async function cliExec(api: ComputeApi, argv: readonly string[], drop: (request: Request) => boolean = () => false) {
+async function cliExec(
+	api: ComputeApi,
+	argv: readonly string[],
+	drop: (request: Request) => boolean = () => false,
+	/** Ends the calls Kantel is holding, as their connections resetting does. */
+	reset?: AbortSignal,
+) {
 	const configDir = await mkdtemp(join(tmpdir(), "kantel-exec-"));
 	closers.push(() => rm(configDir, { recursive: true, force: true }));
 	const out: string[] = [];
@@ -771,8 +782,12 @@ async function cliExec(api: ComputeApi, argv: readonly string[], drop: (request:
 		env: { KANTEL_URL: "https://kantel.test", KANTEL_API_KEY: "root" },
 		fetch: async (input, init) => {
 			const request = new Request(input, init);
-			if (drop(request)) throw new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
-			return (await api.fetch(request)) ?? new Response(null, { status: 404 });
+			const dropped = () => new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
+			if (drop(request)) throw dropped();
+			const cut = new Promise<never>((_resolve, reject) => {
+				reset?.addEventListener("abort", () => reject(dropped()), { once: true });
+			});
+			return (await Promise.race([api.fetch(request), cut])) ?? new Response(null, { status: 404 });
 		},
 		configDir,
 		home: configDir,
@@ -810,11 +825,36 @@ describe("kantel exec on kantel-host hosts", () => {
 		expect(callsOf(host, "sandbox.exec")).toHaveLength(1);
 	});
 
+	it("holds a follow on another gateway through its host's connection dropping, to the command's end", async () => {
+		const { root, host, sandbox, nextGateway } = await setup(true, undefined, [HOST_FEATURES.execOutput]);
+		const { id } = await root.runCommand(sandbox.id, { command: "./build", detached: true });
+		await vi.waitFor(() => expect(host.commands.has(id)).toBe(true));
+		const other = nextGateway();
+		host.output(id, "one\n");
+		const first = await other.followCommand(sandbox.id, id, { stdoutOffset: 0, stderrOffset: 0 });
+		expect(atob(first.stdout?.content ?? "")).toBe("one\n");
+		const held = other.followCommand(sandbox.id, id, { stdoutOffset: 4, stderrOffset: 0 });
+		// Its host is asked to hold a call for the end, which goes with the connection.
+		await vi.waitFor(() => expect(callsOf(host, "sandbox.exec.get").some((call) => call.params.waitMs)).toBe(true));
+		host.drop();
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		host.connect(RUNNING(sandbox.id));
+		host.output(id, "one\ntwo\n");
+		expect(atob((await held).stdout?.content ?? "")).toBe("two\n");
+		const last = other.followCommand(sandbox.id, id, { stdoutOffset: 8, stderrOffset: 0 });
+		host.end(id, { exitCode: 3, stdout: "one\ntwo\nthree\n", stderr: "" });
+		expect(await last).toMatchObject({
+			command: { state: "exited", exitCode: 3 },
+			stdout: { content: btoa("three\n"), ended: true },
+		});
+	});
+
 	it("follows a plain exec on through its own connection resetting, and gives its ID once it gives up", async () => {
 		const { api, host, sandbox } = await setup(true);
 		let resetting = false;
+		const connection = new AbortController();
 		const drop = (request: Request) => resetting && request.method === "GET";
-		const exec = await cliExec(api, [sandbox.id, "--timeout", "600", "--", "pnpm install"], drop);
+		const exec = await cliExec(api, [sandbox.id, "--timeout", "600", "--", "pnpm install"], drop, connection.signal);
 		await vi.waitFor(() => expect(callsOf(host, "sandbox.exec")).toHaveLength(1));
 		const id = String(callsOf(host, "sandbox.exec")[0]?.params.commandId);
 		host.output(id, "Progress: 10%\n");
@@ -823,6 +863,7 @@ describe("kantel exec on kantel-host hosts", () => {
 		// Reset for good: given up on after two minutes of retries (its waits cut short here), with the ID and how to
 		// attach, and the command left running.
 		resetting = true;
+		connection.abort();
 		expect(await exec.code).toBe(1);
 		expect(exec.stderr()).toContain("read ECONNRESET; trying again");
 		expect(exec.stderr()).toContain(`${id} may still be running: kantel attach ${sandbox.id} ${id}`);

@@ -24,12 +24,13 @@ import {
 	storedFacts,
 	withoutAdmission,
 } from "./facts.ts";
+import { createReliableHub, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
 import {
 	type CallOptions,
 	createHostHub,
+	DEFAULT_CALL_TIMEOUT_MS,
 	type FileOpenParams,
 	HostCallError,
-	type HostHub,
 	type OpenedFile,
 	type PortSink,
 	type PortStream,
@@ -622,6 +623,8 @@ export const DISK_COPY_TIMEOUT_MS = 30 * 60_000;
 export const MOVE_RECONNECT_WAIT_MS = 2 * 60_000;
 /** How long a move waiting for its host to connect again waits between looks. */
 const MOVE_RECONNECT_POLL_MS = 1_000;
+/** How often a host still making a sandbox its hello named is asked what came of it (`followStarting`). */
+const STARTING_POLL_MS = 1_000;
 /**
  * How long a move's copy to a host that reports its fetches' bytes (`HOST_FEATURES.fetchBytes`) may go without its
  * fetch moving before it is given up, once `DISK_COPY_TIMEOUT_MS` from its first send have passed: a copy over a slow
@@ -870,6 +873,11 @@ export interface HostsServiceOptions {
 	 */
 	readonly heartbeatDeadlineMs?: number;
 	readonly callTimeoutMs?: number;
+	/**
+	 * How long calls wait for a host whose link has just dropped (`host-calls.ts`; default `HOST_RETURN_WAIT_MS`). 0
+	 * waits for nothing, and asks nothing again.
+	 */
+	readonly reconnectWaitMs?: number;
 	/** How long an upgrade's call to its isolate's host waits for its answer (default `DISK_COPY_TIMEOUT_MS`). */
 	readonly upgradeTimeoutMs?: number;
 	/** How long a move's call whose host's connection went waits for it to connect again (default `MOVE_RECONNECT_WAIT_MS`). */
@@ -933,7 +941,7 @@ export interface HostStickyReport {
 }
 
 export interface HostsService {
-	readonly hub: HostHub;
+	readonly hub: ReliableHub;
 	/** Deletes a sticky disk's version (or all its versions) from a host that runs sticky disks; `unavailable` if away. */
 	stickyDelete(hostId: string, diskId: string, version?: string): Promise<void>;
 	/** What each host connected here last reported holding of sticky disks, and when that report arrived. */
@@ -1803,6 +1811,47 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		report(next);
 	};
 
+	/** The placements each host's hello said it was still making, followed once it is welcomed (`followStarting`). */
+	const startingOn = new Map<string, PlacementRecord[]>();
+	/**
+	 * What came of a create or fork its host was still making as it said hello: the host carries it on past the link it was
+	 * asked on, and one that fails then is said to nobody (the gateway that asked may have gone). Its host is asked, which
+	 * answers once it is made; one it then doesn't have is `lost`, as one missing from its hello is. Only over the
+	 * placement as the hello found it, and only while the host stays: its next hello starts again.
+	 */
+	const followStarting = async (placement: PlacementRecord): Promise<void> => {
+		const { sandboxId, hostId } = placement;
+		const still = (latest: PlacementRecord | undefined): latest is PlacementRecord =>
+			latest?.hostId === hostId &&
+			latest.createdAt === placement.createdAt &&
+			latest.state === "starting" &&
+			latest.fenced === undefined;
+		while (!closing.signal.aborted && still(await store.getPlacement(sandboxId))) {
+			let state = "lost";
+			let size: unknown;
+			try {
+				const sandbox = await onHost<HostSandbox>(
+					hostId,
+					HostMethods.get,
+					{ sandboxId },
+					{ timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS },
+				);
+				({ state, size } = sandbox);
+			} catch (error) {
+				if (!(error instanceof KantelError && error.code === "not_found")) return;
+			}
+			if (state !== "starting") {
+				const host = await store.getHost(hostId);
+				const at = clock.now();
+				await store.updatePlacement(sandboxId, (latest) =>
+					still(latest) ? { ...asReported(latest, { state, size }, host, at), updatedAt: at } : undefined,
+				);
+				return;
+			}
+			await pauseUnlessClosed(STARTING_POLL_MS);
+		}
+	};
+
 	const hello = async (hostId: string, message: HostHello): Promise<void> => {
 		const host = await store.getHost(hostId);
 		if (host === undefined || host.revoked) throw new Error("This host is revoked");
@@ -1847,6 +1896,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		// What is left here of sandboxes deleted since their upgrade, isolates still to delete (`forgetPlacement`): owed
 		// this host, not reconciled as its sandboxes are, on any gateway, after any restart.
 		const leftovers = new Set<string>();
+		const starting: PlacementRecord[] = [];
 		for (const placement of await store.placementsOn(hostId)) {
 			if (isLeftover(placement)) {
 				leftovers.add(placement.sandboxId);
@@ -1860,6 +1910,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				continue;
 			}
 			const sandbox = held.get(placement.sandboxId);
+			if (sandbox?.state === "starting" && placement.state === "starting") starting.push(placement);
 			const latest = asReported(placement, sandbox ?? { state: "lost" }, reported, now);
 			if (latest !== placement) {
 				await applyReport(
@@ -1907,6 +1958,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
 			});
 		}
+		if (starting.length > 0) startingOn.set(hostId, starting);
+		else startingOn.delete(hostId);
 		// Its snapshots' bases, once it is welcomed (the hello doesn't carry them): on its first heartbeat.
 		if (facts.value.features?.includes(HOST_FEATURES.imagePatching) === true) snapshotBasesDue.add(hostId);
 		else snapshotBasesDue.delete(hostId);
@@ -2166,6 +2219,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		onDisconnected(hostId) {
 			log(`[hosts] host ${hostId} disconnected`);
+			returning.dropped(hostId);
 			imagesToldAt.delete(hostId);
 			snapshotBasesDue.delete(hostId);
 			snapshotSizesReadAt.delete(hostId);
@@ -2189,6 +2243,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			await runFences(hostId, call);
 		},
 		onWelcomed(hostId) {
+			returning.welcomed(hostId);
+			const starting = startingOn.get(hostId) ?? [];
+			startingOn.delete(hostId);
+			for (const placement of starting) report(followStarting(placement));
 			// A fence written after `onFence` read them, while this connection wasn't yet connected: done now.
 			report(fenceConnected(hostId));
 			if (compute?.hostConnection !== undefined) report(compute.hostConnection(hostId, true));
@@ -2196,7 +2254,15 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
 		...(options.heartbeatDeadlineMs === undefined ? {} : { heartbeatDeadlineMs: options.heartbeatDeadlineMs }),
 	});
-	const hub = cluster === undefined ? local : cluster.route(local);
+	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
+	const returning = createReliableHub(cluster === undefined ? local : cluster.route(local), {
+		host: (hostId) => store.getHost(hostId),
+		now: () => clock.now(),
+		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
+		closing: closing.signal,
+		...(options.reconnectWaitMs === undefined ? {} : { waitMs: options.reconnectWaitMs }),
+	});
+	const { hub } = returning;
 	// A host another replica gained or lost: this one's answer for it changed only now, perhaps after a console here read
 	// its sandboxes on the word of the replica that held it, so it's said again from here.
 	cluster?.onRemoteChange((hostId) => compute?.hostConnection?.(hostId, hub.connected(hostId)));
@@ -2223,9 +2289,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				: facts?.arch === "arm64" || facts?.arch === "aarch64"
 					? "aarch64"
 					: undefined;
+		// One whose link dropped a moment ago is expected back, and calls wait for it: it isn't out of reach yet.
 		const state = host.revoked
 			? "revoked"
-			: !hub.connected(host.id)
+			: !hub.expected(host.id, host)
 				? "unreachable"
 				: host.draining
 					? "draining"
@@ -2264,7 +2331,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			...(reported === undefined ? {} : { freeDiskGb: reported.freeDiskGiB }),
 			...(reported?.disk === undefined ? {} : { diskUsage: { ...reported.disk } }),
 			...(reported?.memory === undefined ? {} : { memory: withoutAdmission(reported.memory) }),
-			...(reported?.mesh === undefined || state === "unreachable" || state === "revoked"
+			...(reported?.mesh === undefined || !hub.connected(host.id) || state === "revoked"
 				? {}
 				: { mesh: { address: reported.mesh.address, peers: reported.mesh.peers.map((peer) => ({ ...peer })) } }),
 			allocated: {
@@ -2356,7 +2423,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		hostId: string,
 		method: string,
 		params: object,
-		callOptions?: CallOptions,
+		callOptions?: HostCallOptions,
 		known?: HostRecord,
 	): Promise<T> => {
 		// A boot puts a sandbox on a host: when that host can't take it, the error says why, as a placement's does.
@@ -2604,6 +2671,21 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		);
 		unansweredErrors.add(known);
 		return known;
+	};
+
+	/**
+	 * As a create or fork is asked again of its host (`HostCallOptions.onAskAgain`): whether its admission is still its
+	 * own. One the host's hello didn't name is `lost` by it, which it isn't while it is asked for again.
+	 */
+	const stillStarting = async (admitted: PlacementRecord): Promise<boolean> => {
+		const ours = (latest: PlacementRecord) =>
+			latest.hostId === admitted.hostId && latest.createdAt === admitted.createdAt && latest.fenced === undefined;
+		const again = await store.updatePlacement(admitted.sandboxId, (latest) =>
+			ours(latest) && latest.state === "lost" ? { ...latest, state: "starting", updatedAt: clock.now() } : undefined,
+		);
+		if (again !== undefined) return true;
+		const latest = await store.getPlacement(admitted.sandboxId);
+		return latest !== undefined && ours(latest);
 	};
 
 	/**
@@ -3541,7 +3623,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				"The sandbox's host isn't in its pool's mesh: turn the pool's sync on to move sandboxes between its hosts",
 			);
 		}
-		if (!hub.connected(sourceHost.id)) {
+		if (!(await hub.reached(sourceHost.id))) {
 			throw new KantelError("unavailable", `The sandbox's host ${sourceHost.name} isn't connected`);
 		}
 		const only = input.hostIds === undefined ? undefined : new Set(input.hostIds);
@@ -3896,7 +3978,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		async updateAgent(hostId) {
 			const host = await hostOf(hostId);
 			if (host.revoked) throw new KantelError("conflict", "The host is revoked");
-			if (!hub.connected(hostId)) {
+			if (!(await hub.reached(hostId))) {
 				throw new KantelError("unavailable", `${host.name} isn't connected: it can be updated once it's back`);
 			}
 			const wanted = target(await options.releases?.latest());
@@ -4022,11 +4104,27 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				};
 				// A create another took the vCPUs from places again, on what is booked now: another host, or none.
 				let attempt: Awaited<ReturnType<typeof placed>> | undefined;
+				let waited = false;
 				for (let tries = 1; attempt === undefined; tries++) {
 					try {
 						attempt = await placed();
 					} catch (error) {
-						if (!(error instanceof Object && vcpusTakenErrors.has(error)) || tries >= VCPU_PLACE_ATTEMPTS) throw error;
+						if (error instanceof Object && vcpusTakenErrors.has(error) && tries < VCPU_PLACE_ATTEMPTS) continue;
+						// Refused with a host it may use just dropped, which may be the one with room: placed again once one is back.
+						if (waited || !isKantelError(error, "exhausted")) throw error;
+						waited = true;
+						const away = candidates.filter(
+							(host) =>
+								(input.hostIds === undefined || input.hostIds.includes(host.id)) &&
+								!hub.connected(host.id) &&
+								hub.expected(host.id, host),
+						);
+						const back = away.map(async (host) => {
+							if (!(await hub.reached(host.id))) throw error;
+						});
+						await Promise.any(back).catch(() => {
+							throw error;
+						});
 					}
 				}
 				const { tier, shape, chosen, template, placement, admitted } = attempt;
@@ -4064,11 +4162,14 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 						},
 						// From a template, as long as a build: a fresh boot pulls its base image and runs its setup. From a sandbox's
 						// snapshot, as long as its disk takes to copy.
-						template !== undefined
-							? { timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS }
-							: input.from !== undefined
-								? { timeoutMs: DISK_COPY_TIMEOUT_MS }
-								: undefined,
+						{
+							...(template !== undefined
+								? { timeoutMs: TEMPLATE_BUILD_TIMEOUT_MS }
+								: input.from !== undefined
+									? { timeoutMs: DISK_COPY_TIMEOUT_MS }
+									: {}),
+							onAskAgain: () => stillStarting(placement),
+						},
 						chosen.host,
 					);
 					const settled = await settleAdmitted(placement, sandbox, chosen.host, replacing !== undefined);
@@ -4133,7 +4234,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 							...(input.env === undefined ? {} : { env: input.env }),
 							...mountsParam(mounts),
 						},
-						{ timeoutMs: DISK_COPY_TIMEOUT_MS },
+						{ timeoutMs: DISK_COPY_TIMEOUT_MS, onAskAgain: () => stillStarting(placement) },
 					);
 					const statuses = mounts.status(sandbox);
 					return {

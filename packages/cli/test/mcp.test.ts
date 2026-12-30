@@ -85,6 +85,9 @@ const later = (ms: number, response: () => Response, signal?: AbortSignal | null
 		});
 	});
 
+/** What cmd_held was followed with: a command whose end Kantel holds the call for. */
+const holds: string[] = [];
+
 /** cmd_long runs until it has been polled this many times. */
 let pollsUntilDone = 0;
 
@@ -104,6 +107,13 @@ const ROUTES: {
 		return Response.json(
 			pollsUntilDone > 0 ? RUNNING : { ...RUNNING, state: "exited", exitCode: 0, stdout: "built\n" },
 		);
+	},
+	"GET /v1/sandboxes/sbx_mcp1/commands/cmd_held": () =>
+		Response.json({ ...RUNNING, id: "cmd_held", state: "exited", exitCode: 0, stdout: "held\n" }),
+	"GET /v1/sandboxes/sbx_mcp1/commands/cmd_held/follow": (_body, _signal, url) => {
+		holds.push(url?.search ?? "");
+		const { stdout: _o, stderr: _e, truncated: _t, ...status } = RUNNING;
+		return Response.json({ command: { ...status, id: "cmd_held", state: "exited", exitCode: 0 } });
 	},
 	"GET /v1/sandboxes/sbx_mcp1/commands": () => Response.json({ items: [{ ...RUNNING, stdout: "lots" }, COMMAND] }),
 	"GET /v1/sandboxes/sbx_many/commands": (_body, _signal, url) =>
@@ -616,6 +626,25 @@ describe("the MCP server", () => {
 		);
 		expect(done.structuredContent).toMatchObject({ state: "exited", exitCode: 0, stdout: "built\n" });
 		expect(calls.filter((call) => call.path.endsWith("/cmd_long"))).toHaveLength(3);
+	});
+
+	it("waits for a command's end with one call Kantel holds, then reads it once", async () => {
+		const { mcp, calls } = server();
+		const done = resultOf(
+			await mcp.handle(
+				request(37, "tools/call", {
+					name: "command_get",
+					arguments: { sandboxId: "sbx_mcp1", commandId: "cmd_held", waitMs: 60_000 },
+				}),
+			),
+		);
+		expect(done.structuredContent).toMatchObject({ state: "exited", exitCode: 0, stdout: "held\n" });
+		expect(calls.map((call) => call.path)).toEqual([
+			"/v1/sandboxes/sbx_mcp1/commands/cmd_held/follow",
+			"/v1/sandboxes/sbx_mcp1/commands/cmd_held",
+		]);
+		// No offsets: output is no reason to answer.
+		expect(holds).toEqual(["?waitMs=20000"]);
 	});
 
 	it("says a command is still running when its wait runs out, and how to pick it up", async () => {

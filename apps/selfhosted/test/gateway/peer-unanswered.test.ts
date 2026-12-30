@@ -1,10 +1,10 @@
 // A call relayed to the replica holding the host says whether the host may have carried it out: one sent on whose answer
 // was lost is `unanswered`, so what it would have placed is kept; one the peer refused before sending it on, or that
 // never left, isn't.
-import { createReplicaKey, type ReplicaRecord } from "@kantel/hosts/cluster";
-import { HostCallError } from "@kantel/hosts/hub";
+import { createMemoryClusterStore, createReplicaKey, type ReplicaRecord, signPeerRequest } from "@kantel/hosts/cluster";
+import { type CallOptions, HostCallError, type HostHub } from "@kantel/hosts/hub";
 import { describe, expect, it } from "vitest";
-import { createPeerTransport } from "../../src/gateway/cluster.ts";
+import { CLUSTER_PATH, createGatewayCluster, createPeerTransport } from "../../src/gateway/cluster.ts";
 
 const peer: ReplicaRecord = { id: "rep_b", url: "http://peer.test", publicKey: "", startedAt: 0, heartbeatAt: 0 };
 
@@ -79,5 +79,83 @@ describe("a relayed call's failure", () => {
 		const error = await failureOf(spy, aborted.signal);
 		expect(sent).toBe(false);
 		expect(error.unanswered).toBe(false);
+	});
+
+	it("carries the run of the host an operation was sent to, and asks it again by a route an older replica refuses", async () => {
+		const gone = {
+			error: { code: "unavailable", message: "gone", unanswered: true, disconnected: true, run: "run_1" },
+		};
+		expect((await failureOf(answering(`${JSON.stringify(gone)}\n`))).run).toBe("run_1");
+
+		const sent: { path: string; body: unknown }[] = [];
+		const spy = (async (url: string, init: RequestInit) => {
+			sent.push({ path: new URL(url).pathname, body: JSON.parse(String(init.body)) });
+			return new Response(`${JSON.stringify({ result: null })}\n`);
+		}) as unknown as typeof globalThis.fetch;
+		const transport = createPeerTransport({ replicaId: "rep_a", key: await createReplicaKey(), fetch: spy });
+		await transport.call(peer, "host_1", "sandbox.stop", {}, { operationId: "op_1" });
+		await transport.call(peer, "host_1", "sandbox.stop", {}, { operationId: "op_1", run: "run_1" });
+		expect(sent.map(({ path }) => path.split("/").pop())).toEqual(["call", "call-again"]);
+		expect(sent[1]?.body).toMatchObject({ operationId: "op_1", run: "run_1" });
+	});
+});
+
+describe("a call relayed here", () => {
+	/** Relays a call to a replica that takes `checkMs` to check who signed it; answers with what it said and what it sent on. */
+	async function relayed(checkMs: number, timeoutMs: number, signal?: AbortSignal) {
+		const store = createMemoryClusterStore();
+		const key = await createReplicaKey();
+		const from = { ...peer, id: "rep_from", publicKey: key.publicKey, heartbeatAt: Date.now() };
+		await store.putReplica(from);
+		const gateway = await createGatewayCluster({
+			url: "http://here.test",
+			store: {
+				...store,
+				async getReplica(id) {
+					await new Promise((resolve) => setTimeout(resolve, checkMs));
+					return store.getReplica(id);
+				},
+			},
+		});
+		const sent: CallOptions[] = [];
+		gateway.cluster.route({
+			connected: () => true,
+			call: async (_hostId: string, _method: string, _params: unknown, options: CallOptions) => {
+				sent.push(options);
+				return "done";
+			},
+		} as unknown as HostHub);
+		const body = JSON.stringify({ hostId: "host_1", method: "sandbox.stop", params: {}, timeoutMs });
+		const signed = await signPeerRequest(key, { from: from.id, to: gateway.cluster.replicaId }, "call", body);
+		const response = await gateway.peerRoutes(
+			new Request(`http://here.test${CLUSTER_PATH}/call`, {
+				method: "POST",
+				body,
+				headers: {
+					"x-kantel-replica": signed.replica,
+					"x-kantel-at": signed.at,
+					"x-kantel-nonce": signed.nonce,
+					"x-kantel-signature": signed.signature,
+				},
+				...(signal === undefined ? {} : { signal }),
+			}),
+		);
+		return { answer: await response?.text(), sent };
+	}
+
+	it("has the time it was given, counted from when it came", async () => {
+		const { answer, sent } = await relayed(60, 5_000);
+		expect(answer).toContain('"done"');
+		expect(sent[0]?.timeoutMs).toBeLessThanOrEqual(4_945);
+	});
+
+	it("isn't sent on once that time is up, or its asker has gone, by when it is checked", async () => {
+		const late = await relayed(80, 40);
+		expect(late.answer).toContain('"timeout"');
+		expect(late.answer).not.toContain("unanswered");
+		const asker = new AbortController();
+		setTimeout(() => asker.abort(), 20);
+		const left = await relayed(80, 5_000, asker.signal);
+		expect([late.sent, left.sent]).toEqual([[], []]);
 	});
 });

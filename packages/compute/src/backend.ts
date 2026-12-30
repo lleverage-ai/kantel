@@ -1163,6 +1163,11 @@ export interface SandboxBackend {
 	 */
 	hostConnected?(hostId: string): Promise<boolean | undefined>;
 	/**
+	 * Whether one of its hosts is connected, waiting a few seconds for one whose connection has just dropped: hosts are
+	 * back in moments, and a call that needs one waits rather than fail. Absent: `hostConnected` is the answer.
+	 */
+	hostReached?(hostId: string): Promise<boolean>;
+	/**
 	 * Fences a lost host's sandboxes (`ComputeServiceOptions.hostLostAfterMs`): each of `sandboxIds` it has placed on
 	 * `hostId` is kept there as lost, and the host deletes it when it connects again, before it is used. Resolves once that
 	 * is recorded, with those fenced (now or before). Only while the host hasn't been seen since `seenAt`, the `lastSeenAt`
@@ -1367,19 +1372,26 @@ export interface SandboxBackend {
 	/**
 	 * A detached command's result once it has ended; while it runs, its output so far (`CommandProgress`) where the
 	 * backend keeps it, else `undefined`; `not_found` once the backend no longer knows it. Absent, or `not_supported`, a
-	 * detached command's result is only what its `exec` answers.
+	 * detached command's result is only what its `exec` answers. With `waitMs`, a running command's answer is held up to
+	 * that long for it to end, where the backend can; `signal` ends the wait for the answer.
 	 */
-	commandResult?(sandboxId: string, commandId: string): Promise<ExecResult | CommandProgress | undefined>;
+	commandResult?(
+		sandboxId: string,
+		commandId: string,
+		how?: { readonly waitMs?: number; readonly signal?: AbortSignal },
+	): Promise<ExecResult | CommandProgress | undefined>;
 	/**
 	 * At most `range.length` bytes of a command's stream from `range.offset`, as its sandbox keeps it, past what its
 	 * result holds. `not_supported` where the sandbox keeps none (an isolate, a host or guest agent too old), and
 	 * `not_found` for a command whose output it doesn't keep. Absent, a command's output is its result's alone.
+	 * `signal` ends the wait for the answer.
 	 */
 	commandOutput?(
 		sandboxId: string,
 		commandId: string,
 		stream: "stdout" | "stderr",
 		range: FileRange,
+		signal?: AbortSignal,
 	): Promise<CommandOutputPart>;
 	/** Reads a file, or with a range, at most `range.length` bytes of it from `range.offset`. */
 	readFile(sandboxId: string, path: string, range?: FileRange): Promise<FileRead>;

@@ -219,8 +219,9 @@ func TestFollowsAPlainExecByItsID(t *testing.T) {
 	eq(t, "stdout", r.Stdout, "Reading package lists...\nSetting up gcc\n")
 	// Nothing of kantel's own on a plain exec's stderr: only the command's.
 	eq(t, "stderr", r.Stderr, "E: broken\n")
-	// A gateway with no readCommandOutput (this fake's 404) is asked once a stream, then its record is shown.
-	eq(t, "calls", methods(r.Calls), "POST GET GET GET GET GET")
+	// A gateway with no followCommand (this fake's 404) is asked once, and one with no readCommandOutput once a stream,
+	// then its record is shown.
+	eq(t, "calls", methods(r.Calls), "POST GET GET GET GET GET GET")
 	// Looked at soon after its start, so a short command's end comes quickly.
 	if r.Slept[0] > 100*time.Millisecond {
 		t.Errorf("first wait %v", r.Slept[0])
@@ -318,7 +319,9 @@ func TestDoesntAskAgainAfterAnAnswerThatWontChange(t *testing.T) {
 		"GET /v1/sandboxes/sbx_test1/commands/cmd_9": func(call) any { return kantelError(404, "not_found", "No such command") },
 	}})
 	eq(t, "exit", r.Code, 1)
-	eq(t, "calls", len(r.Calls), 1)
+	// Followed, which an older gateway answers the same way, then asked for by itself, which says it is unknown.
+	eq(t, "calls", len(r.Calls), 2)
+	contains(t, "stderr", r.Stderr, "No such command")
 }
 
 func TestListsCommandsAndKillsOne(t *testing.T) {

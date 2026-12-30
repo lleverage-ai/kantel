@@ -43,6 +43,8 @@ async function setup(
 ) {
 	const store = createMemoryHostStore();
 	const service = createHostsService({
+		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
+		reconnectWaitMs: 0,
 		store,
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
