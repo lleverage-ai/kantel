@@ -758,8 +758,8 @@ export async function gatewayCompute(options: {
 		TICKET_SWEEP_MS,
 	);
 	sweepTickets.unref();
-	// The compute sweep runs on a timer too, not only as requests come: a host back after a drop gets the egress
-	// updates it missed (and sandboxes due to stop are stopped) though nobody calls the API meanwhile.
+	// The compute sweep runs on a timer off the request path: auto-stops, idle stops, stuck boots and egress a host
+	// missed while it was away are reconciled every COMPUTE_SWEEP_MS without slowing any request.
 	const sweepCompute = setInterval(() => void api.service.sweep().catch(() => undefined), COMPUTE_SWEEP_MS);
 	sweepCompute.unref();
 	let hostRoutes: GatewayCompute["hostRoutes"];

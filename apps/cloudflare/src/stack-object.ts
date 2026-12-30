@@ -138,19 +138,24 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	}
 
 	/**
-	 * Carries on account deletions whose pass is due, and runs the GitHub runner broker's pass, then arms the alarm for
-	 * whichever is next: they go on though no request comes. (An alarm an older version armed, for a session's wake or a
-	 * schedule, finds nothing due and isn't armed again.)
+	 * Runs the compute sweep (stopping overdue sandboxes and draining webhooks), carries on account deletions whose pass
+	 * is due, and runs the GitHub runner broker's pass, then arms the alarm for whichever is next: they go on even across
+	 * eviction or when no request comes. (An alarm an older version armed, for a session's wake or a schedule, finds
+	 * nothing due and isn't armed again.)
 	 */
 	override async alarm(): Promise<void> {
 		const { stack } = await this.ready();
 		const service = stack.compute.api.service;
+		const swept = await stack.compute.alarm().catch((error: unknown) => {
+			console.error("kantel: the compute sweep pass failed", error);
+			return Date.now() + 60_000;
+		});
 		const deletion = await service.carryOnDeletions();
 		const runners = await service.tickGithubRunners().catch((error: unknown) => {
 			console.error("kantel: the GitHub runner pass failed", error);
 			return Date.now() + 60_000;
 		});
-		const next = [deletion, runners].filter((at): at is number => at !== undefined);
+		const next = [swept, deletion, runners].filter((at): at is number => at !== undefined);
 		if (next.length > 0) await this.wakeAt(Math.min(...next));
 	}
 
