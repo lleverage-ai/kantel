@@ -1012,6 +1012,37 @@ describe("usage ticks across gateway replicas over one store", () => {
 		expect((await store.sandboxes.get(id))?.sampleSummary?.recent.map((each) => each.at)).toEqual([T0, T0 + ROLLUP_MS]);
 	});
 
+	it("agree with the list again once read, where a stopped sandbox's samples were kept and its summary wasn't", async () => {
+		let clock = T0;
+		const { store, id } = await replicas(() => clock);
+		let failing = false;
+		const { api, tom } = setup(hostless(() => clock).backend, () => clock, {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				update: async (sandboxId, change, expected) => {
+					if (failing) throw new Error("the store is away");
+					return store.sandboxes.update(sandboxId, change, expected);
+				},
+			},
+		});
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [reading(id, 0.5)]));
+		await store.sandboxes.update(id, (current) => ({ ...current, state: "stopped" }));
+		// Its last 5 minutes are settled once it has stopped reporting, with nothing after them to put them right.
+		clock = T0 + 10 * ROLLUP_MS;
+		failing = true;
+		await api.service.sampleUsage();
+		failing = false;
+		expect((await store.sandboxSamples.get(id))?.samples).toHaveLength(1);
+		expect((await store.sandboxes.get(id))?.sampleSummary).toBeUndefined();
+
+		await tom.getSandboxUsage(id, { since: T0 - ROLLUP_MS });
+		await api.service.idle();
+		const row = (await tom.listSandboxes({ all: true })).items.find((each) => each.id === id);
+		expect(row?.usage.recentCpu).toEqual([0.5]);
+		expect(row?.usage.peakCpu).toBe(0.5);
+	});
+
 	for (const order of ["fuller first", "shorter first"] as const) {
 		it(`keep the highest readings of both replicas' means of the same 5 minutes, ${order}`, async () => {
 			let clock = T0;

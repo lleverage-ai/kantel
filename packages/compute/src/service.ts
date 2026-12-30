@@ -2886,15 +2886,35 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * Runs the backend destroy, automatic-snapshot cleanup, and `deleting` → `deleted` transition for a sandbox already
-	 * moved to `deleting`. On an `unavailable` failure, records `deleteOwed` on the resulting `error` record so the host's
-	 * next reconnect (`reportHostConnection`) or the sweep finishes the delete instead of leaving a running VM stranded.
+	 * Carries out the delete that `current`, just moved to `deleting`, is owed (`deleteOwed`): the backend destroy,
+	 * automatic-snapshot cleanup, and `deleting` → `deleted` transition. Its claim is renewed for as long as this gateway
+	 * is at it, waiting its turn included, so another takes it over only once this one has gone. A host that couldn't be
+	 * reached leaves it in `error` and owed still, for that host's next reconnect (`reportHostConnection`) or the sweep to
+	 * finish rather than leave a running VM stranded. Any other failure of a delete that is `asked` for afresh ends it, as
+	 * its caller is told. Taken over since, it leaves the sandbox to the gateway at it now, and hasn't failed.
 	 */
-	async function completeDelete(
+	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
+		const ours = (latest: StoredSandbox) =>
+			latest.state === "deleting" && (latest.lifecycle ?? 0) === (current.lifecycle ?? 0);
+		const heartbeat = setInterval(() => {
+			patchSandbox(current.id, (latest) =>
+				ours(latest) && latest.deleteOwed !== undefined
+					? { ...latest, deleteOwed: { ...latest.deleteOwed, claimedAt: now() } }
+					: undefined,
+			).catch(() => undefined);
+		}, UPGRADE_HEARTBEAT_MS);
+		(heartbeat as { unref?: () => void }).unref?.();
+		await track([current.id], () => destroyClaimed(current, ours, asked)).finally(() => clearInterval(heartbeat));
+	}
+
+	/** `completeDelete`'s work, once it is its turn. */
+	async function destroyClaimed(
 		current: StoredSandbox,
-		was: SandboxState,
-		actor: StoredSandbox["createdBy"],
+		ours: (latest: StoredSandbox) => boolean,
+		asked: boolean,
 	): Promise<void> {
+		const was = current.deleteOwed?.previousState;
+		const actor = current.deleteOwed?.actor;
 		try {
 			// A paused one's commands, kept in its memory, go with it, as its guest can't be asked.
 			await killCommandsOf(
@@ -2936,14 +2956,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const deleted = result.moved;
 			await emit("sandbox.deleted", deleted.accountId, {
 				sandbox: deleted,
-				data: { previousState: current.deleteOwed?.previousState ?? was, actor },
+				data: { previousState: was, ...(actor === undefined ? {} : { actor }) },
 			});
 		} catch (error) {
-			await fail(current.id, error, "deleting", undefined, (latest) =>
-				error instanceof KantelError && error.code === "unavailable"
-					? { deleteOwed: latest.deleteOwed ?? { at: now(), previousState: was, actor } }
-					: {},
-			);
+			const unreached = error instanceof KantelError && error.code === "unavailable";
+			await fail(current.id, error, "deleting", ours, () => (asked && !unreached ? { deleteOwed: undefined } : {}));
+			const left = await store.sandboxes.get(current.id).catch(() => undefined);
+			if (left?.state === "deleted" || (left?.state === "deleting" && !ours(left))) return;
 			throw error;
 		}
 	}
@@ -2966,13 +2985,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return false;
 	}
 
-	/** Retries an owed delete once its host is connected again (`reportHostConnection`, `sweep`). */
+	/**
+	 * Finishes an owed delete once its host is connected (`reportHostConnection`, `sweep`): one its host was away for, or
+	 * one whose gateway went while at it, the first try or a later one, once its claim has run out.
+	 */
 	async function finishOwedDelete(sandbox: StoredSandbox): Promise<void> {
 		const owed = sandbox.deleteOwed;
 		const at = now();
 		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox, at)) return;
 		if (
 			sandbox.hostId !== undefined &&
+			// A lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
+			owed.previousState !== "lost" &&
 			backend.hostConnected !== undefined &&
 			!(await backend.hostConnected(sandbox.hostId).catch(() => false))
 		) {
@@ -2989,10 +3013,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			(latest) => owedDeleteEligible(latest, claimAt),
 		);
 		if (!("moved" in began)) return;
-		const deleting = began.moved;
-		await track([deleting.id], async () => {
-			await completeDelete(deleting, owed.previousState, owed.actor).catch(() => undefined);
-		});
+		await completeDelete(began.moved).catch(() => undefined);
 	}
 
 	/**
@@ -4449,8 +4470,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// already under way (on another gateway, or one that died) is done again: destroying is idempotent, and only one
 				// of them writes `deleted`.
 				// Never over a move begun since the read above (on another gateway): that is refused as one seen would be.
-				// What it was as it went `deleting`, which may have changed since the read above.
-				let was = current.state;
 				// A loss begun and not finished (`losing`, `lostEvent`) is settled first, the one way every caller does
 				// (`settleLoss`): where a lost host's fence holds it, it is recorded lost, with its event, before it is deleted,
 				// so a delete never consumes a fence without its loss. It never goes `deleting` over one, and one begun since the
@@ -4466,10 +4485,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					began = await transition(
 						current.id,
 						NOT_DELETED,
-						(latest) => {
-							was = latest.state;
-							return withState(latest, "deleting");
-						},
+						(latest) =>
+							withState(latest, "deleting", {
+								// All another gateway needs to finish it, should this one go: what it was before any delete of it, who
+								// asks, and this gateway's claim.
+								deleteOwed: {
+									at: latest.deleteOwed?.at ?? now(),
+									previousState: latest.deleteOwed?.previousState ?? latest.state,
+									actor: actorOf(principal),
+									claimedAt: now(),
+								},
+							}),
 						(latest) => latest.moving === undefined && !pending(latest),
 					);
 					if ("moved" in began || !pending(began.lost) || began.lost.state === "deleted") break;
@@ -4485,9 +4511,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					}
 					return sandboxView(began.lost, principal);
 				}
-				await track([current.id], async () => {
-					await completeDelete(current, was, actorOf(principal));
-				});
+				await completeDelete(began.moved, began.was.deleteOwed === undefined);
 				return sandboxView(await mustGetSandbox(current.id), principal);
 			}),
 
@@ -5129,6 +5153,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 	}
 
+	/**
+	 * Whether the gateway at a move, upgrade or start, as just read, has gone quiet. A sweep asks again of the record it is
+	 * to claim, as the summary it chose it by may be from before its gateway renewed it (or before the last one ended and
+	 * this began). The claim is then written only over the very heartbeat judged here, so a renewal since wins.
+	 */
+	const goneQuiet = ({ heartbeatAt }: { readonly heartbeatAt: number }) => heartbeatAt + UPGRADE_STALE_MS <= now();
+
 	/** What the commands a paused sandbox's memory kept running say once a start of it, never seen through, lost that memory. */
 	const START_LOST_MEMORY =
 		"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
@@ -5182,7 +5213,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function settleStuckStart(sandbox: StoredSandbox): Promise<void> {
 		const settleStart = backend.settleStart;
 		const booting = sandbox.booting;
-		if (settleStart === undefined || booting === undefined) return;
+		if (settleStart === undefined || booting === undefined || !goneQuiet(booting)) return;
 		const lifecycle = sandbox.lifecycle ?? 0;
 		const attempt = (current: StoredSandbox) =>
 			unsettledStart(current) && (current.lifecycle ?? 0) === lifecycle && current.booting !== undefined;
@@ -5300,7 +5331,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function settleStuckUpgrade(sandbox: StoredSandbox): Promise<void> {
 		const upgrading = sandbox.upgrading;
-		if (upgrading === undefined) return;
+		if (upgrading === undefined || !goneQuiet(upgrading)) return;
 		const { operationId } = upgrading;
 		// The heartbeat this gateway last wrote: moved on only from it, so a write by anyone else ends this one's hold.
 		let mine = upgrading.heartbeatAt;
@@ -5921,7 +5952,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function settleStuckMove(sandbox: StoredSandbox): Promise<void> {
 		const moving = sandbox.moving;
-		if (moving === undefined) return;
+		if (moving === undefined || !goneQuiet(moving)) return;
 		const { operationId } = moving;
 		let mine = moving.heartbeatAt;
 		const beat = async (to: number) => {
@@ -6295,9 +6326,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					}
 					await reconcileSigningIfDue(summary);
 				}
-				// Owed deletes interrupted mid-retry (stuck in `deleting` past their retry lease) are reclaimed too (#967).
+				// Deletes whose gateway went while at them (`deleting` past their claim) are taken over too (#967). One begun by a
+				// gateway from before a first try was claimed, which may be at it still, is given a claim to run out first.
 				for (const summary of byState.deleting) {
-					if (dueOf(summary).delete > at || pending.has(summary.id)) continue;
+					const due = dueOf(summary);
+					if (pending.has(summary.id)) continue;
+					if (due.lease <= at) {
+						await patchSandbox(summary.id, (current) =>
+							current.state === "deleting" && current.deleteOwed === undefined
+								? { ...current, deleteOwed: { at, previousState: "deleting", claimedAt: at } }
+								: undefined,
+						).catch(() => undefined);
+					}
+					if (due.delete > at) continue;
 					const full = await loadSandbox(summary.id);
 					if (full !== undefined) keepGoing(finishOwedDelete(full).catch(() => undefined));
 				}

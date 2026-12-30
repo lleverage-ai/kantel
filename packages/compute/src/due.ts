@@ -41,7 +41,7 @@ export interface SandboxDue {
 	readonly stop: number;
 	/** A stop whose gateway went before carrying it out, or before it was begun (`starting`): it is made again. */
 	readonly remakeStop: number;
-	/** A boot or stop with no lease, begun by a gateway from before they were kept: given one, to go quiet in its turn. */
+	/** A boot, stop or delete with no lease, begun by a gateway from before they were kept: given one, to go quiet in its turn. */
 	readonly lease: number;
 	/** A create whose answer may be lost, settled from what its host reports. */
 	readonly settleCreate: number;
@@ -134,6 +134,7 @@ export function sandboxDue(
 		case "deleting":
 			return {
 				...NOTHING,
+				lease: sandbox.deleteOwedAt === undefined ? ANY_TIME : NEVER,
 				delete: !deletes
 					? NEVER
 					: sandbox.deleteOwedClaimedAt === undefined
