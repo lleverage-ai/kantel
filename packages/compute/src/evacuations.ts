@@ -1,6 +1,6 @@
 /**
  * Evacuations: a host's sandboxes moved off it, a few at a time, by whichever gateway holds the evacuation's lease, and
- * where each got to. The moves themselves are the service's (`moveToHost`).
+ * where each got to. The moves themselves are `moves.ts`'s (`moveToHost`).
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementReasonOf } from "@kantel/contracts";

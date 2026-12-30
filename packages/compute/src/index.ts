@@ -46,6 +46,7 @@ export {
 	refusedDestinations,
 } from "./outbound.ts";
 export * from "./person.ts";
+export { CREATE_SETTLE_GRACE_MS, RECREATED_STOP_REASON } from "./recreations.ts";
 export * from "./routed-backend.ts";
 export * from "./secrets.ts";
 export * from "./service.ts";
