@@ -7,21 +7,9 @@ import { createSqlHostStore } from "@kantel/hosts/store";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { type Cleanup, connectHost, joinHost, sharedDatabase, startReplica, wsUrl } from "./cluster-harness.ts";
+import { eventually } from "./eventually.ts";
 
 const cleanups: Cleanup[] = [];
-
-/**
- * What `read` answers once it is `want`, or its last answer after `timeoutMs`. These tests run on Vitest (ci.yml) and
- * Bun (selfhosted-spike.yml), so it stands in for Vitest's `expect.poll`, which Bun's `expect` doesn't have.
- */
-async function eventually<T>(read: () => Promise<T>, want: T, timeoutMs = 5000): Promise<T> {
-	const until = Date.now() + timeoutMs;
-	for (;;) {
-		const value = await read();
-		if (value === want || Date.now() > until) return value;
-		await new Promise((resolve) => setTimeout(resolve, 25));
-	}
-}
 
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -63,8 +51,7 @@ describe("a host's malformed frames", () => {
 			},
 		});
 		const registry = createSqlHostStore(driver);
-		const heard = await eventually(async () => (await registry.getHost(mine.hostId))?.capacity?.freeMemoryMiB, 1234);
-		expect(heard).toBe(1234);
+		await eventually(async () => expect((await registry.getHost(mine.hostId))?.capacity?.freeMemoryMiB).toBe(1234));
 		expect(service.hub.connected(mine.hostId)).toBe(true);
 		expect(service.hub.connected(theirs.hostId)).toBe(true);
 		// The gateway still answers.
