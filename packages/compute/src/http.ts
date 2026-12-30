@@ -35,7 +35,7 @@ import {
 	type RateTable,
 } from "./service.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "./store.ts";
-import { createStoredSecrets, type SealMode } from "./stored-secrets.ts";
+import { createStoredSecrets, SEAL_STORED_SETTING, type SealMode } from "./stored-secrets.ts";
 import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts";
 import { type RequestTiming, timeRequest } from "./timing.ts";
 import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
@@ -187,6 +187,11 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		...(sealer === undefined ? {} : { sealer }),
 		...(options.sealStoredSecrets === undefined ? {} : { mode: options.sealStoredSecrets }),
 	});
+	if (options.secretsKey !== undefined && (options.sealStoredSecrets ?? "off") === "off") {
+		console.log(
+			`kantel: webhook secrets and header values are stored unsealed; once no gateway runs an older version, set ${SEAL_STORED_SETTING}=on to seal them with the secrets key`,
+		);
+	}
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const dispatcher = createWebhookDispatcher({ store, secrets, now, outbound });
 	let service: ComputeService | undefined;

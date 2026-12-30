@@ -195,6 +195,12 @@ export interface PersonWrites {
 	insertAccount(account: StoredAccount, userId: string): Promise<boolean>;
 	/** Inserts a membership; whether it did (not when it is there already, or its person isn't active). */
 	insertMember(member: StoredMember): Promise<boolean>;
+	/**
+	 * Inserts a membership by an invite, used up in the same write: both land or neither does. Whether they did: not when
+	 * the invite is no longer as it was read (used or revoked since), its organisation has closed or gone, or
+	 * `insertMember` wouldn't.
+	 */
+	join(invite: StoredInvite, member: StoredMember, usedAt: number): Promise<boolean>;
 }
 
 /** What a write of `OwnerWrites` did: the membership written (or removed), or why nothing was. */
@@ -2100,6 +2106,7 @@ export function createMemoryStore(): ComputeStore {
 	const users = memoryTable<StoredUser>();
 	const accounts = memoryTable<StoredAccount>();
 	const members = memoryTable<StoredMember>();
+	const invites = memoryTable<StoredInvite>();
 	const deletions = memoryTable<StoredDeletion>();
 	const stickyDisks = memoryTable<StoredStickyDisk>();
 	const stickyDiskNames = memoryTable<StoredStickyDiskName>();
@@ -2130,8 +2137,17 @@ export function createMemoryStore(): ComputeStore {
 				members.records.set(member.id, structuredClone(member));
 				return true;
 			},
+			async join(invite, member, usedAt) {
+				const account = accounts.records.get(member.accountId);
+				if (account === undefined || account.closedAt !== undefined) return false;
+				if (JSON.stringify(invites.records.get(invite.id)) !== JSON.stringify(invite)) return false;
+				if (!active(member.userId) || members.records.has(member.id)) return false;
+				members.records.set(member.id, structuredClone(member));
+				invites.records.set(invite.id, { ...structuredClone(invite), usedAt, usedBy: member.userId });
+				return true;
+			},
 		},
-		invites: memoryCollection(),
+		invites: invites.collection,
 		sandboxes: memoryCollection(),
 		commands: memoryCollection(),
 		snapshots: memoryCollection(),

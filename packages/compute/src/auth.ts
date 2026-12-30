@@ -544,8 +544,8 @@ async function standingIn(
 	// Both reads under way before anything is waited for: one round trip.
 	const finding = store.members.get(memberId(accountId, principal.userId));
 	finding.catch(() => undefined);
-	if ((await tokenRefusal(store, principal, accountId)) !== undefined) return undefined;
 	const [member, account] = await Promise.all([finding, reading]);
+	if (tokenRefusal(principal, accountId, account) !== undefined) return undefined;
 	// The deployment's own clean-up acts as the key that made what it clears, whatever has become of its person or account.
 	if (principal.kind === "key" && principal.cleanup === true) return { role: member?.role ?? "member" };
 	// Nobody has a role in an organisation being deleted, however far its deletion has got with its members and keys.
@@ -559,13 +559,13 @@ async function standingIn(
 
 /**
  * Why a personal access token may not act in an account, or undefined when it may (or the caller isn't one): it names
- * other accounts, or the account is an organisation that blocks personal tokens.
+ * other accounts, or the account (as read; undefined where there is none) is an organisation that blocks personal tokens.
  */
-export async function tokenRefusal(
-	store: ComputeStore,
+export function tokenRefusal(
 	principal: Principal,
 	accountId: string,
-): Promise<string | undefined> {
+	account: StoredAccount | undefined,
+): string | undefined {
 	if (principal.kind !== "person" || principal.token === undefined) return undefined;
 	const { accounts } = principal.token;
 	if (accounts !== undefined && !accounts.includes(accountId)) {
@@ -573,7 +573,6 @@ export async function tokenRefusal(
 			? `The personal access token ${principal.token.name} can't act in your personal account; name one of its accounts (${accounts.join(", ")})`
 			: `The personal access token ${principal.token.name} can't act in that account`;
 	}
-	const account = await store.accounts.get(accountId);
 	if (account?.kind === "organisation" && account.personalTokens === "blocked") {
 		return `${account.name} doesn't allow personal access tokens: use the console, or one of its API keys`;
 	}
@@ -618,11 +617,11 @@ export async function actingAccount(
 		throw new KantelError("forbidden", "An API key acts in its own account only");
 	}
 	const accountId = requested ?? defaultAccountOf(principal);
-	const refusal = await tokenRefusal(store, principal, accountId);
-	if (refusal !== undefined) throw new KantelError("forbidden", refusal);
 	// Two reads that don't depend on each other: one round trip.
 	const reading = store.accounts.get(accountId);
 	const [standing, account] = await Promise.all([standingIn(store, principal, accountId, reading), reading]);
+	const refusal = tokenRefusal(principal, accountId, account);
+	if (refusal !== undefined) throw new KantelError("forbidden", refusal);
 	if (standing === undefined || account === undefined) {
 		throw new KantelError("forbidden", "You are not a member of that account");
 	}

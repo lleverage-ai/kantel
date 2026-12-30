@@ -3,7 +3,7 @@
 // where two such writes can truly run at once: with KANTEL_TEST_POSTGRES_URL set, these run on it too.
 import { createKantelClient, KantelApiError, type KantelClient } from "@kantel/api/sdk";
 import { testDatabaseKinds } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, type StoredDeletion, type StoredMember } from "../src/store.ts";
@@ -90,7 +90,7 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 			}
 			return left;
 		};
-		return { organisation, owners, stores };
+		return { organisation, owners, stores, client };
 	}
 
 	type Organisation = Awaited<ReturnType<Awaited<ReturnType<typeof gateways>>["organisation"]>>;
@@ -152,6 +152,98 @@ describe.each(STORES)("an organisation's owners, $name", ({ open, timeout }) => 
 			expect(await owners(org.id)).toEqual(["usr_cat0"]);
 		},
 	);
+
+	it("let one person in on an invite, however many use it at once", timed, async () => {
+		const { organisation, stores, client } = await gateways();
+		for (let round = 0; round < 4; round++) {
+			const org = await organisation(round);
+			const { code, id } = await org.ann.as.createInvite(org.id, { role: "member" });
+			const before = (await stores[0].members.list({ accountId: org.id })).length;
+			// Each has read the invite unused before any of them writes.
+			let reading = 4;
+			let read = () => {};
+			const all = new Promise<void>((resolve) => {
+				read = resolve;
+			});
+			for (const store of new Set(stores)) {
+				const list = store.invites.list;
+				vi.spyOn(store.invites, "list").mockImplementation(async (where, anyOf) => {
+					const found = await list(where, anyOf);
+					if (where?.codeHash !== undefined && --reading === 0) read();
+					if (where?.codeHash !== undefined) await all;
+					return found;
+				});
+			}
+			const joins = await Promise.allSettled(
+				[0, 1, 2, 3].map((at) => client((at % 2) as 0 | 1, `dan${round}${at}`).joinOrganisation({ code: code ?? "" })),
+			);
+			vi.restoreAllMocks();
+			const refused = joins.flatMap((join) => (join.status === "rejected" ? [codeOf(join.reason)] : []));
+			expect(refused).toEqual(["expired", "expired", "expired"]);
+			const members = await stores[0].members.list({ accountId: org.id });
+			expect(members).toHaveLength(before + 1);
+			const invite = await stores[0].invites.get(id);
+			expect(members.map((member) => member.userId)).toContain(invite?.usedBy);
+			// Revoked after: still used, by whom it was.
+			await org.ann.as.revokeInvite(org.id, id);
+			expect(await stores[0].invites.get(id)).toMatchObject({ usedBy: invite?.usedBy });
+		}
+	});
+
+	it("write a membership and its invite's use together, or neither", timed, async () => {
+		const [store] = await open();
+		const invite = {
+			id: "inv_1",
+			accountId: "acc_1",
+			role: "member" as const,
+			codeHash: "h",
+			expiresAt: 9,
+			createdAt: 1,
+		};
+		const user = (id: string) => ({ id, name: id, superAdmin: false, personalAccountId: `acc_p_${id}`, createdAt: 1 });
+		const member = (userId: string): StoredMember => ({
+			id: `acc_1:${userId}`,
+			accountId: "acc_1",
+			userId,
+			role: "member",
+			joinedAt: 2,
+			joinId: `mbr_${userId}`,
+		});
+		const account = {
+			id: "acc_1",
+			kind: "organisation" as const,
+			name: 'Said "closedAt": 1',
+			defaultVisibility: "private" as const,
+			createdAt: 1,
+		};
+		await store.invites.insert(invite);
+		await store.users.insert(user("a"));
+		await store.users.insert(user("b"));
+		await store.users.insert({ ...user("gone"), retiredAt: 1 });
+		const join = (userId: string, from = invite) => store.personWrites.join(from, member(userId), 2);
+		const nothing = async () => {
+			expect(await store.members.list({ accountId: "acc_1" })).toEqual([]);
+			expect(await store.invites.get("inv_1")).toEqual(invite);
+		};
+		// No organisation, a closed one, someone retired, and an invite no longer as it was read.
+		expect(await join("a")).toBe(false);
+		await store.accounts.put({ ...account, closedAt: 1 });
+		expect(await join("a")).toBe(false);
+		await store.accounts.put(account);
+		expect(await join("gone")).toBe(false);
+		expect(await join("a", { ...invite, expiresAt: 8 })).toBe(false);
+		await nothing();
+		// Already a member: the invite isn't used up.
+		await store.members.insert({ ...member("a"), joinId: "earlier" });
+		expect(await join("a")).toBe(false);
+		expect(await store.invites.get("inv_1")).toEqual(invite);
+		await store.members.delete("acc_1:a");
+		expect(await join("a")).toBe(true);
+		expect(await store.members.get("acc_1:a")).toEqual(member("a"));
+		expect(await store.invites.get("inv_1")).toEqual({ ...invite, usedAt: 2, usedBy: "a" });
+		expect(await join("b")).toBe(false);
+		expect(await store.members.get("acc_1:b")).toBeUndefined();
+	});
 
 	it("are changed and removed as they are when written, never as they were read", timed, async () => {
 		const [store] = await open();

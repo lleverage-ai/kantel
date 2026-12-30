@@ -118,6 +118,8 @@ describe("deploy config", () => {
 			preview_urls: false,
 			routes: [{ pattern: "harbour.myslop.app/*", zone_name: "myslop.app" }],
 			vpc_services: [{ binding: "MODELS", service_id: configured.KANTEL_MODELS_VPC_SERVICE_ID }],
+			// What an account has sent into the deployment's own zone goes through Access, never round it.
+			compatibility_flags: expect.arrayContaining(["global_fetch_strictly_public"]),
 			vars: {
 				KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
 				KANTEL_ACCESS_AUD: configured.KANTEL_ACCESS_AUD,

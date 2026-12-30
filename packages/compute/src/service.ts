@@ -188,6 +188,7 @@ import {
 	type ComputeStore,
 	type DeletionJob,
 	diskHolderId,
+	type MemberWritten,
 	type NewestCursor,
 	type OOMPending,
 	OPERATOR_POOLS,
@@ -215,6 +216,7 @@ import {
 	type StoredIdempotency,
 	type StoredInvite,
 	type StoredJoinToken,
+	type StoredMember,
 	type StoredOrganisationDeletion,
 	type StoredPeak,
 	type StoredPersonalToken,
@@ -237,7 +239,7 @@ import {
 	UniqueViolation,
 	usageClaimId,
 } from "./store.ts";
-import type { StoredSecrets } from "./stored-secrets.ts";
+import { openAnswer, type StoredSecrets, sealedAnswer } from "./stored-secrets.ts";
 import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
 import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES, templateBootImage } from "./templates.ts";
 import {
@@ -1412,8 +1414,6 @@ const REFUSALS: ReadonlySet<string> = new Set([
 ]);
 const refusedBeforeEffects = (error: unknown): boolean =>
 	error instanceof KantelError && (REFUSALS.has(error.code) || refusedBeforeTheMachine(error));
-/** Where an idempotent call's sealed answer is kept, as its additional data. */
-const idempotencyAad = (id: string) => sealedAt("idempotency", id, "body");
 /** Whether a stored key is for this request: a key kept before fingerprints were is taken to be. */
 const sameRequest = (record: StoredIdempotency, fingerprint: string) =>
 	record.fingerprint === undefined || record.fingerprint === fingerprint;
@@ -6106,7 +6106,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		next: (current: StoredSandbox) => StoredSandbox,
 		still: (current: StoredSandbox) => boolean = () => true,
 		expected?: StoredSandbox,
-	): Promise<{ readonly moved: StoredSandbox } | { readonly lost: StoredSandbox }> {
+	): Promise<{ readonly moved: StoredSandbox; readonly was: StoredSandbox } | { readonly lost: StoredSandbox }> {
 		const allowed: readonly SandboxState[] = typeof from === "string" ? [from] : from;
 		let seen: StoredSandbox | undefined;
 		// With `expected` (the record as this call wrote it), the store may skip reading it: see `Collection.update`.
@@ -6118,11 +6118,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			},
 			expected,
 		);
+		if (seen === undefined) throw notFound("sandbox");
 		if (moved !== undefined) {
 			wakeForSandbox(moved);
-			return { moved };
+			return { moved, was: seen };
 		}
-		if (seen === undefined) throw notFound("sandbox");
 		return { lost: seen };
 	}
 
@@ -9512,8 +9512,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/** Whether an account takes new sandboxes, saved snapshots and bundles: open, and its deletion not being decided. */
-	async function takesNew(accountId: string): Promise<boolean> {
-		const account = await store.accounts.get(accountId);
+	async function takesNew(accountId: string, reading = store.accounts.get(accountId)): Promise<boolean> {
+		const account = await reading;
 		return account !== undefined && account.closedAt === undefined && account.closingAt === undefined;
 	}
 
@@ -9613,19 +9613,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (token.revokedAt === undefined) await store.personalTokens.put({ ...token, revokedAt: now() });
 		}
 		for (const accountId of personal) await clearAccount(accountId, job, hold);
-		// They leave each organisation as `removeMember` has a member leave: their private sandboxes stay, stopped.
+		// They leave each organisation as anyone does. An owner too: `recordDeletion` saw that it keeps another.
 		for (const member of memberships) {
 			if (personal.has(member.accountId)) continue;
-			for (const sandbox of await store.sandboxes.list({
-				accountId: member.accountId,
-				ownerUserId: userId,
-				state: "running",
-			})) {
-				if (sandbox.visibility === "private") {
-					keepGoing((await beginStop(sandbox, false, "Its person deleted their account", principal)).work);
-				}
-			}
-			await store.members.delete(member.id);
+			await depart(member, principal, async () => {
+				await store.members.delete(member.id);
+				return { member };
+			});
 		}
 		// And the answers kept for their retries (`once`), theirs, their keys' and their tokens': some hold what they made.
 		await forgetAnswers([
@@ -10012,6 +10006,36 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
 	}
 
+	/**
+	 * Takes someone out of an organisation with `remove`, and does what follows (`finishDeparture`). Written down first,
+	 * with a wake for it, so it is finished whatever becomes of this gateway. One that can't be written down fails before
+	 * anything changes; one `remove` refuses is taken back, and does nothing to someone who is still a member should that
+	 * fail.
+	 */
+	async function depart(
+		{ id, accountId, userId }: StoredMember,
+		principal: Principal,
+		remove: () => Promise<MemberWritten>,
+	): Promise<MemberWritten> {
+		const departure: StoredDeparture = {
+			id,
+			accountId,
+			userId,
+			startedAt: now(),
+			dueAt: now() + DEPARTURE_RETRY_MS,
+		};
+		await wake(departure.dueAt);
+		await store.departures.put(departure);
+		const removed = await remove();
+		if ("kept" in removed) {
+			await store.departures.deleteIf(id, (current) => current.startedAt === departure.startedAt);
+			return removed;
+		}
+		// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on.
+		await finishDeparture(departure, principal).catch(() => undefined);
+		return removed;
+	}
+
 	/** Takes up a member's removal whose gateway stopped before it finished, unless another gateway has. */
 	async function carryOnDeparture(id: string): Promise<void> {
 		const departure = await store.departures.update(id, (current) =>
@@ -10202,12 +10226,43 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		throw accountClosed();
 	}
 
-	/** New sandboxes, once stored: forgotten, before anything boots or anyone sees them, if their account has closed. */
-	async function holdAccount(accountId: string, sandboxIds: readonly string[]): Promise<void> {
-		if (await takesNew(accountId)) return;
-		for (const id of sandboxIds) await store.sandboxes.delete(id);
-		throw accountClosed();
+	/**
+	 * What a call will boot (new sandboxes, or one on its way to running again), once stored and before anything boots:
+	 * undone and refused if its account has closed, or whoever asked may no longer act there. Of this and their departure,
+	 * one sees the other: `stopPrivateSandboxesOf` finds what was stored before their membership went.
+	 */
+	async function holdAccount(principal: Principal, accountId: string, undo: () => Promise<unknown>): Promise<void> {
+		const reading = store.accounts.get(accountId);
+		const [open, role] = await Promise.all([
+			takesNew(accountId, reading),
+			roleIn(store, principal, accountId, reading),
+		]);
+		if (open && role !== undefined) return;
+		await undo();
+		throw open ? new KantelError("forbidden", "You are not a member of that account") : accountClosed();
 	}
+
+	/**
+	 * `holdAccount` for a sandbox a call moved to `starting` from `was`: put back as it was, but for what else changed on it
+	 * since, its machine never asked for anything.
+	 */
+	const holdStart = (principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void> =>
+		holdAccount(principal, starting.accountId, () => {
+			const fields = Object.keys({ ...was, ...starting }) as (keyof StoredSandbox)[];
+			const written = fields.filter((field) => JSON.stringify(was[field]) !== JSON.stringify(starting[field]));
+			const before = Object.fromEntries(written.map((field) => [field, was[field]]));
+			return transition(
+				starting.id,
+				"starting",
+				(latest) => ({
+					...latest,
+					...before,
+					lifecycle: (latest.lifecycle ?? 0) + 1,
+					egressRevision: latest.egressRevision,
+				}),
+				(latest) => latest.lifecycle === starting.lifecycle,
+			);
+		});
 
 	async function revokeStoredHost(host: StoredHost): Promise<computeSchema.Host> {
 		if (backend.revokeHost !== undefined) await backend.revokeHost(host.id);
@@ -10307,10 +10362,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const body = record.body as string;
 		if (record.secret === "withheld")
 			throw new KantelError("conflict", ANSWER_WITHHELD, { idempotencyKey: "withheld" });
-		if (record.secret === "sealed") {
-			const opened = await requireSealer().openText(JSON.parse(body) as SealedValue, idempotencyAad(record.id));
-			return JSON.parse(opened) as T;
-		}
+		if (record.secret === "sealed") return JSON.parse(await openAnswer(requireSealer(), record.id, body)) as T;
 		return JSON.parse(body) as T;
 	}
 
@@ -10399,7 +10451,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					? { body: text }
 					: sealer === undefined || options.withhold === true
 						? { body: "null", secret: "withheld" }
-						: { body: JSON.stringify(await sealer.seal(text, idempotencyAad(id))), secret: "sealed" };
+						: await sealedAnswer(sealer, id, text);
 			await store.idempotency.update(id, (current) =>
 				holding(current) ? { id, ...kept, fingerprint, createdAt: now() } : undefined,
 			);
@@ -11155,7 +11207,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const account = await store.accounts.get(member.accountId);
 			// A personal token lists only the accounts it may act in.
 			if (account === undefined || beingDeleted(account)) continue;
-			if ((await tokenRefusal(store, principal, account.id)) !== undefined) continue;
+			if (tokenRefusal(principal, account.id, account) !== undefined) continue;
 			accounts.push(accountView(personalNamed(account, personName(principal)), member.role));
 		}
 		return accounts.sort((a, b) =>
@@ -11497,7 +11549,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const account = await store.accounts.get(invite.accountId);
 			if (account === undefined || beingDeleted(account)) throw notFound("organisation");
 			// An organisation that blocks personal tokens isn't joined with one: membership is changed at the console.
-			const refusal = await tokenRefusal(store, principal, account.id);
+			const refusal = tokenRefusal(principal, account.id, account);
 			if (refusal !== undefined) throw new KantelError("forbidden", refusal);
 			const id = memberId(account.id, person.userId);
 			if ((await store.members.get(id)) !== undefined) {
@@ -11510,17 +11562,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await revokeEndedKeys(account.id, person.userId);
 			// Only if they still aren't one: of two joins at once, the second never replaces the first's membership, which
 			// would end the keys made under it.
-			const joined = await store.members.insert({
-				id,
-				accountId: account.id,
-				userId: person.userId,
-				role: invite.role,
-				joinedAt: now(),
-				joinId: randomId("mbr"),
-			});
-			if (!joined) throw new KantelError("conflict", "You are already a member");
-			await store.invites.put({ ...invite, usedAt: now(), usedBy: person.userId });
-			return accountView(account, invite.role);
+			const joined = await store.personWrites.join(
+				invite,
+				{
+					id,
+					accountId: account.id,
+					userId: person.userId,
+					role: invite.role,
+					joinedAt: now(),
+					joinId: randomId("mbr"),
+				},
+				now(),
+			);
+			if (joined) return accountView(account, invite.role);
+			if ((await store.members.get(id)) !== undefined) throw new KantelError("conflict", "You are already a member");
+			if (!(await accountOpen(account.id))) throw notFound("organisation");
+			throw new KantelError("expired", "The invite has expired or been used");
 		},
 
 		getAccount: async (principal, { params }) => {
@@ -11646,30 +11703,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			// Written down first, with a wake for it, so what follows the membership is finished whatever becomes of this
-			// gateway. A removal that can't be written down is refused before anything changes; one refused below is taken back,
-			// and does nothing to someone who is still a member should that fail.
-			const departure: StoredDeparture = {
-				id: target.id,
-				accountId: params.accountId,
-				userId: params.userId,
-				startedAt: now(),
-				dueAt: now() + DEPARTURE_RETRY_MS,
-			};
-			await wake(departure.dueAt);
-			await store.departures.put(departure);
-			const removed = await store.ownerWrites.remove(
-				target.id,
-				(current) => leaving || current.role !== "owner" || acting.role === "owner",
+			const removed = await depart(target, principal, () =>
+				store.ownerWrites.remove(
+					target.id,
+					(current) => leaving || current.role !== "owner" || acting.role === "owner",
+				),
 			);
 			if ("kept" in removed) {
-				await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
 				if (removed.kept === "refused") throw new KantelError("forbidden", "Only an owner removes an owner");
 				if (removed.kept === "last_owner") throw new KantelError("conflict", "The last owner can't leave");
 				throw notFound("member");
 			}
-			// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on.
-			await finishDeparture(departure, principal).catch(() => undefined);
 			return undefined;
 		},
 
@@ -11721,7 +11765,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireScope(principal, "account:admin", acting.role);
 			const invite = await store.invites.get(params.inviteId);
 			if (invite === undefined || invite.accountId !== params.accountId) throw notFound("invite");
-			if (invite.revokedAt === undefined) await store.invites.put({ ...invite, revokedAt: now() });
+			// On the invite as it is now: one being used meanwhile keeps who used it.
+			await store.invites.update(invite.id, (current) =>
+				current.revokedAt === undefined ? { ...current, revokedAt: now() } : undefined,
+			);
 			return undefined;
 		},
 
@@ -12179,7 +12226,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				else if (!(await adopt(from.id, put, () => store.sandboxes.delete(sandbox.id).then(() => undefined)))) {
 					throw deletedMeanwhile();
 				}
-				await holdAccount(account.id, [sandbox.id]);
+				await holdAccount(principal, account.id, () => store.sandboxes.delete(sandbox.id));
 				await dropDeleted(sandbox);
 				// Its mounts' sources, still there now it is stored (so a delete from now on counts it): one deleted meanwhile
 				// refuses the create, which forgets the sandbox before anything else saw it.
@@ -12496,11 +12543,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				};
 				if (snapshot === undefined) await putForks();
 				else if (!(await adopt(snapshot.id, putForks, dropForks))) throw deletedMeanwhile();
-				if (forks[0] !== undefined)
-					await holdAccount(
-						forks[0].accountId,
-						forks.map((fork) => fork.id),
-					);
+				await holdAccount(principal, current.accountId, dropForks);
 				// Each fork holds its own reference to the source's mounts' sources: checked once they are all stored, as a
 				// create's are, so the source's delete (and the sources' deletes) can't leave one mounting what is gone.
 				const first = forks[0];
@@ -12629,6 +12672,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 				}
 				const starting = began.moved;
+				await holdStart(principal, began.was, starting);
 				// Its lease is kept fresh from now, through its preparation, to its end.
 				const heartbeat = bootHeartbeat(starting);
 				let provisioning: Provisioning | undefined;
@@ -12770,6 +12814,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (!("moved" in began))
 					throw new KantelError(stoppedIt ? "aborted" : "conflict", `The sandbox is ${began.lost.state}`);
 				const starting = began.moved;
+				await holdStart(principal, began.was, starting);
 				const stopped = current;
 				// Its lease is kept fresh from now, through its preparation, to its end.
 				const heartbeat = bootHeartbeat(starting);
@@ -15622,6 +15667,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw deletedMeanwhile();
 		}
 		const starting = began.moved;
+		await holdAccount(principal, starting.accountId, () => restoreUpgrade(sandboxId, operationId));
 		const work = track([current.id], async (): Promise<StoredSandbox> => {
 			// Said every so often while this gateway is at it: a record gone quiet is a gateway gone, settled by the sweep.
 			const heartbeat = setInterval(() => {
@@ -16405,6 +16451,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (!("moved" in began))
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the move again`);
 		const starting = began.moved;
+		// An evacuation's is the deployment's, whoever's account the sandbox is in.
+		if (from === undefined) {
+			await holdAccount(principal, starting.accountId, () => restoreMove(sandboxId, operationId));
+		}
 		const provisioning = await provisionedAgain(principal, role, starting, true);
 		const work = track([current.id], async (): Promise<StoredSandbox> => {
 			// Said every so often while this gateway is at it: a record gone quiet is a gateway gone, settled by the sweep.
@@ -17371,6 +17421,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 		}
 		const starting = began.moved;
+		await holdStart(principal, began.was, starting);
 		// Its lease is kept fresh from now, through its preparation, to its end.
 		const heartbeat = bootHeartbeat(starting);
 		let provisioning: Provisioning | undefined;

@@ -8,9 +8,13 @@
  *
  *   - Node and Bun (`outbound-node.ts`): the name is resolved once, its addresses are judged, and the connection is made
  *     to an address that passed, not to the name again. So a name that answers differently later gains nothing.
- *   - Cloudflare Workers (no `dialer`): a Worker's `fetch` neither says which address it dials nor lets one be chosen, and
- *     reaches only the public internet. The scheme, addresses written in the URL and names that are private by
- *     convention are refused here, and the rest is left to the platform.
+ *   - Cloudflare Workers (no `dialer`): a Worker's `fetch` neither says which address it dials nor lets one be chosen.
+ *     The platform refuses a name that resolves to a private, loopback, link-local or internal Cloudflare address, and
+ *     any address in place of a name, so only the scheme, addresses written in the URL and names that are private by
+ *     convention are refused here, to say so as the URL is saved. What it doesn't refuse is a name in the Worker's own
+ *     zone, sent straight to its origin past Access and the firewall unless `global_fetch_strictly_public` is set, as
+ *     apps/cloudflare/wrangler.jsonc sets it.
+ *     https://developers.cloudflare.com/workers/runtime-apis/fetch/#outbound-fetch-ip-protections
  *
  * A deployment may name destinations of its own that are allowed all the same (`parseOutboundAllow`), over `http:` too.
  *

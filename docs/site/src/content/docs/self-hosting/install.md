@@ -190,7 +190,7 @@ The same key can encrypt what the control plane sends on an account's behalf: [w
 1. Upgrade every gateway to a version that has `KANTEL_SEAL_STORED_SECRETS`. An older one can't read the encrypted values.
 2. Set `KANTEL_SEAL_STORED_SECRETS=on` and restart. New values are encrypted as they're written, and those already stored within a few minutes; the log says how many.
 
-Database backups made before then still hold the readable values, and so do the answers kept for calls that made or rotated a webhook's secret with an `Idempotency-Key`. Rotate a webhook's secret if either worries you.
+That includes the answers kept for calls that made or rotated a webhook's secret with an `Idempotency-Key`. Database backups made before then still hold the readable values: rotate a webhook's secret if that worries you.
 
 To go back to a version without the setting, first set it to `undo`, restart, and wait for the log to say that none of them is sealed. Setting it to `off` only stops encrypting new values. If you lose the key, rotate each webhook's secret and set the headers again.
 

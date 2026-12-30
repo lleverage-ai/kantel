@@ -13,10 +13,21 @@
  *     before going back to a version that reads only the clear form.
  *
  * A record holding both is one an older gateway changed after it was sealed, so the clear value is the newer and wins.
+ *
+ * An answer kept for a call's retries (`StoredIdempotency`) may hold a webhook's secret too. With a secrets key such an
+ * answer is written sealed whatever the mode, in a form every version reads, so `on` seals only those kept in the clear
+ * before there was a key (or by a version from before they were sealed), and `undo` leaves them.
  */
 import { KantelError } from "@kantel/contracts";
 import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
-import type { Collection, ComputeStore, StoredProxy, StoredTelemetry, StoredWebhook } from "./store.ts";
+import type {
+	Collection,
+	ComputeStore,
+	StoredIdempotency,
+	StoredProxy,
+	StoredTelemetry,
+	StoredWebhook,
+} from "./store.ts";
 
 export const SEAL_STORED_SETTING = "KANTEL_SEAL_STORED_SECRETS";
 export type SealMode = "on" | "off" | "undo";
@@ -33,6 +44,23 @@ export function parseSealMode(raw: string | undefined): SealMode {
 	if (value === "on" || value === "undo") return value;
 	throw new Error(`${SEAL_STORED_SETTING} is \`on\`, \`off\` or \`undo\``);
 }
+
+const answerAad = (id: string) => sealedAt("idempotency", id, "body");
+
+/** What a call's kept answer (`text`, its JSON) holds sealed; `openAnswer` reads its `body`. */
+export async function sealedAnswer(
+	sealer: Sealer,
+	id: string,
+	text: string,
+): Promise<Pick<StoredIdempotency, "body" | "secret">> {
+	return { body: JSON.stringify(await sealer.seal(text, answerAad(id))), secret: "sealed" };
+}
+
+export const openAnswer = (sealer: Sealer, id: string, body: string): Promise<string> =>
+	sealer.openText(JSON.parse(body) as SealedValue, answerAad(id));
+
+/** The calls whose answers hold a webhook's secret, in a kept answer's ID (`<caller>:<operation>:<key>`). */
+const HOLDS_WEBHOOK_SECRET = /:(?:createWebhook|rotateWebhookSecret):/;
 
 type HeaderValues = { readonly [name: string]: string };
 
@@ -58,7 +86,7 @@ export interface StoredSecrets {
 }
 
 export interface StoredSecretsOptions {
-	readonly store: Pick<ComputeStore, "webhooks" | "telemetry" | "proxies">;
+	readonly store: Pick<ComputeStore, "webhooks" | "telemetry" | "proxies" | "idempotency">;
 	/** Absent, the deployment has no secrets key: values are kept in the clear, and `on` and `undo` are refused. */
 	readonly sealer?: Sealer;
 	/** Default `off`. */
@@ -195,10 +223,23 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 		unreadable: "The upstream proxy's header values can't be read on this deployment: set them again",
 	});
 
+	const answers = {
+		async convert(record: StoredIdempotency): Promise<boolean> {
+			const { id, body } = record;
+			if (sealer === undefined || body === undefined || record.secret !== undefined) return false;
+			if (!HOLDS_WEBHOOK_SECRET.test(id)) return false;
+			const sealed = await sealedAnswer(sealer, id, body);
+			const changed = await store.idempotency.update(id, (current) =>
+				current.body === body && current.secret === undefined ? { ...current, ...sealed } : undefined,
+			);
+			return changed !== undefined;
+		},
+	};
+
 	/** Converts one page of a kind's records, newest first; answers where the next begins, when there is one. */
-	async function page<T extends { readonly id: string }, V>(
+	async function page<T extends { readonly id: string }>(
 		collection: Collection<T>,
-		secret: StoredSecret<T, V>,
+		secret: Pick<StoredSecret<T, unknown>, "convert">,
 		beforeSeq: number | undefined,
 	): Promise<number | undefined> {
 		const { items, nextBeforeSeq } =
@@ -221,6 +262,7 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 		(beforeSeq?: number) => page(store.webhooks, webhook, beforeSeq),
 		(beforeSeq?: number) => page(store.telemetry, telemetry, beforeSeq),
 		(beforeSeq?: number) => page(store.proxies, upstream, beforeSeq),
+		...(mode === "on" ? [(beforeSeq?: number) => page(store.idempotency, answers, beforeSeq)] : []),
 	];
 	let kind = 0;
 	let before: number | undefined;

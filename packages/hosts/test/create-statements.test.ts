@@ -80,14 +80,14 @@ describe("a create on a gateway with shared state", () => {
 	// person checked against deletions once the key is found (and, two statements more in the same round, against the
 	// account's members, and the account against its own deletion, `ownerRemains`), and the account checked once the
 	// sandbox is stored
-	// (`holdAccount`), each a round the create waits on as each needs what comes before it; and each event's account,
+	// (`holdAccount`, with whoever asked's membership of it, one statement more in the same round), each a round the create waits on as each needs what comes before it; and each event's account,
 	// checked behind its write (`fenceClosedAccounts`), two rounds counted here that the create doesn't wait for. One
 	// statement and one round are placement's read of every candidate host's placements, for the vCPUs booked there: one
 	// read for all of them however many hosts, after the hosts' own read, which names them. Each event's write carries its
 	// outbox record's insert (LLE-19603), conditional on a webhook that wants the event, in one request: a batch here (D1
 	// sends one as one request), one statement in Postgres (`webhooks.test.ts` counts both). This account has no webhook,
 	// so nothing clears a record afterwards.
-	it("answers a wait: true create in 24 statements and 15 rounds", async () => {
+	it("answers a wait: true create in 25 statements and 15 rounds", async () => {
 		const database = await nodeSqliteDatabase.open();
 		closers.push(async () => {
 			// The host's disconnect is recorded after the service closes: let it land first.
@@ -143,7 +143,7 @@ describe("a create on a gateway with shared state", () => {
 		// The trace, when the budget is broken.
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
 		// The hosts' pools are read beside their records (`ensureHosts`), in the same round.
-		expect(statements.length, trace).toBeLessThanOrEqual(24);
+		expect(statements.length, trace).toBeLessThanOrEqual(25);
 		expect(rounds, trace).toBeLessThanOrEqual(15);
 		// The record, then its event: the event's write starts only once the record's has finished.
 		const kinds = sql.kinds;

@@ -195,6 +195,53 @@ describe("with sealing on", () => {
 	});
 });
 
+describe("answers kept for retries", () => {
+	it("are sealed with the rest where an earlier gateway kept a webhook's secret in them readable, and still answered", async () => {
+		const { store, dump } = await database();
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		try {
+			const keyless = gateway(store, undefined, "");
+			const made = await keyless.client.createWebhook(HOOK, { idempotencyKey: "make" });
+			const rotated = await keyless.client.rotateWebhookSecret(made.webhook.id, { idempotencyKey: "rotate" });
+			await keyless.client.createSandbox({}, { idempotencyKey: "other" });
+			const other = (await store.idempotency.list()).find((each) => each.id.includes(":createSandbox:"));
+
+			const on = gateway(store, "on");
+			for (let step = 0; step < 2; step++) await on.migrate();
+			const kept = await dump();
+			for (const { secret } of [made, rotated]) expect(kept).not.toContain(secret);
+			// The webhook's own secret, and both answers.
+			expect(log.mock.calls.flat().join("\n")).toMatch(/sealed 3 stored/);
+			expect(await on.client.createWebhook(HOOK, { idempotencyKey: "make" })).toEqual(made);
+			const again = await on.client.rotateWebhookSecret(made.webhook.id, { idempotencyKey: "rotate" });
+			expect(again.secret).toBe(rotated.secret);
+			expect(await store.idempotency.get(other?.id ?? "")).toEqual(other);
+		} finally {
+			log.mockRestore();
+		}
+	});
+});
+
+describe("as a gateway starts", () => {
+	it.each([
+		["a key and sealing off", undefined, KEY, 1],
+		["a key and sealing on", "on", KEY, 0],
+		["a key and sealing being undone", "undo", KEY, 0],
+		["no key", undefined, "", 0],
+	] as const)("with %s, says in one line whether to turn sealing on", async (_what, mode, key, lines) => {
+		const { store } = await database();
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		try {
+			gateway(store, mode, key);
+			expect(log.mock.calls.filter(([line]) => String(line).includes("KANTEL_SEAL_STORED_SECRETS=on"))).toHaveLength(
+				lines,
+			);
+		} finally {
+			log.mockRestore();
+		}
+	});
+});
+
 describe("without a secrets key", () => {
 	it("works as before on a database, a retry's answer included, and refuses to be asked to seal", async () => {
 		const { store } = await database();

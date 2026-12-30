@@ -31,7 +31,7 @@ opaque JSON document.
 | `hosts`, `joinTokens` | the API's view of hosts (name, labels, drain, revoke) and join tokens | SHA-256 only |
 | `events` | the event log | none |
 | `eventOutbox` | events whose webhook deliveries may not be queued yet, written with the event (`eventWrites`) | none |
-| `idempotency` | an idempotent call's claim on its key while it works, then its first answer, by caller, operation and key | an answer holding a secret is sealed, or without a secrets key not kept; a webhook's secret is then in the clear, as are those kept by versions before it was sealed |
+| `idempotency` | an idempotent call's claim on its key while it works, then its first answer, by caller, operation and key | an answer holding a secret is sealed, or without a secrets key not kept; a webhook's secret is then in the clear, as are those kept by versions before it was sealed, until `KANTEL_SEAL_STORED_SECRETS` is `on` |
 | `deviceLogins` | device sign-in (RFC 8628 style) | a key secret, until collected (at most 15 minutes) |
 
 `HostStore` keeps hosts (credential as SHA-256), join tokens (as SHA-256) and placements: which host each sandbox is

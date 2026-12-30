@@ -1,8 +1,15 @@
 // Personal access tokens (`kpt_…`): a person's own credential, acting in every account they belong to with their role
 // there, capped by its scopes and the accounts it names, and refused by an organisation that blocks them.
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
-import { afterEach, describe, expect, it } from "vitest";
-import { decodeGrantee, encodeGrantee, type PersonIdentity } from "../src/auth.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	actingAccount,
+	decodeGrantee,
+	encodeGrantee,
+	liveTokenPrincipal,
+	type PersonIdentity,
+	type Principal,
+} from "../src/auth.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
@@ -98,6 +105,38 @@ describe("personal access tokens", () => {
 
 		// Someone else's account stays out of reach.
 		expect((await failure(pat.listSandboxes({ account: (await ann.getCaller()).accountId }))).code).toBe("forbidden");
+	});
+
+	it("read the account they act in once, with the same refusals", async () => {
+		const { store, tom, ann } = setup();
+		const org = await tom.createOrganisation({ name: "Acme" });
+		const invited = await tom.createInvite(org.id, { role: "member" });
+		await ann.joinOrganisation({ code: invited.code ?? "" });
+		const personal = (await tom.getCaller()).accountId;
+		const [limited, all, anns] = await Promise.all([
+			tom.createPersonalToken({ name: "limited", accounts: [org.id] }),
+			tom.createPersonalToken({ name: "all" }),
+			ann.createPersonalToken({ name: "ann's" }),
+		]);
+		const principal = async (id: string) => (await liveTokenPrincipal(store, id, Date.now())) as Principal;
+		const reads = vi.spyOn(store.accounts, "get");
+		const acting = async (id: string, account: string) => {
+			const who = await principal(id);
+			reads.mockClear();
+			const answer = await actingAccount(store, who, account).then(
+				({ role }) => role,
+				(error: Error) => error.message,
+			);
+			expect(reads).toHaveBeenCalledTimes(1);
+			return answer;
+		};
+		expect(await acting(all.token.id, org.id)).toBe("owner");
+		expect(await acting(limited.token.id, personal)).toContain("can't act in your personal account");
+		expect(await acting(limited.token.id, "acc_none")).toContain("can't act in that account");
+		expect(await acting(anns.token.id, personal)).toBe("You are not a member of that account");
+		expect(await acting(all.token.id, "acc_none")).toBe("You are not a member of that account");
+		await tom.updateAccount(org.id, { personalTokens: "blocked" });
+		expect(await acting(all.token.id, org.id)).toContain("doesn't allow personal access tokens");
 	});
 
 	it("follow their person's role, and lose an organisation when they leave it", async () => {

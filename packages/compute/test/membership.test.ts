@@ -16,6 +16,7 @@ import { createStubBackend } from "../src/stub-backend.ts";
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
 	"ann-token": { userId: "usr_ann", name: "Ann", email: "ann@example.com" },
+	"bob-token": { userId: "usr_bob", name: "Bob", email: "bob@example.com" },
 };
 
 const closers: (() => Promise<void>)[] = [];
@@ -527,6 +528,161 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
 		expect((await store.sandboxes.get(theirs.id))?.stopFor).toBeUndefined();
 		expect((await tom.listMembers(org.id)).items).toHaveLength(2);
+	});
+
+	it.each(["a create", "a fork", "a create with their key"] as const)(
+		"keeps nothing of %s stored just after its person's departure was finished",
+		async (what) => {
+			const { store, backend, gateway, org, tom, ann } = await setup();
+			const shared = await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+			const { secret } = await ann.createApiKey({ name: "ci", preset: "agent", account: org.id });
+			let gone = false;
+			let booted = 0;
+			const boots = <T extends unknown[], R>(call: (...args: T) => R) => {
+				return (...args: T) => {
+					booted++;
+					return call(...args);
+				};
+			};
+			const racing = gateway(
+				{
+					sandboxes: {
+						...store.sandboxes,
+						// The removal, start to finish, between the call's checks and its write.
+						put: async (sandbox) => {
+							if (!gone) await tom.removeMember(org.id, "usr_ann");
+							gone = true;
+							await store.sandboxes.put(sandbox);
+						},
+					},
+				},
+				{ create: boots(backend.create), fork: boots(backend.fork) },
+			);
+			const refused = await failure(
+				what === "a fork"
+					? racing.ann.forkSandbox(shared.id, { count: 2, visibility: "private", wait: true })
+					: (what === "a create" ? racing.ann : racing.client(secret)).createSandbox({
+							account: org.id,
+							visibility: "private",
+							wait: true,
+						}),
+			);
+			await racing.api.service.idle();
+			expect(refused.code).toBe("forbidden");
+			expect(gone).toBe(true);
+			expect(booted).toBe(0);
+			expect((await store.sandboxes.list()).map((sandbox) => sandbox.id)).toEqual([shared.id]);
+		},
+	);
+
+	it.each(["start", "resume", "recovery", "upgrade", "move"] as const)(
+		"puts back as it was, unbooted, a sandbox whose %s was written just after its person's departure was finished",
+		async (how) => {
+			const { store, backend, clock, gateway, org, api, tom, ann } = await setup();
+			const type = how === "upgrade" ? ("isolate" as const) : ("microvm" as const);
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", type, wait: true });
+			await ann.stopSandbox(theirs.id, { wait: true, ...(how === "resume" ? { keepMemory: true } : {}) });
+			if (how === "recovery") await store.sandboxes.update(theirs.id, (current) => ({ ...current, state: "error" }));
+			const before = await store.sandboxes.get(theirs.id);
+			let gone = false;
+			let booted = 0;
+			const never = async (): Promise<never> => {
+				booted++;
+				throw new KantelError("unavailable", "It was booted");
+			};
+			const { hosts, ...capabilities } = await backend.capabilities();
+			const racing = gateway(
+				{
+					sandboxes: {
+						...store.sandboxes,
+						update: async (id, change, expected) => {
+							const current = await store.sandboxes.get(id);
+							if (!gone && current !== undefined && change(current)?.state === "starting") {
+								gone = true;
+								await tom.removeMember(org.id, "usr_ann");
+							}
+							return store.sandboxes.update(id, change, expected);
+						},
+					},
+				},
+				{
+					start: never,
+					resume: never,
+					recover: never,
+					upgrade: never,
+					move: never,
+					capabilities: async () => ({
+						...capabilities,
+						hosts: [...hosts, ...hosts.map((host) => ({ ...host, id: "host_other", name: "other" }))],
+					}),
+				},
+			);
+			const calls = {
+				start: () => racing.ann.startSandbox(theirs.id, { size: "large", wait: true }),
+				resume: () => racing.ann.resumeSandbox(theirs.id, { wait: true }),
+				recovery: () => racing.ann.recoverSandbox(theirs.id),
+				upgrade: () => racing.ann.upgradeSandbox(theirs.id, {}),
+				move: () => racing.ann.moveSandbox(theirs.id, {}),
+			};
+			expect((await failure(calls[how]())).code).toBe("forbidden");
+			await racing.api.service.idle();
+			await sweepLater(clock, api);
+			expect(gone).toBe(true);
+			expect(booted).toBe(0);
+			const after = await store.sandboxes.get(theirs.id);
+			const { lifecycle: _was, egressRevision: _revision, ...kept } = before ?? {};
+			expect(after).toMatchObject(kept);
+			expect(after?.booting).toBeUndefined();
+		},
+	);
+
+	it("stops the private sandboxes someone who deletes their account leaves in an organisation, one starting too", async () => {
+		const { store, clock, org, api, ann } = await setup();
+		const running = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		const starting = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		const as = (state: "starting" | "running") =>
+			store.sandboxes.update(starting.id, (current) => ({
+				...current,
+				state,
+				lifecycle: (current.lifecycle ?? 0) + 1,
+			}));
+		await as("starting");
+		await ann.deleteCaller();
+		expect(await store.members.get(`${org.id}:usr_ann`)).toBeUndefined();
+		await as("running");
+		for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+		expect((await store.sandboxes.get(running.id))?.state).toBe("stopped");
+		expect((await store.sandboxes.get(starting.id))?.state).toBe("stopped");
+		expect(await store.departures.list()).toEqual([]);
+		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
+	});
+
+	it("stops them in the end though their host was away as the account was deleted", async () => {
+		const { store, clock, gateway, org, api, ann } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		const first = gateway({}, { stop: () => Promise.reject(new KantelError("unavailable", "The host is away")) });
+		await first.ann.deleteCaller();
+		await first.api.service.idle();
+		expect(await store.members.get(`${org.id}:usr_ann`)).toBeUndefined();
+		for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+	});
+
+	it("lets nobody into an organisation that closed as they joined", async () => {
+		const { store, gateway, org, tom } = await setup();
+		const { code } = await tom.createInvite(org.id, { role: "member" });
+		const racing = gateway({
+			departures: {
+				...store.departures,
+				// Closed once the join has checked that it is open.
+				get: async (id) => {
+					await store.accounts.update(org.id, (account) => ({ ...account, closedAt: 1 }));
+					return store.departures.get(id);
+				},
+			},
+		});
+		expect((await failure(racing.client("bob-token").joinOrganisation({ code: code ?? "" }))).code).toBe("not_found");
+		expect(await store.members.get(`${org.id}:usr_bob`)).toBeUndefined();
 	});
 
 	it("makes one membership of two joins at once, and keeps the keys made under it", async () => {
