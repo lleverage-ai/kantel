@@ -10,6 +10,7 @@ export {
 	parseHostUsage,
 	sameCpu,
 } from "./facts.ts";
+export { HOST_HEARTBEAT_PERSIST_MS } from "./heartbeats.ts";
 export type { HostObjectFetch, HostStickyReport } from "./holdings.ts";
 export { HOST_RETURN_WAIT_MS, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
 export { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, suspendedOnHost, unanswered } from "./host-errors.ts";

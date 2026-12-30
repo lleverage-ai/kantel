@@ -4,7 +4,8 @@
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHostsService, HOST_HEARTBEAT_PERSIST_MS } from "../src/service.ts";
+import { HOST_HEARTBEAT_PERSIST_MS } from "../src/heartbeats.ts";
+import { createHostsService } from "../src/service.ts";
 import { createSqlHostStore, migrateHosts } from "../src/store.ts";
 import { facts } from "./fake-host.ts";
 

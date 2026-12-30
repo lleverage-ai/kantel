@@ -2,12 +2,13 @@
 // reconcile, placement, calls routed to the sandbox's host, port streams, drain and revoke.
 import { isKantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOST_HEARTBEAT_PERSIST_MS } from "../src/heartbeats.ts";
 import { kantelErrorFromHost } from "../src/host-errors.ts";
 import { SNAPSHOT_SIZES_REFRESH_MS } from "../src/host-snapshots.ts";
 import { createHostsApi } from "../src/http.ts";
 import { HostCallError } from "../src/hub.ts";
 import { HOST_CLOSE_REPLACED, HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
-import { createHostsService, HOST_HEARTBEAT_PERSIST_MS, type HostsService, IMAGES_REFRESH_MS } from "../src/service.ts";
+import { createHostsService, type HostsService, IMAGES_REFRESH_MS } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 

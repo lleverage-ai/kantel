@@ -18,6 +18,7 @@ import {
 	storedFacts,
 	withoutAdmission,
 } from "./facts.ts";
+import { createHeartbeats } from "./heartbeats.ts";
 import { createHoldings, type Holdings } from "./holdings.ts";
 import { createReliableHub, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
@@ -42,7 +43,6 @@ import { createPlacing, type Placing } from "./placing.ts";
 import {
 	HOST_CLOSE_REVOKED,
 	HOST_FEATURES,
-	type HostCapacity,
 	type HostDiskLimits,
 	type HostDiskUsage,
 	type HostFacts,
@@ -361,92 +361,6 @@ export const MESH_REFRESH_MS = 60 * 1000;
  * a rotation's telling missed, or one done on another replica's store write alone, is made good within this.
  */
 export const GRANT_KEYS_REFRESH_MS = 60 * 1000;
-/**
- * How often a connected host's heartbeats are written to the store: half of `SEEN_BEFORE_START_MS` (120 s), so a process
- * that starts again still expects back the hosts connected before. In between, this process answers from the newest one
- * it had (`liveHeartbeats`). Other replicas have only the store to go by, so with any, one that says something else of
- * what they place by is written at once.
- */
-export const HOST_HEARTBEAT_PERSIST_MS = 60 * 1000;
-
-/**
- * How far free memory or committable memory must move before another replica needs an early store write rather than
- * waiting for the 60 s checkpoint (`HOST_HEARTBEAT_PERSIST_MS`); crossing `LOW_MEMORY_MIB` always writes early.
- */
-const PLACEMENT_MEMORY_DELTA_MIB = 512;
-const LOW_MEMORY_MIB = 2048;
-/**
- * How far free disk must move before another replica needs an early store write; crossing `LOW_DISK_GIB` always
- * writes early.
- */
-const PLACEMENT_DISK_DELTA_GIB = 10;
-const LOW_DISK_GIB = 20;
-
-/** What other replicas place by, of a host's report, apart from free memory/disk which are compared with thresholds. */
-function placedBy({
-	load1: _load1,
-	disk: _disk,
-	freeMemoryMiB: _freeMemoryMiB,
-	freeDiskGiB: _freeDiskGiB,
-	memory,
-	mesh,
-	...capacity
-}: HostCapacity): string {
-	return JSON.stringify({
-		...capacity,
-		...(memory === undefined
-			? {}
-			: {
-					memory: [
-						memory.mode,
-						memory.state,
-						memory.capacityMiB,
-						memory.reservedMiB,
-						memory.admission === undefined
-							? undefined
-							: [
-									memory.admission.reservableMiB,
-									memory.admission.startMiB,
-									memory.admission.headroomMiB,
-									memory.admission.headroomPercent,
-								],
-					],
-				}),
-		...(mesh === undefined
-			? {}
-			: { mesh: [mesh.address, mesh.peers.map((peer) => [peer.hostId, peer.path, peer.fetchBytesPerSecond])] }),
-	});
-}
-
-/** Whether a numeric capacity gauge moved enough (or crossed its low-water mark) to matter to placement on another replica. */
-function gaugeMoved(previous: number | undefined, current: number | undefined, delta: number, low: number): boolean {
-	if (previous === current) return false;
-	if (previous === undefined || current === undefined) return true;
-	if (Math.abs(current - previous) >= delta) return true;
-	return previous < low !== current < low;
-}
-
-/** Whether `current` differs from `previous` in a way that matters to placement on another gateway replica. */
-function placementChanged(
-	previous: { readonly key: string; readonly capacity: HostCapacity },
-	key: string,
-	current: HostCapacity,
-): boolean {
-	if (previous.key !== key) return true;
-	if (gaugeMoved(previous.capacity.freeMemoryMiB, current.freeMemoryMiB, PLACEMENT_MEMORY_DELTA_MIB, LOW_MEMORY_MIB)) {
-		return true;
-	}
-	if (gaugeMoved(previous.capacity.freeDiskGiB, current.freeDiskGiB, PLACEMENT_DISK_DELTA_GIB, LOW_DISK_GIB)) {
-		return true;
-	}
-	return gaugeMoved(
-		previous.capacity.memory?.admission?.committableMiB,
-		current.memory?.admission?.committableMiB,
-		PLACEMENT_MEMORY_DELTA_MIB,
-		LOW_MEMORY_MIB,
-	);
-}
-
 function labelsOf(value: unknown): { [key: string]: string } {
 	if (value === undefined) return {};
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -463,30 +377,19 @@ function labelsOf(value: unknown): { [key: string]: string } {
 }
 
 export function createHostsService(options: HostsServiceOptions): HostsService {
-	/** The newest report of each host connected here that isn't stored yet, which every read of a host below has over what is. */
-	const liveHeartbeats = new Map<
-		string,
-		{ readonly capacity: HostCapacity; readonly capacityAt: number; readonly lastSeenAt: number }
-	>();
-	const newest = (host: HostRecord): HostRecord => {
-		const live = liveHeartbeats.get(host.id);
-		return live === undefined ? host : { ...host, ...live };
-	};
-	// Over the store itself, not a copy: what a caller changes on it later still holds.
-	const store: HostStore = Object.assign(Object.create(options.store) as HostStore, {
-		getHost: async (hostId: string) => {
-			const host = await options.store.getHost(hostId);
-			return host === undefined ? undefined : newest(host);
-		},
-		listHosts: async () => (await options.store.listHosts()).map(newest),
-	});
-	/** What was last stored of each of them, and when (`HOST_HEARTBEAT_PERSIST_MS`). */
-	const persistedHeartbeats = new Map<
-		string,
-		{ readonly key: string; readonly capacity: HostCapacity; readonly lastSeenAt: number }
-	>();
 	const clock = options.clock ?? systemClock;
 	const log = options.log ?? ((message: string) => console.error(message));
+	const report = (work: Promise<unknown>) => {
+		void work.catch((error) => log(`[hosts] ${error instanceof Error ? error.message : String(error)}`));
+	};
+	// Hosts' newest reports, over what is stored of them (`heartbeats.ts`).
+	const heartbeats = createHeartbeats({
+		store: options.store,
+		clustered: options.cluster !== undefined,
+		clock,
+		report,
+	});
+	const { store } = heartbeats;
 	/** Aborted by `close`: a move waiting for its host to connect again stops waiting. */
 	const closing = new AbortController();
 	/** Resolves after `ms`, or at once when the service closes. */
@@ -513,10 +416,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const room = createHostRoom({ clock });
 	/** When each host's last invalid usage tick was logged. */
 	const badUsageLogged = new Map<string, number>();
-	const report = (work: Promise<unknown>) => {
-		void work.catch((error) => log(`[hosts] ${error instanceof Error ? error.message : String(error)}`));
-	};
-
 	const baseWelcome = (host: HostRecord): HostWelcome => ({
 		hostId: host.id,
 		heartbeatSeconds: options.heartbeatSeconds ?? 15,
@@ -889,8 +788,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			lastSeenAt: now,
 		}));
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
-		liveHeartbeats.delete(hostId);
-		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), capacity: capacity.value, lastSeenAt: now });
+		heartbeats.onHello(hostId, capacity.value, now);
 		holdings.onHello(hostId, capacity.value);
 		// Its place in its pool's mesh: its address given before its peers are told of it, and they are told when it is
 		// new to them, or its key, address or endpoints changed (a reinstall makes a new key; a move of network, new
@@ -1070,25 +968,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			reconcileGrantKeys(hostId);
 			snapshots.readSnapshots(hostId);
 			copies.onHeartbeat(hostId, receivedAt);
-			const key = placedBy(capacity);
-			const live = { capacity, capacityAt: receivedAt, lastSeenAt: receivedAt };
-			liveHeartbeats.set(hostId, live);
-			const persisted = persistedHeartbeats.get(hostId);
-			if (
-				persisted === undefined ||
-				(cluster !== undefined && placementChanged(persisted, key, capacity)) ||
-				receivedAt - persisted.lastSeenAt >= HOST_HEARTBEAT_PERSIST_MS
-			) {
-				report(
-					(async () => {
-						await store.updateHost(hostId, (host) => ({ ...host, ...live, lastSeenAt: clock.now() }));
-						// Unless it went, or said more, as this was written.
-						if (liveHeartbeats.get(hostId) !== live) return;
-						liveHeartbeats.delete(hostId);
-						persistedHeartbeats.set(hostId, { key, capacity, lastSeenAt: receivedAt });
-					})(),
-				);
-			}
+			heartbeats.onHeartbeat(hostId, capacity, receivedAt);
 			holdings.recordHoldings(hostId, receivedAt, rawCapacity);
 		},
 		onEvent(hostId, event) {
@@ -1239,8 +1119,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			grantKeysTold.delete(hostId);
 			grantKeysCheckedAt.delete(hostId);
 			copies.onDisconnected(hostId);
-			liveHeartbeats.delete(hostId);
-			persistedHeartbeats.delete(hostId);
+			heartbeats.onDisconnected(hostId);
 			holdings.onDisconnected(hostId);
 			cluster?.release(hostId);
 			report(
@@ -1284,7 +1163,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					...local,
 					call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
 						if (method === HostMethods.create || method === HostMethods.start || method === HostMethods.resume) {
-							persistedHeartbeats.delete(hostId);
+							heartbeats.persistNext(hostId);
 						}
 						return local.call<T>(hostId, method, params, callOptions);
 					},
