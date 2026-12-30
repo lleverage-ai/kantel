@@ -437,9 +437,8 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		},
 	);
 
-	it("never reads its whole history of sandboxes at once where the store pages", async () => {
+	it("never reads its whole history of sandboxes at once", async () => {
 		const { store, account, gateway } = await setup();
-		if (store.sandboxes.listNewest === undefined) return;
 		const whole: unknown[] = [];
 		const watched = gateway({
 			sandboxes: {

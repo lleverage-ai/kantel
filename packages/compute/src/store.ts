@@ -68,9 +68,9 @@ export interface Collection<T extends { readonly id: string }> {
 	list(where?: Partial<T>, anyOf?: AnyOf<T>): Promise<T[]>;
 	/**
 	 * At most `limit` matching records, newest first (`seq` descending), starting strictly older than `beforeSeq` when
-	 * given. Implemented by SQL stores so callers can stream or page large kinds without reading every row into memory.
+	 * given, so callers can stream or page large kinds without reading every row into memory.
 	 */
-	listNewest?(
+	listNewest(
 		where: Partial<T> | undefined,
 		options: { readonly limit: number; readonly beforeSeq?: number },
 	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
@@ -149,7 +149,9 @@ export function sweepSummaryOf(sandbox: StoredSandbox): SweepSandboxSummary {
 		...(sandbox.stopsAt === undefined ? {} : { stopsAt: sandbox.stopsAt }),
 		...(sandbox.stopFor === undefined ? {} : { stopFor: sandbox.stopFor }),
 		...(sandbox.stopClaimedAt === undefined ? {} : { stopClaimedAt: sandbox.stopClaimedAt }),
-		...(sandbox.idleStopMinutes === undefined ? {} : { idleStopMinutes: sandbox.idleStopMinutes }),
+		...(sandbox.idleStopMinutes === undefined || sandbox.idleStopMinutes === null
+			? {}
+			: { idleStopMinutes: sandbox.idleStopMinutes }),
 		...(sandbox.lastActiveAt === undefined ? {} : { lastActiveAt: sandbox.lastActiveAt }),
 		...(sandbox.startedAt === undefined ? {} : { startedAt: sandbox.startedAt }),
 		...(sandbox.egressRevision === undefined ? {} : { egressRevision: sandbox.egressRevision }),
@@ -1430,8 +1432,8 @@ export interface ComputeStore {
 	/** No two with one account and name (`environmentNameKey`): a write that would make two throws. */
 	readonly environments: Collection<StoredEnvironment>;
 	readonly egress: Collection<StoredEgressEntry>;
-	/** Fast-path batched egress writes, trims and dead-sandbox pruning in SQL (`sql-store.ts`). */
-	readonly egressWrites?: EgressWrites;
+	/** Batched egress writes, per-sandbox trims and dead-sandbox pruning. */
+	readonly egressWrites: EgressWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
 	readonly bundles: Collection<StoredBundle>;
 	readonly bucketSources: Collection<StoredBucketSource>;
@@ -1454,20 +1456,20 @@ export interface ComputeStore {
 	 * Projects the fields the sweep inspects for every sandbox in `SWEEP_SANDBOX_STATES`, oldest first (`seq` ascending),
 	 * in one indexed read without parsing full records or their metric samples.
 	 */
-	listSandboxesForSweep?(): Promise<SweepSandboxSummary[]>;
+	listSandboxesForSweep(): Promise<SweepSandboxSummary[]>;
 	/**
 	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
 	 * `upgradedFrom.snapshotId`. SQL stores answer this from an index over snapshot-backed sandboxes without loading
 	 * template-backed runner sandboxes into memory.
 	 */
-	snapshotUses?(accountId: string): Promise<Map<string, number>>;
+	snapshotUses(accountId: string): Promise<Map<string, number>>;
 	/**
 	 * The running time of `accountId`'s sandboxes since `since`: every undeleted one, then the deleted ones whose last run
 	 * ended after it, at most `limit` a page, `after` being the last page's `next`. A sandbox deleted between the two
 	 * reads may be answered twice, and none is missed. SQL stores read only these fields, the deleted ones' from an
 	 * index, so an account with a long history of deleted sandboxes is never loaded into memory.
 	 */
-	sandboxRuns?(
+	sandboxRuns(
 		accountId: string,
 		since: number,
 		options: { readonly limit: number; readonly after?: SandboxRunsCursor },
@@ -1476,7 +1478,7 @@ export interface ComputeStore {
 	 * Deletes up to `limit` expired `usageClaims` (`keepUntil < before`) in the database without loading them into
 	 * memory; answers how many rows were removed.
 	 */
-	pruneUsageClaims?(before: number, limit: number): Promise<number>;
+	pruneUsageClaims(before: number, limit: number): Promise<number>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
 	/** Members' removals not finished yet (`StoredDeparture`). */
@@ -1492,12 +1494,12 @@ export interface ComputeStore {
 	 * Returns up to `limit` newest `githubRunnerJobs` of `integrationId`, ordered by `queuedAt DESC, jobId DESC`
 	 * directly in the database without loading older jobs into memory.
 	 */
-	listRecentGithubRunnerJobs?(integrationId: string, limit: number): Promise<StoredGithubRunnerJob[]>;
+	listRecentGithubRunnerJobs(integrationId: string, limit: number): Promise<StoredGithubRunnerJob[]>;
 	/**
 	 * Deletes up to `limit` ended (`completed` or `ignored`) `githubRunnerJobs` of `integrationId` whose `updatedAt < before`
 	 * directly in the database without loading them into memory; answers how many rows were removed.
 	 */
-	pruneGithubRunnerJobs?(integrationId: string, before: number, limit: number): Promise<number>;
+	pruneGithubRunnerJobs(integrationId: string, before: number, limit: number): Promise<number>;
 	readonly githubRunnerMachines: Collection<StoredGithubRunnerMachine>;
 	/**
 	 * Sticky disks and their versions (docs/design/disk-store.md). A write that makes a disk, tombstones one or records a
@@ -1524,7 +1526,7 @@ export interface ComputeStore {
 	 * pick the page's IDs from a covering index first and read `data` (which holds stdout and stderr) only for the
 	 * commands answered.
 	 */
-	listCommandsPage?(
+	listCommandsPage(
 		sandboxId: string,
 		options: { readonly offset: number; readonly limit: number },
 	): Promise<{ readonly items: StoredCommand[]; readonly hasMore: boolean }>;
@@ -1533,7 +1535,7 @@ export interface ComputeStore {
 	 * to match `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
 	 * reading the rest of the account's snapshot history.
 	 */
-	listSnapshotsPage?(
+	listSnapshotsPage(
 		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
 		options: { readonly limit: number; readonly after?: NewestCursor },
 	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: NewestCursor }>;
@@ -1542,7 +1544,7 @@ export interface ComputeStore {
 	 * ascending to match `newestFirst`), skipping `offset` and returning at most `limit` deliveries plus whether more
 	 * follow.
 	 */
-	listDeliveriesPage?(
+	listDeliveriesPage(
 		webhookId: string,
 		since: number,
 		options: { readonly offset: number; readonly limit: number },
@@ -1551,23 +1553,23 @@ export interface ComputeStore {
 	 * Deletes up to `limit` idempotency records whose ID starts with `prefix` directly in the database without loading
 	 * the deployment's idempotency records into memory; answers how many rows were removed.
 	 */
-	deleteIdempotencyByPrefix?(prefix: string, limit: number): Promise<number>;
+	deleteIdempotencyByPrefix(prefix: string, limit: number): Promise<number>;
 	/**
 	 * Up to `limit` pending webhook deliveries due by `at` (`nextAttemptAt <= at`, or absent), oldest due first,
 	 * without loading pending deliveries due later into memory.
 	 */
-	listDueDeliveries?(at: number, limit: number): Promise<StoredDelivery[]>;
+	listDueDeliveries(at: number, limit: number): Promise<StoredDelivery[]>;
 	/**
 	 * Deletes up to `limit` finished (`delivered` or `failed`) webhook deliveries with `createdAt < before` directly in
 	 * the database without loading them into memory; answers how many rows were removed.
 	 */
-	pruneFinishedDeliveries?(before: number, limit: number): Promise<number>;
+	pruneFinishedDeliveries(before: number, limit: number): Promise<number>;
 	/**
 	 * Atomically commits a delivery's completion together with its webhook's bookkeeping (`lastDelivery`,
 	 * `consecutiveFailures`, `enabled`), retrying if either record changed meanwhile. Returns the updated delivery, or
 	 * `undefined` without writing either record when `apply` declines (for example, a stale `claimId`).
 	 */
-	completeDelivery?(
+	completeDelivery(
 		deliveryId: string,
 		webhookId: string,
 		apply: (
@@ -1579,17 +1581,17 @@ export interface ComputeStore {
 	 * Deletes up to `limit` stored commands of `sandboxId` directly in the database without loading command output
 	 * into memory; answers how many rows were removed.
 	 */
-	deleteCommandsForSandbox?(sandboxId: string, limit: number): Promise<number>;
+	deleteCommandsForSandbox(sandboxId: string, limit: number): Promise<number>;
 	/**
 	 * Deletes up to `limit` webhook deliveries of `webhookId` directly in the database without loading delivery
 	 * records into memory; answers how many rows were removed.
 	 */
-	deleteDeliveriesForWebhook?(webhookId: string, limit: number): Promise<number>;
+	deleteDeliveriesForWebhook(webhookId: string, limit: number): Promise<number>;
 	/**
 	 * Deletes up to `limit` records of an account's history collection (`deliveries`, `events`, `eventOutbox` or
 	 * `egress`) directly in the database without loading them into memory; answers how many rows were removed.
 	 */
-	deleteAccountHistory?(
+	deleteAccountHistory(
 		kind: "deliveries" | "events" | "eventOutbox" | "egress",
 		accountId: string,
 		limit: number,
@@ -1598,17 +1600,17 @@ export interface ComputeStore {
 	 * Deletes up to `limit` expired signed file URLs (`expiresAt <= before`) directly in the database without loading
 	 * the collection into memory; answers how many rows were removed.
 	 */
-	pruneExpiredFileUrls?(before: number, limit: number): Promise<number>;
+	pruneExpiredFileUrls(before: number, limit: number): Promise<number>;
 	/**
 	 * Deletes up to `limit` expired device sign-ins (`expiresAt <= before`) directly in the database without loading
 	 * the collection into memory; answers how many rows were removed.
 	 */
-	pruneExpiredDeviceLogins?(before: number, limit: number): Promise<number>;
+	pruneExpiredDeviceLogins(before: number, limit: number): Promise<number>;
 	/**
 	 * Counts active pending device sign-ins (`state === "pending" && expiresAt > at`) directly in the database
 	 * without loading device login records into memory.
 	 */
-	countPendingDeviceLogins?(at: number): Promise<number>;
+	countPendingDeviceLogins(at: number): Promise<number>;
 }
 
 /**
@@ -1840,6 +1842,12 @@ export function stickyRunNoted(disk: StoredStickyDisk, hostId: string, at: numbe
 interface MemoryTable<T extends { readonly id: string }> {
 	readonly collection: Collection<T>;
 	readonly records: Map<string, T>;
+	/** Inserts or replaces `record`, assigning a monotonic `seq` on first insertion and preserving it on replace. */
+	set(record: T): void;
+	/** Deletes `id` and its `seq`; answers whether there was one. */
+	remove(id: string): boolean;
+	/** Every record paired with its `seq`, oldest first (`seq` ascending). */
+	entries(): { readonly seq: number; readonly record: T }[];
 	/** Throws `UniqueViolation` when `record` would share its unique key with another record. */
 	check(record: T): void;
 }
@@ -1854,6 +1862,18 @@ export function memoryCollection<T extends { readonly id: string }>(unique?: (re
 
 function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => string): MemoryTable<T> {
 	const records = new Map<string, T>();
+	const seqs = new Map<string, number>();
+	let nextSeq = 0;
+	const set = (record: T) => {
+		if (!seqs.has(record.id)) seqs.set(record.id, ++nextSeq);
+		records.set(record.id, structuredClone(record));
+	};
+	const remove = (id: string) => {
+		seqs.delete(id);
+		return records.delete(id);
+	};
+	const entries = () =>
+		[...records.values()].map((record) => ({ seq: seqs.get(record.id) ?? 0, record })).sort((a, b) => a.seq - b.seq);
 	const check = (record: T) => {
 		if (unique === undefined) return;
 		const key = unique(record);
@@ -1868,12 +1888,12 @@ function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => 
 		},
 		async put(record) {
 			check(record);
-			records.set(record.id, structuredClone(record));
+			set(record);
 		},
 		async insert(record) {
 			if (records.has(record.id)) return false;
 			check(record);
-			records.set(record.id, structuredClone(record));
+			set(record);
 			return true;
 		},
 		async update(id, change) {
@@ -1882,24 +1902,38 @@ function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => 
 			const next = change(structuredClone(current));
 			if (next === undefined) return undefined;
 			check(next);
-			records.set(id, structuredClone(next));
+			set(next);
 			return structuredClone(next);
 		},
 		async delete(id) {
-			return records.delete(id);
+			return remove(id);
 		},
 		async deleteIf(id, should) {
 			const current = records.get(id);
 			if (current === undefined || !should(structuredClone(current))) return false;
-			return records.delete(id);
+			return remove(id);
 		},
 		async list(where, anyOf) {
-			return [...records.values()]
-				.filter((record) => matches(record, where, anyOf))
-				.map((record) => structuredClone(record));
+			return entries()
+				.filter(({ record }) => matches(record, where, anyOf))
+				.map(({ record }) => structuredClone(record));
+		},
+		async listNewest(where, options) {
+			const limit = Math.max(1, options.limit);
+			const matched = entries()
+				.filter(
+					({ seq, record }) => (options.beforeSeq === undefined || seq < options.beforeSeq) && matches(record, where),
+				)
+				.reverse()
+				.slice(0, limit);
+			const last = matched.at(-1);
+			return {
+				items: matched.map(({ record }) => structuredClone(record)),
+				...(matched.length === limit && last !== undefined ? { nextBeforeSeq: last.seq } : {}),
+			};
 		},
 	};
-	return { collection, records, check };
+	return { collection, records, set, remove, entries, check };
 }
 
 /** `TemplateWrites` over memory tables: each write is made in one turn, so nothing reads half of it. */
@@ -1909,14 +1943,14 @@ function memoryTemplateWrites(
 ): TemplateWrites {
 	const record = (version: StoredTemplateVersion | undefined) => {
 		if (version !== undefined && !versions.records.has(version.id)) {
-			versions.records.set(version.id, structuredClone(version));
+			versions.set(version);
 		}
 	};
 	return {
 		async insert(template, version) {
 			if (templates.records.has(template.id)) return false;
 			templates.check(template);
-			templates.records.set(template.id, structuredClone(template));
+			templates.set(template);
 			record(version);
 			return true;
 		},
@@ -1926,7 +1960,7 @@ function memoryTemplateWrites(
 			const next = change(structuredClone(current));
 			if (next === undefined) return undefined;
 			templates.check(next.template);
-			templates.records.set(id, structuredClone(next.template));
+			templates.set(next.template);
 			record(next.version);
 			return structuredClone(next.template);
 		},
@@ -1944,17 +1978,17 @@ function memoryStickyDiskWrites(
 		async create(disk) {
 			const claim = stickyDiskNameId(disk.accountId, disk.name);
 			if (disks.records.has(disk.id) || names.records.has(claim)) return false;
-			disks.records.set(disk.id, structuredClone(disk));
-			names.records.set(claim, { id: claim, accountId: disk.accountId, diskId: disk.id });
+			disks.set(disk);
+			names.set({ id: claim, accountId: disk.accountId, diskId: disk.id });
 			return true;
 		},
 		async tombstone(id, at) {
 			const current = disks.records.get(id);
 			if (current === undefined) return undefined;
 			const tombstoned = current.deletedAt === undefined ? { ...current, deletedAt: at, updatedAt: at } : current;
-			disks.records.set(id, structuredClone(tombstoned));
+			disks.set(tombstoned);
 			const claim = stickyDiskNameId(current.accountId, current.name);
-			if (names.records.get(claim)?.diskId === id) names.records.delete(claim);
+			if (names.records.get(claim)?.diskId === id) names.remove(claim);
 			return structuredClone(tombstoned);
 		},
 		async commit(version, at) {
@@ -1964,8 +1998,8 @@ function memoryStickyDiskWrites(
 			}
 			const commits = (current.commits ?? 0) + 1;
 			const recorded = { ...version, seq: commits };
-			disks.records.set(current.id, { ...current, head: version.id, commits, updatedAt: at });
-			versions.records.set(version.id, structuredClone(recorded));
+			disks.set({ ...current, head: version.id, commits, updatedAt: at });
+			versions.set(recorded);
 			return structuredClone(recorded);
 		},
 		async forget(id, keep) {
@@ -1973,7 +2007,7 @@ function memoryStickyDiskWrites(
 			if (version === undefined) return true;
 			if (disks.records.get(version.diskId)?.head === id) return false;
 			if (keep?.(memoryHoldersOf(holders, version)) === true) return false;
-			versions.records.delete(id);
+			versions.remove(id);
 			return true;
 		},
 		async pool(ids, poolId) {
@@ -1984,7 +2018,7 @@ function memoryStickyDiskWrites(
 			const other = live.find((disk) => disk.poolId !== undefined && disk.poolId !== poolId);
 			if (other?.poolId !== undefined) return { diskId: other.id, poolId: other.poolId };
 			for (const disk of live) {
-				if (disk.poolId === undefined) disks.records.set(disk.id, { ...structuredClone(disk), poolId });
+				if (disk.poolId === undefined) disks.set({ ...structuredClone(disk), poolId });
 			}
 			return undefined;
 		},
@@ -2002,9 +2036,9 @@ function memoryEventWrites(
 ): EventWrites {
 	return {
 		async put(event) {
-			events.records.set(event.id, structuredClone(event));
+			events.set(event);
 			if ([...webhooks.records.values()].some((webhook) => webhookWants(webhook, event))) {
-				outbox.records.set(event.id, eventOutboxOf(event));
+				outbox.set(eventOutboxOf(event));
 			}
 		},
 	};
@@ -2026,19 +2060,18 @@ function memoryDiskHolderWrites(
 		async claim(hostId, at) {
 			const newest = reports.records.get(hostId);
 			if (newest !== undefined && newest.at >= at) return false;
-			reports.records.set(hostId, { id: hostId, at });
+			reports.set({ id: hostId, at });
 			return true;
 		},
 		async reconcile(hostId, at, { hold, release }) {
 			if (reports.records.get(hostId)?.at !== at) return;
 			for (const holder of release) {
-				if (JSON.stringify(holders.records.get(holder.id)) === JSON.stringify(holder))
-					holders.records.delete(holder.id);
+				if (JSON.stringify(holders.records.get(holder.id)) === JSON.stringify(holder)) holders.remove(holder.id);
 			}
 			for (const holder of hold) {
 				if (holders.records.has(holder.id)) continue;
 				if (holder.kind === "sticky" && !versions.records.has(holder.version)) continue;
-				holders.records.set(holder.id, structuredClone(holder));
+				holders.set(holder);
 			}
 		},
 	};
@@ -2066,7 +2099,7 @@ function memoryOwnerWrites(
 			const next = change(structuredClone(current));
 			if (next === undefined) return { kept: "refused" };
 			if (next.role !== "owner" && lastOwner(current)) return { kept: "last_owner" };
-			members.records.set(id, structuredClone(next));
+			members.set(next);
 			return { member: structuredClone(next) };
 		},
 		async remove(id, should) {
@@ -2074,7 +2107,7 @@ function memoryOwnerWrites(
 			if (current === undefined) return { kept: "missing" };
 			if (should !== undefined && !should(structuredClone(current))) return { kept: "refused" };
 			if (lastOwner(current)) return { kept: "last_owner" };
-			members.records.delete(id);
+			members.remove(id);
 			return { member: structuredClone(current) };
 		},
 		async recordDeletion(deletion) {
@@ -2085,8 +2118,65 @@ function memoryOwnerWrites(
 				if (account === undefined || account.closedAt !== undefined || !lastOwner(member)) continue;
 				return { lastOwnerOf: member.accountId };
 			}
-			deletions.records.set(deletion.id, structuredClone(deletion));
+			deletions.set(deletion);
 			return undefined;
+		},
+	};
+}
+
+/** Projects a `StoredSandbox` down to its `SandboxRuns` fields, matching the SQL projection. */
+const sandboxRunsOf = (sandbox: StoredSandbox): SandboxRuns => ({
+	id: sandbox.id,
+	type: sandbox.type,
+	state: sandbox.state,
+	runs: structuredClone(sandbox.runs),
+	...(sandbox.resources === undefined ? {} : { resources: structuredClone(sandbox.resources) }),
+	...(sandbox.shape === undefined ? {} : { shape: structuredClone(sandbox.shape) }),
+	...(sandbox.size === undefined ? {} : { size: sandbox.size }),
+});
+
+/** `EgressWrites` over memory tables, matching the SQL store's ordering, trimming and cursor pruning. */
+function memoryEgressWrites(
+	egress: MemoryTable<StoredEgressEntry>,
+	sandboxes: MemoryTable<StoredSandbox>,
+): EgressWrites {
+	return {
+		async append(sandboxId, entries, maxEntries) {
+			if (entries.length === 0) return;
+			const keep = Math.max(0, maxEntries);
+			for (const entry of entries) egress.set(entry);
+			const ordered = egress
+				.entries()
+				.filter(({ record }) => record.sandboxId === sandboxId)
+				.sort((a, b) => b.record.at - a.record.at || b.seq - a.seq);
+			for (const stale of ordered.slice(keep)) egress.remove(stale.record.id);
+		},
+		async deleteForSandbox(sandboxId) {
+			for (const { record } of egress.entries()) {
+				if (record.sandboxId === sandboxId) egress.remove(record.id);
+			}
+		},
+		async pruneDeleted(afterSeq, before, limit) {
+			const batch = Math.max(1, Math.min(limit, 500));
+			const rows = egress
+				.entries()
+				.filter(({ seq }) => seq > afterSeq)
+				.slice(0, batch);
+			if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
+			let removed = 0;
+			for (const { record } of rows) {
+				if (record.at >= before) continue;
+				const sandbox = sandboxes.records.get(record.sandboxId);
+				if (sandbox === undefined || sandbox.state === "deleted") {
+					if (egress.remove(record.id)) removed++;
+				}
+			}
+			const last = rows.at(-1);
+			return {
+				removed,
+				nextAfterSeq: last === undefined ? afterSeq : last.seq,
+				done: rows.length < batch,
+			};
 		},
 	};
 }
@@ -2098,6 +2188,9 @@ export function createMemoryStore(): ComputeStore {
 	const users = memoryTable<StoredUser>();
 	const accounts = memoryTable<StoredAccount>();
 	const members = memoryTable<StoredMember>();
+	const sandboxes = memoryTable<StoredSandbox>();
+	const commands = memoryTable<StoredCommand>();
+	const snapshots = memoryTable<StoredSnapshot>();
 	const deletions = memoryTable<StoredDeletion>();
 	const stickyDisks = memoryTable<StoredStickyDisk>();
 	const stickyDiskNames = memoryTable<StoredStickyDiskName>();
@@ -2108,11 +2201,18 @@ export function createMemoryStore(): ComputeStore {
 	const eventOutbox = memoryTable<StoredEventOutbox>();
 	const webhooks = memoryTable<StoredWebhook>();
 	const deliveries = memoryTable<StoredDelivery>();
+	const idempotency = memoryTable<StoredIdempotency>();
+	const deviceLogins = memoryTable<StoredDeviceLogin>();
+	const egress = memoryTable<StoredEgressEntry>();
+	const fileUrls = memoryTable<StoredFileUrl>();
+	const usageClaims = memoryTable<StoredUsageClaim>();
+	const githubRunnerJobs = memoryTable<StoredGithubRunnerJob>();
 	// Read and written with no await between, so nothing else runs in the middle.
 	const active = (userId: string) => {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
+	const historyTables = { deliveries, events, eventOutbox, egress } as const;
 	return {
 		users: users.collection,
 		accounts: accounts.collection,
@@ -2120,19 +2220,19 @@ export function createMemoryStore(): ComputeStore {
 		personWrites: {
 			async insertAccount(account, userId) {
 				if (!active(userId) || accounts.records.has(account.id)) return false;
-				accounts.records.set(account.id, structuredClone(account));
+				accounts.set(account);
 				return true;
 			},
 			async insertMember(member) {
 				if (!active(member.userId) || members.records.has(member.id)) return false;
-				members.records.set(member.id, structuredClone(member));
+				members.set(member);
 				return true;
 			},
 		},
 		invites: memoryCollection(),
-		sandboxes: memoryCollection(),
-		commands: memoryCollection(),
-		snapshots: memoryCollection(),
+		sandboxes: sandboxes.collection,
+		commands: commands.collection,
+		snapshots: snapshots.collection,
 		apiKeys: memoryCollection(),
 		personalTokens: memoryCollection(),
 		webhooks: webhooks.collection,
@@ -2145,15 +2245,67 @@ export function createMemoryStore(): ComputeStore {
 		events: events.collection,
 		eventOutbox: eventOutbox.collection,
 		eventWrites: memoryEventWrites(events, eventOutbox, webhooks),
-		idempotency: memoryCollection(),
-		deviceLogins: memoryCollection(),
+		idempotency: idempotency.collection,
+		deviceLogins: deviceLogins.collection,
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
-		egress: memoryCollection(),
+		egress: egress.collection,
+		egressWrites: memoryEgressWrites(egress, sandboxes),
 		bundles: memoryCollection(),
 		bucketSources: memoryCollection(),
-		fileUrls: memoryCollection(),
+		fileUrls: fileUrls.collection,
 		settings: memoryCollection(),
-		usageClaims: memoryCollection(),
+		usageClaims: usageClaims.collection,
+		async listSandboxesForSweep() {
+			const wanted = new Set<string>(SWEEP_SANDBOX_STATES);
+			return sandboxes
+				.entries()
+				.filter(({ record }) => wanted.has(record.state))
+				.map(({ record }) => sweepSummaryOf(structuredClone(record)));
+		},
+		async snapshotUses(accountId) {
+			const uses = new Map<string, number>();
+			for (const sandbox of sandboxes.records.values()) {
+				if (sandbox.accountId !== accountId) continue;
+				const from = sandbox.source?.snapshotId;
+				if (from !== undefined) uses.set(from, (uses.get(from) ?? 0) + 1);
+				const into = sandbox.upgradedFrom?.snapshotId;
+				if (into !== undefined) uses.set(into, (uses.get(into) ?? 0) + 1);
+			}
+			return uses;
+		},
+		async sandboxRuns(accountId, since, { limit, after }) {
+			const take = Math.max(1, limit);
+			const entries = sandboxes.entries().filter(({ record }) => record.accountId === accountId);
+			const undeleted =
+				after === undefined
+					? entries.filter(({ record }) => record.state !== "deleted").map(({ record }) => record)
+					: [];
+			const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
+			const deleted = entries
+				.flatMap(({ seq, record }) => {
+					if (record.state !== "deleted") return [];
+					const endedAt = record.runs.at(-1)?.to;
+					if (endedAt === undefined || endedAt < from.endedAt) return [];
+					if (endedAt === from.endedAt && seq <= from.seq) return [];
+					return [{ record, endedAt, seq }];
+				})
+				.sort((a, b) => a.endedAt - b.endedAt || a.seq - b.seq)
+				.slice(0, take);
+			const last = deleted.at(-1);
+			return {
+				items: [...undeleted, ...deleted.map(({ record }) => record)].map(sandboxRunsOf),
+				...(deleted.length === take && last !== undefined ? { next: { endedAt: last.endedAt, seq: last.seq } } : {}),
+			};
+		},
+		async pruneUsageClaims(before, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of usageClaims.entries()) {
+				if (removed >= batch) break;
+				if (record.keepUntil < before && usageClaims.remove(record.id)) removed++;
+			}
+			return removed;
+		},
 		deletions: deletions.collection,
 		ownerWrites: memoryOwnerWrites(members, accounts, deletions),
 		departures: memoryCollection(),
@@ -2165,7 +2317,32 @@ export function createMemoryStore(): ComputeStore {
 		templateSnapshots: memoryCollection(),
 		templateBases: memoryCollection(),
 		githubRunners: memoryCollection(),
-		githubRunnerJobs: memoryCollection(),
+		githubRunnerJobs: githubRunnerJobs.collection,
+		async listRecentGithubRunnerJobs(integrationId, limit) {
+			const batch = Math.max(1, limit);
+			return githubRunnerJobs
+				.entries()
+				.filter(({ record }) => record.integrationId === integrationId)
+				.sort((a, b) => b.record.queuedAt - a.record.queuedAt || b.record.jobId - a.record.jobId)
+				.slice(0, batch)
+				.map(({ record }) => structuredClone(record));
+		},
+		async pruneGithubRunnerJobs(integrationId, before, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of githubRunnerJobs.entries()) {
+				if (removed >= batch) break;
+				if (
+					record.integrationId === integrationId &&
+					(record.state === "completed" || record.state === "ignored") &&
+					record.updatedAt < before &&
+					githubRunnerJobs.remove(record.id)
+				) {
+					removed++;
+				}
+			}
+			return removed;
+		},
 		githubRunnerMachines: memoryCollection(),
 		stickyDisks: stickyDisks.collection,
 		stickyDiskVersions: stickyDiskVersions.collection,
@@ -2174,6 +2351,85 @@ export function createMemoryStore(): ComputeStore {
 		diskHolders: diskHolders.collection,
 		diskReports: diskReports.collection,
 		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
+		async listCommandsPage(sandboxId, { offset, limit }) {
+			const take = Math.max(1, limit);
+			const skip = Math.max(0, offset);
+			const sorted = commands
+				.entries()
+				.filter(({ record }) => record.sandboxId === sandboxId)
+				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq);
+			return {
+				items: sorted.slice(skip, skip + take).map(({ record }) => structuredClone(record)),
+				hasMore: skip + take < sorted.length,
+			};
+		},
+		async listSnapshotsPage(where, { limit, after }) {
+			const take = Math.max(1, limit);
+			const sorted = snapshots
+				.entries()
+				.filter(
+					({ seq, record }) =>
+						record.accountId === where.accountId &&
+						(where.sandboxId === undefined || record.sandboxId === where.sandboxId) &&
+						(where.kind === undefined || record.kind === where.kind) &&
+						record.state !== "deleting" &&
+						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq > after.seq)),
+				)
+				.sort((a, b) => b.record.createdAt - a.record.createdAt || a.seq - b.seq)
+				.slice(0, take);
+			const last = sorted.at(-1);
+			return {
+				items: sorted.map(({ record }) => structuredClone(record)),
+				...(sorted.length === take && last !== undefined
+					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
+					: {}),
+			};
+		},
+		async listDeliveriesPage(webhookId, since, { offset, limit }) {
+			const take = Math.max(1, limit);
+			const skip = Math.max(0, offset);
+			const sorted = deliveries
+				.entries()
+				.filter(({ record }) => record.webhookId === webhookId && record.createdAt >= since)
+				.sort((a, b) => b.record.createdAt - a.record.createdAt || a.seq - b.seq);
+			return {
+				items: sorted.slice(skip, skip + take).map(({ record }) => structuredClone(record)),
+				hasMore: skip + take < sorted.length,
+			};
+		},
+		async deleteIdempotencyByPrefix(prefix, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of idempotency.entries()) {
+				if (removed >= batch) break;
+				if (record.id.startsWith(prefix) && idempotency.remove(record.id)) removed++;
+			}
+			return removed;
+		},
+		async listDueDeliveries(at, limit) {
+			const take = Math.max(1, limit);
+			return deliveries
+				.entries()
+				.filter(({ record }) => record.state === "pending" && (record.nextAttemptAt ?? 0) <= at)
+				.sort((a, b) => (a.record.nextAttemptAt ?? 0) - (b.record.nextAttemptAt ?? 0) || a.seq - b.seq)
+				.slice(0, take)
+				.map(({ record }) => structuredClone(record));
+		},
+		async pruneFinishedDeliveries(before, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of deliveries.entries()) {
+				if (removed >= batch) break;
+				if (
+					(record.state === "delivered" || record.state === "failed") &&
+					record.createdAt < before &&
+					deliveries.remove(record.id)
+				) {
+					removed++;
+				}
+			}
+			return removed;
+		},
 		async completeDelivery(deliveryId, webhookId, apply) {
 			const currentDelivery = deliveries.records.get(deliveryId);
 			if (currentDelivery === undefined) return undefined;
@@ -2183,11 +2439,64 @@ export function createMemoryStore(): ComputeStore {
 				currentWebhook === undefined ? undefined : structuredClone(currentWebhook),
 			);
 			if (next === undefined) return undefined;
-			deliveries.records.set(deliveryId, structuredClone(next.delivery));
+			deliveries.set(next.delivery);
 			if (currentWebhook !== undefined && next.webhook !== undefined) {
-				webhooks.records.set(webhookId, structuredClone(next.webhook));
+				webhooks.set(next.webhook);
 			}
 			return structuredClone(next.delivery);
+		},
+		async deleteCommandsForSandbox(sandboxId, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of commands.entries()) {
+				if (removed >= batch) break;
+				if (record.sandboxId === sandboxId && commands.remove(record.id)) removed++;
+			}
+			return removed;
+		},
+		async deleteDeliveriesForWebhook(webhookId, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of deliveries.entries()) {
+				if (removed >= batch) break;
+				if (record.webhookId === webhookId && deliveries.remove(record.id)) removed++;
+			}
+			return removed;
+		},
+		async deleteAccountHistory(kind, accountId, limit) {
+			const batch = Math.max(1, limit);
+			const table = historyTables[kind];
+			let removed = 0;
+			for (const { record } of table.entries()) {
+				if (removed >= batch) break;
+				if (record.accountId === accountId && table.remove(record.id)) removed++;
+			}
+			return removed;
+		},
+		async pruneExpiredFileUrls(before, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of fileUrls.entries()) {
+				if (removed >= batch) break;
+				if (record.expiresAt <= before && fileUrls.remove(record.id)) removed++;
+			}
+			return removed;
+		},
+		async pruneExpiredDeviceLogins(before, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of deviceLogins.entries()) {
+				if (removed >= batch) break;
+				if (record.expiresAt <= before && deviceLogins.remove(record.id)) removed++;
+			}
+			return removed;
+		},
+		async countPendingDeviceLogins(at) {
+			let count = 0;
+			for (const login of deviceLogins.records.values()) {
+				if (login.state === "pending" && login.expiresAt > at) count++;
+			}
+			return count;
 		},
 	};
 }
@@ -2268,11 +2577,10 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 			if (record === undefined || accountId === undefined || (await open(accountId))) return;
 			await refuse(record);
 		};
-		const listNewest = collection.listNewest;
 		return {
 			get: (id) => collection.get(id),
 			list: (where, anyOf) => collection.list(where, anyOf),
-			...(listNewest === undefined ? {} : { listNewest: (where, options) => listNewest(where, options) }),
+			listNewest: (where, options) => collection.listNewest(where, options),
 			delete: (id) => collection.delete(id),
 			deleteIf: (id, should) => collection.deleteIf(id, should),
 			async put(record) {
@@ -2303,19 +2611,15 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		bucketSources: fenced(store.bucketSources, byAccount),
 		webhooks: fenced(store.webhooks, byAccount),
 		deliveries: fenced(store.deliveries, byAccount),
-		...(store.completeDelivery === undefined
-			? {}
-			: {
-					completeDelivery: async (deliveryId, webhookId, apply) => {
-						const updated = await store.completeDelivery?.(deliveryId, webhookId, apply);
-						if (updated !== undefined && !(await open(updated.accountId))) {
-							await store.deliveries.delete(updated.id).catch(() => false);
-							await store.webhooks.delete(webhookId).catch(() => false);
-							throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
-						}
-						return updated;
-					},
-				}),
+		completeDelivery: async (deliveryId, webhookId, apply) => {
+			const updated = await store.completeDelivery(deliveryId, webhookId, apply);
+			if (updated !== undefined && !(await open(updated.accountId))) {
+				await store.deliveries.delete(updated.id).catch(() => false);
+				await store.webhooks.delete(webhookId).catch(() => false);
+				throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
+			}
+			return updated;
+		},
 		joinTokens: fenced(store.joinTokens, byAccount),
 		pools: fenced(store.pools, (pool) => (pool.owner === OPERATOR_POOLS ? undefined : pool.owner)),
 		// Written on every sandbox's change, so checked behind the write: one read more, no round trip more for the caller.

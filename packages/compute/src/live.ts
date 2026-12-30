@@ -179,12 +179,10 @@ export function watchSandboxes(
 			previousState: before.state,
 			at: now(),
 		});
-	const listNewest = sandboxes.listNewest;
 	return {
 		get: (id) => sandboxes.get(id),
 		list: (where, anyOf) => sandboxes.list(where, anyOf),
-		// Only where the store pages: a caller tells by it whether it can.
-		...(listNewest === undefined ? {} : { listNewest: (where, options) => listNewest(where, options) }),
+		listNewest: (where, options) => sandboxes.listNewest(where, options),
 		// A put is how a sandbox is made (a create, a fork, each with a new ID): it is published as made, without reading
 		// first, which a create would pay for in a statement. Changes go through `update`.
 		async put(record) {
