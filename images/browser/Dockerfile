@@ -33,15 +33,17 @@ FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae
 # version). For now it's two milestones ahead: Chrome 157.0.8103.38 fixes 7
 # critical bugs and the Aura sandbox escape CVE-2026-121178, 157.0.8103.50
 # fixes CVE-2026-125350, an XML use-after-free exploited in the wild,
-# 157.0.8103.78 fixes 5 critical use-after-frees, and 158.0.8127.36 fixes 5
+# 157.0.8103.78 fixes 5 critical use-after-frees, 158.0.8127.36 fixes 5
 # more critical bugs (CVE-2026-131031 GPU, -131060 Media, -131008
-# GarbageCollection, -131054 ANGLE, -130975 WebAudio), and 158.0.8127.88 fixes
-# critical CVE-2026-134401 (Variations). Debian has no chromium 157 or 158 yet. A profile the 157 headless shell wrote still opened in
+# GarbageCollection, -131054 ANGLE, -130975 WebAudio), 158.0.8127.88 fixes
+# critical CVE-2026-134401 (Variations), and 158.0.8127.107 fixes 21 more
+# critical bugs, among them CVE-2026-141729 (ANGLE buffer overflow). Debian has
+# no chromium 157 or 158 yet. A profile the 157 headless shell wrote still opened in
 # chromium 156.0.8078.79 with its cookies and localStorage (tested 3 Nov 2026).
 # Move both to the same build once bookworm-security publishes a chromium at
 # least this new.
-ARG HEADLESS_SHELL_VERSION=158.0.8127.88
-ARG HEADLESS_SHELL_SHA256=63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b
+ARG HEADLESS_SHELL_VERSION=158.0.8127.107
+ARG HEADLESS_SHELL_SHA256=a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af
 # LLE-17270: Chrome before 156.0.8078.73 has 4 critical bugs a page can reach
 # (CVE-2026-118306, -118331, -118344, -118348), and before 156.0.8078.79 a
 # GarbageCollection bug that escapes the sandbox (CVE-2026-119263). Both

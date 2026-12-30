@@ -102,13 +102,13 @@ RUN if [ "$KANTEL_BROWSER" = debian ]; then \
 # DRM media. The libraries it needs come from Ubuntu, from the list in the zip (deb.deps, which apt resolves to 26.04's
 # t64 packages), at the snapshot. Its sandbox is Chromium's: no setuid helper, the namespace sandbox, as Debian's
 # Chromium runs here. The build fails below CFT_MIN_VERSION, the first release with every fix LLE-18651 needs (now
-# Chrome 158's 5 critical desktop fixes too: CVE-2026-131031, -131060, -131008, -131054, -130975, and 158.0.8127.88's
-# critical CVE-2026-134401 in Variations). The daily security refresh doesn't update it (apt doesn't manage it): a newer
-# one is a new CFT_VERSION.
-ARG CFT_VERSION=158.0.8127.88
-ARG CFT_SHA256_AMD64=59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e
-ARG CFT_SHA256_ARM64=91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab
-ARG CFT_MIN_VERSION=158.0.8127.88
+# Chrome 158's 5 critical desktop fixes too: CVE-2026-131031, -131060, -131008, -131054, -130975, 158.0.8127.88's
+# critical CVE-2026-134401 in Variations, and 158.0.8127.107's 21 criticals, among them CVE-2026-141729 in ANGLE). The
+# daily security refresh doesn't update it (apt doesn't manage it): a newer one is a new CFT_VERSION.
+ARG CFT_VERSION=158.0.8127.107
+ARG CFT_SHA256_AMD64=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7
+ARG CFT_SHA256_ARM64=18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10
+ARG CFT_MIN_VERSION=158.0.8127.107
 RUN if [ "$KANTEL_BROWSER" = cft ]; then \
 	case "$TARGETARCH" in \
 		amd64) cft_platform=linux64 cft_sum=$CFT_SHA256_AMD64 ;; \
