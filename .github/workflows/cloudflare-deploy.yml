@@ -241,7 +241,9 @@ jobs:
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           echo "harbour's fingerprint: $fingerprint"
 
-      # Whether harbour already serves that fingerprint. Anything uncertain deploys it, as every deploy did before.
+      # Whether harbour already serves that fingerprint. Anything uncertain deploys it, as every deploy did before. That
+      # includes a re-run of the job: the attempt before it may have uploaded the Worker, and so its fingerprint, and
+      # then failed to push the container images.
       - name: Does harbour need a new version
         id: harbour
         if: steps.mode.outputs.mode == 'deploy'
@@ -250,10 +252,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           FINGERPRINT: ${{ steps.fingerprint.outputs.fingerprint }}
           RESTART: ${{ inputs.restart == true }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           if [ "$RESTART" = "true" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
             echo "Restart asked for: harbour gets a new version, and every Durable Object resets."
+          elif [ "$ATTEMPT" -gt 1 ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "Attempt $ATTEMPT: the one before may have stopped half way, so harbour is deployed again."
           else
             node scripts/control-plane.ts check --config wrangler.deploy.json --fingerprint "$FINGERPRINT"
           fi
@@ -274,10 +280,9 @@ jobs:
 
       # Only when its fingerprint changed: a new version resets every Durable Object and the connections they hold.
       # Wrangler uploads the Worker before it pushes the container images, and applies the container apps and routes
-      # after. If registry.cloudflare.com times out on a push, the Worker is already up with this fingerprint, so a re-run
-      # of the job would find nothing to deploy and leave the containers behind. The deploy runs again here instead, up
-      # to 3 attempts, 20s then 40s apart (scripts/retry-registry.ts); the registry keeps the layers it already has. Any
-      # other failure fails at once.
+      # after. If registry.cloudflare.com times out on a push, the Worker is already up with this fingerprint and the
+      # containers are behind it, so the deploy runs again here, up to 3 attempts, 20s then 40s apart
+      # (scripts/retry-registry.ts); the registry keeps the layers it already has. Any other failure fails at once.
       - name: wrangler deploy harbour
         if: steps.mode.outputs.mode == 'deploy' && steps.harbour.outputs.deploy == 'true'
         working-directory: apps/cloudflare
@@ -285,7 +290,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           SECRETS_FILE: ${{ steps.vault-secrets.outputs.file }}
           FINGERPRINT: ${{ steps.fingerprint.outputs.fingerprint }}
+          PUSHED: registry.cloudflare.com/*/harbour-*
         run: |
+          docker image ls --filter "reference=$PUSHED" --format '{{.Repository}}:{{.Tag}}' | sort > "$RUNNER_TEMP/images-before"
           message="fingerprint $FINGERPRINT"
           if [ -n "$SECRETS_FILE" ]; then
             node scripts/retry-registry.ts --attempts 3 --delay 20 -- \
@@ -295,6 +302,20 @@ jobs:
               pnpm exec wrangler deploy --config wrangler.deploy.json --message "$message"
           fi
           echo "**harbour:** new version, fingerprint $FINGERPRINT; its Durable Objects reset" >> "$GITHUB_STEP_SUMMARY"
+
+      # Wrangler leaves each image it pushes on the runner, 2 GB apiece, and the registry has them now. Also after a
+      # failed push. Only what this job tagged: deploys run one at a time. The layers stay in the host's build cache.
+      - name: Remove the images this deploy pushed
+        if: always() && steps.mode.outputs.mode == 'deploy' && steps.harbour.outputs.deploy == 'true'
+        env:
+          PUSHED: registry.cloudflare.com/*/harbour-*
+        run: |
+          [ -f "$RUNNER_TEMP/images-before" ] || exit 0
+          docker image ls --filter "reference=$PUSHED" --format '{{.Repository}}:{{.Tag}}' | sort > "$RUNNER_TEMP/images-after"
+          comm -13 "$RUNNER_TEMP/images-before" "$RUNNER_TEMP/images-after" | while read -r image; do
+            docker image rm "$image" || true
+          done
+          rm -f "$RUNNER_TEMP/images-before" "$RUNNER_TEMP/images-after"
 
       - name: harbour unchanged
         if: steps.mode.outputs.mode == 'deploy' && steps.harbour.outputs.deploy != 'true'
