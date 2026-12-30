@@ -565,7 +565,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 			if (disk === undefined || disk.deletedAt !== undefined || disk.accountId !== sandbox.accountId) {
 				throw new KantelError("not_found", "The sticky disk was deleted");
 			}
-			const running = await requireRunning(principal, sandbox.id);
+			const running = await requireRunning(principal, sandbox);
 			// Its versions are made in its pool only: one attached before disks had pools gets the sandbox's now (its host's,
 			// for a sandbox from before pools), and one in another pool is refused.
 			const inPool =

@@ -538,11 +538,13 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		let bytesRead = 0;
 		let bytesWritten = 0;
 		const observed: string[] = [];
+		const kinds: unknown[] = [];
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			async query<Row extends SqlRow = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<Row[]> {
 				statements++;
 				observed.push(sql);
+				kinds.push(params[0]);
 				if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) {
 					writes++;
 					for (const p of params) if (typeof p === "string") bytesWritten += p.length;
@@ -558,6 +560,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				statements += stmts.length;
 				for (const s of stmts) {
 					observed.push(s.sql);
+					kinds.push(s.params?.[0]);
 					if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(s.sql)) {
 						writes++;
 						for (const p of s.params ?? []) if (typeof p === "string") bytesWritten += p.length;
@@ -573,6 +576,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			bytesRead = 0;
 			bytesWritten = 0;
 			observed.splice(0);
+			kinds.splice(0);
 		};
 
 		const store = createSqlComputeStore(driver);
@@ -664,6 +668,22 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(bytesRead).toBeLessThan(4_000);
 		expect(await store.usageClaims.list()).toHaveLength(0);
 
+		// A list's poll of its sandboxes' readings: signing in, its sandboxes in one read, and its caller's place in their
+		// account, however many there are.
+		reset();
+		const since = Object.fromEntries(boxes.map((id) => [id, 0]));
+		expect((await client.listSandboxUsage({ since })).items).toHaveLength(20);
+		expect(statements).toBeLessThanOrEqual(4);
+		expect(bytesRead).toBeLessThan(20_000);
+
+		// A command: its sandbox read as the call is authorised, as it is let run, once it is stored, and as it ends.
+		reset();
+		await client.runCommand(targetId, { command: "true" });
+		const sandboxReads = observed.filter(
+			(sql, index) => sql.startsWith("SELECT data FROM") && kinds[index] === "sandboxes",
+		);
+		expect(sandboxReads.length).toBeLessThanOrEqual(4);
+
 		// 4: updateSandbox (label edit) and listSandboxes stay slim despite 288 stored samples per sandbox.
 		reset();
 		await client.updateSandbox(targetId, { labels: { env: "prod" } });
@@ -696,6 +716,8 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		reset();
 		await client.createSandbox({ type: "microvm", wait: true });
 		expect(bytesRead).toBeLessThan(10_000);
+		// The limit is counted by the insert it holds for, and nowhere else.
+		expect(observed.filter((sql) => sql.startsWith("SELECT COUNT(*)"))).toEqual([]);
 
 		// 21 active sandboxes, limit is 23 -> 5 racing creates admit exactly 2 and refuse 3.
 		const raced = await Promise.allSettled(

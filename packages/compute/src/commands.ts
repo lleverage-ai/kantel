@@ -98,7 +98,7 @@ export interface Commands {
 	readonly handlers: CommandHandlers;
 	runCommandOnce(
 		principal: Principal,
-		sandboxId: string,
+		sandbox: StoredSandbox,
 		body: computeSchema.RunCommandBody,
 		how?: {
 			readonly rerunOf?: string;
@@ -642,14 +642,15 @@ export function createCommands(options: CommandsOptions): Commands {
 	}
 
 	/**
-	 * Runs a command once in a running sandbox (`runCommand`): recorded, run by its backend, and answered once it ends
-	 * (detached: at once, its end recorded later). `rerunOf`: it is a command run again in the microVM its isolate was
-	 * just upgraded to (`autoUpgrade`). `beforeEnd`: what is done once its result is in and before it is recorded as
-	 * ended, so a follower never sees it end without it (an upgrade and its run again), and what to add to its record.
+	 * Runs a command once in a running sandbox (`runCommand`), as its caller has just read it: recorded, run by its
+	 * backend, and answered once it ends (detached: at once, its end recorded later). `rerunOf`: it is a command run again
+	 * in the microVM its isolate was just upgraded to (`autoUpgrade`). `beforeEnd`: what is done once its result is in and
+	 * before it is recorded as ended, so a follower never sees it end without it (an upgrade and its run again), and what
+	 * to add to its record.
 	 */
 	async function runCommandOnce(
 		principal: Principal,
-		sandboxId: string,
+		sandbox: StoredSandbox,
 		body: computeSchema.RunCommandBody,
 		how: {
 			readonly rerunOf?: string;
@@ -664,7 +665,7 @@ export function createCommands(options: CommandsOptions): Commands {
 		} = {},
 	): Promise<StoredCommand> {
 		const { rerunOf } = how;
-		const current = await requireRunning(principal, sandboxId);
+		const current = await requireRunning(principal, sandbox);
 		if (!current.capabilities.exec) throw new KantelError("not_supported", "This sandbox runs no commands");
 		const detached = body.detached === true;
 		const command: StoredCommand = {
@@ -686,8 +687,8 @@ export function createCommands(options: CommandsOptions): Commands {
 		};
 		await store.commands.put(command);
 		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
-		// or the account closed) is forgotten and never run.
-		if ((await store.sandboxes.get(current.id)) === undefined || !(await accountOpen(current.accountId))) {
+		// or the account closed) is forgotten and never run. Its account closes before its sandboxes go.
+		if (!(await accountOpen(current.accountId))) {
 			await store.commands.delete(command.id);
 			throw accountClosed();
 		}
@@ -699,7 +700,7 @@ export function createCommands(options: CommandsOptions): Commands {
 		// boot in that time.
 		let running: StoredSandbox;
 		try {
-			running = await requireRunning(principal, current.id);
+			running = await requireRunning(principal, current);
 		} catch (error) {
 			await store.commands.delete(command.id).catch(() => undefined);
 			throw error;
@@ -844,7 +845,7 @@ export function createCommands(options: CommandsOptions): Commands {
 						let latest = await store.sandboxes.get(sandbox.id);
 						const until = Date.now() + RERUN_CLAIM_MS / 2;
 						while (latest?.upgrading !== undefined && Date.now() < until) {
-							await requireRunning(principal, sandbox.id).catch(() => delay(startPollMs).done);
+							await requireRunning(principal, latest).catch(() => delay(startPollMs).done);
 							latest = await store.sandboxes.get(sandbox.id);
 						}
 						return latest;
@@ -884,13 +885,14 @@ export function createCommands(options: CommandsOptions): Commands {
 					if (fenced?.rerunStarting !== rerunId) return undefined;
 					rerun = await runCommandOnce(
 						principal,
-						sandbox.id,
+						// On its new machine's host, not the isolate's.
+						(await store.sandboxes.get(sandbox.id)) ?? sandbox,
 						{ ...body, cwd: command.cwd },
 						{ rerunOf: command.id, id: rerunId },
 					);
 					return { rerunAs: rerun.id };
 				};
-				const first = await runCommandOnce(principal, sandbox.id, body, { beforeEnd });
+				const first = await runCommandOnce(principal, sandbox, body, { beforeEnd });
 				return commandView(rerun ?? first);
 			});
 			if (started.state !== "running" || body.detached !== true || (body.waitMs ?? 0) === 0) return started;
@@ -960,7 +962,7 @@ export function createCommands(options: CommandsOptions): Commands {
 				!command.stderr.includes("\uFFFD");
 			const read = sandbox.type === "isolate" ? undefined : backend.commandOutput?.bind(backend);
 			if (read !== undefined && (sandbox.state === "running" || !whole)) {
-				await requireRunning(principal, sandbox.id);
+				await requireRunning(principal, sandbox);
 				try {
 					return answer(await read(sandbox.id, command.id, stream, range));
 				} catch (error) {

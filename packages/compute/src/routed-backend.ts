@@ -82,6 +82,15 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 	const forRef = (ref: string): SandboxBackend => (options.holdsSnapshot(ref) ? primary : fallback);
 
 	/**
+	 * Which of the service's eligible hosts are `backend`'s own. Told by `fallback`'s hosts, a stub's few, kept in memory:
+	 * `primary` would read every host it has, on every call. One in neither, gone since, is `primary`'s to refuse.
+	 */
+	async function ownOf(backend: SandboxBackend, eligibleHosts: readonly string[]): Promise<string[]> {
+		const shared = new Set((await fallback.capabilities()).hosts.map((host) => host.id));
+		return eligibleHosts.filter((id) => shared.has(id) === (backend === fallback));
+	}
+
+	/**
 	 * The service's eligible hosts narrowed to `backend`'s own: the constraints kept, the disk's backend respected. On
 	 * `fallback`, none left is refused here, saying which hosts it may use (`primary` says which host its disk is on).
 	 */
@@ -89,8 +98,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		backend: SandboxBackend,
 		input: T,
 	): Promise<T> {
-		const own = new Set((await backend.capabilities()).hosts.map((host) => host.id));
-		const eligibleHosts = input.eligibleHosts.filter((id) => own.has(id));
+		const eligibleHosts = await ownOf(backend, input.eligibleHosts);
 		if (backend === fallback && eligibleHosts.length === 0 && input.eligibleHosts.length > 0) {
 			throw placementError(
 				"unavailable",
@@ -99,19 +107,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			);
 		}
 		return { ...input, eligibleHosts };
-	}
-
-	/** Where a new sandbox goes: the backend its snapshot (or its template's) is on, else `primary` for any of its hosts. */
-	async function placeNew(spec: SandboxSpec): Promise<{ backend: SandboxBackend; spec: SandboxSpec }> {
-		const snapshot = spec.fromSnapshot ?? spec.template?.snapshot;
-		if (snapshot !== undefined) {
-			const backend = forRef(snapshot);
-			return { backend, spec: await affine(backend, spec) };
-		}
-		const own = new Set((await primary.capabilities()).hosts.map((host) => host.id));
-		const onPrimary = spec.eligibleHosts.filter((id) => own.has(id));
-		if (onPrimary.length > 0) return { backend: primary, spec: { ...spec, eligibleHosts: onPrimary } };
-		return { backend: fallback, spec: { ...spec, eligibleHosts: spec.eligibleHosts.filter((id) => !own.has(id)) } };
 	}
 
 	/** The backend a host is on: `primary` when it is one of its hosts, else `fallback`. */
@@ -149,15 +144,13 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 				}
 			: {};
 
-	/** A create made again for a sandbox `primary` holds: on `primary`'s eligible hosts, refused when it has none now. */
-	async function heldBy(spec: SandboxSpec): Promise<SandboxSpec> {
+	/** A create made again for a sandbox `primary` holds: on `own`, `primary`'s eligible hosts, refused when it has none now. */
+	function heldBy(spec: SandboxSpec, own: readonly string[]): SandboxSpec {
 		if (spec.fromSnapshot !== undefined && !options.holdsSnapshot(spec.fromSnapshot)) {
 			throw new KantelError("conflict", HELD_ELSEWHERE);
 		}
-		const own = new Set((await primary.capabilities()).hosts.map((host) => host.id));
-		const eligibleHosts = spec.eligibleHosts.filter((id) => own.has(id));
-		if (eligibleHosts.length === 0) throw placementError("unavailable", "host_unavailable", HELD_ELSEWHERE);
-		return { ...spec, eligibleHosts };
+		if (own.length === 0) throw placementError("unavailable", "host_unavailable", HELD_ELSEWHERE);
+		return { ...spec, eligibleHosts: own };
 	}
 
 	return {
@@ -227,13 +220,18 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			};
 		},
 		async create(spec): Promise<Placement> {
+			// A new sandbox goes to the backend its snapshot (or its template's) is on, else to `primary` for any of its hosts.
+			const own = await ownOf(primary, spec.eligibleHosts);
+			const snapshot = spec.fromSnapshot ?? spec.template?.snapshot;
+			const backend = snapshot !== undefined ? forRef(snapshot) : own.length > 0 ? primary : fallback;
 			// One `primary` holds already is a create made again (its first went unanswered, and is kept placed there until
 			// its host says): it stays with `primary`, whose own checks decide it (refused while unsettled or there, made
-			// again once lost). It never goes to `fallback` too, which would leave two backends holding one ID.
-			if (await options.holds(spec.sandboxId)) return primary.create(await heldBy(spec));
-			const placed = await placeNew(spec);
-			const placement = await placed.backend.create(placed.spec);
-			made(placed.backend, [spec.sandboxId]);
+			// again once lost). It never goes to `fallback` too, which would leave two backends holding one ID: so whether it
+			// is held is asked only of one that would.
+			if (backend === primary && own.length > 0) return primary.create({ ...spec, eligibleHosts: own });
+			if (await options.holds(spec.sandboxId)) return primary.create(heldBy(spec, own));
+			const placement = await backend.create(await affine(backend, spec));
+			made(backend, [spec.sandboxId]);
 			return placement;
 		},
 		async start(id, boot) {

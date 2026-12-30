@@ -379,6 +379,23 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 		expect(seen.slice(0, 2).sort()).toEqual(["sbx_err", "sbx_run"]);
 		expect(seen.slice(2)).toEqual(["sbx_del_1", "sbx_del_2", "sbx_del_3"]);
+
+		// By ID, more than one statement binds, whatever their account or state; one there isn't is left out.
+		const asked = [sRun, sDelOld, sOther];
+		const read = await store.sandboxesRead([
+			...asked.map(({ id }) => id),
+			...Array.from({ length: 100 }, (_, index) => `sbx_none_${index}`),
+			sRun.id,
+		]);
+		expect(new Map(read.map((sandbox) => [sandbox.id, sandbox])).size).toBe(read.length);
+		for (const { id, accountId, state, ownerUserId, visibility, createdBy, samples, ...rest } of asked) {
+			expect(read.find((sandbox) => sandbox.id === id)).toMatchObject({
+				...{ id, accountId, state, ownerUserId, visibility, createdBy, samples },
+				...(rest.hostId === undefined ? {} : { hostId: rest.hostId }),
+				...(rest.resources === undefined ? {} : { resources: rest.resources }),
+			});
+		}
+		expect(read).toHaveLength(asked.length);
 	});
 
 	it("pages commands, snapshots and deliveries newest-first and breaks ties by insertion order", async () => {

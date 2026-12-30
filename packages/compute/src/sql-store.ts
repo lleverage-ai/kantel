@@ -36,6 +36,7 @@ import {
 	type OwnerWrites,
 	type PersonWrites,
 	PLACED_SANDBOX_STATES,
+	type ReadSandbox,
 	type SandboxRuns,
 	type StickyDiskWrites,
 	type StoredCommand,
@@ -163,12 +164,24 @@ const outboxDueSql = (postgres: boolean): string =>
 	postgres
 		? "COALESCE((compute_api_jsonb(data) ->> 'claimedUntil')::double precision, (compute_api_jsonb(data) ->> 'createdAt')::double precision)"
 		: "COALESCE(json_extract(data, '$.claimedUntil'), json_extract(data, '$.createdAt'))";
-/** The fields of `SandboxRuns`, as one JSON object, so the rest of the record (a day of samples) is never read out. */
 const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
-const sandboxRunsObject = (postgres: boolean): string =>
+const READ_SANDBOX_FIELDS = [
+	"id",
+	"accountId",
+	"state",
+	"hostId",
+	"ownerUserId",
+	"visibility",
+	"createdBy",
+	"resources",
+	"samples",
+] as const satisfies readonly (keyof ReadSandbox)[];
+/** Some fields of a record, as one JSON object, so the rest of it is never read out: on Postgres, of its `doc`. */
+const fieldsObject = (postgres: boolean, fields: readonly string[]): string =>
 	postgres
-		? `jsonb_build_object(${SANDBOX_RUNS_FIELDS.map((name) => `'${name}', doc -> '${name}'`).join(", ")})::text`
-		: `json_object(${SANDBOX_RUNS_FIELDS.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
+		? `jsonb_build_object(${fields.map((name) => `'${name}', doc -> '${name}'`).join(", ")})::text`
+		: `json_object(${fields.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
+const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
 
 /**
  * The store's table, sequence, safe cast function and indexes. Every statement is `IF NOT EXISTS` (or `IF EXISTS`), so
@@ -2015,6 +2028,23 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				}
 				return { id: String(row.id), ...(oomKills === undefined ? {} : { oomKills }) };
 			});
+		},
+		async sandboxesRead(ids) {
+			const parts = await Promise.all(
+				chunksOf([...new Set(ids)]).map((part) => {
+					const named = `kind = 'sandboxes' AND id IN (${part.map(() => "?").join(", ")})`;
+					return driver.query(
+						postgres
+							? `WITH matched AS MATERIALIZED (
+								SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${named}
+							)
+							SELECT ${fieldsObject(true, READ_SANDBOX_FIELDS)} AS data FROM matched`
+							: `SELECT ${fieldsObject(false, READ_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${named}`,
+						part,
+					);
+				}),
+			);
+			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
 		},
 		async countActiveSandboxes(accountId) {
 			const [row] = await driver.query(countActiveSandboxesSql, [accountId]);

@@ -948,7 +948,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// As root, as a pool's `beforeCommit` is documented to run (stopping Docker, say), whatever the image's default
 				// user: only this internal call can ask for that, never a caller's command.
 				const { sandbox } = await sandboxFor(principal, sandboxId, "exec");
-				const ran = await runCommandOnce(principal, sandbox.id, { command, timeoutMs }, { asRoot: true });
+				const ran = await runCommandOnce(principal, sandbox, { command, timeoutMs }, { asRoot: true });
 				return ran.exitCode ?? 1;
 			},
 			async commit(principal, sandboxId, disk) {
@@ -3602,7 +3602,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (account.kind === "personal" && body.visibility === "organisation") {
 					throw new KantelError("invalid", "A personal account's sandboxes are always private");
 				}
-				await requireCapacity(account.id, 1);
 				const hostLabels = { ...body.hostLabels };
 				const hosts = requireHosts(
 					await known,
@@ -3776,8 +3775,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					...(sandboxSticky === undefined ? {} : { stickyDisks: sandboxSticky }),
 				};
 				// Its sticky disks with no pool yet get its pool, once every check that could refuse it has passed: a create
-				// refused never gives a disk its pool.
-				if (sandboxSticky !== undefined && placedPool !== undefined) await bindStickyDisks(sandboxSticky, placedPool);
+				// refused never gives a disk its pool. Its account's limit is only checked as it is stored, so here first too.
+				if (sandboxSticky !== undefined && placedPool !== undefined) {
+					await requireCapacity(account.id, 1);
+					await bindStickyDisks(sandboxSticky, placedPool);
+				}
 				// The record before its event: who may see an event is decided by its sandbox, so the event is never stored
 				// (or delivered) before the sandbox is. Enforces `concurrentSandboxes` atomically so racing creates cannot
 				// exceed the account's quota.

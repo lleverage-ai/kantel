@@ -10,7 +10,7 @@ import type {
 	TemplateRuntime,
 	TemplateSnapshotBytes,
 } from "../src/backend.ts";
-import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
+import { createRoutedBackend, HELD_ELSEWHERE, NOT_HELD } from "../src/routed-backend.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const host = (id: string, accountId?: string): BackendHost => ({
@@ -75,6 +75,27 @@ describe("createRoutedBackend", () => {
 		await routed.create(spec("sbx_2", ["host_stub"]));
 		expect(primary.seen).toEqual([{ method: "create", eligible: ["host_own"] }]);
 		expect(fallback.seen).toEqual([{ method: "create", eligible: ["host_stub"] }]);
+	});
+
+	it("reads neither the primary's hosts nor who holds the sandbox for a create on the primary's own", async () => {
+		const primary = fake([host("host_own", "acc_a")]);
+		const asked: string[] = [];
+		const routed = createRoutedBackend({
+			primary: { ...createStubBackend(), create: primary.backend.create, capabilities: () => Promise.reject("read") },
+			fallback: createStubBackend(),
+			holds: async (id) => {
+				asked.push(id);
+				return id === "sbx_held";
+			},
+			holdsSnapshot: (ref) => ref.startsWith("host_"),
+		});
+		await routed.create(spec("sbx_1", ["host_own", STUB_HOST_ID]));
+		expect(primary.seen).toEqual([{ method: "create", eligible: ["host_own"] }]);
+		expect(asked).toEqual([]);
+		// One that would go to the fallback is asked about, and never made there too while the primary holds it.
+		await expect(routed.create(spec("sbx_held", [STUB_HOST_ID]))).rejects.toMatchObject({ message: HELD_ELSEWHERE });
+		await expect(routed.create(spec("sbx_held", ["host_own"], "ref_stub"))).rejects.toMatchObject({ code: "conflict" });
+		expect(asked).toEqual(["sbx_held", "sbx_held"]);
 	});
 
 	it("gives what the fallback holds the fallback's hosts among those eligible, never more", async () => {

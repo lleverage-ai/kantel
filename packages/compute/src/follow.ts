@@ -10,8 +10,11 @@
  *   pace is the command's (`Watch`), not the call's: a client that calls again at once, or many of them, don't quicken it.
  * - **A look** is one `commandResult` while the output is small (both streams, and the end, in one call), and past
  *   `SMALL_OUTPUT` a `commandOutput` of each stream from the follower's own offset, so output already sent isn't read again.
- * - **What it costs:** at most `FOLLOWS_PER_SANDBOX` and `FOLLOWS_PER_CALLER` held here at once, and none past its
- *   client's disconnect, its `waitMs`, or this gateway's close, whatever its host has yet to answer (`Lifetime`).
+ * - **Who is told:** whatever came of the wait is its caller's only if they may still see it, read after it came
+ *   (`Held.checked`). A call with nothing new says no more than it could as it began, and reads nothing for it.
+ * - **What it costs:** at most `FOLLOWS_PER_SANDBOX` and `FOLLOWS_PER_CALLER` held here at once. None waits past its
+ *   client's disconnect, its `waitMs`, or this gateway's close, and what is under way at its `waitMs` (a look, the read of
+ *   its caller's access) has `LAST_MS` more, whatever its host has yet to answer (`Lifetime`).
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
@@ -32,9 +35,10 @@ const LOOK_AGAIN_MS = 1_000;
 const LOOK_MS = 500;
 /** While none comes: a quarter of the time since the last, up to this. */
 const LOOK_MAX_MS = 2_000;
-/** How long a call may last that waits for nothing (`waitMs` 0) and looks once, and the least any other may. */
+/** How long a call may last that waits for nothing (`waitMs` 0) and looks once. */
 const LOOK_ONCE_MS = 5_000;
-const LEAST_MS = 1_000;
+/** How long what is under way as a call's `waitMs` ends has to finish, so what it finds isn't left for the next call. */
+const LAST_MS = 1_000;
 /** How often a held call reads its caller's access and the command's record again. */
 const RECHECK_MS = 5_000;
 /** The most output, in bytes, a look reads whole rather than by range. */
@@ -129,6 +133,13 @@ interface Watch {
 	changes: number;
 }
 
+/** What a held call came to. */
+interface Held {
+	readonly followed: FollowedCommand;
+	/** Nothing to tell, or its caller's access was read after all of it came: it needn't be read again. */
+	readonly checked: boolean;
+}
+
 type Parts = { [stream in Stream]?: CommandOutputPart };
 
 /** How long a held call may last: `signal` is aborted once it is over, which ends its reads of the host too. */
@@ -190,11 +201,11 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		return watch;
 	}
 
-	/** Over at the client's going, the gateway's close, or `waitMs`, or for a very short one, what its first look needs. */
+	/** Over at the client's going, the gateway's close, or once `waitMs` and what is then under way have had their time. */
 	function lifetimeOf(request: FollowRequest): Lifetime {
 		const over = new AbortController();
 		const stop = () => over.abort();
-		const timer = setTimeout(stop, request.waitMs === 0 ? LOOK_ONCE_MS : Math.max(request.waitMs, LEAST_MS));
+		const timer = setTimeout(stop, request.waitMs === 0 ? LOOK_ONCE_MS : request.waitMs + LAST_MS);
 		const ended = new Promise<void>((resolve) =>
 			over.signal.addEventListener("abort", () => resolve(), { once: true }),
 		);
@@ -362,9 +373,15 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		return more;
 	}
 
+	/** Whether an ended command's record doesn't hold all of its streams as they were, and its sandbox may. */
+	const keptBySandbox = (sandbox: StoredSandbox, command: StoredCommand): boolean =>
+		!((command.state === "exited" || command.state === "timed_out") && exact(command)) &&
+		sandbox.type !== "isolate" &&
+		backend.commandOutput !== undefined;
+
 	/**
-	 * An ended command's streams from their offsets: from its record where that holds all of them as they were, else from
-	 * its sandbox while it runs, as `readCommandOutput` reads them. One that can't be read now is left out.
+	 * An ended command's streams from their offsets: from its record, else from its sandbox while it runs
+	 * (`keptBySandbox`), as `readCommandOutput` reads them. One that can't be read now is left out.
 	 */
 	async function atEnd(
 		sandbox: StoredSandbox,
@@ -373,9 +390,8 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		signal: AbortSignal,
 	): Promise<FollowedCommand> {
 		const answer: { [stream in Stream]?: computeSchema.CommandOutput } = {};
-		const whole = (command.state === "exited" || command.state === "timed_out") && exact(command);
 		let parts: Parts | undefined;
-		if (!whole && sandbox.type !== "isolate" && backend.commandOutput !== undefined) {
+		if (keptBySandbox(sandbox, command)) {
 			parts = {};
 			if (sandbox.state === "running") {
 				try {
@@ -441,25 +457,32 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		first: { sandbox: StoredSandbox; command: StoredCommand },
 		watch: Watch,
 		life: Lifetime,
-	): Promise<FollowedCommand> {
+	): Promise<Held> {
 		const { offsets } = request;
 		const wanted = STREAMS.some((stream) => offsets[stream] !== undefined);
 		const until = Date.now() + request.waitMs;
+		const nothing: Held = { followed: { command: first.command }, checked: true };
 		let { sandbox, command } = first;
 		let readAt = Date.now();
 		let changes = watch.changes;
 		for (;;) {
 			// Its record read again when it is said to have changed here, and now and then for what no one says: its caller's
 			// access, and another gateway's kill or stop.
-			if (watch.changes !== changes || Date.now() - readAt >= RECHECK_MS) {
+			let read = false;
+			if (watch.changes !== changes || (Date.now() - readAt >= RECHECK_MS && Date.now() < until)) {
 				changes = watch.changes;
 				readAt = Date.now();
 				const again = await life.within(request.read(), undefined);
-				if (again === undefined) return { command };
+				if (again === undefined) return nothing;
 				({ sandbox, command } = again);
+				read = true;
 			}
-			if (command.state !== "running") return life.within(atEnd(sandbox, command, offsets, life.signal), { command });
-			if (life.signal.aborted) return { command };
+			if (command.state !== "running") {
+				const followed = await life.within(atEnd(sandbox, command, offsets, life.signal), { command });
+				// Its record answered, just read with its caller's access; what its sandbox was waited for is checked after.
+				return { followed, checked: read && !keptBySandbox(sandbox, command) };
+			}
+			if (life.signal.aborted) return nothing;
 			if (watch.ended) {
 				// Recorded now, or, where its end can't be yet (its sandbox moving, say), left for the next wait to say again.
 				watch.ended = false;
@@ -473,9 +496,9 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 				const looked = await life.within(look(sandbox, command, watch, offsets, life.signal), { command });
 				command = looked.command;
 				if (command.state !== "running") continue;
-				if (looked.stdout !== undefined || looked.stderr !== undefined) return looked;
+				if (looked.stdout !== undefined || looked.stderr !== undefined) return { followed: looked, checked: false };
 			}
-			if (Date.now() >= until || life.signal.aborted) return { command };
+			if (Date.now() >= until || life.signal.aborted) return nothing;
 			awaitEnd(command, watch);
 			// Said while it was looked at.
 			if (watch.ended || watch.changes !== changes) continue;
@@ -515,9 +538,9 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			count(byCaller, request.caller, 1);
 			const life = lifetimeOf(request);
 			try {
-				const followed = await holding(request, first, watch, life);
-				// Whatever came of the wait is its caller's only if they may still see it, asked now that it has come. Over
-				// before that is known, the call says no more than it could as it began.
+				const { followed, checked } = await holding(request, first, watch, life);
+				if (checked) return followed;
+				// Over before their access is known, the call says no more than it could as it began.
 				return await life.within(
 					request.read().then(() => followed),
 					{ command: first.command },

@@ -1493,6 +1493,12 @@ export interface EgressWrites {
 /** What a sandbox's running time and its cost are worked out from. */
 export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
 
+/** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
+export type ReadSandbox = Pick<
+	StoredSandbox,
+	"id" | "accountId" | "state" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources" | "samples"
+>;
+
 /** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
 export interface SandboxRunsCursor {
 	readonly endedAt: number;
@@ -1726,6 +1732,8 @@ export interface ComputeStore {
 	 * parsing full sandbox records.
 	 */
 	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
+	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
+	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
 	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
 	countActiveSandboxes(accountId: string): Promise<number>;
 	/**
@@ -2683,6 +2691,12 @@ export function createMemoryStore(): ComputeStore {
 					id: record.id,
 					...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
 				}));
+		},
+		async sandboxesRead(ids) {
+			return [...new Set(ids)].flatMap((id) => {
+				const sandbox = sandboxes.records.get(id);
+				return sandbox === undefined ? [] : [structuredClone(sandbox)];
+			});
 		},
 		async countActiveSandboxes(accountId) {
 			const active = new Set<string>(ACTIVE_SANDBOX_STATES);
