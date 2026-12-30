@@ -5,8 +5,8 @@
  * The public sandbox API (docs/site/src/content/docs/api/reference/sandboxes.md) is built over `sandboxes` here; this
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
-import { type Clock, isKantelError, KantelError, placementError, systemClock } from "@kantel/contracts";
-import { createCheckedCalls, TEMPLATE_BUILD_TIMEOUT_MS, TEMPLATE_IMAGE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
+import { type Clock, isKantelError, KantelError, systemClock } from "@kantel/contracts";
+import { createCheckedCalls, TEMPLATE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink, HostHoldingsReport } from "./compute-link.ts";
 import {
@@ -21,6 +21,7 @@ import {
 import { createReliableHub, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
 import { createHostRoom } from "./host-room.ts";
+import { createHostSnapshots } from "./host-snapshots.ts";
 import {
 	type CallOptions,
 	createHostHub,
@@ -57,8 +58,6 @@ import {
 	type HostSandbox,
 	type HostSize,
 	type HostStickyHolding,
-	type HostTemplateBuild,
-	type HostTemplateBuilt,
 	type HostUpdateFailure,
 	type HostWelcome,
 	type HostWelcomeMesh,
@@ -72,10 +71,9 @@ import {
 	plainVersion,
 	type ReleaseCheck,
 } from "./releases.ts";
-import { buildsTemplateImages, runsTemplates, sane } from "./reported-host.ts";
-import { buildFitsOn, shapeOn, sizeOn } from "./scheduler.ts";
-import { snapshotRef } from "./snapshot-refs.ts";
+import { sizeOn } from "./scheduler.ts";
 import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
+import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
 import { createUpgrades, type Upgrades } from "./upgrades.ts";
 
 export const JOIN_TOKEN_PREFIX = "kth_";
@@ -152,19 +150,6 @@ export interface JoinTokenView {
 	readonly token: string;
 	readonly command: string;
 	readonly expiresAt: number;
-}
-
-/** A template build as the compute plane asks for it: the host gives the disk, as it would for a create of the shape. */
-export type TemplateBuildInput = Omit<HostTemplateBuild, "diskGiB">;
-
-/** A microVM host's runtime, from its facts: what a template snapshot made there restores onto. */
-export interface HostTemplateRuntime {
-	readonly hostId: string;
-	/** Absent for a host from before templates. */
-	readonly guestKernel?: string;
-	readonly firecracker?: string;
-	/** It builds templates' custom images in a build microVM (`HOST_FEATURES.templateImages`). */
-	readonly customImages?: boolean;
 }
 
 /** How often a host still making a sandbox its hello named is asked what came of it (`followStarting`). */
@@ -392,18 +377,7 @@ export interface HostsService {
 			openFile(sandboxId: string, params: Omit<FileOpenParams, "sandboxId">, sink: PortSink): Promise<OpenedFile>;
 		};
 	/** Template snapshots, which hosts build and keep apart from sandboxes' snapshots (microVMs only). */
-	readonly templates: {
-		/** The runtime of each connected microVM host that isn't draining and runs templates (`HOST_FEATURES.templates`). */
-		runtimes(): Promise<HostTemplateRuntime[]>;
-		/**
-		 * Builds one on `hostId`, which must be one the build's owner may use, as a create's host must, and run templates.
-		 * Admitted as a create is, it holds its machine's memory and disk until it ends: `exhausted` while the host has no
-		 * room for them, whether this replica sees that or the host refuses it (`capacity`), having less room than its
-		 * last report said (another replica's builds and creates since). Either is for trying again later.
-		 */
-		build(hostId: string, input: TemplateBuildInput): Promise<HostTemplateBuilt>;
-		delete(hostId: string, snapshotId: string): Promise<void>;
-	};
+	readonly templates: TemplateBuilds;
 	close(): void;
 }
 
@@ -513,12 +487,6 @@ function placementChanged(
 	);
 }
 
-/** How often a connected host's snapshot list is read again for their sizes (`HOST_FEATURES.snapshotSizes`). */
-export const SNAPSHOT_SIZES_REFRESH_MS = 10 * 60 * 1000;
-
-/** The most groups of shared files a host's snapshot list may name (`HostSharedBytes`). */
-export const MAX_SHARED_GROUPS = 10_000;
-
 function labelsOf(value: unknown): { [key: string]: string } {
 	if (value === undefined) return {};
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -583,7 +551,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const compute: { link?: HostComputeLink } = {};
 	// Room given out on hosts that their reports don't count yet (`host-room.ts`).
 	const room = createHostRoom({ clock });
-	const { reservedOn } = room;
 	/** When each host's last invalid usage tick was logged. */
 	const badUsageLogged = new Map<string, number>();
 	const report = (work: Promise<unknown>) => {
@@ -879,70 +846,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0
 			? sandbox.healthAt
 			: undefined;
-	/** Hosts whose snapshot bases haven't been read on their connection yet (image patching hosts only). */
-	const snapshotBasesDue = new Set<string>();
-	/**
-	 * When each connected host that measures its snapshots (`HOST_FEATURES.snapshotSizes`) last had its snapshot list
-	 * read for their sizes: absent until its first heartbeat, when it is read.
-	 */
-	const snapshotSizesReadAt = new Map<string, number>();
-	/** Hosts that measure their snapshots, from their hello. */
-	const measuresSnapshots = new Set<string>();
-	/**
-	 * Reads a host's snapshots, once a connection and then every `SNAPSHOT_SIZES_REFRESH_MS`, and passes on what they
-	 * report: their bases, once a connection (snapshots saved before the host versioned its images have none recorded,
-	 * and the host pins them when image patching starts), and their sizes on the disk now, from a host that measures them.
-	 */
-	const readSnapshots = (hostId: string) => {
-		const link = compute.link;
-		const bases = snapshotBasesDue.delete(hostId) && link?.recordBases !== undefined;
-		const at = clock.now();
-		const sizes =
-			link?.recordSnapshotSizes !== undefined &&
-			measuresSnapshots.has(hostId) &&
-			at - (snapshotSizesReadAt.get(hostId) ?? Number.NEGATIVE_INFINITY) >= SNAPSHOT_SIZES_REFRESH_MS;
-		if (!bases && !sizes) return;
-		if (sizes) snapshotSizesReadAt.set(hostId, at);
-		report(
-			(async () => {
-				const listed = await hub.call<{
-					snapshots?: readonly { id?: unknown; base?: unknown; sizeBytes?: unknown; uniqueBytes?: unknown }[] | null;
-					shared?: readonly { snapshots?: unknown; bytes?: unknown }[] | null;
-				}>(hostId, HostMethods.snapshotList, { sandboxId: "" });
-				const bytes = (value: unknown): value is number =>
-					typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-				const baseReports: { ref: string; base: string }[] = [];
-				const sizeReports: { ref: string; sizeBytes: number; uniqueBytes?: number }[] = [];
-				for (const snap of listed.snapshots ?? []) {
-					if (typeof snap.id !== "string") continue;
-					const ref = snapshotRef(hostId, snap.id);
-					if (typeof snap.base === "string" && snap.base !== "") baseReports.push({ ref, base: snap.base });
-					if (bytes(snap.sizeBytes)) {
-						sizeReports.push({
-							ref,
-							sizeBytes: snap.sizeBytes,
-							...(bytes(snap.uniqueBytes) ? { uniqueBytes: snap.uniqueBytes } : {}),
-						});
-					}
-				}
-				// The files several snapshots share, by their holders: at most one group per set of holders, so as many as
-				// the snapshots at most in practice; a list longer than that is a host's mistake, and is left out.
-				const shared: { refs: string[]; bytes: number }[] = [];
-				const groups = Array.isArray(listed.shared) ? listed.shared : [];
-				if (groups.length <= MAX_SHARED_GROUPS) {
-					for (const group of groups) {
-						const ids = group.snapshots;
-						if (!bytes(group.bytes) || !Array.isArray(ids) || ids.length < 2) continue;
-						if (!ids.every((id): id is string => typeof id === "string")) continue;
-						shared.push({ refs: ids.map((id) => snapshotRef(hostId, id)), bytes: group.bytes });
-					}
-				}
-				if (bases && baseReports.length > 0) await link?.recordBases?.(hostId, { snapshots: baseReports });
-				if (sizes && sizeReports.length > 0) await link?.recordSnapshotSizes?.(hostId, sizeReports, shared);
-			})(),
-		);
-	};
-
 	const refreshImages = (hostId: string) => {
 		if (compute.link?.images === undefined) return;
 		const now = clock.now();
@@ -1169,13 +1072,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		}
 		if (starting.length > 0) startingOn.set(hostId, starting);
 		else startingOn.delete(hostId);
-		// Its snapshots' bases, once it is welcomed (the hello doesn't carry them): on its first heartbeat.
-		if (facts.value.features?.includes(HOST_FEATURES.imagePatching) === true) snapshotBasesDue.add(hostId);
-		else snapshotBasesDue.delete(hostId);
-		// Its snapshots' sizes, read on its first heartbeat and then every so often, where it measures them.
-		snapshotSizesReadAt.delete(hostId);
-		if (facts.value.features?.includes(HOST_FEATURES.snapshotSizes) === true) measuresSnapshots.add(hostId);
-		else measuresSnapshots.delete(hostId);
+		snapshots.onHello(hostId, facts.value.features);
 		await copies.onHello(hostId, leftovers, held);
 		if (held.size > 0) {
 			log(`[hosts] host ${hostId} holds sandboxes Kantel didn't place: ${[...held.keys()].slice(0, 10).join(", ")}`);
@@ -1264,7 +1161,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			refreshImages(hostId);
 			reconcileMesh(hostId);
 			reconcileGrantKeys(hostId);
-			readSnapshots(hostId);
+			snapshots.readSnapshots(hostId);
 			copies.onHeartbeat(hostId, receivedAt);
 			const key = placedBy(capacity);
 			const live = { capacity, capacityAt: receivedAt, lastSeenAt: receivedAt };
@@ -1428,9 +1325,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			log(`[hosts] host ${hostId} disconnected`);
 			returning.dropped(hostId);
 			imagesToldAt.delete(hostId);
-			snapshotBasesDue.delete(hostId);
-			snapshotSizesReadAt.delete(hostId);
-			measuresSnapshots.delete(hostId);
+			snapshots.onDisconnected(hostId);
 			poolsEnded.delete(hostId);
 			meshTold.delete(hostId);
 			meshCheckedAt.delete(hostId);
@@ -1667,53 +1562,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		clock,
 		log,
 	});
-
-	/**
-	 * The machine a template build boots on `host`: what the host would make for a create of the vCPUs and memory asked
-	 * for (`shapeOn`: one of its named sizes, or a custom shape where it makes them), disk and all, so a sandbox of that
-	 * shape restored from the build is the machine a fresh boot of it would be. `not_supported` where it can make neither.
-	 */
-	const buildShape = (host: HostRecord, input: TemplateBuildInput): HostSize => {
-		const shaped = shapeOn(host, { tier: "microvm", shape: { vcpus: input.vcpus, memoryMiB: input.memoryMiB } });
-		if (shaped === undefined) {
-			throw new KantelError(
-				"not_supported",
-				`The host ${host.name} can't make a microVM of ${input.vcpus} vCPUs and ${input.memoryMiB} MiB to build the template in`,
-			);
-		}
-		return shaped.size;
-	};
-
-	/**
-	 * Admits a template build to `host` as placement admits a sandbox: refused (`exhausted`) unless the memory and disk
-	 * its last report left free, less what this replica placed and is building there unreported, fit its machine.
-	 * Admitted, it holds them (`building`) until a report names the build or the caller lets the hold go, when the call
-	 * has ended. The host admits it again, and alone for certain (`build`).
-	 */
-	const admitBuild = (
-		host: HostRecord,
-		snapshotId: string,
-		shape: { readonly memoryMiB: number; readonly diskGiB: number },
-	) => {
-		if (!hub.connected(host.id)) {
-			throw placementError("unavailable", "host_unavailable", `The host ${host.name} isn't connected`);
-		}
-		if (host.draining) throw placementError("unavailable", "host_unavailable", `The host ${host.name} is draining`);
-		const capacity = host.capacity;
-		const held = reservedOn(host);
-		if (
-			capacity === undefined ||
-			!buildFitsOn(capacity, held.memory, shape.memoryMiB) ||
-			capacity.freeDiskGiB - held.diskGiB < shape.diskGiB
-		) {
-			throw placementError(
-				"exhausted",
-				"insufficient_capacity",
-				`The host ${host.name} has no room to build the template now`,
-			);
-		}
-		return room.holdBuild(host.id, snapshotId, { memoryMiB: shape.memoryMiB, diskGiB: shape.diskGiB });
-	};
+	// Templates built on hosts (`template-builds.ts`).
+	const templates = createTemplateBuilds({ store, hub, onHost, hostOf, room });
+	// The snapshots hosts hold, by their lists (`host-snapshots.ts`).
+	const snapshots = createHostSnapshots({ hub, compute, clock, report });
 
 	return {
 		hub,
@@ -2175,81 +2027,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				}
 			},
 		},
-		templates: {
-			async runtimes() {
-				const out: HostTemplateRuntime[] = [];
-				for (const host of (await store.listHosts()).map(sane)) {
-					if (host.revoked || host.draining || !hub.connected(host.id) || !runsTemplates(host)) continue;
-					const facts = host.facts;
-					if (facts === undefined || !facts.tiers.includes("microvm")) continue;
-					out.push({
-						hostId: host.id,
-						...(facts.guestKernel === undefined ? {} : { guestKernel: facts.guestKernel }),
-						...(facts.firecracker === undefined ? {} : { firecracker: facts.firecracker }),
-						...(buildsTemplateImages(host) ? { customImages: true } : {}),
-					});
-				}
-				return out;
-			},
-			async build(hostId, input) {
-				const host = sane(await hostOf(hostId));
-				// An account's own host builds only that account's templates, as it takes only its sandboxes.
-				if (host.revoked || (host.accountId !== undefined && host.accountId !== input.owner)) {
-					throw new KantelError("unavailable", `The host ${host.name} can't build this template`);
-				}
-				if (host.facts?.tiers.includes("microvm") !== true) {
-					throw new KantelError("not_supported", `The host ${host.name} doesn't run microVMs, which templates make`);
-				}
-				if (!runsTemplates(host)) {
-					throw new KantelError(
-						"not_supported",
-						`The host ${host.name} doesn't run templates; upgrade its kantel-host`,
-					);
-				}
-				// A custom image only to a host that builds it in a build microVM: an older one would drop `image` and build the
-				// base instead.
-				if (input.image !== undefined && !buildsTemplateImages(host)) {
-					throw new KantelError(
-						"not_supported",
-						`The host ${host.name} doesn't build templates' custom images; switch its templateBuilder on`,
-					);
-				}
-				// A copy only to a host that keeps it to the entry's image: an older one would drop `copy`, and might build or
-				// pull another image under the entry's ID.
-				if (
-					input.copy !== undefined &&
-					storedFacts(host.facts)?.features?.includes(HOST_FEATURES.templateImageCopies) !== true
-				) {
-					throw new KantelError(
-						"not_supported",
-						`The host ${host.name} doesn't copy templates' custom images; upgrade its kantel-host`,
-					);
-				}
-				const shape = buildShape(host, input);
-				const params: HostTemplateBuild = {
-					...input,
-					vcpus: shape.vcpus,
-					memoryMiB: shape.memoryMiB,
-					diskGiB: shape.diskGiB,
-				};
-				// Its machine's memory and disk, held from before the call until a report counts the build or the call ends.
-				const release = admitBuild(host, input.snapshotId, shape);
-				try {
-					return await onHost<HostTemplateBuilt>(
-						hostId,
-						HostMethods.templateBuild,
-						params,
-						{ timeoutMs: input.image === undefined ? TEMPLATE_BUILD_TIMEOUT_MS : TEMPLATE_IMAGE_BUILD_TIMEOUT_MS },
-						host,
-					);
-				} finally {
-					release();
-				}
-			},
-			async delete(hostId, snapshotId) {
-				await onHost(hostId, HostMethods.templateDelete, { snapshotId });
-			},
-		},
+		templates,
 		close() {
 			closing.abort();
 			hub.closeAll(1001, "The control plane is stopping");
