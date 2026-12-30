@@ -186,6 +186,8 @@ import {
 	OPERATOR_POOLS,
 	type ProvisionWork,
 	type RunPeriod,
+	type SandboxRuns,
+	type SandboxRunsCursor,
 	STICKY_PREFETCH_MS,
 	type StoredAccount,
 	type StoredApiKey,
@@ -1016,6 +1018,8 @@ const DROPPED_SWEEP_MS = 60 * 60_000;
 /** How often a foreground call whose follow can't say asks for its command's end: from the first to the second. */
 const EXEC_FOLLOW_MIN_MS = 1_000;
 const EXEC_FOLLOW_MAX_MS = 30_000;
+/** How many sandboxes' running time is read at once for an account's usage. */
+const ACCOUNT_USAGE_PAGE = 1_000;
 /** The longest a command's failed call waits for its sandbox's stop to settle before its failure is recorded. */
 const STOP_SETTLE_MS = 120_000;
 /** The longest a stop or delete waits to bring in the ends of a sandbox's detached commands no gateway here follows. */
@@ -4240,7 +4244,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * What an hour of it costs: by what its host gave it, else what it asked for, else its named size (an isolate made
 	 * before shapes counts as the default 256 MB).
 	 */
-	const rateOf = (sandbox: StoredSandbox) => {
+	const rateOf = (sandbox: SandboxRuns) => {
 		const resources =
 			sandbox.resources ??
 			sandbox.shape ??
@@ -4254,7 +4258,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * What a sandbox's runs over `[from, to)` cost: each at its own rate where it has one (an upgraded isolate's run before
 	 * its upgrade, priced as the isolate it was), else at the sandbox's rate now.
 	 */
-	const costOf = (sandbox: StoredSandbox, from: number, to: number): number => {
+	const costOf = (sandbox: SandboxRuns, from: number, to: number): number => {
 		const rate = rateOf(sandbox);
 		let cost = 0;
 		for (const run of sandbox.runs) cost += (runningMs([run], from, to) / 3_600_000) * (run.ratePerHour ?? rate);
@@ -9326,8 +9330,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// They leave each organisation as `removeMember` has a member leave: their private sandboxes stay, stopped.
 		for (const member of memberships) {
 			if (personal.has(member.accountId)) continue;
-			for (const sandbox of await store.sandboxes.list({ accountId: member.accountId, ownerUserId: userId })) {
-				if (sandbox.visibility === "private" && sandbox.state === "running") {
+			for (const sandbox of await store.sandboxes.list({
+				accountId: member.accountId,
+				ownerUserId: userId,
+				state: "running",
+			})) {
+				if (sandbox.visibility === "private") {
 					keepGoing((await beginStop(sandbox, false, "Its person deleted their account", principal)).work);
 				}
 			}
@@ -10412,19 +10420,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		let seconds = 0;
 		let total = 0;
 		let running = 0;
-		const count = (sandbox: StoredSandbox) => {
+		// Each once: one that stops between the read of the open runs and that of the ended ones is in both.
+		const counted = new Set<string>();
+		const count = (sandbox: SandboxRuns) => {
+			if (counted.has(sandbox.id)) return;
+			counted.add(sandbox.id);
 			seconds += runningMs(sandbox.runs, since, at) / 1000;
 			total += costOf(sandbox, since, at);
 			if (sandbox.state === "running") running++;
 		};
-		if (store.sandboxes.listNewest !== undefined) {
-			let beforeSeq: number | undefined;
-			for (;;) {
-				const batch = await store.sandboxes.listNewest({ accountId: account.id }, { limit: 500, beforeSeq });
-				for (const sandbox of batch.items) count(sandbox);
-				if (batch.nextBeforeSeq === undefined) break;
-				beforeSeq = batch.nextBeforeSeq;
-			}
+		if (store.sandboxRuns !== undefined) {
+			let after: SandboxRunsCursor | undefined;
+			do {
+				const page = await store.sandboxRuns(account.id, since, { limit: ACCOUNT_USAGE_PAGE, after });
+				for (const sandbox of page.items) count(sandbox);
+				after = page.next;
+			} while (after !== undefined);
 		} else {
 			for (const sandbox of await store.sandboxes.list({ accountId: account.id })) count(sandbox);
 		}
@@ -10952,7 +10963,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					}
 					return latest.state === "running" && latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
 				});
-			for (const sandbox of await store.sandboxes.list({ accountId: params.accountId, ownerUserId: params.userId })) {
+			for (const sandbox of await store.sandboxes.list(
+				{ accountId: params.accountId, ownerUserId: params.userId },
+				{ state: UNDELETED_SANDBOX_STATES },
+			)) {
 				if (sandbox.visibility !== "private") continue;
 				if (sandbox.moving !== undefined) {
 					await oweStop(sandbox.id);

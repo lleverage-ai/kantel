@@ -400,6 +400,31 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 		expect(details[0]).toContain("USING COVERING INDEX compute_api_records_sandboxes_by_snapshot_source");
 	});
 
+	it("reads an account's running time by when each sandbox's last run ended, with nothing sorted", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const reads: { sql: string; params: readonly SqlValue[] }[] = [];
+		const store = createSqlComputeStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("$.runs[#-1].to")) reads.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		await store.sandboxRuns?.("acc_a", 1_000, { limit: 10 });
+		expect(reads).toHaveLength(2);
+		for (const [index, seek] of ["<expr>=? AND <expr>=?", "<expr>=? AND <expr>>?"].entries()) {
+			const read = reads[index];
+			if (read === undefined) throw new Error("no such read");
+			const plan = await database.driver.query(`EXPLAIN QUERY PLAN ${read.sql}`, read.params);
+			expect(plan.map((row) => String(row.detail))).toEqual([
+				`SEARCH compute_api_records USING INDEX compute_api_records_sandboxes_by_last_run (kind=? AND ${seek})`,
+			]);
+		}
+	});
+
 	it("pages events newest-first and prunes expired usage claims through their partial indexes", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());

@@ -27,6 +27,7 @@ import {
 	eventOutboxOf,
 	matches,
 	type PersonWrites,
+	type SandboxRuns,
 	type StickyDiskWrites,
 	type StoredDiskHolder,
 	type StoredDiskReport,
@@ -77,6 +78,17 @@ const DELETE_ONE = "DELETE FROM compute_api_records WHERE kind = ? AND id = ? RE
 /** Deletes only the record as it was read, its version and its data both (`UPDATE_VERSIONED`), and answers a row only when it did. */
 const DELETE_VERSIONED =
 	"DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND version = ? AND data = ? RETURNING id";
+
+/** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. */
+const lastRunEnd = (postgres: boolean): string =>
+	postgres ? "(data::jsonb -> 'runs' -> -1 ->> 'to')::double precision" : "json_extract(data, '$.runs[#-1].to')";
+/** The fields of `SandboxRuns`, as one JSON object, so the rest of the record (a day of samples) is never read out. */
+const sandboxRunsObject = (postgres: boolean): string => {
+	const fields = ["id", "type", "state", "runs", "resources", "shape", "size"];
+	return postgres
+		? `jsonb_build_object(${fields.map((name) => `'${name}', data::jsonb -> '${name}'`).join(", ")})::text`
+		: `json_object(${fields.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
+};
 
 /** The store's table, sequence and index. Every statement is `IF NOT EXISTS` (or `IF EXISTS`), so migrating again is harmless. */
 export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
@@ -156,6 +168,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.source.snapshotId'), json_extract(data, '$.upgradedFrom.snapshotId')) WHERE kind = 'sandboxes' AND (json_extract(data, '$.source.snapshotId') IS NOT NULL OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)",
+					// An account's sandboxes by when their last run ended (NULL while it is open, or with none): its usage since a
+					// time (`sandboxRuns`), without the deleted ones that ended before it.
+					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_last_run ON compute_api_records (kind, json_extract(data, '$.accountId'), ${lastRunEnd(false)}, seq) WHERE kind = 'sandboxes'`,
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (kind, json_extract(data, '$.ref'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (kind, json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
@@ -181,6 +196,10 @@ export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
 	await driver.batch(driver.dialect === "postgres" ? [{ sql: MIGRATE_LOCK }, ...statements] : statements);
 }
+
+/** A record read as a JSON object built in SQL, where a field it doesn't have comes as null. */
+const withoutNulls = <T extends object>(record: T): T =>
+	Object.fromEntries(Object.entries(record).filter(([, value]) => value !== null)) as T;
 
 const parse = <T>(row: { readonly [column: string]: unknown }): T => JSON.parse(String(row.data)) as T;
 
@@ -997,6 +1016,15 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				AND json_extract(data, '$.accountId') = ?
 				AND (json_extract(data, '$.source.snapshotId') IS NOT NULL
 					OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)`;
+	const accountIs = postgres ? "(data::jsonb ->> 'accountId') = ?" : "json_extract(data, '$.accountId') = ?";
+	const runEnd = lastRunEnd(postgres);
+	const anyRun = postgres ? "(data::jsonb -> 'runs' -> 0) IS NOT NULL" : "json_extract(data, '$.runs[0]') IS NOT NULL";
+	const openRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${runEnd} IS NULL AND ${anyRun}`;
+	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
+	const endedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
+			ORDER BY ${runEnd}, seq LIMIT ?`;
 	const pruneUsageClaimsSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'usageClaims' AND id IN (
@@ -1087,6 +1115,25 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					if (into !== undefined) uses.set(into, (uses.get(into) ?? 0) + 1);
 				}
 				return uses;
+			}
+		},
+		async sandboxRuns(accountId, since, { limit, after }) {
+			try {
+				// The open ones come with the first page, over its limit: they are the account's running sandboxes.
+				const open = after === undefined ? await driver.query(openRunsSql, [accountId]) : [];
+				const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
+				const ended = await driver.query(endedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
+				const last = ended.at(-1);
+				return {
+					items: [...open, ...ended].map((row) => withoutNulls(parse<SandboxRuns>(row))),
+					...(ended.length === limit && last !== undefined
+						? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
+						: {}),
+				};
+			} catch (error) {
+				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS, all in one page.
+				if (!postgres) throw error;
+				return { items: await sandboxes.list({ accountId }) };
 			}
 		},
 		async pruneUsageClaims(before, limit) {

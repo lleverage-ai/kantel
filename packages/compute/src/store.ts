@@ -1217,6 +1217,15 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
+/** What a sandbox's running time and its cost are worked out from. */
+export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
+
+/** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
+export interface SandboxRunsCursor {
+	readonly endedAt: number;
+	readonly seq: number;
+}
+
 /** Every record the compute plane keeps. */
 export interface ComputeStore {
 	/**
@@ -1277,6 +1286,17 @@ export interface ComputeStore {
 	 * template-backed runner sandboxes into memory.
 	 */
 	snapshotUses?(accountId: string): Promise<Map<string, number>>;
+	/**
+	 * The running time of `accountId`'s sandboxes since `since`: every one with a run still open, then those whose last
+	 * run ended after it, at most `limit` a page, `after` being the last page's `next`. Deleted ones are included, and
+	 * ones that ended before `since`, or never ran, are not. SQL stores read only these fields, from an index, so an
+	 * account with a long history of deleted sandboxes is never loaded into memory.
+	 */
+	sandboxRuns?(
+		accountId: string,
+		since: number,
+		options: { readonly limit: number; readonly after?: SandboxRunsCursor },
+	): Promise<{ readonly items: SandboxRuns[]; readonly next?: SandboxRunsCursor }>;
 	/**
 	 * Deletes up to `limit` expired `usageClaims` (`keepUntil < before`) in the database without loading them into
 	 * memory; answers how many rows were removed.
