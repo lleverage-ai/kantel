@@ -20,20 +20,10 @@ import {
 } from "@kantel/api";
 import { isKantelError } from "@kantel/contracts";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
-import type { SandboxBackend } from "./backend.ts";
-import type { BaseImages } from "./base-status.ts";
-import type { LiveRelay } from "./live.ts";
-import { FILE_URL_PATH, type MountsOptions } from "./mounts.ts";
+import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
-import {
-	type ComputeLimits,
-	type ComputeService,
-	createComputeService,
-	type GithubRunnersSettings,
-	type InviteMailing,
-	type RateTable,
-} from "./service.ts";
+import { type ComputeService, type ComputeServiceOptions, createComputeService } from "./service.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "./store.ts";
 import { createStoredSecrets, SEAL_STORED_SETTING, type SealMode } from "./stored-secrets.ts";
 import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts";
@@ -54,10 +44,13 @@ const GITHUB_WEBHOOK = /^\/github-runners\/(ghr_[a-z0-9]+)\/webhook$/;
 /** The methods a signed file URL answers: a download's GET (and HEAD), an upload's PUT. */
 const FILE_URL_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "PUT"]);
 
-export interface ComputeApiOptions {
+/** What `createComputeApi` makes for the service itself, so no caller gives it. */
+type MadeForService = "dispatcher" | "exporter" | "secrets" | "sealer" | "apiBasePath";
+
+/** The service's own options, all but those made here, and what the HTTP API needs besides. */
+export interface ComputeApiOptions extends Omit<ComputeServiceOptions, MadeForService | "store" | "outbound" | "now"> {
 	/** Default an in-memory store. */
 	readonly store?: ComputeStore;
-	readonly backend: SandboxBackend;
 	/** Checks a bearer that isn't an API key; absent, only API keys sign in. */
 	readonly authenticatePerson?: AuthenticatePerson;
 	/**
@@ -71,35 +64,6 @@ export interface ComputeApiOptions {
 	readonly now?: () => number;
 	/** The prefix before every route. Default `/v1`. */
 	readonly basePath?: string;
-	/** The control plane's public URL, for host join commands. Default each request's origin. */
-	readonly publicUrl?: string;
-	readonly mode?: "selfhosted" | "hosted";
-	/** The domain sandboxes' addresses are under, which `GET /v1/me` names. Absent, none is named. */
-	readonly sandboxDomain?: string;
-	/** The join command shown with a host join token, with `{url}` and `{token}`. */
-	readonly hostJoinCommand?: string;
-	/** Account hosts' routes (`/v1/hosts`, experimental): accounts add hosts of their own. Default off. */
-	readonly accountHosts?: boolean;
-	/** Templates' routes (`/v1/templates`, experimental): versioned microVM profiles and their snapshots. Default off. */
-	readonly templates?: boolean;
-	/** GitHub Actions runners (`/v1/github-runners`, experimental; `ComputeServiceOptions.githubRunners`). Default off. */
-	readonly githubRunners?: GithubRunnersSettings;
-	/** Sticky disks (`/v1/sticky-disks`, experimental; `ComputeServiceOptions.stickyDisks`). Default off. */
-	readonly stickyDisks?: boolean;
-	/** The console page where a person approves a device sign-in, with `{url}`. Default `{url}/device`. */
-	readonly deviceLoginUrl?: string;
-	readonly rates?: RateTable;
-	readonly limits?: ComputeLimits;
-	/** Whether a person's sign-in (`PersonIdentity.session`) is still live; absent, sign-ins are taken to last. */
-	readonly sessionLive?: (session: string) => Promise<boolean>;
-	/** Whether a user may use the deployment's shared hosts (`ComputeServiceOptions.sharedHosts`); absent, everyone. */
-	readonly sharedHosts?: (userId: string) => Promise<boolean>;
-	/** Removes a person from sign-in once they delete their account (`ComputeServiceOptions.deletePerson`). */
-	readonly deletePerson?: (userId: string) => Promise<void>;
-	/** Wakes the deployment for the next account deletion pass (`ComputeServiceOptions.wakeAt`). */
-	readonly wakeAt?: (at: number) => Promise<void> | void;
-	/** Whether a person administers the deployment (`ComputeServiceOptions.deploymentAdmin`). */
-	readonly deploymentAdmin?: (userId: string) => Promise<boolean>;
 	/**
 	 * `KANTEL_SECRETS_KEY`: 32 bytes, base64, sealing environments' protected values and secret files. Absent, a memory
 	 * store makes one for the process and a persistent store refuses them. Not a key: `createComputeApi` throws.
@@ -111,27 +75,6 @@ export interface ComputeApiOptions {
 	 * can't read them sealed. `on` and `undo` without a key: `createComputeApi` throws.
 	 */
 	readonly sealStoredSecrets?: SealMode;
-	/**
-	 * Image patching (experimental, `KANTEL_IMAGE_PATCHING`): Kantel's base image index, cached by the caller
-	 * (`baseImageIndexReader`). Absent, off: no `base` fields, and its routes answer `not_supported`.
-	 */
-	readonly baseImages?: BaseImages;
-	/** Mounts, bundles and signed file URLs (`KANTEL_MOUNTS=experimental`), with where bundles are kept. Default off. */
-	readonly mounts?: MountsOptions;
-	/** Emails an invite made for an address, with a link to join (`ComputeServiceOptions.invites`); absent, none. */
-	readonly invites?: InviteMailing;
-	/** Sandboxes' changes from the other gateways over one database (`ComputeServiceOptions.liveRelay`); absent, none. */
-	readonly liveRelay?: LiveRelay;
-	/** How long a call waits for a sandbox that is starting (`ComputeServiceOptions.startHoldMs`). Default 60 s. */
-	readonly startHoldMs?: number;
-	/** How often that call reads the sandbox again (`ComputeServiceOptions.startPollMs`). Default 250 ms. */
-	readonly startPollMs?: number;
-	/** Expiry of automatic snapshots (`ComputeServiceOptions.snapshotExpiry`). Default off. */
-	readonly snapshotExpiry?: boolean;
-	/** How long after it starts the service first expires snapshots (`ComputeServiceOptions.snapshotExpiryDelayMs`). */
-	readonly snapshotExpiryDelayMs?: number;
-	/** How long a host may stay disconnected before it is lost (`ComputeServiceOptions.hostLostAfterMs`). Default 5 minutes. */
-	readonly hostLostAfterMs?: number;
 	/** Called once per matched compute API request with its route template, status, handler time, host wait and store reads. */
 	readonly onRequest?: (timing: RequestTiming) => void;
 }
@@ -208,41 +151,17 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		outbound,
 		collect: async (accountIds) => (service === undefined ? [] : service.sampleUsage(accountIds)),
 	});
+	// Every option goes on, so one the service gains can't be left out here; the API's own mean nothing to it.
 	const created = createComputeService({
+		...options,
 		store,
-		backend: options.backend,
 		dispatcher,
 		exporter,
 		outbound,
 		secrets,
 		now,
 		apiBasePath: basePath,
-		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
-		...(options.mode === undefined ? {} : { mode: options.mode }),
-		...(options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain }),
-		...(options.hostJoinCommand === undefined ? {} : { hostJoinCommand: options.hostJoinCommand }),
-		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
-		...(options.templates === undefined ? {} : { templates: options.templates }),
-		...(options.githubRunners === undefined ? {} : { githubRunners: options.githubRunners }),
-		...(options.stickyDisks === undefined ? {} : { stickyDisks: options.stickyDisks }),
-		...(options.deviceLoginUrl === undefined ? {} : { deviceLoginUrl: options.deviceLoginUrl }),
-		...(options.rates === undefined ? {} : { rates: options.rates }),
-		...(options.limits === undefined ? {} : { limits: options.limits }),
-		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
-		...(options.sharedHosts === undefined ? {} : { sharedHosts: options.sharedHosts }),
-		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
-		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
-		...(options.deploymentAdmin === undefined ? {} : { deploymentAdmin: options.deploymentAdmin }),
 		...(sealer === undefined ? {} : { sealer }),
-		...(options.baseImages === undefined ? {} : { baseImages: options.baseImages }),
-		...(options.mounts === undefined ? {} : { mounts: options.mounts }),
-		...(options.invites === undefined ? {} : { invites: options.invites }),
-		...(options.liveRelay === undefined ? {} : { liveRelay: options.liveRelay }),
-		...(options.startHoldMs === undefined ? {} : { startHoldMs: options.startHoldMs }),
-		...(options.startPollMs === undefined ? {} : { startPollMs: options.startPollMs }),
-		...(options.snapshotExpiry === undefined ? {} : { snapshotExpiry: options.snapshotExpiry }),
-		...(options.snapshotExpiryDelayMs === undefined ? {} : { snapshotExpiryDelayMs: options.snapshotExpiryDelayMs }),
-		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 	});
 	service = created;
 	const publicIds = new Set<string>(Object.keys(publicComputeRoutes));

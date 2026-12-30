@@ -2,8 +2,8 @@ name: Main
 
 # The release pipeline: Kantel has no tags or releases, so a push to main is the release and deploys to Cloudflare.
 # Pull requests run only the tests they can break (ci.yml), so they move quickly on the two self-hosted runners. The
-# heavy checks run here once, on main's newest head: CI with every test, the self-hosted stack
-# and the sandbox image, side by side. The Cloudflare deploy needs all three to pass on this same commit; if any fails
+# heavy checks run here once, on main's newest head: CI with every test, the self-hosted stack, the sandbox image
+# and the browser gates, side by side. The Cloudflare deploy needs all four to pass on this same commit; if any fails
 # or is cancelled, nothing deploys and the commit shows the failing check. A run by hand on main (`gh workflow run
 # main.yml --ref main`) is the way to redeploy; `-f restart=true` also makes a new version of the control plane's
 # Worker when nothing in it changed (cloudflare-deploy.yml).
@@ -39,12 +39,13 @@ on:
 #   less than 4 minutes after the last, still starts a build of main's tip at least every 10 minutes. After the
 #   wait, a run whose commit is no longer main's tip (and a newer push changed code, so a newer run exists) builds
 #   nothing; a newer push that changed only Markdown starts no run, so it doesn't count.
-# - The checks (CI, self-hosted, Sandbox image) are never cancelled once a run has settled: a newer settled run waits
-#   for the running build and replaces any that is still pending. So a build that starts always finishes.
+# - The checks (CI, self-hosted, Sandbox image, Browser gates) are never cancelled once a run has settled: a newer
+#   settled run waits for the running build and replaces any that is still pending. So a build that starts always
+#   finishes.
 # - Each check has its group, so a newer run can replace an older run's pending check in one group while that run's
 #   check in another is already running. That older run can no longer deploy, yet its running check would hold its
 #   group, and the runner, for the rest of its build. So once a run has settled, it cancels every older run with a
-#   check that is still pending or was cancelled. A run whose three checks have all started, or ended, is left alone.
+#   check that is still pending or was cancelled. A run whose checks have all started, or ended, is left alone.
 # - The deploy is never cancelled half way either: a newer deploy waits for it, and replaces any that is still pending.
 # Longest wait from a merge to its deploy, with a build of B minutes and a deploy of D: up to 10 minutes settling,
 # up to B waiting for the build already running, then B and D, so about 10 + 2B + D (40 minutes at B = 14, D = 2).
@@ -53,7 +54,7 @@ on:
 # deploy from 13:53 to after 16:00 UTC on 30 Oct). Earlier, PR #131's group per main run checked every merge and left
 # 55 runs queued on two runners, and #221's single group let every run build and queued them all.
 # The groups' names differ from the called workflows' own (`ci-`, `selfhosted-`, `sandbox-image-<run id>`,
-# `cloudflare-deploy-<ref>`): a shared name would cancel or deadlock the caller.
+# `browser-gates-`, `cloudflare-deploy-<ref>`): a shared name would cancel or deadlock the caller.
 
 permissions:
   contents: read
@@ -126,7 +127,7 @@ jobs:
             jq -r --argjson me "$RUN_ID" '.workflow_runs[] | select(.status != "completed" and .id < $me) | .id' || true)"
           for run in $older; do
             broken="$(api "actions/runs/$run/jobs?filter=latest&per_page=50" | jq -r '[.jobs[]
-              | select(.name | test("^(CI|self-hosted|Sandbox image) / "))
+              | select(.name | test("^(CI|self-hosted|Sandbox image|Browser gates) / "))
               | select(.status == "pending" or .status == "waiting" or .conclusion == "cancelled")] | length' || true)"
             if [ "${broken:-0}" -gt 0 ]; then
               echo "Cancelling run $run: a check of it is pending or cancelled, so it can't deploy."
@@ -174,12 +175,21 @@ jobs:
       actions: write
     uses: ./.github/workflows/sandbox-image.yml
 
+  browser-gates:
+    name: Browser gates
+    needs: settle
+    if: needs.settle.outputs.build == 'true'
+    concurrency:
+      group: main-browser-gates-${{ github.ref }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/browser-gates.yml
+
   # No `if:`, so the default success() applies: a check that failed, was skipped or was cancelled skips the deploy.
   # Never `always()` or `!cancelled()` here. (#571 held this to runs by hand while the Worker had no compute API; it
   # serves it since #588, TASK-4755.)
   deploy:
     name: Cloudflare deploy
-    needs: [ci, selfhosted, sandbox-image]
+    needs: [ci, selfhosted, sandbox-image, browser-gates]
     concurrency:
       group: main-deploy-${{ github.ref }}
       cancel-in-progress: false

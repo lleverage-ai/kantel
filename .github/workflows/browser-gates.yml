@@ -1,0 +1,54 @@
+name: Browser gates
+
+# @kantel/ui's gates over every workbench story at 1280px and 420px in headless Chromium (packages/ui/loop/gates.ts):
+# accessibility, keyboard and alignment. They take minutes of one of the two self-hosted runners, so only a pull request
+# that changes the library or the console runs them. The filter is GitHub's, so any other takes no runner at all, and
+# for that reason this can't be a required check: it never reports on those. main.yml calls it for main's newest head,
+# whatever changed. By hand on a branch: `gh workflow run browser-gates.yml --ref <branch>`.
+on:
+  pull_request:
+    paths:
+      - "packages/ui/**"
+      - "apps/console/**"
+      - ".github/workflows/browser-gates.yml"
+      - "!**/*.md"
+  workflow_call: {}
+  workflow_dispatch: {}
+
+# A re-push cancels the pull request's older run. Called from main.yml or run by hand, each run gets a group of its own.
+concurrency:
+  group: browser-gates-${{ github.workflow == 'Browser gates' && github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: Every story, 1280px and 420px
+    # A pull request from a fork runs on a GitHub-hosted runner, never on Kantel's own.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted","harbour"]') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Install
+        run: |
+          npm install --global corepack@0.36.0
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Build the workbench
+        run: pnpm --filter @kantel/ui build:workbench
+
+      # The runner's own Chromium, /usr/bin/chromium, as on a developer's machine.
+      - name: Gates
+        run: |
+          chromium --version
+          node packages/ui/loop/gates.ts

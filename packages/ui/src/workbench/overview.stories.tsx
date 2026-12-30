@@ -13,8 +13,8 @@ import {
 	Notice,
 	Panel,
 	PlusIcon,
-	SearchIcon,
 	SegmentedControl,
+	ServerIcon,
 	Skeleton,
 	Spinner,
 	StatusDot,
@@ -158,7 +158,7 @@ export const Overview: Story = () => (
 						<Skeleton lines={2} />
 					</div>
 					<CheckIcon label="Done" style={{ color: "var(--kt-status-done)" }} />
-					<SearchIcon />
+					<ServerIcon />
 				</Row>
 				<Panel>
 					<EmptyState title="No sessions yet" action={<Button variant="primary">New session</Button>}>

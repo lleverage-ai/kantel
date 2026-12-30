@@ -24,13 +24,13 @@ its tokens.
 - Style with Tailwind v4 (below), not a new .css file.
 - Check your component in the workbench (`pnpm --filter @kantel/ui dev`) at 1280px and 420px, and run
   `node packages/ui/loop/gates.ts` after `pnpm --filter @kantel/ui build:workbench` for the accessibility and
-  keyboard gates.
+  keyboard gates. CI runs them on a pull request that changes `packages/ui` or `apps/console`, and on main.
 
 ## Styling: Tailwind v4
 
 `@kantel/ui` is styled with Tailwind v4 utilities in `className`, moving over from one hand-written .css file per
 component. The console (`apps/console`) is too: its shell, pages and browser viewer use the same utilities on its own
-elements, and its `src/ui/styles.css` keeps only the page's root sizing and the two queries the theme has no size for.
+elements, and its `src/ui/styles.css` keeps only the page's root sizing.
 The details and every utility name are in [packages/ui/docs/tailwind.md](packages/ui/docs/tailwind.md).
 
 - Scanned sources: `packages/ui/src` and `apps/console/src`, both listed in `packages/ui/src/tokens/tailwind.css`.
