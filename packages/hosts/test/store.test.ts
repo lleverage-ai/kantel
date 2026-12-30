@@ -1,8 +1,8 @@
 // The registry's records behave the same in memory and on every SQL driver a target uses: a join token spent once,
 // hosts found by credential hash, and placements listed per host.
 import { createRequire } from "node:module";
-import type { SqlDriver } from "@kantel/sql";
-import { testDatabaseKinds } from "@kantel/sql/testing";
+import type { SqlDriver, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	createMemoryHostStore,
@@ -472,6 +472,118 @@ for (const kind of testDatabaseKinds()) {
 		});
 	});
 }
+
+describe("occupying query plans", () => {
+	it("seeks compute_placements through host and partial indexes on SQLite without scanning the table", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+		for (let i = 0; i < 400; i++) {
+			const record: PlacementRecord = {
+				...placement(`sbx_${i}`, `host_${i % 20}`, 1000 + i),
+				...(i === 1 ? { upgrade: { operationId: "op1", target: "host_7", phase: "copy" } } : {}),
+				...(i === 2
+					? {
+							move: {
+								operationId: "mov1",
+								target: "host_7",
+								phase: "copy",
+								size: { name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 },
+							},
+						}
+					: {}),
+				...(i === 3 ? { cleanup: { hostId: "host_7", operationId: "cln1" } } : {}),
+			};
+			await createSqlHostStore(database.driver).putPlacement(record);
+		}
+		let lastQuery: { sql: string; params: readonly SqlValue[] } | undefined;
+		const store = createSqlHostStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("compute_placements") && sql.includes("UNION")) lastQuery = { sql, params };
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		const found = await store.occupying("host_7");
+		expect(found.map((p) => p.sandboxId)).toEqual(expect.arrayContaining(["sbx_1", "sbx_2", "sbx_3", "sbx_7"]));
+		expect(lastQuery?.sql).not.toContain("LIKE");
+		const plan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastQuery!.sql}`, lastQuery!.params))
+			.map((row) => String(row.detail))
+			.join("\n");
+		expect(plan).not.toMatch(/\bSCAN compute_placements\b/);
+		expect(plan).toContain("compute_placements_host");
+		expect(plan).toContain("compute_placements_upgrade_target");
+		expect(plan).toContain("compute_placements_move_target");
+		expect(plan).toContain("compute_placements_cleanup_host");
+	});
+
+	it("builds indexes CONCURRENTLY and seeks compute_placements through indexes on Postgres (PGlite) without Seq Scan", {
+		timeout: pgliteDatabase.testTimeoutMs,
+	}, async () => {
+		const database = await pgliteDatabase.open();
+		cleanups.push(() => database.close());
+		const createCalls: string[] = [];
+		await migrateHosts({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.startsWith("CREATE ") && sql.includes("INDEX ")) createCalls.push(sql);
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		expect(createCalls.length).toBeGreaterThanOrEqual(4);
+		for (const sql of createCalls) expect(sql, sql).toContain("CONCURRENTLY");
+
+		for (let start = 0; start < 800; start += 200) {
+			const stmts = [];
+			for (let i = start; i < start + 200; i++) {
+				const record: PlacementRecord = {
+					...placement(`sbx_${i}`, `host_${i % 100}`, 1000 + i),
+					...(i === 1 ? { upgrade: { operationId: "op1", target: "host_7", phase: "copy" } } : {}),
+					...(i === 2
+						? {
+								move: {
+									operationId: "mov1",
+									target: "host_7",
+									phase: "copy",
+									size: { name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 },
+								},
+							}
+						: {}),
+					...(i === 3 ? { cleanup: { hostId: "host_7", operationId: "cln1" } } : {}),
+				};
+				stmts.push({
+					sql: "INSERT INTO compute_placements (sandbox_id, host_id, created_at, data) VALUES (?, ?, ?, ?)",
+					params: [record.sandboxId, record.hostId, record.createdAt, JSON.stringify(record)],
+				});
+			}
+			await database.driver.batch(stmts);
+		}
+		await database.driver.query("ANALYZE compute_placements");
+
+		let lastQuery: { sql: string; params: readonly SqlValue[] } | undefined;
+		const store = createSqlHostStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("compute_placements") && sql.includes("UNION")) lastQuery = { sql, params };
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		const found = await store.occupying("host_7");
+		expect(found.map((p) => p.sandboxId)).toEqual(expect.arrayContaining(["sbx_1", "sbx_2", "sbx_3", "sbx_7"]));
+		expect(lastQuery?.sql).not.toContain("LIKE");
+		const plan = (await database.driver.query(`EXPLAIN ${lastQuery!.sql}`, lastQuery!.params))
+			.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0]))
+			.join("\n");
+		expect(plan, plan).not.toContain("Seq Scan on compute_placements");
+		expect(plan, plan).toContain("compute_placements_host");
+		expect(plan, plan).toContain("compute_placements_upgrade_target");
+		expect(plan, plan).toContain("compute_placements_move_target");
+		expect(plan, plan).toContain("compute_placements_cleanup_host");
+	});
+});
 
 // Two connections to a real Postgres (KANTEL_TEST_POSTGRES_URL): a create's placement and a drain of its host, at once.
 const postgresUrl = process.env.KANTEL_TEST_POSTGRES_URL;
