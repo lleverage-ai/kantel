@@ -280,8 +280,25 @@ describe("heartbeat persistence", () => {
 		expect(hostUpdates).toBe(1);
 
 		// A memory admission state transition writes immediately.
-		await beat({ freeMemoryMiB: 11_100, committableMiB: 11_100, freeDiskGiB: 143, running: 1, memState: "tight" });
+		const tight = {
+			freeMemoryMiB: 11_100,
+			committableMiB: 11_100,
+			freeDiskGiB: 143,
+			running: 1,
+			memState: "tight",
+		} as const;
+		await beat(tight);
 		expect(hostUpdates).toBe(1);
+
+		// What was placed here for another replica, which holds room for it until this host is next stored: the next
+		// heartbeat is, though it says the same as the last.
+		for (const method of ["sandbox.create", "sandbox.start", "sandbox.resume", "sandbox.upgrade"]) {
+			await beat(tight);
+			expect(hostUpdates).toBe(0);
+			service.hub.call(registered.hostId, method, { sandboxId: "sbx_1" }).catch(() => undefined);
+			await beat(tight);
+			expect({ method, hostUpdates }).toEqual({ method, hostUpdates: 1 });
+		}
 	});
 
 	it("skips periodic fence placement scans in single-process mode and carries forward omitted holdings", async () => {

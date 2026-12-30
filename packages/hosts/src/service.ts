@@ -399,7 +399,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			: {
 					...local,
 					call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
-						if (method === HostMethods.create || method === HostMethods.start || method === HostMethods.resume) {
+						if (
+							method === HostMethods.create ||
+							method === HostMethods.start ||
+							method === HostMethods.resume ||
+							method === HostMethods.upgrade
+						) {
 							heartbeats.persistNext(hostId);
 						}
 						return local.call<T>(hostId, method, params, callOptions);

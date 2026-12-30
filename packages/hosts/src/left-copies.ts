@@ -250,7 +250,18 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 		const due = cleanupsDue.get(hostId);
 		if (due === undefined) return;
 		cleanupsDue.delete(hostId);
-		for (const sandboxId of due) report(cleanUpSource(hostId, sandboxId).then(() => undefined));
+		for (const sandboxId of due) {
+			report(
+				cleanUpSource(hostId, sandboxId).then(
+					() => undefined,
+					(error: unknown) => {
+						// Its placement couldn't be read or written: still owed, on the next heartbeat.
+						oweCleanup(hostId, sandboxId);
+						throw error;
+					},
+				),
+			);
+		}
 	};
 
 	const oweCleanup = (hostId: string, sandboxId: string) => {

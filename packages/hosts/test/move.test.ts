@@ -393,6 +393,30 @@ describe("moving a stopped sandbox to another host", () => {
 		expect((await service.sandboxes.placement(sandbox.id))?.hostId).toBe(b.hostId);
 	});
 
+	it("still owes the source's copy when the store fails as it is cleared, and clears it on a later heartbeat", async () => {
+		const { root, api, service, store, join } = await setup();
+		const a = await join();
+		await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		a.refuse = (method) => (method === "sandbox.delete" ? { code: "unavailable", message: "away" } : undefined);
+		await root.moveSandbox(sandbox.id, {});
+		a.refuse = undefined;
+		const heartbeat = () =>
+			a.send({
+				type: "heartbeat",
+				heartbeat: { capacity: { freeMemoryMiB: 20_000, freeDiskGiB: 400, running: 0, stopped: 1, load1: 0 } },
+			});
+		// Its host deletes the copy, but that isn't recorded.
+		const failing = vi.spyOn(store, "updatePlacement").mockRejectedValueOnce(new Error("the store is away"));
+		heartbeat();
+		await vi.waitFor(() => expect(failing.mock.settledResults[0]?.type).toBe("rejected"));
+		expect(a.sandboxes.has(sandbox.id)).toBe(false);
+		expect((await service.sandboxes.placement(sandbox.id))?.cleanup).toMatchObject({ hostId: a.hostId });
+		heartbeat();
+		await vi.waitFor(async () => expect((await service.sandboxes.placement(sandbox.id))?.cleanup).toBeUndefined());
+	});
+
 	it("never switches once a rollback has claimed it, so the source's copy stays", async () => {
 		const { root, api, service, store, join } = await setup();
 		const a = await join();
