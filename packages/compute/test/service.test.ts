@@ -2459,16 +2459,16 @@ describe("sandboxes", () => {
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 	});
 
-	it("passes ?name= to store.sandboxes.list so name filtering happens in SQL", async () => {
+	it("passes ?name= to store.sandboxes.listNewest so name filtering happens in SQL", async () => {
 		const store = createMemoryStore();
 		const listFilters: unknown[] = [];
 		const watched: ComputeStore = {
 			...store,
 			sandboxes: {
 				...store.sandboxes,
-				list: (where, anyOf) => {
-					listFilters.push(where);
-					return store.sandboxes.list(where, anyOf);
+				listNewest: (where, options) => {
+					listFilters.push({ ...where, ...options.filter });
+					return store.sandboxes.listNewest(where, options);
 				},
 			},
 		};
@@ -6656,16 +6656,16 @@ describe.each(STORES)("saves at once against a host's limit, stored $name", sqlT
 });
 
 describe("listing sandboxes", () => {
-	it("reads the states it shows from the store in one read, never the account's deleted sandboxes, newest first", async () => {
+	it("reads the states it shows from the store in one paged read, never the account's deleted sandboxes, newest first", async () => {
 		const store = createMemoryStore();
 		const asked: { where: Partial<StoredSandbox>; anyOf?: AnyOf<StoredSandbox> }[] = [];
 		const watched: ComputeStore = {
 			...store,
 			sandboxes: {
 				...store.sandboxes,
-				list: (where, anyOf) => {
-					asked.push({ where: { ...where }, ...(anyOf === undefined ? {} : { anyOf }) });
-					return store.sandboxes.list(where, anyOf);
+				listNewest: (where, options) => {
+					asked.push({ where: { ...where }, ...(options.anyOf === undefined ? {} : { anyOf: options.anyOf }) });
+					return store.sandboxes.listNewest(where, options);
 				},
 			},
 		};
@@ -6681,7 +6681,7 @@ describe("listing sandboxes", () => {
 		expect((await tom.listSandboxes()).items.map((item) => item.id)).toEqual([running.id]);
 		expect((await tom.listSandboxes({ all: true })).items.map((item) => item.id)).toEqual([running.id, stopped.id]);
 		expect((await tom.listSandboxes({ state: "stopped" })).items.map((item) => item.id)).toEqual([stopped.id]);
-		// One read per list, each naming the states it shows, never `deleted`.
+		// One paged read per list, each naming the states it shows, never `deleted`.
 		const lists = asked.filter(({ where }) => where.accountId !== undefined && where.ownerUserId === undefined);
 		expect(lists).toHaveLength(3);
 		for (const { anyOf } of lists) {

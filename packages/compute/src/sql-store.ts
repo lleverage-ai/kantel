@@ -83,6 +83,8 @@ function isUniqueViolation(error: unknown): boolean {
 
 /** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
 const SQL_IN_CHUNK = 80;
+/** Maximum `UNION ALL` arms in one query: Cloudflare D1 caps `SQLITE_MAX_COMPOUND_SELECT` at 5. */
+const SQL_UNION_BRANCHES = 5;
 
 /** Splits `items` into slices of at most `size` elements so generated `IN (...)` lists stay under the parameter cap. */
 function chunksOf<T>(items: readonly T[], size = SQL_IN_CHUNK): T[][] {
@@ -567,35 +569,195 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
-			const clauses: string[] = [];
-			const params: SqlValue[] = [];
-			for (const [name, value] of Object.entries(where ?? {})) {
-				if (value === undefined) continue;
+			const eqClauses = (fields: Partial<T> | undefined): { clauses: string[]; params: SqlValue[] } => {
+				const clauses: string[] = [];
+				const params: SqlValue[] = [];
+				for (const [name, value] of Object.entries(fields ?? {})) {
+					if (value === undefined) continue;
+					const column = field(name);
+					if (typeof value !== "string" || (postgres && hasUncastableJsonChar(value))) continue;
+					clauses.push(`${column} = ?`);
+					params.push(value);
+				}
+				return { clauses, params };
+			};
+			const base = eqClauses(where);
+			const extra = eqClauses(options.filter);
+			const anyOfFields: { readonly column: string; readonly values: readonly string[] }[] = [];
+			for (const [name, values] of Object.entries(options.anyOf ?? {}) as [string, readonly unknown[] | undefined][]) {
+				if (values === undefined) continue;
+				if (values.length === 0) return { items: [], seqs: [] };
 				const column = field(name);
-				if (typeof value !== "string" || (postgres && hasUncastableJsonChar(value))) continue;
-				clauses.push(`${column} = ?`);
-				params.push(value);
+				if (!values.every((value): value is string => typeof value === "string")) continue;
+				if (postgres && values.some(hasUncastableJsonChar)) continue;
+				const distinct = [...new Set(values)];
+				if (distinct.length === 1) {
+					base.clauses.push(`${column} = ?`);
+					base.params.push(distinct[0]!);
+				} else {
+					anyOfFields.push({ column, values: distinct });
+				}
 			}
-			if (options.beforeSeq !== undefined) {
-				clauses.push("seq < ?");
-				params.push(options.beforeSeq);
+			const [multi, ...otherLists] = anyOfFields.sort((a, b) => b.values.length - a.values.length);
+			for (const list of otherLists) {
+				extra.clauses.push(`${list.column} IN (${list.values.map(() => "?").join(", ")})`);
+				extra.params.push(...list.values);
 			}
-			const run = (whereClauses: readonly string[], whereParams: readonly SqlValue[]) =>
-				driver.query(
-					`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...whereClauses].join(" AND ")} ORDER BY seq DESC LIMIT ?`,
-					[...whereParams, limit],
+
+			// Bounded `seq` window when `since` accompanies an unindexed filter (e.g. `listEvents` with `type` + `since`):
+			// scans at most `scanLimit` index entries per step and stops as soon as the window's oldest row falls below `since`.
+			if (options.since !== undefined && extra.clauses.length > 0 && multi === undefined) {
+				if (!FIELD_NAME.test(options.since.field)) {
+					throw new Error(`A compute record has no field ${JSON.stringify(options.since.field)} to bound by`);
+				}
+				const sinceExpr = postgres
+					? `(compute_api_jsonb(data) ->> '${options.since.field}')::double precision`
+					: `json_extract(data, '$.${options.since.field}')`;
+				const scanLimit = Math.min(500, Math.max(limit * 4, 200));
+				const scanClauses = [ofKind, ...base.clauses, ...(options.beforeSeq !== undefined ? ["seq < ?"] : [])];
+				const scanParams: SqlValue[] = [
+					...base.params,
+					...(options.beforeSeq !== undefined ? [options.beforeSeq] : []),
+					scanLimit,
+				];
+				const rows = await driver.query(
+					`WITH scanned AS MATERIALIZED (
+						SELECT seq, data FROM compute_api_records
+						WHERE ${scanClauses.join(" AND ")}
+						ORDER BY seq DESC
+						LIMIT ?
+					),
+					matched AS (
+						SELECT seq, data FROM scanned
+						WHERE ${[...extra.clauses, `${sinceExpr} >= ?`].join(" AND ")}
+						ORDER BY seq DESC
+						LIMIT ?
+					),
+					edge AS (
+						SELECT seq, ${sinceExpr} AS at, (SELECT COUNT(*) FROM scanned) AS total
+						FROM scanned
+						ORDER BY seq ASC
+						LIMIT 1
+					)
+					SELECT 0 AS is_edge, seq, data, NULL AS at, NULL AS total FROM matched
+					UNION ALL
+					SELECT 1 AS is_edge, seq, NULL AS data, at, total FROM edge
+					ORDER BY is_edge ASC, seq DESC`,
+					[...scanParams, ...extra.params, options.since.at, limit],
 				);
-			let rows: readonly Record<string, unknown>[];
-			if (clauses.length === 0) {
-				rows = await run([], []);
-			} else {
-				rows = await run(clauses, params);
+				const matchedRows: SqlRow[] = [];
+				let edgeRow: SqlRow | undefined;
+				for (const row of rows) {
+					if (sqlNumber(row.is_edge) === 1) edgeRow = row;
+					else matchedRows.push(row);
+				}
+				if (edgeRow === undefined) return { items: [], seqs: [] };
+				const items: T[] = [];
+				const seqs: number[] = [];
+				for (const row of matchedRows) {
+					const record = parse<T>(row);
+					if (matches(record, where, options.anyOf) && matches(record, options.filter)) {
+						items.push(record);
+						seqs.push(sqlNumber(row.seq));
+					}
+				}
+				let nextBeforeSeq: number | undefined;
+				if (matchedRows.length === limit) {
+					const lastMatched = matchedRows.at(-1);
+					if (lastMatched !== undefined) nextBeforeSeq = sqlNumber(lastMatched.seq);
+				} else {
+					const total = sqlNumber(edgeRow.total);
+					const edgeAt = edgeRow.at === null || edgeRow.at === undefined ? undefined : Number(edgeRow.at);
+					if (total >= scanLimit && (edgeAt === undefined || edgeAt >= options.since.at)) {
+						nextBeforeSeq = sqlNumber(edgeRow.seq);
+					}
+				}
+				return {
+					items,
+					seqs,
+					...(nextBeforeSeq !== undefined ? { nextBeforeSeq } : {}),
+				};
 			}
-			const items = rows.map((row) => parse<T>(row)).filter((record) => matches(record, where));
+
+			// Multi-value indexed seek (e.g. `sandboxes` across `ACTIVE_SANDBOX_STATES` or `LISTED_STATES`): take top
+			// `limit` per branch in index order and merge, so deleted rows are never scanned and at most one page per
+			// branch enters the merge. On SQLite without unindexed filters, branches read covering `(rowid, seq)` pairs
+			// and join `data` only for the final `limit` winners.
+			let rows: readonly SqlRow[];
+			if (multi !== undefined) {
+				const seqClause = options.beforeSeq !== undefined ? ["seq < ?"] : [];
+				const seqParam: SqlValue[] = options.beforeSeq !== undefined ? [options.beforeSeq] : [];
+				const coveringSqlite = !postgres && extra.clauses.length === 0;
+				const perBranchParams = base.params.length + 1 + extra.params.length + seqParam.length + 1;
+				const paramCap = Math.max(1, Math.floor((SQL_IN_CHUNK - 1) / perBranchParams));
+				const maxBranches = postgres ? paramCap : Math.min(SQL_UNION_BRANCHES, paramCap);
+				const parts = chunksOf(multi.values, maxBranches);
+				const branchClauses = [ofKind, ...base.clauses, `${multi.column} = ?`, ...extra.clauses, ...seqClause];
+				const whereSql = branchClauses.join(" AND ");
+				const perPart = await Promise.all(
+					parts.map((part) => {
+						const params: SqlValue[] = [];
+						const branches = part.map((value, index) => {
+							params.push(...base.params, value, ...extra.params, ...seqParam, limit);
+							return coveringSqlite
+								? `SELECT rid, seq FROM (SELECT rowid AS rid, seq FROM compute_api_records WHERE ${whereSql} ORDER BY seq DESC LIMIT ?) AS b${index}`
+								: `SELECT seq, data FROM (SELECT seq, data FROM compute_api_records WHERE ${whereSql} ORDER BY seq DESC LIMIT ?) AS b${index}`;
+						});
+						params.push(limit);
+						const sql = coveringSqlite
+							? `SELECT r.seq, r.data FROM (${branches.join(" UNION ALL ")} ORDER BY seq DESC LIMIT ?) AS top JOIN compute_api_records AS r ON r.rowid = top.rid ORDER BY top.seq DESC`
+							: `SELECT seq, data FROM (${branches.join(" UNION ALL ")}) AS merged ORDER BY seq DESC LIMIT ?`;
+						return driver.query(sql, params);
+					}),
+				);
+				if (parts.length > 1) {
+					const bySeq = new Map<number, SqlRow>();
+					for (const row of perPart.flat()) {
+						const seq = sqlNumber(row.seq);
+						if (!bySeq.has(seq)) bySeq.set(seq, row);
+					}
+					rows = [...bySeq.entries()]
+						.sort((a, b) => b[0] - a[0])
+						.slice(0, limit)
+						.map(([, row]) => row);
+				} else {
+					rows = perPart[0] ?? [];
+				}
+			} else {
+				const clauses = [...base.clauses, ...extra.clauses, ...(options.beforeSeq !== undefined ? ["seq < ?"] : [])];
+				const params: SqlValue[] = [
+					...base.params,
+					...extra.params,
+					...(options.beforeSeq !== undefined ? [options.beforeSeq] : []),
+					limit,
+				];
+				rows = await driver.query(
+					`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")} ORDER BY seq DESC LIMIT ?`,
+					params,
+				);
+			}
+
+			const items: T[] = [];
+			const seqs: number[] = [];
+			let hitSince = false;
+			for (const row of rows) {
+				const record = parse<T>(row);
+				if (options.since !== undefined) {
+					const value = (record as { readonly [key: string]: unknown })[options.since.field];
+					if (typeof value === "number" && value < options.since.at) {
+						hitSince = true;
+						break;
+					}
+				}
+				if (!matches(record, where, options.anyOf) || !matches(record, options.filter)) continue;
+				items.push(record);
+				seqs.push(sqlNumber(row.seq));
+			}
 			const last = rows.at(-1);
 			return {
 				items,
-				...(rows.length === limit && last !== undefined ? { nextBeforeSeq: sqlNumber(last.seq) } : {}),
+				seqs,
+				...(!hitSince && rows.length === limit && last !== undefined ? { nextBeforeSeq: sqlNumber(last.seq) } : {}),
 			};
 		},
 	};
@@ -1368,19 +1530,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
 		: "json_extract(data, '$.accountId') = ?";
 	const snapshotByKind = postgres ? "(compute_api_jsonb(data) ->> 'kind') = ?" : "json_extract(data, '$.kind') = ?";
-	const deliveriesPageSql = postgres
-		? `SELECT data FROM compute_api_records
-			WHERE kind = 'deliveries'
-				AND (compute_api_jsonb(data) ->> 'webhookId') = ?
-				AND (compute_api_jsonb(data) ->> 'createdAt')::double precision >= ?
-			ORDER BY (compute_api_jsonb(data) ->> 'createdAt')::double precision DESC, seq ASC
-			LIMIT ? OFFSET ?`
-		: `SELECT data FROM compute_api_records
-			WHERE kind = 'deliveries'
-				AND json_extract(data, '$.webhookId') = ?
-				AND json_extract(data, '$.createdAt') >= ?
-			ORDER BY json_extract(data, '$.createdAt') DESC, seq ASC
-			LIMIT ? OFFSET ?`;
+	const deliveryByWebhook = postgres
+		? "(compute_api_jsonb(data) ->> 'webhookId') = ?"
+		: "json_extract(data, '$.webhookId') = ?";
+	const deliveryCreated = postgres
+		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
+		: "json_extract(data, '$.createdAt')";
 	const deleteIdempotencyLikeSql = `DELETE FROM compute_api_records
 		WHERE kind = 'idempotency' AND id IN (
 			SELECT id FROM compute_api_records
@@ -1886,30 +2041,58 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				ORDER BY ${snapshotCreated} DESC, seq ASC
 				LIMIT ?`;
 			const rows = await driver.query(sql, params);
-			const items = rows
-				.map((row) => parse<StoredSnapshot>(row))
-				.filter(
-					(snapshot) =>
-						snapshot.accountId === where.accountId &&
-						(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
-						(where.kind === undefined || snapshot.kind === where.kind) &&
-						snapshot.state !== "deleting",
-				);
+			const items: StoredSnapshot[] = [];
+			const cursors: NewestCursor[] = [];
+			for (const row of rows) {
+				const snapshot = parse<StoredSnapshot>(row);
+				if (
+					snapshot.accountId === where.accountId &&
+					(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
+					(where.kind === undefined || snapshot.kind === where.kind) &&
+					snapshot.state !== "deleting"
+				) {
+					items.push(snapshot);
+					cursors.push({ at: sqlNumber(row.created_at), seq: sqlNumber(row.seq) });
+				}
+			}
 			const last = rows.at(-1);
 			return {
 				items,
+				cursors,
 				...(rows.length === take && last !== undefined
 					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
 					: {}),
 			};
 		},
-		async listDeliveriesPage(webhookId, since, { offset, limit }) {
+		async listDeliveriesPage(webhookId, since, { limit, after }) {
 			const take = Math.max(1, limit);
-			const skip = Math.max(0, offset);
-			const rows = await driver.query(deliveriesPageSql, [webhookId, since, take + 1, skip]);
+			const clauses = [deliveryByWebhook, `${deliveryCreated} >= ?`];
+			const params: SqlValue[] = [webhookId, since];
+			if (after !== undefined) {
+				clauses.push(`${deliveryCreated} <= ? AND (${deliveryCreated} < ? OR seq > ?)`);
+				params.push(after.at, after.at, after.seq);
+			}
+			params.push(take);
+			const rows = await driver.query(
+				`SELECT data, ${deliveryCreated} AS created_at, seq FROM compute_api_records
+				WHERE kind = 'deliveries' AND ${clauses.join(" AND ")}
+				ORDER BY ${deliveryCreated} DESC, seq ASC
+				LIMIT ?`,
+				params,
+			);
+			const items: StoredDelivery[] = [];
+			const cursors: NewestCursor[] = [];
+			for (const row of rows) {
+				items.push(parse<StoredDelivery>(row));
+				cursors.push({ at: sqlNumber(row.created_at), seq: sqlNumber(row.seq) });
+			}
+			const last = rows.at(-1);
 			return {
-				items: rows.slice(0, take).map((row) => parse<StoredDelivery>(row)),
-				hasMore: rows.length > take,
+				items,
+				cursors,
+				...(rows.length === take && last !== undefined
+					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
+					: {}),
 			};
 		},
 		async deleteIdempotencyByPrefix(prefix, limit) {

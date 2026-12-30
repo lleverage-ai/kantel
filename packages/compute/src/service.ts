@@ -157,6 +157,7 @@ import {
 import { personName } from "./names.ts";
 import { portNotRunningText, START_HOLD_MS, START_POLL_MS, startDropsMemory } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
+import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
 import { createPoolService, pooled } from "./pools.ts";
 import { createRunnerIntegrations, type GithubRunnersSettings } from "./runner-integrations.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
@@ -184,7 +185,7 @@ import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
 import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES, templateBootImage } from "./templates.ts";
 import { type ComputeLimits, createUsage, type RateTable, round, runningMs } from "./usage.ts";
 import type { ReportedUsage } from "./usage-series.ts";
-import { clip, messageOf, newestFirst, notFound, paginate, randomId, randomSlug } from "./util.ts";
+import { clip, messageOf, notFound, randomId, randomSlug } from "./util.ts";
 import type { WebhookDispatcher } from "./webhooks.ts";
 import { createGatewayWork } from "./work.ts";
 
@@ -3363,6 +3364,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		listSandboxes: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
+			const { size, beforeSeq, offset } = parseSeqCursor(query.limit, query.cursor);
 			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
 			const hosts = new Map<string, Promise<StoredHost | undefined>>();
 			const reach = new Map<string, Promise<boolean | undefined>>();
@@ -3370,30 +3372,53 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				query.host === undefined
 					? undefined
 					: pinnableHost(principal, account.id, await ensureHosts(), query.host, { revoked: true }).id;
-			const visible: StoredSandbox[] = [];
-			const owned = query.mine === true ? { ownerUserId: principal.userId } : {};
-			const named = query.name === undefined ? {} : { name: query.name };
-			// Only the states it may show, in one read, so the store never reads the account's deleted sandboxes, which are
-			// kept and in a busy account outnumber the rest many times over, and a sandbox changing state as it reads is
-			// answered once. Checked again below as before.
-			const states = query.all === true || query.state !== undefined ? LISTED_STATES : active;
-			for (const sandbox of await store.sandboxes.list(
-				{ accountId: account.id, ...owned, ...named },
-				{ state: states },
-			)) {
-				if (sandbox.state === "deleted") continue;
-				if (onHost !== undefined && sandbox.hostId !== onHost) continue;
-				if (query.name !== undefined && sandbox.name !== query.name) continue;
-				const wanted =
-					query.state !== undefined
-						? publicState(sandbox) === query.state
-						: query.all === true || active.includes(sandbox.state);
-				if (!wanted) continue;
-				const labels = query.label ?? {};
-				if (!Object.entries(labels).every(([key, value]) => sandbox.labels[key] === value)) continue;
-				if (await canSee(principal, sandbox, role)) visible.push(sandbox);
-			}
-			const page = paginate(newestFirst(visible), query.limit, query.cursor);
+			if (query.state === "deleted") return { items: [] };
+			// Only the stored states that can satisfy the query (never `deleted`): `moving` is also answered for
+			// `starting` or `running` sandboxes with a move under way (`publicState`).
+			const states: readonly SandboxState[] =
+				query.state === "moving"
+					? ["moving", "starting", "running"]
+					: query.state !== undefined
+						? [query.state]
+						: query.all === true
+							? LISTED_STATES
+							: active;
+			const filter: Partial<StoredSandbox> = {
+				...(query.mine === true ? { ownerUserId: principal.userId } : {}),
+				...(query.name !== undefined ? { name: query.name } : {}),
+				...(onHost !== undefined ? { hostId: onHost } : {}),
+			};
+			const hasFilter = Object.keys(filter).length > 0;
+			const labels = Object.entries(query.label ?? {});
+			const page = await collectPage({
+				size,
+				start: beforeSeq,
+				offset,
+				encode: encodeSeqCursor,
+				fetch: async (limit, cursor) => {
+					const batch = await store.sandboxes.listNewest(
+						{ accountId: account.id },
+						{ limit, beforeSeq: cursor, anyOf: { state: states }, ...(hasFilter ? { filter } : {}) },
+					);
+					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
+				},
+				filterBatch: (items) =>
+					Promise.all(
+						items.map(async (sandbox) => {
+							if (sandbox.state === "deleted") return false;
+							if (onHost !== undefined && sandbox.hostId !== onHost) return false;
+							if (query.name !== undefined && sandbox.name !== query.name) return false;
+							if (query.mine === true && sandbox.ownerUserId !== principal.userId) return false;
+							const wanted =
+								query.state !== undefined
+									? publicState(sandbox) === query.state
+									: query.all === true || active.includes(sandbox.state);
+							if (!wanted) return false;
+							if (!labels.every(([key, value]) => sandbox.labels[key] === value)) return false;
+							return canSee(principal, sandbox, role);
+						}),
+					),
+			});
 			// Catch up the stub's synthetic ticks in the background only when this page actually shows a running sandbox,
 			// so listing sandboxes never blocks on replaying ticks or querying hosts when none are needed.
 			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {

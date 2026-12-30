@@ -663,6 +663,71 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(sbxSelectPlan[0]).toContain("USING INDEX compute_api_records_events_by_sandbox_seq");
 		expect(sbxSelectPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
+		// Filtering event type in SQL still seeks events_by_account_seq without sorting, with or without `since`.
+		await store.events.listNewest({ accountId: "acc_a" }, { limit: 3, filter: { type: "sandbox.running" } });
+		const typedPlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastSelect?.sql}`, lastSelect?.params)).map(
+			(row) => String(row.detail),
+		);
+		expect(typedPlan[0]).toContain("USING INDEX compute_api_records_events_by_account_seq");
+		expect(typedPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		let lastCte: { sql: string; params: readonly SqlValue[] } | undefined;
+		const cteStore = createSqlComputeStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (
+					sql.startsWith("WITH scanned") ||
+					sql.startsWith("SELECT r.seq, r.data") ||
+					sql.startsWith("SELECT seq, data FROM compute_api_records")
+				) {
+					lastCte = { sql, params };
+				}
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		await cteStore.events.listNewest(
+			{ accountId: "acc_a" },
+			{ limit: 3, filter: { type: "sandbox.running" }, since: { field: "createdAt", at: 1005 } },
+		);
+		const ctePlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastCte?.sql}`, lastCte?.params)).map((row) =>
+			String(row.detail),
+		);
+		expect(ctePlan.join(" ")).toContain("USING INDEX compute_api_records_events_by_account_seq");
+		expect(ctePlan.join(" ")).not.toMatch(/\bSCAN compute_api_records\b/);
+
+		// Paging sandboxes newest-first seeks sandboxes_by_account_state per state (covering on SQLite when unfiltered)
+		// and never scans deleted rows or sorts more than the bounded per-state branches.
+		const rawBoxes = sqlCollection<Record<string, unknown> & { readonly id: string }>(database.driver, "sandboxes");
+		for (let i = 0; i < 10; i++) {
+			await rawBoxes.put({
+				id: `sbx_p_${i}`,
+				accountId: "acc_a",
+				state: i % 3 === 0 ? "running" : i % 3 === 1 ? "stopped" : "deleted",
+				name: `box-${i}`,
+				ownerUserId: "usr_1",
+			});
+		}
+		await cteStore.sandboxes.listNewest(
+			{ accountId: "acc_a" },
+			{ limit: 5, anyOf: { state: ["starting", "running", "stopping"] } },
+		);
+		const multiSbxPlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastCte?.sql}`, lastCte?.params)).map(
+			(row) => String(row.detail),
+		);
+		expect(multiSbxPlan.join(" ")).toContain("USING COVERING INDEX compute_api_records_sandboxes_by_account_state");
+		expect(multiSbxPlan.join(" ")).not.toMatch(/\bSCAN compute_api_records\b/);
+
+		await cteStore.sandboxes.listNewest(
+			{ accountId: "acc_a" },
+			{ limit: 5, anyOf: { state: ["stopped"] }, filter: { ownerUserId: "usr_1" } },
+		);
+		const singleSbxPlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastCte?.sql}`, lastCte?.params)).map(
+			(row) => String(row.detail),
+		);
+		expect(singleSbxPlan[0]).toContain("USING INDEX compute_api_records_sandboxes_by_account_state");
+		expect(singleSbxPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
 		await store.usageClaims.put({ id: "c1", hostId: "h1", owner: "o1", keepUntil: 100 });
 		await store.usageClaims.put({ id: "c2", hostId: "h1", owner: "o1", keepUntil: 200 });
 		await store.usageClaims.put({ id: "c3", hostId: "h1", owner: "o1", keepUntil: 500 });
@@ -1043,13 +1108,21 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			});
 		}
 		queries.splice(0);
-		const dlvPage = await store.listDeliveriesPage?.("whk_1", 3_050, { offset: 0, limit: 2 });
+		const dlvPage = await store.listDeliveriesPage?.("whk_1", 3_050, { limit: 2 });
 		expect(dlvPage?.items.map((d) => d.id)).toEqual(["dlv_3", "dlv_2"]);
-		expect(dlvPage?.hasMore).toBe(true);
+		expect(dlvPage?.next).toBeDefined();
 		const dlvQuery = queries.find((q) => q.sql.includes("kind = 'deliveries'"));
 		const dlvPlan = await planOf(dlvQuery!.sql, dlvQuery!.params);
 		expect(dlvPlan[0]).toContain("USING INDEX compute_api_records_deliveries_by_webhook_created");
 		expect(dlvPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+		queries.splice(0);
+		const dlvPage2 = await store.listDeliveriesPage?.("whk_1", 3_050, { limit: 2, after: dlvPage?.next });
+		expect(dlvPage2?.items.map((d) => d.id)).toEqual(["dlv_1"]);
+		expect(dlvPage2?.next).toBeUndefined();
+		const dlvQuery2 = queries.find((q) => q.sql.includes("kind = 'deliveries'"));
+		const dlvPlan2 = await planOf(dlvQuery2!.sql, dlvQuery2!.params);
+		expect(dlvPlan2[0]).toContain("USING INDEX compute_api_records_deliveries_by_webhook_created");
+		expect(dlvPlan2.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
 		// Idempotency prefix delete: range seek on the primary key (kind, id).
 		await store.idempotency.put({ id: "user:usr_Abc:op:1", createdAt: 1_000, body: "{}" });
@@ -1655,13 +1728,41 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		await expectIndexed("sandboxRuns undeleted", captured[0]!, "compute_api_records_sandboxes_by_account_");
 		await expectIndexed("sandboxRuns deleted", captured[1]!, "compute_api_records_sandboxes_deleted_by_last_run");
 
-		// 4. events.listNewest by account and by sandbox
+		// 4. events.listNewest by account and by sandbox (including SQL type filter and bounded since window)
 		captured.splice(0);
 		await tracedStore.events.listNewest({ accountId: "acc_1" }, { limit: 5 });
 		await expectIndexed("events by account", captured[0]!, "compute_api_records_events_by_account_seq");
 		captured.splice(0);
+		await tracedStore.events.listNewest({ accountId: "acc_1" }, { limit: 5, filter: { type: "sandbox.running" } });
+		await expectIndexed("events by account + type", captured[0]!, "compute_api_records_events_by_account_seq");
+		captured.splice(0);
+		await tracedStore.events.listNewest(
+			{ accountId: "acc_1" },
+			{ limit: 5, filter: { type: "sandbox.running" }, since: { field: "createdAt", at: 1000 } },
+		);
+		await expectIndexed("events by account + type + since", captured[0]!, "compute_api_records_events_by_account_seq");
+		captured.splice(0);
 		await tracedStore.events.listNewest({ sandboxId: "sbx_1" }, { limit: 5 });
 		await expectIndexed("events by sandbox", captured[0]!, "compute_api_records_events_by_sandbox_seq");
+
+		// 4b. sandboxes.listNewest (single-state and multi-state UNION ALL merge)
+		captured.splice(0);
+		await tracedStore.sandboxes.listNewest({ accountId: "acc_1" }, { limit: 5, anyOf: { state: ["running"] } });
+		await expectIndexed(
+			"sandboxes newest single state",
+			captured[0]!,
+			"compute_api_records_sandboxes_by_account_state",
+		);
+		captured.splice(0);
+		await tracedStore.sandboxes.listNewest(
+			{ accountId: "acc_1" },
+			{ limit: 5, anyOf: { state: ["starting", "running", "stopping"] } },
+		);
+		await expectIndexed(
+			"sandboxes newest active states",
+			captured[0]!,
+			"compute_api_records_sandboxes_by_account_state",
+		);
 
 		// 5. eventWrites.put (webhook interest check without LIKE or Seq Scan)
 		captured.splice(0);
@@ -1700,8 +1801,17 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 		// 8. listDeliveriesPage, listDueDeliveries
 		captured.splice(0);
-		await tracedStore.listDeliveriesPage("whk_1", 1000, { offset: 0, limit: 5 });
+		const dlvP1 = await tracedStore.listDeliveriesPage("whk_1", 1000, { limit: 2 });
 		await expectIndexed("listDeliveriesPage", captured[0]!, "compute_api_records_deliveries_by_webhook_created");
+		if (dlvP1.next !== undefined) {
+			captured.splice(0);
+			await tracedStore.listDeliveriesPage("whk_1", 1000, { limit: 2, after: dlvP1.next });
+			await expectIndexed(
+				"listDeliveriesPage cursor",
+				captured[0]!,
+				"compute_api_records_deliveries_by_webhook_created",
+			);
+		}
 
 		captured.splice(0);
 		const due = await tracedStore.listDueDeliveries(520, 5);

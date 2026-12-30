@@ -385,11 +385,11 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 					return sql.sandboxes.list(where, anyOf);
 				},
 				listNewest: (
-					where?: Partial<StoredSandbox>,
-					opts?: { readonly limit: number; readonly beforeSeq?: number },
+					where: Parameters<typeof sql.sandboxes.listNewest>[0],
+					opts: Parameters<typeof sql.sandboxes.listNewest>[1],
 				) => {
 					listNewestCalls++;
-					return sql.sandboxes.listNewest(where, opts ?? { limit: 100 });
+					return sql.sandboxes.listNewest(where, opts);
 				},
 			},
 		};
