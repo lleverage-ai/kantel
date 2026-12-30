@@ -140,7 +140,8 @@ const stops = (host: Host) => host.calls.filter((method) => method === "sandbox.
 async function returning(count: number, more = 0) {
 	const db = new DatabaseSync(":memory:");
 	let at = Date.now();
-	const first = await stack(db, () => at);
+	// It moves: a sandbox placed in the same millisecond as its host's report counts as in that report.
+	const first = await stack(db, () => ++at);
 	const hosts: Host[] = [];
 	for (let n = 0; n < count; n += 1) {
 		const host = await join(first);

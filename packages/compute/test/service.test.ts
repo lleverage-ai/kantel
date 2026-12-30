@@ -5508,6 +5508,41 @@ describe("hosts", () => {
 		expect(sandbox).toMatchObject({ state: "error", reason: HOST_REVOKED_REASON });
 	});
 
+	it("sends egress its host failed to take again within seconds, on the deployment's alarm", async () => {
+		const clock = Date.now();
+		const wakes: number[] = [];
+		const store = createMemoryStore();
+		let failing = false;
+		const taken: (number | undefined)[] = [];
+		const { api, tom } = setup(
+			{
+				...createStubBackend(),
+				async updateEgress(_sandboxId, _egress, revision) {
+					if (failing) throw new KantelError("unavailable", "It didn't answer");
+					taken.push(revision);
+				},
+			},
+			{ store, now: () => clock, duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) } },
+		);
+		const sandbox = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		failing = true;
+		await store.sandboxes.update(sandbox.id, (current) => ({
+			...current,
+			egressRevision: (current.egressRevision ?? 0) + 1,
+		}));
+		const revision = (await store.sandboxes.get(sandbox.id))?.egressRevision;
+		wakes.length = 0;
+		await api.service.runDuties();
+		await api.service.idle();
+		expect(wakes).toContain(clock + 10_000);
+
+		failing = false;
+		await api.service.runDuties();
+		await api.service.idle();
+		expect(taken.at(-1)).toBe(revision);
+		expect((await store.sandboxes.get(sandbox.id))?.egressApplied).toBe(revision);
+	});
+
 	it("doesn't run a first create that moved to another host revoked too", async () => {
 		const { tom } = revokedMidBoot({ endsOn: "host_elsewhere", alsoRevoke: "host_elsewhere" });
 		const sandbox = await tom.createSandbox({ wait: true });

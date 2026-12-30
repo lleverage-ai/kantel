@@ -523,7 +523,7 @@ export interface StackComputeOptions {
 	readonly secretsKey?: string;
 	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
 	readonly sealStoredSecrets?: SealMode;
-	/** With account hosts on, how often sandboxes past their auto-stop time are stopped. Default `HOST_SWEEP_MS`. */
+	/** Without `wakeAt`, how often everything is checked whether or not it is due. Default never. */
 	readonly hostSweepMs?: number;
 	/** Image patching (KANTEL_IMAGE_PATCHING=experimental): where the base image index is read. Absent, off. */
 	readonly imagePatching?: { readonly indexUrl: string };
@@ -536,13 +536,12 @@ export interface StackComputeOptions {
 }
 
 /**
- * How often the stack object's sweep runs while awake (always when account hosts are on, and while requests come when
- * they are off), stopping sandboxes past their auto-stop or idle-stop time and sending due webhook deliveries. Kept at
- * 10 s so an auto-stop is at most 10 s late without sweeping on the request path. When the object goes idle or is
- * evicted, the Durable Object alarm (`wakeAt` / `alarm`) wakes it at the soonest deadline.
- * What was due on a host while it was away is done once it is back (`SWEEP_AFTER_CONNECT_MS`).
+ * The longest the stack object goes between alarms while a host is connected, or was a moment ago. The alarm is armed for the soonest thing
+ * due; this is for what has no time of its own: housekeeping, and trying again what a host refused or failed at. The
+ * object is awake then anyway, holding the host's connection. What was due on a host while it was away is done once it
+ * is back (`SWEEP_AFTER_CONNECT_MS`).
  */
-export const HOST_SWEEP_MS = 10_000;
+export const STEADY_CHECK_MS = 60_000;
 /**
  * How long after a host connects what was due on it is done (`ComputeService.sweepHost`), with that of every other host
  * that connects meanwhile: the object moving drops them all, and they are all back within seconds.
@@ -731,7 +730,15 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		// A microVM its host ended (its memory guard, an OOM kill, a crash) is in error, not left running.
 		reportExit: (...report) => api.service.reportExit(...report),
 		hostConnection: (hostId, connected) => {
-			if (connected) sweepReturned(hostId);
+			if (connected) {
+				connectedHosts.add(hostId);
+				sweepReturned(hostId);
+				// It logs its own failure, and the next connection or write arms it again.
+				void Promise.resolve(options.wakeAt?.(now() + STEADY_CHECK_MS)).catch(() => undefined);
+			} else {
+				connectedHosts.delete(hostId);
+				lastWentAt = now();
+			}
 			return api.service.reportHostConnection(hostId, connected);
 		},
 		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
@@ -758,6 +765,9 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 	// Events are sent as they are queued, and retries on the alarm (or duty timer): nothing polls for them.
 	api.dispatcher.start();
 	const timers = whileBusy(api, now);
+	/** Hosts connected now, and when the last of them to go did. */
+	const connectedHosts = new Set<string>();
+	let lastWentAt = Number.NEGATIVE_INFINITY;
 	/** Hosts that connected since the last pass over those that did, and that pass once it is due or under way. */
 	const returned = new Set<string>();
 	let afterConnect: ReturnType<typeof setTimeout> | undefined;
@@ -787,7 +797,13 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			if (answer !== undefined) timers.touch();
 			return answer;
 		},
-		alarm: () => api.service.runDuties(),
+		async alarm() {
+			const next = await api.service.runDuties();
+			// For a moment after one goes it is still counted as here (`reconnectWaitMs`), so when it would be lost isn't in
+			// `next` yet.
+			if (connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS) return next;
+			return Math.min(next ?? Number.POSITIVE_INFINITY, now() + STEADY_CHECK_MS);
+		},
 		async close() {
 			timers.stop();
 			closed = true;
@@ -849,6 +865,7 @@ async function accountHostsSide(
 	const service = createHostsService({
 		store: hostStore,
 		publicUrl: config.publicUrl,
+		clock: { now },
 		...(releases === undefined ? {} : { releases }),
 		onHostCall: recordHostWait,
 		...(config.startedAt === undefined ? {} : { startedAt: config.startedAt }),

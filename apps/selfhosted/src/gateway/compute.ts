@@ -740,7 +740,11 @@ export async function gatewayCompute(options: {
 			api.service.reportHealth(hostId, sandboxId, health, reason, healthAt),
 		// A microVM its host ended (its memory guard, an OOM kill, a crash) is in error, not left running.
 		reportExit: (...report) => api.service.reportExit(...report),
-		hostConnection: (...report) => api.service.reportHostConnection(...report),
+		hostConnection: async (hostId, connected) => {
+			// What it missed while it was away: egress, Git signing, stops that came due.
+			if (connected) void api.service.sweepHost(hostId).catch(() => undefined);
+			await api.service.reportHostConnection(hostId, connected);
+		},
 		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
 		// Which pools' hosts peer in their pool's mesh.
 		poolSync: (poolId) => api.service.poolSync(poolId),

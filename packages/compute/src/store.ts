@@ -1074,15 +1074,11 @@ export type StoredHost = Omit<computeSchema.Host, "diskUsage"> & {
 	 */
 	readonly poolSince?: number;
 	/**
-	 * When this host was first seen disconnected (`reportHostConnection`, `markLostHosts`): kept across restarts so a
-	 * Durable Object evicted between disconnects still counts the host lost at `disconnectedAt + hostLostAfterMs`, and
-	 * cleared once the host connects again. Absent while connected, or for a host not yet seen gone since a restart.
+	 * When a gateway that had only just started found it away past its deadline: it has a while from then to come back
+	 * (`HOST_RETURN_MS`), whichever gateway looks next. Of no account once it has been seen since.
 	 */
-	readonly disconnectedAt?: number;
-	/**
-	 * When `markLostHosts` finished fencing this host for its current `disconnectedAt`: avoids re-waking for an empty or
-	 * already-fenced disconnected host. Cleared once the host connects again.
-	 */
+	readonly overdueAt?: number;
+	/** When its sandboxes were all counted as lost with it (`markLostHosts`). Of no account once it has been seen since. */
 	readonly lostMarkedAt?: number;
 };
 

@@ -907,7 +907,7 @@ describe("a control plane that has just started", () => {
 		expect((await root.getSandbox(sandbox.id)).state).toBe("lost");
 	});
 
-	it("persists disconnectedAt across restarts so repeated evictions do not push the lost deadline back, and stops waking once marked", async () => {
+	it("counts a host lost from when it was last seen, whatever restarts since, and stops waking once it is marked", async () => {
 		let clock = Date.UTC(2026, 0, 1, 12, 0, 0);
 		const hostStore = createMemoryHostStore();
 		const computeStore = (await import("@kantel/compute")).createMemoryStore();
@@ -966,31 +966,38 @@ describe("a control plane that has just started", () => {
 		await vi.waitFor(() => expect(first.service.hub.connected(hostId)).toBe(true));
 		const sandbox = await first.root.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
 
-		// Host disconnects at T0: disconnectedAt is persisted and an alarm is armed for T0 + 60 s.
+		// It goes: a wake is armed for when it would count as lost.
 		const disconnectAt = clock;
 		host.connection.closed(1006, "gone");
-		await vi.waitFor(async () => expect((await computeStore.hosts.get(hostId))?.disconnectedAt).toBe(disconnectAt));
-		expect(wakes).toContain(disconnectAt + 60_000);
+		await vi.waitFor(() => expect(wakes).toContain(disconnectAt + 60_000));
 		await first.service.close();
 		await first.api.close();
 
-		// Control plane restarts 40 s later (eviction): still 20 s left from the original disconnectAt, NOT 60 s!
+		// The control plane restarts 40 s later. It may have been the one away, so the host has a while to come back to it.
 		clock = disconnectAt + 40_000;
 		const second = boot();
-		const nextBefore = await second.api.service.runDuties();
-		expect(nextBefore).toBe(disconnectAt + 60_000);
-		expect((await second.root.getSandbox(sandbox.id)).state).toBe("running");
-
-		// At disconnectAt + 60 s, the alarm fires and marks the host lost; no further wakes are scheduled.
+		expect(await second.api.service.runDuties()).toBe(disconnectAt + 100_000);
 		clock = disconnectAt + 60_000;
-		const nextAfter = await second.api.service.runDuties();
-		await second.api.service.idle();
-		expect((await second.root.getSandbox(sandbox.id)).state).toBe("lost");
+		await second.api.service.runDuties();
+		expect((await second.root.getSandbox(sandbox.id)).state).toBe("running");
+		await second.service.close();
+		await second.api.close();
+
+		// Restarting again doesn't start that wait again: it runs from when the host was first found past its deadline.
+		clock = disconnectAt + 90_000;
+		const third = boot();
+		expect(await third.api.service.runDuties()).toBe(disconnectAt + 120_000);
+		expect((await third.root.getSandbox(sandbox.id)).state).toBe("running");
+
+		clock = disconnectAt + 120_000;
+		const nextAfter = await third.api.service.runDuties();
+		await third.api.service.idle();
+		expect((await third.root.getSandbox(sandbox.id)).state).toBe("lost");
 		expect((await computeStore.hosts.get(hostId))?.lostMarkedAt).toBe(clock);
 		expect(nextAfter).toBeUndefined();
 	});
 
-	it("does not stamp disconnectedAt on graceful gateway shutdown, preserving full grace after a restart", async () => {
+	it("gives hosts the whole wait to come back after the control plane itself was down for long", async () => {
 		let clock = Date.UTC(2026, 0, 1, 12, 0, 0);
 		const hostStore = createMemoryHostStore();
 		const computeStore = (await import("@kantel/compute")).createMemoryStore();
@@ -1047,12 +1054,9 @@ describe("a control plane that has just started", () => {
 		await vi.waitFor(() => expect(first.service.hub.connected(hostId)).toBe(true));
 		const sandbox = await first.root.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
 
-		// Gateway shuts down gracefully while the host is connected (rolling deploy): disconnectedAt stays unset.
+		// The control plane stops with the host connected, and is back an hour later.
 		await first.service.close();
 		await first.api.close();
-		expect((await computeStore.hosts.get(hostId))?.disconnectedAt).toBeUndefined();
-
-		// Gateway restarts an hour later: host keeps full 60 s grace from restart.
 		clock += 3_600_000;
 		const restartAt = clock;
 		const second = boot();
