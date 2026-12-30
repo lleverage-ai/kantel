@@ -3,7 +3,10 @@
  * `node:sqlite`, and D1 through Miniflare. With `KANTEL_TEST_POSTGRES_URL` set, a real Postgres too, each database a
  * schema of its own (named `m1_be78_…`) that `close` drops. Node only, so it lives outside `src`.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import pg from "pg";
@@ -35,14 +38,28 @@ export interface TestDatabaseKind {
 const SLOW_FIXTURE_TIMEOUT_MS = 30_000;
 
 /**
- * The data directory of the first PGlite opened in this test file (module), dumped fresh from initdb before anything
- * ran on it, for every `open` after to load. initdb is most of a PGlite open's cost: 3–5 s on a loaded host, against
- * about 0.5 s to load the 40 MB template. Each open still gets a database of its own, empty and in memory: the template
- * is a tarball, never a shared directory.
+ * Where the first test file to open a PGlite leaves its data directory, dumped fresh from initdb before anything ran on
+ * it, for every later one to load: initdb is most of a PGlite open's cost, 2–20 s by how busy the host is, against about
+ * 0.5 s to load the 40 MB template. The name has the installed PGlite's path, so its version, in it; the folder goes
+ * with node_modules. Each open still gets a database of its own, empty and in memory.
  */
+const PGLITE_TEMPLATE = join(
+	import.meta.dirname,
+	"../node_modules/.cache",
+	`pglite-${createHash("sha256")
+		.update(createRequire(import.meta.url).resolve("@electric-sql/pglite"))
+		.digest("hex")
+		.slice(0, 16)}.tar`,
+);
+
+/** The template, once this test file has read it or made it. */
 let pgliteTemplate: Promise<Blob> | undefined;
 
 async function createPglite(): Promise<PGlite> {
+	if (pgliteTemplate === undefined) {
+		const saved = await readFile(PGLITE_TEMPLATE).catch(() => undefined);
+		if (saved !== undefined) pgliteTemplate ??= Promise.resolve(new Blob([saved]));
+	}
 	if (pgliteTemplate !== undefined) return PGlite.create({ loadDataDir: await pgliteTemplate });
 	const created = PGlite.create();
 	const template = created.then((database) => database.dumpDataDir("none"));
@@ -52,12 +69,25 @@ async function createPglite(): Promise<PGlite> {
 	});
 	const database = await created;
 	try {
-		await template;
+		await saveTemplate(await template);
 	} catch (error) {
 		await database.close();
 		throw error;
 	}
 	return database;
+}
+
+/** Saved under another name, then renamed, so a test file running beside this one never reads half of it. */
+async function saveTemplate(template: Blob): Promise<void> {
+	const partial = `${PGLITE_TEMPLATE}.${randomUUID()}`;
+	try {
+		await mkdir(dirname(PGLITE_TEMPLATE), { recursive: true });
+		await writeFile(partial, new Uint8Array(await template.arrayBuffer()));
+		await rename(partial, PGLITE_TEMPLATE);
+	} catch {
+		// Only a slower next file: it makes its own.
+		await rm(partial, { force: true }).catch(() => undefined);
+	}
 }
 
 /**
