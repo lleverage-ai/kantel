@@ -8,7 +8,7 @@
 import { type Clock, isKantelError, KantelError, systemClock } from "@kantel/contracts";
 import { createCheckedCalls, TEMPLATE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
-import type { HostBundle, HostComputeLink, HostHoldingsReport } from "./compute-link.ts";
+import type { HostBundle, HostComputeLink } from "./compute-link.ts";
 import {
 	cpuFingerprintText,
 	parseHostCapacity,
@@ -18,6 +18,7 @@ import {
 	storedFacts,
 	withoutAdmission,
 } from "./facts.ts";
+import { createHoldings, type Holdings } from "./holdings.ts";
 import { createReliableHub, type HostCallOptions, type ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
 import { createHostRoom } from "./host-room.ts";
@@ -42,11 +43,9 @@ import {
 	HOST_CLOSE_REVOKED,
 	HOST_FEATURES,
 	type HostCapacity,
-	type HostDiskFetchParams,
 	type HostDiskLimits,
 	type HostDiskUsage,
 	type HostFacts,
-	type HostFetchProgress,
 	type HostGrantKey,
 	type HostHello,
 	type HostIsolateRuntime,
@@ -54,10 +53,8 @@ import {
 	type HostMeshHealth,
 	type HostMeshPeer,
 	HostMethods,
-	type HostObjectKind,
 	type HostSandbox,
 	type HostSize,
-	type HostStickyHolding,
 	type HostUpdateFailure,
 	type HostWelcome,
 	type HostWelcomeMesh,
@@ -234,45 +231,8 @@ export interface HostsServiceOptions {
 	readonly cluster?: HostCluster;
 }
 
-/**
- * What a host's last capacity report says of a version of a disk store object: when Kantel received the report (absent
- * with none), whether the host holds the version, and its fetch there as listed, `queued`, `running` or `failed` with
- * its error. Without `fetch`, the report lists no fetch of it, or says nothing of fetches (a host that doesn't fetch, or
- * from before it said).
- */
-export interface HostObjectFetch {
-	readonly at?: number;
-	readonly held: boolean;
-	readonly fetch?: HostFetchProgress;
-}
-
-/** A connected host's last capacity report's sticky disk holdings (`HostCapacity.stickyDisks`). */
-export interface HostStickyReport {
-	readonly hostId: string;
-	/** When Kantel received the report: the host measured it a moment before. */
-	readonly at: number;
-	/** The versions it holds. Absent: it doesn't say (a host without sticky disks, or from before them), not none. */
-	readonly stickyDisks?: readonly HostStickyHolding[];
-}
-
-export interface HostsService {
+export interface HostsService extends Pick<Holdings, "stickyDelete" | "stickyReports" | "diskFetch" | "objectFetch"> {
 	readonly hub: ReliableHub;
-	/** Deletes a sticky disk's version (or all its versions) from a host that runs sticky disks; `unavailable` if away. */
-	stickyDelete(hostId: string, diskId: string, version?: string): Promise<void>;
-	/** What each host connected here last reported holding of sticky disks, and when that report arrived. */
-	stickyReports(): Promise<HostStickyReport[]>;
-	/**
-	 * Has a host fetch a disk version from its peers (`disk.fetch`, `HOST_FEATURES.diskSync`), resolving once the fetch
-	 * has started, to when the host answered (the clock a capacity report's `HostObjectFetch.at` is on): a report received
-	 * after says how this fetch goes. `unavailable` if away.
-	 */
-	diskFetch(hostId: string, params: HostDiskFetchParams): Promise<number>;
-	/**
-	 * What a host's last capacity report, as kept, says of a version of a disk store object (`HostObjectFetch`): whether
-	 * it holds it (`HostCapacity.holdings`), as a fetch it was told of has arrived once it does, and how its fetch goes
-	 * (`HostCapacity.fetches`).
-	 */
-	objectFetch(hostId: string, kind: HostObjectKind, objectId: string, version: string): Promise<HostObjectFetch>;
 	/** Registration spends join tokens from here from now on, not the registry's own. */
 	useJoinTokens(tokens: ExternalJoinTokens): void;
 	/**
@@ -867,55 +827,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		);
 	};
 
-	/**
-	 * Keeps a report's holdings (sticky disks' versions, objects of other kinds, and fetches) in the catalogue, received
-	 * at `at`, in its own time and one at a time per host. The catalogue takes only a host's newest report, on any gateway
-	 * (`DiskHolderWrites`), so one held up here never undoes a newer. Nothing from a report that doesn't say what it
-	 * holds: absent isn't none.
-	 */
-	const holdingsRecorded = new Map<string, Promise<void>>();
-	/** Last reported holdings per connected host, carried forward on heartbeats that omit unchanged holdings. */
-	const lastHoldings = new Map<string, Pick<HostCapacity, "stickyDisks" | "holdings" | "fetches">>();
-	const withCarriedHoldings = (hostId: string, capacity: HostCapacity): HostCapacity => {
-		const prev = lastHoldings.get(hostId);
-		const stickyDisks = capacity.stickyDisks ?? prev?.stickyDisks;
-		const holdings = capacity.holdings ?? prev?.holdings;
-		const fetches = capacity.fetches ?? prev?.fetches;
-		lastHoldings.set(hostId, {
-			...(stickyDisks === undefined ? {} : { stickyDisks }),
-			...(holdings === undefined ? {} : { holdings }),
-			...(fetches === undefined ? {} : { fetches }),
-		});
-		return {
-			...capacity,
-			...(stickyDisks === undefined ? {} : { stickyDisks }),
-			...(holdings === undefined ? {} : { holdings }),
-			...(fetches === undefined ? {} : { fetches }),
-		};
-	};
-	const recordHoldings = (hostId: string, at: number, capacity: HostCapacity) => {
-		const link = compute.link;
-		const { stickyDisks, holdings: objects, fetches } = capacity;
-		if (
-			link?.recordHoldings === undefined ||
-			(stickyDisks === undefined && objects === undefined && fetches === undefined)
-		)
-			return;
-		const held: HostHoldingsReport = {
-			...(stickyDisks === undefined ? {} : { stickyDisks }),
-			...(objects === undefined ? {} : { objects }),
-			...(fetches === undefined ? {} : { fetches }),
-		};
-		const previous = holdingsRecorded.get(hostId) ?? Promise.resolve();
-		const next = previous.then(() => link.recordHoldings?.(hostId, at, held));
-		const settled = next.catch(() => undefined);
-		holdingsRecorded.set(hostId, settled);
-		void settled.then(() => {
-			if (holdingsRecorded.get(hostId) === settled) holdingsRecorded.delete(hostId);
-		});
-		report(next);
-	};
-
 	/** The placements each host's hello said it was still making, followed once it is welcomed (`followStarting`). */
 	const startingOn = new Map<string, PlacementRecord[]>();
 	/**
@@ -980,11 +891,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
 		liveHeartbeats.delete(hostId);
 		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), capacity: capacity.value, lastSeenAt: now });
-		lastHoldings.set(hostId, {
-			...(capacity.value.stickyDisks === undefined ? {} : { stickyDisks: capacity.value.stickyDisks }),
-			...(capacity.value.holdings === undefined ? {} : { holdings: capacity.value.holdings }),
-			...(capacity.value.fetches === undefined ? {} : { fetches: capacity.value.fetches }),
-		});
+		holdings.onHello(hostId, capacity.value);
 		// Its place in its pool's mesh: its address given before its peers are told of it, and they are told when it is
 		// new to them, or its key, address or endpoints changed (a reinstall makes a new key; a move of network, new
 		// endpoints).
@@ -994,7 +901,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		});
 		if (meshPeerChanged(before, addressed)) report(tellMesh(remeshPool(addressed.poolId, hostId)));
 		meshCheckedAt.set(hostId, now);
-		recordHoldings(hostId, now, capacity.value);
+		holdings.recordHoldings(hostId, now, capacity.value);
 		room.reported(hostId);
 		// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
 		// Go marshals an empty list as null (kantel-host 0.1.0-dev on a host with no sandboxes).
@@ -1156,7 +1063,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			}
 			endLegacyPools(hostId, reported);
 			const rawCapacity = parsed.value;
-			const capacity = withCarriedHoldings(hostId, rawCapacity);
+			const capacity = holdings.withCarriedHoldings(hostId, rawCapacity);
 			room.reported(hostId);
 			refreshImages(hostId);
 			reconcileMesh(hostId);
@@ -1182,7 +1089,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					})(),
 				);
 			}
-			recordHoldings(hostId, receivedAt, rawCapacity);
+			holdings.recordHoldings(hostId, receivedAt, rawCapacity);
 		},
 		onEvent(hostId, event) {
 			const sandbox = event.sandbox;
@@ -1334,7 +1241,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			copies.onDisconnected(hostId);
 			liveHeartbeats.delete(hostId);
 			persistedHeartbeats.delete(hostId);
-			lastHoldings.delete(hostId);
+			holdings.onDisconnected(hostId);
 			cluster?.release(hostId);
 			report(
 				(async () => {
@@ -1566,49 +1473,15 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const templates = createTemplateBuilds({ store, hub, onHost, hostOf, room });
 	// The snapshots hosts hold, by their lists (`host-snapshots.ts`).
 	const snapshots = createHostSnapshots({ hub, compute, clock, report });
+	// The disk store's objects hosts hold (`holdings.ts`).
+	const holdings = createHoldings({ store, hub, onHost, compute, clock, report });
 
 	return {
 		hub,
-		async stickyDelete(hostId, diskId, version) {
-			// Routed as any call to a host: on this replica's connection or another's.
-			await onHost(hostId, HostMethods.stickyDelete, { diskId, ...(version === undefined ? {} : { version }) });
-		},
-		async objectFetch(hostId, kind, objectId, version) {
-			const host = await store.getHost(hostId);
-			const capacity = storedCapacity(host?.capacity);
-			const held =
-				capacity?.holdings?.[kind]?.some(
-					(each) => each.objectId === objectId && each.versions.some((stored) => stored.version === version),
-				) === true;
-			const fetch = capacity?.fetches?.find(
-				(each) => each.kind === kind && each.objectId === objectId && each.version === version,
-			);
-			return {
-				...(capacity === undefined || host?.capacityAt === undefined ? {} : { at: host.capacityAt }),
-				held,
-				...(fetch === undefined ? {} : { fetch }),
-			};
-		},
-		async diskFetch(hostId, params) {
-			// Routed as any call to a host: on this replica's connection or another's.
-			await onHost(hostId, HostMethods.diskFetch, params);
-			return clock.now();
-		},
-		async stickyReports() {
-			// Only hosts connected here: one away (or on another replica) is left to whoever holds it now.
-			const reports: HostStickyReport[] = [];
-			for (const host of await store.listHosts()) {
-				if (host.revoked || host.capacityAt === undefined || !hub.connected(host.id)) continue;
-				const capacity = storedCapacity(host.capacity);
-				if (capacity === undefined) continue;
-				reports.push({
-					hostId: host.id,
-					at: host.capacityAt,
-					...(capacity.stickyDisks === undefined ? {} : { stickyDisks: capacity.stickyDisks }),
-				});
-			}
-			return reports;
-		},
+		stickyDelete: holdings.stickyDelete,
+		objectFetch: holdings.objectFetch,
+		diskFetch: holdings.diskFetch,
+		stickyReports: holdings.stickyReports,
 		async createJoinToken(input) {
 			const minutes = input.expiresInMinutes ?? 60;
 			if (!Number.isInteger(minutes) || minutes < 5 || minutes > 10_080) {
