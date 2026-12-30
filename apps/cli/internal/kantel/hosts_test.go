@@ -78,7 +78,9 @@ func TestHostsListInfoDrainRemove(t *testing.T) {
 	// Draining hosts display how long they have been drained in list and info views.
 	drainedAt := time.Now().Add(-3 * time.Hour).UnixMilli()
 	dr := routes{
-		"GET /v1/hosts":           func(call) any { return map[string]any{"items": []any{ownHost(map[string]any{"state": "draining", "drainedAt": drainedAt})}} },
+		"GET /v1/hosts": func(call) any {
+			return map[string]any{"items": []any{ownHost(map[string]any{"state": "draining", "drainedAt": drainedAt})}}
+		},
 		"GET /v1/hosts/host_own1": func(call) any { return ownHost(map[string]any{"state": "draining", "drainedAt": drainedAt}) },
 	}
 	drList := run(t, []string{"hosts", "ls"}, opts{routes: dr})
