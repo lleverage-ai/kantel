@@ -331,10 +331,15 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		"a stop begun by %s and held up",
 		(by) => {
 			/** Begins the stop on a gateway that is then held up, and has the sandbox stopped by another and started again. */
-			async function overtaken(at: "listing commands" | "the host") {
+			async function overtaken(at: "listing commands" | "the host", { pausing = false } = {}) {
 				const made = await setup();
 				const { store, clock, gateway, org, api, ann, tom, join } = made;
-				const sandbox = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+				const sandbox = await ann.createSandbox({
+					account: org.id,
+					visibility: "private",
+					wait: true,
+					...(pausing ? { type: "microvm" as const } : {}),
+				});
 				let release = () => {};
 				const held = new Promise<void>((resolve) => {
 					release = resolve;
@@ -354,13 +359,13 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 						stop: async () => {
 							asked++;
 							await held;
-							return { ref: "stale", sizeBytes: 0 };
+							return { ref: "stale", sizeBytes: 0, ...(pausing ? { memory: false } : {}) };
 						},
 					},
 				);
 				if (by === "the removal") await slow.tom.removeMember(org.id, "usr_ann");
 				else {
-					await slow.ann.stopSandbox(sandbox.id);
+					await slow.ann.stopSandbox(sandbox.id, pausing ? { keepMemory: true } : {});
 					await tom.removeMember(org.id, "usr_ann");
 				}
 				for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
@@ -389,6 +394,17 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 				expect((await store.commands.get(command.id))?.state).toBe("running");
 			});
 
+			it("ends none of their commands when its host says it stopped the machine rather than pausing it", async () => {
+				const { store, ann, sandbox, finish } = await overtaken("the host", { pausing: true });
+				const command = await ann.runCommand(sandbox.id, { command: "true" });
+				await store.commands.update(command.id, ({ endedAt: _ended, exitCode: _code, ...made }) => ({
+					...made,
+					state: "running",
+				}));
+				await finish();
+				expect((await store.commands.get(command.id))?.state).toBe("running");
+			});
+
 			it("never finishes a later stop with what it took itself", async () => {
 				const { store, gateway, sandbox, finish, asked } = await overtaken("the host");
 				expect(asked()).toBe(1);
@@ -407,6 +423,28 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 					now?.latestSnapshotId === undefined ? undefined : await store.snapshots.get(now.latestSnapshotId);
 				expect(latest?.ref).not.toBe("stale");
 			});
+		},
+	);
+
+	it.each(["error", "paused"] as const)(
+		"stops one its person was stopping from %s as they left, though its host is away then",
+		async (from) => {
+			const { store, clock, gateway, org, api, tom, ann } = await setup();
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+			await store.sandboxes.update(theirs.id, (current) => ({ ...current, state: from }));
+			let end = () => {};
+			const away = new Promise<never>((_resolve, reject) => {
+				end = () => reject(new KantelError("unavailable", "The host is away"));
+			});
+			away.catch(() => undefined);
+			const first = gateway({}, { stop: () => away });
+			closers.push(async () => end());
+			await first.ann.stopSandbox(theirs.id);
+			await tom.removeMember(org.id, "usr_ann");
+			end();
+			await first.api.service.idle();
+			for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
 		},
 	);
 

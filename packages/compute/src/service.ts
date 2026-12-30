@@ -8760,7 +8760,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const kept = keepMemory && taken.memory !== false;
 				// Best effort: its stop records its memory gone (below), so a later read or the sweep kills any not killed now.
 				if (keepMemory && !kept) {
-					await killCommandsOf(sandbox.id, { note: PAUSE_STOPPED_COLD, reconcile: false }).catch(() => undefined);
+					await killCommandsOf(sandbox.id, { listed, note: PAUSE_STOPPED_COLD, reconcile: false }).catch(
+						() => undefined,
+					);
 				}
 				const stoppedAt = now();
 				const snapshot: StoredSnapshot = {
@@ -8813,10 +8815,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// isn't.
 				const refused = error instanceof KantelError && error.code !== "unavailable";
 				// A stop that is owed is the sweep's to make again, whoever began this one: it may have come to be owed since.
-				const owed =
-					handBack ||
-					(was.state === "running" &&
-						(await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined);
+				const owed = handBack || (await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined;
 				if (owed && (at === "before" || (at === "asked" && !refused))) {
 					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out
 					// (its host away, its connection lost or replaced on the way, a replica's view of it stale, no answer in
@@ -8824,6 +8823,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					// unchanged), for a later sweep to stop. What the host refused outright (`conflict`, `not_found`, ...) is an
 					// error as before. It is decided by the failure, not by whether the host is connected by now, which a
 					// reconnection or a stale view could answer either way.
+					//
+					// One that wasn't running (paused, or in error) isn't said to be: it is left as it is, its claim on it, for
+					// the sweep to take up once that lapses, as it does the stop of a gateway that went.
+					if (was.state === "paused" || was.state === "error") return;
 					await transition(
 						sandbox.id,
 						"stopping",
