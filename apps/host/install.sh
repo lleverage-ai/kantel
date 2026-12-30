@@ -5,19 +5,24 @@
 #
 # The same line works in bash, zsh and fish: the script runs under sh whatever your shell is. It
 #   1. picks the binary for this machine (Linux x86_64 or arm64);
-#   2. downloads it and SHA256SUMS from the release this script came from, and checks the binary's SHA-256;
+#   2. downloads it and SHA256SUMS from the release this script came from, checks the binary's SHA-256, and checks that
+#      Kantel's release workflow built it: its attestation's signature with gh or cosign 3 where one is installed, else
+#      by asking GitHub whether it has an attestation for that SHA-256. It says which, and stops if the answer is no;
 #   3. puts it at /usr/local/bin/kantel-host, and runs its `install` with your options, which checks /dev/kvm,
 #      fetches Firecracker and the images, registers with Kantel and starts the service.
 #
 # Every option goes on to `kantel-host install` (`kantel-host install -h` lists them), except these, which come first:
 #   --version V   install release V (such as 0.1.0) rather than this script's own
+#   --require-attestation
+#                 stop, rather than go on with SHA256SUMS alone, when there is no way to check who built it
 #   --no-join     only put the binary in /usr/local/bin (KANTEL_BIN_DIR), without installing the service
 #   --check       only check this machine: run the downloaded binary's `doctor` from a temporary directory, and exit
 #                 with its status (0 only when every required check passes). Nothing is installed
 # --dry-run, anywhere in the options, downloads and checks the binary into a temporary directory and runs its `plan`
 # (install with its options, only ever a dry run), which prints every download, file, directory, unit, command and
 # registration the install would make, and changes nothing (the token isn't used).
-# KANTEL_RELEASE_URL downloads from elsewhere: a directory URL holding the release's files, for a mirror or a test.
+# KANTEL_RELEASE_URL downloads from elsewhere: a directory URL holding the release's files, for a mirror or a test. Who
+# built those is checked only with gh or cosign, and attestation.sigstore.json beside them.
 #
 # tools/release/pack.sh stamps the release's version below. The whole script is read before anything runs (see the
 # last line), so a download cut short does nothing.
@@ -42,11 +47,70 @@ sha256() {
 	fi
 }
 
+# with_gh FILE, with_cosign FILE: whether the attestation in $work shows that Kantel's release workflow, on main, built
+# FILE: 0 it does, 1 it doesn't, 2 this machine can't tell. What the tool said is in $said.
+SIGNER="https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main"
+with_gh() {
+	command -v gh >/dev/null 2>&1 || return 2
+	# An older one doesn't have the command, or the option.
+	case "$(gh attestation verify --help 2>/dev/null)" in *--cert-identity*) ;; *) return 2 ;; esac
+	said=$(gh attestation verify "$1" --repo "$REPO" --bundle "$work/attestation.json" --cert-identity "$SIGNER" 2>&1) && return 0
+	case "$said" in *"Sigstore verifier"*) return 2 ;; esac
+	return 1
+}
+with_cosign() {
+	command -v cosign >/dev/null 2>&1 || return 2
+	# Versions before 3 don't read this kind of attestation by default.
+	case "$(cosign version 2>&1 | awk '$1 == "GitVersion:" { print $2 }')" in v[3-9].* | v[1-9][0-9].*) ;; *) return 2 ;; esac
+	said=$(cosign verify-blob-attestation --bundle "$work/attestation.json" --type slsaprovenance1 \
+		--certificate-identity "$SIGNER" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1" 2>&1) && return 0
+	case "$said" in *"trusted material"*) return 2 ;; esac
+	return 1
+}
+
+# check_builder ASSET SHA256: who built $work/ASSET, which SHA256SUMS can't show, as it comes from the same place. It says
+# what was checked, and stops the install on a no; when nothing here can tell, only with --require-attestation.
+check_builder() {
+	[ -f "$work/attestation.json" ] ||
+		curl -fsSL --retry 3 -o "$work/attestation.json" "$base/attestation.sigstore.json" 2>/dev/null ||
+		rm -f "$work/attestation.json"
+	if [ -f "$work/attestation.json" ]; then
+		for tool in gh cosign; do
+			answer=0
+			"with_$tool" "$work/$1" || answer=$?
+			case "$answer" in
+			0)
+				say "Checked with $tool that Kantel's release workflow built $1"
+				return 0
+				;;
+			1) die "$tool says $1 isn't what Kantel's release workflow built; not installing it: $said" ;;
+			esac
+		done
+	fi
+	why="no gh or cosign 3 here could check its attestation"
+	# Files from elsewhere may be someone's own build, which GitHub knows nothing of.
+	if [ -z "${KANTEL_RELEASE_URL:-}" ]; then
+		code=$(curl -sSL --connect-timeout 10 --max-time 30 -o "$work/attested" -w '%{http_code}' \
+			"https://api.github.com/repos/$REPO/attestations/sha256:$2" 2>/dev/null) || code=000
+		case "$code $(cat "$work/attested" 2>/dev/null)" in
+		200*'"bundle"'*)
+			say "Checked with GitHub that a workflow of $REPO built $1, by its SHA-256 (install gh or cosign to check the signature)"
+			return 0
+			;;
+		200* | 404*) die "GitHub has no attestation that $REPO built $1; not installing it" ;;
+		esac
+		why="$why, and GitHub couldn't be asked"
+	fi
+	[ "$require" = 0 ] || die "couldn't check who built $1: $why; not installing it, as --require-attestation says"
+	say "Not checked who built $1, only that it matches SHA256SUMS: $why"
+}
+
 main() {
 	version=$KANTEL_RELEASE_VERSION
 	join=1
 	check=0
 	dry_run=0
+	require=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version)
@@ -57,6 +121,10 @@ main() {
 		--version=*)
 			version=${1#--version=}
 			version=${version#v}
+			shift
+			;;
+		--require-attestation)
+			require=1
 			shift
 			;;
 		--no-join)
@@ -122,6 +190,7 @@ main() {
 	got=$(sha256 "$work/$asset")
 	[ "$got" = "$want" ] || die "$asset's SHA-256 is $got, but SHA256SUMS says $want; not installing it"
 	say "Checked $asset against SHA256SUMS"
+	check_builder "$asset" "$got"
 	dir=${KANTEL_BIN_DIR:-/usr/local/bin}
 
 	# --check and --dry-run change nothing: they run the binary from the temporary directory.

@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -284,6 +286,53 @@ func TestUpdateUnverified(t *testing.T) {
 	}
 }
 
+// The release about to be published, before it is: its own attestation, by the pinned cosign and the identity this
+// version's hosts will hold the next release to. The release workflow runs it on both architectures.
+func TestVerifyTheReleaseBeingMade(t *testing.T) {
+	dir := os.Getenv("KANTEL_TEST_RELEASE")
+	if dir == "" {
+		t.Skip("set KANTEL_TEST_RELEASE to a directory with a release's files and " + attestationAsset)
+	}
+	// Only what is released beside the binary: GitHub's API isn't asked.
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+	p := newProvenance(filepath.Join(t.TempDir(), "cosign"))
+	p.attestations = srv.URL + "/none/"
+	for _, arch := range []string{"amd64", "arm64"} {
+		p.asset = "kantel-host-linux-" + arch
+		path := filepath.Join(dir, p.asset)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sumOf(string(raw))
+		if err := p.verify(context.Background(), srv.URL+"/"+p.asset, path, sum); err != nil {
+			// Why the attestation beside it wasn't taken, which verify leaves out once it has asked GitHub too.
+			bundle, _ := os.ReadFile(filepath.Join(dir, attestationAsset))
+			t.Errorf("a host would refuse %s: %v", p.asset, p.check(context.Background(), bundle, path, sum))
+		}
+	}
+}
+
+// githubAPI passes requests on to GitHub's API as whoever GITHUB_TOKEN is, where it is set: a shared runner's address has
+// often used up what GitHub answers an address that says nothing.
+func githubAPI(t *testing.T) string {
+	token := os.Getenv("GITHUB_TOKEN")
+	if token == "" {
+		return attestationsURL
+	}
+	api, err := url.Parse(attestationsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.Out.URL.Scheme, r.Out.URL.Host, r.Out.Host = api.Scheme, api.Host, api.Host
+		r.Out.Header.Set("Authorization", "Bearer "+token)
+	}})
+	t.Cleanup(srv.Close)
+	return srv.URL + api.Path
+}
+
 // The real thing: a published release, GitHub's attestation for it and cosign.
 func TestVerifyAPublishedRelease(t *testing.T) {
 	if os.Getenv("KANTEL_NETWORK_TESTS") == "" {
@@ -295,6 +344,7 @@ func TestVerifyAPublishedRelease(t *testing.T) {
 		cosign = filepath.Join(dir, "cosign")
 	}
 	p := newProvenance(cosign)
+	p.attestations = githubAPI(t)
 	u := binaryUpdater{dst: filepath.Join(dir, "kantel-host"), verify: p.verify}
 	url := releaseBase("0.17.1") + "/kantel-host-linux-" + images.Arch()
 	if err := u.install(ctx, url, "", "0.17.1"); err != nil {
