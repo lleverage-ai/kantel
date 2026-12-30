@@ -386,9 +386,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 					opts?: { readonly limit: number; readonly beforeSeq?: number },
 				) => {
 					listNewestCalls++;
-					const fn = sql.sandboxes.listNewest;
-					if (fn === undefined) throw new Error("SQL sandboxes must implement listNewest");
-					return fn(where, opts ?? { limit: 100 });
+					return sql.sandboxes.listNewest(where, opts ?? { limit: 100 });
 				},
 			},
 		};

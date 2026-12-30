@@ -425,12 +425,9 @@ describe("the dispatcher", () => {
 		let listCalls = 0;
 		const countedStore: ComputeStore = {
 			...store,
-			deliveries: {
-				...store.deliveries,
-				list: (where, anyOf) => {
-					if (where?.state === "pending") listCalls++;
-					return store.deliveries.list(where, anyOf);
-				},
+			listDueDeliveries: (at, limit) => {
+				listCalls++;
+				return store.listDueDeliveries(at, limit);
 			},
 		};
 		let releaseFetch!: () => void;
@@ -785,7 +782,6 @@ describe("the dispatcher", () => {
 					gateSecond = resolve;
 				});
 				const completeDelivery = sql.completeDelivery;
-				if (completeDelivery === undefined) throw new Error("SQL store must implement completeDelivery");
 				const delayedStore = (which: "first" | "second"): ComputeStore => ({
 					...sql,
 					completeDelivery: async (deliveryId, whId, apply) => {

@@ -201,13 +201,10 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 		secret: StoredSecret<T, V>,
 		beforeSeq: number | undefined,
 	): Promise<number | undefined> {
-		const { items, nextBeforeSeq } =
-			collection.listNewest === undefined
-				? { items: await collection.list(), nextBeforeSeq: undefined }
-				: await collection.listNewest(undefined, {
-						limit: SEAL_PAGE,
-						...(beforeSeq === undefined ? {} : { beforeSeq }),
-					});
+		const { items, nextBeforeSeq } = await collection.listNewest(undefined, {
+			limit: SEAL_PAGE,
+			...(beforeSeq === undefined ? {} : { beforeSeq }),
+		});
 		for (const record of items) {
 			try {
 				if (await secret.convert(record)) converted += 1;
