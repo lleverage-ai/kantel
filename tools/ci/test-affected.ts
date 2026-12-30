@@ -82,9 +82,11 @@ async function runTests(units: readonly Unit[]): Promise<boolean> {
 	const own = units.filter((unit) => unit.ownSuite);
 	const shared = units.filter((unit) => !unit.ownSuite);
 	const both = own.length > 0 && shared.length > 0 && workers > 1;
+	// A third for the apps, one suite after another, and the rest for the root suite: they then end at about the same time.
+	const ownWorkers = both ? Math.max(1, Math.floor(workers / 3)) : workers;
 	const ownSuites = async (): Promise<boolean> => {
 		let ok = true;
-		for (const unit of own) ok = (await vitest(unit.dir, join(root, unit.dir), [], both ? 1 : workers, both)) && ok;
+		for (const unit of own) ok = (await vitest(unit.dir, join(root, unit.dir), [], ownWorkers, both)) && ok;
 		return ok;
 	};
 	const rootSuite = async (): Promise<boolean> =>
@@ -94,7 +96,7 @@ async function runTests(units: readonly Unit[]): Promise<boolean> {
 			root,
 			// A folder can have no tests of its own (tools/release).
 			["--passWithNoTests", ...shared.map((unit) => `${unit.dir}/`)],
-			both ? workers - 1 : workers,
+			both ? workers - ownWorkers : workers,
 			false,
 		);
 	if (both) return (await Promise.all([rootSuite(), ownSuites()])).every((ok) => ok);
