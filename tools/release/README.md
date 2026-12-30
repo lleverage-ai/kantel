@@ -10,7 +10,7 @@ A Kantel release is one version of everything, on the GitHub Release `v<version>
 | `kantel-host-linux-amd64`, `kantel-host-linux-arm64`, the host agent | `apps/host` | `install.sh` downloads it |
 | `install.sh`, the host installer | `apps/host/install.sh` | the join command: `curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh \| sudo sh -s -- --url … --token kth_…` |
 | `SHA256SUMS` | | both installers check what they download against it |
-| `attestation.sigstore.json`, the build provenance attestation of every file above | the release workflow | hosts check an update with it |
+| `attestation.sigstore.json`, the build provenance attestation of every file above | the release workflow | hosts check an update with it, and both installers what they download, with `gh` or `cosign` where there is one |
 
 Both one-liners work pasted into bash, zsh and fish: the scripts run under `sh`.
 
@@ -50,8 +50,7 @@ few who run Kantel themselves, on Linux servers, as root:
 - The `@kantel` npm scope belongs to someone else, so the operator packages couldn't have had the names they were
   built under, and another scope would have split Kantel's names in two.
 - A host installs a system service from what it downloads, so it should check what it got: `install.sh` checks the
-  binary against the release's `SHA256SUMS`, and every release file has a GitHub build provenance attestation, as
-  npm provenance gives `kantel`.
+  binary against the release's `SHA256SUMS`, and who built it by its GitHub build provenance attestation (below).
 
 ## Releasing
 
@@ -65,7 +64,9 @@ It builds everything (`pack.sh`) and checks it (`smoke.sh`: every command prints
 Mach-O, `SHA256SUMS` matches, `install.sh` installs a good binary and refuses a bad one, `install-cli.sh` installs
 `kantel` for a user, adds `kantel-admin` with `--admin`, updates both, replaces a Node.js release's install and refuses
 a bad binary, and `kantel update` replaces itself from the release's files and refuses a bad binary). Then it attests
-the release's files and makes the GitHub Release `v<version>` at the run's commit (`github-release.sh`), with every
+the release's files, checks both `kantel-host` binaries on x86_64 and arm64 runners as a host checks an update
+(`TestVerifyTheReleaseBeingMade`, with the real attestation and the pinned `cosign`; a mismatch stops the run with nothing
+published), and makes the GitHub Release `v<version>` at the run's commit (`github-release.sh`), with every
 file `SHA256SUMS` lists.
 
 - A version without a prerelease part (`0.1.0`) becomes the **latest** GitHub Release, which the join command
@@ -109,6 +110,14 @@ isn't there or doesn't show it; hosts from before that file ask the API alone. S
 attestation step and the binaries' names are part of what hosts in the field rely on. Before renaming the workflow or releasing from
 another branch, ship a `kantel-host` that accepts the new identity too, and wait for hosts to be on it: older ones
 refuse everything after the change until someone runs `kantel-host update --unverified` or the installer on them.
+
+`install.sh` and `install-cli.sh` check who built what they download too (`check_builder`, the same in both). With `gh`
+or `cosign` 3 on the machine they check the signature in `attestation.sigstore.json`, for the same workflow on main.
+Otherwise they ask GitHub's API whether this repository has an attestation for the file's SHA-256: replacing a release's
+files isn't enough to have one, but it doesn't say which workflow or branch made it. Every release since 0.1.0 has one
+there, so a "no" stops the install. They say which check was made, and go on with `SHA256SUMS` alone, saying so, when
+none could be (unless given `--require-attestation`), or for files from `KANTEL_RELEASE_URL` without a verifier or an
+attestation beside them.
 
 The host images (`host-images-*` releases, from `apps/host/guest/release.sh`) are separate, and never the latest
 release, so they don't move `releases/latest`.
