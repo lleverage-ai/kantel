@@ -15,6 +15,7 @@ import {
 	type SharedSnapshotBytes,
 	type TakenSnapshot,
 } from "../src/backend.ts";
+import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
@@ -28,7 +29,6 @@ import {
 	NEVER_MADE,
 	PLACEHOLDER_RATES,
 	publicOrigin,
-	SHARED_KEY_REFUSED,
 } from "../src/service.ts";
 import { checkShape, microvmShapes, shapeFor } from "../src/shapes.ts";
 import {
