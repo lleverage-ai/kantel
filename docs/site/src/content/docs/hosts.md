@@ -37,7 +37,7 @@ Kantel Connect, a link through kantel.dev for hosts and self-hosted control plan
 | Tools | `ip`, `iptables`, `mkfs.ext4`, `cp`, and `/dev/net/tun` (`modprobe tun`). For bundle mounts (experimental), `mkfs.erofs` from erofs-utils too |
 | Disk and memory | 20 GiB free under `/var/lib/kantel-host` and 4 GiB of memory, or more |
 | File system | Any. XFS (made with reflinks, the default in current `mkfs.xfs`) or btrfs is best for `/var/lib/kantel-host`: snapshots, forks and sandboxes made from them then share disk blocks with what they were copied from until those blocks change, so each one costs only what differs. On ext4 each is a full copy of the sandbox's disk, which for a disk of tens of gigabytes takes tens of seconds and is most of the time a sandbox made from a snapshot takes to start. A sandbox's `startup` says which its host did (`disk`: `reflink` or `copy`) and how long it took |
-| Network | Outbound to the control plane's public URL. When installing, also to GitHub, for `kantel-host`, Firecracker and the images |
+| Network | Outbound to the control plane's public URL. When installing, also to GitHub, for `kantel-host`, Firecracker and the images. When updating, to GitHub and Sigstore ([What an update checks](#what-an-update-checks)) |
 
 ## Check a machine
 
@@ -396,7 +396,7 @@ An isolate's `resources` is its memory alone, 128 to 512 MB in steps of 64 (256 
 
 ## Update a host
 
-The control plane checks Kantel's latest `kantel-host` release about once an hour. The console's **Hosts** page marks a host that runs an older version **Out of date** and counts those hosts over the table. To update one, choose **Update to** *version* from the host's **⋯** menu. The host downloads that release, checks it against the release's `SHA256SUMS` and restarts on it. The row shows **Updating to** *version* until the host connects on the new version, usually within seconds. Its sandboxes keep running, but SSH sessions, terminals and port connections to them through Kantel drop while the host reconnects. `kantel-admin host update <hostId>` and `POST /v1/admin/hosts/{hostId}/update` do the same, and an account's own hosts are updated with `POST /v1/hosts/{hostId}/update`.
+The control plane checks Kantel's latest `kantel-host` release about once an hour. The console's **Hosts** page marks a host that runs an older version **Out of date** and counts those hosts over the table. To update one, choose **Update to** *version* from the host's **⋯** menu. The host downloads that release, [checks who built it](#what-an-update-checks) and restarts on it. The row shows **Updating to** *version* until the host connects on the new version, usually within seconds. Its sandboxes keep running, but SSH sessions, terminals and port connections to them through Kantel drop while the host reconnects. `kantel-admin host update <hostId>` and `POST /v1/admin/hosts/{hostId}/update` do the same, and an account's own hosts are updated with `POST /v1/hosts/{hostId}/update`.
 
 Nothing updates on its own this way: a host moves only when someone asks. A host that is offline can be updated once it's back. A host on a newer prerelease or its own build isn't marked. To read the latest release from a mirror, set `KANTEL_HOST_RELEASES` to a URL that answers `{"tag_name": "v0.4.2"}` or `{"version": "0.4.2"}`; set it to `off` to stop checking.
 
@@ -419,7 +419,7 @@ sudo kantel-host update                  # the latest release
 sudo kantel-host update --version 0.2.0  # or a given one
 ```
 
-`update` downloads the release's binary for the machine, checks it against the release's `SHA256SUMS`, replaces `/usr/local/bin/kantel-host` and restarts the service. `--url` takes a binary from elsewhere instead, unchecked, and one ending `.gz` is unpacked. Running sandboxes keep running through the restart, and the new agent takes them over.
+`update` downloads the release's binary for the machine, [checks who built it](#what-an-update-checks), replaces `/usr/local/bin/kantel-host` and restarts the service. `--url` takes a binary from elsewhere instead, checked the same way, and one ending `.gz` is unpacked. `--unverified` installs one without checking who built it, such as your own build. Running sandboxes keep running through the restart, and the new agent takes them over.
 
 To have hosts update themselves, set the version you want on the control plane:
 
@@ -427,7 +427,29 @@ To have hosts update themselves, set the version you want on the control plane:
 kantel-admin config set KANTEL_HOST_VERSION=0.2.0 --apply
 ```
 
-Every connected host on another version then fetches that version from Kantel's GitHub Release, checks it against the release's `SHA256SUMS`, and restarts into it. To serve the binaries yourself, also set `'KANTEL_HOST_UPDATE_URL=https://downloads.example.com/{version}/kantel-host-{os}-{arch}'`. A host fetches that URL, with `{os}` as `linux` and `{arch}` as `amd64` or `arm64`, and restarts into it. `kantel-admin host list` and the console show the version beside each host that hasn't moved yet. With `KANTEL_HOST_VERSION` set, the console marks any host on another version, an older pin included, and its **Update to** moves the host to that version. To keep a host where it is, set `"autoUpdate": false` in its settings file. That stops only the automatic move, not an update someone asks for.
+Every connected host on another version then fetches that version from Kantel's GitHub Release, [checks who built it](#what-an-update-checks), and restarts into it. To serve the binaries yourself, also set `'KANTEL_HOST_UPDATE_URL=https://downloads.example.com/{version}/kantel-host-{os}-{arch}'`. A host fetches that URL, with `{os}` as `linux` and `{arch}` as `amd64` or `arm64`, and checks it the same way: a copy of Kantel's own binary passes from anywhere, and a build of your own needs `"allowUnverifiedUpdates": true` in each host's settings file. `kantel-admin host list` and the console show the version beside each host that hasn't moved yet. With `KANTEL_HOST_VERSION` set, the console marks any host on another version, an older pin included, and its **Update to** moves the host to that version. To keep a host where it is, set `"autoUpdate": false` in its settings file. That stops only the automatic move, not an update someone asks for.
+
+### What an update checks
+
+A host installs an update only if all of these hold, and otherwise stays on the version it has and says why:
+
+- **Kantel's release workflow built it.** GitHub attests every file that workflow releases, in Sigstore's public log. The host asks GitHub for the attestation of the exact file it downloaded and checks it with `cosign`: the certificate must be the release workflow's, on Kantel's main branch. `SHA256SUMS` alone couldn't show this, since it is published beside the binary.
+- **It matches the release's `SHA256SUMS`**, when it comes from Kantel's GitHub Release.
+- **It runs, and is the version asked for.**
+
+The host does this itself, so neither the control plane nor whoever serves the file can have it install something else. It doesn't stop a move to an older release that Kantel did build, which is how a host is rolled back.
+
+The check needs outbound HTTPS to `github.com` and `api.github.com`, the hosts GitHub redirects downloads to, and Sigstore's `tuf-repo-cdn.sigstore.dev`. The first one also downloads `cosign` (about 140 MB) into `/var/lib/kantel-host/bin`, checked against a SHA-256 built into `kantel-host`. GitHub answers 60 such requests an hour from one address, so update a large number of hosts behind one address in batches.
+
+When the check can't be made, nothing changes on the host, and the update can be asked for again. To go ahead without it, on the machine:
+
+```sh
+sudo kantel-host update --version 0.2.0 --unverified
+```
+
+Running the [install script](#get-kantel-host-and-the-images) again works too. The first install and the script check only `SHA256SUMS`. To check a downloaded binary yourself, use `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
+
+Hosts on a version from before this check update to a newer one as they always have, and check from then on.
 
 ## Drain, revoke and remove
 
@@ -470,6 +492,7 @@ Uninstalling doesn't tell the control plane, so revoke the host as well.
 | `templateRegistry` | none | The registry the host pulls templates' base images from, by digest, such as `ghcr.io/lleverage-ai`. Without it, the host makes templates only from its own sandbox image, and refuses a template whose base is a published digest. Templates are experimental (`KANTEL_TEMPLATES`) |
 | `templateBuilder` | off | Builds templates' custom images (a Dockerfile, or an image reference) in a build microVM whose only network is the egress proxy, never with the host's Docker. `{ "registries": ["registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"] }` names the registries, and the hosts their blobs redirect to, a build may reach besides the template's grants. Needs `injectGuestAgent`. See [Custom images](/sandboxes/custom-images/#a-templates-custom-image). Experimental |
 | `autoUpdate` | `true` | Whether the control plane may move the host to another version |
+| `allowUnverifiedUpdates` | `false` | Install updates without [checking who built them](#what-an-update-checks), for hosts you serve your own builds |
 | `usageIntervalSeconds` | `5` | How often the host sends its and its sandboxes' usage, up to `300`. Below `0`, never |
 | `keepForkSnapshots` | `false` | Keep the snapshot a running microVM's fork is made from as one of its source's automatic snapshots, its disk copied into the fork. By default the fork takes that snapshot's disk, one copy of the disk fewer, and the snapshot, which nothing restores again, is deleted once the fork has started |
 | `microvm.sharedTemplate` | `true` | One template snapshot per vCPU count, serving every memory and disk, rather than one per size (see above) |
