@@ -14,14 +14,15 @@ import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { recordedMachine, recordsMachine } from "./machine.ts";
 import type { Makers } from "./makers.ts";
+import { collectPage, encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost, refId } from "./snapshot-refs.ts";
-import type { ComputeStore, NewestCursor, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
 import type { ComputeLimits } from "./usage.ts";
-import { bytesToBase64, homeFor, newestFirst, notFound, paginate, parsePage, randomId, resolvePath } from "./util.ts";
+import { bytesToBase64, homeFor, newestFirst, notFound, paginate, randomId, resolvePath, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type Sandbox = computeSchema.Sandbox;
@@ -362,57 +363,55 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		listSnapshots: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "snapshots:read", role);
-			const { offset, size } = parsePage(query.limit, query.cursor);
-			// Cache per-sandbox visibility within this call so repeated automatic snapshots don't re-read the sandbox or role.
+			const { size, after, offset } = parseNewestCursor(query.limit, query.cursor);
+			// Cache per-sandbox visibility within this call and read each batch's unseen sandboxes in one query.
 			const seen = new Map<string, boolean>();
-			const canSeeListed = async (snapshot: StoredSnapshot): Promise<boolean> => {
-				if (snapshot.kind === "saved" || snapshot.sandboxId === undefined) return true;
-				let visible = seen.get(snapshot.sandboxId);
-				if (visible === undefined) {
-					const sandbox = await store.sandboxes.get(snapshot.sandboxId);
-					visible = sandbox === undefined || (await canSee(principal, sandbox, role));
-					seen.set(snapshot.sandboxId, visible);
-				}
-				return visible;
-			};
-			const pageItems: StoredSnapshot[] = [];
-			let skipped = 0;
-			let hasMore = false;
-			let after: NewestCursor | undefined;
-			let first = true;
-			for (;;) {
-				const remaining = offset - skipped + size + 1 - pageItems.length;
-				const batchLimit = first ? Math.min(200, Math.max(remaining, 1)) : Math.min(200, Math.max(remaining * 2, 50));
-				first = false;
-				const batch = await store.listSnapshotsPage(
-					{
-						accountId: account.id,
-						...(query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : {}),
-						...(query.kind !== undefined ? { kind: query.kind } : {}),
-					},
-					{ limit: batchLimit, after },
+			const resolveVisibility = async (sandboxIds: readonly string[]): Promise<void> => {
+				const unseen = unique(sandboxIds.filter((id) => !seen.has(id)));
+				if (unseen.length === 0) return;
+				const byId = new Map((await store.sandboxesRead(unseen)).map((sandbox) => [sandbox.id, sandbox]));
+				await Promise.all(
+					unseen.map(async (id) => {
+						const sandbox = byId.get(id);
+						seen.set(id, sandbox === undefined || (await canSee(principal, sandbox, role)));
+					}),
 				);
-				for (const snapshot of batch.items) {
-					if (snapshot.accountId !== account.id) continue;
-					if (query.kind !== undefined && snapshot.kind !== query.kind) continue;
-					if (query.sandboxId !== undefined && snapshot.sandboxId !== query.sandboxId) continue;
-					if (snapshot.state === "deleting") continue;
-					if (!(await canSeeListed(snapshot))) continue;
-					if (skipped < offset) {
-						skipped++;
-						continue;
-					}
-					if (pageItems.length < size) {
-						pageItems.push(snapshot);
-					} else {
-						hasMore = true;
-						break;
-					}
-				}
-				if (hasMore || batch.next === undefined) break;
-				after = batch.next;
-			}
-			const nextCursor = hasMore ? btoa(String(offset + size)) : undefined;
+			};
+			const matchesQuery = (snapshot: StoredSnapshot) =>
+				snapshot.accountId === account.id &&
+				(query.kind === undefined || snapshot.kind === query.kind) &&
+				(query.sandboxId === undefined || snapshot.sandboxId === query.sandboxId) &&
+				snapshot.state !== "deleting";
+			const page = await collectPage({
+				size,
+				start: after,
+				offset,
+				encode: encodeNewestCursor,
+				fetch: (limit, cursor) =>
+					store.listSnapshotsPage(
+						{
+							accountId: account.id,
+							...(query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : {}),
+							...(query.kind !== undefined ? { kind: query.kind } : {}),
+						},
+						{ limit, after: cursor },
+					),
+				filterBatch: async (items) => {
+					const ids = items.flatMap((snapshot) =>
+						matchesQuery(snapshot) && snapshot.kind !== "saved" && snapshot.sandboxId !== undefined
+							? [snapshot.sandboxId]
+							: [],
+					);
+					await resolveVisibility(ids);
+					return items.map(
+						(snapshot) =>
+							matchesQuery(snapshot) &&
+							(snapshot.kind === "saved" || snapshot.sandboxId === undefined || seen.get(snapshot.sandboxId) === true),
+					);
+				},
+			});
+			const pageItems = page.items;
+			const nextCursor = page.nextCursor;
 			const uses = pageItems.length === 0 ? new Map<string, number>() : await usesIn(account.id);
 			const missingRefs = [
 				...new Set(pageItems.flatMap((snapshot) => (!snapshot.memory && snapshot.ref ? [snapshot.ref] : []))),

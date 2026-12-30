@@ -69,11 +69,22 @@ export interface Collection<T extends { readonly id: string }> {
 	/**
 	 * At most `limit` matching records, newest first (`seq` descending), starting strictly older than `beforeSeq` when
 	 * given, so callers can stream or page large kinds without reading every row into memory.
+	 *
+	 * `where` (and `anyOf`) name the indexed fields the store seeks by; `filter` names extra equality filters applied in
+	 * SQL after the seek so they never displace the index or hide `since`. With `since`, the store stops scanning once
+	 * records ordered by `seq` descending fall below `since.at` on `since.field`. `seqs` matches `items` index-for-index
+	 * so a caller stopping mid-batch can resume from that exact record.
 	 */
 	listNewest(
 		where: Partial<T> | undefined,
-		options: { readonly limit: number; readonly beforeSeq?: number },
-	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
+		options: {
+			readonly limit: number;
+			readonly beforeSeq?: number;
+			readonly anyOf?: AnyOf<T>;
+			readonly filter?: Partial<T>;
+			readonly since?: { readonly field: keyof T & string; readonly at: number };
+		},
+	): Promise<{ readonly items: T[]; readonly seqs: readonly number[]; readonly nextBeforeSeq?: number }>;
 }
 
 /** For a list, the values a field may have: a record with any one of them. An empty list matches nothing. */
@@ -1477,6 +1488,14 @@ export interface NewestCursor {
 	readonly seq: number;
 }
 
+/** One newest-first batch keyed by `NewestCursor`, with each item's cursor and where the next batch starts. */
+export interface NewestPage<T> {
+	readonly items: T[];
+	/** Each returned item's cursor, matching `items` index-for-index. */
+	readonly cursors: readonly NewestCursor[];
+	readonly next?: NewestCursor;
+}
+
 /**
  * Fast-path egress log writes on SQL stores: batch-inserts and trims in SQL without loading the sandbox's whole log
  * into memory on every host report, deletes one sandbox's log in one statement, and prunes expired egress of deleted
@@ -1679,17 +1698,16 @@ export interface ComputeStore {
 	listSnapshotsPage(
 		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
 		options: { readonly limit: number; readonly after?: NewestCursor },
-	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: NewestCursor }>;
+	): Promise<NewestPage<StoredSnapshot>>;
 	/**
-	 * One page of `webhookId`'s deliveries with `createdAt >= since`, newest first (`createdAt` descending, then `seq`
-	 * ascending to match `newestFirst`), skipping `offset` and returning at most `limit` deliveries plus whether more
-	 * follow.
+	 * Up to `limit` deliveries of `webhookId` with `createdAt >= since`, newest first (`createdAt` descending, then `seq`
+	 * ascending to match `newestFirst`), strictly past `after` when given.
 	 */
 	listDeliveriesPage(
 		webhookId: string,
 		since: number,
-		options: { readonly offset: number; readonly limit: number },
-	): Promise<{ readonly items: StoredDelivery[]; readonly hasMore: boolean }>;
+		options: { readonly limit: number; readonly after?: NewestCursor },
+	): Promise<NewestPage<StoredDelivery>>;
 	/**
 	 * Deletes up to `limit` idempotency records whose ID starts with `prefix` directly in the database without loading
 	 * the deployment's idempotency records into memory; answers how many rows were removed.
@@ -2089,16 +2107,33 @@ function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => 
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
-			const matched = entries()
-				.filter(
-					({ seq, record }) => (options.beforeSeq === undefined || seq < options.beforeSeq) && matches(record, where),
-				)
-				.reverse()
-				.slice(0, limit);
-			const last = matched.at(-1);
+			const items: T[] = [];
+			const seqs: number[] = [];
+			const ordered = entries();
+			let hitSince = false;
+			for (let index = ordered.length - 1; index >= 0; index--) {
+				const entry = ordered[index];
+				if (entry === undefined) continue;
+				const { seq, record } = entry;
+				if (options.beforeSeq !== undefined && seq >= options.beforeSeq) continue;
+				if (!matches(record, where, options.anyOf)) continue;
+				if (options.since !== undefined) {
+					const value = (record as { readonly [key: string]: unknown })[options.since.field];
+					if (typeof value === "number" && value < options.since.at) {
+						hitSince = true;
+						break;
+					}
+				}
+				if (!matches(record, options.filter)) continue;
+				items.push(structuredClone(record));
+				seqs.push(seq);
+				if (items.length === limit) break;
+			}
+			const lastSeq = seqs.at(-1);
 			return {
-				items: matched.map(({ record }) => structuredClone(record)),
-				...(matched.length === limit && last !== undefined ? { nextBeforeSeq: last.seq } : {}),
+				items,
+				seqs,
+				...(!hitSince && items.length === limit && lastSeq !== undefined ? { nextBeforeSeq: lastSeq } : {}),
 			};
 		},
 	};
@@ -2616,21 +2651,31 @@ export function createMemoryStore(): ComputeStore {
 			const last = sorted.at(-1);
 			return {
 				items: sorted.map(({ record }) => structuredClone(record)),
+				cursors: sorted.map(({ seq, record }): NewestCursor => ({ at: record.createdAt, seq })),
 				...(sorted.length === take && last !== undefined
 					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
 					: {}),
 			};
 		},
-		async listDeliveriesPage(webhookId, since, { offset, limit }) {
+		async listDeliveriesPage(webhookId, since, { limit, after }) {
 			const take = Math.max(1, limit);
-			const skip = Math.max(0, offset);
 			const sorted = deliveries
 				.entries()
-				.filter(({ record }) => record.webhookId === webhookId && record.createdAt >= since)
-				.sort((a, b) => b.record.createdAt - a.record.createdAt || a.seq - b.seq);
+				.filter(
+					({ seq, record }) =>
+						record.webhookId === webhookId &&
+						record.createdAt >= since &&
+						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq > after.seq)),
+				)
+				.sort((a, b) => b.record.createdAt - a.record.createdAt || a.seq - b.seq)
+				.slice(0, take);
+			const last = sorted.at(-1);
 			return {
-				items: sorted.slice(skip, skip + take).map(({ record }) => structuredClone(record)),
-				hasMore: skip + take < sorted.length,
+				items: sorted.map(({ record }) => structuredClone(record)),
+				cursors: sorted.map(({ seq, record }): NewestCursor => ({ at: record.createdAt, seq })),
+				...(sorted.length === take && last !== undefined
+					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
+					: {}),
 			};
 		},
 		async deleteIdempotencyByPrefix(prefix, limit) {

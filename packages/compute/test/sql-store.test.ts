@@ -268,10 +268,66 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		await items.put({ ...item("i0", "a", true, 99) });
 		const page1 = await items.listNewest({ group: "a" }, { limit: 2 });
 		expect(ids(page1.items)).toEqual(["i4", "i2"]);
-		expect(page1.nextBeforeSeq).toBeDefined();
+		expect(page1.seqs).toHaveLength(2);
+		expect(page1.nextBeforeSeq).toBe(page1.seqs[1]);
+		// Mid-batch resume from seqs[0] yields i2 next without repeating i4.
+		const fromFirst = await items.listNewest({ group: "a" }, { limit: 2, beforeSeq: page1.seqs[0] });
+		expect(ids(fromFirst.items)).toEqual(["i2", "i0"]);
 		const page2 = await items.listNewest({ group: "a" }, { limit: 2, beforeSeq: page1.nextBeforeSeq });
 		expect(ids(page2.items)).toEqual(["i0"]);
 		expect(page2.nextBeforeSeq).toBeUndefined();
+	});
+
+	it("supports anyOf, SQL filter, and since cutoffs identically across memory and SQL listNewest", async () => {
+		const { store } = await open();
+		for (let i = 0; i < 10; i++) {
+			await store.events.put({
+				id: `evt_${i}`,
+				type: i % 3 === 0 ? "sandbox.oom_kill" : "sandbox.running",
+				accountId: "acc_a",
+				sandboxId: i % 2 === 0 ? "sbx_even" : "sbx_odd",
+				createdAt: 1_000 + i * 100,
+				data: {},
+			});
+		}
+		// Plain since cutoff (stops once createdAt < 1500).
+		const recent = await store.events.listNewest(
+			{ accountId: "acc_a" },
+			{ limit: 20, since: { field: "createdAt", at: 1_500 } },
+		);
+		expect(ids(recent.items)).toEqual(["evt_9", "evt_8", "evt_7", "evt_6", "evt_5"]);
+		expect(recent.nextBeforeSeq).toBeUndefined();
+
+		// Filter + since cutoff (uses bounded window CTE on SQL, stops at since).
+		const rareRecent = await store.events.listNewest(
+			{ accountId: "acc_a" },
+			{ limit: 20, filter: { type: "sandbox.oom_kill" }, since: { field: "createdAt", at: 1_500 } },
+		);
+		expect(ids(rareRecent.items)).toEqual(["evt_9", "evt_6"]);
+		expect(rareRecent.nextBeforeSeq).toBeUndefined();
+
+		// Multi-value anyOf + filter + pagination via beforeSeq.
+		const multi1 = await store.events.listNewest(
+			{ accountId: "acc_a" },
+			{ limit: 2, anyOf: { type: ["sandbox.oom_kill", "sandbox.running"] }, filter: { sandboxId: "sbx_even" } },
+		);
+		expect(ids(multi1.items)).toEqual(["evt_8", "evt_6"]);
+		expect(multi1.nextBeforeSeq).toBeDefined();
+		const multi2 = await store.events.listNewest(
+			{ accountId: "acc_a" },
+			{
+				limit: 5,
+				beforeSeq: multi1.nextBeforeSeq,
+				anyOf: { type: ["sandbox.oom_kill", "sandbox.running"] },
+				filter: { sandboxId: "sbx_even" },
+			},
+		);
+		expect(ids(multi2.items)).toEqual(["evt_4", "evt_2", "evt_0"]);
+		expect(multi2.nextBeforeSeq).toBeUndefined();
+		expect(await store.events.listNewest({ accountId: "acc_a" }, { limit: 5, anyOf: { type: [] } })).toEqual({
+			items: [],
+			seqs: [],
+		});
 	});
 
 	it("projects sweep summaries, snapshot uses and sandbox runs identically across stores", async () => {
@@ -462,12 +518,13 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 				history: [],
 			});
 		}
-		const d1 = await store.listDeliveriesPage("whk_1", 3100, { offset: 0, limit: 2 });
+		const d1 = await store.listDeliveriesPage("whk_1", 3100, { limit: 2 });
 		expect(ids(d1.items)).toEqual(["dlv_3", "dlv_2"]);
-		expect(d1.hasMore).toBe(true);
-		const d2 = await store.listDeliveriesPage("whk_1", 3100, { offset: 2, limit: 2 });
+		expect(d1.cursors).toHaveLength(2);
+		expect(d1.next).toBeDefined();
+		const d2 = await store.listDeliveriesPage("whk_1", 3100, { limit: 2, after: d1.next });
 		expect(ids(d2.items)).toEqual(["dlv_1"]);
-		expect(d2.hasMore).toBe(false);
+		expect(d2.next).toBeUndefined();
 	});
 
 	it("handles webhook delivery scheduling, atomic completion, pruning and egress writes identically", async () => {
@@ -889,10 +946,7 @@ for (const kind of testDatabaseKinds()) {
 					"listSnapshotsPage",
 					() => store.listSnapshotsPage?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve(),
 				],
-				[
-					"listDeliveriesPage",
-					() => store.listDeliveriesPage?.("whk_1", 0, { offset: 0, limit: 10 }) ?? Promise.resolve(),
-				],
+				["listDeliveriesPage", () => store.listDeliveriesPage?.("whk_1", 0, { limit: 10 }) ?? Promise.resolve()],
 				["listDueDeliveries", () => store.listDueDeliveries?.(100, 10) ?? Promise.resolve()],
 				["pruneOldest", () => store.expiry?.pruneOldest("deliveries", 0, 100) ?? Promise.resolve()],
 				["deleteCommandsForSandbox", () => store.deleteCommandsForSandbox?.("sbx_1", 10) ?? Promise.resolve()],

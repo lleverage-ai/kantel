@@ -7,12 +7,13 @@ import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import type { Idempotency } from "./idempotency.ts";
 import { type LiveFeed, type WatchVerdict, watchResponse } from "./live.ts";
 import type { Outbound } from "./outbound.ts";
+import { collectPage, encodeNewestCursor, encodeSeqCursor, parseNewestCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, StoredEvent, StoredSandbox, StoredTelemetry, StoredWebhook } from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter } from "./telemetry.ts";
-import { DAY_MS, notFound, parsePage, randomId, unique } from "./util.ts";
+import { DAY_MS, notFound, randomId, unique } from "./util.ts";
 import { deliveryView, newWebhookSecret, type WebhookDispatcher } from "./webhooks.ts";
 
 type EventType = computeSchema.EventType;
@@ -130,46 +131,57 @@ export function createEvents(options: EventsOptions): Events {
 		listEvents: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
-			const { offset, size } = parsePage(query.limit, query.cursor);
+			const { size, beforeSeq, offset } = parseSeqCursor(query.limit, query.cursor);
 			// A sandbox's events are seen only by who may see the sandbox (a private one, a limited key's list); one whose
-			// sandbox is gone stays with the account's admins and unlimited keys.
+			// sandbox is gone stays with the account's admins and unlimited keys. Read each batch's sandboxes in one query.
 			const seen = new Map<string, boolean>();
-			const canSeeEvent = async (event: StoredEvent): Promise<boolean> => {
-				if (event.sandboxId === undefined) return true;
-				let visible = seen.get(event.sandboxId);
-				if (visible === undefined) {
-					const sandbox = await store.sandboxes.get(event.sandboxId);
-					const limited = principal.kind === "key" && principal.limits.sandboxIds !== undefined;
-					visible =
-						sandbox === undefined
-							? !limited && (role === "owner" || role === "admin")
-							: await canSee(principal, sandbox, role);
-					seen.set(event.sandboxId, visible);
-				}
-				return visible;
+			const limited = principal.kind === "key" && principal.limits.sandboxIds !== undefined;
+			const resolveVisibility = async (sandboxIds: readonly string[]): Promise<void> => {
+				const unseen = unique(sandboxIds.filter((id) => !seen.has(id)));
+				if (unseen.length === 0) return;
+				const byId = new Map((await store.sandboxesRead(unseen)).map((sandbox) => [sandbox.id, sandbox]));
+				await Promise.all(
+					unseen.map(async (id) => {
+						const sandbox = byId.get(id);
+						const visible =
+							sandbox === undefined
+								? !limited && (role === "owner" || role === "admin")
+								: await canSee(principal, sandbox, role);
+						seen.set(id, visible);
+					}),
+				);
 			};
-			const need = offset + size + 1;
-			const where = query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : { accountId: account.id };
-			const visible: StoredEvent[] = [];
-			let beforeSeq: number | undefined;
-			while (visible.length < need) {
-				const batch = await store.events.listNewest(where, { limit: Math.max(200, size + 1), beforeSeq });
-				for (const event of batch.items) {
-					if (event.accountId !== account.id) continue;
-					if (query.sandboxId !== undefined && event.sandboxId !== query.sandboxId) continue;
-					if (query.type !== undefined && event.type !== query.type) continue;
-					if (query.since !== undefined && event.createdAt < query.since) continue;
-					if (await canSeeEvent(event)) {
-						visible.push(event);
-						if (visible.length >= need) break;
-					}
-				}
-				if (batch.nextBeforeSeq === undefined) break;
-				beforeSeq = batch.nextBeforeSeq;
+			if (query.sandboxId !== undefined) {
+				await resolveVisibility([query.sandboxId]);
+				if (seen.get(query.sandboxId) !== true) return { items: [] };
 			}
-			const items = visible.slice(offset, offset + size);
-			const next = offset + size;
-			return next < visible.length ? { items, nextCursor: btoa(String(next)) } : { items };
+			const where = query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : { accountId: account.id };
+			const filter = query.type !== undefined ? { type: query.type } : undefined;
+			const since = query.since !== undefined ? { field: "createdAt" as const, at: query.since } : undefined;
+			const matchesQuery = (event: StoredEvent) =>
+				event.accountId === account.id &&
+				(query.sandboxId === undefined || event.sandboxId === query.sandboxId) &&
+				(query.type === undefined || event.type === query.type) &&
+				(query.since === undefined || event.createdAt >= query.since);
+			return collectPage({
+				size,
+				start: beforeSeq,
+				offset,
+				encode: encodeSeqCursor,
+				fetch: async (limit, cursor) => {
+					const batch = await store.events.listNewest(where, { limit, beforeSeq: cursor, filter, since });
+					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
+				},
+				filterBatch: async (items) => {
+					const ids = items.flatMap((event) =>
+						matchesQuery(event) && event.sandboxId !== undefined ? [event.sandboxId] : [],
+					);
+					await resolveVisibility(ids);
+					return items.map(
+						(event) => matchesQuery(event) && (event.sandboxId === undefined || seen.get(event.sandboxId) === true),
+					);
+				},
+			});
 		},
 
 		watchEvents: async (principal, { query }, request) => {
@@ -287,11 +299,17 @@ export function createEvents(options: EventsOptions): Events {
 		listWebhookDeliveries: async (principal, { params, query }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
 			const since = now() - 30 * DAY_MS;
-			const { offset, size } = parsePage(query.limit, query.cursor);
-			const page = await store.listDeliveriesPage(webhook.id, since, { offset, limit: size });
+			const { size, after, offset } = parseNewestCursor(query.limit, query.cursor);
+			const page = await collectPage({
+				size,
+				start: after,
+				offset,
+				encode: encodeNewestCursor,
+				fetch: (limit, cursor) => store.listDeliveriesPage(webhook.id, since, { limit, after: cursor }),
+			});
 			return {
 				items: page.items.map(deliveryView),
-				...(page.hasMore ? { nextCursor: btoa(String(offset + size)) } : {}),
+				...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
 			};
 		},
 
