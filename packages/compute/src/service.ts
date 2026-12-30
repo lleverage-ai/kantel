@@ -10612,8 +10612,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 	};
 
-	const ownerCount = async (accountId: string) => (await store.members.list({ accountId, role: "owner" })).length;
-
 	// Device sign-ins.
 
 	const deviceLoginView = (login: StoredDeviceLogin): computeSchema.DeviceLoginRequest => ({
@@ -10844,16 +10842,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// The checks, before anything changes: a refusal leaves everything as it was. Once the deletion is recorded, it is
 			// carried on to the end (`carryOnDeletion`), and the person can't sign in to change anything meanwhile.
 			if ((await store.deletions.get(person.userId)) === undefined) {
-				for (const member of await store.members.list({ userId: person.userId })) {
-					if (member.role !== "owner" || member.accountId === personal) continue;
-					if ((await ownerCount(member.accountId)) > 1) continue;
-					const organisation = await store.accounts.get(member.accountId);
-					if (organisation === undefined) continue;
-					throw new KantelError(
-						"conflict",
-						`You're the last owner of ${organisation.name}: make someone else an owner, or delete it, first`,
-					);
-				}
 				// Bundles too: deleting one (`deleteBundle`) removes its bytes from the deployment's store, which only it checks.
 				if (
 					(await undeleted({ accountId: personal })).length > 0 ||
@@ -10865,7 +10853,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// A wake first, covering the first pass's lease: should it be cut off, the deletion is carried on with no
 				// request needed. One that can't be arranged refuses the deletion before anything changes.
 				await wake(now() + DELETION_LEASE_MS);
-				await store.deletions.insert({
+				// Recorded only if every organisation they own keeps an owner, checked as it is written: from here they don't
+				// count as one (`OwnerWrites`), so the others can't leave on the strength of them.
+				const refused = await store.ownerWrites.recordDeletion({
 					id: person.userId,
 					stage: "running",
 					personalAccountId: personal,
@@ -10875,6 +10865,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					dueAt: now(),
 					attempts: 0,
 				});
+				if (refused !== undefined) {
+					const organisation = await store.accounts.get(refused.lastOwnerOf);
+					throw new KantelError(
+						"conflict",
+						`You're the last owner of ${organisation?.name ?? "an organisation"}: make someone else an owner, or delete it, first`,
+					);
+				}
 			}
 			// Its first pass now; should it fail, the sweep carries it on.
 			await carryOnDeletion(person.userId).catch(() => undefined);
@@ -11024,15 +11021,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireOrganisation(acting);
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			if ((body.role === "owner" || target.role === "owner") && acting.role !== "owner") {
-				throw new KantelError("forbidden", "Only an owner makes or unmakes an owner");
+			// The membership as it is now, never one an account deletion (or a removal) took away meanwhile put back, and
+			// never the last owner's.
+			const changed = await store.ownerWrites.update(target.id, (current) =>
+				(body.role === "owner" || current.role === "owner") && acting.role !== "owner"
+					? undefined
+					: { ...current, role: body.role },
+			);
+			if ("kept" in changed) {
+				if (changed.kept === "refused") throw new KantelError("forbidden", "Only an owner makes or unmakes an owner");
+				if (changed.kept === "last_owner") throw new KantelError("conflict", "The last owner stays an owner");
+				throw notFound("member");
 			}
-			if (target.role === "owner" && body.role !== "owner" && (await ownerCount(params.accountId)) <= 1) {
-				throw new KantelError("conflict", "The last owner stays an owner");
-			}
-			// The membership as it is now, never one an account deletion (or a removal) took away meanwhile put back.
-			const changed = await store.members.update(target.id, (current) => ({ ...current, role: body.role }));
-			if (changed === undefined) throw notFound("member");
 			const [member] = (await membersView(params.accountId)).filter((entry) => entry.userId === params.userId);
 			if (member === undefined) throw notFound("member");
 			return member;
@@ -11051,13 +11051,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			if (!leaving && target.role === "owner" && acting.role !== "owner") {
-				throw new KantelError("forbidden", "Only an owner removes an owner");
+			const removed = await store.ownerWrites.remove(
+				target.id,
+				(current) => leaving || current.role !== "owner" || acting.role === "owner",
+			);
+			if ("kept" in removed) {
+				if (removed.kept === "refused") throw new KantelError("forbidden", "Only an owner removes an owner");
+				if (removed.kept === "last_owner") throw new KantelError("conflict", "The last owner can't leave");
+				throw notFound("member");
 			}
-			if (target.role === "owner" && (await ownerCount(params.accountId)) <= 1) {
-				throw new KantelError("conflict", "The last owner can't leave");
-			}
-			await store.members.delete(target.id);
 			// Their keys in the organisation stop working, first: nothing below keeps them working.
 			for (const key of await store.apiKeys.list({ accountId: params.accountId, ownerUserId: params.userId })) {
 				if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
