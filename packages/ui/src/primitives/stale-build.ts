@@ -6,6 +6,10 @@
 //
 // Reloading the page fixes both: it loads the new build, or goes through sign-in. `reloadForNewBuild` does it once;
 // if the page fails the same way straight after, it leaves the error on screen rather than reloading in a loop.
+//
+// Purely speculative preloads (hover, focus, touch, idle) must NEVER reload a healthy page and discard unsaved edits.
+// `trackSpeculativeLoad` and `trackDemandedLoad` distinguish the two so `handleVitePreloadError` only reloads when a
+// user-demanded load (or an uninstrumented import) fails.
 
 /** Whether an error is a failed load of the page's own code, not a fault in that code. */
 export function isChunkLoadError(error: unknown): boolean {
@@ -26,6 +30,39 @@ const CHUNK_LOAD_FAILURES: readonly RegExp[] = [
 export const STALE_BUILD_RELOAD_KEY = "kantel.stale-build-reload";
 /** A failure within this long of the last reload doesn't reload again. */
 export const STALE_BUILD_RELOAD_WINDOW_MS = 60_000;
+
+let activeSpeculativeLoads = 0;
+let activeDemandedLoads = 0;
+
+/** Marks a speculative preload (hover, focus, touch, idle) as in flight so its failure never triggers a page reload. */
+export function trackSpeculativeLoad<T>(promise: Promise<T>): Promise<T> {
+	activeSpeculativeLoads += 1;
+	return promise.finally(() => {
+		activeSpeculativeLoads = Math.max(0, activeSpeculativeLoads - 1);
+	});
+}
+
+/** Marks a user-demanded load (committed navigation, opened dialog, boot) as in flight so stale-build reload applies. */
+export function trackDemandedLoad<T>(promise: Promise<T>): Promise<T> {
+	activeDemandedLoads += 1;
+	return promise.finally(() => {
+		activeDemandedLoads = Math.max(0, activeDemandedLoads - 1);
+	});
+}
+
+/**
+ * True when a `vite:preloadError` event should trigger `reloadForNewBuild`. Suppresses automatic reloads when only
+ * speculative background preloads are in flight (preserving unsaved edits on the active page).
+ */
+export function shouldReloadOnPreloadError(): boolean {
+	return activeDemandedLoads > 0 || activeSpeculativeLoads === 0;
+}
+
+/** Handles Vite's `vite:preloadError` event: reloads only when a demanded (or uninstrumented) import failed. */
+export function handleVitePreloadError(options?: ReloadForNewBuildOptions): boolean {
+	if (!shouldReloadOnPreloadError()) return false;
+	return reloadForNewBuild(options);
+}
 
 export interface ReloadForNewBuildOptions {
 	readonly storage?: Pick<Storage, "getItem" | "setItem"> | undefined;

@@ -1,5 +1,14 @@
 import type { ThemePreference } from "@kantel/contracts";
-import { Button, ComputeConsole, type ComputeSource, type HostingMode, Notice } from "@kantel/ui";
+import {
+	Button,
+	ComputeConsole,
+	type ComputeSource,
+	type HostingMode,
+	isChunkLoadError,
+	Notice,
+	reloadForNewBuild,
+	trackDemandedLoad,
+} from "@kantel/ui";
 import { useEffect, useState } from "react";
 import { navigate, searchWithout, useHash, usePathname, useSearch } from "../app/router.ts";
 import { NARROW_QUERY, useMedia } from "../app/use-media.ts";
@@ -92,11 +101,14 @@ function namedFor(
 type Sourced =
 	| { readonly source: ComputeSource; readonly sample: boolean }
 	/** The gateway serves compute, but not to this person (403): say so, never the sample data in its place. */
-	| { readonly refused: string };
+	| { readonly refused: string }
+	/** Loading the source code chunk itself failed (e.g. stale build or offline): show a recoverable error. */
+	| { readonly failed: string };
 
 /**
  * The compute API when this gateway serves it and the tab wants it, else the sample data. A refusal is not "not
  * served": someone signed in who may not use compute here sees why, rather than a demo that looks like theirs.
+ * A failed code chunk import is also never treated as an absent compute API.
  */
 async function sourceFor(
 	hosting: HostingMode,
@@ -105,19 +117,40 @@ async function sourceFor(
 ): Promise<Sourced> {
 	const wantsSample = hosting === "hosted" || new URLSearchParams(location.search).get("data") === "sample";
 	if (api !== undefined && !wantsSample) {
-		const { apiCompute, KantelApiError } = await import("./api-source.ts");
+		let mod: typeof import("./api-source.ts");
 		try {
-			return { source: namedFor(await apiCompute({ ...api, hosting }), signedInAs), sample: false };
+			mod = await trackDemandedLoad(import("./api-source.ts"));
 		} catch (error) {
-			if (error instanceof KantelApiError && error.status === 403) return { refused: error.message };
+			if (isChunkLoadError(error)) reloadForNewBuild();
+			return {
+				failed:
+					error instanceof Error && error.message !== ""
+						? error.message
+						: "Couldn't load the console. Try again in a moment.",
+			};
+		}
+		try {
+			return { source: namedFor(await mod.apiCompute({ ...api, hosting }), signedInAs), sample: false };
+		} catch (error) {
+			if (error instanceof mod.KantelApiError && error.status === 403) return { refused: error.message };
 			console.info("kantel: the compute API isn't served here, so the console shows sample data:", error);
 		}
 	}
 	// `?data=empty`: the sample data with no sandboxes, snapshots, keys, webhooks or hosts, for the empty states.
 	// Loaded on demand so the sample fixtures never ship in the production first load.
 	const empty = new URLSearchParams(location.search).get("data") === "empty";
-	const { createComputeFixtures } = await import("@kantel/ui/compute/fixtures");
-	return { source: namedFor(createComputeFixtures({ hosting, now: Date.now(), empty }), signedInAs), sample: true };
+	try {
+		const { createComputeFixtures } = await trackDemandedLoad(import("@kantel/ui/compute/fixtures"));
+		return { source: namedFor(createComputeFixtures({ hosting, now: Date.now(), empty }), signedInAs), sample: true };
+	} catch (error) {
+		if (isChunkLoadError(error)) reloadForNewBuild();
+		return {
+			failed:
+				error instanceof Error && error.message !== ""
+					? error.message
+					: "Couldn't load the console. Try again in a moment.",
+		};
+	}
 }
 
 export function ComputeApp({
@@ -156,24 +189,62 @@ export function ComputeApp({
 	};
 	// One source for the tab's life: what a person does on one page (a new sandbox, a revoked key) shows on the next.
 	const [sourced, setSourced] = useState<Sourced>();
+	const [attempt, setAttempt] = useState(0);
 	// What a new tab (a screen's page) needs to show the same, read when the tab opened.
 	const [tabQuery] = useState(() => tabQueryOf(location.search, safeSession()));
-	// biome-ignore lint/correctness/useExhaustiveDependencies: chosen once; who is signed in doesn't change under it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: chosen once per retry; who is signed in doesn't change under it.
 	useEffect(() => {
 		let live = true;
 		const api =
 			headers === undefined
 				? undefined
 				: { headers, ...(onUnauthenticated === undefined ? {} : { onUnauthenticated }) };
-		void sourceFor(hostingMode(), signedInAs, api).then((chosen) => {
-			if (live) setSourced(chosen);
-		});
+		void sourceFor(hostingMode(), signedInAs, api).then(
+			(chosen) => {
+				if (live) setSourced(chosen);
+			},
+			(error: unknown) => {
+				if (isChunkLoadError(error)) reloadForNewBuild();
+				if (live) {
+					setSourced({
+						failed:
+							error instanceof Error && error.message !== ""
+								? error.message
+								: "Couldn't load the console. Try again in a moment.",
+					});
+				}
+			},
+		);
 		return () => {
 			live = false;
 		};
-	}, []);
+	}, [attempt]);
 	// The app's ground while the console asks the gateway, which takes one call: no spinner, and not the session shell.
 	if (sourced === undefined) return <div className="kt-app h-dvh" aria-busy="true" />;
+	if ("failed" in sourced) {
+		return (
+			<div className="kt-app flex h-dvh items-center justify-center p-6">
+				<div className="flex w-full max-w-md flex-col gap-3">
+					<Notice
+						level="error"
+						action={
+							<Button
+								size="sm"
+								onClick={() => {
+									setSourced(undefined);
+									setAttempt((count) => count + 1);
+								}}
+							>
+								Try again
+							</Button>
+						}
+					>
+						Kantel can't open the console right now. {sourced.failed}
+					</Notice>
+				</div>
+			</div>
+		);
+	}
 	if ("refused" in sourced) {
 		return (
 			<div className="kt-app flex h-dvh items-center justify-center p-6">

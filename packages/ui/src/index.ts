@@ -184,11 +184,15 @@ export { onStep, SliderField, type SliderFieldProps, sliderPercent } from "./pri
 export { Kbd, Skeleton, Spinner } from "./primitives/spinner.tsx";
 export { SplitButton, type SplitButtonProps } from "./primitives/split-button.tsx";
 export {
+	handleVitePreloadError,
 	isChunkLoadError,
 	type ReloadForNewBuildOptions,
 	reloadForNewBuild,
 	STALE_BUILD_RELOAD_KEY,
 	STALE_BUILD_RELOAD_WINDOW_MS,
+	shouldReloadOnPreloadError,
+	trackDemandedLoad,
+	trackSpeculativeLoad,
 } from "./primitives/stale-build.ts";
 export { Badge, type BadgeTone, StatusDot, StatusLabel } from "./primitives/status.tsx";
 export {

@@ -53,11 +53,18 @@ export interface BundleReport {
 
 const formatKb = (bytes: number): string => `${(bytes / 1024).toFixed(2)} kB`;
 
-/** Extracts static ES `import ... from "./chunk.js"` and `import "./chunk.js"` targets from a built chunk. */
-function staticImportTargets(code: string): string[] {
+/**
+ * Extracts static ES import targets from a built chunk, regardless of minification whitespace
+ * (`import "./a.js"`, `import"./a.js"`, `import{a}from"./b.js"`, `import*as x from"./c.js"`, `import x,{y}from"./d.js"`),
+ * while ignoring dynamic `import("./lazy.js")` calls.
+ */
+export function staticImportTargets(code: string): string[] {
 	const found = new Set<string>();
-	for (const match of code.matchAll(/\bimport(?:\s+[^"']*?\s+from)?\s*["']\.\/([^"']+\.js)["']/g)) {
-		if (match[1] !== undefined) found.add(match[1]);
+	const pattern =
+		/(?:^|[;}\n\r])\s*import(?:\s*["']\.\/([^"']+\.js)["']|(?:\s+|(?=[{*]))[^"'();]+?from\s*["']\.\/([^"']+\.js)["'])/g;
+	for (const match of code.matchAll(pattern)) {
+		const target = match[1] ?? match[2];
+		if (target !== undefined) found.add(target);
 	}
 	return [...found];
 }

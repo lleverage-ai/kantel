@@ -13,10 +13,9 @@
 // stories bind it to fixtures.
 
 import {
-	lazy,
+	type ComponentType,
 	type MouseEvent,
 	type ReactNode,
-	Suspense,
 	useCallback,
 	useEffect,
 	useId,
@@ -37,6 +36,12 @@ import { SideScroll } from "../primitives/side-scroll.tsx";
 import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
+import {
+	isChunkLoadError,
+	reloadForNewBuild,
+	trackDemandedLoad,
+	trackSpeculativeLoad,
+} from "../primitives/stale-build.ts";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { HelpHint, Tooltip } from "../primitives/tooltip.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
@@ -113,8 +118,98 @@ import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-s
 import { buildPollMs, resourcesText, TEMPLATE_POLL_MS, templatePickHint } from "./template-summary.ts";
 import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
 
-const loadMetricsDialog = () => import("./usage-metrics.tsx").then((m) => ({ default: m.SandboxMetricsDialog }));
-const LazySandboxMetricsDialog = /* @__PURE__ */ lazy(loadMetricsDialog);
+type SandboxMetricsDialogComponent = ComponentType<{
+	readonly sandbox: Sandbox;
+	readonly source: SandboxesSource;
+	readonly onClose: () => void;
+}>;
+
+let cachedMetricsDialog: SandboxMetricsDialogComponent | undefined;
+let pendingMetricsDialog: Promise<SandboxMetricsDialogComponent> | undefined;
+
+function fetchMetricsDialog(): Promise<SandboxMetricsDialogComponent> {
+	if (cachedMetricsDialog !== undefined) return Promise.resolve(cachedMetricsDialog);
+	if (pendingMetricsDialog !== undefined) return pendingMetricsDialog;
+	const promise = import("./usage-metrics.tsx").then(
+		(mod) => {
+			cachedMetricsDialog = mod.SandboxMetricsDialog;
+			pendingMetricsDialog = undefined;
+			return mod.SandboxMetricsDialog;
+		},
+		(error: unknown) => {
+			pendingMetricsDialog = undefined;
+			throw error;
+		},
+	);
+	pendingMetricsDialog = promise;
+	return promise;
+}
+
+const preloadMetricsDialog = () => {
+	if (cachedMetricsDialog !== undefined) return;
+	if (pendingMetricsDialog !== undefined) return;
+	void trackSpeculativeLoad(fetchMetricsDialog()).catch(() => undefined);
+};
+
+function MetricsDialogHost({
+	sandbox,
+	source,
+	onClose,
+}: {
+	readonly sandbox: Sandbox;
+	readonly source: SandboxesSource;
+	readonly onClose: () => void;
+}) {
+	const [DialogComponent, setDialogComponent] = useState<SandboxMetricsDialogComponent | undefined>(
+		() => cachedMetricsDialog,
+	);
+	const [error, setError] = useState<unknown>();
+	const [attempt, setAttempt] = useState(0);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally initiates a fresh import on retry.
+	useEffect(() => {
+		if (cachedMetricsDialog !== undefined) {
+			setDialogComponent(() => cachedMetricsDialog);
+			setError(undefined);
+			return;
+		}
+		let live = true;
+		setError(undefined);
+		void trackDemandedLoad(fetchMetricsDialog()).then(
+			(loaded) => {
+				if (live) setDialogComponent(() => loaded);
+			},
+			(caught: unknown) => {
+				if (isChunkLoadError(caught)) reloadForNewBuild();
+				if (live) setError(caught);
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [attempt]);
+
+	if (DialogComponent !== undefined) {
+		return <DialogComponent sandbox={sandbox} source={source} onClose={onClose} />;
+	}
+	if (error !== undefined) {
+		return (
+			<Dialog open title={sandbox.name} onClose={onClose} width="card">
+				<Notice
+					level="error"
+					action={
+						<Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
+							Try again
+						</Button>
+					}
+				>
+					{messageOf(error, "Couldn't open metrics. Try again in a moment.")}
+				</Notice>
+			</Dialog>
+		);
+	}
+	return null;
+}
 
 export { sandboxesShown } from "./sandbox-filters.ts";
 export { showsCpu };
@@ -479,9 +574,7 @@ export function SandboxesPage({
 				onCreate={(input) => void create(input)}
 			/>
 			{metricsBox === undefined ? null : (
-				<Suspense fallback={null}>
-					<LazySandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
-				</Suspense>
+				<MetricsDialogHost sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
 			)}
 		</div>
 	);
@@ -1230,9 +1323,7 @@ function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 			fallback={live.status === "off" ? sandbox.usage : []}
 			loading={live.status === "loading"}
 			running={running}
-			{...(onMetrics === undefined
-				? {}
-				: { onOpen: () => onMetrics(sandbox.id), onIntent: () => void loadMetricsDialog().catch(() => undefined) })}
+			{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
 		/>
 	);
 }

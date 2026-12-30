@@ -2,6 +2,7 @@
 // pulls only the shell and the Sandboxes list. Preloaded on link hover, keyboard focus, touch start, and when the
 // browser is idle after first paint, while keeping the current page on screen until the next one is ready.
 
+import { trackDemandedLoad, trackSpeculativeLoad } from "../primitives/stale-build.ts";
 import type { ComputePage, ComputeRoute } from "./compute-console.tsx";
 
 export type ChunkModules = {
@@ -64,10 +65,10 @@ export function chunkKeyForRoute(page: ComputePage, route: ComputeRoute): Comput
 export interface ChunkRegistry {
 	/** Synchronously returns a loaded chunk's exports, or undefined if not yet loaded. */
 	get<K extends ComputeChunkKey>(key: K): ChunkModules[K] | undefined;
-	/** Loads a chunk once and caches its exports; clears the in-flight entry on failure so retries try again. */
+	/** Loads a chunk for a committed navigation and caches its exports; clears the in-flight entry on failure. */
 	load<K extends ComputeChunkKey>(key: K): Promise<ChunkModules[K]>;
-	/** Starts loading a chunk speculatively without producing an unhandled rejection. */
-	preload(key: ComputeChunkKey): void;
+	/** Starts loading a chunk speculatively without reloading on failure or producing an unhandled rejection. */
+	preload(key: ComputeChunkKey): Promise<void>;
 }
 
 /** Creates an isolated chunk cache around `loaders` (exported for tests). */
@@ -75,7 +76,7 @@ export function createChunkRegistry(loaders: ChunkLoaders = DEFAULT_LOADERS): Ch
 	const loaded = new Map<ComputeChunkKey, unknown>();
 	const pending = new Map<ComputeChunkKey, Promise<unknown>>();
 
-	const load = <K extends ComputeChunkKey>(key: K): Promise<ChunkModules[K]> => {
+	const fetchChunk = <K extends ComputeChunkKey>(key: K): Promise<ChunkModules[K]> => {
 		const cached = loaded.get(key);
 		if (cached !== undefined) return Promise.resolve(cached as ChunkModules[K]);
 		const existing = pending.get(key);
@@ -97,10 +98,24 @@ export function createChunkRegistry(loaders: ChunkLoaders = DEFAULT_LOADERS): Ch
 
 	return {
 		get: <K extends ComputeChunkKey>(key: K) => loaded.get(key) as ChunkModules[K] | undefined,
-		load,
+		// Wrap both fresh and joined in-flight loads as demanded so joining a pending preload still triggers
+		// stale-build recovery if that chunk fails.
+		load: <K extends ComputeChunkKey>(key: K) => {
+			if (loaded.has(key)) return Promise.resolve(loaded.get(key) as ChunkModules[K]);
+			return trackDemandedLoad(fetchChunk(key));
+		},
 		preload: (key) => {
-			if (loaded.has(key) || pending.has(key)) return;
-			void load(key).catch(() => undefined);
+			if (loaded.has(key)) return Promise.resolve();
+			const inflight = pending.get(key);
+			if (inflight !== undefined)
+				return inflight.then(
+					() => undefined,
+					() => undefined,
+				);
+			return trackSpeculativeLoad(fetchChunk(key)).then(
+				() => undefined,
+				() => undefined,
+			);
 		},
 	};
 }
@@ -159,12 +174,9 @@ export function scheduleIdlePreload(
 		index += 1;
 		const run = () => {
 			if (cancelled) return;
-			void registry
-				.load(key)
-				.catch(() => undefined)
-				.finally(() => {
-					if (!cancelled) scheduleNext();
-				});
+			void registry.preload(key).finally(() => {
+				if (!cancelled) scheduleNext();
+			});
 		};
 		if (typeof win.requestIdleCallback === "function") {
 			idleId = win.requestIdleCallback(run, { timeout: idleTimeoutMs });

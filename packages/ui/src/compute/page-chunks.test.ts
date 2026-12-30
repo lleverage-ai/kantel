@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isChunkLoadError, reloadForNewBuild } from "../primitives/stale-build.ts";
+import { handleVitePreloadError, isChunkLoadError, reloadForNewBuild } from "../primitives/stale-build.ts";
 import {
 	type ChunkLoaders,
 	type ComputeChunkKey,
@@ -128,6 +128,95 @@ describe("createChunkRegistry", () => {
 
 		const loaded = await registry.load("egress");
 		expect(loaded).toEqual({ AccountEgressPage: expect.any(Function) });
+	});
+
+	it("suppresses vite:preloadError reloads for purely speculative hover and idle preloads, but reloads for demanded loads (including joined ones)", async () => {
+		const makeReloadHarness = () => {
+			const values = new Map<string, string>();
+			const storage = {
+				getItem: (key: string) => values.get(key) ?? null,
+				setItem: (key: string, value: string) => {
+					values.set(key, value);
+				},
+			};
+			const reload = vi.fn();
+			return { storage, reload };
+		};
+
+		// 1. Speculative hover preload triggers vite:preloadError -> must NOT reload (preserves unsaved edits).
+		{
+			let rejectKeys!: (err: unknown) => void;
+			let attempt = 0;
+			const { loaders } = fakeLoaders({
+				keys: () => {
+					attempt += 1;
+					if (attempt === 1) {
+						return new Promise((_resolve, reject) => {
+							rejectKeys = reject;
+						});
+					}
+					return Promise.resolve({ ApiKeysPage: StubPage });
+				},
+			});
+			const registry = createChunkRegistry(loaders);
+			const { storage, reload } = makeReloadHarness();
+
+			const preloading = registry.preload("keys");
+			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(false);
+			expect(reload).not.toHaveBeenCalled();
+
+			rejectKeys(new TypeError("Failed to fetch dynamically imported module"));
+			await preloading;
+			// Still retryable after the speculative miss.
+			expect(await registry.load("keys")).toEqual({ ApiKeysPage: StubPage });
+		}
+
+		// 2. Idle preload triggers vite:preloadError -> must NOT reload.
+		{
+			vi.useFakeTimers();
+			let rejectWebhooks!: (err: unknown) => void;
+			const { loaders } = fakeLoaders({
+				webhooks: () =>
+					new Promise((_resolve, reject) => {
+						rejectWebhooks = reject;
+					}),
+			});
+			const registry = createChunkRegistry(loaders);
+			const { storage, reload } = makeReloadHarness();
+
+			const cancel = scheduleIdlePreload(["webhooks"], { registry, startDelayMs: 0, fallbackDelayMs: 10 });
+			await vi.advanceTimersByTimeAsync(10);
+			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(false);
+			expect(reload).not.toHaveBeenCalled();
+
+			rejectWebhooks(new TypeError("Failed to fetch dynamically imported module"));
+			await vi.advanceTimersByTimeAsync(0);
+			cancel();
+			vi.useRealTimers();
+		}
+
+		// 3. Demanded navigation joining an already-pending speculative preload -> MUST reload once.
+		{
+			let rejectHosts!: (err: unknown) => void;
+			const { loaders } = fakeLoaders({
+				hosts: () =>
+					new Promise((_resolve, reject) => {
+						rejectHosts = reject;
+					}),
+			});
+			const registry = createChunkRegistry(loaders);
+			const { storage, reload } = makeReloadHarness();
+
+			const preloading = registry.preload("hosts");
+			const demanded = registry.load("hosts").catch(() => undefined);
+			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(true);
+			// Guarded within 60s window.
+			expect(handleVitePreloadError({ storage, reload, now: () => 2_000 })).toBe(false);
+			expect(reload).toHaveBeenCalledTimes(1);
+
+			rejectHosts(new TypeError("Failed to fetch dynamically imported module"));
+			await Promise.all([preloading, demanded]);
+		}
 	});
 });
 

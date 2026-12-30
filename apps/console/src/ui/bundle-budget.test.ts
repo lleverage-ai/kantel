@@ -60,4 +60,32 @@ describe("console bundle budget check", () => {
 		expect(message).toContain("dynamic import()");
 		expect(message).toContain("bundle-budget.ts");
 	});
+
+	it("follows minified compact static imports transitively while ignoring dynamic imports", () => {
+		const payload = Array.from({ length: 400 }, (_, i) => ((i * 7919) % 97).toString(36)).join("");
+		const dir = makeDist({
+			"index.html": `<script type="module" src="/assets/index-aaa.js"></script>`,
+			"assets/index-aaa.js": `import{a as b}from"./mid-bbb.js";export const lazy=()=>import("./fixtures-eee.js");`,
+			"assets/mid-bbb.js": `import*as c from"./leaf-ccc.js";export const a=c;`,
+			"assets/leaf-ccc.js": `export const leaf="${payload}";`,
+			"assets/sandboxes-page-ddd.js": `import x,{y}from"./transitive-ggg.js";export const p=x+y;`,
+			"assets/transitive-ggg.js": `import"./languages-fff.js";export const y=1;`,
+			"assets/languages-fff.js": `export const hljs=1;`,
+			"assets/fixtures-eee.js": `export const fixtures=1;`,
+		});
+		const report = checkBundleBudget(dir, { entryJsGzipBytes: 100, sandboxesFirstLoadGzipBytes: 100 });
+		expect(report.entryChunks.map((c) => c.file).sort()).toEqual(["index-aaa.js", "leaf-ccc.js", "mid-bbb.js"]);
+		expect(report.sandboxesFirstLoadChunks.map((c) => c.file).sort()).toEqual([
+			"index-aaa.js",
+			"languages-fff.js",
+			"leaf-ccc.js",
+			"mid-bbb.js",
+			"sandboxes-page-ddd.js",
+			"transitive-ggg.js",
+		]);
+		// Dynamic import to fixtures-eee.js must NOT be included, while transitive static import to languages-fff.js MUST be flagged.
+		expect(report.sandboxesFirstLoadChunks.some((c) => c.file === "fixtures-eee.js")).toBe(false);
+		expect(report.violations.some((v) => v.includes('Deferred chunk "languages-fff.js"'))).toBe(true);
+		expect(report.violations.some((v) => v.includes("Entry JS gzipped size"))).toBe(true);
+	});
 });
