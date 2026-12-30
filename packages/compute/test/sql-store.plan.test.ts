@@ -12,7 +12,13 @@ import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
-import { type AnyOf, memoryCollection } from "../src/store.ts";
+import {
+	type AnyOf,
+	memoryCollection,
+	type StoredSandbox,
+	SWEEP_SANDBOX_STATES,
+	sweepSummaryOf,
+} from "../src/store.ts";
 
 /** The fields these reads filter by, on every kind they read. */
 interface Row {
@@ -400,6 +406,32 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 		expect(details[0]).toContain("USING COVERING INDEX compute_api_records_sandboxes_by_snapshot_source");
 	});
 
+	it("reads an account's running time through indexes, its deleted sandboxes by when they ended, with nothing sorted", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const reads: { sql: string; params: readonly SqlValue[] }[] = [];
+		const store = createSqlComputeStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.startsWith("SELECT json_object(")) reads.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		await store.sandboxRuns?.("acc_a", 1_000, { limit: 10 });
+		expect(reads).toHaveLength(2);
+		for (const [index, seek] of [
+			"compute_api_records_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
+			"compute_api_records_sandboxes_deleted_by_last_run (kind=? AND <expr>=? AND <expr>>?)",
+		].entries()) {
+			const read = reads[index];
+			if (read === undefined) throw new Error("no such read");
+			const plan = await database.driver.query(`EXPLAIN QUERY PLAN ${read.sql}`, read.params);
+			expect(plan.map((row) => String(row.detail))).toEqual([`SEARCH compute_api_records USING INDEX ${seek}`]);
+		}
+	});
+
 	it("pages events newest-first and prunes expired usage claims through their partial indexes", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
@@ -587,6 +619,124 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 		).map((row) => String(row.detail));
 		expect(prunePlan[0]).toContain("compute_api_records_order");
 	});
+
+	it("projects sweep sandbox summaries from a covering partial index without sorting or reading full records", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		let lastSweepSql = "";
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("AS stops_at")) lastSweepSql = sql;
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+		const store = createSqlComputeStore(driver);
+		const makeSandbox = (overrides: Partial<StoredSandbox> & { readonly id: string }): StoredSandbox => ({
+			accountId: "acc_a",
+			ownerUserId: "usr_1",
+			name: overrides.id,
+			type: "microvm",
+			state: "running",
+			visibility: "private",
+			subdomain: overrides.id,
+			labels: {},
+			env: {},
+			hostLabels: {},
+			capabilities: {
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ports: true,
+				ssh: true,
+				desktop: false,
+				browser: false,
+				docker: false,
+				kvm: false,
+				pause: true,
+			},
+			createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+			createdAt: 1000,
+			runs: [],
+			samples: [{ at: 1000, cpu: 0.5, memoryMb: 512 }],
+			ports: [],
+			autoStopMinutes: 60,
+			idleStopMinutes: null,
+			...overrides,
+		});
+		const records: StoredSandbox[] = [
+			makeSandbox({
+				id: "sbx_run",
+				state: "running",
+				hostId: "host_1",
+				stopsAt: 5000,
+				idleStopMinutes: 10,
+				lastActiveAt: 2000,
+				startedAt: 1500,
+				egressRevision: 3,
+				egressApplied: 2,
+				signingFloor: 4,
+				signingApplied: 3,
+				signingAppliedState: "tok",
+				environmentIds: ["env_1", "env_2"],
+				memoryDropped: { at: 1800, generation: 1, why: "restart" },
+			}),
+			makeSandbox({
+				id: "sbx_start",
+				state: "starting",
+				booting: { heartbeatAt: 2100 },
+				moving: {
+					operationId: "op_1",
+					at: 2000,
+					heartbeatAt: 2200,
+					phase: "copying",
+					from: "running",
+					before: {},
+				},
+			}),
+			makeSandbox({ id: "sbx_stop", state: "stopping", stopFor: "egress", stopClaimedAt: 2300 }),
+			makeSandbox({
+				id: "sbx_err",
+				state: "error",
+				deleteOwed: { at: 2400, previousState: "running", actor: { kind: "user", id: "usr_1", name: "Tom" } },
+				losing: { hostId: "host_1", eventId: "evt_1", previousState: "running", at: 2500 },
+			}),
+			makeSandbox({
+				id: "sbx_del_ing",
+				state: "deleting",
+				deleteOwed: {
+					at: 2400,
+					claimedAt: 2600,
+					previousState: "running",
+					actor: { kind: "user", id: "usr_1", name: "Tom" },
+				},
+			}),
+			makeSandbox({ id: "sbx_stopped", state: "stopped" }),
+			makeSandbox({ id: "sbx_paused", state: "paused" }),
+			makeSandbox({ id: "sbx_lost", state: "lost" }),
+			makeSandbox({ id: "sbx_deleted", state: "deleted" }),
+		];
+		for (const record of records) await store.sandboxes.put(record);
+
+		const projected = await store.listSandboxesForSweep?.();
+		const expected = records
+			.filter((record) => (SWEEP_SANDBOX_STATES as readonly string[]).includes(record.state))
+			.map((record) => {
+				const summary = sweepSummaryOf(record);
+				// `idleStopMinutes: null` projects as absent (`undefined`), which `idleStopDue` treats identically.
+				return summary.idleStopMinutes === null ? (({ idleStopMinutes: _, ...rest }) => rest)(summary) : summary;
+			});
+		expect(projected).toEqual(expected);
+
+		const planRows = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastSweepSql}`)).map((row) =>
+			String(row.detail),
+		);
+		expect(planRows[0]).toContain("USING COVERING INDEX compute_api_records_sandboxes_sweep");
+		expect(planRows.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+	});
 });
 
 describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDatabase.testTimeoutMs }, () => {
@@ -606,5 +756,41 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				await memory.list(read.where, read.anyOf),
 			);
 		}
+		const store = createSqlComputeStore(database.driver);
+		const summary = await store.listSandboxesForSweep?.();
+		const expected = (await store.sandboxes.list({}, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
+		expect(summary?.map((item) => item.id)).toEqual(expected.map((item) => item.id));
+	});
+
+	it("keeps the indexes a migration built before it was cut short, and builds the rest the next time", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		const indexes = async () =>
+			(await database.driver.query("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")).length;
+		let left = 3;
+		const cut: SqlDriver = {
+			...database.driver,
+			async batch(statements) {
+				if (statements.some(({ sql }) => sql.includes("INDEX IF NOT EXISTS")) && left-- === 0) {
+					throw new Error("exceeded its CPU time limit");
+				}
+				return database.driver.batch(statements);
+			},
+		};
+		await expect(migrateComputeStore(cut)).rejects.toThrow("CPU time limit");
+		expect(await indexes()).toBe(3);
+		// The store works meanwhile, and the next start finishes it.
+		await createSqlComputeStore(database.driver).users.put({
+			id: "usr_1",
+			name: "Tom",
+			superAdmin: false,
+			personalAccountId: "acc_1",
+			createdAt: 1,
+		});
+		await migrateComputeStore(database.driver);
+		const built = await indexes();
+		expect(built).toBeGreaterThan(3);
+		await migrateComputeStore(database.driver);
+		expect(await indexes()).toBe(built);
 	});
 });

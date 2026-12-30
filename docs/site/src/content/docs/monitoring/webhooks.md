@@ -55,7 +55,7 @@ const { webhook, secret } = await kantel.createWebhook({
 
 The answer holds the webhook and its signing secret, which starts `whsec_`. The secret is shown only once, so store it where your endpoint can read it.
 
-Use an HTTPS URL. A self-hosted install also accepts `http://`, for an endpoint on your own network.
+The URL must be HTTPS and at an address on the public internet. Kantel checks it when you save it, and checks the address it connects to again on every delivery. A self-hosted install can also allow endpoints on its own network, over `http://` too: see [Send to your own network](/self-hosting/install/#send-webhooks-and-telemetry-to-your-own-network).
 
 ## What a delivery looks like
 
@@ -80,7 +80,7 @@ with three headers:
 | `webhook-timestamp` | When this attempt was sent, in seconds since the epoch |
 | `webhook-signature` | `v1,` and the signature |
 
-Answer with a `2xx` status quickly, and do slow work afterwards. A delivery that fails or gets another status is tried again with growing gaps between tries, up to 8 attempts in all.
+Answer with a `2xx` status quickly, and do slow work afterwards. Kantel doesn't follow redirects, so a `3xx` counts as a failure: give the webhook the URL it leads to. A delivery that fails or gets another status is tried again with growing gaps between tries, up to 8 attempts in all.
 
 ## Check the signature
 

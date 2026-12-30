@@ -8,7 +8,7 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { type Command, KantelApiError, type KantelClient } from "@kantel/api/sdk";
-import { notRunningOf } from "./errors.ts";
+import { cantHold, notRunningOf } from "./errors.ts";
 
 /** The protocol revisions this server speaks, newest first. */
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -82,6 +82,37 @@ export interface ToolAnnotations {
 	readonly openWorldHint?: boolean;
 }
 
+/** How long Kantel is asked to hold each call that waits for a command's end (`followCommand`). */
+const HOLD_MS = 20_000;
+
+/**
+ * Waits until a command ends or `deadline`, with calls Kantel holds; returns at once where it can't (a gateway from
+ * before `followCommand`), for the caller to ask on a timer.
+ */
+async function waitForEnd(
+	client: KantelClient,
+	sandbox: string,
+	command: string,
+	deadline: number,
+	signal: AbortSignal,
+): Promise<void> {
+	for (;;) {
+		const from = Date.now();
+		if (from >= deadline) return;
+		try {
+			const waitMs = Math.min(deadline - from, HOLD_MS);
+			const followed = await client.followCommand(sandbox, command, { waitMs }, { signal });
+			if (followed.command.state !== "running") return;
+		} catch (error) {
+			if (cantHold(error)) return;
+			throw error;
+		}
+		// Answered early while it runs (a gateway closing): not asked again at once.
+		const at = Date.now();
+		if (at - from < 1_000) await delay(Math.max(0, Math.min(1_000, deadline - at)), undefined, { signal });
+	}
+}
+
 /** What `tools/call` answers. */
 export interface ToolResult {
 	readonly content: readonly { readonly type: "text"; readonly text: string }[];
@@ -96,7 +127,7 @@ interface ToolContext {
 	readonly account: string | undefined;
 	/** Aborted when the client cancels the call: stops the wait, not what was started in the sandbox. */
 	readonly signal: AbortSignal;
-	/** The longest command_get waits between polls. */
+	/** The longest command_get waits between polls, where Kantel can't hold its calls. */
 	readonly pollIntervalMs: number;
 }
 
@@ -126,7 +157,7 @@ export interface McpServerOptions {
 	readonly log?: (line: string) => void;
 	/** How often a call with a progress token reports progress; default 15 s. */
 	readonly progressIntervalMs?: number;
-	/** The longest command_get waits between polls for a command's end; default 2 s. */
+	/** The longest command_get waits between polls for a command's end, where Kantel can't hold its calls; default 5 s. */
 	readonly pollIntervalMs?: number;
 }
 
@@ -684,6 +715,7 @@ const TOOLS: readonly Tool[] = [
 			const sandbox = text(args, "sandboxId");
 			const id = text(args, "commandId");
 			const deadline = Date.now() + (optionalNumber(args, "waitMs") ?? 0);
+			await waitForEnd(client, sandbox, id, deadline, signal);
 			let command = await client.getCommand(sandbox, id, { signal });
 			let pause = Math.min(250, pollIntervalMs);
 			while (command.state === "running" && Date.now() < deadline) {
@@ -957,7 +989,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 	const tools = new Map(TOOLS.map((tool) => [tool.name, tool]));
 	const log = options.log ?? (() => undefined);
 	const progressIntervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
-	const pollIntervalMs = options.pollIntervalMs ?? 2000;
+	const pollIntervalMs = options.pollIntervalMs ?? 5000;
 	/** The tool calls under way, by request ID, to abort on `notifications/cancelled`. */
 	const calls = new Map<string | number, AbortController>();
 

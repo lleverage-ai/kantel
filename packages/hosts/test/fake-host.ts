@@ -5,6 +5,7 @@ import {
 	decodeStreamFrame,
 	encodeStreamFrame,
 	FILE_STREAM_WINDOW_BYTES,
+	HOST_FEATURES,
 	type HostError,
 	type HostExecResult,
 	type HostExecStatus,
@@ -134,6 +135,20 @@ export class FakeHost {
 	 */
 	keepsCommands = false;
 	/**
+	 * For a test: where the link drops under a call it answers a point for, the host connecting again `returnsInMs` after:
+	 * `unsent`, before the host has the call; `received`, once it has it, before it is done (a host with
+	 * `HOST_FEATURES.operations` carries an operation on, any other ends the call with the link); `done`, before its
+	 * answer is sent.
+	 */
+	cut?: (message: HostMessage) => "unsent" | "received" | "done" | undefined;
+	returnsInMs = 20;
+	/** Names this run of it (`HostHello.run`), with `HOST_FEATURES.operations`. */
+	run = "run_1";
+	/** Its operations, by ID: the answer once there is one, else who waits for it. */
+	private readonly operations = new Map<string, { answer?: object; readonly waiting: ((answer: object) => void)[] }>();
+	/** Calls it carried out, by method: one cut before it was done isn't among them. */
+	readonly done: string[] = [];
+	/**
 	 * For a test: a stop asked to keep its sandbox's memory stops it cold instead, as a host whose Firecracker won't
 	 * pause does: its commands end with its machine, and the stop is answered a moment later, `memory: false`.
 	 */
@@ -185,8 +200,15 @@ export class FakeHost {
 					stopped: 0,
 					load1: 0.1,
 				},
+				...(this.features?.includes(HOST_FEATURES.operations) === true ? { run: this.run } : {}),
 			},
 		});
+	}
+
+	/** Its link drops, as one lost does, and it connects again with what it holds. */
+	drop(returnsInMs = this.returnsInMs) {
+		this.connection.closed(1006, "");
+		setTimeout(() => this.connect(), returnsInMs);
 	}
 
 	send(message: object) {
@@ -253,13 +275,50 @@ export class FakeHost {
 			return;
 		}
 		if (message.type !== "call") return;
+		const cut = this.cut?.(message);
+		if (cut !== undefined) queueMicrotask(() => this.drop());
+		if (cut === "unsent") return;
 		this.calls.push({ method: message.method ?? "", params: message.params as { [key: string]: unknown } });
-		const wait = this.hold?.(message.method ?? "", message.params as { [key: string]: unknown });
-		if (wait !== undefined) {
-			void wait.then(() => this.answerCall(message));
+		const link = this.connection;
+		// Sent on the link the call came on, while that lasts.
+		const reply = (answer: object) => {
+			if (cut === undefined && this.connection === link) this.send({ type: "result", id: message.id, ...answer });
+		};
+		if (this.features?.includes(HOST_FEATURES.operations) === true && message.operationId !== undefined) {
+			this.operation(message, message.operationId, reply);
 			return;
 		}
-		this.answerCall(message);
+		// The call ends with its link.
+		if (cut === "received") return;
+		this.carryOut(message, reply);
+	}
+
+	/** As kantel-host has them (operations.go): carried out once, and answered to whoever asks. */
+	private operation(message: HostMessage, id: string, reply: (answer: object) => void) {
+		const known = this.operations.get(id);
+		if (known?.answer !== undefined) return reply(known.answer);
+		if (known !== undefined) {
+			known.waiting.push(reply);
+			return;
+		}
+		if (message.run !== undefined && message.run !== this.run) {
+			return reply({ error: { code: "unknown_operation", message: "restarted since" } });
+		}
+		const operation: { answer?: object; waiting: ((answer: object) => void)[] } = { waiting: [reply] };
+		this.operations.set(id, operation);
+		this.carryOut(message, (answer) => {
+			operation.answer = answer;
+			for (const each of operation.waiting.splice(0)) each(answer);
+		});
+	}
+
+	private carryOut(message: HostMessage, reply: (answer: object) => void) {
+		const wait = this.hold?.(message.method ?? "", message.params as { [key: string]: unknown });
+		if (wait !== undefined) {
+			void wait.then(() => this.answerCall(message, reply));
+			return;
+		}
+		this.answerCall(message, reply);
 	}
 
 	/** Sends what a read's window allows, as kantel-host does, and ends it once all is sent. */
@@ -280,7 +339,8 @@ export class FakeHost {
 		this.send({ type: "stream.close", stream, reason: `ok ${read.data.byteLength}` });
 	}
 
-	private answerCall(message: HostMessage) {
+	private answerCall(message: HostMessage, reply: (answer: object) => void) {
+		this.done.push(message.method ?? "");
 		const params = message.params as {
 			sandboxId: string;
 			tier?: string;
@@ -291,9 +351,8 @@ export class FakeHost {
 			newId?: string;
 			mounts?: HostMount[];
 		};
-		const answer = (result: unknown) => this.send({ type: "result", id: message.id, result });
-		const fail = (code: string, text: string) =>
-			this.send({ type: "result", id: message.id, error: { code, message: text } });
+		const answer = (result: unknown) => reply({ result });
+		const fail = (code: string, text: string) => reply({ error: { code, message: text } });
 		/** A sandbox as answered: with its mounts' statuses when the test reports them. */
 		const withMounts = (sandbox: HostSandbox): HostSandbox =>
 			this.mountStatus === undefined

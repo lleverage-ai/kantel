@@ -30,6 +30,8 @@ async function setup(options: { readonly lostAfterMs?: number } = {}) {
 	const clock = () => Date.now() + offset;
 	const hostStore = createMemoryHostStore();
 	const service = createHostsService({
+		// The hosts here stay away: calls wait for none (host-calls.test.ts has those that come back).
+		reconnectWaitMs: 0,
 		store: hostStore,
 		publicUrl: "https://kantel.test",
 		log: () => undefined,

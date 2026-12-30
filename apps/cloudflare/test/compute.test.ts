@@ -229,6 +229,82 @@ describe("the compute API on the gateway", () => {
 		expect((await call("GET", "/v1/compute/sandboxes")).status).toBe(404);
 		await close();
 	});
+
+	it("arms wakeAt and stops an overdue sandbox on alarm across eviction with no account hosts", async () => {
+		const db = new DatabaseSync(":memory:");
+		let clock = Date.UTC(2026, 0, 1);
+		const wakes: number[] = [];
+		const delivered: string[] = [];
+		const open = async (hostSweepMs?: number) => {
+			const created = await createStackCompute({
+				authenticator: {
+					authenticate: async () => ({
+						method: "cloudflare_access",
+						actor: { kind: "human", userId: "usr_tom" },
+						organisationId: "org_1",
+					}),
+				},
+				identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users here")) },
+				sql: objectSql(db),
+				now: () => clock,
+				wakeAt: (at) => {
+					wakes.push(at);
+				},
+				...(hostSweepMs === undefined ? {} : { hostSweepMs }),
+				fetch: async (_url, init) => {
+					delivered.push(String(init?.body));
+					return new Response("ok");
+				},
+			});
+			const call = async (method: string, path: string, body?: unknown) => {
+				const response = await created.fetch(
+					new Request(`${BASE}${path}`, {
+						method,
+						headers: { authorization: "Bearer person", "content-type": "application/json" },
+						...(body === undefined ? {} : { body: JSON.stringify(body) }),
+					}),
+				);
+				return { status: response?.status ?? 404, body: JSON.parse((await response?.text()) ?? "{}") };
+			};
+			return { compute: created, call };
+		};
+
+		const first = await open();
+		const made = await first.call("POST", "/v1/sandboxes", { autoStopMinutes: 1, wait: true });
+		expect(made.status).toBe(201);
+		const sandboxId = String(made.body.id);
+		const stopsAt = Number(made.body.stopsAt);
+		await first.call("POST", "/v1/webhooks", {
+			name: "stops",
+			url: "https://hooks.example.test/x",
+			events: ["sandbox.stopped"],
+		});
+		// Writing the running sandbox armed the Durable Object alarm for its auto-stop time.
+		expect(wakes).toContain(stopsAt);
+		await first.compute.close();
+
+		// Simulated Durable Object eviction: a fresh instance over the same SQLite, with no incoming requests.
+		const second = await open();
+		clock = stopsAt;
+		const next = await second.compute.alarm();
+		expect(next).toBeUndefined();
+		expect((await second.call("GET", `/v1/sandboxes/${sandboxId}`)).body).toMatchObject({
+			state: "stopped",
+			reason: "auto-stop",
+		});
+		expect(delivered.some((body) => body.includes('"sandbox.stopped"') && body.includes(sandboxId))).toBe(true);
+		await second.compute.close();
+
+		// While awake (requests coming, no account hosts), the busy sweep timer stops overdue sandboxes on time.
+		const third = await open(10);
+		const secondBox = await third.call("POST", "/v1/sandboxes", { autoStopMinutes: 1, wait: true });
+		const secondId = String(secondBox.body.id);
+		clock += 2 * 60_000;
+		await expect
+			.poll(async () => (await third.call("GET", `/v1/sandboxes/${secondId}`)).body.state, { timeout: 2000 })
+			.toBe("stopped");
+		await third.compute.close();
+	});
 });
 
 // The shared state contract's Durable Object terms (packages/compute/STATE-CONTRACT.md, §9): `update` a compare-and-set,

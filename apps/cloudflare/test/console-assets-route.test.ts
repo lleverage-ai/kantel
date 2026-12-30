@@ -3,6 +3,7 @@
 // holds is served as it is; a page path gets the console's page, which routes in the browser; and a missing build file
 // under /assets/ is a 404, so a tab opened before a deploy fails its dynamic import as a missing script instead of
 // loading the page as one ("'text/html' is not a valid JavaScript MIME type").
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { experimental_readRawConfig } from "wrangler";
@@ -38,12 +39,26 @@ function assets() {
 const unused = { idFromName: () => "x", get: () => ({ fetch: async () => new Response(null, { status: 500 }) }) };
 
 describe("the console's files", () => {
-	it("serves a file the build holds as it is", async () => {
+	it("serves a file the build holds as it is, with immutable caching under /assets/", async () => {
 		const { ASSETS } = assets();
 		const response = await consoleAsset(new Request(`${BASE}/assets/image-body-NEW.js`), { ASSETS });
 		expect(response.status).toBe(200);
 		expect(response.headers.get("content-type")).toBe("text/javascript");
+		expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
 		expect(await response.text()).toBe("export default 1");
+	});
+
+	it("marks index.html and SPA fallbacks no-cache, matching apps/console/public/_headers", async () => {
+		const { ASSETS } = assets();
+		for (const path of ["/", "/sandboxes", "/hosts"]) {
+			const response = await consoleAsset(new Request(`${BASE}${path}`), { ASSETS });
+			expect(response.status).toBe(200);
+			expect(response.headers.get("cache-control")).toBe("no-cache");
+		}
+		const headersFile = readFileSync(config("../../console/public/_headers"), "utf8");
+		expect(headersFile).toMatch(/\/assets\/\*\s*\n\s*Cache-Control:\s*public, max-age=31536000, immutable/);
+		expect(headersFile).toMatch(/\/\s*\n\s*Cache-Control:\s*no-cache/);
+		expect(headersFile).toMatch(/\/index\.html\s*\n\s*Cache-Control:\s*no-cache/);
 	});
 
 	it("answers a chunk an older build named with a 404 that isn't cached, never the console's page", async () => {

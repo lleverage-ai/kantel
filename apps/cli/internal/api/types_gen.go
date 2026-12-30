@@ -466,6 +466,13 @@ type Command struct {
 	Truncated  bool                `json:"truncated"`
 }
 
+// A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why.
+type CommandFollow struct {
+	Command CommandStatus  `json:"command"`
+	Stderr  *CommandOutput `json:"stderr,omitempty"`
+	Stdout  *CommandOutput `json:"stdout,omitempty"`
+}
+
 // In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`.
 type CommandNeedsMicrovm struct {
 	// What it ran that an isolate doesn't have, such as `tar`.
@@ -509,6 +516,28 @@ const (
 	CommandStateKilled   CommandState = "killed"
 	CommandStateTimedOut CommandState = "timed_out"
 )
+
+// A command without its output.
+type CommandStatus struct {
+	Command    string  `json:"command"`
+	Cwd        *string `json:"cwd,omitempty"`
+	DurationMs *int64  `json:"durationMs,omitempty"`
+	// Epoch milliseconds, UTC.
+	EndedAt  *int64 `json:"endedAt,omitempty"`
+	ExitCode *int64 `json:"exitCode,omitempty"`
+	// The command's ID, such as `cmd_9a8b7c`.
+	ID           string               `json:"id"`
+	NeedsMicrovm *CommandNeedsMicrovm `json:"needsMicrovm,omitempty"`
+	// It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM.
+	RerunAs *string `json:"rerunAs,omitempty"`
+	// It is a command run again in the microVM its sandbox was just upgraded to (`autoUpgrade`): the ID of the command that answered `needsMicrovm` in the isolate.
+	RerunOf   *string `json:"rerunOf,omitempty"`
+	SandboxID string  `json:"sandboxId"`
+	// Epoch milliseconds, UTC.
+	StartedAt  int64               `json:"startedAt"`
+	State      CommandState        `json:"state"`
+	Terminated *CommandTermination `json:"terminated,omitempty"`
+}
 
 // One of a command's output streams. Reading, `stdout` is the default.
 type CommandStream string

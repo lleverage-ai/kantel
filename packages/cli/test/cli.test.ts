@@ -845,8 +845,9 @@ describe("exec", () => {
 		expect(result.stdout).toBe("Reading package lists...\nSetting up gcc\n");
 		// Nothing of kantel's own on a plain exec's stderr: only the command's.
 		expect(result.stderr).toBe("E: broken\n");
-		// A gateway with no readCommandOutput (this fake's 404) is asked once a stream, then its record is shown.
-		expect(result.calls.map((call) => call.method)).toEqual(["POST", "GET", "GET", "GET", "GET", "GET"]);
+		// A gateway with no followCommand (this fake's 404) is asked once, and one with no readCommandOutput once a stream,
+		// then its record is shown.
+		expect(result.calls.map((call) => call.method)).toEqual(["POST", "GET", "GET", "GET", "GET", "GET", "GET"]);
 		// Looked at soon after its start, so a short command's end comes quickly.
 		expect(result.slept[0]).toBeLessThanOrEqual(100);
 	});
@@ -971,7 +972,142 @@ describe("exec", () => {
 			},
 		});
 		expect(result.code).toBe(1);
-		expect(result.calls).toHaveLength(1);
+		// Followed, which an older gateway answers the same way, then asked for by itself, which says it is unknown.
+		expect(result.calls.map((call) => call.path)).toEqual([
+			"/v1/sandboxes/sbx_test1/commands/cmd_9/follow",
+			"/v1/sandboxes/sbx_test1/commands/cmd_9",
+		]);
+		expect(result.stderr).toContain("No such command");
+	});
+
+	describe("with looks Kantel holds", () => {
+		const FOLLOW = "GET /v1/sandboxes/sbx_test1/commands/cmd_1/follow";
+		const COMMAND = "GET /v1/sandboxes/sbx_test1/commands/cmd_1";
+		const start = {
+			"POST /v1/sandboxes/sbx_test1/commands": () => command({ state: "running", exitCode: undefined }),
+		};
+		const MiB = 1024 * 1024;
+
+		/** A command's answers to followCommand: its streams so far and whether it has ended, a step a call. */
+		function followed(
+			steps: readonly { readonly stdout?: string; readonly stderr?: string; readonly end?: Partial<Command> }[],
+		) {
+			const asked: { [name: string]: string }[] = [];
+			let step = 0;
+			const route = (call: Call) => {
+				asked.push(Object.fromEntries(call.query));
+				const { stdout = "", stderr = "", end } = steps[Math.min(step++, steps.length - 1)] ?? {};
+				const part = (stream: "stdout" | "stderr", kept: string) => {
+					const from = call.query.get(`${stream}Offset`);
+					const bytes = Buffer.from(kept);
+					const offset = Math.min(Number(from), bytes.length);
+					if (from === null || (end === undefined && offset >= bytes.length)) return {};
+					return {
+						[stream]: {
+							commandId: "cmd_1",
+							stream,
+							encoding: "base64",
+							content: bytes.subarray(offset, offset + MiB).toString("base64"),
+							offset,
+							size: bytes.length,
+							ended: end !== undefined,
+							truncated: false,
+							limit: 64 * MiB,
+						},
+					};
+				};
+				const {
+					stdout: _o,
+					stderr: _e,
+					truncated: _t,
+					...status
+				} = command(end ?? { state: "running", exitCode: undefined });
+				return { command: status, ...part("stdout", stdout), ...part("stderr", stderr) };
+			};
+			return { route, asked };
+		}
+
+		it("prints each part as it comes and exits with its code, asking for nothing twice", async () => {
+			const kantelSide = followed([
+				{ stdout: "one\n" },
+				{ stdout: "one\n" },
+				{ stdout: "one\ntwo\n", stderr: "warn\n" },
+				{ stdout: "one\ntwo\nthree\n", stderr: "warn\n", end: { exitCode: 4 } },
+			]);
+			const result = await kantel(["exec", "sbx_test1", "--", "./build"], {
+				routes: { ...start, [FOLLOW]: kantelSide.route },
+			});
+			expect(result.code).toBe(4);
+			expect(result.stdout).toBe("one\ntwo\nthree\n");
+			expect(result.stderr).toBe("warn\n");
+			expect(kantelSide.asked.map((query) => [query.stdoutOffset, query.stderrOffset, query.waitMs])).toEqual([
+				["0", "0", "20000"],
+				["4", "0", "20000"],
+				["4", "0", "20000"],
+				["8", "5", "20000"],
+			]);
+			expect(result.calls).toHaveLength(5);
+			// One answered at once with nothing new (a gateway closing) isn't asked again at once.
+			expect(result.slept).toEqual([1000]);
+		});
+
+		it("reads on past one answer's 1 MiB, and with --json prints the command's record once it ends", async () => {
+			const large = `${"a".repeat(MiB)}${"b".repeat(MiB)}end\n`;
+			const big = await kantel(["attach", "sbx_test1", "cmd_1"], {
+				routes: { [FOLLOW]: followed([{ stdout: large, end: {} }]).route },
+			});
+			expect(big.code).toBe(0);
+			expect(big.stdout).toBe(large);
+			const waiting = followed([{ stdout: "x" }, { stdout: "x", end: { exitCode: 2 } }]);
+			const record = command({ exitCode: 2, stdout: "x" });
+			const json = await kantel(["attach", "sbx_test1", "cmd_1", "--json"], {
+				routes: { [FOLLOW]: waiting.route, [COMMAND]: () => record },
+			});
+			expect(json.code).toBe(2);
+			expect(JSON.parse(json.stdout)).toEqual(record);
+			expect(waiting.asked[0]).toEqual({ waitMs: "20000" });
+		});
+
+		it("carries on from where it was when the gateway changes for one that can't hold", async () => {
+			const kantelSide = followed([{ stdout: "one\n" }]);
+			let calls = 0;
+			const result = await kantel(["exec", "sbx_test1", "--", "./build"], {
+				routes: {
+					...start,
+					[FOLLOW]: (call) => (++calls > 1 ? kantelError(404, "not_found", "No such route") : kantelSide.route(call)),
+					[COMMAND]: () => command({ stdout: "one\ntwo\n" }),
+					[`${COMMAND}/output`]: (call) => {
+						const kept = call.query.get("stream") === "stdout" ? "one\ntwo\n" : "";
+						const offset = Math.min(Number(call.query.get("offset")), kept.length);
+						return {
+							commandId: "cmd_1",
+							stream: call.query.get("stream"),
+							encoding: "base64",
+							content: btoa(kept.slice(offset)),
+							offset,
+							size: kept.length,
+							ended: true,
+							truncated: false,
+							limit: 64 * MiB,
+						};
+					},
+				},
+			});
+			expect(result.code).toBe(0);
+			expect(result.stdout).toBe("one\ntwo\n");
+		});
+
+		it("looks at a quiet command every 5 s at most where Kantel can't hold, and each second while output comes", async () => {
+			const views = [
+				...Array.from({ length: 12 }, () => command({ state: "running", exitCode: undefined })),
+				...["a", "ab", "abc"].map((stdout) => command({ state: "running", exitCode: undefined, stdout })),
+				command({ stdout: "abc" }),
+			];
+			const result = await kantel(["attach", "sbx_test1", "cmd_1"], { routes: { [COMMAND]: () => views.shift() } });
+			expect(result.stdout).toBe("abc");
+			expect(Math.max(...result.slept)).toBe(5000);
+			expect(result.slept.slice(-2)).toEqual([1000, 1000]);
+		});
 	});
 
 	it("lists a sandbox's commands and kills one", async () => {
