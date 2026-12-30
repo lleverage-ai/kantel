@@ -47,6 +47,7 @@
 import type { computeSchema } from "@kantel/api";
 import { isKantelError, placementReasonOf } from "@kantel/contracts";
 import type { KeyPrincipal } from "./auth.ts";
+import { keepRenewed, leaseLapsed } from "./claims.ts";
 import {
 	type GithubApp,
 	importWebhookKey,
@@ -1208,7 +1209,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		const held = await store.githubRunners.update(
 			lease.integrationId,
 			(current) =>
-				current.lease?.owner === lease.token && current.lease.until > t
+				current.lease?.owner === lease.token && !leaseLapsed(current.lease, t)
 					? { ...change(current), lease: { owner: lease.token, until: t + LEASE_MS } }
 					: undefined,
 			lease.record,
@@ -1225,22 +1226,24 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	 * anything it would do next. `work` itself can't be stopped: what it did stands, and nothing follows from it.
 	 */
 	async function holding<T>(lease: Lease, work: () => Promise<T>): Promise<T> {
-		let lost: LeaseLost | undefined;
-		const renew = setInterval(() => {
-			hold(lease).catch((error: unknown) => {
-				if (error instanceof LeaseLost) lost ??= error;
-			});
-		}, LEASE_RENEW_MS);
-		(renew as { unref?: () => void }).unref?.();
+		const renewal = keepRenewed(
+			() =>
+				hold(lease).then(
+					() => true,
+					(error: unknown) => {
+						if (error instanceof LeaseLost) return false;
+						throw error;
+					},
+				),
+			LEASE_RENEW_MS,
+		);
 		let result: T;
 		try {
-			result = await work();
+			result = await renewal.over(work);
 		} catch (error) {
-			throw lost ?? error;
-		} finally {
-			clearInterval(renew);
+			throw renewal.lost() ? new LeaseLost(lease.integrationId) : error;
 		}
-		if (lost !== undefined) throw lost;
+		if (renewal.lost()) throw new LeaseLost(lease.integrationId);
 		await hold(lease);
 		return result;
 	}
@@ -1256,9 +1259,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		const t = now();
 		const token = `${gatewayId}:${randomId("pass")}`;
 		const record = await store.githubRunners.update(integrationId, (current) =>
-			force || current.lease === undefined || current.lease.until <= t
-				? { ...current, lease: { owner: token, until: t + LEASE_MS } }
-				: undefined,
+			force || leaseLapsed(current.lease, t) ? { ...current, lease: { owner: token, until: t + LEASE_MS } } : undefined,
 		);
 		return record === undefined ? undefined : { lease: { integrationId, token, record }, record };
 	}
@@ -1285,7 +1286,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		if (current === undefined) return t + IDLE_TICK_MS;
 		seen.set(integrationId, current);
 		// Another pass is under way: it does this one's work, and this one looks again soon.
-		if (current.lease !== undefined && current.lease.until > t) return t + ACTIVE_TICK_MS;
+		if (!leaseLapsed(current.lease, t)) return t + ACTIVE_TICK_MS;
 		// When nothing on the record demands the lease, check active machines and jobs first so an idle integration
 		// neither writes a lease nor reads pools/keys every minute. A second gateway still competes on `takeLease` the
 		// moment anything is queued, running, retiring, unplaced, or found orphaned.

@@ -6,6 +6,7 @@ import { KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { madeUnder, memberId, type PersonPrincipal, type Principal, personalAccountIdOf } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
+import { leaseLapsed } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import { NEVER } from "./due.ts";
 import type { HostAdmin } from "./host-admin.ts";
@@ -673,9 +674,7 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		// Only a running deletion whose pass is due now, as stored now: a caller holding an older copy can't bring its last
 		// pass forward, nor take one another gateway is carrying on.
 		const job = await jobs.update(id, (current) =>
-			current.stage !== "running" ||
-			current.dueAt > now() ||
-			(current.lease !== undefined && current.lease.until > now())
+			current.stage !== "running" || current.dueAt > now() || !leaseLapsed(current.lease, now())
 				? undefined
 				: { ...current, lease: { token, until: now() + DELETION_LEASE_MS } },
 		);

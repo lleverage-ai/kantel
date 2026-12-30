@@ -5,6 +5,7 @@
 import { KantelError } from "@kantel/contracts";
 import type { Principal } from "./auth.ts";
 import { refusedBeforeTheMachine } from "./backend.ts";
+import { keepRenewed } from "./claims.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, StoredIdempotency } from "./store.ts";
 import { openAnswer, sealedAnswer } from "./stored-secrets.ts";
@@ -194,24 +195,19 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 			const claim = randomId("claim");
 			const held = await claimKey(id, claim, fingerprint);
 			if (held !== true) return storedAnswer<T>(held);
-			const renew = setInterval(() => {
-				void store.idempotency
-					.update(id, (current) =>
-						current.claim === claim && current.body === undefined
-							? { ...current, claimExpiresAt: now() + IDEMPOTENCY_CLAIM_MS }
-							: undefined,
-					)
-					.catch(() => undefined);
-			}, IDEMPOTENCY_RENEW_MS);
-			(renew as { unref?: () => void }).unref?.();
 			// Only while the claim is still this call's: one that lapsed (this gateway stalled) and was taken over is the
 			// other call's to answer or release, so this one neither deletes nor overwrites what that one keeps.
 			const holding = (current: StoredIdempotency) => current.claim === claim && current.body === undefined;
+			const renewal = keepRenewed(async () => {
+				const renewed = await store.idempotency.update(id, (current) =>
+					holding(current) ? { ...current, claimExpiresAt: now() + IDEMPOTENCY_CLAIM_MS } : undefined,
+				);
+				return renewed !== undefined;
+			}, IDEMPOTENCY_RENEW_MS);
 			let answer: T;
 			try {
-				answer = await work();
+				answer = await renewal.over(work);
 			} catch (error) {
-				clearInterval(renew);
 				// A refusal frees the key, for a retry to do the work. Any other failure may have come after an effect (a write
 				// done, a host call sent and never answered): its key stays held, lapsed, so a retry is `CLAIM_LAPSED`.
 				if (refusedBeforeEffects(error)) await store.idempotency.deleteIf(id, holding).catch(() => undefined);
@@ -222,7 +218,6 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 				}
 				throw error;
 			}
-			clearInterval(renew);
 			const text = JSON.stringify(answer);
 			const kept: Pick<StoredIdempotency, "body" | "secret"> =
 				options.secret !== true
