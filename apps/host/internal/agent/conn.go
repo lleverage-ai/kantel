@@ -81,8 +81,50 @@ func reconnectBackoffReset(elapsed time.Duration, welcomed bool) bool {
 	return elapsed > time.Minute || (welcomed && elapsed >= 10*time.Second)
 }
 
-// Run keeps the host connected to the control plane until ctx ends or the credential is revoked, reconnecting with
-// backoff (1 s doubling to 30 s, with jitter).
+// reconnects is when the host connects again after each connection that ended or failed: after a backoff of 1 s doubling
+// to 30 s, and up to half as much again.
+//
+// A control plane that moves drops every host at once, and one it welcomed in the same half second as all the others
+// adds to a pile. So a link that was up is first tried again at any time from reconnectSoonest on. That try, when it
+// comes before the backoff's own would, is one more: it gives way to it, in its place, if it hasn't connected by then,
+// so nothing is back later for having tried early.
+type reconnects struct {
+	backoff time.Duration
+	// due is when the backoff's own try is, while an early one is made.
+	due time.Time
+}
+
+const reconnectSoonest = 200 * time.Millisecond
+
+// next is when to try again at now, a connection having ended: reset where it had lasted (reconnectBackoffReset),
+// welcomed where it got that far. giveUp, when set, is when that try is to have dialled by. jitter draws from [0, n).
+func (r *reconnects) next(now time.Time, reset, welcomed bool, jitter func(n int64) int64) (at, giveUp time.Time) {
+	due := r.due
+	r.due = time.Time{}
+	if !due.IsZero() && !welcomed {
+		if due.Before(now) {
+			due = now
+		}
+		return due, time.Time{}
+	}
+	if reset || r.backoff == 0 {
+		r.backoff = time.Second
+	}
+	at = now.Add(r.backoff + time.Duration(jitter(int64(r.backoff/2)+1)))
+	if reset {
+		latest := r.backoff + r.backoff/2
+		early := now.Add(reconnectSoonest + time.Duration(jitter(int64(latest-reconnectSoonest)+1)))
+		if early.Before(now.Add(r.backoff)) {
+			r.due = at
+			at, giveUp = early, at
+		}
+	}
+	r.backoff = min(r.backoff*2, 30*time.Second)
+	return at, giveUp
+}
+
+// Run keeps the host connected to the control plane until ctx ends or the credential is revoked, connecting again as
+// reconnects says.
 func (h *Host) Run(ctx context.Context, update Updater) error {
 	if h.cfg.ControlPlane == "" || h.cfg.Credential == "" {
 		return errors.New("not registered: run `kantel-host join`")
@@ -92,24 +134,23 @@ func (h *Host) Run(ctx context.Context, update Updater) error {
 	defer stopUsage()
 	go h.RunUsage(usageCtx)
 	h.awaitIsolateRuntime(ctx, isolateRuntimeWait)
-	backoff := time.Second
+	var again reconnects
+	var giveUp time.Time
 	for {
 		started := time.Now()
-		welcomed, err := h.connectOnce(ctx, update)
+		welcomed, err := h.connectOnce(ctx, update, giveUp)
 		if errors.Is(err, ErrRevoked) || ctx.Err() != nil {
 			return err
 		}
-		if reconnectBackoffReset(time.Since(started), welcomed) {
-			backoff = time.Second
-		}
-		wait := backoff + time.Duration(rand.Int64N(int64(backoff/2)+1))
+		var at time.Time
+		at, giveUp = again.next(time.Now(), reconnectBackoffReset(time.Since(started), welcomed), welcomed, rand.Int64N)
+		wait := time.Until(at)
 		h.log.Warn("disconnected from the control plane; reconnecting", "error", err, "in", wait.Round(100*time.Millisecond))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		backoff = min(backoff*2, 30*time.Second)
 	}
 }
 
@@ -214,10 +255,14 @@ func connectURL(origin string) string {
 	return "ws://" + strings.TrimPrefix(u, "http://")
 }
 
-func (h *Host) connectOnce(parent context.Context, update Updater) (welcomed bool, err error) {
+// connectOnce is one connection, from its dial to its end. dialBy, when set, is when it gives up a dial still under way.
+func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.Time) (welcomed bool, err error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	dialCtx, dialCancel := context.WithTimeout(ctx, 30*time.Second)
+	if dialBy.IsZero() {
+		dialBy = time.Now().Add(30 * time.Second)
+	}
+	dialCtx, dialCancel := context.WithDeadline(ctx, dialBy)
 	ws, res, err := websocket.Dial(dialCtx, connectURL(h.cfg.ControlPlane), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + h.cfg.Credential}, "Kantel-Host-Version": {h.version}},
 	})
