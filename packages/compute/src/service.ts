@@ -129,6 +129,7 @@ import { normaliseAllowedEmails, parseGitSigningKey } from "./git-signing.ts";
 import { createGithubApp, type GithubApp, importAppKey } from "./github-app.ts";
 import {
 	createGithubRunners,
+	IDLE_TICK_MS,
 	kindView,
 	newGithubRunnersId,
 	type RunnerPool,
@@ -14017,6 +14018,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						updatedAt: t,
 					};
 					await store.githubRunners.put(record);
+					// Arm the idle tick so reconcile and cleanup run even if the first webhooks are missed or unmatched.
+					await wake(t + IDLE_TICK_MS);
 					return {
 						githubRunners: await githubRunners.view(record, await githubWebhookUrl(request, id), true),
 						webhookSecret: sealed.secret,
