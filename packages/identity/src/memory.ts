@@ -848,13 +848,25 @@ export function createMemoryIdentity(options: MemoryIdentityOptions = {}): Ident
 			const userId = stored.user.id;
 			for (const invite of pending) await accept(invite, userId);
 			const organisationIds = new Set<OrganisationId>();
+			const adminOrganisationIds = new Set<OrganisationId>();
 			if (organisations.has(stored.createdInOrganisationId)) organisationIds.add(stored.createdInOrganisationId);
 			for (const binding of bindings.values()) {
 				if (binding.principal.kind === "user" && binding.principal.userId === userId) {
 					organisationIds.add(binding.organisationId);
+					if (
+						binding.projectId === undefined &&
+						organisations.has(binding.organisationId) &&
+						roleSatisfies(binding.role, "admin")
+					) {
+						adminOrganisationIds.add(binding.organisationId);
+					}
 				}
 			}
-			return { user: stored.user, organisationIds: [...organisationIds] };
+			return {
+				user: stored.user,
+				organisationIds: [...organisationIds],
+				adminOrganisationIds: [...adminOrganisationIds],
+			};
 		},
 
 		async deleteUser(ctx, userId) {

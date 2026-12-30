@@ -11,6 +11,7 @@ import {
 	type AuthenticationFailure,
 	type Authenticator,
 	type AuthenticatorRequest,
+	attachSignInInfo,
 	authenticationError,
 	authenticationFailureOf,
 	type IdentityDirectory,
@@ -89,24 +90,30 @@ export function createAuthenticator(options: AuthenticatorOptions): Authenticato
 	const oidcProviders = providers.filter((provider) => provider.method === "oidc");
 	const sessionProviders = providers.filter((provider) => provider.method === "harbour_session");
 
-	async function human(candidates: readonly SignInProvider[], token: string): Promise<SignedIn> {
+	async function human(
+		candidates: readonly SignInProvider[],
+		token: string,
+	): Promise<{ readonly signedIn: SignedIn; readonly raw: SignIn }> {
 		const provider = providerFor(candidates, token);
 		const external = await provider.verify(token);
 		const boundTo = external.userId;
 		if (signIn === undefined) throw authenticationError("invalid", INVALID_MESSAGE);
-		let signedIn: SignIn;
+		let raw: SignIn;
 		try {
-			signedIn = await signIn(AUTHENTICATOR_CONTEXT, external);
+			raw = await signIn(AUTHENTICATOR_CONTEXT, external);
 		} catch (error) {
 			if (isKantelError(error, "forbidden")) throw authenticationError("invalid", INVALID_MESSAGE);
 			throw error;
 		}
 		// A session signs in only as the user it was started for, never someone the same email or subject names now.
-		if (boundTo !== undefined && signedIn.user.id !== boundTo) throw authenticationError("invalid", INVALID_MESSAGE);
+		if (boundTo !== undefined && raw.user.id !== boundTo) throw authenticationError("invalid", INVALID_MESSAGE);
 		return {
-			method: provider.method,
-			actor: { kind: "human", userId: signedIn.user.id },
-			organisationIds: signedIn.organisationIds,
+			raw,
+			signedIn: {
+				method: provider.method,
+				actor: { kind: "human", userId: raw.user.id },
+				organisationIds: raw.organisationIds,
+			},
 		};
 	}
 
@@ -114,33 +121,49 @@ export function createAuthenticator(options: AuthenticatorOptions): Authenticato
 	 * The person a request's credentials name, with every organisation they may act in; undefined for an API key (the
 	 * bearer `apiKey` is then the key). Missing or invalid credentials throw as `authenticate` does.
 	 */
-	async function person(request: AuthenticatorRequest): Promise<{ person?: SignedIn; apiKey?: string }> {
+	async function person(request: AuthenticatorRequest): Promise<{ person?: SignedIn; raw?: SignIn; apiKey?: string }> {
 		// An API key comes first: a host app behind Cloudflare Access may also carry an Access service token.
 		const token = bearerToken(request);
 		// A Kantel session is a bearer of its own shape, so it never reaches a JWT provider.
 		if (token !== undefined && isSessionToken(token)) {
 			if (sessionProviders.length === 0) throw authenticationError("invalid", INVALID_MESSAGE);
-			return { person: await human(sessionProviders, token) };
+			const found = await human(sessionProviders, token);
+			return { person: found.signedIn, raw: found.raw };
 		}
 		if (token === undefined || !isApiKeySecret(token)) {
 			const accessToken = accessProviders[0]?.token(request);
-			if (accessToken !== undefined) return { person: await human(accessProviders, accessToken) };
+			if (accessToken !== undefined) {
+				const found = await human(accessProviders, accessToken);
+				return { person: found.signedIn, raw: found.raw };
+			}
 			if (token === undefined) throw authenticationError("missing", "This call needs credentials");
 			if (oidcProviders.length === 0) throw authenticationError("invalid", INVALID_MESSAGE);
-			return { person: await human(oidcProviders, token) };
+			const found = await human(oidcProviders, token);
+			return { person: found.signedIn, raw: found.raw };
 		}
 		return { apiKey: token };
 	}
 
 	const authenticator: Authenticator = {
 		async authenticate(request) {
-			const { person: signedIn, apiKey: token = "" } = await person(request);
+			const { person: signedIn, raw, apiKey: token = "" } = await person(request);
 			if (signedIn !== undefined) {
-				return {
+				const organisationId = organisationFor(request, signedIn.organisationIds);
+				const caller: AuthenticatedCaller = {
 					method: signedIn.method,
 					actor: signedIn.actor,
-					organisationId: organisationFor(request, signedIn.organisationIds),
+					organisationId,
 				};
+				if (raw !== undefined) {
+					attachSignInInfo(caller, {
+						name: raw.user.name,
+						...(raw.user.email === undefined ? {} : { email: raw.user.email }),
+						...(raw.adminOrganisationIds === undefined
+							? {}
+							: { admin: raw.adminOrganisationIds.includes(organisationId) }),
+					});
+				}
+				return caller;
 			}
 			try {
 				const authentication = await identity.authenticateApiKey(AUTHENTICATOR_CONTEXT, token);

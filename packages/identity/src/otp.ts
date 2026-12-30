@@ -269,6 +269,8 @@ export interface EmailOtp {
 	start(email: string): Promise<void>;
 	/** Signs the person in and starts a session, or rejects with an `invalid` authentication error. */
 	verify(email: string, code: string): Promise<StartedSession>;
+	/** The session `token` names, if it is live. */
+	findSession(token: string): Promise<SessionRecord | undefined>;
 	/** Ends the session `token` names, if it is live. Resolves either way. */
 	endSession(token: string): Promise<void>;
 }
@@ -410,6 +412,9 @@ export function createEmailOtp(options: EmailOtpOptions): EmailOtp {
 			}
 			return starter.start(external, signedIn);
 		},
+
+		findSession: async (token) =>
+			isSessionToken(token) ? sessions.find(await hashSessionToken(token), clock.now()) : undefined,
 
 		async endSession(token) {
 			if (typeof token !== "string" || !isSessionToken(token)) return;

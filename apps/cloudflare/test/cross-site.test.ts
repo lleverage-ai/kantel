@@ -1,16 +1,17 @@
 // Cross-site writes and cookies on the Worker (TASK-4842), in Node over node:sqlite. Hosted ports live under kantel.run,
 // a registrable domain apart from the console's, so a port's page there is cross-site to it. A deployment whose ports
 // domain shares the console's registrable domain is the worst case, and the one played here: a port's page is the same
-// site as the console, so SameSite stops nothing. These show what does: a cookie is never a Kantel session, whatever its name, and a write
-// that carries no bearer must come from the console's own origin, Access's cookie or not. Bearer calls (the CLI, the
+// site as the console, so SameSite stops nothing. These show what does: a cookie alone is never a Kantel session,
+// whatever its name, and a write that carries no bearer must come from the console's own origin, Access's cookie or not. Bearer calls (the CLI, the
 // SDK, MCP) pass unchanged, and the console's own sign-in, device approval and sandbox actions still work.
 import { DatabaseSync } from "node:sqlite";
+import { SESSION_COOKIE_PATH, SESSION_KEY_HEADER } from "@kantel/contracts";
 import { CROSS_SITE_REFUSED } from "@kantel/identity/csrf";
 import { createMockAccess } from "@kantel/identity/testing";
 import { syncSqliteDriver } from "@kantel/sql/sqlite";
 import { describe, expect, it } from "vitest";
 import { gatewayConfig } from "../src/config.ts";
-import { createGateway } from "../src/gateway.ts";
+import { createGateway, SIGN_IN_LIMIT } from "../src/gateway.ts";
 import { memoryMailCounts, type SendEmailBinding } from "../src/mail.ts";
 import { createStack } from "../src/stack.ts";
 
@@ -88,7 +89,11 @@ async function start(vars: Record<string, string> = {}) {
 			}),
 		);
 		const text = await response.text();
-		return { status: response.status, body: (text === "" ? {} : JSON.parse(text)) as Record<string, unknown> };
+		return {
+			status: response.status,
+			setCookie: response.headers.get("set-cookie") ?? "",
+			body: (text === "" ? {} : JSON.parse(text)) as Record<string, unknown>,
+		};
 	};
 
 	/** The console on `base`, as a browser sends its writes: its own origin, same-origin. */
@@ -132,7 +137,55 @@ const refused = (answer: { status: number; body: Record<string, unknown> }) => {
 	expect(answer.body.error).toMatchObject({ code: "forbidden", message: CROSS_SITE_REFUSED });
 };
 
-describe("cookies are never a Kantel session", () => {
+describe("the console's session: a cookie no script reads, and the page's key", () => {
+	it("signs the console in on the public origin, never a port's page, and neither half does alone", async () => {
+		const { call, fromConsole, signIn, keyBody, close } = await start();
+		const token = await signIn("ada@example.test");
+		const traded = await call(PUBLIC, "POST", SESSION_COOKIE_PATH, { token, ...fromConsole(PUBLIC) });
+		expect(traded.status).toBe(200);
+		expect(traded.setCookie).toMatch(/^__Host-kantel_session=[\w-]+; Path=\/; .*HttpOnly; Secure; SameSite=Strict$/);
+		const cookie = traded.setCookie.split(";")[0] ?? "";
+		const headers = { [SESSION_KEY_HEADER]: String(traded.body.key) };
+		for (const path of ["/v1/me", "/v1/projects"]) {
+			expect((await call(PUBLIC, "GET", path, { cookie, headers, site: "same-origin" })).status, path).toBe(200);
+			expect((await call(PUBLIC, "GET", path, { cookie })).status, path).toBe(401);
+			expect((await call(PUBLIC, "GET", path, { headers })).status, path).toBe(401);
+			refused(await call(PUBLIC, "GET", path, { cookie, headers, origin: PORT_PAGE, site: "same-site" }));
+		}
+		const body = await keyBody(token, "ci");
+		refused(await call(PUBLIC, "POST", "/v1/keys", { cookie, headers, body, origin: PORT_PAGE, site: "same-site" }));
+		expect((await call(PUBLIC, "POST", "/v1/keys", { cookie, headers, body, ...fromConsole(PUBLIC) })).status).toBe(
+			201,
+		);
+		// Signing out takes the same two halves.
+		expect((await call(PUBLIC, "POST", "/auth/session/end", { cookie, headers, ...fromConsole(PUBLIC) })).status).toBe(
+			204,
+		);
+		expect((await call(PUBLIC, "GET", "/v1/me", { cookie, headers })).status).toBe(401);
+		await close();
+	});
+
+	it("isn't offered behind Access, which signs the browser in itself", async () => {
+		const { call, fromConsole, signIn, close } = await start();
+		const token = await signIn("ada@example.test");
+		const traded = await call(ACCESS_HOST, "POST", SESSION_COOKIE_PATH, { token, ...fromConsole(ACCESS_HOST) });
+		expect(traded.status).toBe(404);
+		await close();
+	});
+
+	it("can be traded by everyone at one address without using up its sign-ins", async () => {
+		const { call, fromConsole, signIn, close } = await start();
+		const token = await signIn("ada@example.test");
+		for (let count = 0; count < SIGN_IN_LIMIT.requests + 5; count++) {
+			const traded = await call(PUBLIC, "POST", SESSION_COOKIE_PATH, { token, ...fromConsole(PUBLIC) });
+			expect(traded.status).toBe(200);
+		}
+		await signIn("bob@example.test");
+		await close();
+	});
+});
+
+describe("a cookie alone is never a Kantel session", () => {
 	it("refuses a valid session under any cookie name, the old one and a __Host- one included", async () => {
 		const { call, fromConsole, signIn, close } = await start();
 		const token = await signIn("ada@example.test");
