@@ -663,7 +663,7 @@ export type StoredSandbox = Omit<
 	 * Made from a template: how a fresh boot of it boots, its base and setup as its create resolved them, so a create
 	 * that failed before placing it (`bootAgain`) is made again the same, whatever its template has become since. No
 	 * snapshot: a retry boots fresh. A custom image's (`rootfsKey`) names the hosts holding it (`holders`), the only ones
-	 * a retry may boot it on, among those the sandbox may use then.
+	 * a retry may boot it on, among those the sandbox may use then. Gone once the sandbox is deleted.
 	 */
 	readonly templateBoot?: Omit<
 		SandboxTemplateBoot,
