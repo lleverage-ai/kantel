@@ -28,16 +28,20 @@ import {
 	eventOutboxOf,
 	type MemberWritten,
 	matches,
+	type NewestCursor,
 	type OwnerWrites,
 	type PersonWrites,
 	type SandboxRuns,
 	type StickyDiskWrites,
+	type StoredCommand,
 	type StoredDeletion,
+	type StoredDelivery,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
 	type StoredMember,
 	type StoredSandbox,
+	type StoredSnapshot,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
 	type StoredTemplate,
@@ -198,6 +202,13 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC) WHERE kind = 'githubRunnerJobs'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
+					// Newest-first paged reads of commands (covering `id`, so `data` with stdout/stderr is read only for the page
+					// answered), snapshots and webhook deliveries, without loading their whole history into memory.
+					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.startedAt') DESC, seq ASC, id) WHERE kind = 'commands'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (kind, json_extract(data, '$.webhookId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'deliveries'",
 				]),
 	];
 }
@@ -420,6 +431,20 @@ const WEBHOOKS = "webhooks";
 
 /** `text` as a `LIKE` pattern that matches it literally, with `!` as the escape character. */
 const likeLiteral = (text: string) => text.replace(/[!%_]/g, (char) => `!${char}`);
+
+/**
+ * The least string strictly greater than every string starting with `prefix` in binary code-unit order, so SQLite can
+ * seek a prefix range on the primary key `(kind, id)` directly without a `LIKE` (which is case-insensitive in SQLite).
+ */
+function prefixUpperBound(prefix: string): string | undefined {
+	if (prefix.length === 0) return undefined;
+	const last = prefix.charCodeAt(prefix.length - 1);
+	if (last >= 0xffff) return undefined;
+	return `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`;
+}
+
+/** `text` as a SQLite `GLOB` pattern that matches it literally. */
+const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${char}]`);
 
 /**
  * `EventWrites` in SQL: the event's upsert and its outbox record's together, in one database request. In Postgres that
@@ -1031,6 +1056,9 @@ function sqlEgressWrites(
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
 	const sandboxes = sqlCollection<StoredSandbox>(driver, "sandboxes");
+	const commands = sqlCollection<StoredCommand>(driver, "commands");
+	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
+	const deliveries = sqlCollection<StoredDelivery>(driver, "deliveries");
 	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
@@ -1097,6 +1125,55 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'sandboxes'
 				AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
 			ORDER BY seq`;
+	const commandIdsSql = postgres
+		? `SELECT id FROM compute_api_records
+			WHERE kind = 'commands' AND (data::jsonb ->> 'sandboxId') = ?
+			ORDER BY (data::jsonb ->> 'startedAt')::double precision DESC, seq ASC
+			LIMIT ? OFFSET ?`
+		: `SELECT id FROM compute_api_records
+			WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
+			ORDER BY json_extract(data, '$.startedAt') DESC, seq ASC
+			LIMIT ? OFFSET ?`;
+	const snapshotCreated = postgres
+		? "(data::jsonb ->> 'createdAt')::double precision"
+		: "json_extract(data, '$.createdAt')";
+	const snapshotNotDeleting = postgres
+		? "(data::jsonb ->> 'state') != 'deleting'"
+		: "json_extract(data, '$.state') != 'deleting'";
+	const snapshotBySandbox = postgres ? "(data::jsonb ->> 'sandboxId') = ?" : "json_extract(data, '$.sandboxId') = ?";
+	const snapshotByAccount = postgres ? "(data::jsonb ->> 'accountId') = ?" : "json_extract(data, '$.accountId') = ?";
+	const snapshotByKind = postgres ? "(data::jsonb ->> 'kind') = ?" : "json_extract(data, '$.kind') = ?";
+	const deliveriesPageSql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND (data::jsonb ->> 'webhookId') = ?
+				AND (data::jsonb ->> 'createdAt')::double precision >= ?
+			ORDER BY (data::jsonb ->> 'createdAt')::double precision DESC, seq ASC
+			LIMIT ? OFFSET ?`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND json_extract(data, '$.webhookId') = ?
+				AND json_extract(data, '$.createdAt') >= ?
+			ORDER BY json_extract(data, '$.createdAt') DESC, seq ASC
+			LIMIT ? OFFSET ?`;
+	const deleteIdempotencyLikeSql = `DELETE FROM compute_api_records
+		WHERE kind = 'idempotency' AND id IN (
+			SELECT id FROM compute_api_records
+			WHERE kind = 'idempotency' AND id LIKE ? ESCAPE '!'
+			LIMIT ?
+		) RETURNING id`;
+	const deleteIdempotencyRangeSql = `DELETE FROM compute_api_records
+		WHERE kind = 'idempotency' AND id IN (
+			SELECT id FROM compute_api_records
+			WHERE kind = 'idempotency' AND id >= ? AND id < ?
+			LIMIT ?
+		) RETURNING id`;
+	const deleteIdempotencyGlobSql = `DELETE FROM compute_api_records
+		WHERE kind = 'idempotency' AND id IN (
+			SELECT id FROM compute_api_records
+			WHERE kind = 'idempotency' AND id GLOB ?
+			LIMIT ?
+		) RETURNING id`;
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -1169,12 +1246,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		members: sqlCollection(driver, "members"),
 		invites: sqlCollection(driver, "invites"),
 		sandboxes,
-		commands: sqlCollection(driver, "commands"),
-		snapshots: sqlCollection(driver, "snapshots"),
+		commands,
+		snapshots,
 		apiKeys: sqlCollection(driver, "apiKeys"),
 		personalTokens: sqlCollection(driver, "personalTokens"),
 		webhooks: sqlCollection(driver, WEBHOOKS),
-		deliveries: sqlCollection(driver, "deliveries"),
+		deliveries,
 		telemetry: sqlCollection(driver, "telemetry"),
 		proxies: sqlCollection(driver, "proxies"),
 		hosts: sqlCollection(driver, "hosts"),
@@ -1373,6 +1450,139 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
+		async listCommandsPage(sandboxId, { offset, limit }) {
+			const take = Math.max(1, limit);
+			const skip = Math.max(0, offset);
+			try {
+				// Pick only the page's IDs (plus one lookahead) from the covering index so `data` (stdout/stderr) is read
+				// solely for the commands answered.
+				const idRows = await driver.query(commandIdsSql, [sandboxId, take + 1, skip]);
+				const hasMore = idRows.length > take;
+				const pageIds = idRows.slice(0, take).map((row) => String(row.id));
+				if (pageIds.length === 0) return { items: [], hasMore: false };
+				const byId = new Map<string, StoredCommand>();
+				for (let from = 0; from < pageIds.length; from += SQL_IN_CHUNK) {
+					const chunk = pageIds.slice(from, from + SQL_IN_CHUNK);
+					const placeholders = chunk.map(() => "?").join(", ");
+					const rows = await driver.query(
+						`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
+						chunk,
+					);
+					for (const row of rows) byId.set(String(row.id), parse<StoredCommand>(row));
+				}
+				const items = pageIds.flatMap((id) => {
+					const item = byId.get(id);
+					return item === undefined ? [] : [item];
+				});
+				return { items, hasMore };
+			} catch (error) {
+				// Postgres jsonb fails on a row holding an escaped NUL (binary output); fall back to scanning in JS.
+				if (!postgres) throw error;
+				const sorted = [...(await commands.list({ sandboxId }))].sort((a, b) => b.startedAt - a.startedAt);
+				return {
+					items: sorted.slice(skip, skip + take),
+					hasMore: skip + take < sorted.length,
+				};
+			}
+		},
+		async listSnapshotsPage(where, { limit, after }) {
+			const take = Math.max(1, limit);
+			// Narrow by sandboxId alone when given so SQLite chooses the sandbox index rather than scanning the account.
+			const clauses: string[] = [];
+			const params: SqlValue[] = [];
+			if (where.sandboxId !== undefined) {
+				clauses.push(snapshotBySandbox);
+				params.push(where.sandboxId);
+			} else if (where.kind !== undefined) {
+				clauses.push(snapshotByAccount, snapshotByKind);
+				params.push(where.accountId, where.kind);
+			} else {
+				clauses.push(snapshotByAccount);
+				params.push(where.accountId);
+			}
+			clauses.push(snapshotNotDeleting);
+			if (after !== undefined) {
+				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq > ?)`);
+				params.push(after.at, after.at, after.seq);
+			}
+			params.push(take);
+			const sql = `SELECT data, ${snapshotCreated} AS created_at, seq FROM compute_api_records
+				WHERE kind = 'snapshots' AND ${clauses.join(" AND ")}
+				ORDER BY ${snapshotCreated} DESC, seq ASC
+				LIMIT ?`;
+			try {
+				const rows = await driver.query(sql, params);
+				const items = rows
+					.map((row) => parse<StoredSnapshot>(row))
+					.filter(
+						(snapshot) =>
+							snapshot.accountId === where.accountId &&
+							(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
+							(where.kind === undefined || snapshot.kind === where.kind) &&
+							snapshot.state !== "deleting",
+					);
+				const last = rows.at(-1);
+				return {
+					items,
+					...(rows.length === take && last !== undefined
+						? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
+						: {}),
+				};
+			} catch (error) {
+				if (!postgres) throw error;
+				const rows = await driver.query(
+					"SELECT seq, data FROM compute_api_records WHERE kind = 'snapshots' ORDER BY seq ASC",
+					[],
+				);
+				const items = rows
+					.map((row) => ({ seq: sqlNumber(row.seq), item: parse<StoredSnapshot>(row) }))
+					.filter(
+						({ seq, item }) =>
+							item.accountId === where.accountId &&
+							(where.sandboxId === undefined || item.sandboxId === where.sandboxId) &&
+							(where.kind === undefined || item.kind === where.kind) &&
+							item.state !== "deleting" &&
+							(after === undefined || item.createdAt < after.at || (item.createdAt === after.at && seq > after.seq)),
+					)
+					.sort((a, b) => b.item.createdAt - a.item.createdAt || a.seq - b.seq)
+					.map(({ item }) => item);
+				return { items };
+			}
+		},
+		async listDeliveriesPage(webhookId, since, { offset, limit }) {
+			const take = Math.max(1, limit);
+			const skip = Math.max(0, offset);
+			try {
+				const rows = await driver.query(deliveriesPageSql, [webhookId, since, take + 1, skip]);
+				return {
+					items: rows.slice(0, take).map((row) => parse<StoredDelivery>(row)),
+					hasMore: rows.length > take,
+				};
+			} catch (error) {
+				if (!postgres) throw error;
+				const sorted = (await deliveries.list({ webhookId }))
+					.filter((delivery) => delivery.createdAt >= since)
+					.sort((a, b) => b.createdAt - a.createdAt);
+				return {
+					items: sorted.slice(skip, skip + take),
+					hasMore: skip + take < sorted.length,
+				};
+			}
+		},
+		async deleteIdempotencyByPrefix(prefix, limit) {
+			const batch = Math.max(1, limit);
+			if (postgres) {
+				const rows = await driver.query(deleteIdempotencyLikeSql, [`${likeLiteral(prefix)}%`, batch]);
+				return rows.length;
+			}
+			const upper = prefixUpperBound(prefix);
+			if (upper !== undefined) {
+				const rows = await driver.query(deleteIdempotencyRangeSql, [prefix, upper, batch]);
+				return rows.length;
+			}
+			const rows = await driver.query(deleteIdempotencyGlobSql, [`${globLiteral(prefix)}*`, batch]);
+			return rows.length;
+		},
 	};
 }
 

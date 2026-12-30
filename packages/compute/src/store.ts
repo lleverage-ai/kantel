@@ -1311,6 +1311,12 @@ export interface StoredIdempotency {
 	readonly claimExpiresAt?: number;
 }
 
+/** Where a newest-first page ended: the last record's timestamp and its place in the store. */
+export interface NewestCursor {
+	readonly at: number;
+	readonly seq: number;
+}
+
 /**
  * Fast-path egress log writes on SQL stores: batch-inserts and trims in SQL without loading the sandbox's whole log
  * into memory on every host report, deletes one sandbox's log in one statement, and prunes expired egress of deleted
@@ -1453,6 +1459,40 @@ export interface ComputeStore {
 	readonly personWrites: PersonWrites;
 	/** Writes that may take an owner from an organisation, which never leave it without one. */
 	readonly ownerWrites: OwnerWrites;
+	/**
+	 * One page of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
+	 * `newestFirst`), skipping `offset` and returning at most `limit` commands plus whether more follow. SQL stores
+	 * pick the page's IDs from a covering index first and read `data` (which holds stdout and stderr) only for the
+	 * commands answered.
+	 */
+	listCommandsPage?(
+		sandboxId: string,
+		options: { readonly offset: number; readonly limit: number },
+	): Promise<{ readonly items: StoredCommand[]; readonly hasMore: boolean }>;
+	/**
+	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` ascending
+	 * to match `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
+	 * reading the rest of the account's snapshot history.
+	 */
+	listSnapshotsPage?(
+		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
+		options: { readonly limit: number; readonly after?: NewestCursor },
+	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: NewestCursor }>;
+	/**
+	 * One page of `webhookId`'s deliveries with `createdAt >= since`, newest first (`createdAt` descending, then `seq`
+	 * ascending to match `newestFirst`), skipping `offset` and returning at most `limit` deliveries plus whether more
+	 * follow.
+	 */
+	listDeliveriesPage?(
+		webhookId: string,
+		since: number,
+		options: { readonly offset: number; readonly limit: number },
+	): Promise<{ readonly items: StoredDelivery[]; readonly hasMore: boolean }>;
+	/**
+	 * Deletes up to `limit` idempotency records whose ID starts with `prefix` directly in the database without loading
+	 * the deployment's idempotency records into memory; answers how many rows were removed.
+	 */
+	deleteIdempotencyByPrefix?(prefix: string, limit: number): Promise<number>;
 }
 
 /**
