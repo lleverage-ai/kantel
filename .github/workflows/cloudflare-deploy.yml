@@ -137,7 +137,9 @@ jobs:
       # Optional: where account hosts' latest kantel-host release is read (a URL, or off); unset, GitHub's latest.
       KANTEL_HOST_RELEASES: ${{ vars.KANTEL_HOST_RELEASES }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Deploy only from main.yml on main, and only once the secret and every variable exist.
       # The token itself reaches only the deploy step; this step learns whether it is set, nothing more.
@@ -170,7 +172,7 @@ jobs:
           echo "Mode: $mode ($why)"
           echo "**Cloudflare deploy:** $mode ($why)" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 

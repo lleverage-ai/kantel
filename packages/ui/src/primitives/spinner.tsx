@@ -2,7 +2,7 @@
 
 /** The ring: a one-and-a-half hairline track with its top in the working colour, turning (kt-spin is in base.css). */
 const spinnerRing =
-	"inline-block flex-none border-[length:calc(var(--kt-hairline)*1.5)] border-border-strong border-t-status-working rounded-full animate-[kt-spin_var(--kt-duration-spin)_linear_infinite]";
+	"inline-block flex-none border-[length:calc(var(--kt-hairline)*1.5)] border-border border-t-fg rounded-full animate-[kt-spin_var(--kt-duration-spin)_linear_infinite]";
 
 const spinnerSizes = { sm: "size-icon-sm", md: "size-icon-md" } as const;
 
@@ -45,7 +45,7 @@ export function Skeleton({ width = "100%", lines = 1 }: { width?: string; lines?
 /** A keyboard key or chord, as in "Press <Kbd>Enter</Kbd> to send". */
 export function Kbd({ children }: { children: string }) {
 	return (
-		<kbd className="kt-kbd inline-flex h-[calc(var(--kt-control-xs)-var(--kt-step-1))] min-w-control-xs items-center justify-center rounded-xs border border-border-strong bg-raised px-1 py-0 font-sans text-xs leading-none text-muted">
+		<kbd className="kt-kbd inline-flex h-[calc(var(--kt-control-xs)-var(--kt-step-1))] min-w-control-xs items-center justify-center rounded-xs border border-border bg-raised px-1 py-0 font-mono text-xs leading-none text-muted">
 			{children}
 		</kbd>
 	);

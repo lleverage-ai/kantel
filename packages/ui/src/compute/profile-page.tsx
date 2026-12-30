@@ -85,7 +85,7 @@ export function ProfilePage({
 				<section className="flex min-w-0 flex-col gap-2 pt-4" aria-labelledby={headingId}>
 					<SectionHeading id={headingId} title="Delete account" />
 					{/* A card as Leave is on an organisation's page, with the solid red button kept for the dialog. */}
-					<div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-raised px-4 py-3">
+					<div className="kt-card-marks flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-raised px-4 py-3">
 						<p className="m-0 min-w-0 text-sm text-muted">
 							Removes your personal account, its hosts, your API keys and personal tokens, and takes you out of every
 							organisation.

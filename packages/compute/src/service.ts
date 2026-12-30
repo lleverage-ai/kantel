@@ -890,6 +890,12 @@ export interface ComputeService {
 	 */
 	reportHostConnection(hostId: string, connected: boolean): Promise<void>;
 	/**
+	 * What was due on one host's sandboxes while it was away, done now it is back rather than at the next `sweep`: stops
+	 * past their time, egress and signing changes that didn't reach it, and starts whose gateway went. It reads that
+	 * host's sandboxes alone.
+	 */
+	sweepHost(hostId: string): Promise<void>;
+	/**
 	 * A lost host's fenced sandbox is about to be deleted on it, as the host connects again: it is moved to `lost`, with
 	 * its `sandbox.lost` event, if the loss pass that fenced it stopped before it did (`hostLostAfterMs`); one lost whose
 	 * event isn't stored yet has it stored. `attempt` is the create attempt its placement was admitted for: one whose
@@ -1933,6 +1939,24 @@ function checkUrl(url: string, what: string): void {
 	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
 		throw new KantelError("invalid", `${what} must be an HTTPS (or, self-hosted, HTTP) URL`);
 	}
+}
+
+/**
+ * Refuses a change of settings that gives no header values where it would take the saved ones to another origin than
+ * they were given for, as they are credentials for it: they are to be given again (or `{}`, for none). It goes by the
+ * headers' names, however their values are kept, and names them in the error, never a value.
+ */
+function requireSameOrigin(
+	saved: { readonly url: string; readonly headerNames: readonly string[] } | undefined,
+	next: { readonly url: string; readonly headers?: object | undefined },
+	what: string,
+): void {
+	if (saved === undefined || saved.headerNames.length === 0 || next.headers !== undefined) return;
+	if (URL.canParse(saved.url) && new URL(saved.url).origin === new URL(next.url).origin) return;
+	throw new KantelError(
+		"invalid",
+		`${what} is at a different address, and its saved header values are for the old one only: enter ${saved.headerNames.join(", ")} again for the new address, or remove the headers`,
+	);
 }
 
 /**
@@ -7863,6 +7887,57 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 	}
 
+	/** `ComputeService.sweepHost`. The rules are `sweep`'s own, which still does all of this for any host left out. */
+	async function sweepHost(hostId: string): Promise<void> {
+		if ((await backend.hostConnected?.(hostId).catch(() => undefined)) === false) return;
+		await flushActivity();
+		const at = now();
+		const environments = new Map<string, Promise<StoredEnvironment | undefined>>();
+		const environmentOf = (id: string) => {
+			const read = environments.get(id) ?? store.environments.get(id);
+			environments.set(id, read);
+			return read;
+		};
+		for (const sandbox of await store.sandboxes.list(
+			{ hostId },
+			{ state: ["starting", "running", "stopping", "error"] },
+		)) {
+			if (pending.has(sandbox.id)) continue;
+			if (sandbox.state === "starting") {
+				if (
+					backend.settleStart !== undefined &&
+					unsettledStart(sandbox) &&
+					sandbox.booting !== undefined &&
+					sandbox.booting.heartbeatAt + UPGRADE_STALE_MS <= at
+				) {
+					keepGoing(settleStuckStart(sandbox).catch(() => undefined));
+				}
+				continue;
+			}
+			if (backend.updateSigning !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id)) {
+				const read = await Promise.all(environmentIdsOf(sandbox).map(environmentOf));
+				const found = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
+				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
+			}
+			if (sandbox.state !== "running") continue;
+			if (
+				backend.updateEgress !== undefined &&
+				sandbox.egressRevision !== undefined &&
+				(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
+				!delivering.has(sandbox.id)
+			) {
+				pushEgress([sandbox]);
+			}
+			const timeUp = (current: StoredSandbox) => current.stopsAt !== undefined && current.stopsAt <= at;
+			const due = (current: StoredSandbox) =>
+				current.stopFor !== undefined || timeUp(current) || idleStopDue(current, at, seenActivity(current.id));
+			if (!due(sandbox) || sandbox.moving !== undefined) continue;
+			const reason = sandbox.stopFor ?? (timeUp(sandbox) ? AUTO_STOP_REASON : IDLE_STOP_REASON);
+			const began = await beginStop(sandbox, false, reason, undefined, due, true).catch(() => undefined);
+			if (began !== undefined) keepGoing(began.work);
+		}
+	}
+
 	/** `ComputeService.reportHostConnection`: its sandboxes, published as they are, for a console to read again. */
 	async function reportHostConnection(hostId: string, connected: boolean): Promise<void> {
 		// Never its deleted sandboxes, which it isn't told of anyway: every host connects again at once after the stack
@@ -13524,11 +13599,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				};
 			};
 			let settings: StoredProxy;
+			const checked = (existing: StoredProxy | undefined): StoredProxy => {
+				if (body.upstream) requireSameOrigin(existing?.upstream, body.upstream, "The upstream");
+				return replacing(existing);
+			};
 			if (body.expected === undefined) {
-				settings = replacing(await store.proxies.get(account.id));
+				settings = checked(await store.proxies.get(account.id));
 				await store.proxies.put(settings);
 			} else {
-				settings = await replaceProxyAsRead(account, proxyKey(body.expected), replacing);
+				settings = await replaceProxyAsRead(account, proxyKey(body.expected), checked);
 			}
 			// Running sandboxes take them now where the backend can; the rest when they next boot. Each with its own
 			// protected hosts and grants.
@@ -14475,6 +14554,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireScope(principal, "account:admin", role);
 			await outbound.check(body.endpoint, "The endpoint");
 			const existing = await store.telemetry.get(account.id);
+			const given = existing && { url: existing.endpoint, headerNames: existing.headerNames };
+			requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
 			const configured: StoredTelemetry = {
 				id: account.id,
@@ -17645,6 +17726,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		reportExit,
 		reportHostConnection,
+		sweepHost,
 		reportSandboxLost,
 
 		async poolSync(poolId) {

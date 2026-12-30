@@ -202,32 +202,65 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 	];
 }
 
-/**
- * Creates the store's table and indexes where they are missing. On Postgres it is one batch, which takes an advisory lock
- * first: two `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
- *
- * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
- * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
- * would be undone and begun again at each start, for ever. Apart, each kept (`flush`) before the next begins, a start
- * that is cut short loses only the one it was on, and the next goes on from there. Nothing is served until all of them
- * are built. Those there already are passed over, so a start with none to build waits for nothing.
- */
-export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
-	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	if (driver.dialect === "postgres") return driver.batch([{ sql: MIGRATE_LOCK }, ...statements]);
-	const indexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
-	await driver.batch(statements.filter(({ sql }) => indexOf(sql) === undefined));
+/** The most rows a SQLite store may have for its missing indexes to be built as it starts. */
+const BUILD_AT_START_ROWS = 50_000;
+
+const createdIndex = (sql: string): string | undefined =>
+	/^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+
+/** An index of the store's that isn't built, and the statement that builds it. */
+export interface MissingIndex {
+	readonly name: string;
+	readonly sql: string;
+}
+
+/** The SQLite store's indexes that aren't built yet, in the order to build them. */
+export async function missingComputeIndexes(driver: SqlDriver): Promise<readonly MissingIndex[]> {
 	const built = new Set(
 		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
 			({ name }) => name,
 		),
 	);
-	for (const statement of statements) {
-		const name = indexOf(statement.sql);
-		if (name === undefined || built.has(name)) continue;
-		await driver.batch([statement]);
+	return computeStoreSchema(driver.dialect).flatMap((sql) => {
+		const name = createdIndex(sql);
+		return name === undefined || built.has(name) ? [] : [{ name, sql }];
+	});
+}
+
+/**
+ * Creates the store's table and indexes where they are missing. On Postgres it is one batch, which takes an advisory lock
+ * first: two `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ *
+ * On SQLite each index is built on its own, once the rest is in, and kept (`flush`) before the next begins, so a start
+ * that is cut short loses only the one it was on. Those there already are passed over.
+ *
+ * But building one reads the whole table, whatever kind it is for, with nothing else answered meanwhile: in a large
+ * store that is a minute or more, past what a Durable Object may take. So one with more than `BUILD_AT_START_ROWS` rows
+ * starts without its missing indexes, which its host builds later (`missingComputeIndexes`), and until then what would
+ * use one reads its kind in order. All but the unique ones: what they refuse must be refused from the first write.
+ */
+export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
+	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
+	if (driver.dialect === "postgres") return driver.batch([{ sql: MIGRATE_LOCK }, ...statements]);
+	await driver.batch(statements.filter(({ sql }) => createdIndex(sql) === undefined));
+	const missing = await missingComputeIndexes(driver);
+	if (missing.length === 0) return;
+	// How far apart the first and last `rowid` are, which is at least how many rows there are and takes two look-ups.
+	const [rows] = await driver.query(
+		"SELECT (SELECT max(rowid) FROM compute_api_records) - (SELECT min(rowid) FROM compute_api_records) AS most",
+	);
+	const large = Number(rows?.most ?? 0) > BUILD_AT_START_ROWS;
+	const later: string[] = [];
+	for (const { name, sql } of missing) {
+		if (large && !sql.startsWith("CREATE UNIQUE")) {
+			later.push(name);
+			continue;
+		}
+		await driver.batch([{ sql }]);
 		await driver.flush?.();
 	}
+	if (later.length > 0)
+		console.warn("kantel: the compute store is too large to build these indexes as it starts", later);
 }
 
 /** A record read as a JSON object built in SQL, where a field it doesn't have comes as null. */

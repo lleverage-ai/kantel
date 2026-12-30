@@ -175,7 +175,7 @@ export function PersonalTokensSection({
 	);
 }
 
-const head = "h-control-md border-b border-border px-2 py-0 text-sm font-medium whitespace-nowrap text-muted";
+const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
 
 function expiry(token: PersonalToken, now: number): { text: string; done: boolean } {
@@ -220,7 +220,7 @@ function TokenList({
 }) {
 	if (narrow) {
 		return (
-			<ul className="m-0 flex list-none flex-col rounded-panel border border-border bg-raised p-0">
+			<ul className="kt-card-marks m-0 flex list-none flex-col rounded-panel border border-border bg-raised p-0">
 				{tokens.map((token) => {
 					const ends = expiry(token, now);
 					return (

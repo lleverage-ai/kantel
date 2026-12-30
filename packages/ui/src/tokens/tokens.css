@@ -2,10 +2,10 @@
    and sizes: every component reads these custom properties, and `pnpm --filter @kantel/ui lint:tokens` fails on a raw
    value anywhere else.
 
-   Kantel, after the Lleverage brand: a dark canvas with slightly lifted panels, paper text (never pure white),
-   hairline paper borders, Public Sans with Abhaya Libre for display and Roboto Mono for code, compact 12–14px text.
-   The layout and density are after T3 Code's (pingdotgg/t3code@1152e9171a9ce6ede20e0cc1f16ed0dbe103da9b,
-   apps/web/src/index.css). One accent, the brand's orange.
+   Kantel, after the Lleverage design system (its December 2026 rebrand): white or Midnight, square corners, hairlines
+   instead of shadows, Public Sans with Fragment Mono for labels and code, compact 12–14px text. The layout and density
+   are after T3 Code's (pingdotgg/t3code@1152e9171a9ce6ede20e0cc1f16ed0dbe103da9b, apps/web/src/index.css). One accent,
+   the brand's orange.
 
    Two themes, dark and light (docs/theming.md). Their colours are in dark.css and light.css, one palette each; here
    are only the formulas built on them (a tint of the accent, the terminal's colours from the status ones), which follow
@@ -18,7 +18,8 @@
 .kt-theme {
 	/* The accent's tints. */
 	--kt-accent-soft: color-mix(in srgb, var(--kt-accent) 16%, transparent);
-	--kt-focus: color-mix(in srgb, var(--kt-accent-text) 80%, transparent);
+	/* Keyboard focus is a line in the text's colour (base.css), so it reads on every surface. */
+	--kt-focus: var(--kt-text);
 
 	/* Status: soft fills behind a status's text, and the edge of a card in one. */
 	--kt-status-working-soft: color-mix(in srgb, var(--kt-status-working) 12%, transparent);
@@ -87,24 +88,28 @@
 	--kt-brand-google-yellow: #fbbc05;
 	--kt-brand-google-red: #ea4335;
 
-	/* Type: the brand's three faces, self-hosted (fonts.css), each falling back to the system's. The same in both themes. */
+	/* Type: the brand's two product faces, self-hosted (fonts.css), each falling back to the system's. The same in both
+	   themes. Fragment Mono has one weight, so mono text is always regular. */
 	--kt-font-sans: Public Sans Variable, Public Sans, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif;
-	--kt-font-display: Abhaya Libre, Georgia, Times New Roman, serif;
-	--kt-font-mono: Roboto Mono Variable, Roboto Mono, ui-monospace, SF Mono, SFMono-Regular, Menlo, Consolas, monospace;
+	--kt-font-mono: Fragment Mono, ui-monospace, SF Mono, SFMono-Regular, Menlo, Consolas, monospace;
 	/*
-	 * Five steps: xs 12 for badges, captions and the tab bar's labels; sm 13 for secondary text, metadata and code; md
-	 * 14 for body text; lg 16 for a section's heading; xl 20 for the heading of a whole-page state (an error, a first
-	 * run); heading 24 for a page's title. Nothing readable is set below 13.
+	 * Label 11 for the small mono capitals over a table's column, a menu or a group (the `label-caps` utility), and
+	 * nothing else; xs 12 for badges, captions and the tab bar's labels; sm 13 for secondary text, metadata and code; md
+	 * 14 for body text; lg 16 for a section's heading; heading and xl 20 for a page's title and a whole-page state's
+	 * heading (an error, a first run). Nothing else readable is set below 13.
 	 */
+	--kt-text-label: 11px;
 	--kt-text-xs: 12px;
 	--kt-text-sm: 13px;
 	--kt-text-md: 14px;
 	--kt-text-lg: 16px;
-	--kt-text-xl: 20px; /* a whole-page state's heading: between a section's and the page's title */
-	--kt-text-heading: 24px; /* a page's title, a clear step over the 16px section headings under it */
+	--kt-text-xl: 20px;
+	--kt-text-heading: 20px; /* a page's title, a step over the 16px section headings under it */
 	--kt-text-code: 13px;
 	--kt-text-display: 24px; /* binding codes, nothing else */
-	--kt-text-title: 28px; /* a display heading in --kt-font-display: the brand's display face reads small, so a step up */
+	--kt-text-title: 24px; /* sign-in's heading and a page's welcome */
+	--kt-tracking-label: 0.06em; /* small capitals, opened up a little */
+	--kt-tracking-heading: -0.025em; /* 20px and over, closed up a little */
 	--kt-leading-tight: 1.3;
 	--kt-leading: 1.5;
 	--kt-leading-prose: 1.6;
@@ -159,14 +164,15 @@
 	--kt-space-11: var(--kt-step-12);
 
 	/* Sizes. */
-	--kt-control-xs: 24px;
-	--kt-control-sm: 28px;
+	--kt-control-xs: 24px; /* only for an action set into a line: a row's icon button, a notice's Dismiss */
+	--kt-control-sm: 32px; /* the one control size: the same as md, kept as a name of its own for the props that say it */
 	--kt-control-md: 32px;
 	--kt-control-lg: 36px; /* the touch size: the floor for primary actions under a coarse pointer */
 	--kt-icon-sm: 14px;
 	--kt-icon-md: 16px;
 	--kt-icon-lg: 24px; /* a state's mark: an empty or error page's icon in its disc */
 	--kt-dot: 6px;
+	--kt-mark-arm: 3px; /* each arm of the small cross on a card's corner (base.css) */
 	/*
 	 * Text looks centred on its cap height, not on its line box: in most UI fonts the descent is deeper than the space
 	 * above the capitals, so a line box's middle sits below the letters'. An icon or dot aligned to the text's baseline
@@ -186,6 +192,9 @@
 	--kt-sidebar-width: 300px;
 	--kt-nav-width: 232px; /* the console's sidebar: its five pages, the switcher and your menu */
 	--kt-tabbar-height: 56px; /* the phone's bottom tab bar, without the home indicator's inset */
+	/* A page's header, over its hairline: a control, the room under it and the line, so a header with no button is as tall
+	   as one with, and nothing moves from page to page. */
+	--kt-page-header-height: calc(var(--kt-control-md) + var(--kt-step-3) + var(--kt-hairline));
 	--kt-topbar-height: 56px; /* a page's top bar: its title, and its primary action on the right */
 	/* A console page's column: centred in the room beside the sidebar, its title and actions on its edges, its tables
 	   as wide as it is (after boat.dev's console, Tom, 3 Nov 2026). */
@@ -196,19 +205,21 @@
 	--kt-rail-width: 52px; /* the sidebar collapsed to a rail of icons */
 	--kt-label-width: 104px; /* the label column of a list of facts (a sandbox's Image and Details), one for all */
 
-	/* Radius, the Lleverage app's scale (design-system/DESIGN.md, "Shape and radius"): 12px panels, cards and dialogs
-	   (lg), 10px buttons and inputs (md), 8px badges, chips and segments (sm), 4px for small marks. Only avatars, dots
-	   and the like are fully round (--kt-radius-full). */
-	--kt-radius: 12px;
-	--kt-radius-control: 10px;
-	--kt-radius-sm: 8px;
-	--kt-radius-xs: 4px;
-	--kt-radius-bubble: 12px;
-	--kt-radius-dialog: 12px;
+	/* Radius, the Lleverage app's scale (design-system/DESIGN.md, "Shape and radius"): everything is square. The steps
+	   stay apart, so corners can come back by changing them here: panels, cards and dialogs; buttons and inputs (control);
+	   badges, chips and segments (sm); small marks (xs); and dots, bars and switches (mark). Only people are round: an
+	   avatar, a radio button and a spinner (--kt-radius-full). */
+	--kt-radius: 0px;
+	--kt-radius-control: 0px;
+	--kt-radius-sm: 0px;
+	--kt-radius-xs: 0px;
+	--kt-radius-mark: 0px;
+	--kt-radius-bubble: 0px;
+	--kt-radius-dialog: 0px;
 	--kt-radius-full: 999px;
 
-	/* Elevation, for things that float (--kt-shadow-float, --kt-shadow-composer), and a service logo's edge and ink
-	   (--kt-logo-*), are the palette's: they differ between dark and light. Panels in the flow use borders, not shadows. */
+	/* The edge of things that float (--kt-shadow-float), and a service logo's edge and ink (--kt-logo-*), are the
+	   palette's: they differ between dark and light. Nothing casts a shadow. */
 
 	/* Motion. Nothing moves unless something is happening. */
 	--kt-duration-fast: 120ms;
@@ -248,7 +259,6 @@
 	--kt-thumb: 64px;
 	--kt-attachment-width: 11.5rem; /* every attachment card, in the composer and on a sent message: three to a bubble's row */
 	--kt-thumb-scrim: rgb(0 0 0 / 0.65);
-	--kt-on-solid: #ffffff; /* text and icons on a solid status colour, such as the Stop button */
 	--kt-drop-fill: color-mix(in srgb, var(--kt-accent) 5%, transparent);
 	--kt-drop-line: color-mix(in srgb, var(--kt-accent) 60%, transparent);
 	--kt-popover-width: 20rem;

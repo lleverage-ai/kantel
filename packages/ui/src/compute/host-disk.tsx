@@ -56,11 +56,11 @@ export function HostDiskUsage({ host, now, narrow = false }: HostDiskUsageProps)
 				</span>
 			</div>
 			<span
-				className="block h-1 w-full overflow-hidden rounded-full bg-active"
+				className="block h-1 w-full overflow-hidden rounded-mark bg-active"
 				role="img"
 				aria-label={`${Math.round(share * 100)}% of the disk used`}
 			>
-				<span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
+				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
 			</span>
 			<dl
 				className={`m-0 grid min-w-0 gap-x-6 gap-y-1 text-sm ${narrow ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"}`}

@@ -303,7 +303,7 @@ func TestInterceptSwapsAndScrubs(t *testing.T) {
 		t.Errorf("body %q, want the placeholders back", body)
 	}
 	var rec *Record
-	for _, r := range env.recordsCopy() {
+	for _, r := range env.recordsAtLeast(1) {
 		if r.Path == "/echo" {
 			rec = &r
 		}
@@ -332,7 +332,7 @@ func TestInterceptRefusesAnUnreadableResponse(t *testing.T) {
 	if got, _ := env.lastSeen(); got.auth != "Bearer ghs_realValue_1" {
 		t.Fatalf("the destination got %+v", got)
 	}
-	recs := env.recordsCopy()
+	recs := env.recordsAtLeast(1)
 	if len(recs) == 0 || recs[len(recs)-1].Allowed || recs[len(recs)-1].Code != protect.CodeUnreadableResponse {
 		t.Fatalf("records %+v", recs)
 	}
@@ -355,7 +355,7 @@ func TestInterceptRefusesAnUnboundPlaceholder(t *testing.T) {
 	if _, n := env.lastSeen(); n != 0 {
 		t.Fatal("the refused request reached the destination")
 	}
-	recs := env.recordsCopy()
+	recs := env.recordsAtLeast(1)
 	if len(recs) == 0 || recs[len(recs)-1].Allowed || recs[len(recs)-1].Code != protect.CodeUnbound {
 		t.Fatalf("records %+v", recs)
 	}
@@ -451,7 +451,7 @@ func TestInterceptAppliesGrants(t *testing.T) {
 	if res, body := env.do(newRequest(t, http.MethodGet, "https://api.example.com/repos/acme/app", "")); res.StatusCode != 200 {
 		t.Fatalf("GET: %d %s", res.StatusCode, body)
 	}
-	recs := env.recordsCopy()
+	recs := env.recordsAtLeast(1)
 	if len(recs) < 1 || recs[0].Rule != rule || recs[0].Code != CodeDenied || recs[0].Path != "/repos/acme/app" {
 		t.Fatalf("records %+v", recs)
 	}

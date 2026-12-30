@@ -9,7 +9,7 @@ import "./controls.css";
  * pseudo-elements); the filled part runs to `--kt-slider-fill`.
  */
 const rangeClass =
-	"kt-slider kt-focusable m-0 block h-control-xs rounded-md w-full min-w-0 cursor-pointer disabled:cursor-default disabled:opacity-50";
+	"kt-slider kt-focusable m-0 block h-control-xs w-full min-w-0 cursor-pointer disabled:cursor-default disabled:opacity-50";
 
 /** A mark: a short tick under the track, where a stop worth knowing sits (a preset). */
 const markClass = "kt-slider-mark absolute top-0 h-1.5 w-px -translate-x-1/2 bg-border-strong";
@@ -106,7 +106,7 @@ export function SliderField({
 				/>
 				<div className="kt-slider-scale relative flex justify-between text-sm text-faint tabular-nums">
 					{/* Inset by half a thumb, as the thumb's centre is at either end. */}
-					<span aria-hidden="true" className="absolute inset-x-2 top-0">
+					<span aria-hidden="true" className="absolute inset-x-1 top-0">
 						{ticks.map((mark) => (
 							<span
 								key={mark}
