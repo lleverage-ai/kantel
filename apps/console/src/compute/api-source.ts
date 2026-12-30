@@ -224,6 +224,8 @@ export interface ComputeApiOptions {
 	readonly fetch?: typeof fetch;
 	/** A 401 from any call: the sign-in has ended. */
 	readonly onUnauthenticated?: () => void;
+	/** The pauses before the first call is made again while Kantel is unavailable. For tests. */
+	readonly retryMs?: readonly number[];
 	/** Default `self-hosted`. */
 	readonly hosting?: HostingMode;
 }
@@ -2531,6 +2533,26 @@ const pageHost = (): string | undefined => {
 	return host === undefined || host === "" ? undefined : host;
 };
 
+/** The pauses before the probe is made again while Kantel is unavailable: 1 s, 2 s, then 4 s, and then it gives up. */
+const PROBE_RETRY_MS: readonly number[] = [1_000, 2_000, 4_000];
+
+/** Whether Kantel answered that it can't answer now (a 5xx), which says nothing about the call or who made it. */
+export const isUnavailable = (error: unknown): error is KantelApiError =>
+	error instanceof KantelApiError && error.status >= 500;
+
+/** `call`'s answer, made again after each of `pauses` while Kantel is unavailable; its last error if it stays so. */
+async function untilAnswered<T>(call: () => Promise<T>, pauses: readonly number[]): Promise<T> {
+	for (const pause of pauses) {
+		try {
+			return await call();
+		} catch (error) {
+			if (!isUnavailable(error)) throw error;
+			await new Promise((resolve) => setTimeout(resolve, pause));
+		}
+	}
+	return call();
+}
+
 /**
  * The compute console on the gateway this console is served by. Asks who is calling first: a gateway that doesn't
  * serve the compute routes answers 404, this throws, and the console shows no compute pages. The
@@ -2549,8 +2571,9 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		fetch: watched,
 	};
 	const api = createKantelClient(clientOptions);
-	// The probe: the routes are served, and who is calling.
-	const caller = await api.getCaller();
+	// The probe: the routes are served, and who is calling. A gateway that can't say now (its sign-in or its database is
+	// away) is asked again: that is no answer to either.
+	const caller = await untilAnswered(() => api.getCaller(), options.retryMs ?? PROBE_RETRY_MS);
 
 	// The domain sandbox addresses are under. A deployment that has one names it on the caller (`sandboxDomain`): the
 	// hosted service's is kantel.run, a domain apart from the console's, so the page's own host is never it. One that

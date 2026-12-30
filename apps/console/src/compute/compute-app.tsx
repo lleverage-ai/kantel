@@ -5,7 +5,7 @@ import { createComputeFixtures } from "@kantel/ui/compute/fixtures";
 import { useEffect, useState } from "react";
 import { navigate, searchWithout, useHash, usePathname, useSearch } from "../app/router.ts";
 import { NARROW_QUERY, useMedia } from "../app/use-media.ts";
-import { apiCompute } from "./api-source.ts";
+import { apiCompute, isUnavailable } from "./api-source.ts";
 import { createJoinLink } from "./join-link.ts";
 import { HOSTING_KEY, safeSession, tabQueryOf } from "./tab-query.ts";
 
@@ -95,11 +95,14 @@ function namedFor(
 type Sourced =
 	| { readonly source: ComputeSource; readonly sample: boolean }
 	/** The gateway serves compute, but not to this person (403): say so, never the sample data in its place. */
-	| { readonly refused: string };
+	| { readonly refused: string }
+	/** Kantel can't answer now (a 5xx): say so, with a way to try again, their session kept. */
+	| { readonly unavailable: string };
 
 /**
  * The compute API when this gateway serves it and the tab wants it, else the sample data. A refusal is not "not
- * served": someone signed in who may not use compute here sees why, rather than a demo that looks like theirs.
+ * served": someone signed in who may not use compute here sees why, rather than a demo that looks like theirs. Nor is
+ * an outage.
  */
 async function sourceFor(
 	hosting: HostingMode,
@@ -112,6 +115,7 @@ async function sourceFor(
 			return { source: namedFor(await apiCompute({ ...api, hosting }), signedInAs), sample: false };
 		} catch (error) {
 			if (error instanceof KantelApiError && error.status === 403) return { refused: error.message };
+			if (isUnavailable(error)) return { unavailable: error.message };
 			console.info("kantel: the compute API isn't served here, so the console shows sample data:", error);
 		}
 	}
@@ -156,9 +160,11 @@ export function ComputeApp({
 	};
 	// One source for the tab's life: what a person does on one page (a new sandbox, a revoked key) shows on the next.
 	const [sourced, setSourced] = useState<Sourced>();
+	// Moved on to ask again after an outage.
+	const [attempt, setAttempt] = useState(0);
 	// What a new tab (a screen's page) needs to show the same, read when the tab opened.
 	const [tabQuery] = useState(() => tabQueryOf(location.search, safeSession()));
-	// biome-ignore lint/correctness/useExhaustiveDependencies: chosen once; who is signed in doesn't change under it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: chosen once (again after an outage); who is signed in doesn't change under it.
 	useEffect(() => {
 		let live = true;
 		const api =
@@ -171,9 +177,33 @@ export function ComputeApp({
 		return () => {
 			live = false;
 		};
-	}, []);
+	}, [attempt]);
 	// The app's ground while the console asks the gateway, which takes one call: no spinner, and not the session shell.
 	if (sourced === undefined) return <div className="kt-app h-dvh" aria-busy="true" />;
+	if ("unavailable" in sourced) {
+		return (
+			<div className="kt-app flex h-dvh items-center justify-center p-6">
+				<div className="flex w-full max-w-md flex-col gap-3">
+					<Notice
+						level="error"
+						action={
+							<Button
+								size="sm"
+								onClick={() => {
+									setSourced(undefined);
+									setAttempt((count) => count + 1);
+								}}
+							>
+								Try again
+							</Button>
+						}
+					>
+						Kantel can't open the console right now. {sourced.unavailable}. You're still signed in.
+					</Notice>
+				</div>
+			</div>
+		);
+	}
 	if ("refused" in sourced) {
 		return (
 			<div className="kt-app flex h-dvh items-center justify-center p-6">

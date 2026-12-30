@@ -16,7 +16,7 @@ import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
 import { type ComputeSource, FilesRefusedError, sandboxActions } from "@kantel/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiCompute, SCREENS_NOT_SERVED, shapesOf } from "./api-source.ts";
+import { apiCompute, isUnavailable, SCREENS_NOT_SERVED, shapesOf } from "./api-source.ts";
 import { sandboxMeans } from "./live-usage.ts";
 
 const ORIGIN = "https://kantel.test";
@@ -46,6 +46,7 @@ const notFound = (): Response =>
 function setup(
 	options: {
 		accountHosts?: boolean;
+		authenticatePerson?: AuthenticatePerson;
 		backend?: SandboxBackend;
 		baseImages?: Parameters<typeof createComputeApi>[0]["baseImages"];
 		sandboxDomain?: string;
@@ -114,6 +115,57 @@ describe("apiCompute", () => {
 		token = "person-gone";
 		await expect(source.accounts.list()).rejects.toMatchObject({ status: 401 });
 		expect(onUnauthenticated).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("an outage of sign-in", () => {
+	/** The API with a sign-in that is away for its next `calls` calls. */
+	function away(calls: number) {
+		const { fetchApi } = setup({
+			authenticatePerson: async (request) => {
+				if (calls-- > 0) throw new KantelError("unavailable", "Sign-in is unavailable");
+				return authenticatePerson(request);
+			},
+		});
+		const onUnauthenticated = vi.fn();
+		const opening = () =>
+			apiCompute({
+				headers: () => ({ authorization: "Bearer person-ada" }),
+				fetch: fetchApi,
+				onUnauthenticated,
+				retryMs: [0, 0],
+			});
+		return {
+			opening,
+			onUnauthenticated,
+			outage: (more: number) => {
+				calls = more;
+			},
+		};
+	}
+
+	it("is waited out as the console opens, the session kept", async () => {
+		const { opening, onUnauthenticated } = away(2);
+		await expect((await opening()).accounts.list()).resolves.toHaveLength(1);
+		expect(onUnauthenticated).not.toHaveBeenCalled();
+	});
+
+	it("is said to be one when it lasts, the session kept, and the console opens once it is over", async () => {
+		const { opening, onUnauthenticated } = away(3);
+		const failed = await opening().catch((error: unknown) => error);
+		expect(isUnavailable(failed)).toBe(true);
+		expect(failed).toMatchObject({ status: 503 });
+		await expect(opening()).resolves.toBeDefined();
+		expect(onUnauthenticated).not.toHaveBeenCalled();
+	});
+
+	it("fails a page's read without ending the session", async () => {
+		const { opening, onUnauthenticated, outage } = away(0);
+		const source = await opening();
+		outage(1);
+		await expect(source.accounts.list()).rejects.toMatchObject({ status: 503 });
+		await expect(source.accounts.list()).resolves.toHaveLength(1);
+		expect(onUnauthenticated).not.toHaveBeenCalled();
 	});
 });
 
