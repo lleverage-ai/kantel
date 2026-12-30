@@ -300,9 +300,9 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 	const client = clientWith(headers);
 
 	/**
-	 * Runs `change`, which changes this browser's session, once no other tab is changing it: a slow answer about the last
-	 * session, and the cookie it sets or clears, then never lands on top of a newer sign-in. Without locks, or with
-	 * another tab stuck, it runs all the same: each change still leaves alone a token or key it didn't read itself.
+	 * Runs `change`, which changes this browser's session, once no other tab is changing it, so a slow answer about the
+	 * last session isn't acted on after a newer sign-in. Without locks, or with another tab stuck, it runs all the same:
+	 * each change leaves alone a token or key it didn't read itself, and each session's cookie has a name of its own.
 	 */
 	async function inTurn<T>(change: () => Promise<T>): Promise<T> {
 		if (locks === undefined) return change();

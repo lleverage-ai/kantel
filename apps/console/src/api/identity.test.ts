@@ -61,7 +61,16 @@ async function world(signIn: readonly SignInMethod[] = ["email_otp"]) {
 		signIn,
 	});
 	/** This browser's cookie for the console's session, which a page can't read. */
-	const browser: { cookie?: string; keepsCookies: boolean } = { keepsCookies: true };
+	const jar = new Map<string, string>();
+	const browser = {
+		keepsCookies: true,
+		get cookie(): string | undefined {
+			return jar.size === 0 ? undefined : [...jar].map((pair) => pair.join("=")).join("; ");
+		},
+		set cookie(pair: string) {
+			jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+		},
+	};
 	/** Whether the gateway that answers next is from before the cookie. */
 	const gateway: { older: () => boolean } = { older: () => false };
 	const requests: Request[] = [];
@@ -96,9 +105,8 @@ async function world(signIn: readonly SignInMethod[] = ["email_otp"]) {
 		if (path.startsWith("/auth/")) {
 			const answer = await otpRoutes(request);
 			await arrives(path);
-			const [set] = answer.headers.getSetCookie();
-			if (set !== undefined && browser.keepsCookies) {
-				if (set.includes("Max-Age=0")) delete browser.cookie;
+			for (const set of browser.keepsCookies ? answer.headers.getSetCookie() : []) {
+				if (set.includes("Max-Age=0")) jar.delete(set.slice(0, set.indexOf("=")));
 				else browser.cookie = set.split(";")[0] ?? "";
 			}
 			return answer;
@@ -318,9 +326,9 @@ describe("two tabs changing the session at once", () => {
 		expect(keys.get()).toBeDefined();
 	});
 
-	it("keeps the newer sign-in when an older one's sign-out ends late", async () => {
+	it.each(both)("keeps the newer sign-in when an older one's sign-out ends late, %s", async (_, locksOf) => {
 		const { openPage, signInOn, hold, mailed, browser } = await world();
-		const locks = tabLocks();
+		const locks = locksOf();
 		const { api } = expectKind(await openPage(locks).boot(), "sign-in");
 		await signInOn(openPage(locks));
 		expectKind(await openPage(locks).boot(), "signed-in");
@@ -334,6 +342,25 @@ describe("two tabs changing the session at once", () => {
 		await out;
 		expectKind(await again, "signed-in");
 		expect(browser.cookie).toBeDefined();
+		expectKind(await openPage(locks).boot(), "signed-in");
+	});
+
+	it.each(both)("keeps the newer sign-in when an older one's cookie arrives late, %s", async (_, locksOf) => {
+		const { openPage, signInOn, hold, mailed, tokens } = await world();
+		const locks = locksOf();
+		const { api } = expectKind(await openPage(locks).boot(), "sign-in");
+		await signInOn(openPage(locks));
+		const older = hold(SESSION_COOKIE_PATH);
+		const trading = openPage(locks).boot();
+		await older.sent();
+		await api.start(ADA);
+		const again = api.verify(ADA, await mailed()).then(() => openPage(locks).boot());
+		await settled();
+		older.release();
+		await trading;
+		expectKind(await again, "signed-in");
+		// Its cookie is the one that counts, on every page from here.
+		expect(tokens.get()).toBeUndefined();
 		expectKind(await openPage(locks).boot(), "signed-in");
 	});
 

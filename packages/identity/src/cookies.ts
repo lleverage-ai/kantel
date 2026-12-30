@@ -74,11 +74,13 @@ export function readConsoleCookie(
 }
 
 /** Every value `request` has for the cookie called exactly `name`. */
-export function cookieValues(request: Request, name: string): string[] {
-	const values: string[] = [];
-	for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+export const cookieValues = (request: Request, name: string): string[] =>
+	cookies(request).flatMap((cookie) => (cookie.name === name ? [cookie.value] : []));
+
+/** Every cookie `request` has, in order: a name may come more than once. */
+export function cookies(request: Request): { readonly name: string; readonly value: string }[] {
+	return (request.headers.get("cookie") ?? "").split(";").flatMap((part) => {
 		const index = part.indexOf("=");
-		if (index > 0 && part.slice(0, index).trim() === name) values.push(part.slice(index + 1).trim());
-	}
-	return values;
+		return index > 0 ? [{ name: part.slice(0, index).trim(), value: part.slice(index + 1).trim() }] : [];
+	});
 }
