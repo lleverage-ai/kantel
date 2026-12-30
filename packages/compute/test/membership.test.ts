@@ -376,19 +376,17 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 			}
 
 			it("neither stops what runs since they are back, nor ends its commands", async () => {
-				const { store, clock, sandbox, finish, asked } = await overtaken("listing commands");
-				await store.commands.put({
-					id: "cmd_new",
-					sandboxId: sandbox.id,
+				const { store, ann, sandbox, finish, asked } = await overtaken("listing commands");
+				// One made as the API makes them, running still.
+				const command = await ann.runCommand(sandbox.id, { command: "true" });
+				await store.commands.update(command.id, ({ endedAt: _ended, exitCode: _code, ...made }) => ({
+					...made,
 					state: "running",
-					command: "sleep 60",
-					startedAt: clock.now,
-					memoryGeneration: (await store.sandboxes.get(sandbox.id))?.memoryGeneration,
-				} as unknown as Parameters<typeof store.commands.put>[0]);
+				}));
 				await finish();
 				expect(asked()).toBe(0);
 				expect((await store.sandboxes.get(sandbox.id))?.state).toBe("running");
-				expect((await store.commands.get("cmd_new"))?.state).toBe("running");
+				expect((await store.commands.get(command.id))?.state).toBe("running");
 			});
 
 			it("never finishes a later stop with what it took itself", async () => {
