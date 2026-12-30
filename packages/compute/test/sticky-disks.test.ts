@@ -80,18 +80,19 @@ describe("sticky disks", () => {
 
 	it("ends a create in error, said so, when its disk can't be read for its boot", async () => {
 		const store = createMemoryStore();
-		// Its disk read fine for the create's checks, then not once the sandbox is stored (deleted meanwhile, or the store
-		// failing): its boot is what fails, not the call.
-		let stored = false;
+		// Its disk read fine for the create's checks, then not once the create can't be refused any more (deleted
+		// meanwhile, or the store failing): its boot is what fails, not the call.
+		let accepted = false;
 		const { get } = store.stickyDisks;
 		store.stickyDisks.get = async (id) => {
-			if (stored) throw new Error("The store didn't answer");
+			if (accepted) throw new Error("The store didn't answer");
 			return get(id);
 		};
-		const { put } = store.sandboxes;
-		store.sandboxes.put = async (sandbox) => {
-			await put(sandbox);
-			stored = true;
+		const { pool } = store.stickyDiskWrites;
+		store.stickyDiskWrites.pool = async (ids, poolId) => {
+			const other = await pool(ids, poolId);
+			accepted = true;
+			return other;
 		};
 		const tom = setUp(true, undefined, store);
 		await tom.createStickyDisk({ name: "ci-cache", sizeGb: 10 });
@@ -101,7 +102,7 @@ describe("sticky disks", () => {
 			wait: true,
 		});
 		expect(created).toMatchObject({ state: "error", reason: expect.stringContaining("didn't answer") });
-		stored = false;
+		accepted = false;
 		expect((await tom.getSandbox(created.id)).state).toBe("error");
 	});
 

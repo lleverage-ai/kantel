@@ -865,6 +865,49 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		expect(String(refused[0]?.status === "rejected" ? refused[0].reason : "")).toContain(
 			"The sticky disk cache is in pool",
 		);
+		// The one refused leaves no sandbox behind.
+		expect(await store.sandboxes.list()).toHaveLength(1);
+	});
+
+	it("gives a sticky disk no pool when the create attaching it is refused as its account decides its deletion", async () => {
+		const store = await make();
+		const other = await hostLike("host_other");
+		const { backend } = hostsBackend(() => [other]);
+		// The deletion begins to decide just as the sandbox is stored.
+		let deciding = false;
+		const { root, tom } = setup(
+			{
+				...store,
+				sandboxes: {
+					...store.sandboxes,
+					put: async (sandbox) => {
+						if (deciding) await store.accounts.update(sandbox.accountId, (each) => ({ ...each, closingAt: 1 }));
+						await store.sandboxes.put(sandbox);
+					},
+				},
+			},
+			backend,
+			true,
+			true,
+		);
+		const ci = await root.createPool({ name: "ci" });
+		await root.listHosts();
+		await root.updateHost("host_other", { draining: true });
+		await root.updateHost("host_other", { pool: ci.id });
+		await root.updateHost("host_other", { draining: false });
+		const { id: account } = await tom.createOrganisation({ name: "Acme" });
+		const disk = await tom.createStickyDisk({ account, name: "cache", sizeGb: 10 });
+		const attach = (pool: string) =>
+			tom.createSandbox({ account, type: "microvm", pool, stickyDisks: [{ disk: "cache", path: "/cache" }] });
+		deciding = true;
+		expect((await failure(attach("ci"))).code).toBe("conflict");
+		deciding = false;
+		expect(await store.sandboxes.list()).toEqual([]);
+		// The deletion was refused after all: the disk is still free to go in any pool.
+		await store.accounts.update(account, ({ closingAt: _closing, ...each }) => each);
+		expect((await store.stickyDisks.get(disk.id))?.poolId).toBeUndefined();
+		const made = await attach("default");
+		expect((await store.stickyDisks.get(disk.id))?.poolId).toBe(made.poolId);
 	});
 
 	it("offers the shapes of the pool a create would go in", async () => {
