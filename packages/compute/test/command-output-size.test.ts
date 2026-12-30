@@ -4,7 +4,7 @@ import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/backend.ts";
-import { keptOutput, MAX_OUTPUT_BYTES, storedPrefix } from "../src/command-output.ts";
+import { keptOutput, MAX_OUTPUT_CHARS, MAX_STORED_BYTES, storedPrefix } from "../src/command-output.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
@@ -100,12 +100,13 @@ async function gateways() {
 		},
 		/** The whole of what a stream has from `offset`, as an attach reads on. */
 		from: async (id: string, stream: "stdout" | "stderr", offset: number) => {
-			let content = "";
+			const read: Buffer[] = [];
 			for (let at = offset; ; ) {
-				const part = await reader.readCommandOutput(box.id, id, { stream, offset: at });
-				if (part.content === "") return { content, part };
-				content += part.content;
-				at += Buffer.byteLength(part.content);
+				const part = await reader.readCommandOutput(box.id, id, { stream, offset: at, encoding: "base64" });
+				const bytes = Buffer.from(part.content, "base64");
+				if (bytes.byteLength === 0) return { content: Buffer.concat(read).toString(), part };
+				read.push(bytes);
+				at += bytes.byteLength;
 			}
 		},
 	};
@@ -132,13 +133,27 @@ describe("how much of a command's output its record keeps", () => {
 				if (cut.text !== text) expect(cut.bytes + stored(next)).toBeGreaterThan(max);
 			}
 		}
-		expect(keptOutput("x".repeat(MAX_OUTPUT_BYTES))).toEqual({ text: "x".repeat(MAX_OUTPUT_BYTES), truncated: false });
-		expect(keptOutput("x".repeat(MAX_OUTPUT_BYTES + 1)).truncated).toBe(true);
+	});
+
+	it("keeps the characters it always has, unless they would take too much of a row", () => {
+		const cap = (character: string, characters: number) => keptOutput(character.repeat(characters));
+		for (const character of ["x", "\n", "漢"]) {
+			expect(cap(character, MAX_OUTPUT_CHARS)).toEqual({ text: character.repeat(MAX_OUTPUT_CHARS), truncated: false });
+			expect(cap(character, MAX_OUTPUT_CHARS + 1)).toEqual({
+				text: character.repeat(MAX_OUTPUT_CHARS),
+				truncated: true,
+			});
+		}
+		const escapes = cap("\u001b", MAX_OUTPUT_CHARS);
+		expect(escapes.truncated).toBe(true);
+		expect(stored(escapes.text)).toBeGreaterThan(MAX_STORED_BYTES - 6);
+		expect(stored(escapes.text)).toBeLessThanOrEqual(MAX_STORED_BYTES);
 	});
 
 	it.each([
 		["ANSI escapes", "\u001b"],
 		["Chinese", "漢"],
+		["emoji", "😀"],
 		["plain text", "x"],
 	])("records the end of a command that filled both streams with %s", async (_name, character) => {
 		const { store, says, box, runner, from } = await gateways();
@@ -148,12 +163,12 @@ describe("how much of a command's output its record keeps", () => {
 		expect(ran).toMatchObject({ state: "exited", exitCode: 3, truncated: true });
 		expect(await store.commands.get(ran.id)).toMatchObject({ state: "exited", exitCode: 3 });
 		const { part } = await from(ran.id, "stderr", 0);
-		expect(part).toMatchObject({ ended: true, truncated: true, limit: part.size });
+		expect(part).toMatchObject({ ended: true, truncated: true, limit: Math.min(part.size, MAX_OUTPUT_CHARS) });
 	});
 
 	it("says which of the two streams was cut", async () => {
 		const { says, box, runner, reader } = await gateways();
-		says.result = { exitCode: 0, stdout: "\u001b".repeat(300_000), stderr: "tiny\n", timedOut: false };
+		says.result = { exitCode: 0, stdout: "\u001b".repeat(MiB), stderr: "tiny\n", timedOut: false };
 		const { id } = await runner.runCommand(box.id, { command: "noisy" });
 		expect(await reader.readCommandOutput(box.id, id, { stream: "stdout" })).toMatchObject({ truncated: true });
 		expect(await reader.readCommandOutput(box.id, id, { stream: "stderr" })).toMatchObject({
@@ -165,12 +180,12 @@ describe("how much of a command's output its record keeps", () => {
 	it("writes nothing more of a running command's output once its cap is full", async () => {
 		const { says, box, reader, detached, writes } = await gateways();
 		const id = await detached();
-		says.stdout = "漢".repeat(400_000);
+		says.stdout = "\u001b".repeat(700_000);
 		const before = writes();
 		const full = await reader.getCommand(box.id, id);
 		expect(full).toMatchObject({ state: "running", truncated: true });
 		expect(writes()).toBe(before + 1);
-		says.stdout = "漢".repeat(800_000);
+		says.stdout = "\u001b".repeat(800_000);
 		expect((await reader.getCommand(box.id, id)).stdout).toBe(full.stdout);
 		expect(writes()).toBe(before + 1);
 	});
@@ -194,20 +209,23 @@ describe("how much of a command's output its record keeps", () => {
 		expect((await from(id, "stdout", 0)).content).toBe(says.stdout);
 	});
 
-	it("keeps all an older gateway recorded past the cap, whether the command's end is real or lost", async () => {
-		const older = "漢".repeat(MiB);
-		for (const lost of [true, false]) {
-			const { store, says, box, reader, detached, later, from } = await gateways();
-			const id = await detached();
-			await store.commands.update(id, (command) => ({ ...command, stderr: older, truncated: true }));
-			if (lost) says.lost = true;
-			else says.end = { exitCode: 0, stdout: "", stderr: `${older}漢`, timedOut: false };
-			later();
-			const command = await reader.getCommand(box.id, id);
-			expect(command).toMatchObject({ state: "exited", truncated: true });
-			expect(command.stderr.startsWith(older)).toBe(true);
-			if (lost) expect((await from(id, "stderr", Buffer.byteLength(older))).content).toContain(LOST);
-		}
+	it.each([
+		["the same", "", false],
+		["longer", "\u001b", true],
+		["lost", undefined, false],
+	])("keeps all an older gateway recorded past the caps, when the command's end is %s", async (_name, more, cut) => {
+		const older = "\u001b".repeat(700_000);
+		const { store, says, box, reader, detached, later, from } = await gateways();
+		const id = await detached();
+		await store.commands.update(id, (command) => ({ ...command, stderr: older }));
+		if (more === undefined) says.lost = true;
+		else says.end = { exitCode: 0, stdout: "", stderr: `${older}${more}`, timedOut: false };
+		later();
+		const command = await reader.getCommand(box.id, id);
+		expect(command).toMatchObject({ state: "exited", truncated: cut });
+		expect(command.stderr.startsWith(older)).toBe(true);
+		if (more === undefined) expect((await from(id, "stderr", older.length)).content).toContain(LOST);
+		else expect(command.stderr).toBe(older);
 	});
 
 	it("says why a command was killed after a full stream", async () => {
