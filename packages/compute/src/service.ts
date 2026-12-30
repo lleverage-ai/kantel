@@ -8729,25 +8729,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// How far it is: `before` its host is asked, while it is `asked`, and once it has `taken` the machine down.
 			let at: "before" | "asked" | "taken" = "before";
 			// Whether this is still the stop that is being made: not one whose claim lapsed and was taken over (`stopFor`),
-			// its sandbox perhaps started again since.
+			// its sandbox perhaps started again since. Asked before each step that acts, and of each write, whoever began the
+			// stop: a gateway held up past its claim touches nothing of what is there now.
 			const ours = (current: StoredSandbox) =>
 				current.state === "stopping" && (current.lifecycle ?? 0) === (began.moved.lifecycle ?? 0);
+			const stillOurs = async () => {
+				const current = await store.sandboxes.get(sandbox.id);
+				return current !== undefined && ours(current);
+			};
 			try {
+				// Listed before the check, so those ended below are the run's this stops, never a later one's.
+				const listed = await store.commands.list({ sandboxId: sandbox.id, state: "running" });
+				if (!(await stillOurs())) return;
 				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
 				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
 				// its memory, which a later boot may let go, can't be asked once it is paused. A paused sandbox's stop lets
 				// that memory go, and its commands with it: they are killed as they are, saying so, as its guest can't be asked.
-				if (keepMemory) await reconciledCommands(sandbox.id);
+				if (keepMemory) await reconciledCommands(sandbox.id, listed);
 				else if (was.state === "paused") {
-					await killCommandsOf(sandbox.id, { note: pausedMemoryGone("stopped"), reconcile: false });
-				} else await killCommandsOf(sandbox.id);
+					await killCommandsOf(sandbox.id, { listed, note: pausedMemoryGone("stopped"), reconcile: false });
+				} else await killCommandsOf(sandbox.id, { listed });
 				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
-				if (handBack) {
-					// Asked last thing: a gateway held up past its claim mustn't stop what runs there now.
-					const current = await store.sandboxes.get(sandbox.id);
-					if (current === undefined || !ours(current)) return;
-				}
+				if (!(await stillOurs())) return;
 				at = "asked";
 				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
 				at = "taken";
@@ -8780,7 +8784,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				};
 				await store.snapshots.put(snapshot);
 				await holdSnapshot(snapshot);
-				const result = await transition(sandbox.id, "stopping", (current) =>
+				const finished = (current: StoredSandbox) =>
 					withState(current, kept ? "paused" : "stopped", {
 						// A pause its host turned into a cold stop: its memory, and the processes it kept, are gone, recorded
 						// with the stop, so that the rule kills any of its commands the kill above couldn't write.
@@ -8792,8 +8796,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						pausedSnapshotId: kept ? snapshot.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
 						reason,
-					}),
-				);
+					});
+				const result = await transition(sandbox.id, "stopping", finished, ours);
 				if (!("moved" in result)) return;
 				const next = result.moved;
 				await emit(kept ? "sandbox.paused" : "sandbox.stopped", next.accountId, {
@@ -8835,7 +8839,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					);
 					return;
 				}
-				await fail(sandbox.id, error, "stopping");
+				await fail(sandbox.id, error, "stopping", ours);
 				throw error;
 			}
 		});

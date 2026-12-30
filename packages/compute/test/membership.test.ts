@@ -327,43 +327,90 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
-	it("never stops what runs since its person came back with a stop a held-up gateway began before", async () => {
-		const { store, clock, gateway, org, api, ann, join } = await setup();
-		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
-		let release = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		let asked = 0;
-		// Held up after it has claimed the stop, before it asks the host.
-		const slow = gateway(
-			{
-				commands: {
-					...store.commands,
-					list: async (where, anyOf) => {
-						await held;
-						return store.commands.list(where, anyOf);
+	describe.each(["the removal", "its person, just before they left"] as const)(
+		"a stop begun by %s and held up",
+		(by) => {
+			/** Begins the stop on a gateway that is then held up, and has the sandbox stopped by another and started again. */
+			async function overtaken(at: "listing commands" | "the host") {
+				const made = await setup();
+				const { store, clock, gateway, org, api, ann, tom, join } = made;
+				const sandbox = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+				let release = () => {};
+				const held = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				let asked = 0;
+				const slow = gateway(
+					{
+						commands: {
+							...store.commands,
+							list: async (where, anyOf) => {
+								if (at === "listing commands") await held;
+								return store.commands.list(where, anyOf);
+							},
+						},
 					},
-				},
-			},
-			{
-				stop: async () => {
-					asked++;
-					throw new Error("asked to stop what isn't this stop's");
-				},
-			},
-		);
-		await slow.tom.removeMember(org.id, "usr_ann");
-		// Its claim lapses: another gateway stops the sandbox, and its person comes back and starts it.
-		for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
-		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
-		await join();
-		await ann.startSandbox(theirs.id, { wait: true });
-		release();
-		await slow.api.service.idle();
-		expect(asked).toBe(0);
-		expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
-	});
+					{
+						stop: async () => {
+							asked++;
+							await held;
+							return { ref: "stale", sizeBytes: 0 };
+						},
+					},
+				);
+				if (by === "the removal") await slow.tom.removeMember(org.id, "usr_ann");
+				else {
+					await slow.ann.stopSandbox(sandbox.id);
+					await tom.removeMember(org.id, "usr_ann");
+				}
+				for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+				expect((await store.sandboxes.get(sandbox.id))?.state).toBe("stopped");
+				await join();
+				await ann.startSandbox(sandbox.id, { wait: true });
+				const finish = async () => {
+					release();
+					await slow.api.service.idle();
+				};
+				closers.push(finish);
+				return { ...made, sandbox, finish, asked: () => asked };
+			}
+
+			it("neither stops what runs since they are back, nor ends its commands", async () => {
+				const { store, clock, sandbox, finish, asked } = await overtaken("listing commands");
+				await store.commands.put({
+					id: "cmd_new",
+					sandboxId: sandbox.id,
+					state: "running",
+					command: "sleep 60",
+					startedAt: clock.now,
+					memoryGeneration: (await store.sandboxes.get(sandbox.id))?.memoryGeneration,
+				} as unknown as Parameters<typeof store.commands.put>[0]);
+				await finish();
+				expect(asked()).toBe(0);
+				expect((await store.sandboxes.get(sandbox.id))?.state).toBe("running");
+				expect((await store.commands.get("cmd_new"))?.state).toBe("running");
+			});
+
+			it("never finishes a later stop with what it took itself", async () => {
+				const { store, gateway, sandbox, finish, asked } = await overtaken("the host");
+				expect(asked()).toBe(1);
+				let end = () => {};
+				const unheard = new Promise<never>((_resolve, reject) => {
+					end = () => reject(new KantelError("unavailable", "The host is away"));
+				});
+				unheard.catch(() => undefined);
+				const later = gateway({}, { stop: () => unheard });
+				closers.push(async () => end());
+				await later.ann.stopSandbox(sandbox.id);
+				await finish();
+				const now = await store.sandboxes.get(sandbox.id);
+				expect(now?.state).toBe("stopping");
+				const latest =
+					now?.latestSnapshotId === undefined ? undefined : await store.snapshots.get(now.latestSnapshotId);
+				expect(latest?.ref).not.toBe("stale");
+			});
+		},
+	);
 
 	it("stops one that was still starting as its person left, once it runs", async () => {
 		const { store, clock, org, api, tom, ann } = await setup();
