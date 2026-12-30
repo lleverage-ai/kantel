@@ -30,6 +30,7 @@ import {
 	BundlePath,
 	Caller,
 	Command,
+	CommandFollow,
 	CommandOutput,
 	CommandPage,
 	CommandPath,
@@ -76,6 +77,7 @@ import {
 	FilePathQuery,
 	FileUrl,
 	FileUrlBody,
+	FollowCommandQuery,
 	ForkedSandboxes,
 	ForkSandboxBody,
 	GithubRunnerJobList,
@@ -858,6 +860,27 @@ export const readCommandOutput = defineRoute({
 	errors: ["invalid", "forbidden", "not_found", "conflict"],
 });
 
+export const followCommand = defineRoute({
+	operationId: "followCommand",
+	method: "GET",
+	path: "/sandboxes/{sandboxId}/commands/{commandId}/follow",
+	tag: "commands",
+	summary: "Follow a command",
+	description: describe(
+		"A command's state and what is new of its output, in one answer that is held until there is something to say: more",
+		"of a stream than the offset given, or the command's end, or `waitMs`. Call it again from each part's `offset` plus",
+		"its length until the command is no longer `running`. With no offsets it waits for the end alone. Prefer it to",
+		"calling `getCommand` on a timer. Output shows within about a second while it comes, and within about two after a",
+		"quiet spell. Too many held at once, for a sandbox or a caller, is `exhausted`: call `getCommand` every few seconds",
+		"instead.",
+		scope("exec"),
+	),
+	params: CommandPath,
+	query: FollowCommandQuery,
+	answer: { status: 200, description: "Its state, and its new output.", schema: CommandFollow },
+	errors: ["invalid", "forbidden", "not_found", "conflict", "exhausted"],
+});
+
 export const killCommand = defineRoute({
 	operationId: "killCommand",
 	method: "DELETE",
@@ -1064,7 +1087,14 @@ export const abortFileParts = defineRoute({
 	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported", "unavailable"],
 });
 
-export const commandRoutes = { runCommand, listCommands, getCommand, readCommandOutput, killCommand } as const;
+export const commandRoutes = {
+	runCommand,
+	listCommands,
+	getCommand,
+	readCommandOutput,
+	followCommand,
+	killCommand,
+} as const;
 export const fileRoutes = {
 	readFile,
 	writeFile,

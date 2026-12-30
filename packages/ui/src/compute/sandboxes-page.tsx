@@ -14,6 +14,7 @@
 // fixtures.
 
 import {
+	type ComponentType,
 	type KeyboardEvent,
 	type MouseEvent,
 	type ReactNode,
@@ -55,6 +56,12 @@ import { SideScroll } from "../primitives/side-scroll.tsx";
 import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
+import {
+	isChunkLoadError,
+	reloadForNewBuild,
+	trackDemandedLoad,
+	trackSpeculativeLoad,
+} from "../primitives/stale-build.ts";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
@@ -94,16 +101,17 @@ import {
 	sandboxSpec,
 	shapeCentsPerHour,
 	shapeCreatable,
+	showsCpu,
 	sizeText,
 	stoppedByText,
 	stopsInText,
 	type Template,
 	vcpuRangeFor,
 } from "./compute-model.ts";
-import { PoolPicker } from "./host-pools.tsx";
 import { useFollowSandboxes } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
 import { computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
+import { PoolPicker } from "./pool-picker.tsx";
 import {
 	AUTO_STOP_CHOICES,
 	DeleteDialog,
@@ -122,11 +130,104 @@ import {
 } from "./sandbox-filters.ts";
 import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-selection.ts";
 import { SandboxToolbar } from "./sandbox-toolbar.tsx";
-import { buildPollMs, TEMPLATE_POLL_MS } from "./template-view.ts";
-import { resourcesText, templatePickHint } from "./templates-page.tsx";
-import { ROW_USAGE_SPAN_MS, SandboxMetricsDialog, UsageSparkline } from "./usage-metrics.tsx";
+import { buildPollMs, resourcesText, TEMPLATE_POLL_MS, templatePickHint } from "./template-summary.ts";
+import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
+
+type SandboxMetricsDialogComponent = ComponentType<{
+	readonly sandbox: Sandbox;
+	readonly source: SandboxesSource;
+	readonly onClose: () => void;
+}>;
+
+let cachedMetricsDialog: SandboxMetricsDialogComponent | undefined;
+let pendingMetricsDialog: Promise<SandboxMetricsDialogComponent> | undefined;
+
+function fetchMetricsDialog(): Promise<SandboxMetricsDialogComponent> {
+	if (cachedMetricsDialog !== undefined) return Promise.resolve(cachedMetricsDialog);
+	if (pendingMetricsDialog !== undefined) return pendingMetricsDialog;
+	const promise = import("./usage-metrics.tsx").then(
+		(mod) => {
+			cachedMetricsDialog = mod.SandboxMetricsDialog;
+			pendingMetricsDialog = undefined;
+			return mod.SandboxMetricsDialog;
+		},
+		(error: unknown) => {
+			pendingMetricsDialog = undefined;
+			throw error;
+		},
+	);
+	pendingMetricsDialog = promise;
+	return promise;
+}
+
+const preloadMetricsDialog = () => {
+	if (cachedMetricsDialog !== undefined) return;
+	if (pendingMetricsDialog !== undefined) return;
+	void trackSpeculativeLoad(fetchMetricsDialog()).catch(() => undefined);
+};
+
+function MetricsDialogHost({
+	sandbox,
+	source,
+	onClose,
+}: {
+	readonly sandbox: Sandbox;
+	readonly source: SandboxesSource;
+	readonly onClose: () => void;
+}) {
+	const [DialogComponent, setDialogComponent] = useState<SandboxMetricsDialogComponent | undefined>(
+		() => cachedMetricsDialog,
+	);
+	const [error, setError] = useState<unknown>();
+	const [attempt, setAttempt] = useState(0);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally initiates a fresh import on retry.
+	useEffect(() => {
+		if (cachedMetricsDialog !== undefined) {
+			setDialogComponent(() => cachedMetricsDialog);
+			setError(undefined);
+			return;
+		}
+		let live = true;
+		setError(undefined);
+		void trackDemandedLoad(fetchMetricsDialog()).then(
+			(loaded) => {
+				if (live) setDialogComponent(() => loaded);
+			},
+			(caught: unknown) => {
+				if (isChunkLoadError(caught)) reloadForNewBuild();
+				if (live) setError(caught);
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [attempt]);
+
+	if (DialogComponent !== undefined) {
+		return <DialogComponent sandbox={sandbox} source={source} onClose={onClose} />;
+	}
+	if (error !== undefined) {
+		return (
+			<Dialog open title={sandbox.name} onClose={onClose} width="card">
+				<Notice
+					level="error"
+					action={
+						<Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
+							Try again
+						</Button>
+					}
+				>
+					{messageOf(error, "Couldn't open metrics. Try again in a moment.")}
+				</Notice>
+			</Dialog>
+		);
+	}
+	return null;
+}
 
 export { sandboxesShown } from "./sandbox-filters.ts";
+export { showsCpu };
 
 /** A view of one sandbox's page that a row links to. */
 export type SandboxRowView = "overview" | "desktop" | "browser";
@@ -197,13 +298,6 @@ export const QUICK_SANDBOX = { kind: "microvm", autoStopMinutes: 60 } as const s
 	CreateSandboxInput,
 	"accountId"
 >;
-
-/**
- * Whether a sandbox is read live: only while it runs, or has just stopped answering. A stopped, paused or starting one
- * isn't read; its row draws a faint flat line, still a way into its metrics.
- */
-export const showsCpu = (box: Pick<Sandbox, "state">): boolean =>
-	box.state === "running" || box.state === "stopping" || box.state === "error";
 
 /**
  * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
@@ -529,7 +623,9 @@ export function SandboxesPage({
 				onClose={() => setNewOpen(false)}
 				onCreate={(input) => void create(input)}
 			/>
-			<SandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
+			{metricsBox === undefined ? null : (
+				<MetricsDialogHost sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
+			)}
 		</div>
 	);
 }
@@ -1247,7 +1343,7 @@ function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 			fallback={live.status === "off" ? sandbox.usage : []}
 			loading={live.status === "loading"}
 			running={running}
-			{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id) })}
+			{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
 		/>
 	);
 }

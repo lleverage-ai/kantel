@@ -1,5 +1,11 @@
-# Cloudflare static assets (apps/cloudflare/wrangler.jsonc serves this directory). Vite names every built asset after
-# its content, so a browser may keep them for good and never ask again on a reload; index.html is not under /assets
-# and is still checked every time.
+# Cloudflare static assets (apps/cloudflare/wrangler.console.jsonc serves this directory). Vite names every built asset
+# under /assets/ after its content, so a browser may keep them for good and never ask again on a reload; index.html
+# (at / and /index.html) is revalidated on every visit so a deploy takes effect straight away.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
