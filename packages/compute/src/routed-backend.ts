@@ -170,6 +170,14 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 						return (await primary.hostConnected?.(hostId)) ?? fallback.hostConnected?.(hostId);
 					},
 				}),
+		...(primary.hostReached === undefined && fallback.hostReached === undefined
+			? {}
+			: {
+					async hostReached(hostId: string) {
+						const owner = (await primary.hostConnected?.(hostId)) === undefined ? fallback : primary;
+						return (await owner.hostReached?.(hostId)) ?? (await owner.hostConnected?.(hostId)) ?? true;
+					},
+				}),
 		// Each backend fences what it placed there; one whose hosts are never lost has none.
 		...(primary.fenceHost === undefined && fallback.fenceHost === undefined
 			? {}

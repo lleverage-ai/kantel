@@ -102,6 +102,7 @@ import {
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
+import { MAX_OUTPUT_CHARS, noted, outputCut, recordOutput } from "./command-output.ts";
 import {
 	createDiskHolders,
 	type DiskLocateRequest,
@@ -129,6 +130,7 @@ import { normaliseAllowedEmails, parseGitSigningKey } from "./git-signing.ts";
 import { createGithubApp, type GithubApp, importAppKey } from "./github-app.ts";
 import {
 	createGithubRunners,
+	IDLE_TICK_MS,
 	kindView,
 	newGithubRunnersId,
 	type RunnerPool,
@@ -169,6 +171,7 @@ import {
 	sandboxNotRunning,
 	sandboxUnresponsive,
 } from "./not-running.ts";
+import type { Outbound } from "./outbound.ts";
 import { createPoolService, defaultPoolOf, type PoolRunners, poolOwnerOf } from "./pools.ts";
 import {
 	createEphemeralSealer,
@@ -186,6 +189,8 @@ import {
 	OPERATOR_POOLS,
 	type ProvisionWork,
 	type RunPeriod,
+	type SandboxRuns,
+	type SandboxRunsCursor,
 	STICKY_PREFETCH_MS,
 	type StoredAccount,
 	type StoredApiKey,
@@ -218,7 +223,10 @@ import {
 	type StoredUsageClaim,
 	type StoredUser,
 	type StoredWebhook,
+	SWEEP_SANDBOX_STATES,
+	type SweepSandboxSummary,
 	stickyDiskNameId,
+	sweepSummaryOf,
 	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
 	usageClaimId,
@@ -358,6 +366,8 @@ export interface ComputeServiceOptions {
 	readonly backend: SandboxBackend;
 	readonly dispatcher: WebhookDispatcher;
 	readonly exporter: TelemetryExporter;
+	/** What webhooks' and telemetry exports' URLs are checked with as they are saved: the guard they are sent through. */
+	readonly outbound: Outbound;
 	readonly now: () => number;
 	/** The control plane's public URL, for host join commands. Default the request's origin. */
 	readonly publicUrl?: string;
@@ -674,9 +684,18 @@ export interface ComputeService {
 	readonly publicHandlers: RouteHandlers<PublicComputeRoutes, undefined>;
 	/**
 	 * Stops every running sandbox whose `stopsAt` has passed, and with templates on reconciles every template's snapshot
-	 * cache (which notices hosts' runtimes changing).
+	 * cache (which notices hosts' runtimes changing). Single-flight: a call while one is under way waits for it rather
+	 * than starting another. Waits by default for the stuck moves and upgrades this pass settles, which may take as long
+	 * as a disk's copy. `wait` changes that: `stops` waits for every stop a sweep here began instead, an earlier pass's
+	 * too (for a Durable Object alarm that drains webhooks right after), and `scan` for neither, both going on in the
+	 * background.
 	 */
-	sweep(): Promise<void>;
+	sweep(options?: { readonly wait?: "stops" | "scan" }): Promise<void>;
+	/**
+	 * When the next sweep has work due (an auto-stop, an idle stop, a stale boot/move/upgrade/stop lease, an owed delete
+	 * or a running evacuation's lease), or undefined with none: for a deployment that wakes for it (`wakeAt`).
+	 */
+	nextSweepAt(): Promise<number | undefined>;
 	/**
 	 * Answers a GitHub App's webhook for a runner integration (`POST /v1/github-runners/{id}/webhook`, no sign-in: its
 	 * signature is the check). `not_supported` while GitHub runners are off.
@@ -1005,8 +1024,6 @@ export const DEVICE_LOGIN_KEY_DAYS = 90;
 export const MAX_PENDING_DEVICE_LOGINS = 1000;
 
 export const MAX_FILE_BYTES = 1024 * 1024;
-/** The most output a command keeps per stream. */
-export const MAX_OUTPUT_CHARS = 1024 * 1024;
 /** A command's default time limit. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 /** How long after its start a detached command its backend doesn't know is taken as lost, not as not yet started. */
@@ -1016,6 +1033,8 @@ const DROPPED_SWEEP_MS = 60 * 60_000;
 /** How often a foreground call whose follow can't say asks for its command's end: from the first to the second. */
 const EXEC_FOLLOW_MIN_MS = 1_000;
 const EXEC_FOLLOW_MAX_MS = 30_000;
+/** How many sandboxes' running time is read at once for an account's usage. */
+const ACCOUNT_USAGE_PAGE = 1_000;
 /** The longest a command's failed call waits for its sandbox's stop to settle before its failure is recorded. */
 const STOP_SETTLE_MS = 120_000;
 /** The longest a stop or delete waits to bring in the ends of a sandbox's detached commands no gateway here follows. */
@@ -1406,7 +1425,7 @@ export const ACTIVITY_WRITE_MS = 15_000;
 export const IDLE_STOP_GRACE_MS = 2 * ACTIVITY_WRITE_MS;
 
 /** When a running sandbox was last used, for its idle stop: its latest recorded use, else its start. */
-function lastUse(sandbox: StoredSandbox): number | undefined {
+function lastUse(sandbox: Pick<StoredSandbox, "lastActiveAt" | "startedAt">): number | undefined {
 	return sandbox.lastActiveAt ?? sandbox.startedAt;
 }
 
@@ -1415,7 +1434,11 @@ function lastUse(sandbox: StoredSandbox): number | undefined {
  * `IDLE_STOP_GRACE_MS` more for other gateways' use to land. `seenAt` is a later use this gateway saw that may not be
  * stored yet (its write held back, in flight or failed): it counts too.
  */
-export function idleStopDue(sandbox: StoredSandbox, at: number, seenAt?: number): boolean {
+export function idleStopDue(
+	sandbox: Pick<StoredSandbox, "idleStopMinutes" | "lastActiveAt" | "startedAt">,
+	at: number,
+	seenAt?: number,
+): boolean {
 	const minutes = sandbox.idleStopMinutes;
 	if (minutes === undefined || minutes === null) return false;
 	const stored = lastUse(sandbox);
@@ -1882,6 +1905,10 @@ function subdomainFor(name: string): string {
 	return `${slug === "" ? "sandbox" : slug}-${randomSlug(6)}`;
 }
 
+/**
+ * An egress proxy's upstream. The control plane never connects to it: hosts do, and each judges the address as it dials
+ * (its `egressAllowCIDRs`), so only its form is checked here. Webhooks' and exports' URLs go through `outbound.check`.
+ */
 function checkUrl(url: string, what: string): void {
 	let parsed: URL;
 	try {
@@ -1960,41 +1987,21 @@ function decodeUtf8(bytes: Uint8Array, path: string): string {
 }
 
 /**
- * A part of a command's stream as its record holds it (`stdout` or `stderr`): its first `MAX_OUTPUT_CHARS`. Cut when the
- * record is and this stream filled it.
+ * A part of a command's stream as its record holds it (`stdout` or `stderr`): as much of its start as a record keeps
+ * (`keptOutput`), and what followed it when Kantel ended the command.
  */
 function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", range: FileRange): CommandOutputPart {
 	const text = command[stream];
 	const bytes = new TextEncoder().encode(text);
 	const offset = Math.min(range.offset, bytes.byteLength);
+	const truncated = outputCut(command, stream);
 	return {
 		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
 		offset,
 		size: bytes.byteLength,
 		ended: command.state !== "running",
-		// A record cut at its cap: this stream filled it (within a character), the other may not have.
-		truncated: command.truncated && (text.length >= MAX_OUTPUT_CHARS || bytes.byteLength > MAX_OUTPUT_CHARS - 4),
-		limit: MAX_OUTPUT_CHARS,
-	};
-}
-
-const truncate = (text: string): { text: string; truncated: boolean } =>
-	text.length > MAX_OUTPUT_CHARS
-		? { text: text.slice(0, MAX_OUTPUT_CHARS), truncated: true }
-		: { text, truncated: false };
-
-/**
- * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
- * recorded (its backend keeps the start of each stream), and is kept to the cap. Any other is an end Kantel made up,
- * such as its result lost, which says why: what was recorded is kept whole, and the reason follows it, past the cap if
- * it must be, so it is never cut off and an attach that has shown what was recorded shows it next.
- */
-function endStream(recorded: string, final: string): { text: string; truncated: boolean } {
-	if (final.startsWith(recorded)) return truncate(final);
-	if (final === "") return { text: recorded, truncated: false };
-	return {
-		text: recorded === "" || recorded.endsWith("\n") ? recorded + final : `${recorded}\n${final}`,
-		truncated: false,
+		truncated,
+		limit: truncated ? Math.min(MAX_OUTPUT_CHARS, bytes.byteLength) : MAX_OUTPUT_CHARS,
 	};
 }
 
@@ -2319,7 +2326,7 @@ const whole = (value: unknown): number =>
 
 /** The compute plane's handlers over a store and a backend. */
 export function createComputeService(options: ComputeServiceOptions): ComputeService {
-	const { backend, dispatcher, exporter, now } = options;
+	const { backend, dispatcher, exporter, outbound, now } = options;
 	// Every change of a sandbox's state is a write of its record, so the feed publishes from the store itself: whoever moved
 	// it (a call, the sweep's auto-stop, a host's report), the watchers hear of it (`live.ts`).
 	const live = createLiveFeed({
@@ -2439,6 +2446,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const retireOwner = crypto.randomUUID();
 	/** Set by `close`: a claim sweep under way stops. */
 	let closing = false;
+	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
+	let sweeping: Promise<void> | undefined;
+	/** Stops a sweep here began that are still under way, whichever pass began them: what a sweep's `wait: "stops"` waits for. */
+	const sweepStops = new Set<Promise<unknown>>();
+	/** Sandboxes whose stuck move or upgrade settlement is currently in flight on this service. */
+	const settling = new Set<string>();
 	/** Aborted by `close`: a wait on a command's end here (`awaitedEnd`, `finish`'s retries) is let go. */
 	const closed = new AbortController();
 	/** Waits `ms`, or until `close`. */
@@ -4240,7 +4253,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * What an hour of it costs: by what its host gave it, else what it asked for, else its named size (an isolate made
 	 * before shapes counts as the default 256 MB).
 	 */
-	const rateOf = (sandbox: StoredSandbox) => {
+	const rateOf = (sandbox: SandboxRuns) => {
 		const resources =
 			sandbox.resources ??
 			sandbox.shape ??
@@ -4254,7 +4267,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * What a sandbox's runs over `[from, to)` cost: each at its own rate where it has one (an upgraded isolate's run before
 	 * its upgrade, priced as the isolate it was), else at the sandbox's rate now.
 	 */
-	const costOf = (sandbox: StoredSandbox, from: number, to: number): number => {
+	const costOf = (sandbox: SandboxRuns, from: number, to: number): number => {
 		const rate = rateOf(sandbox);
 		let cost = 0;
 		for (const run of sandbox.runs) cost += (runningMs([run], from, to) / 3_600_000) * (run.ratePerHour ?? rate);
@@ -4320,9 +4333,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return { hostReachable: (await read) ?? true };
 	}
 
-	/** Whether a call that needs the sandbox's machine can reach it: refused at once while its host isn't connected. */
+	/** Whether a host is connected now, or is back within moments of its connection dropping (`hostReached`). */
+	const hostBack = async (hostId: string): Promise<boolean> =>
+		(await backend.hostReached?.(hostId).catch(() => undefined)) ?? false;
+
+	/**
+	 * Whether a call that needs the sandbox's machine can reach it: refused while its host isn't connected, once a host
+	 * that has only just gone has had its moment to come back.
+	 */
 	async function requireHostReachable(sandbox: StoredSandbox): Promise<void> {
-		if ((await hostReachableOf(sandbox)).hostReachable === false) throw hostNotConnected();
+		if ((await hostReachableOf(sandbox)).hostReachable !== false) return;
+		if (sandbox.hostId === undefined || !(await hostBack(sandbox.hostId))) throw hostNotConnected();
 	}
 
 	/**
@@ -4332,7 +4353,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function requireSnapshotHostReachable(ref: string): Promise<void> {
 		const hostId = refHost(ref);
 		if (hostId === undefined || backend.hostConnected === undefined) return;
-		if ((await backend.hostConnected(hostId).catch(() => undefined)) === false) throw hostNotConnected();
+		if ((await backend.hostConnected(hostId).catch(() => undefined)) !== false) return;
+		if (!(await hostBack(hostId))) throw hostNotConnected();
 	}
 
 	/** The stop a move owed its sandbox (`moving.stopAfter`), as its `stopFor` once it runs again; none kept otherwise. */
@@ -5977,7 +5999,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			},
 			expected,
 		);
-		if (moved !== undefined) return { moved };
+		if (moved !== undefined) {
+			wakeForSandbox(moved);
+			return { moved };
+		}
 		if (seen === undefined) throw notFound("sandbox");
 		return { lost: seen };
 	}
@@ -5993,8 +6018,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	};
 
 	/** Changes a sandbox's fields other than its state with `update`, so it never writes over a newer state. */
-	const patchSandbox = (sandboxId: string, change: (current: StoredSandbox) => StoredSandbox | undefined) =>
-		store.sandboxes.update(sandboxId, change);
+	const patchSandbox = async (sandboxId: string, change: (current: StoredSandbox) => StoredSandbox | undefined) => {
+		const updated = await store.sandboxes.update(sandboxId, change);
+		if (updated !== undefined) wakeForSandbox(updated);
+		return updated;
+	};
 
 	/**
 	 * Exposes a fork's source's ports (`ports`, as the source had them when it was forked) on the fork once it runs, each
@@ -7028,20 +7056,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const at = now();
 		const ended = await settleCommand(commandId, (latest) => {
 			if (!owner && heldForRerun(latest, result, at)) return undefined;
-			const stdout = endStream(latest.stdout, result.stdout);
-			const stderr = endStream(latest.stderr, result.stderr);
 			return {
 				...latest,
 				state: result.timedOut ? "timed_out" : "exited",
 				exitCode: result.exitCode,
-				stdout: stdout.text,
-				stderr: stderr.text,
-				// One whose recorded output was cut, and that kept it, still has it cut.
-				truncated:
-					stdout.truncated ||
-					stderr.truncated ||
-					result.truncated === true ||
-					(latest.truncated && !(result.stdout.startsWith(latest.stdout) && result.stderr.startsWith(latest.stderr))),
+				...recordOutput(latest, result, "end"),
 				endedAt: at,
 				durationMs: at - latest.startedAt,
 				...(result.needsMicrovm === undefined
@@ -7167,18 +7186,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * (its backend keeps the start of each stream, so it only grows).
 	 */
 	async function recordProgress(commandId: string, progress: CommandProgress): Promise<StoredCommand | undefined> {
-		const stdout = truncate(progress.stdout);
-		const stderr = truncate(progress.stderr);
 		return store.commands
 			.update(commandId, (latest) => {
 				if (latest.state !== "running") return undefined;
-				if (stdout.text.length <= latest.stdout.length && stderr.text.length <= latest.stderr.length) return undefined;
-				return {
-					...latest,
-					stdout: stdout.text.length > latest.stdout.length ? stdout.text : latest.stdout,
-					stderr: stderr.text.length > latest.stderr.length ? stderr.text : latest.stderr,
-					truncated: latest.truncated || stdout.truncated || stderr.truncated || progress.truncated === true,
-				};
+				const output = recordOutput(latest, progress, "running");
+				// Nothing new of it: most of a full command's readings.
+				const same =
+					output.stdout === latest.stdout &&
+					output.stderr === latest.stderr &&
+					output.truncated === latest.truncated &&
+					(["stdout", "stderr"] as const).every(
+						(stream) => output.cut?.[stream]?.cut === (latest.cut?.[stream]?.cut ?? false),
+					);
+				return same ? undefined : { ...latest, ...output };
 			})
 			.then(async (written) => written ?? (await store.commands.get(commandId)));
 	}
@@ -7268,11 +7288,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Only while it is still pending: once another attempt has delivered it, a late failure changes nothing.
 		const written = await store.commands.update(command.id, (latest) => {
 			if (latest.state !== "killed" || latest.killPending !== true) return undefined;
-			const stderr =
-				note === undefined || latest.stderr.includes(note) ? latest.stderr : truncate(`${latest.stderr}${note}`).text;
-			if (!final) return { ...latest, stderr, killPending: true };
-			const { killPending: _, ...done } = latest;
-			return { ...done, stderr };
+			const next = note === undefined || latest.stderr.includes(note) ? latest : { ...latest, ...noted(latest, note) };
+			if (!final) return { ...next, killPending: true };
+			const { killPending: _, ...done } = next;
+			return done;
 		});
 		return written ?? (await store.commands.get(command.id)) ?? command;
 	}
@@ -7346,12 +7365,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			runningCommands.delete(command.id);
 		}
 	}
-
-	/** A command's stderr with `note` added, cut to what a command keeps. */
-	const noted = (command: StoredCommand, note: string): Pick<StoredCommand, "stderr" | "truncated"> => {
-		const stderr = truncate(`${command.stderr}${note}`);
-		return { stderr: stderr.text, truncated: command.truncated || stderr.truncated };
-	};
 
 	/**
 	 * What a running command's failure adds when its sandbox was being moved, from its stop on (`moving.phase` past
@@ -9326,8 +9339,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// They leave each organisation as `removeMember` has a member leave: their private sandboxes stay, stopped.
 		for (const member of memberships) {
 			if (personal.has(member.accountId)) continue;
-			for (const sandbox of await store.sandboxes.list({ accountId: member.accountId, ownerUserId: userId })) {
-				if (sandbox.visibility === "private" && sandbox.state === "running") {
+			for (const sandbox of await store.sandboxes.list({
+				accountId: member.accountId,
+				ownerUserId: userId,
+				state: "running",
+			})) {
+				if (sandbox.visibility === "private") {
 					keepGoing((await beginStop(sandbox, false, "Its person deleted their account", principal)).work);
 				}
 			}
@@ -9450,6 +9467,74 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			Math.max(deletion.dueAt, deletion.lease?.until ?? 0),
 		);
 		return due.length === 0 ? undefined : Math.min(...due);
+	}
+
+	/** How long a Durable Object alarm waits before retrying work that was already overdue (such as a stop on an offline host). */
+	const OVERDUE_SWEEP_RETRY_MS = 60_000;
+
+	/** Reads every sandbox the sweep checks in one indexed query, without parsing full records where the store projects them. */
+	const listSweepSandboxes = (): Promise<SweepSandboxSummary[]> =>
+		store.listSandboxesForSweep !== undefined
+			? store.listSandboxesForSweep()
+			: store.sandboxes.list({}, { state: SWEEP_SANDBOX_STATES }).then((items) => items.map(sweepSummaryOf));
+
+	/**
+	 * The soonest time `summary` needs a sweep pass (auto-stop, idle stop, stale boot/move/upgrade/stop lease or an owed
+	 * delete), one already past put off by `OVERDUE_SWEEP_RETRY_MS`, or undefined when nothing is scheduled for it.
+	 */
+	function sandboxSweepAt(summary: SweepSandboxSummary, at: number): number | undefined {
+		let earliest: number | undefined;
+		const consider = (when: number | undefined) => {
+			if (when === undefined) return;
+			const target = when <= at ? at + OVERDUE_SWEEP_RETRY_MS : when;
+			earliest = earliest === undefined ? target : Math.min(earliest, target);
+		};
+		if (summary.state === "running") {
+			if (summary.stopFor !== undefined) consider(at);
+			if (summary.stopsAt !== undefined) consider(summary.stopsAt);
+			if (summary.idleStopMinutes !== undefined && summary.idleStopMinutes !== null) {
+				const stored = lastUse(summary);
+				const seen = seenActivity(summary.id);
+				const last = seen === undefined ? stored : Math.max(stored ?? seen, seen);
+				if (last !== undefined) consider(last + summary.idleStopMinutes * 60_000 + IDLE_STOP_GRACE_MS);
+			}
+			if (summary.movingHeartbeatAt !== undefined) consider(summary.movingHeartbeatAt + UPGRADE_STALE_MS);
+		} else if (summary.state === "starting") {
+			if (summary.stopFor !== undefined && summary.stopsAt !== undefined) consider(summary.stopsAt + STOP_LEASE_MS);
+			if (summary.recreatingHeartbeatAt !== undefined) consider(summary.recreatingHeartbeatAt + UPGRADE_STALE_MS);
+			if (summary.bootingHeartbeatAt !== undefined) consider(summary.bootingHeartbeatAt + UPGRADE_STALE_MS);
+			if (summary.movingHeartbeatAt !== undefined) consider(summary.movingHeartbeatAt + UPGRADE_STALE_MS);
+			if (summary.upgradingHeartbeatAt !== undefined) consider(summary.upgradingHeartbeatAt + UPGRADE_STALE_MS);
+		} else if (summary.state === "stopping") {
+			if (summary.stopFor !== undefined && summary.stopClaimedAt !== undefined) {
+				consider(summary.stopClaimedAt + STOP_LEASE_MS);
+			}
+		} else if (summary.state === "error") {
+			if (summary.movingHeartbeatAt !== undefined) consider(summary.movingHeartbeatAt + UPGRADE_STALE_MS);
+			if (summary.deleteOwedAt !== undefined && !summary.hasLosing && !summary.hasLostEvent) {
+				consider(at + OVERDUE_SWEEP_RETRY_MS);
+			}
+		} else if (summary.state === "deleting") {
+			if (summary.deleteOwedAt !== undefined && !summary.hasLosing && !summary.hasLostEvent) {
+				consider(
+					summary.deleteOwedClaimedAt !== undefined
+						? summary.deleteOwedClaimedAt + STOP_LEASE_MS
+						: at + OVERDUE_SWEEP_RETRY_MS,
+				);
+			}
+		}
+		return earliest;
+	}
+
+	/**
+	 * Arms the deployment's alarm (`wakeAt`) for a sandbox's soonest sweep deadline, without holding up the caller. Work
+	 * already overdue is due after its retry's wait, never at once: a sweep's own failed stop is written back overdue, and
+	 * would otherwise have the alarm sweep again straight away, for as long as its host fails.
+	 */
+	function wakeForSandbox(sandbox: StoredSandbox): void {
+		if (options.wakeAt === undefined) return;
+		const due = sandboxSweepAt(sweepSummaryOf(sandbox), now());
+		if (due !== undefined) void Promise.resolve(options.wakeAt(due)).catch(() => undefined);
 	}
 
 	/** Asks the deployment to wake at `at` (`ComputeServiceOptions.wakeAt`), and waits: a failure is the caller's. */
@@ -10202,20 +10287,24 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * Brings in the ticks a backend makes itself (the stub's), since the last time: at most once per tick's interval,
 	 * on reads, so its graphs move with no timer running.
 	 */
-	async function catchUpUsage(): Promise<void> {
+	async function catchUpUsage(): Promise<boolean> {
 		const reportsOf = backend.usageReports;
-		if (reportsOf === undefined) return;
+		if (reportsOf === undefined) return false;
 		// One at a time: a caller while one is under way waits for it, so none reads (or settles) half a replay.
-		if (replaying !== undefined) return replaying;
+		if (replaying !== undefined) {
+			await replaying;
+			return true;
+		}
 		const until = now();
-		if (until - pulledUntil < USAGE_INTERVAL_MS) return;
+		if (until - pulledUntil < USAGE_INTERVAL_MS) return false;
 		const since = pulledUntil;
 		pulledUntil = until;
 		const run = replay(() => reportsOf(since, until)).finally(() => {
 			if (replaying === run) replaying = undefined;
 		});
 		replaying = run;
-		return run;
+		await run;
+		return true;
 	}
 
 	/** Takes the stub's past ticks in order, then settles what they left closed. */
@@ -10223,12 +10312,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const reports = await reportsOf().catch(() => []);
 		const held = new Map<string, ReadonlySet<string>>();
 		for (const report of reports) {
-			let known = held.get(report.hostId);
-			if (known === undefined) {
-				known = await sandboxesOn(report.hostId).catch(() => new Set<string>());
-				held.set(report.hostId, known);
+			let known: ReadonlySet<string> | undefined;
+			if (report.sandboxes.length > 0) {
+				known = held.get(report.hostId);
+				if (known === undefined) {
+					known = await sandboxesOn(report.hostId).catch(() => new Set<string>());
+					held.set(report.hostId, known);
+				}
 			}
-			await ingest(report.hostId, report, { known, settle: false }).catch(() => undefined);
+			await ingest(report.hostId, report, { ...(known === undefined ? {} : { known }), settle: false }).catch(
+				() => undefined,
+			);
 		}
 		// Once every past tick is in: only now can a 5 minutes be closed for want of more.
 		if (reports.length > 0 && now() - settledAt >= SETTLE_EVERY_MS) await settleTaken();
@@ -10412,19 +10506,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		let seconds = 0;
 		let total = 0;
 		let running = 0;
-		const count = (sandbox: StoredSandbox) => {
+		// Each once: one deleted between the read of the undeleted ones and that of the deleted ones is in both.
+		const counted = new Set<string>();
+		const count = (sandbox: SandboxRuns) => {
+			if (counted.has(sandbox.id)) return;
+			counted.add(sandbox.id);
 			seconds += runningMs(sandbox.runs, since, at) / 1000;
 			total += costOf(sandbox, since, at);
 			if (sandbox.state === "running") running++;
 		};
-		if (store.sandboxes.listNewest !== undefined) {
-			let beforeSeq: number | undefined;
-			for (;;) {
-				const batch = await store.sandboxes.listNewest({ accountId: account.id }, { limit: 500, beforeSeq });
-				for (const sandbox of batch.items) count(sandbox);
-				if (batch.nextBeforeSeq === undefined) break;
-				beforeSeq = batch.nextBeforeSeq;
-			}
+		if (store.sandboxRuns !== undefined) {
+			let after: SandboxRunsCursor | undefined;
+			do {
+				const page = await store.sandboxRuns(account.id, since, { limit: ACCOUNT_USAGE_PAGE, after });
+				for (const sandbox of page.items) count(sandbox);
+				after = page.next;
+			} while (after !== undefined);
 		} else {
 			for (const sandbox of await store.sandboxes.list({ accountId: account.id })) count(sandbox);
 		}
@@ -10486,8 +10583,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("invalid", "A personal account has no other members");
 		}
 	};
-
-	const ownerCount = async (accountId: string) => (await store.members.list({ accountId, role: "owner" })).length;
 
 	// Device sign-ins.
 
@@ -10719,16 +10814,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// The checks, before anything changes: a refusal leaves everything as it was. Once the deletion is recorded, it is
 			// carried on to the end (`carryOnDeletion`), and the person can't sign in to change anything meanwhile.
 			if ((await store.deletions.get(person.userId)) === undefined) {
-				for (const member of await store.members.list({ userId: person.userId })) {
-					if (member.role !== "owner" || member.accountId === personal) continue;
-					if ((await ownerCount(member.accountId)) > 1) continue;
-					const organisation = await store.accounts.get(member.accountId);
-					if (organisation === undefined) continue;
-					throw new KantelError(
-						"conflict",
-						`You're the last owner of ${organisation.name}: make someone else an owner, or delete it, first`,
-					);
-				}
 				// Bundles too: deleting one (`deleteBundle`) removes its bytes from the deployment's store, which only it checks.
 				if (
 					(await undeleted({ accountId: personal })).length > 0 ||
@@ -10740,7 +10825,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// A wake first, covering the first pass's lease: should it be cut off, the deletion is carried on with no
 				// request needed. One that can't be arranged refuses the deletion before anything changes.
 				await wake(now() + DELETION_LEASE_MS);
-				await store.deletions.insert({
+				// Recorded only if every organisation they own keeps an owner, checked as it is written: from here they don't
+				// count as one (`OwnerWrites`), so the others can't leave on the strength of them.
+				const refused = await store.ownerWrites.recordDeletion({
 					id: person.userId,
 					stage: "running",
 					personalAccountId: personal,
@@ -10750,6 +10837,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					dueAt: now(),
 					attempts: 0,
 				});
+				if (refused !== undefined) {
+					const organisation = await store.accounts.get(refused.lastOwnerOf);
+					throw new KantelError(
+						"conflict",
+						`You're the last owner of ${organisation?.name ?? "an organisation"}: make someone else an owner, or delete it, first`,
+					);
+				}
 			}
 			// Its first pass now; should it fail, the sweep carries it on.
 			await carryOnDeletion(person.userId).catch(() => undefined);
@@ -10899,15 +10993,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireOrganisation(acting);
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			if ((body.role === "owner" || target.role === "owner") && acting.role !== "owner") {
-				throw new KantelError("forbidden", "Only an owner makes or unmakes an owner");
+			// The membership as it is now, never one an account deletion (or a removal) took away meanwhile put back, and
+			// never the last owner's.
+			const changed = await store.ownerWrites.update(target.id, (current) =>
+				(body.role === "owner" || current.role === "owner") && acting.role !== "owner"
+					? undefined
+					: { ...current, role: body.role },
+			);
+			if ("kept" in changed) {
+				if (changed.kept === "refused") throw new KantelError("forbidden", "Only an owner makes or unmakes an owner");
+				if (changed.kept === "last_owner") throw new KantelError("conflict", "The last owner stays an owner");
+				throw notFound("member");
 			}
-			if (target.role === "owner" && body.role !== "owner" && (await ownerCount(params.accountId)) <= 1) {
-				throw new KantelError("conflict", "The last owner stays an owner");
-			}
-			// The membership as it is now, never one an account deletion (or a removal) took away meanwhile put back.
-			const changed = await store.members.update(target.id, (current) => ({ ...current, role: body.role }));
-			if (changed === undefined) throw notFound("member");
 			const [member] = (await membersView(params.accountId)).filter((entry) => entry.userId === params.userId);
 			if (member === undefined) throw notFound("member");
 			return member;
@@ -10926,13 +11023,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			if (!leaving && target.role === "owner" && acting.role !== "owner") {
-				throw new KantelError("forbidden", "Only an owner removes an owner");
+			const removed = await store.ownerWrites.remove(
+				target.id,
+				(current) => leaving || current.role !== "owner" || acting.role === "owner",
+			);
+			if ("kept" in removed) {
+				if (removed.kept === "refused") throw new KantelError("forbidden", "Only an owner removes an owner");
+				if (removed.kept === "last_owner") throw new KantelError("conflict", "The last owner can't leave");
+				throw notFound("member");
 			}
-			if (target.role === "owner" && (await ownerCount(params.accountId)) <= 1) {
-				throw new KantelError("conflict", "The last owner can't leave");
-			}
-			await store.members.delete(target.id);
 			// Their keys in the organisation stop working, first: nothing below keeps them working.
 			for (const key of await store.apiKeys.list({ accountId: params.accountId, ownerUserId: params.userId })) {
 				if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
@@ -10952,7 +11051,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					}
 					return latest.state === "running" && latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
 				});
-			for (const sandbox of await store.sandboxes.list({ accountId: params.accountId, ownerUserId: params.userId })) {
+			for (const sandbox of await store.sandboxes.list(
+				{ accountId: params.accountId, ownerUserId: params.userId },
+				{ state: UNDELETED_SANDBOX_STATES },
+			)) {
 				if (sandbox.visibility !== "private") continue;
 				if (sandbox.moving !== undefined) {
 					await oweStop(sandbox.id);
@@ -11025,7 +11127,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Sandboxes.
 
 		listSandboxes: async (principal, { query }) => {
-			await catchUpUsage();
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);
 			const active: readonly SandboxState[] = ["starting", "running", "stopping"];
@@ -11054,6 +11155,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (await canSee(principal, sandbox, role)) visible.push(sandbox);
 			}
 			const page = paginate(newestFirst(visible), query.limit, query.cursor);
+			// Catch up the stub's synthetic ticks in the background only when this page actually shows a running sandbox,
+			// so listing sandboxes never blocks on replaying ticks or querying hosts when none are needed.
+			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {
+				keepGoing(catchUpUsage());
+			}
 			return {
 				items: await withSnapshotTimes(
 					await withMakersNamed(
@@ -11541,8 +11647,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		getSandbox: async (principal, { params }) => {
-			await catchUpUsage();
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
+			let { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
+			if (backend.usageReports !== undefined && sandbox.state === "running" && (await catchUpUsage())) {
+				sandbox = (await store.sandboxes.get(sandbox.id)) ?? sandbox;
+			}
 			const [view] = await withSnapshotTimes([await withMakerNamed(await sandboxView(sandbox, principal))]);
 			return view as Sandbox;
 		},
@@ -13749,7 +13857,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireScope(principal, "account:admin", role);
 			// Its signing secret is kept on the webhook as it is (deliveries are signed with it), so not sealed here either.
 			return once(principal, "createWebhook", { body, idempotencyKey }, async () => {
-				checkUrl(body.url, "The webhook's URL");
+				await outbound.check(body.url, "The webhook's URL");
 				const webhook: StoredWebhook = {
 					id: randomId("whk"),
 					accountId: account.id,
@@ -13770,16 +13878,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		updateWebhook: async (principal, { params, body }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
-			if (body.url !== undefined) checkUrl(body.url, "The webhook's URL");
-			const updated: StoredWebhook = {
-				...webhook,
-				name: body.name ?? webhook.name,
-				url: body.url ?? webhook.url,
-				events: body.events === undefined ? webhook.events : unique(body.events),
-				enabled: body.enabled ?? webhook.enabled,
-				consecutiveFailures: body.enabled === true ? 0 : webhook.consecutiveFailures,
-			};
-			await store.webhooks.put(updated);
+			if (body.url !== undefined) await outbound.check(body.url, "The webhook's URL");
+			// Onto the webhook as it is now: checking the URL waits on DNS, and its secret may be rotated meanwhile.
+			const updated = await store.webhooks.update(webhook.id, (current) => ({
+				...current,
+				name: body.name ?? current.name,
+				url: body.url ?? current.url,
+				events: body.events === undefined ? current.events : unique(body.events),
+				enabled: body.enabled ?? current.enabled,
+				consecutiveFailures: body.enabled === true ? 0 : current.consecutiveFailures,
+			}));
+			if (updated === undefined) throw notFound("webhook");
 			return webhookView(updated);
 		},
 
@@ -13971,6 +14080,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						updatedAt: t,
 					};
 					await store.githubRunners.put(record);
+					// Arm the idle tick so reconcile and cleanup run even if the first webhooks are missed or unmatched.
+					await wake(t + IDLE_TICK_MS);
 					return {
 						githubRunners: await githubRunners.view(record, await githubWebhookUrl(request, id), true),
 						webhookSecret: sealed.secret,
@@ -14095,7 +14206,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		putTelemetry: async (principal, { body }) => {
 			const { account, role } = await actingAccount(store, principal, body.account);
 			requireScope(principal, "account:admin", role);
-			checkUrl(body.endpoint, "The endpoint");
+			await outbound.check(body.endpoint, "The endpoint");
 			const existing = await store.telemetry.get(account.id);
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
 			const configured: StoredTelemetry = {
@@ -16594,235 +16705,366 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			return next;
 		},
 
-		async sweep() {
-			const at = now();
-			keepGoing(sweepStickyDisks().catch(() => undefined));
-			// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
-			keepGoing(markLostHosts(at));
-			if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
-				copiesKeptAt = at;
-				keepGoing(keepEverySnapshotsCopies());
-			}
-			// The GitHub runner broker's pass, when one is due: in the background, as it calls hosts and GitHub.
-			if (runnerSettings !== undefined && at >= runnersDueAt) {
-				runnersDueAt = at + IDLE_RUNNER_PASS_MS;
-				keepGoing(
-					githubRunners.tick().then(
-						(next) => {
-							runnersDueAt = next ?? now() + IDLE_RUNNER_PASS_MS;
-						},
-						() => undefined,
-					),
-				);
-			}
-			// Account deletions whose next pass is due: carried on in the background, one gateway each.
-			for (const deletion of await store.deletions.list({ stage: "running" })) {
-				if (deletion.dueAt <= at) keepGoing(carryOnDeletion(deletion.id));
-			}
-			// Evacuations no gateway holds (the one carrying it on gone, its lease run out): carried on here.
-			for (const evacuation of await store.evacuations.list({ state: "running" })) {
-				if (evacuating.has(evacuation.id) || (evacuation.lease !== undefined && evacuation.lease.until > at)) continue;
-				keepGoing(carryOnEvacuation(evacuation.id));
-			}
-			// Those that ended with sandboxes still moving: settled from their records once the moves have.
-			for (const state of ["stopped", "failed"] as const) {
-				for (const evacuation of await store.evacuations.list({ state })) {
-					if (evacuation.sandboxes.some((item) => item.state === "moving")) {
+		async sweep(sweepOptions) {
+			if (closing) return;
+			const wait = sweepOptions?.wait;
+			const settlements: Promise<unknown>[] = [];
+			const startSettlement = (id: string, work: () => Promise<void>) => {
+				if (settling.has(id)) return;
+				settling.add(id);
+				const settled = work()
+					.catch(() => undefined)
+					.finally(() => {
+						settling.delete(id);
+					});
+				keepGoing(settled);
+				settlements.push(settled);
+			};
+			const run = async (): Promise<void> => {
+				const at = now();
+				keepGoing(sweepStickyDisks().catch(() => undefined));
+				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
+				keepGoing(markLostHosts(at));
+				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
+					copiesKeptAt = at;
+					keepGoing(keepEverySnapshotsCopies());
+				}
+				// The GitHub runner broker's pass, when one is due: in the background, as it calls hosts and GitHub.
+				if (runnerSettings !== undefined && at >= runnersDueAt) {
+					runnersDueAt = at + IDLE_RUNNER_PASS_MS;
+					keepGoing(
+						githubRunners.tick().then(
+							(next) => {
+								runnersDueAt = next ?? now() + IDLE_RUNNER_PASS_MS;
+							},
+							() => undefined,
+						),
+					);
+				}
+				// Account deletions whose next pass is due: carried on in the background, one gateway each.
+				for (const deletion of await store.deletions.list({ stage: "running" })) {
+					if (deletion.dueAt <= at) keepGoing(carryOnDeletion(deletion.id));
+				}
+				// Evacuations no gateway holds (or ended with sandboxes still moving): read in one pass.
+				for (const evacuation of await store.evacuations.list(undefined, { state: ["running", "stopped", "failed"] })) {
+					if (evacuation.state === "running") {
+						if (evacuating.has(evacuation.id) || (evacuation.lease !== undefined && evacuation.lease.until > at))
+							continue;
+						keepGoing(carryOnEvacuation(evacuation.id));
+					} else if (evacuation.sandboxes.some((item) => item.state === "moving")) {
 						keepGoing(settleEndedEvacuation(evacuation));
 					}
 				}
-			}
-			// The sweep alone stops a sandbox past its time, and only where its host is connected: one on a host that is
-			// away (or whose stop didn't get through, `beginStop`) stays running, and a later sweep, as on its host's
-			// reconnection, stops it.
-			let connected: Set<string> | undefined;
-			const envCache = new Map<string, Promise<StoredEnvironment | undefined>>();
-			const cachedEnvironmentsOf = async (sandbox: StoredSandbox): Promise<StoredEnvironment[]> => {
-				const ids = environmentIdsOf(sandbox);
-				if (ids.length === 0) return [];
-				const found = await Promise.all(
-					ids.map((id) => {
-						let read = envCache.get(id);
-						if (read === undefined) {
-							read = store.environments.get(id);
-							envCache.set(id, read);
-						}
-						return read;
-					}),
-				);
-				return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
-			};
-			// Reconciles pending Git signing updates or revocations across every state where a microVM may still be live
-			// on its host (`running`, `stopping`, `error`), including changes committed to an environment before the
-			// gateway could write `sandbox.signingFloor`.
-			const reconcileSigningIfDue = async (sandbox: StoredSandbox) => {
-				if (backend.updateSigning === undefined || sandbox.type !== "microvm" || deliveringSigning.has(sandbox.id)) {
-					return;
+				// The use this gateway held back goes in first, so the single sandbox read below sees it and never stops a
+				// sandbox that was just used.
+				await flushActivity();
+				// One indexed read of every live sandbox state, projecting only the small fields the sweep checks; a full
+				// record (with its day of metric samples) is loaded only for a sandbox that actually needs action.
+				const byState: Record<(typeof SWEEP_SANDBOX_STATES)[number], SweepSandboxSummary[]> = {
+					starting: [],
+					stopping: [],
+					error: [],
+					deleting: [],
+					running: [],
+				};
+				for (const summary of await listSweepSandboxes()) {
+					if (summary.state in byState) byState[summary.state as (typeof SWEEP_SANDBOX_STATES)[number]].push(summary);
 				}
-				if (
-					sandbox.signingFloor === undefined &&
-					sandbox.signingAppliedState === undefined &&
-					environmentIdsOf(sandbox).length === 0
-				) {
-					return;
-				}
-				const environments = await cachedEnvironmentsOf(sandbox);
-				if (!hasPendingSigning(sandbox, environments)) return;
-				const hostId = sandbox.hostId ?? (await backend.placedOn?.(sandbox.id).catch(() => undefined));
-				if (hostId === undefined) {
-					if (sandbox.state === "error") {
-						const state = signingStateToken(environments, sandbox.signingFloor);
-						const version = signingVersionOf(environments, sandbox.signingFloor) ?? sandbox.signingApplied ?? now();
-						await markSigningApplied(sandbox.id, version, state);
+				const loaded = new Map<string, Promise<StoredSandbox | undefined>>();
+				const loadSandbox = (id: string): Promise<StoredSandbox | undefined> => {
+					let read = loaded.get(id);
+					if (read === undefined) {
+						read = store.sandboxes.get(id);
+						loaded.set(id, read);
 					}
-					return;
-				}
-				connected ??= await connectedHosts();
-				if (connected.has(hostId)) pushSigning([sandbox]);
-			};
-			// A stop it was due for (`stopFor`) that a gateway went before carrying out: decided by a boot that went before
-			// taking it on (`starting`, since `stopsAt`), or taken on and never sent (`stopping`, since `stopClaimedAt`).
-			// Running again, where its machine may be, and due now, for the pass below to stop. One this gateway is still
-			// working on is left to it, as is one within its lease (its gateway may be at it).
-			for (const state of ["starting", "stopping"] as const) {
-				for (const sandbox of await store.sandboxes.list({ state })) {
-					const since = state === "stopping" ? sandbox.stopClaimedAt : sandbox.stopsAt;
+					return read;
+				};
+				// The sweep alone stops a sandbox past its time, and only where its host is connected: one on a host that is
+				// away (or whose stop didn't get through, `beginStop`) stays running, and a later sweep, as on its host's
+				// reconnection, stops it.
+				let connected: Set<string> | undefined;
+				const envCache = new Map<string, Promise<StoredEnvironment | undefined>>();
+				const cachedEnvironmentsOf = async (
+					sandbox: Pick<StoredSandbox, "environmentId" | "environmentIds">,
+				): Promise<StoredEnvironment[]> => {
+					const ids = environmentIdsOf(sandbox);
+					if (ids.length === 0) return [];
+					const found = await Promise.all(
+						ids.map((id) => {
+							let read = envCache.get(id);
+							if (read === undefined) {
+								read = store.environments.get(id);
+								envCache.set(id, read);
+							}
+							return read;
+						}),
+					);
+					return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
+				};
+				// Reconciles pending Git signing updates or revocations across every state where a microVM may still be live
+				// on its host (`running`, `stopping`, `error`), including changes committed to an environment before the
+				// gateway could write `sandbox.signingFloor`.
+				const reconcileSigningIfDue = async (summary: SweepSandboxSummary) => {
+					if (backend.updateSigning === undefined || summary.type !== "microvm" || deliveringSigning.has(summary.id)) {
+						return;
+					}
 					if (
-						sandbox.stopFor === undefined ||
-						since === undefined ||
-						pending.has(sandbox.id) ||
-						since + STOP_LEASE_MS > at
+						summary.signingFloor === undefined &&
+						summary.signingAppliedState === undefined &&
+						environmentIdsOf(summary).length === 0
 					) {
-						if (state === "stopping") await reconcileSigningIfDue(sandbox);
+						return;
+					}
+					const environments = await cachedEnvironmentsOf(summary);
+					if (!hasPendingSigning(summary, environments)) return;
+					const hostId = summary.hostId ?? (await backend.placedOn?.(summary.id).catch(() => undefined));
+					if (hostId === undefined) {
+						if (summary.state === "error") {
+							const state = signingStateToken(environments, summary.signingFloor);
+							const version = signingVersionOf(environments, summary.signingFloor) ?? summary.signingApplied ?? now();
+							await markSigningApplied(summary.id, version, state);
+						}
+						return;
+					}
+					connected ??= await connectedHosts();
+					if (connected.has(hostId)) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) pushSigning([full]);
+					}
+				};
+				// A stop it was due for (`stopFor`) that a gateway went before carrying out: decided by a boot that went before
+				// taking it on (`starting`, since `stopsAt`), or taken on and never sent (`stopping`, since `stopClaimedAt`).
+				// Running again, where its machine may be, and due now, for the pass below to stop. One this gateway is still
+				// working on is left to it, as is one within its lease (its gateway may be at it).
+				const handedBackStarting = new Set<string>();
+				for (const state of ["starting", "stopping"] as const) {
+					for (const summary of byState[state]) {
+						const since = state === "stopping" ? summary.stopClaimedAt : summary.stopsAt;
+						if (
+							summary.stopFor === undefined ||
+							since === undefined ||
+							pending.has(summary.id) ||
+							since + STOP_LEASE_MS > at
+						) {
+							if (state === "stopping") await reconcileSigningIfDue(summary);
+							continue;
+						}
+						const marker = (current: StoredSandbox) =>
+							// One whose host was revoked under its boot (`strandOn`) isn't handed back as running.
+							(current.strandedOn ?? []).length === 0 &&
+							current.stopFor === summary.stopFor &&
+							(state === "stopping" ? current.stopClaimedAt : current.stopsAt) === since;
+						const handedBack = await transition(
+							summary.id,
+							state,
+							(current) => ({
+								...current,
+								state: "running",
+								stopsAt: at,
+								stopClaimedAt: undefined,
+								// Its boot is over: running, its lease gone with it.
+								booting: undefined,
+								// The same machine: its guest agent's health (and why) as the stop found it.
+								reason: current.health === "unresponsive" ? current.reason : undefined,
+							}),
+							marker,
+						).catch(() => undefined);
+						if (handedBack !== undefined && "moved" in handedBack) {
+							if (state === "starting") handedBackStarting.add(summary.id);
+							byState.running.push(sweepSummaryOf(handedBack.moved));
+							loaded.set(summary.id, Promise.resolve(handedBack.moved));
+						} else if (state === "stopping") {
+							await reconcileSigningIfDue(summary);
+						}
+					}
+				}
+				// Upgrades whose gateway has gone quiet (gone mid-upgrade), or whose outcome wasn't known: settled with their
+				// backend, one under way on this gateway left to it. Creates whose answer was lost likewise, in the background, as
+				// each may ask its host.
+				for (const summary of byState.starting) {
+					if (handedBackStarting.has(summary.id)) continue;
+					const neverPlacedSummary = summary.hostId === undefined && summary.latestSnapshotId === undefined;
+					const noOverlay =
+						summary.movingHeartbeatAt === undefined &&
+						summary.upgradingHeartbeatAt === undefined &&
+						summary.stopFor === undefined;
+					// One being made again on another host whose gateway went quiet (`recreating.heartbeatAt`) is settled as a create
+					// is, then, where that settles nothing, tried again (`retryStaleRecreate`).
+					if (!pending.has(summary.id) && neverPlacedSummary && noOverlay) {
+						keepGoing(
+							summary.recreatingHeartbeatAt !== undefined && summary.recreatingHeartbeatAt + UPGRADE_STALE_MS <= at
+								? retryStaleRecreate(summary.id, at).catch(() => undefined)
+								: settleLostCreate(summary.id),
+						);
+					}
+					// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
+					// in the background, as each may wait on its host. One with no lease (begun before leases were kept) gets one.
+					if (backend.settleStart !== undefined && !pending.has(summary.id) && !neverPlacedSummary && noOverlay) {
+						if (summary.bootingHeartbeatAt === undefined) {
+							const full = await loadSandbox(summary.id);
+							if (full !== undefined) await leaseStart(full, at).catch(() => undefined);
+						} else if (summary.bootingHeartbeatAt + UPGRADE_STALE_MS <= at) {
+							const full = await loadSandbox(summary.id);
+							if (full !== undefined) keepGoing(settleStuckStart(full).catch(() => undefined));
+						}
+					}
+					// Moves likewise: started outside the single-flight scan so a slow host RPC never stalls later ticks.
+					if (
+						summary.movingHeartbeatAt !== undefined &&
+						!pending.has(summary.id) &&
+						!settling.has(summary.id) &&
+						summary.movingHeartbeatAt + UPGRADE_STALE_MS <= at
+					) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
+					}
+					if (
+						summary.upgradingHeartbeatAt === undefined ||
+						pending.has(summary.id) ||
+						settling.has(summary.id) ||
+						summary.upgradingHeartbeatAt + UPGRADE_STALE_MS > at
+					) {
 						continue;
 					}
-					const marker = (current: StoredSandbox) =>
-						// One whose host was revoked under its boot (`strandOn`) isn't handed back as running.
-						(current.strandedOn ?? []).length === 0 &&
-						current.stopFor === sandbox.stopFor &&
-						(state === "stopping" ? current.stopClaimedAt : current.stopsAt) === since;
-					const handedBack = await transition(
-						sandbox.id,
-						state,
-						(current) => ({
-							...current,
-							state: "running",
-							stopsAt: at,
-							stopClaimedAt: undefined,
-							// Its boot is over: running, its lease gone with it.
-							booting: undefined,
-							// The same machine: its guest agent's health (and why) as the stop found it.
-							reason: current.health === "unresponsive" ? current.reason : undefined,
-						}),
-						marker,
-					).catch(() => undefined);
-					if (state === "stopping" && (handedBack === undefined || !("moved" in handedBack))) {
-						await reconcileSigningIfDue(sandbox);
+					const full = await loadSandbox(summary.id);
+					if (full !== undefined) startSettlement(summary.id, () => settleStuckUpgrade(full));
+				}
+				// A running sandbox's move whose sandbox exited meanwhile (`error`, its move left on it) and whose gateway has gone
+				// quiet: settled as one starting is, its record left as the exit left it.
+				for (const summary of byState.error) {
+					if (
+						summary.movingHeartbeatAt !== undefined &&
+						!pending.has(summary.id) &&
+						!settling.has(summary.id) &&
+						summary.movingHeartbeatAt + UPGRADE_STALE_MS <= at
+					) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
+					}
+					// A delete whose host was away is retried once the host is connected again (#967).
+					if (summary.deleteOwedAt !== undefined && !pending.has(summary.id)) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) keepGoing(finishOwedDelete(full).catch(() => undefined));
+					}
+					// A boot that failed after its backend let go of its memory, lately: as for a running one below, in case the
+					// failure's own kill didn't finish.
+					if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) keepGoing(killDroppedOf(full));
+					}
+					await reconcileSigningIfDue(summary);
+				}
+				// Owed deletes interrupted mid-retry (stuck in `deleting` past their retry lease) are reclaimed too (#967).
+				for (const summary of byState.deleting) {
+					const eligible =
+						summary.deleteOwedAt !== undefined &&
+						summary.movingHeartbeatAt === undefined &&
+						!summary.hasLosing &&
+						!summary.hasLostEvent &&
+						(summary.deleteOwedClaimedAt === undefined || at - summary.deleteOwedClaimedAt >= STOP_LEASE_MS);
+					if (eligible && !pending.has(summary.id)) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined && owedDeleteEligible(full, at)) {
+							keepGoing(finishOwedDelete(full).catch(() => undefined));
+						}
 					}
 				}
-			}
-			// Upgrades whose gateway has gone quiet (gone mid-upgrade), or whose outcome wasn't known: settled with their
-			// backend, one under way on this gateway left to it. Creates whose answer was lost likewise, in the background, as
-			// each may ask its host.
-			for (const sandbox of await store.sandboxes.list({ state: "starting" })) {
-				// One being made again on another host whose gateway went quiet (`recreating.heartbeatAt`) is settled as a create
-				// is, then, where that settles nothing, tried again (`retryStaleRecreate`).
-				if (!pending.has(sandbox.id) && unsettledCreate(sandbox)) {
-					const recreating = sandbox.recreating;
-					keepGoing(
-						recreating !== undefined && recreating.heartbeatAt + UPGRADE_STALE_MS <= at
-							? retryStaleRecreate(sandbox.id, at).catch(() => undefined)
-							: settleLostCreate(sandbox.id),
-					);
-				}
-				// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
-				// in the background, as each may wait on its host. One with no lease (begun before leases were kept) gets one.
-				if (backend.settleStart !== undefined && !pending.has(sandbox.id) && unsettledStart(sandbox)) {
-					if (sandbox.booting === undefined) await leaseStart(sandbox, at).catch(() => undefined);
-					else if (sandbox.booting.heartbeatAt + UPGRADE_STALE_MS <= at) {
-						keepGoing(settleStuckStart(sandbox).catch(() => undefined));
+				for (const summary of byState.running) {
+					// A running sandbox's move whose gateway has gone quiet, as for one starting above.
+					if (
+						summary.movingHeartbeatAt !== undefined &&
+						!pending.has(summary.id) &&
+						!settling.has(summary.id) &&
+						summary.movingHeartbeatAt + UPGRADE_STALE_MS <= at
+					) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
+						continue;
 					}
-				}
-				// Moves likewise.
-				const moving = sandbox.moving;
-				if (moving !== undefined && !pending.has(sandbox.id) && moving.heartbeatAt + UPGRADE_STALE_MS <= at) {
-					await settleStuckMove(sandbox).catch(() => undefined);
-				}
-				const upgrading = sandbox.upgrading;
-				if (upgrading === undefined || pending.has(sandbox.id) || upgrading.heartbeatAt + UPGRADE_STALE_MS > at)
-					continue;
-				await settleStuckUpgrade(sandbox).catch(() => undefined);
-			}
-			// The use this gateway held back goes in first, so its own sweep never stops a sandbox that it saw used.
-			await flushActivity();
-			// A running sandbox's move whose sandbox exited meanwhile (`error`, its move left on it) and whose gateway has gone
-			// quiet: settled as one starting is, its record left as the exit left it.
-			for (const sandbox of await store.sandboxes.list({ state: "error" })) {
-				const moving = sandbox.moving;
-				if (moving !== undefined && !pending.has(sandbox.id) && moving.heartbeatAt + UPGRADE_STALE_MS <= at) {
-					await settleStuckMove(sandbox).catch(() => undefined);
-				}
-				// A delete whose host was away is retried once the host is connected again (#967).
-				if (sandbox.deleteOwed !== undefined && !pending.has(sandbox.id)) {
-					keepGoing(finishOwedDelete(sandbox).catch(() => undefined));
-				}
-				// A boot that failed after its backend let go of its memory, lately: as for a running one below, in case the
-				// failure's own kill didn't finish.
-				if (sandbox.memoryDropped !== undefined && at - sandbox.memoryDropped.at < DROPPED_SWEEP_MS) {
-					keepGoing(killDroppedOf(sandbox));
-				}
-				await reconcileSigningIfDue(sandbox);
-			}
-			// Owed deletes interrupted mid-retry (stuck in `deleting` past their retry lease) are reclaimed too (#967).
-			for (const sandbox of await store.sandboxes.list({ state: "deleting" })) {
-				if (sandbox.deleteOwed !== undefined && !pending.has(sandbox.id) && owedDeleteEligible(sandbox, at)) {
-					keepGoing(finishOwedDelete(sandbox).catch(() => undefined));
-				}
-			}
-			for (const sandbox of await store.sandboxes.list({ state: "running" })) {
-				// A running sandbox's move whose gateway has gone quiet, as for one starting above.
-				const moving = sandbox.moving;
-				if (moving !== undefined && !pending.has(sandbox.id) && moving.heartbeatAt + UPGRADE_STALE_MS <= at) {
-					await settleStuckMove(sandbox).catch(() => undefined);
-					continue;
-				}
-				// A boot let go of its memory lately: any of its commands still running from before are killed, saying why, in
-				// case the boot's own kill failed (a read of one does the same). Only lately, as each pass lists its commands.
-				if (sandbox.memoryDropped !== undefined && at - sandbox.memoryDropped.at < DROPPED_SWEEP_MS) {
-					keepGoing(killDroppedOf(sandbox));
-				}
-				// An egress update that didn't get through (its host away, a call that failed) is sent again, as it is now,
-				// once its host is there: a later revision the host has taken already makes this one moot.
-				if (
-					backend.updateEgress !== undefined &&
-					sandbox.egressRevision !== undefined &&
-					(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
-					!delivering.has(sandbox.id)
-				) {
+					// A boot let go of its memory lately: any of its commands still running from before are killed, saying why, in
+					// case the boot's own kill failed (a read of one does the same). Only lately, as each pass lists its commands.
+					if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
+						const full = await loadSandbox(summary.id);
+						if (full !== undefined) keepGoing(killDroppedOf(full));
+					}
+					// An egress update that didn't get through (its host away, a call that failed) is sent again, as it is now,
+					// once its host is there: a later revision the host has taken already makes this one moot.
+					if (
+						backend.updateEgress !== undefined &&
+						summary.egressRevision !== undefined &&
+						(summary.egressApplied ?? Number.NEGATIVE_INFINITY) < summary.egressRevision &&
+						!delivering.has(summary.id)
+					) {
+						connected ??= await connectedHosts();
+						if (summary.hostId !== undefined && connected.has(summary.hostId)) {
+							const full = await loadSandbox(summary.id);
+							if (full !== undefined) pushEgress([full]);
+						}
+					}
+					await reconcileSigningIfDue(summary);
+					// Due: past its time, owed a stop (`stopFor`) whatever its time says, or gone its idle stop's time unused. A use
+					// recorded before the stop moves it (`lastActiveAt`), or seen here and not yet stored, keeps it running:
+					// `beginStop` asks again as it moves it.
+					const timeUpSummary = summary.stopsAt !== undefined && summary.stopsAt <= at;
+					const summaryDue =
+						summary.stopFor !== undefined || timeUpSummary || idleStopDue(summary, at, seenActivity(summary.id));
+					// Not while it moves: its move stops it on its old host and starts it on its new, where it is stopped once due.
+					if (!summaryDue || pending.has(summary.id) || summary.movingHeartbeatAt !== undefined) continue;
 					connected ??= await connectedHosts();
-					if (sandbox.hostId !== undefined && connected.has(sandbox.hostId)) pushEgress([sandbox]);
+					if (summary.hostId === undefined || !connected.has(summary.hostId)) continue;
+					const full = await loadSandbox(summary.id);
+					if (full === undefined || full.state !== "running") continue;
+					const timeUp = (current: StoredSandbox) => current.stopsAt !== undefined && current.stopsAt <= at;
+					const due = (current: StoredSandbox) =>
+						current.stopFor !== undefined || timeUp(current) || idleStopDue(current, at, seenActivity(current.id));
+					// Every gateway sweeps: `beginStop` moves it only while it is still running, so one of them stops it and the
+					// rest skip it. Its auto-stop's reason where both are due: a later resume for idleness alone may not undo it.
+					const reason = full.stopFor ?? (timeUp(full) ? AUTO_STOP_REASON : IDLE_STOP_REASON);
+					const began = await beginStop(full, false, reason, undefined, due, true).catch(() => undefined);
+					if (began !== undefined) {
+						keepGoing(began.work);
+						const stop = began.work.then(
+							() => undefined,
+							() => undefined,
+						);
+						sweepStops.add(stop);
+						void stop.then(() => sweepStops.delete(stop));
+					}
 				}
-				await reconcileSigningIfDue(sandbox);
-				// Due: past its time, owed a stop (`stopFor`) whatever its time says, or gone its idle stop's time unused. A use
-				// recorded before the stop moves it (`lastActiveAt`), or seen here and not yet stored, keeps it running:
-				// `beginStop` asks again as it moves it.
-				const timeUp = (current: StoredSandbox) => current.stopsAt !== undefined && current.stopsAt <= at;
-				const due = (current: StoredSandbox) =>
-					current.stopFor !== undefined || timeUp(current) || idleStopDue(current, at, seenActivity(current.id));
-				// Not while it moves: its move stops it on its old host and starts it on its new, where it is stopped once due.
-				if (!due(sandbox) || pending.has(sandbox.id) || moving !== undefined) continue;
-				connected ??= await connectedHosts();
-				if (sandbox.hostId === undefined || !connected.has(sandbox.hostId)) continue;
-				// Every gateway sweeps: `beginStop` moves it only while it is still running, so one of them stops it and the
-				// rest skip it. Its auto-stop's reason where both are due: a later resume for idleness alone may not undo it.
-				const reason = sandbox.stopFor ?? (timeUp(sandbox) ? AUTO_STOP_REASON : IDLE_STOP_REASON);
-				const began = await beginStop(sandbox, false, reason, undefined, due, true).catch(() => undefined);
-				if (began !== undefined) keepGoing(began.work);
+				// Each template's cache, against the hosts' runtimes as they are now, in the background (one pass at a time).
+				keepGoing(templates.reconcileAll());
+				expireSnapshots();
+				sweepDeletedEgress();
+			};
+			if (sweeping !== undefined) {
+				await sweeping;
+				if (wait !== "stops" || closing) return;
+				// If a non-waiting sweep was already in flight, settle stops by running one short follow-up pass.
 			}
-			// Each template's cache, against the hosts' runtimes as they are now, in the background (one pass at a time).
-			keepGoing(templates.reconcileAll());
-			expireSnapshots();
-			sweepDeletedEgress();
+			const pass = run().finally(() => {
+				if (sweeping === pass) sweeping = undefined;
+			});
+			sweeping = pass;
+			await pass;
+			if (wait === "stops") await Promise.all(sweepStops);
+			else if (wait === undefined) await Promise.all(settlements);
+		},
+
+		async nextSweepAt() {
+			const at = now();
+			let earliest: number | undefined;
+			const consider = (when: number | undefined) => {
+				if (when === undefined) return;
+				earliest = earliest === undefined ? when : Math.min(earliest, when);
+			};
+			for (const summary of await listSweepSandboxes()) {
+				consider(sandboxSweepAt(summary, at));
+			}
+			for (const evacuation of await store.evacuations.list({ state: "running" })) {
+				const when = evacuation.lease?.until ?? at + OVERDUE_SWEEP_RETRY_MS;
+				consider(when <= at ? at + OVERDUE_SWEEP_RETRY_MS : when);
+			}
+			return earliest;
 		},
 
 		publishTemplateBase: (input) => templates.publishTemplateBase(input),
@@ -17108,6 +17350,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			closing = true;
 			closed.abort();
 			for (const controller of runningCommands.values()) controller.abort();
+			await sweeping?.catch(() => undefined);
 			await live.close();
 			await idle();
 		},

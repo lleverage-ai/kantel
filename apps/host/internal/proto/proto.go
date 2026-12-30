@@ -35,6 +35,11 @@ type Message struct {
 	Params json.RawMessage `json:"params,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *Error          `json:"error,omitempty"`
+	// OperationID, on a call of Kantel's that changes something (FeatureOperations), names it: the host carries it out
+	// once, past the connection it came on, and answers the same ID again with what it did. Run, on one asked again, is
+	// the run of the host (Hello.Run) it was first sent to.
+	OperationID string `json:"operationId,omitempty"`
+	Run         string `json:"run,omitempty"`
 
 	// event (host → Kantel): a sandbox changed state, or a call's progress (Call set).
 	Event *Event `json:"event,omitempty"`
@@ -85,6 +90,9 @@ const (
 	// pause, or a move to another host that keeps it): the command carries on in that memory, and is followed by its ID
 	// (sandbox.exec.get) wherever the sandbox runs next.
 	ErrSuspended = "suspended"
+	// ErrUnknownOperation answers an operation asked again (Message.OperationID) that this run of the host can't speak
+	// for: an earlier run was sent it, or its answer is no longer kept. Whether it was carried out isn't known.
+	ErrUnknownOperation = "unknown_operation"
 )
 
 type Error struct {
@@ -676,6 +684,11 @@ const GuestFeatureFileParts = "file-parts"
 // while nothing writes to them. Reported by a host with the isolate tier.
 const FeatureIsolateFreeze = "isolate-freeze"
 
+// FeatureOperations (HOST_FEATURES.operations): the host carries out a call with an OperationID once, past the
+// connection it came on, and answers the same ID asked again with what it did, on any later connection of the same run
+// (Hello.Run). A control plane asks again only a host that reports it.
+const FeatureOperations = "operations"
+
 // FeatureGitSigning (HOST_FEATURES.gitSigning): the host signs a microVM's Git commits and annotated tags with the
 // sandbox's signing key, which it fetches from Kantel (signing.fetch) and holds in memory only. It takes
 // sandbox.signing (SigningParams) and CreateParams', ResumeParams' and ForkParams' GitSigning, and reports its
@@ -773,6 +786,8 @@ type Hello struct {
 	// Sandboxes the host holds, so Kantel can reconcile after a reconnect.
 	Sandboxes []SandboxInfo `json:"sandboxes"`
 	Capacity  Capacity      `json:"capacity"`
+	// Run names this run of kantel-host, with FeatureOperations: what a call asked again says it was first sent to.
+	Run string `json:"run,omitempty"`
 }
 
 type Welcome struct {

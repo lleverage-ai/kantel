@@ -46,7 +46,12 @@ export type HostErrorCode =
 	 * wherever the sandbox runs next. A host from before answers such a call with the error its guest connection broke
 	 * with.
 	 */
-	| "suspended";
+	| "suspended"
+	/**
+	 * An operation asked again (`HostMessage.operationId`) that this run of the host can't speak for: an earlier run was
+	 * sent it, or its answer is no longer kept. Whether it was carried out isn't known.
+	 */
+	| "unknown_operation";
 
 export interface HostError {
 	readonly code: HostErrorCode | string;
@@ -512,6 +517,13 @@ export const HOST_FEATURES = {
 	 * stay in host memory only and sign validated Git commit/tag payloads over a per-VM vsock endpoint.
 	 */
 	gitSigning: "git-signing",
+	/**
+	 * A call with an `operationId` (`HostMessage`) is carried out once, past the connection it came on, and the same ID
+	 * asked again is answered with what it did, on any later connection of the same run of the host (`HostHello.run`). So
+	 * a call that changes something, whose link dropped before its answer came, is asked again rather than failed. A host
+	 * without it ignores the ID, and is never asked such a call again.
+	 */
+	operations: "operations",
 } as const;
 
 /** A moved sandbox's parts (`HOST_FEATURES.sandboxMove`), in its manifest's order: its disk and its two sticky drives. */
@@ -1570,6 +1582,8 @@ export interface HostHello {
 	readonly facts: HostFacts;
 	readonly sandboxes: readonly HostSandbox[];
 	readonly capacity: HostCapacity;
+	/** Names this run of kantel-host (`HOST_FEATURES.operations`): what a call asked again was first sent to. */
+	readonly run?: string;
 }
 
 export interface HostWelcome {
@@ -1695,6 +1709,10 @@ export interface HostMessage {
 	readonly id?: string;
 	readonly method?: string;
 	readonly params?: unknown;
+	/** On a call of Kantel's that changes something, its name for it (`HOST_FEATURES.operations`): carried out once. */
+	readonly operationId?: string;
+	/** On an operation asked again: the run of the host (`HostHello.run`) it was first sent to. */
+	readonly run?: string;
 	readonly result?: unknown;
 	readonly error?: HostError;
 	readonly event?: HostEvent;

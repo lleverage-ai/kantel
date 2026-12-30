@@ -139,6 +139,8 @@ describe("updating a host", () => {
 
 	async function setup(options: { desiredVersion?: string; releases?: HostReleases; updateUrl?: string } = {}) {
 		const service = createHostsService({
+			// A host gone here isn't back: little is waited for it.
+			reconnectWaitMs: 100,
 			store: createMemoryHostStore(),
 			publicUrl: "https://kantel.example.com/",
 			log: () => {},
@@ -218,6 +220,7 @@ describe("updating a host", () => {
 
 	it("takes a host that never answered to be updating, since it may still restart on the new version", async () => {
 		const service = createHostsService({
+			reconnectWaitMs: 100,
 			store: createMemoryHostStore(),
 			publicUrl: "https://kantel.example.com/",
 			log: () => {},

@@ -26,6 +26,8 @@ async function setup(options: { now?: () => number } = {}) {
 	const store = createMemoryHostStore();
 	const logs: string[] = [];
 	const service = createHostsService({
+		// A host gone here isn't back: little is waited for it.
+		reconnectWaitMs: 100,
 		store,
 		publicUrl: "https://kantel.example.com/",
 		clock: { now: options.now ?? (() => Date.now()) },
@@ -968,7 +970,12 @@ describe("hosts service", () => {
 					return read;
 				},
 			};
-			const service = createHostsService({ store, publicUrl: "https://kantel.example.com/", log: () => {} });
+			const service = createHostsService({
+				reconnectWaitMs: 100,
+				store,
+				publicUrl: "https://kantel.example.com/",
+				log: () => {},
+			});
 			services.push(service);
 			const token = await service.createJoinToken({ name: "a" });
 			const { hostId } = await service.register({ token: token.token, facts: facts() });

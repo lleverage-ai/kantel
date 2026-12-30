@@ -68,4 +68,29 @@ describe("whileBusy", () => {
 		whileBusy(api, () => Date.now()).touchUsage();
 		expect(state).toMatchObject({ dispatching: false, exporting: true });
 	});
+
+	it("runs the sweep timer while requests come, stops it on idle and calls onIdle", () => {
+		const { api } = fakeApi();
+		let sweeps = 0;
+		let idled = 0;
+		const timers = whileBusy(api, () => Date.now(), {
+			sweep: () => {
+				sweeps += 1;
+			},
+			sweepIntervalMs: 10_000,
+			onIdle: () => {
+				idled += 1;
+			},
+		});
+		timers.touch();
+		expect(sweeps).toBe(0);
+		vi.advanceTimersByTime(25_000);
+		expect(sweeps).toBe(2);
+		vi.advanceTimersByTime(IDLE_MS + IDLE_MS / 5);
+		const afterIdle = sweeps;
+		expect(idled).toBe(1);
+		// Once idle, no more sweeps run until another request arrives.
+		vi.advanceTimersByTime(60_000);
+		expect(sweeps).toBe(afterIdle);
+	});
 });
