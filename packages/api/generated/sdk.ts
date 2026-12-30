@@ -370,6 +370,8 @@ export interface Caller {
 	readonly sandboxDomain?: string;
 	/** Whether the deployment keeps environments' protected variables and secret files (and bucket sources' credentials). `false`: setting one is refused with `not_supported`, and plain variables still work. Absent from a deployment older than this field: try, and read the error. */
 	readonly protectedValues?: boolean;
+	/** Which optional deployment features are turned on, so a console or client doesn't have to probe each route. Absent from a gateway older than this field: probe the route and check for `not_supported` or 404. */
+	readonly features?: CallerFeatures;
 }
 
 /** The key the call was signed in with, when it was a key. */
@@ -377,6 +379,20 @@ export interface CallerApiKey {
 	readonly id: string;
 	readonly name: string;
 	readonly scopes: readonly ApiKeyScope[];
+}
+
+/** Which optional deployment features are turned on, so a console or client doesn't have to probe each route. Absent from a gateway older than this field: probe the route and check for `not_supported` or 404. */
+export interface CallerFeatures {
+	/** Whether accounts may add their own hosts (`/v1/hosts`). */
+	readonly accountHosts?: boolean;
+	/** Whether read-only mounts, bundles and bucket sources are on. */
+	readonly mounts?: boolean;
+	/** Whether sticky disks (`/v1/sticky-disks`) are on. */
+	readonly stickyDisks?: boolean;
+	/** Whether templates (`/v1/templates`) are on. */
+	readonly templates?: boolean;
+	/** Whether base image patching (`/v1/admin/hosts/images`) is on. */
+	readonly images?: boolean;
 }
 
 /** The personal access token the call was signed in with, when it was one, and its limits. */

@@ -25,11 +25,41 @@ const themeBoot = (): Plugin => ({
 	transformIndexHtml: () => [{ tag: "script", children: themeBootScript, injectTo: "head" }],
 });
 
+/**
+ * Preload the two above-the-fold latin variable fonts (`Public Sans` for UI copy and `Roboto Mono` for sandbox IDs)
+ * right from `index.html`, so they download in parallel with the entry script instead of waiting for CSS parse and layout.
+ */
+const ABOVE_FOLD_FONTS = ["public-sans-latin-wght-normal-", "roboto-mono-latin-wght-normal-"] as const;
+const preloadFonts = (): Plugin => ({
+	name: "kantel-preload-fonts",
+	transformIndexHtml: {
+		order: "post",
+		handler(_html, ctx) {
+			if (ctx.bundle === undefined) return [];
+			return Object.keys(ctx.bundle)
+				.filter((file) => file.endsWith(".woff2") && ABOVE_FOLD_FONTS.some((prefix) => file.includes(prefix)))
+				.sort()
+				.map((file) => ({
+					tag: "link",
+					attrs: {
+						rel: "preload",
+						href: `/${file}`,
+						as: "font",
+						type: "font/woff2",
+						crossorigin: "",
+					},
+					injectTo: "head" as const,
+				}));
+		},
+	},
+});
+
 export default defineConfig(() => ({
 	// `pnpm dev` forwards /v1 to a local gateway; KANTEL_GATEWAY points it elsewhere, and KANTEL_DEV_EMAIL signs in as
 	// another invited person than the dev admin.
 	plugins: [
 		themeBoot(),
+		preloadFonts(),
 		// @kantel/ui's components are styled with Tailwind utilities, built from its src/tokens/tailwind.css.
 		tailwindcss(),
 		react(),

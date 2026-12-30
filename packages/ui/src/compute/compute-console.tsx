@@ -262,7 +262,10 @@ function keepAccount(id: string): void {
 }
 
 export interface ComputeConsoleProps {
-	readonly source: ComputeSource;
+	/** The compute data source. Absent while the console is still connecting, showing the shell skeleton at once. */
+	readonly source?: ComputeSource;
+	/** Shown when connecting to the compute API failed (never replaced with sample data). */
+	readonly sourceError?: { readonly message: string; readonly onRetry: () => void };
 	/** The address's path, which picks the page. */
 	readonly pathname: string;
 	/** The address's query: `?new` opens New sandbox. */
@@ -321,6 +324,7 @@ const SETTINGS_PAGES: ReadonlySet<ComputePage> = new Set([
 /** The compute console: the sidebar with the account switcher and its pages, and the page the path names. */
 export function ComputeConsole({
 	source,
+	sourceError,
 	pathname,
 	search = "",
 	navigate,
@@ -336,8 +340,16 @@ export function ComputeConsole({
 	joinCode,
 	onJoinCodeDone,
 }: ComputeConsoleProps) {
-	const viewer = useLoad(() => source.accounts.viewer(), [source]);
-	const accounts = useLoad(() => source.accounts.list(), [source]);
+	const viewer = useLoad(
+		() => (source === undefined ? Promise.reject(new Error("no source")) : source.accounts.viewer()),
+		[source],
+		{ initial: source?.accounts.initialViewer, skip: source === undefined },
+	);
+	const accounts = useLoad(
+		() => (source === undefined ? Promise.reject(new Error("no source")) : source.accounts.list()),
+		[source],
+		{ initial: source?.accounts.initialAccounts, skip: source === undefined },
+	);
 	const [accountId, setAccountId] = useState<string | undefined>(() => initialAccountId ?? keptAccount());
 	const [dialog, setDialog] = useState<"create" | "join" | undefined>(joinCode === undefined ? undefined : "join");
 	// A link's code that arrives once the console is up opens Join too.
@@ -398,11 +410,13 @@ export function ComputeConsole({
 	const accountKey = account?.id;
 	const hostsSource = useMemo(
 		() =>
-			superAdmin
-				? source.hosts
-				: me !== undefined && accountKey !== undefined
-					? source.ownHosts?.(accountKey)
-					: undefined,
+			source === undefined
+				? undefined
+				: superAdmin
+					? source.hosts
+					: me !== undefined && accountKey !== undefined
+						? source.ownHosts?.(accountKey)
+						: undefined,
 		[source, superAdmin, me, accountKey],
 	);
 	const hostsShown = hostsSource !== undefined;
@@ -415,26 +429,27 @@ export function ComputeConsole({
 	// The deployment's hosts (a super-admin's) tell whether there's any; an account's own don't, since it may still use
 	// shared hosts, so none of its own only adds a link to Add a host beside New sandbox (PageFor).
 	const noHosts = hosts.state.status === "ready" && hosts.state.value?.length === 0;
-	const billingShown = source.hosting === "hosted" && source.billing !== undefined;
+	const billingShown = source?.hosting === "hosted" && source.billing !== undefined;
 	// The deployment's base images and templates: a super-admin's, beside Hosts.
-	const imagesShown = superAdmin && source.images !== undefined;
+	const imagesShown = superAdmin && source?.images !== undefined;
 	// Read-only mounts' bundles and bucket sources, where the deployment has turned mounts on (experimental).
-	const mountsShown = source.mounts !== undefined;
+	const mountsShown = source?.mounts !== undefined;
 	// Sticky disks, where the deployment has turned them on (experimental).
-	const disksShown = source.stickyDisks !== undefined;
+	const disksShown = source?.stickyDisks !== undefined;
 	// A page this person can't open goes to Sandboxes rather than showing nothing. Device sign-in has no sidebar item:
 	// a terminal running `kantel login` opens it.
 	// Install, the deployment's public URL, is a super-admin's, where the API can set it.
 	const installSource = superAdmin ? hostsSource?.publicUrl : undefined;
 	const page =
-		(route.page === "hosts" && me !== undefined && !hostsShown) ||
-		(route.page === "install" && me !== undefined && installSource === undefined) ||
-		(route.page === "images" && me !== undefined && !imagesShown) ||
-		(route.page === "billing" && !billingShown) ||
-		(route.page === "mounts" && !mountsShown) ||
-		(route.page === "disks" && !disksShown) ||
-		(route.page === "device" && source.devices === undefined) ||
-		(route.page === "templates" && source.templates === undefined)
+		source !== undefined &&
+		((route.page === "hosts" && me !== undefined && !hostsShown) ||
+			(route.page === "install" && me !== undefined && installSource === undefined) ||
+			(route.page === "images" && me !== undefined && !imagesShown) ||
+			(route.page === "billing" && !billingShown) ||
+			(route.page === "mounts" && !mountsShown) ||
+			(route.page === "disks" && !disksShown) ||
+			(route.page === "device" && source.devices === undefined) ||
+			(route.page === "templates" && source.templates === undefined))
 			? "sandboxes"
 			: route.page;
 
@@ -502,8 +517,8 @@ export function ComputeConsole({
 	}, [needsFirstRun]);
 
 	// Once the initial page is ready, quietly preload the main pages when the browser is idle so clicking them is instant.
-	const hasTemplates = source.templates !== undefined;
-	const consoleReady = account !== undefined && me !== undefined && targetModule !== undefined;
+	const hasTemplates = source?.templates !== undefined;
+	const consoleReady = source !== undefined && account !== undefined && me !== undefined && targetModule !== undefined;
 	useEffect(() => {
 		if (!consoleReady) return;
 		const mainKeys: ComputeChunkKey[] = [
@@ -527,7 +542,25 @@ export function ComputeConsole({
 	const chunkTransitioning = targetModule === undefined && chunkFailed === undefined && shownPage !== undefined;
 
 	const failed =
-		viewer.state.status === "error" ? viewer.state : accounts.state.status === "error" ? accounts.state : undefined;
+		sourceError !== undefined
+			? { error: new Error(sourceError.message), retry: sourceError.onRetry }
+			: viewer.state.status === "error"
+				? {
+						error: viewer.state.error,
+						retry: () => {
+							viewer.reload();
+							accounts.reload();
+						},
+					}
+				: accounts.state.status === "error"
+					? {
+							error: accounts.state.error,
+							retry: () => {
+								viewer.reload();
+								accounts.reload();
+							},
+						}
+					: undefined;
 
 	// Admin is the deployment's, not an account's: a super-admin's Hosts, Install and Images, outside the switcher, with
 	// a way back.
@@ -583,7 +616,7 @@ export function ComputeConsole({
 	// bar, which keeps its five.
 	const sidebarPages = [
 		...pages.slice(0, 3),
-		...(source.templates === undefined
+		...(source?.templates === undefined
 			? []
 			: [{ id: "templates", label: "Templates", icon: <TemplateIcon />, on: page === "templates" }]),
 		...pages.slice(3, 4),
@@ -656,15 +689,12 @@ export function ComputeConsole({
 							title={undefined}
 							message={messageOf(failed !== undefined ? failed.error : chunkFailed, "Try again in a moment.")}
 							onRetry={() => {
-								if (failed !== undefined) {
-									viewer.reload();
-									accounts.reload();
-								}
+								failed?.retry();
 								if (chunkFailed !== undefined) setChunkAttempt((attempt) => attempt + 1);
 							}}
 						/>
 					</div>
-				) : account === undefined || me === undefined || shownPage === undefined ? (
+				) : source === undefined || account === undefined || me === undefined || shownPage === undefined ? (
 					<div className="p-gutter">
 						<Skeleton lines={3} />
 					</div>
@@ -813,7 +843,7 @@ export function ComputeConsole({
 				</Sidebar>
 			)}
 			<main className={narrow ? MAIN : `${MAIN} ${MAIN_WIDE}`} aria-busy={chunkTransitioning || undefined}>
-				{sample && failed === undefined && chunkFailed === undefined ? (
+				{sample && source !== undefined && failed === undefined && chunkFailed === undefined ? (
 					<p
 						className={`kt-sample-banner m-0 border-b border-border bg-accent-soft py-1.5 text-sm text-accent-text ${narrow ? "px-gutter-narrow" : "px-gutter"}`}
 					>
@@ -826,15 +856,12 @@ export function ComputeConsole({
 							title={inSettings ? "Settings" : pages.find((each) => each.on)?.label}
 							message={messageOf(failed !== undefined ? failed.error : chunkFailed, "Try again in a moment.")}
 							onRetry={() => {
-								if (failed !== undefined) {
-									viewer.reload();
-									accounts.reload();
-								}
+								failed?.retry();
 								if (chunkFailed !== undefined) setChunkAttempt((attempt) => attempt + 1);
 							}}
 						/>
 					</div>
-				) : account === undefined || me === undefined || shownPage === undefined ? (
+				) : source === undefined || account === undefined || me === undefined || shownPage === undefined ? (
 					<ConsoleLoading
 						narrow={narrow}
 						title={inSettings ? "Settings" : sidebarPages.find((each) => each.on)?.label}
@@ -909,9 +936,10 @@ export function ComputeConsole({
 				/>
 			) : null}
 			<CreateOrganisationDialog
-				open={dialog === "create"}
+				open={dialog === "create" && source !== undefined}
 				onClose={() => setDialog(undefined)}
 				onCreate={async (input) => {
+					if (source === undefined) return;
 					const made = await source.accounts.createOrganisation(input);
 					switchTo(made);
 					accounts.reload();
@@ -919,11 +947,12 @@ export function ComputeConsole({
 				}}
 			/>
 			<JoinOrganisationDialog
-				open={dialog === "join"}
+				open={dialog === "join" && source !== undefined}
 				onClose={closeJoin}
 				{...(onSignOut === undefined ? {} : { onSignOut })}
 				{...(joinCode === undefined ? {} : { initialCode: joinCode })}
 				onJoin={async (code) => {
+					if (source === undefined) return;
 					const joined = await source.accounts.join(code);
 					switchTo(joined);
 					accounts.reload();

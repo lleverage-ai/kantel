@@ -76,6 +76,10 @@ export interface OrganisationInvite {
 }
 
 export interface AccountsSource {
+	/** Viewer already known when the source opened (for example from `/v1/whoami`), avoiding a duplicate initial read. */
+	readonly initialViewer?: ComputeViewer;
+	/** Accounts already known when the source opened (from `/v1/whoami`), so the first page starts without waiting on `/v1/accounts`. */
+	readonly initialAccounts?: readonly ComputeAccount[];
 	viewer(): Promise<ComputeViewer>;
 	/** The viewer's personal account first, then their organisations by name. */
 	list(): Promise<readonly ComputeAccount[]>;

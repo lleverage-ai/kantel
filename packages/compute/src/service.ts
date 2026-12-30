@@ -10674,6 +10674,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		getCaller: async (principal) => {
 			const accounts = await accountsOf(principal);
+			const features: computeSchema.CallerFeatures = {
+				accountHosts: options.accountHosts === true,
+				mounts: mounts !== undefined,
+				stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
+				templates: templates.enabled,
+				images: options.baseImages !== undefined,
+			};
 			if (principal.kind === "key") {
 				const key = await store.apiKeys.get(principal.keyId);
 				return {
@@ -10685,6 +10692,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					mode,
 					...deploymentDomain,
 					protectedValues: sealer !== undefined,
+					features,
 				};
 			}
 			return {
@@ -10706,6 +10714,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				mode,
 				...deploymentDomain,
 				protectedValues: sealer !== undefined,
+				features,
 			};
 		},
 

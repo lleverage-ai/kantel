@@ -224,6 +224,8 @@ export interface ComputeApiOptions {
 	/** Credentials for every call, such as `Authorization`; none behind Access. */
 	readonly headers?: KantelClientOptions["headers"];
 	readonly fetch?: typeof fetch;
+	/** Cancels the initial `/v1/whoami` (and any fallback probes) when a speculative boot is discarded. */
+	readonly signal?: AbortSignal;
 	/** A 401 from any call: the sign-in has ended. */
 	readonly onUnauthenticated?: () => void;
 	/** Default `self-hosted`. */
@@ -365,6 +367,8 @@ const byKindThenName = (a: ComputeAccount, b: ComputeAccount): number =>
 
 function accountsSource({ api, caller }: Context): AccountsSource {
 	return {
+		initialViewer: viewerOf(caller),
+		initialAccounts: caller.accounts.map(accountOf).sort(byKindThenName),
 		viewer: async () => viewerOf(await api.getCaller()),
 		list: async () => (await api.listAccounts()).items.map(accountOf).sort(byKindThenName),
 		// The API takes no slug: an organisation is named by its ID.
@@ -2540,8 +2544,16 @@ const pageHost = (): string | undefined => {
  */
 export async function apiCompute(options: ComputeApiOptions = {}): Promise<ComputeSource> {
 	const doFetch = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+	let booting = true;
 	const watched: typeof fetch = async (input, init) => {
-		const response = await doFetch(input, init);
+		const bootSignal = booting ? options.signal : undefined;
+		const signal =
+			bootSignal === undefined
+				? init?.signal
+				: init?.signal == null
+					? bootSignal
+					: AbortSignal.any([bootSignal, init.signal]);
+		const response = await doFetch(input, signal === undefined ? init : { ...init, signal });
 		if (response.status === 401) options.onUnauthenticated?.();
 		return response;
 	};
@@ -2551,39 +2563,53 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		fetch: watched,
 	};
 	const api = createKantelClient(clientOptions);
-	// The probe: the routes are served, and who is calling.
-	const caller = await api.getCaller();
+	let caller: Caller;
+	let context: Context;
+	let ownHostsOffered: boolean;
+	let mountsOffered: boolean;
+	let stickyDisksOffered: boolean;
+	let templatesOffered: boolean;
+	let imagesOffered: boolean;
+	try {
+		// The probe: the routes are served, and who is calling.
+		caller = await api.getCaller();
 
-	// The domain sandbox addresses are under. A deployment that has one names it on the caller (`sandboxDomain`): the
-	// hosted service's is kantel.run, a domain apart from the console's, so the page's own host is never it. One that
-	// names none answers only its subdomain. The one hostname it does answer is its SSH gateway's, `ssh.<domain>` as
-	// the UI's `sshCommand` writes it, so once an access call has given one the domain comes from that. Until then the
-	// page's own host is the nearest guess (a self-hosted install serves the console and its sandboxes under one name),
-	// and outside a browser, as in tests, "localhost".
-	const named = caller.sandboxDomain?.trim().toLowerCase() || undefined;
-	let learned: string | undefined;
-	const fallback = pageHost() ?? "localhost";
-	const context: Context = {
-		api,
-		hosting: options.hosting ?? "self-hosted",
-		domain: () => named ?? learned ?? fallback,
-		learnHost: (host) => {
-			learned = host.replace(/^ssh\./, "");
-		},
-		caller,
-		environmentNames: new Map(),
-		hostNames: new Map(),
-		call: <T>(call: ApiCall) => send<T>(clientOptions, call),
-		bucketSources: new Map(),
-		live: liveSandboxes(api),
-	};
-	// What the deployment offers beyond the core, each asked once: an account's own hosts, for anyone but a super-admin,
-	// read-only mounts and sticky disks.
-	const [ownHostsOffered, mountsOffered, stickyDisksOffered] = await Promise.all([
-		caller.superAdmin ? false : offersOwnHosts(context),
-		offersMounts(context),
-		offersStickyDisks(context),
-	]);
+		// The domain sandbox addresses are under. A deployment that has one names it on the caller (`sandboxDomain`): the
+		// hosted service's is kantel.run, a domain apart from the console's, so the page's own host is never it. One that
+		// names none answers only its subdomain. The one hostname it does answer is its SSH gateway's, `ssh.<domain>` as
+		// the UI's `sshCommand` writes it, so once an access call has given one the domain comes from that. Until then the
+		// page's own host is the nearest guess (a self-hosted install serves the console and its sandboxes under one name),
+		// and outside a browser, as in tests, "localhost".
+		const named = caller.sandboxDomain?.trim().toLowerCase() || undefined;
+		let learned: string | undefined;
+		const fallback = pageHost() ?? "localhost";
+		context = {
+			api,
+			hosting: options.hosting ?? "self-hosted",
+			domain: () => named ?? learned ?? fallback,
+			learnHost: (host) => {
+				learned = host.replace(/^ssh\./, "");
+			},
+			caller,
+			environmentNames: new Map(),
+			hostNames: new Map(),
+			call: <T>(call: ApiCall) => send<T>(clientOptions, call),
+			bucketSources: new Map(),
+			live: liveSandboxes(api),
+		};
+		/** What the deployment offers beyond the core: read from `/v1/whoami` (`caller.features`) when present, with
+		 * parallel probes kept as fallback for older gateways that predate `features`. */
+		const features = caller.features;
+		[ownHostsOffered, mountsOffered, stickyDisksOffered, templatesOffered, imagesOffered] = await Promise.all([
+			caller.superAdmin ? false : (features?.accountHosts ?? offersOwnHosts(context)),
+			features?.mounts ?? offersMounts(context),
+			features?.stickyDisks ?? offersStickyDisks(context),
+			features?.templates ?? offersTemplates(context),
+			caller.superAdmin ? (features?.images ?? offersImages(context)) : false,
+		]);
+	} finally {
+		booting = false;
+	}
 	// The live graphs' reads, all in live-usage.ts.
 	const usage = liveUsage(api);
 
@@ -2598,12 +2624,12 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		keys: keysSource(context),
 		proxy: proxySource(context),
 		environments: environmentsSource(context),
-		...((await offersTemplates(context)) ? { templates: templatesSource(context) } : {}),
+		...(templatesOffered ? { templates: templatesSource(context) } : {}),
 		egress: egressSource(context),
 		webhooks: webhooksSource(context),
 		telemetry: telemetrySource(context),
 		...(caller.superAdmin ? { hosts: withUsage(hostsSource(context), "usage", usage.host) } : {}),
-		...(caller.superAdmin && (await offersImages(context)) ? { images: imagesSource(context) } : {}),
+		...(caller.superAdmin && imagesOffered ? { images: imagesSource(context) } : {}),
 		// Anyone else manages their accounts' own hosts, where the deployment allows it.
 		...(ownHostsOffered
 			? {

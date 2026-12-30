@@ -342,6 +342,7 @@ Who is calling, the accounts they may act in, and the deployment's mode and what
 | `mode` | [DeploymentMode](/api/reference/types/#deploymentmode) | yes |  |
 | `sandboxDomain` | string | no | The domain sandboxes' addresses are under: a sandbox's is `<subdomain>.<sandboxDomain>` and its exposed ports `<port>-<subdomain>.<sandboxDomain>`, such as `kantel.run` on Kantel's hosted service. Absent when the deployment names none. |
 | `protectedValues` | boolean | no | Whether the deployment keeps environments' protected variables and secret files (and bucket sources' credentials). `false`: setting one is refused with `not_supported`, and plain variables still work. Absent from a deployment older than this field: try, and read the error. |
+| `features` | [CallerFeatures](/api/reference/types/#callerfeatures) | no |  |
 
 ### CallerApiKey
 
@@ -352,6 +353,18 @@ The key the call was signed in with, when it was a key.
 | `id` | string | yes |  |
 | `name` | string | yes |  |
 | `scopes` | [ApiKeyScope](/api/reference/types/#apikeyscope)[] | yes |  |
+
+### CallerFeatures
+
+Which optional deployment features are turned on, so a console or client doesn't have to probe each route. Absent from a gateway older than this field: probe the route and check for `not_supported` or 404.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `accountHosts` | boolean | no | Whether accounts may add their own hosts (`/v1/hosts`). |
+| `mounts` | boolean | no | Whether read-only mounts, bundles and bucket sources are on. |
+| `stickyDisks` | boolean | no | Whether sticky disks (`/v1/sticky-disks`) are on. |
+| `templates` | boolean | no | Whether templates (`/v1/templates`) are on. |
+| `images` | boolean | no | Whether base image patching (`/v1/admin/hosts/images`) is on. |
 
 ### CallerPersonalToken
 
