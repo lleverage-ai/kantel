@@ -188,6 +188,7 @@ import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIE
 import {
 	type ComputeStore,
 	diskHolderId,
+	type MemberWritten,
 	type OOMPending,
 	OPERATOR_POOLS,
 	type ProvisionWork,
@@ -214,6 +215,7 @@ import {
 	type StoredIdempotency,
 	type StoredInvite,
 	type StoredJoinToken,
+	type StoredMember,
 	type StoredPeak,
 	type StoredPersonalToken,
 	type StoredPool,
@@ -9387,19 +9389,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (token.usedAt === undefined) await store.joinTokens.delete(token.id);
 		}
 		for (const accountId of personal) await clearPersonalAccount(accountId, job.startedAt);
-		// They leave each organisation as `removeMember` has a member leave: their private sandboxes stay, stopped.
+		// They leave each organisation as anyone does: their private sandboxes stay, stopped. What that leaves to do is
+		// written down with it, as later passes no longer find their membership.
 		for (const member of memberships) {
-			if (personal.has(member.accountId)) continue;
-			for (const sandbox of await store.sandboxes.list({
-				accountId: member.accountId,
-				ownerUserId: userId,
-				state: "running",
-			})) {
-				if (sandbox.visibility === "private") {
-					keepGoing((await beginStop(sandbox, false, "Its person deleted their account", principal)).work);
-				}
-			}
-			await store.members.delete(member.id);
+			if (!personal.has(member.accountId)) await depart(member, principal);
 		}
 		// Every key that acts for them, in any account (one stored after this works nowhere either: `ownerRemains`).
 		const keys = await store.apiKeys.list({ ownerUserId: userId });
@@ -9641,14 +9634,37 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/**
 	 * What follows a membership's end (`StoredDeparture`): the person's keys in the organisation revoked, then their
 	 * private sandboxes there stopped. Every step finds only what is left, so it can be made again, by two gateways at
-	 * once too. It touches nothing of a member's: the removal may never have got as far as their membership, or they may
-	 * have joined again since.
+	 * once too. It touches nothing of a member's, as they may have joined again since. Then it is forgotten, unless it is
+	 * a later removal's by now.
 	 */
 	async function finishDeparture(departure: StoredDeparture, principal: Principal | undefined): Promise<void> {
 		// Their keys first: nothing below keeps them working.
 		await revokeEndedKeys(departure.accountId, departure.userId);
 		await stopPrivateSandboxesOf(departure.accountId, departure.userId, principal);
 		await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
+	}
+
+	/**
+	 * Takes `target` out of an organisation and does what follows (`finishDeparture`), which is written down as their
+	 * membership goes, in one write, with a wake for it asked for first. So it is finished whatever becomes of this
+	 * gateway, and a removal that isn't made, here or on another gateway, has written nothing and has nothing to take back.
+	 */
+	async function depart(
+		{ id, accountId, userId }: StoredMember,
+		principal: Principal,
+		should?: (current: StoredMember) => boolean,
+	): Promise<MemberWritten> {
+		const startedAt = now();
+		const departure: StoredDeparture = { id, accountId, userId, startedAt, dueAt: startedAt + DEPARTURE_RETRY_MS };
+		await wake(departure.dueAt);
+		const removed = await store.ownerWrites.remove(departure, should);
+		if ("kept" in removed) return removed;
+		// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on. A wake again
+		// then, in case the write took so long that the first has gone.
+		await finishDeparture(departure, principal)
+			.catch(() => wakeForDeletions())
+			.catch(() => undefined);
+		return removed;
 	}
 
 	/** Takes up a member's removal whose gateway stopped before it finished, unless another gateway has. */
@@ -11156,11 +11172,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			// Its templates first, with their versions and cache: nothing is built for it once it has gone.
 			await templates.retireAccount(account.id);
-			for (const member of await store.members.list({ accountId: account.id })) await store.members.delete(member.id);
-			for (const invite of await store.invites.list({ accountId: account.id })) await store.invites.delete(invite.id);
+			// Its keys before its memberships: with no sandboxes left either, a membership that goes leaves nothing to do.
 			for (const key of await store.apiKeys.list({ accountId: account.id })) {
 				if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
 			}
+			for (const member of await store.members.list({ accountId: account.id })) await store.members.delete(member.id);
+			for (const invite of await store.invites.list({ accountId: account.id })) await store.invites.delete(invite.id);
 			for (const webhook of await store.webhooks.list({ accountId: account.id })) {
 				await store.webhooks.delete(webhook.id);
 			}
@@ -11221,30 +11238,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			const target = await store.members.get(memberId(params.accountId, params.userId));
 			if (target === undefined) throw notFound("member");
-			// Written down first, with a wake for it, so what follows the membership is finished whatever becomes of this
-			// gateway. A removal that can't be written down is refused before anything changes; one refused below is taken back,
-			// and does nothing to someone who is still a member should that fail.
-			const departure: StoredDeparture = {
-				id: target.id,
-				accountId: params.accountId,
-				userId: params.userId,
-				startedAt: now(),
-				dueAt: now() + DEPARTURE_RETRY_MS,
-			};
-			await wake(departure.dueAt);
-			await store.departures.put(departure);
-			const removed = await store.ownerWrites.remove(
-				target.id,
+			const removed = await depart(
+				target,
+				principal,
 				(current) => leaving || current.role !== "owner" || acting.role === "owner",
 			);
 			if ("kept" in removed) {
-				await store.departures.deleteIf(departure.id, (current) => current.startedAt === departure.startedAt);
 				if (removed.kept === "refused") throw new KantelError("forbidden", "Only an owner removes an owner");
 				if (removed.kept === "last_owner") throw new KantelError("conflict", "The last owner can't leave");
 				throw notFound("member");
 			}
-			// They are out, and their keys refused, from here: should the rest fail, the sweep carries it on.
-			await finishDeparture(departure, principal).catch(() => undefined);
 			return undefined;
 		},
 

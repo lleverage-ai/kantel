@@ -3,7 +3,7 @@
 // gateways over one store stand in for a gateway that stops partway and the one that carries on.
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
-import { pgliteDatabase } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
@@ -16,6 +16,7 @@ import { createStubBackend } from "../src/stub-backend.ts";
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
 	"ann-token": { userId: "usr_ann", name: "Ann", email: "ann@example.com" },
+	"bob-token": { userId: "usr_bob", name: "Bob", email: "bob@example.com" },
 };
 
 const closers: (() => Promise<void>)[] = [];
@@ -25,15 +26,15 @@ afterEach(async () => {
 
 const STORES: readonly { readonly name: string; readonly make: () => Promise<ComputeStore> }[] = [
 	{ name: "in memory", make: async () => createMemoryStore() },
-	{
-		name: "in SQL",
+	...[pgliteDatabase, nodeSqliteDatabase].map((kind) => ({
+		name: `on ${kind.name}`,
 		make: async () => {
-			const database = await pgliteDatabase.open();
+			const database = await kind.open();
 			closers.push(() => database.close());
 			await migrateComputeStore(database.driver);
 			return createSqlComputeStore(database.driver);
 		},
-	},
+	})),
 ];
 const sqlTimeout = pgliteDatabase.testTimeoutMs === undefined ? {} : { timeout: pgliteDatabase.testTimeoutMs };
 
@@ -86,6 +87,18 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		await api.service.sweep();
 		await api.service.idle();
 	}
+	/** A gateway's store that stops it right after a membership goes: its clean-up's first write fails. */
+	const stopsBeforeCleanUp = (store: ComputeStore): Partial<ComputeStore> => ({
+		apiKeys: { ...store.apiKeys, update: () => Promise.reject(new Error("the gateway stopped")) },
+	});
+	/** Something to wait for, and what ends the wait. */
+	function signal() {
+		let done = () => {};
+		const given = new Promise<void>((resolve) => {
+			done = resolve;
+		});
+		return { done, given };
+	}
 	const grantOf = (keyId: string) => JSON.stringify({ kind: "key", keyId });
 
 	it.each(["removed", "leaving"] as const)(
@@ -125,16 +138,207 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
-	it("leaves a member whose removal stopped before it took them out as they were", async () => {
-		const { store, clock, gateway, org, api, client, ann } = await setup();
+	it.each(["finds them gone", "is refused as they go"] as const)(
+		"finishes a removal whose gateway stopped, though someone else's at the same time %s",
+		async (loses) => {
+			const { store, clock, gateway, org, api, tom, ann, client } = await setup();
+			const { code } = await tom.createInvite(org.id, { role: "admin" });
+			await client("bob-token").joinOrganisation({ code: code ?? "" });
+			// Only an owner removes an owner, so Bob's removal of one is refused.
+			if (loses === "is refused as they go") await tom.updateMember(org.id, "usr_ann", { role: "owner" });
+			const issued = await ann.createApiKey({ name: "theirs", preset: "agent", account: org.id });
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+
+			// Both have read the membership and are about to remove it; Tom's does, its gateway stops, and Bob's is answered.
+			const bobAsked = signal();
+			const gone = signal();
+			const bobs = gateway({
+				ownerWrites: {
+					...store.ownerWrites,
+					remove: async (departure, should) => {
+						const early =
+							loses === "is refused as they go" ? await store.ownerWrites.remove(departure, should) : undefined;
+						bobAsked.done();
+						await gone.given;
+						return early ?? store.ownerWrites.remove(departure, should);
+					},
+				},
+			}).client("bob-token");
+			let bobsRemoval: Promise<KantelApiError> | undefined;
+			const stopped = gateway({
+				...stopsBeforeCleanUp(store),
+				ownerWrites: {
+					...store.ownerWrites,
+					remove: async (departure, should) => {
+						clock.now += 1;
+						bobsRemoval = failure(bobs.removeMember(org.id, "usr_ann"));
+						await bobAsked.given;
+						return store.ownerWrites.remove(departure, should);
+					},
+				},
+			});
+			await stopped.tom.removeMember(org.id, "usr_ann");
+			gone.done();
+			expect(await bobsRemoval).toMatchObject({ code: loses === "finds them gone" ? "not_found" : "forbidden" });
+			expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeUndefined();
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+
+			await sweepLater(clock, api);
+			expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeTypeOf("number");
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+			expect(await store.departures.list()).toEqual([]);
+		},
+	);
+
+	it("finishes a removal that was held up before it took them out, though a sweep came by meanwhile", async () => {
+		const { store, clock, gateway, org, api, ann } = await setup();
 		const issued = await ann.createApiKey({ name: "theirs", preset: "agent", account: org.id });
-		const stopped = gateway({
-			ownerWrites: { ...store.ownerWrites, remove: () => Promise.reject(new Error("the gateway stopped")) },
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		const slow = gateway({
+			...stopsBeforeCleanUp(store),
+			ownerWrites: {
+				...store.ownerWrites,
+				remove: async (departure, should) => {
+					await sweepLater(clock, api);
+					// They are still a member: nothing of theirs has been touched.
+					expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeUndefined();
+					expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+					return store.ownerWrites.remove(departure, should);
+				},
+			},
 		});
-		await expect(stopped.tom.removeMember(org.id, "usr_ann")).rejects.toThrow();
+		await slow.tom.removeMember(org.id, "usr_ann");
+		await sweepLater(clock, api);
+		expect((await store.apiKeys.get(issued.key.id))?.revokedAt).toBeTypeOf("number");
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		expect(await store.departures.list()).toEqual([]);
+	});
+
+	it("changes nothing for a last owner who can't leave", async () => {
+		const { store, clock, org, api, tom, client } = await setup();
+		const issued = await tom.createApiKey({ name: "his", preset: "agent", account: org.id });
+		const his = await tom.createSandbox({ account: org.id, visibility: "private", wait: true });
+		expect((await failure(tom.removeMember(org.id, "usr_tom"))).code).toBe("conflict");
+		expect(await store.departures.list()).toEqual([]);
 		await sweepLater(clock, api);
 		expect((await client(issued.secret).getCaller()).apiKey?.id).toBe(issued.key.id);
-		expect(await store.departures.list()).toEqual([]);
+		expect((await store.sandboxes.get(his.id))?.state).toBe("running");
+	});
+
+	it.each(["stopped before it took them out", "was written down by a gateway that wrote it first"] as const)(
+		"leaves a member whose removal %s as they were",
+		async (how) => {
+			const { store, clock, gateway, org, api, client, ann } = await setup();
+			const issued = await ann.createApiKey({ name: "theirs", preset: "agent", account: org.id });
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+			if (how === "stopped before it took them out") {
+				const stopped = gateway({
+					ownerWrites: { ...store.ownerWrites, remove: () => Promise.reject(new Error("the gateway stopped")) },
+				});
+				await expect(stopped.tom.removeMember(org.id, "usr_ann")).rejects.toThrow();
+				expect(await store.departures.list()).toEqual([]);
+			} else {
+				await store.departures.put({
+					id: `${org.id}:usr_ann`,
+					accountId: org.id,
+					userId: "usr_ann",
+					startedAt: clock.now,
+					dueAt: clock.now,
+				});
+			}
+			await sweepLater(clock, api);
+			expect((await client(issued.secret).getCaller()).apiKey?.id).toBe(issued.key.id);
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+			expect(await store.departures.list()).toEqual([]);
+		},
+	);
+
+	it("finishes the clean-up of someone who joins again before it was, and keeps what they make then", async () => {
+		const { store, clock, gateway, org, api, ann, client, join } = await setup();
+		const before = await ann.createApiKey({ name: "before", preset: "agent", account: org.id });
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		await gateway(stopsBeforeCleanUp(store)).tom.removeMember(org.id, "usr_ann");
+		await join();
+		await api.service.idle();
+		expect((await store.apiKeys.get(before.key.id))?.revokedAt).toBeTypeOf("number");
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		const after = await ann.createApiKey({ name: "after", preset: "agent", account: org.id });
+		await sweepLater(clock, api);
+		expect((await client(after.secret).getCaller()).apiKey?.id).toBe(after.key.id);
+	});
+
+	it.each(["whose host is away", "that is still starting"] as const)(
+		"stops in the end a private sandbox %s as its person deletes their account",
+		async (which) => {
+			const { store, clock, gateway, org, tom, api, ann } = await setup();
+			// An owner, whose own deletion is no reason to keep them.
+			await tom.updateMember(org.id, "usr_ann", { role: "owner" });
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+			const as = (state: "starting" | "running") =>
+				store.sandboxes.update(theirs.id, (current) => ({
+					...current,
+					state,
+					lifecycle: (current.lifecycle ?? 0) + 1,
+				}));
+			if (which === "that is still starting") await as("starting");
+			const away = gateway({}, { stop: () => Promise.reject(new KantelError("unavailable", "The host is away")) });
+			await away.ann.deleteCaller();
+			await away.api.service.idle();
+			expect(await store.members.get(`${org.id}:usr_ann`)).toBeUndefined();
+			if (which === "that is still starting") await as("running");
+			for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+			expect(await store.departures.list()).toEqual([]);
+		},
+	);
+
+	it("asks for a wake before a member goes, and again should the clean-up fail once that has passed", async () => {
+		const { store, backend, clock, org } = await setup();
+		const wakes: number[] = [];
+		let wakesBefore = 0;
+		const api = createComputeApi({
+			store: {
+				...store,
+				...stopsBeforeCleanUp(store),
+				ownerWrites: {
+					...store.ownerWrites,
+					remove: async (departure, should) => {
+						wakesBefore = wakes.length;
+						expect(wakes).toContain(departure.dueAt);
+						return store.ownerWrites.remove(departure, should);
+					},
+				},
+			},
+			backend,
+			now: () => clock.now,
+			authenticatePerson: async () => PEOPLE["tom-token"],
+			fetch: async () => new Response(null, { status: 204 }),
+			wakeAt: (at) => {
+				wakes.push(at);
+			},
+		});
+		closers.push(() => api.close());
+		// A key, for the clean-up to fail on.
+		await store.apiKeys.put({
+			id: "key_old",
+			accountId: org.id,
+			ownerUserId: "usr_ann",
+			name: "old",
+			scopes: [],
+			superAdmin: false,
+			secretHash: "none",
+			createdAt: clock.now,
+		} as unknown as StoredApiKey);
+		const response = await api.fetch(
+			new Request(`http://compute.test/v1/accounts/${org.id}/members/usr_ann`, {
+				method: "DELETE",
+				headers: { authorization: "Bearer tom-token" },
+			}),
+		);
+		expect(response?.status).toBe(204);
+		const [departure] = await store.departures.list();
+		expect(departure).toBeDefined();
+		expect(wakes.slice(wakesBefore)).toContain(departure?.dueAt);
 	});
 
 	it("refuses and revokes a key being made as its person is removed", async () => {

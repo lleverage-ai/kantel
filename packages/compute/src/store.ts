@@ -203,15 +203,19 @@ export type MemberWritten =
 /**
  * The writes that can take an owner from an organisation. Each checks that another stays and writes in one step, so of
  * several at once, on any gateway, the one that would leave none is refused. Whoever is deleting their account (a
- * `StoredDeletion` is recorded) doesn't count as staying, though their membership goes a little later. Every write
- * that may take an owner goes through here. (SQL: one conditional statement; on Postgres they also take turns, as
- * two there would each still see the owner the other is removing.)
+ * `StoredDeletion` is recorded) doesn't count as staying, though their membership goes a little later, and taking them
+ * needs no check: recording it made theirs. Every write that may take an owner goes through here. (SQL: one conditional
+ * statement; on Postgres they also take turns, as two there would each still see the owner the other is removing.)
  */
 export interface OwnerWrites {
 	/** Changes a membership as it is now; `change` answers undefined to refuse it, and may run more than once. */
 	update(id: string, change: (current: StoredMember) => StoredMember | undefined): Promise<MemberWritten>;
-	/** Removes a membership as it is now, if `should` (given) approves it; it may run more than once. */
-	remove(id: string, should?: (current: StoredMember) => boolean): Promise<MemberWritten>;
+	/**
+	 * Removes the membership `departure` is of (its ID) as it is now, if `should` (given) approves it; it may run more
+	 * than once. The departure is written in the same step, over any there is, so there is one exactly when someone has
+	 * been taken out, and a removal that isn't made leaves whatever another wrote.
+	 */
+	remove(departure: StoredDeparture, should?: (current: StoredMember) => boolean): Promise<MemberWritten>;
 	/**
 	 * Records a person's account deletion, unless they are the last owner of an organisation (any account that exists
 	 * and isn't closing, but their personal one): then answers that account's ID and records nothing. One recorded
@@ -1210,10 +1214,11 @@ export interface StoredDeletion {
 }
 
 /**
- * A member's removal from an organisation, or their leaving it, from just before their membership goes until what
- * follows it is done: their keys there revoked and their private sandboxes stopped. Its ID is the membership's. The call
- * that removes them finishes it, and the sweep does should that gateway stop first. Nothing waits on it for safety: a
- * key without its person's membership is refused already (`ownerRemains`).
+ * What is still to do for someone who is out of an organisation, removed, having left it or having deleted their
+ * account: their keys there revoked and their private sandboxes stopped. Its ID is the membership's, which it takes the
+ * place of in one write (`OwnerWrites.remove`), and it stays until all of it is done. The call that removes them
+ * finishes it, and the sweep does should that gateway stop first. Nothing waits on it for safety: a key without its
+ * person's membership is refused already (`ownerRemains`).
  */
 export interface StoredDeparture {
 	readonly id: string;
@@ -1921,9 +1926,11 @@ function memoryOwnerWrites(
 	members: MemoryTable<StoredMember>,
 	accounts: MemoryTable<StoredAccount>,
 	deletions: MemoryTable<StoredDeletion>,
+	departures: MemoryTable<StoredDeparture>,
 ): OwnerWrites {
 	const lastOwner = (member: StoredMember) =>
 		member.role === "owner" &&
+		!deletions.records.has(member.userId) &&
 		![...members.records.values()].some(
 			(other) =>
 				other.accountId === member.accountId &&
@@ -1941,12 +1948,13 @@ function memoryOwnerWrites(
 			members.records.set(id, structuredClone(next));
 			return { member: structuredClone(next) };
 		},
-		async remove(id, should) {
-			const current = members.records.get(id);
+		async remove(departure, should) {
+			const current = members.records.get(departure.id);
 			if (current === undefined) return { kept: "missing" };
 			if (should !== undefined && !should(structuredClone(current))) return { kept: "refused" };
 			if (lastOwner(current)) return { kept: "last_owner" };
-			members.records.delete(id);
+			members.records.delete(departure.id);
+			departures.records.set(departure.id, structuredClone(departure));
 			return { member: structuredClone(current) };
 		},
 		async recordDeletion(deletion) {
@@ -1971,6 +1979,7 @@ export function createMemoryStore(): ComputeStore {
 	const accounts = memoryTable<StoredAccount>();
 	const members = memoryTable<StoredMember>();
 	const deletions = memoryTable<StoredDeletion>();
+	const departures = memoryTable<StoredDeparture>();
 	const stickyDisks = memoryTable<StoredStickyDisk>();
 	const stickyDiskNames = memoryTable<StoredStickyDiskName>();
 	const stickyDiskVersions = memoryTable<StoredStickyDiskVersion>();
@@ -2026,8 +2035,8 @@ export function createMemoryStore(): ComputeStore {
 		settings: memoryCollection(),
 		usageClaims: memoryCollection(),
 		deletions: deletions.collection,
-		ownerWrites: memoryOwnerWrites(members, accounts, deletions),
-		departures: memoryCollection(),
+		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures),
+		departures: departures.collection,
 		evacuations: memoryCollection(),
 		templates: templates.collection,
 		templateVersions: templateVersions.collection,
