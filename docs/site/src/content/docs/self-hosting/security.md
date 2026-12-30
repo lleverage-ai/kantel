@@ -97,7 +97,7 @@ On your own install, the simplest choice is a ports domain that is a registrable
 
 When someone signs in to the console with an email code, GitHub or Google, their session is kept in two halves, and neither signs anyone in alone:
 
-- An `HttpOnly` cookie, `__Host-kantel_session` over HTTPS and `kantel_session` over plain http: `SameSite=Strict`, on the console's host name only. A script in the console's page can't read it, so one that shouldn't be there can't take the session away and use it elsewhere.
+- An `HttpOnly` cookie, `__Host-kantel_session_…` over HTTPS and `kantel_session_…` over plain http, with a name of its own for each session: `SameSite=Strict`, on the console's host name only. A script in the console's page can't read it, so one that shouldn't be there can't take the session away and use it elsewhere.
 - A key in the page's own storage, which the console sends in the `Kantel-Session-Key` header.
 
 Browsers send a cookie to every port of a host name, so a server on another port of the console's host is sent the cookie half. A sandbox's port forwarded to `localhost` beside a console on `localhost` is one. The key is what makes that harmless.
@@ -107,8 +107,6 @@ A script running in the console's page can still act as the person while the pag
 Over plain http on your own network everything works the same, with less protection. The cookie has no `Secure` flag and no `__Host-` prefix, a browser sends no `Sec-Fetch-Site`, and anyone who can watch the traffic sees both halves and can use the session, as they could see the bearer before. Serve the console over HTTPS wherever others share the network.
 
 The console goes on sending its session as a bearer, kept in the page's storage as before, where the cookie can't be used: with an older gateway, in a browser that keeps no cookies, and behind a proxy that changes `Host` while `KANTEL_PUBLIC_URL` isn't set. To get the cookie there, set `KANTEL_PUBLIC_URL` to the console's address.
-
-Two Kantel consoles on one host name with different ports share the cookie's name, so signing in to one signs you out of the other. Give each its own name.
 
 ## Several gateways
 

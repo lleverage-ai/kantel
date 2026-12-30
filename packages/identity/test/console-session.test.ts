@@ -2,10 +2,18 @@
 // neither half, nor anyone else's, does anything.
 import { SESSION_COOKIE_PATH, SESSION_KEY_HEADER } from "@kantel/contracts";
 import { describe, expect, it } from "vitest";
-import { admitConsole, SESSION_COOKIE, splitSession } from "../src/console-session.ts";
+import {
+	admitConsole,
+	clearSessionCookies,
+	SESSION_COOKIE,
+	setSessionCookie,
+	splitSession,
+} from "../src/console-session.ts";
 
 const CONSOLE = "https://app.kantel.test";
 const PORT_PAGE = "https://5173-k7xq2m.ports.kantel.test";
+/** What a session's cookie may be called. */
+const NAME = `${SESSION_COOKIE}_x1`;
 const TOKEN = `kts_${"Ab3-_x9Q".repeat(5)}Zz0`;
 const OTHER = `kts_${"q7Lm_-2R".repeat(5)}Aa1`;
 
@@ -38,10 +46,31 @@ describe("splitSession", () => {
 	});
 });
 
+describe("a session's cookie", () => {
+	const nameOf = (set: string) => set.slice(0, set.indexOf("="));
+
+	it("is set and cleared under a name no other session's has", async () => {
+		const [one, two] = [await halves(), await halves(OTHER)];
+		const set = [one, two].map(({ cookie }) => setSessionCookie(cookie, { secure: true, maxAgeSeconds: 60 }));
+		expect(nameOf(set[0] ?? "")).not.toBe(nameOf(set[1] ?? ""));
+		expect(nameOf(set[0] ?? "")).toMatch(/^__Host-kantel_session_[\w-]{12}$/);
+		const cleared = await clearSessionCookies(TOKEN);
+		expect(cleared.map(nameOf)).toEqual([nameOf(set[0] ?? ""), nameOf(set[0] ?? "").replace("__Host-", "")]);
+		// Both are sent: each page's key finds its own.
+		const cookie = set.map((value) => value.split(";")[0]).join("; ");
+		expect(admitted({ cookie, [SESSION_KEY_HEADER]: one.key })).toBe(`Bearer ${TOKEN}`);
+		expect(admitted({ cookie, [SESSION_KEY_HEADER]: two.key })).toBe(`Bearer ${OTHER}`);
+	});
+
+	it("has none to clear for what isn't a session", async () => {
+		expect(await clearSessionCookies("ksk_an-api-key")).toEqual([]);
+	});
+});
+
 describe("admitConsole", () => {
 	it("makes the bearer from both halves, over https and over plain http", async () => {
 		const { cookie, key } = await halves();
-		for (const name of [`__Host-${SESSION_COOKIE}`, SESSION_COOKIE]) {
+		for (const name of [`__Host-${NAME}`, NAME]) {
 			const headers = { cookie: `a=1; ${name}=${cookie}`, [SESSION_KEY_HEADER]: key };
 			expect(admitted(headers), name).toBe(`Bearer ${TOKEN}`);
 			expect(admitted({ ...headers, origin: CONSOLE }, "POST"), name).toBe(`Bearer ${TOKEN}`);
@@ -51,7 +80,7 @@ describe("admitConsole", () => {
 	it("makes nothing of one half, or of halves of two sessions", async () => {
 		const { cookie, key } = await halves();
 		const other = await halves(OTHER);
-		const name = `__Host-${SESSION_COOKIE}`;
+		const name = `__Host-${NAME}`;
 		expect(admitted({ cookie: `${name}=${cookie}` })).toBeUndefined();
 		expect(admitted({ [SESSION_KEY_HEADER]: key })).toBeUndefined();
 		expect(admitted({ cookie: `${name}=${cookie}`, [SESSION_KEY_HEADER]: other.key })).toBeUndefined();
@@ -68,13 +97,13 @@ describe("admitConsole", () => {
 	it("isn't misled by a cookie another name on the site planted", async () => {
 		const { cookie, key } = await halves();
 		const planted = (await halves(OTHER)).cookie;
-		const both = `${SESSION_COOKIE}=${planted}; ${SESSION_COOKIE}=${cookie}; ${SESSION_COOKIE}=${planted}`;
+		const both = `${NAME}=${planted}; ${NAME}=${cookie}; ${SESSION_COOKIE}_other=${planted}`;
 		expect(admitted({ cookie: both, [SESSION_KEY_HEADER]: key })).toBe(`Bearer ${TOKEN}`);
 	});
 
 	it("refuses both halves from anywhere but the console, reads included", async () => {
 		const { cookie, key } = await halves();
-		const headers = { cookie: `__Host-${SESSION_COOKIE}=${cookie}`, [SESSION_KEY_HEADER]: key };
+		const headers = { cookie: `__Host-${NAME}=${cookie}`, [SESSION_KEY_HEADER]: key };
 		for (const method of ["GET", "HEAD", "OPTIONS", "POST", "DELETE"]) {
 			expect(admitted({ ...headers, "sec-fetch-site": "same-site" }, method), method).toBe(403);
 			expect(admitted({ ...headers, "sec-fetch-site": "cross-site" }, method), method).toBe(403);
@@ -86,7 +115,7 @@ describe("admitConsole", () => {
 
 	it("judges a request with an Authorization header by that alone", async () => {
 		const { cookie, key } = await halves();
-		const headers = { cookie: `__Host-${SESSION_COOKIE}=${cookie}`, [SESSION_KEY_HEADER]: key };
+		const headers = { cookie: `__Host-${NAME}=${cookie}`, [SESSION_KEY_HEADER]: key };
 		expect(admitted({ ...headers, authorization: "Bearer ksk_x" })).toBe("Bearer ksk_x");
 		expect(admitted({ ...headers, authorization: "Bearer ksk_x", origin: PORT_PAGE }, "POST")).toBe("Bearer ksk_x");
 	});

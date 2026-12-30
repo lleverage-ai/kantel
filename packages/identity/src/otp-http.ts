@@ -138,7 +138,7 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 			if (path === SESSION_COOKIE_PATH) return await trade(request, token);
 			await otp.endSession(token);
 			const ended = new Response(null, { status: 204, headers: NO_STORE });
-			for (const cookie of clearSessionCookies()) ended.headers.append("set-cookie", cookie);
+			for (const cookie of await clearSessionCookies(token)) ended.headers.append("set-cookie", cookie);
 			return ended;
 		} catch (error) {
 			return failed(error, path === OTP_VERIFY_PATH ? "The code is not valid" : "The credentials are not valid");

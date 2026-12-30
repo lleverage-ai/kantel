@@ -143,7 +143,9 @@ describe("the console's session: a cookie no script reads, and the page's key", 
 		const token = await signIn("ada@example.test");
 		const traded = await call(PUBLIC, "POST", SESSION_COOKIE_PATH, { token, ...fromConsole(PUBLIC) });
 		expect(traded.status).toBe(200);
-		expect(traded.setCookie).toMatch(/^__Host-kantel_session=[\w-]+; Path=\/; .*HttpOnly; Secure; SameSite=Strict$/);
+		expect(traded.setCookie).toMatch(
+			/^__Host-kantel_session_[\w-]{12}=[\w-]+; Path=\/; .*HttpOnly; Secure; SameSite=Strict$/,
+		);
 		const cookie = traded.setCookie.split(";")[0] ?? "";
 		const headers = { [SESSION_KEY_HEADER]: String(traded.body.key) };
 		for (const path of ["/v1/me", "/v1/projects"]) {
@@ -197,6 +199,7 @@ describe("a cookie alone is never a Kantel session", () => {
 			`kts_session=${token}`,
 			`kantel_session=${token}`,
 			`__Host-kantel_session=${token}`,
+			`__Host-kantel_session_x1=${token}`,
 			`session=${token}`,
 			`authorization=Bearer%20${token}`,
 		]) {

@@ -18,14 +18,18 @@
  * - A planted cookie neither signs anyone in nor hides the real one: only the half that fits the key counts, so both
  *   names (`__Host-` over https, bare over plain http) can be read whatever scheme the request seems to have.
  *
+ * Each session's cookie has a name of its own, so an answer that sets or clears one, however late it reaches the
+ * browser, leaves a newer sign-in's alone, as does another console on another port of the host name.
+ *
  * The key is a digest of the token and the cookie is the token XOR that digest, so nothing new is stored, and two tabs
  * trading the same token at once get the same halves.
  */
 import { SESSION_KEY_HEADER } from "@kantel/contracts";
-import { clearConsoleCookie, consoleCookieName, cookieValues, setConsoleCookie } from "./cookies.ts";
+import { clearConsoleCookie, consoleCookieName, cookies, setConsoleCookie } from "./cookies.ts";
 import { type CrossSiteOptions, crossSiteRefusal } from "./csrf.ts";
 import { isSessionToken } from "./otp.ts";
 
+/** What a session's cookie is called, before its own ending (`cookieNameOf`). */
 export const SESSION_COOKIE = "kantel_session";
 
 /** SHA-512's length: the longest token that can be split. A `kts_` token is 47. */
@@ -86,22 +90,28 @@ export function admitConsole(request: Request, options: CrossSiteOptions = {}): 
 	if (refused !== undefined) return refused;
 	const key = request.headers.get(SESSION_KEY_HEADER);
 	if (key === null || (request.headers.get("authorization") ?? "").trim() !== "") return request;
-	for (const secure of [true, false]) {
-		for (const cookie of cookieValues(request, consoleCookieName(SESSION_COOKIE, secure))) {
-			const token = joinSession(cookie, key);
-			if (token === undefined) continue;
-			const headers = new Headers(request.headers);
-			headers.set("authorization", `Bearer ${token}`);
-			return new Request(request, { headers });
-		}
+	const named = [true, false].map((secure) => consoleCookieName(`${SESSION_COOKIE}_`, secure));
+	for (const { name, value } of cookies(request)) {
+		if (!named.some((start) => name.startsWith(start))) continue;
+		const token = joinSession(value, key);
+		if (token === undefined) continue;
+		const headers = new Headers(request.headers);
+		headers.set("authorization", `Bearer ${token}`);
+		return new Request(request, { headers });
 	}
 	return request;
 }
 
+/** The name of the cookie whose value is `cookie`: its own first characters, enough to tell a browser's few apart. */
+const cookieNameOf = (cookie: string): string => `${SESSION_COOKIE}_${cookie.slice(0, 12)}`;
+
 /** The cookie half as a `Set-Cookie`, for as long as the session lasts. */
 export const setSessionCookie = (cookie: string, options: { secure: boolean; maxAgeSeconds: number }): string =>
-	setConsoleCookie(SESSION_COOKIE, cookie, { ...options, sameSite: "Strict" });
+	setConsoleCookie(cookieNameOf(cookie), cookie, { ...options, sameSite: "Strict" });
 
-/** `Set-Cookie` values that remove it under both its names. */
-export const clearSessionCookies = (): string[] =>
-	[true, false].map((secure) => clearConsoleCookie(SESSION_COOKIE, { secure }));
+/** `Set-Cookie` values that remove the cookie half of `token`'s session, over https and plain http, and no other's. */
+export async function clearSessionCookies(token: string): Promise<string[]> {
+	const halves = await splitSession(token);
+	if (halves === undefined) return [];
+	return [true, false].map((secure) => clearConsoleCookie(cookieNameOf(halves.cookie), { secure }));
+}

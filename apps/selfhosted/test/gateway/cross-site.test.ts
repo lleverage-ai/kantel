@@ -176,10 +176,12 @@ describe("the console's session: a cookie no script reads, and the page's key", 
 
 	test("is HttpOnly on this host name alone, and Secure where the page is on https", async () => {
 		const plain = await trade(adminToken);
-		expect(plain.setCookie).toMatch(/^kantel_session=[\w-]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+		expect(plain.setCookie).toMatch(
+			/^kantel_session_[\w-]{12}=[\w-]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Strict$/,
+		);
 		const secure = await trade(adminToken, PUBLIC);
 		expect(secure.setCookie).toMatch(
-			/^__Host-kantel_session=[\w-]+; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=Strict$/,
+			/^__Host-kantel_session_[\w-]{12}=[\w-]+; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=Strict$/,
 		);
 		expect((await call("GET", "/v1/me", { cookie: secure.cookie, key: secure.key })).status).toBe(200);
 	});
@@ -199,14 +201,15 @@ describe("the console's session: a cookie no script reads, and the page's key", 
 	test("ends on sign-out, in the browser and on the server", async () => {
 		const token = await signIn();
 		const { cookie, key } = await trade(token);
+		const name = cookie.slice(0, cookie.indexOf("="));
 		const ended = await fetch(`${server.url}/auth/session/end`, {
 			method: "POST",
 			headers: { cookie, [SESSION_KEY_HEADER]: key, ...headersOf(fromConsole()) },
 		});
 		expect(ended.status).toBe(204);
 		expect(ended.headers.getSetCookie().map((each) => each.replace(/;.*Max-Age=0;.*/, " gone"))).toEqual([
-			"__Host-kantel_session= gone",
-			"kantel_session= gone",
+			`__Host-${name}= gone`,
+			`${name}= gone`,
 		]);
 		expect((await call("GET", "/v1/me", { cookie, key })).status).toBe(401);
 		expect((await call("GET", "/v1/me", { token })).status).toBe(401);
@@ -222,6 +225,7 @@ describe("a cookie alone is never a Kantel session", () => {
 			`kts_session=${token}`,
 			`kantel_session=${token}`,
 			`__Host-kantel_session=${token}`,
+			`__Host-kantel_session_x1=${token}`,
 			`session=${token}`,
 		]) {
 			expect((await call("GET", "/v1/me", { cookie })).status, cookie).toBe(401);
