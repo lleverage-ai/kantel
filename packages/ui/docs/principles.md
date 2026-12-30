@@ -2,31 +2,45 @@
 
 ## Sources
 
-- **T3 Code**, the primary reference, read at pingdotgg/t3code `1152e9171a9ce6ede20e0cc1f16ed0dbe103da9b`
+- **T3 Code**, for layout, density and flow, read at pingdotgg/t3code `1152e9171a9ce6ede20e0cc1f16ed0dbe103da9b`
   (27 October 2026), `apps/web/src`, and its published app screenshot on https://t3.codes. MIT-licensed. Patterns
   are borrowed and reimplemented; no code is copied.
+- **The Lleverage design system**, for the look, as of its December 2026 rebrand (its `design-system/` folder and
+  `globals.css`, in a private repository). Kantel takes its values and rules, not its icon set or brand artwork.
 
 ## Look
 
-- **Kantel, after the Lleverage brand.** Midnight `#141e28` canvas with panels a step lighter, paper `#f9f7f0` text
-  (never pure white) and hairline paper borders; Kantel light is the same on paper. The layout and density stay
-  T3 Code's. Neutral and Neutral light keep the earlier look: canvas `#0a0a0a`, panels `#111`, borders white at 6%,
-  after T3 Code's dark theme (`apps/web/src/index.css:1193-1231`).
-- **One accent**, the brand's orange `#ec7523`, kept to primary actions, links and the focus ring, and set through
-  four tokens (`--kt-accent`, `--kt-accent-hover`, `--kt-accent-text`, `--kt-accent-fg`) so a host app can rebrand
-  it.
-- **Status colours** for working, waiting on an answer, pending approval, done and failed: the brand's product set
-  (blue, ochre, green, red) lifted to pass AA, plus indigo, after T3 Code's sidebar
-  (`apps/web/src/components/ThreadStatusIndicators.tsx:806-857`). Only working pulses.
-- **Type:** the brand's faces, as theme tokens: Public Sans for the interface, Abhaya Libre for display headings,
-  Roboto Mono for code ([theming.md](theming.md)). 14px body, 13px secondary, 12px metadata, 11px badges.
-- **Radius:** 10px for panels, 8px for controls, 16px for the user's message bubble.
-- **Borders, not shadows,** for anything in the flow. Shadows only for things that float.
+- **White, or Midnight `#141e28`.** The page, its sidebar, cards and menus share one ground and are told apart by lines;
+  only wells (code, a chart's ground) are a step off it. The neutrals are cool blue-greys. Light and dark have the same
+  roles ([theming.md](theming.md)).
+- **Square.** Every corner is square, dots, bars and switches included. Only people are round: an avatar. A radio button
+  and a spinner are round too, because their shape says what they are. The radius steps are still tokens, so corners
+  can change in `tokens.css` alone.
+- **Lines, not shadows.** A 1px hairline between things, and a firmer 1px line round a control and round what floats (a
+  menu, a dialog). Nothing casts a shadow. A card (`Panel`, `kt-card-marks`) has a small cross on each corner; a table, a
+  notice and a card inside a card don't.
+- **One accent**, the brand's orange `#ec7523`, kept to the one main action on a surface, the current tab on a phone
+  and the odd tag. Focus, switches, checkboxes and sliders are in the text's colour. A host app can rebrand through
+  `--kt-accent`, `--kt-accent-hover`, `--kt-accent-text` and `--kt-accent-fg`.
+- **One control size, 32px**, for buttons, fields, selects and segments. 24px is only for an action set into a line of
+  text or a row, and 36px is the least under a coarse pointer.
+- **Selection never changes text's weight or size**, so nothing moves: a fill, a line or the text's colour says it.
+- **Status has a colour and a shape**: a square for working and done, a diamond for waiting on a person, a triangle for
+  failed, a hollow square for nothing happening, with the words beside it. Only working pulses.
+- **Type:** Public Sans for the interface, Fragment Mono for code, IDs and labels. 20px page titles, 16px section
+  headings, 14px body, 13px secondary, 12px metadata, and 11px for `label-caps` alone.
+
+What Kantel leaves out of the Lleverage design system: its hairline-coloured control edges (1.3:1; Kantel's reach 3:1),
+the lines that run past a button's corners on hover and the give when pressed (noise in rows of buttons), its text size
+and density settings, its ink-coloured info status (it reads as plain text in a list) and its private icon set (Kantel
+draws lucide's with square ends and a 1.25px line).
 
 ## Copy
 
 - Plain sentence case everywhere: "Open in vault", "Needs approval", "Worked for 3m 43s".
-- No uppercase tracked labels. (T3 Code uses them in places; Kantel doesn't.)
+- Small mono capitals (`label-caps`) only for a table's column headings and the label over a menu, a list or a group.
+  The words are written in sentence case; the utility draws them. Never for a value, an ID or a page's or section's
+  heading.
 - No middle-dot meta strings ("main · 2h · 3 files"). Put separate facts in separate elements, or a sentence.
 - No arrows on buttons. Say where it goes in words. The composer's icon-only send button is the one arrow glyph.
 - Say what happens, from the person's side: "The agent carries on when you're done", not "Awaiting resolution".

@@ -5,7 +5,7 @@ export default { title: "Primitives/Side scroll" } satisfies StoryDefault;
 
 const COLUMNS = ["Name", "Sandbox ID", "State", "Created", "Type", "Stops in", "Snapshot", "Cost", "Region", "Owner"];
 
-const th = "h-control-md border-b border-border px-3 text-left text-sm font-medium whitespace-nowrap text-muted";
+const th = "h-control-md border-b border-border px-3 text-left label-caps whitespace-nowrap text-muted";
 const td = "border-b border-border px-3 py-2.5 whitespace-nowrap";
 
 function Rows({ rows, columns = COLUMNS, long = false }: { rows: number; columns?: string[]; long?: boolean }) {

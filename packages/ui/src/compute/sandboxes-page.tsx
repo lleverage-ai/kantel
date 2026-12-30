@@ -361,7 +361,7 @@ export function SandboxesPage({
 	return (
 		<div className={computePage}>
 			{/* The title and New on one line, on a phone too, where PageHeader would put New under the title. */}
-			<header className="kt-page-header flex min-h-control-md min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
+			<header className="kt-page-header flex min-h-(--kt-page-header-height) min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
 				<h1 className={`kt-page-header-title m-0 truncate font-strong leading-tight text-fg text-heading`}>
 					Sandboxes
 				</h1>
@@ -1483,7 +1483,7 @@ function TickBox({
 			ref={ref}
 			id={id}
 			type="checkbox"
-			className="kt-checkbox kt-focusable relative z-1 m-0 block size-3.5 flex-none cursor-pointer accent-accent disabled:cursor-default"
+			className="kt-checkbox kt-focusable relative z-1 m-0 block size-3.5 flex-none cursor-pointer disabled:cursor-default"
 			aria-label={label}
 			checked={checked}
 			disabled={disabled}
@@ -2174,7 +2174,7 @@ export function NewSandboxDialog({
 					{...(valid ? {} : { error: "Use lowercase letters, digits and dashes, up to 40." })}
 				/>
 				<div className="flex flex-col gap-1.5">
-					<span className="text-sm font-medium text-fg">Type</span>
+					<span className="text-sm text-muted">Type</span>
 					<SegmentedControl
 						label="Type"
 						options={[

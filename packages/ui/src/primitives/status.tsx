@@ -5,20 +5,31 @@ import "./status.css";
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md). The `kt-status-<status>` classes stay
 // in status.css: they set --kt-status-current and --kt-status-current-soft, which these utilities read.
 
-/** The dot: the status colour in a 6px circle. */
-const statusDot = "inline-block flex-none size-dot rounded-full bg-(--kt-status-current)";
+/**
+ * The mark: the status colour in a small square, whose shape says something without the colour. Settled or working is
+ * the plain square, waiting on a person is stood on its corner, failed is a triangle and nothing happening is hollow.
+ */
+const statusDot = "inline-block flex-none size-dot rounded-mark";
+const statusShape: Readonly<Record<Status, string>> = {
+	working: "bg-(--kt-status-current)",
+	done: "bg-(--kt-status-current)",
+	waiting: "rotate-45 bg-(--kt-status-current)",
+	approval: "rotate-45 bg-(--kt-status-current)",
+	error: "scale-125 bg-(--kt-status-current) [clip-path:polygon(50%_4%,100%_96%,0_96%)]",
+	idle: "border border-(--kt-status-current)",
+};
 
 /** Working breathes (kt-pulse is in base.css), opacity only. */
 const statusDotWorking = "animate-[kt-pulse_var(--kt-duration-pulse)_var(--kt-ease-breathe)_infinite]";
 
 /**
- * The status colour as a 6px dot. Pulses only while working, the one status where something is happening. Give it a
+ * The status as a small mark in its colour and shape. Pulses only while working, the one status where something is happening. Give it a
  * label when nothing beside it says the status in words.
  */
 export function StatusDot({ status, label }: { status: Status; label?: string }) {
 	return (
 		<span
-			className={`kt-status-dot kt-status-${status} ${statusDot}${status === "working" ? ` ${statusDotWorking}` : ""}`}
+			className={`kt-status-dot kt-status-${status} ${statusDot} ${statusShape[status]}${status === "working" ? ` ${statusDotWorking}` : ""}`}
 			{...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
 		/>
 	);

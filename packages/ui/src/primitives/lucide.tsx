@@ -78,7 +78,7 @@ import {
 } from "lucide-react";
 import type { IconProps } from "./icons.tsx";
 
-// Lucide icons (lucide.dev) in Kantel's icon shape: 16px (14 small, 24 large), a 1.5px stroke whatever the size, in
+// Lucide icons (lucide.dev) in Kantel's icon shape: 16px (14 small, 24 large), a 1.25px stroke whatever the size, in
 // currentColor, decorative unless given a `label`. Imported one by one, so only the icons a screen uses are bundled.
 // New menus and controls use these; the inline icons in icons.tsx stay until each is replaced.
 
@@ -89,7 +89,7 @@ function lucide(Icon: LucideIcon, name: string) {
 		return (
 			<Icon
 				size={SIZES[size]}
-				strokeWidth={1.5}
+				strokeWidth={1.25}
 				absoluteStrokeWidth
 				className={`kt-icon kt-icon-${size}${className ? ` ${className}` : ""}`}
 				{...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}

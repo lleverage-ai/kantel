@@ -25,7 +25,7 @@ export const computePage =
 	"kt-compute-page kt-fill mx-auto flex w-full max-w-page min-w-0 flex-col gap-5 text-md leading-normal text-fg";
 
 /**
- * A table's frame, as the Lleverage app's tables: a white card with a hairline round it, the first and last columns
+ * A table's frame, as the Lleverage app's tables: the page's colour with a hairline round it, the first and last columns
  * inset from its edges, hairlines between rows and none under the last. Every list in the console sits in one. Where
  * it's too narrow for its columns it scrolls sideways; in a phone's column (table.css) TableFrame's rows become list
  * rows instead. For a placeholder in a table's place (a skeleton); a real table goes in TableFrame.
@@ -34,8 +34,8 @@ export const tableFrame =
 	"kt-compute-table min-w-0 overflow-x-auto rounded-panel border border-border bg-raised [&_:is(th,td):first-child]:pl-4 [&_:is(th,td):last-child]:pr-4 [&_tbody>tr:last-child>td]:border-b-0";
 /** A table: body text at the body size, as every list in the console. */
 export const table = "w-full border-collapse text-left text-md";
-/** A header cell: muted, small, on one line. */
-export const th = "h-control-md px-3 py-0 text-sm font-medium whitespace-nowrap text-muted border-b border-border";
+/** A header cell: a muted label in small capitals, on one line. */
+export const th = "h-control-md px-3 py-0 label-caps whitespace-nowrap text-muted border-b border-border";
 /** A body cell: a hairline under every row (the frame drops the last). */
 export const td = "px-3 py-2.5 align-middle whitespace-nowrap border-b border-border";
 /** A row that opens something. */
@@ -472,8 +472,8 @@ export function CapacityBar({ share, children }: { share: number; children: Reac
 	return (
 		<span className="kt-capacity flex min-w-0 flex-col gap-1">
 			<span className="text-sm text-muted">{children}</span>
-			<span className="block h-1 w-24 overflow-hidden rounded-full bg-active" aria-hidden="true">
-				<span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.round(clamped * 100)}%` }} />
+			<span className="block h-1 w-24 overflow-hidden rounded-mark bg-active" aria-hidden="true">
+				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(clamped * 100)}%` }} />
 			</span>
 		</span>
 	);
@@ -523,7 +523,7 @@ export function FoldSection({
 				>
 					<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 						<span>{title}</span>
-						{open ? null : <span className="truncate font-normal text-muted text-sm">{summary}</span>}
+						{open ? null : <span className="truncate font-regular text-muted text-sm">{summary}</span>}
 					</span>
 					<ChevronDownIcon
 						size="sm"

@@ -23,7 +23,7 @@ import {
 // 1280px, and the page's own width, less its padding, at 420px.
 
 /** In the theme's display face, as the brand sets its headings. */
-const title = "m-0 font-display text-title font-regular leading-tight text-fg";
+const title = "m-0 text-title font-strong leading-tight text-fg";
 /** Under the title, pulled up so it reads as the title's second line. */
 const lede = "m-0 -mt-1.5 text-sm leading-normal text-muted wrap-anywhere";
 const address = "font-medium text-fg";

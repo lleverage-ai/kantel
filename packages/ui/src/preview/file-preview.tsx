@@ -93,7 +93,7 @@ export function FilePreview({
 					</span>
 					<span className="min-w-0 truncate">{name}</span>
 					<span className="flex max-w-2/5 flex-none items-center gap-2 overflow-hidden font-regular whitespace-nowrap text-muted">
-						<span className="inline-block size-0.5 flex-none rounded-full bg-current" aria-hidden="true" />
+						<span className="inline-block size-0.5 flex-none rounded-mark bg-current" aria-hidden="true" />
 						<span className="kt-sr-only">, </span>
 						<span className="min-w-0 truncate">{fileTypeLabel({ name, type })}</span>
 					</span>

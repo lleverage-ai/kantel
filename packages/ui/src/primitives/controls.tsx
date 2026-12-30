@@ -153,11 +153,11 @@ type FieldProps = {
 };
 
 /**
- * The frame every text control shares (labels, help and errors are FormField's): sunken, a hairline round it, red
- * when invalid.
+ * The frame every text control shares (labels, help and errors are FormField's): the page's colour inside a control's
+ * edge, which takes the text's colour under the pointer or in focus, and is red when invalid.
  */
 const fieldFrame =
-	"kt-focusable min-w-0 rounded-control border border-border-input bg-sunken text-fg [font-feature-settings:inherit] [font-weight:inherit] placeholder:text-faint aria-[invalid=true]:border-status-error-line";
+	"kt-focusable min-w-0 rounded-control border border-border-input bg-canvas text-fg transition-colors duration-(--kt-duration-fast) hover:not-disabled:border-muted focus:border-fg [font-feature-settings:inherit] [font-weight:inherit] placeholder:text-faint aria-[invalid=true]:border-status-error disabled:border-border disabled:text-disabled";
 
 /**
  * Each control's height and padding. A single line is a control tall, and taller on touch; a text area's height
@@ -308,10 +308,10 @@ export function SelectField({
 	);
 }
 
-/** One on/off choice: the browser's checkbox in the accent colour, its label beside it, a hint under the label. */
+/** One on/off choice: a checkbox (drawn in base.css), its label beside it, a hint under the label. */
 const checkboxField =
 	"kt-checkbox-field inline-grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5 text-sm leading-normal text-fg";
-const checkboxClass = "kt-checkbox kt-focusable peer m-0 size-3.5 cursor-pointer accent-accent disabled:cursor-default";
+const checkboxClass = "kt-checkbox kt-focusable peer m-0 size-3.5 cursor-pointer disabled:cursor-default";
 
 /**
  * One on/off choice that is part of a form or a decision and takes effect with it: "Let agents write" beside a Grant
@@ -370,17 +370,21 @@ export type SegmentTone = "done" | "approval" | "error";
 
 /** A toned option, chosen: its status's tint and colour in place of the plain lit segment's. */
 const segmentTone: Record<SegmentTone, string> = {
-	done: "aria-checked:bg-status-done-soft aria-checked:text-status-done",
-	approval: "aria-checked:bg-status-approval-soft aria-checked:text-status-approval",
-	error: "aria-checked:bg-status-error-soft aria-checked:text-status-error",
+	done: "aria-checked:border-status-done aria-checked:bg-status-done-soft aria-checked:text-status-done",
+	approval:
+		"aria-checked:border-status-approval aria-checked:bg-status-approval-soft aria-checked:text-status-approval",
+	error: "aria-checked:border-status-error aria-checked:bg-status-error-soft aria-checked:text-status-error",
 };
 
-/** The segments' sunken tray. */
-const segmentedClass = "kt-segmented inline-flex gap-0.5 rounded-control border border-border bg-sunken p-0.5";
+/** The segments, joined: each overlaps the last by its hairline, so there is one line between two. */
+const segmentedClass = "kt-segmented inline-flex pl-px";
 
-/** A segment: muted words, lit when it is the chosen one (`segmentLit`, or its tone's tint). */
-const segmentClass = `kt-segment kt-focusable inline-flex h-[calc(var(--kt-control-sm)_-_var(--kt-step-1))] cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-2.5 py-0 text-sm text-muted ${inheritFont} [line-height:inherit] hover:not-disabled:text-fg disabled:cursor-default disabled:text-disabled`;
-const segmentLit = "aria-checked:bg-active aria-checked:text-fg";
+/**
+ * A segment, a control tall: muted words inside an edge. The chosen one's edge and words take the text's colour, over
+ * its neighbours' (`segmentLit`, or its tone's tint); the words keep their weight, so nothing moves.
+ */
+const segmentClass = `kt-segment kt-focusable relative -ml-px inline-flex h-control-md flex-none cursor-pointer items-center gap-1.5 rounded-sm border border-border-strong bg-raised px-3 py-0 text-sm text-muted [font-family:inherit] font-medium transition-colors duration-(--kt-duration-fast) aria-checked:z-1 focus-visible:z-2 [line-height:inherit] hover:not-disabled:text-fg disabled:cursor-default disabled:text-disabled`;
+const segmentLit = "aria-checked:border-fg aria-checked:text-fg";
 
 /**
  * A small set of mutually exclusive views or filters: "Unified" or "Split", "All", "Working" and "Done". A radio

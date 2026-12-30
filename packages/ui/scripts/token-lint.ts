@@ -5,8 +5,8 @@
 // src/tokens/light.css). A component's CSS reads custom properties;
 // its TSX passes token names, never "#fff" or "12px", and its Tailwind classes use the token utilities that
 // src/tokens/tailwind.css maps, never an arbitrary value such as `p-[13px]` or `bg-[#fff]`.
-// Copy lint: the copy rules made mechanical. No uppercase tracked labels, no middle-dot meta strings, no arrows on
-// buttons or anywhere else in rendered text.
+// Copy lint: the copy rules made mechanical. Capitals and tracking only through the one `label-caps` utility
+// (src/tokens/tailwind.css), no middle-dot meta strings, no arrows on buttons or anywhere else in rendered text.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -53,8 +53,11 @@ const cssRules: { rule: string; test: (line: string) => boolean }[] = [
 		test: (line) =>
 			/^\s*border-radius\s*:/.test(line) && !/var\(--kt-|inherit|^\s*border-radius\s*:\s*0\s*;/.test(line),
 	},
-	{ rule: "copy: no uppercase labels", test: (line) => /text-transform\s*:\s*uppercase/.test(line) },
-	{ rule: "copy: no tracked labels", test: (line) => /^\s*letter-spacing\s*:/.test(line) },
+	{ rule: "copy: capitals only through label-caps", test: (line) => /text-transform\s*:\s*uppercase/.test(line) },
+	{
+		rule: "copy: letter spacing only through label-caps or a size",
+		test: (line) => /^\s*letter-spacing\s*:/.test(line),
+	},
 ];
 
 // Arrows and the middle dot, in any string or JSX text a component renders.
@@ -98,8 +101,17 @@ const tsxRules: { rule: string; test: (line: string) => boolean }[] = [
 				stripComment(line),
 			),
 	},
+	{
+		rule: "copy: capitals and letter spacing only through label-caps",
+		test: (line) => /["'`\s](?:[\w-]+:)*(uppercase|tracking-[\w[(-]+)(?=["'`\s])/.test(classesIn(stripComment(line))),
+	},
 	{ rule: "copy: no arrows or middle dots in rendered text", test: (line) => copyChars.test(stripComment(line)) },
 ];
+
+/** A line's string literals, which are where its classes are: prose in JSX may say "uppercase". */
+function classesIn(line: string): string {
+	return (line.match(/"[^"]*"|'[^']*'|`[^`]*`/g) ?? []).join(" ");
+}
 
 function stripComment(line: string): string {
 	const trimmed = line.trimStart();

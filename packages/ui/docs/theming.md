@@ -7,13 +7,13 @@ Each theme is one palette in one file: `src/tokens/dark.css` and `src/tokens/lig
 `data-kt-theme="dark"` or `"light"`, on `<html>`; both palettes are already in the page's stylesheet and every
 component reads the `--kt-*` tokens, so the page restyles in the next frame without rendering anything in React.
 
-The palettes are Tom's (3 Nov 2026), from the Lleverage web themes: light is "Crisp" (a warm off-white ground, white
-cards, a deep navy primary button with white text on it, and the brand's orange as the accent for focus and where you
-are), dark is "Bold" with the blue taken out of its surfaces (near-neutral greys, and an orange primary button with
-dark text on it). Each palette notes beside every token the name of his token it carries; where a derived token
-stands in for one of his that is under AA as text, the comment says so. The primary action has its own tokens
-(`primary`, `primary-hover`, `primary-fg`) so a theme can draw it apart from the accent. Radii are his scale too, and
-buttons, pills and tags are fully round.
+The palettes are the Lleverage app's, as of its December 2026 rebrand: light is a white page with Midnight `#141e28` ink
+and cool blue-grey neutrals, dark is the same roles on Midnight with white text, and both have the brand's orange for the
+primary button with Midnight words on it. Each palette notes beside every token the name of the app's token it carries,
+and says why where Kantel's value differs: a control's edge (theirs is 1.3:1, Kantel's at least 3:1), the working
+status (theirs is the ink) and links in light. The primary action has its own tokens (`primary`, `primary-hover`,
+`primary-fg`) so a theme can draw it apart from the accent. Every corner is square: the radius tokens are 0, but for
+`--kt-radius-full`, for people.
 
 ## The pieces
 
@@ -30,7 +30,7 @@ buttons, pills and tags are fully round.
 
 ## Tokens
 
-Colour is themed. The three font families, type sizes, space, radius and motion are in `tokens.css` and the same in
+Colour is themed. The two font families, type sizes, space, radius and motion are in `tokens.css` and the same in
 both themes.
 
 Tailwind utilities theme the same way: `src/tokens/tailwind.css` maps each token into `@theme inline` as a
@@ -38,24 +38,28 @@ Tailwind utilities theme the same way: `src/tokens/tailwind.css` maps each token
 (see [tailwind.md](tailwind.md)).
 
 - **Surfaces**: `canvas`, `panel`, `raised`, `sunken`, `user-message`, `code`, `hover`, `active`, `selected`,
-  `scrim` and `backdrop` (a frosted bar over scrolling content), and `secondary` and `secondary-hover` for a filled
-  control that isn't the primary.
-- **Lines**: `border`, `border-strong` and `border-input`.
+  `scrim` (the page's colour, over the page behind a dialog) and `backdrop` (a frosted bar over scrolling content), and
+  `secondary` and `secondary-hover` for a button that isn't the primary, at rest and while what it opened is open.
+  `raised` is the canvas's own colour in both themes: cards, menus and dialogs are told apart by their lines.
+- **Lines**: `border`, the hairline between things; `border-strong` and `border-input`, the edge of a control and of
+  what floats, at least 3:1 on every surface.
 - **Text**: `text` and `text-muted` (at least 4.5:1 on every surface), `text-faint` (4.5:1 on canvas and panel),
   and `text-disabled`.
 - **Accent**: `accent`, `accent-hover`, `accent-fg` (text on the accent), `accent-text` (the accent as link text),
-  and, in `tokens.css`, `accent-soft` and `focus`. On light the accent itself is under AA as small text, so links use
+  and, in `tokens.css`, `accent-soft`. On light the accent itself is under AA as small text, so links use
   `accent-text`.
+- **Focus**: `focus`, in `tokens.css`: the text's colour, a 2px line on the control's own edge (1px on a field).
 - **Primary**: `primary`, `primary-hover` and `primary-fg` (text on the primary button, at least 4.5:1 on both),
   for the primary button alone.
-- **Solid fills**: `destructive` (a destructive button, with `on-solid` on it), `warning`, `success` and
+- **Solid fills**: `destructive` and `destructive-hover` (a destructive button, with `on-solid` on it: white in light,
+  Midnight in dark), `warning`, `success` and
   `success-hover`, for fills, bars and dots that aren't text; the status colours are their text forms.
 - **Status**: `status-working`, `status-waiting`, `status-approval`, `status-done`, `status-error` and
   `status-idle`, each at least 4.5:1 on canvas and panel, and no two closer than 0.08 apart in OKLab, so they stay
   distinguishable. Their soft fills and lines are in `tokens.css`.
 - **Diff and effects**: `diff-add` and `diff-del` (the done and error colours) and their soft tints in `tokens.css`;
-  the shadows (`shadow-raised` for a card lifted off the page, `shadow-float` for what floats) and the composer's
-  glass in each palette.
+  `shadow-float`, which is only the firm line round what floats (nothing casts a shadow, and `shadow-raised` is empty),
+  and the composer's glass in each palette.
 - **Syntax**: `syntax-comment`, `syntax-keyword`, `syntax-string`, `syntax-number`, `syntax-function`,
   `syntax-type`, `syntax-property` and the rest, each at least 4.5:1 on `code`.
 - **Terminal**: `terminal`, `terminal-text`, `terminal-prompt`, `terminal-stderr` and the 16 ANSI colours
@@ -71,9 +75,9 @@ a raw colour anywhere but `tokens.css`, `dark.css` and `light.css`.
 
 1. Edit `dark.css` or `light.css`. Both set the same tokens; one set in only one of them fails the test, so nothing
    of the other theme shows through.
-2. Run `pnpm --filter @kantel/ui test`. `theme.test.ts` checks both for WCAG AA body text, status colours that can be
-   told apart, syntax and terminal colours readable on code, and names the token and ratio that fail.
-3. If the dark canvas changes, change the browser chrome's copy of it too: the dark `theme-color` in
+2. Run `pnpm --filter @kantel/ui test`. `theme.test.ts` checks both for WCAG AA body text, words on their
+   own status's tint, control edges, focus and chart lines at 3:1, status colours that can be told apart, syntax and terminal colours readable on code, and names the token and ratio that fail.
+3. If the dark canvas changes, change the browser chrome's copy of it too: the `theme-color`s in
    `apps/console/index.html` and the colours in `apps/console/public/manifest.webmanifest`.
 4. Look at it: every story in the workbench (`pnpm --filter @kantel/ui dev`) has a dark and a light theme in its
    toolbar.

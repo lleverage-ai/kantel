@@ -25,7 +25,7 @@ export function InstallPage({ source }: InstallPageProps) {
 	const url = saved ?? (state.status === "ready" ? state.value : undefined);
 	return (
 		<div className={computePage}>
-			<header className="kt-page-header flex min-h-control-md min-w-0 items-center border-b border-border pb-3">
+			<header className="kt-page-header flex min-h-(--kt-page-header-height) min-w-0 items-center border-b border-border pb-3">
 				<h1 className={`m-0 truncate font-strong leading-tight text-fg text-heading`}>Install</h1>
 			</header>
 			<section className="flex max-w-(--kt-content-width) min-w-0 flex-col gap-3" aria-labelledby="kt-public-url">

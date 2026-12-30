@@ -1004,9 +1004,9 @@ function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandb
 					{used} of {total} GB
 				</span>
 			</div>
-			<span className="block h-1 overflow-hidden rounded-full bg-active" aria-hidden="true">
+			<span className="block h-1 overflow-hidden rounded-mark bg-active" aria-hidden="true">
 				<span
-					className="block h-full rounded-full bg-muted"
+					className="block h-full rounded-mark bg-muted"
 					style={{ width: `${Math.min(100, Math.round((used / Math.max(total, 1)) * 100))}%` }}
 				/>
 			</span>

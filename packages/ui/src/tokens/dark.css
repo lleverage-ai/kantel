@@ -1,19 +1,19 @@
 /* The dark theme's palette: every colour the dark theme sets, and the one place to change it. Swapping the dark palette
    is editing this file alone; `pnpm --filter @kantel/ui test` (src/tokens/theme.test.ts) then checks it for WCAG AA
-   body text, status colours that can be told apart and code that reads, and that light.css sets the same tokens.
+   body text, control edges at 3:1, status colours that can be told apart and code that reads, and that light.css sets
+   the same tokens.
 
    Dark is :root, so a page paints in it before any script runs, and [data-kt-theme="dark"] (src/theme/controller.ts
    sets it), where the doubled attribute outweighs light.css's portal rule. Which of the two a page shows follows the
    device until the person chooses (src/theme/boot.ts). The formulas built on these (soft tints, the terminal, the
    derived syntax colours) are in tokens.css and follow whichever palette is on the page.
 
-   Tom's palette, 3 Nov 2026: the Lleverage web "Bold" theme with the blue taken out of its surfaces, near-neutral
-   hsl(220 5-6%) greys, with the brand's orange as the primary. Each of his tokens is noted beside the one it sets
-   (`background`, `card`); values in hsl() are his, as given. The indigo status, the syntax colours and the effects
-   are Kantel's own, fitted to his surfaces.
+   The Lleverage app's dark theme as it is since its December 2026 rebrand: the light theme's roles on Midnight
+   (#141E28), white text and cool blue-greys. Each of its tokens is noted beside the one it sets (`background`, `card`);
+   the plum status, the syntax colours and the effects are Kantel's own, fitted to its surfaces.
 
    Outside CSS, only the browser's chrome repeats the canvas: the dark theme-color in apps/console/index.html and the
-   colours in apps/console/public/manifest.webmanifest (#1c1d20, the canvas). Change them with --kt-canvas. */
+   colours in apps/console/public/manifest.webmanifest (#141e28, the canvas). Change them with --kt-canvas. */
 
 :root,
 .kt-theme,
@@ -21,78 +21,69 @@
 [data-kt-theme="dark"] .kt-theme {
 	color-scheme: dark;
 
-	/* Surfaces: the canvas, a panel a step lighter (the sidebar, a table's frame), a raised card lighter again, and a
-	   well (a field, code) between them. */
-	--kt-canvas: hsl(220 6% 11.8%); /* background */
-	--kt-panel: hsl(220 5% 15%); /* surface-subtle */
-	--kt-raised: hsl(220 5% 16.1%); /* card */
-	--kt-sunken: hsl(220 5% 18.4%); /* muted */
-	--kt-hover: color-mix(in srgb, var(--kt-text) 5%, transparent);
-	--kt-active: color-mix(in srgb, var(--kt-text) 8%, transparent);
-	--kt-selected: color-mix(in srgb, var(--kt-text) 7%, transparent);
-	--kt-user-message: hsl(220 5% 20.8%); /* secondary */
-	--kt-code: hsl(220 5% 18.4%); /* muted */
-	--kt-scrim: hsl(210 40% 3% / 0.55); /* scrim */
+	/* Surfaces. The page, its sidebar, cards and what floats are all Midnight, told apart by lines; a panel and a well
+	   (code, a chart's ground) are a step lighter. */
+	--kt-canvas: hsl(210 33.3% 11.8%); /* background: Midnight */
+	--kt-panel: hsl(210 31.4% 13.7%); /* surface-subtle */
+	--kt-raised: hsl(210 33.3% 11.8%); /* card */
+	--kt-sunken: hsl(210 31.4% 13.7%); /* muted */
+	--kt-hover: color-mix(in srgb, var(--kt-text-muted) 8%, transparent);
+	--kt-active: color-mix(in srgb, var(--kt-text-muted) 16%, transparent);
+	--kt-selected: hsl(208.7 25.3% 17.8%); /* accent */
+	--kt-user-message: hsl(208.7 25.3% 17.8%); /* secondary */
+	--kt-code: hsl(210 31.4% 13.7%); /* muted */
+	--kt-scrim: hsl(210 33.3% 11.8% / 0.8); /* backdrop */
 	/* A bar that stays over scrolling content (the phone's top bar), frosted. */
-	--kt-backdrop: hsl(220 6% 11% / 0.8); /* backdrop */
+	--kt-backdrop: hsl(210 33.3% 11.8% / 0.8); /* backdrop */
 
-	/* Filled controls that aren't the primary: a secondary button, and under the pointer. */
-	--kt-secondary: hsl(220 5% 20.8%); /* secondary */
-	--kt-secondary-hover: hsl(220 4% 27%); /* secondary-hover */
+	/* Controls that aren't the primary: a secondary button is the card's colour inside its edge, and fills while what
+	   it opened is open. */
+	--kt-secondary: hsl(210 33.3% 11.8%); /* card */
+	--kt-secondary-hover: hsl(208.7 25.3% 17.8%); /* accent */
 
-	/* Lines. */
-	--kt-border: hsl(220 4% 22.4%); /* border */
-	--kt-border-strong: hsl(220 4% 27%); /* a step over the input */
-	--kt-chart-fill: 0.09; /* a usage chart's area under its line: a step quieter: the same tint is loud on the dark card */
-	--kt-skeleton: color-mix(
-		in srgb,
-		var(--kt-border) 50%,
-		var(--kt-border-strong)
-	); /* between the border and a step over */
-	--kt-border-input: hsl(220 4% 25.4%); /* input */
+	/* Lines: a hairline between things, and the firmer edge of a control or of what floats, at least 3:1 on every
+	   surface. The Lleverage app draws a control's edge in the hairline's colour, which is 1.3:1. */
+	--kt-border: hsl(210 20.8% 20.8%); /* border */
+	--kt-border-strong: hsl(210 10% 44%); /* a cut of muted-foreground-subtle, just over 3:1 */
+	--kt-border-input: var(--kt-border-strong);
+	--kt-chart-fill: 0.09; /* a usage chart's area under its line: a step quieter: the same tint is loud on Midnight */
+	--kt-skeleton: hsl(210 20.8% 20.8%); /* a placeholder bar: the hairline's colour */
 
-	/* Text: never pure white. The disabled grey is his muted-fg-subtle, under AA (3.99:1 on the canvas) as disabled text
-	   may be; the faint text a step under the muted is a mix of the two that keeps AA. */
-	--kt-text: hsl(50 20% 93%); /* foreground */
-	--kt-text-muted: hsl(50 10% 72%); /* muted-fg, two steps lighter so secondary text reads easily on the dark card */
-	--kt-text-faint: color-mix(in srgb, var(--kt-text-muted) 85%, var(--kt-text-disabled));
-	--kt-text-disabled: hsl(50 10% 45%); /* muted-fg-subtle */
+	/* Text. The faint text is a mix of the muted and the subtle grey that keeps AA; the disabled grey is under it, as
+	   disabled text may be. */
+	--kt-text: hsl(0 0% 100%); /* foreground */
+	--kt-text-muted: hsl(208.6 13.4% 69.2%); /* muted-foreground */
+	--kt-text-faint: color-mix(in srgb, var(--kt-text-muted) 70%, var(--kt-text-disabled));
+	--kt-text-disabled: hsl(210 9.2% 53.3%); /* muted-foreground-subtle */
 
-	/* The accent: his highlight, the brand's orange a little lighter than the primary, for what is pointed out rather
-	   than pressed (focus, where you are, links), with the canvas on it. A host app rebrands by setting --kt-accent,
-	   --kt-accent-hover, --kt-accent-text and --kt-accent-fg on any ancestor. */
-	--kt-accent: hsl(24 84% 57%); /* highlight */
-	--kt-accent-hover: hsl(24 84% 51%); /* highlight-hover */
-	--kt-accent-fg: hsl(220 6% 11%); /* on-primary */
-	--kt-accent-text: hsl(24 84% 63%); /* highlight, lifted for text: AA on its soft ground too */
-	/* The primary action (one per surface): the orange, with the canvas on it. */
-	--kt-primary: hsl(24 84% 53.1%); /* primary */
-	--kt-primary-hover: hsl(24 84% 47%); /* primary-hover */
-	--kt-primary-fg: hsl(220 6% 11%); /* on-primary */
+	/* The accent: the brand's orange, for what is pointed out rather than pressed, with Midnight on it. A host app
+	   rebrands by setting --kt-accent, --kt-accent-hover, --kt-accent-text and --kt-accent-fg on any ancestor. */
+	--kt-accent: hsl(24.5 84.1% 53.1%); /* highlight */
+	--kt-accent-hover: hsl(25 85.4% 59.8%); /* highlight-hover */
+	--kt-accent-fg: hsl(210 33.3% 11.8%); /* highlight-foreground */
+	--kt-accent-text: hsl(25 85.4% 59.8%); /* highlight-text */
+	/* The primary action (one per surface): the orange, with Midnight on it. */
+	--kt-primary: hsl(24.5 84.1% 53.1%); /* highlight */
+	--kt-primary-hover: hsl(25 85.4% 59.8%); /* highlight-hover */
+	--kt-primary-fg: hsl(210 33.3% 11.8%); /* highlight-foreground */
 
-	/* Status text: info, success, warning and destructive as his text colours, plus Kantel's plum for waiting (the brand has no indigo). Their
-	   soft fills are formulas in tokens.css. */
-	--kt-status-working: hsl(210 55% 62%); /* info */
-	/* The error tint a shade lighter than in light: at 10% on the dark card it reads brown, not red. */
-	--kt-status-error-soft: color-mix(
-		in srgb,
-		var(--kt-status-error) 11%,
-		transparent
-	); /* enough for a failed row to read on the dark card */
-	--kt-status-waiting: hsl(280 32% 72%); /* plum, lifted to pass AA on the panel: waiting on an answer from you */
-	--kt-status-approval: hsl(48 70% 62%); /* warning-text */
-	/* His success, 45% light, is 4.42:1 on a card, under AA as text; his set has no success text shade, so the text is
-	   his hue five points lighter (5.4:1 on a card). Fills keep his success (--kt-success). */
-	--kt-status-done: hsl(145 35% 50%); /* success, lightened for text */
-	--kt-status-error: hsl(
-		0 72% 73%
-	); /* destructive-text, lifted to pass AA on its own soft tint and a white-on-dark card */
+	/* Status text: info, success, warning and destructive, plus Kantel's plum for waiting (the brand has no fifth). The
+	   info blue is more saturated than the app's, so working and done stay apart in a list. Their soft fills are
+	   formulas in tokens.css. */
+	--kt-status-working: hsl(207.8 60% 72%); /* info, more saturated */
+	--kt-status-error-soft: color-mix(in srgb, var(--kt-status-error) 10%, transparent); /* the error tint */
+	--kt-status-waiting: hsl(280 32% 72%); /* spectrum-plum, lifted to pass AA: waiting on an answer from you */
+	--kt-status-approval: hsl(41.3 62.2% 60.6%); /* warning */
+	--kt-status-done: hsl(146.3 30.8% 63.7%); /* success */
+	--kt-status-error: hsl(12 66.2% 73.3%); /* destructive */
 	--kt-status-idle: var(--kt-text-faint); /* nothing happening */
 	/* Solid fills: a destructive button (with --kt-on-solid on it), a bar or a dot that isn't text. */
-	--kt-destructive: hsl(0 55% 50%); /* destructive */
-	--kt-warning: hsl(48 65% 52%); /* warning */
-	--kt-success: hsl(145 35% 45%); /* success */
-	--kt-success-hover: hsl(145 35% 39%); /* success-hover */
+	--kt-destructive: hsl(12 66.2% 73.3%); /* destructive */
+	--kt-destructive-hover: hsl(16 55.6% 89.4%); /* destructive-hover */
+	--kt-on-solid: hsl(210 33.3% 11.8%); /* destructive-foreground: text and icons on a solid status colour */
+	--kt-warning: hsl(41.3 62.2% 60.6%); /* warning */
+	--kt-success: hsl(146.3 30.8% 63.7%); /* success */
+	--kt-success-hover: hsl(135 20.7% 88.6%); /* success-hover */
 
 	/* Syntax: highlighted code (src/code/syntax.css). Each passes AA on --kt-code. */
 	--kt-syntax-comment: #9a9b9d;
@@ -105,12 +96,12 @@
 	--kt-syntax-operator: var(--kt-text-muted);
 	--kt-syntax-tag: #f28b82;
 
-	/* Effects: a card lifted off the page, things that float, the composer's glass, and service logos on a dark page. */
-	--kt-shadow-raised: 0 1px 3px rgb(0 0 0 / 0.4); /* shadow-raised */
-	--kt-shadow-float: 0 10px 30px rgb(0 0 0 / 0.45), 0 0 0 1px var(--kt-border-strong); /* shadow-float, and an edge */
-	--kt-shadow-composer: 0 14px 32px -18px rgb(0 0 0 / 0.75);
+	/* Effects. Nothing has a shadow: what floats has the firmer line round it instead. */
+	--kt-shadow-raised: 0 0 transparent; /* shadow-raised */
+	--kt-shadow-float: 0 0 0 1px var(--kt-border-strong); /* shadow-floating is empty; this is its edge */
+	--kt-shadow-composer: 0 0 transparent;
 	--kt-glass-outline: color-mix(in srgb, var(--kt-text) 8%, transparent);
-	--kt-glass-highlight: inset 0 1px 0 0 rgb(255 255 255 / 0.03);
+	--kt-glass-highlight: 0 0 transparent;
 	/* A service's logo, drawn with no tile: a hairline in the text's colour around it, so a dark logo keeps an edge. */
 	--kt-logo-edge: 0 0 1px color-mix(in srgb, var(--kt-text) 45%, transparent);
 	/* A logo drawn on nothing in dark ink is shown with its lightness flipped and its hue kept (provider-logo.tsx). */

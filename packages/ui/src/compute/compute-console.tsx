@@ -281,14 +281,14 @@ export interface ComputeConsoleProps {
 }
 
 /**
- * A wide screen: as the Lleverage app's shell (design-system/LAYOUT.md), a grey ground with the sidebar sitting on it
- * and the page floating beside it as a rounded panel. A phone: the top bar, the page, and the tab bar under it.
+ * A wide screen: as the Lleverage app's shell, the sidebar and the page on one ground with a hairline between them. A
+ * phone: the top bar, the page, and the tab bar under it.
  */
 const SHELL = "kt-app grid h-dvh";
-const SHELL_WIDE = "grid-cols-[var(--kt-nav-width)_minmax(0,1fr)] bg-sunken";
+const SHELL_WIDE = "grid-cols-[var(--kt-nav-width)_minmax(0,1fr)]";
 const SHELL_NARROW = "grid-rows-[auto_minmax(0,1fr)_auto]";
 const MAIN = "flex min-h-0 min-w-0 flex-col overflow-y-auto bg-canvas";
-const MAIN_WIDE = "kt-scroll-rounded my-2 mr-2 rounded-panel border border-border";
+const MAIN_WIDE = "border-l border-border";
 
 /** The pages under Settings: your profile and the account's own settings, each at the address it had before. */
 const SETTINGS_PAGES: ReadonlySet<ComputePage> = new Set([
@@ -578,7 +578,7 @@ export function ComputeConsole({
 		// biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, so the keyboard takes the same path.
 		<div className={`${SHELL} ${narrow ? SHELL_NARROW : SHELL_WIDE}`} onClick={onClick}>
 			{narrow ? (
-				<header className="kt-console-top flex h-(--kt-topbar-height) min-w-0 items-center gap-2 border-b border-border bg-panel px-gutter-narrow">
+				<header className="kt-console-top flex h-(--kt-topbar-height) min-w-0 items-center gap-2 border-b border-border bg-canvas px-gutter-narrow">
 					<KantelMark className="h-(--kt-brand-sm)" title="Kantel" />
 					<div className="flex min-w-0 flex-1 items-center gap-2">
 						{inAdmin ? (
@@ -1205,7 +1205,7 @@ function ConsoleLoading({ narrow, title }: { narrow: boolean; title: string | un
 			role="status"
 			aria-label="Opening the console"
 		>
-			<div className="flex min-h-control-md items-center justify-between gap-4 border-b border-border pb-3">
+			<div className="flex min-h-(--kt-page-header-height) items-center justify-between gap-4 border-b border-border pb-3">
 				{title === undefined ? (
 					<span className={`${skeletonClass} h-(--kt-text-heading) w-32`} />
 				) : (
@@ -1295,7 +1295,7 @@ function ConsoleUnavailable({
 			{/* Centred in the open page, a little above the middle, as one composed stop; its heading at the size a whole-page
 			    state uses (as first run's), a step under the page's title. */}
 			<div className="flex flex-1 flex-col items-center justify-center gap-4 pt-8 pb-24 text-center" role="alert">
-				<span className="grid size-14 place-items-center rounded-full bg-status-error-soft text-status-error">
+				<span className="grid size-14 place-items-center rounded-mark bg-status-error-soft text-status-error">
 					<AlertIcon size="lg" />
 				</span>
 				<div className="flex max-w-card flex-col gap-2">

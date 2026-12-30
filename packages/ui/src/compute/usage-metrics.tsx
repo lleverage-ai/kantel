@@ -174,7 +174,7 @@ function Readings({
 					at === undefined || series === undefined || share === undefined ? undefined : detailOf(key, at, series);
 				return (
 					<span key={key} className="contents">
-						<span className={`inline-block size-dot -translate-y-px rounded-full ${dot}`} aria-hidden="true" />
+						<span className={`inline-block size-dot -translate-y-px rounded-mark ${dot}`} aria-hidden="true" />
 						<span className="text-muted">{label}</span>
 						<span className={share === undefined ? "text-faint" : "text-fg"}>
 							{share === undefined ? "Not measured" : percentText(share)}
@@ -450,7 +450,7 @@ export function MetricsChart({
 	const hoverX = hover === undefined ? undefined : xOf(hover.at);
 	return (
 		<div className="kt-metrics-chart grid min-w-0 grid-cols-[auto_1fr] gap-x-2 gap-y-1.5">
-			<div className="relative w-9 text-right text-2xs text-faint tabular-nums" aria-hidden="true">
+			<div className="relative w-9 text-right text-xs text-faint tabular-nums" aria-hidden="true">
 				{GRID.map((share) => (
 					<span key={share} className="absolute right-0 -translate-y-1/2" style={{ top: `${(1 - share) * 100}%` }}>
 						{share * 100}%
@@ -515,7 +515,7 @@ export function MetricsChart({
 							return share === undefined ? null : (
 								<span
 									key={key}
-									className={`pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-raised ${dot}`}
+									className={`pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-mark border border-raised ${dot}`}
 									style={{ left: `${hoverX}%`, top: `${(1 - share) * 100}%` }}
 									aria-hidden="true"
 								/>
@@ -536,7 +536,7 @@ export function MetricsChart({
 				)}
 			</div>
 			<span />
-			<div className="relative h-4 text-2xs text-faint tabular-nums" aria-hidden="true">
+			<div className="relative h-4 text-xs text-faint tabular-nums" aria-hidden="true">
 				{ticks.map((at) => (
 					<span key={at} className="absolute top-0 -translate-x-1/2 whitespace-nowrap" style={{ left: `${xOf(at)}%` }}>
 						{tickText(range, at)}
@@ -643,7 +643,7 @@ function Stat({
 		<div className="kt-metrics-stat flex min-w-0 flex-col gap-1 border-border not-first:border-l not-first:pl-4 max-sm:nth-3:border-l-0 max-sm:nth-3:pl-0">
 			<span className="flex items-center gap-1.5 text-sm text-muted">
 				<span
-					className={`inline-block size-dot rounded-full ${missing === undefined ? metric.dot : "bg-status-idle"}`}
+					className={`inline-block size-dot rounded-mark ${missing === undefined ? metric.dot : "bg-status-idle"}`}
 					aria-hidden="true"
 				/>
 				{metric.label}
@@ -744,7 +744,7 @@ function Legend({
 					return (
 						<Tooltip key={key} content={`${label} isn't measured on this sandbox's host yet.`}>
 							<span className="inline-flex items-center gap-1.5 px-1.5 text-sm text-disabled">
-								<span className="inline-block size-dot rounded-full bg-status-idle" aria-hidden="true" />
+								<span className="inline-block size-dot rounded-mark bg-status-idle" aria-hidden="true" />
 								{label}
 							</span>
 						</Tooltip>
@@ -758,7 +758,7 @@ function Legend({
 						className={`kt-focusable inline-flex h-control-xs cursor-pointer items-center gap-1.5 rounded-control border-0 bg-transparent px-1.5 text-sm hover:bg-hover ${on ? "text-fg" : "text-faint line-through"}`}
 						onClick={() => onToggle(key)}
 					>
-						<span className={`inline-block size-dot rounded-full ${on ? dot : "bg-status-idle"}`} aria-hidden="true" />
+						<span className={`inline-block size-dot rounded-mark ${on ? dot : "bg-status-idle"}`} aria-hidden="true" />
 						{label}
 					</button>
 				);
@@ -775,7 +775,7 @@ const mbText = (bytes: number): string => {
 
 /** The busiest processes: the command line, truncated with the whole of it on hover, its CPU and its memory. */
 export function ProcessTable({ processes }: { processes: readonly SandboxProcess[] }) {
-	const head = "h-control-sm border-b border-border px-0 py-0 text-sm font-medium whitespace-nowrap text-muted";
+	const head = "h-control-sm border-b border-border px-0 py-0 label-caps whitespace-nowrap text-muted";
 	const cell = "border-b border-border py-2 align-middle whitespace-nowrap";
 	return (
 		<table className="kt-processes w-full table-fixed border-collapse text-left text-sm">

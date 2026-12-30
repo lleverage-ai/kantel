@@ -24,9 +24,9 @@ function withClass(base: string, className: string | undefined): string {
 	return className ? `${base} ${className}` : base;
 }
 
-/** The frame: a column that fills its cell, on the panel colour, a hairline on its right. */
+/** The frame: a column that fills its cell, on the page's own colour, a hairline on its right. */
 const sidebarFrame =
-	"kt-sidebar group/sidebar flex h-full min-h-0 min-w-0 flex-col border-r border-border bg-panel text-fg";
+	"kt-sidebar group/sidebar flex h-full min-h-0 min-w-0 flex-col border-r border-border bg-canvas text-fg";
 
 /**
  * The head: the brand and the toggle, the brand on the rows' inset (step 1.5 plus 2.5). On the rail only the toggle
@@ -59,7 +59,7 @@ const item = `kt-sidebar-item kt-focusable flex min-h-control-md min-w-0 items-c
  * icon); a selected row isn't one, and puts its icon in full-strength text, so the two never compete for the icon.
  */
 const itemState = {
-	selected: "kt-sidebar-item-selected bg-selected font-medium text-fg [&>.kt-sidebar-item-icon]:text-fg",
+	selected: "kt-sidebar-item-selected bg-selected text-fg [&>.kt-sidebar-item-icon]:text-fg",
 	idle: "group/item text-muted hover:bg-hover hover:text-fg",
 };
 
@@ -79,7 +79,7 @@ const projectMark =
 
 /** The guide line runs down from the chevron's centre, so it's plain which project the sessions belong to. */
 const projectChildren =
-	"kt-sidebar-project-children mt-1 mr-0 mb-2 ml-[calc(var(--kt-step-1)_+_var(--kt-control-xs)*0.5)] flex min-w-0 flex-col gap-2 border-l border-border-strong pl-1.5";
+	"kt-sidebar-project-children mt-1 mr-0 mb-2 ml-[calc(var(--kt-step-1)_+_var(--kt-control-xs)*0.5)] flex min-w-0 flex-col gap-2 border-l border-border pl-1.5";
 
 export type SidebarProps = Omit<ComponentProps<"div">, "children"> & {
 	/** A rail of icons, `--kt-rail-width` wide, instead of the full sidebar. */
@@ -159,10 +159,9 @@ export type SidebarSectionProps = {
 export function SidebarSection({ label, heading = true, children }: SidebarSectionProps) {
 	return (
 		<nav className="kt-sidebar-section" aria-label={label}>
-			{/* Small and muted, like the session list's group headings: a shelf label, not a banner. Read, not shown, on
-			    the rail. */}
+			{/* Small mono capitals: a shelf label, not a banner. Read, not shown, on the rail. */}
 			{heading ? (
-				<h2 className="kt-sidebar-heading mx-0 mt-0 mb-1 px-2.5 py-0 text-sm font-medium leading-tight text-faint group-data-collapsed/sidebar:sr-only">
+				<h2 className="kt-sidebar-heading mx-0 mt-0 mb-1 px-2.5 py-0 label-caps leading-tight text-muted group-data-collapsed/sidebar:sr-only">
 					{label}
 				</h2>
 			) : null}
@@ -286,7 +285,7 @@ export function SidebarProject({
 					</button>
 				)}
 				<a
-					className={`${projectMain} ${current ? "font-medium text-fg" : "text-muted group-hover/project:text-fg"}`}
+					className={`${projectMain} ${current ? "text-fg" : "text-muted group-hover/project:text-fg"}`}
 					href={href}
 					aria-current={selected ? "page" : undefined}
 					title={collapsed ? name : undefined}
