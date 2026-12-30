@@ -2,6 +2,9 @@
 // a point it already has. The pages read through the `UsageRead`s this returns (`SandboxesSource.usageSeries`,
 // `HostsSource.usage`); the sample data and the stories have their own (`@kantel/ui`'s usage-stub.ts).
 //
+// Every graph's read goes in one call with the others' (gathered-usage.ts): `listSandboxUsage` and `listHostUsage`. A
+// gateway from before those has each read alone, by the routes below.
+//
 // - A sandbox: `getSandboxUsage`'s `series`, with `memLimitBytes` and `diskTotalBytes` beside it: CPU and memory, and a
 //   microVM's disk and IO pressure where its host and guest send them. Its `points` (5-minute means from `since`)
 //   aren't wanted here, so the coarsest interval keeps that part of the answer small.
@@ -14,19 +17,17 @@
 // An older gateway without these answers an error, which the graphs show as a stale or empty line; a host that doesn't
 // send readings yet answers no points.
 
-import type { HostUsage, KantelClient, SandboxUsage } from "@kantel/api/sdk";
-import type { SandboxesSource, UsageRange, UsageSeries } from "@kantel/ui";
-
-/** Reads a sandbox's or host's points newer than `since`. */
-type UsageRead = NonNullable<SandboxesSource["usageSeries"]>;
+import type { HostUsage, KantelClient, SandboxReadings, SandboxUsage } from "@kantel/api/sdk";
+import type { SandboxesSource, UsageRange, UsageRead, UsageSeries } from "@kantel/ui";
+import { gatheredUsage, type UsageReadMany } from "./gathered-usage.ts";
 
 export interface LiveUsageReads {
 	/** A sandbox's CPU and memory. */
 	readonly sandbox: UsageRead;
 	/** A deployment host's CPU, memory and disk, for a super-admin. */
 	readonly host: UsageRead;
-	/** An account's own host's. */
-	readonly ownHost: (accountId: string) => UsageRead;
+	/** An account's own host's, by its ID alone; the route checks the caller may see it. */
+	readonly ownHost: UsageRead;
 	/** A sandbox's over the last hour, day or week, for its metrics dialog. */
 	readonly history: NonNullable<SandboxesSource["usageHistory"]>;
 }
@@ -42,9 +43,14 @@ const RANGES: { readonly [range in UsageRange]: { readonly spanMs: number; reado
 const COARSEST_SECONDS = 86_400;
 
 export function liveUsage(api: KantelClient): LiveUsageReads {
+	const manyHosts: UsageReadMany = async (since) =>
+		new Map((await api.listHostUsage({ since })).items.map((usage) => [usage.hostId, hostSeries(usage)]));
 	return {
-		sandbox: async (id, since) =>
-			sandboxSeries(await api.getSandboxUsage(id, { since, intervalSeconds: COARSEST_SECONDS })),
+		sandbox: gatheredUsage(
+			async (since) =>
+				new Map((await api.listSandboxUsage({ since })).items.map((usage) => [usage.sandboxId, sandboxSeries(usage)])),
+			async (id, since) => sandboxSeries(await api.getSandboxUsage(id, { since, intervalSeconds: COARSEST_SECONDS })),
+		),
 		history: async (id, range) => {
 			const { spanMs, intervalSeconds } = RANGES[range];
 			const now = Date.now();
@@ -54,14 +60,13 @@ export function liveUsage(api: KantelClient): LiveUsageReads {
 			}
 			return sandboxMeans(await api.getSandboxUsage(id, { since, intervalSeconds }), now);
 		},
-		host: async (id, since) => hostSeries(await api.getHostUsage(id, { since })),
-		// An account's own host is read by its ID alone; the route checks the caller may see it.
-		ownHost: () => async (id, since) => hostSeries(await api.getAccountHostUsage(id, { since })),
+		host: gatheredUsage(manyHosts, async (id, since) => hostSeries(await api.getHostUsage(id, { since }))),
+		ownHost: gatheredUsage(manyHosts, async (id, since) => hostSeries(await api.getAccountHostUsage(id, { since }))),
 	};
 }
 
 /** A sandbox's readings as they came, as the graphs take them. */
-export function sandboxSeries(usage: SandboxUsage): UsageSeries {
+export function sandboxSeries(usage: SandboxReadings): UsageSeries {
 	return {
 		intervalMs: usage.series.intervalMs,
 		...(usage.memLimitBytes ? { memLimitBytes: usage.memLimitBytes } : {}),

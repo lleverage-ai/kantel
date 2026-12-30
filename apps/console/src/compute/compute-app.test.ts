@@ -40,9 +40,6 @@ function stubSource(tag: string): ComputeSource {
 	} as unknown as ComputeSource;
 }
 
-const apiErrorOf = (error: unknown) =>
-	error instanceof KantelApiError ? { status: error.status, message: error.message } : undefined;
-
 afterEach(() => {
 	vi.useRealTimers();
 });
@@ -58,7 +55,7 @@ describe("resolveComputeSource", () => {
 				signedInAs: { name: "Ada Lovelace", email: "ada@kantel.test" },
 				api: { headers: () => ({ authorization: "Bearer tok" }) },
 			},
-			{ connect: async () => live, loadFixtures, apiErrorOf },
+			{ connect: async () => live, loadFixtures },
 		);
 
 		expect(result.kind).toBe("ready");
@@ -87,7 +84,6 @@ describe("resolveComputeSource", () => {
 						throw new KantelApiError(status, "internal", `Upstream error ${status}`);
 					},
 					loadFixtures,
-					apiErrorOf,
 				},
 			);
 			expect(result).toEqual({ kind: "failed", message: `Upstream error ${status}` });
@@ -108,7 +104,6 @@ describe("resolveComputeSource", () => {
 					throw new TypeError("Failed to fetch");
 				},
 				loadFixtures,
-				apiErrorOf,
 			},
 		);
 
@@ -130,7 +125,6 @@ describe("resolveComputeSource", () => {
 					throw new KantelApiError(401, "unauthenticated", "Session expired");
 				},
 				loadFixtures,
-				apiErrorOf,
 			},
 		);
 
@@ -152,7 +146,6 @@ describe("resolveComputeSource", () => {
 					throw new KantelApiError(403, "forbidden", "Compute is not enabled for your account");
 				},
 				loadFixtures,
-				apiErrorOf,
 			},
 		);
 
@@ -174,7 +167,6 @@ describe("resolveComputeSource", () => {
 					throw new KantelApiError(404, "not_found", "No such route");
 				},
 				loadFixtures,
-				apiErrorOf,
 			},
 		);
 
@@ -196,7 +188,7 @@ describe("resolveComputeSource", () => {
 			{ hosting: "self-hosted" as const, search: "?data=sample", api: { headers: () => ({}) } },
 			{ hosting: "self-hosted" as const, search: "?data=empty", api: { headers: () => ({}) } },
 		]) {
-			const result = await resolveComputeSource(options, { connect, loadFixtures, apiErrorOf });
+			const result = await resolveComputeSource(options, { connect, loadFixtures });
 			expect(result.kind).toBe("ready");
 			if (result.kind === "ready") expect(result.sample).toBe(true);
 		}

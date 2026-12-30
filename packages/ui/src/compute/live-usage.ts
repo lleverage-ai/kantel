@@ -83,34 +83,48 @@ export function mergeSeries(current: UsageSeries | undefined, next: UsageSeries,
 export const seriesOf = (live: LiveUsage): UsageSeries | undefined =>
 	live.status === "ready" || live.status === "error" ? live.series : undefined;
 
+/**
+ * How long until the next read, at `now` on the page's own clock: every graph on it reads at the same moments, so a
+ * source can answer them all with one call. The clock starts as the page loads, so tabs don't all read together.
+ */
+export const untilNextRead = (pollMs: number, now = performance.now()): number => pollMs - (now % pollMs);
+
 const hidden = (): boolean => typeof document !== "undefined" && document.visibilityState === "hidden";
 
 /**
  * `id`'s usage, read through `read` now and then every `pollMs` while the page is visible: the first read asks for the
- * last `keepMs`, each one after for what's newer than the newest point. A hidden tab reads nothing; it reads at once
- * when it's shown again. `read` undefined (no live source, or nothing running) is `off`.
+ * last `keepMs`, each one after for what's newer than the newest point. A hidden tab reads nothing, nor does a graph
+ * scrolled out of view (`shown` false), which keeps what it has; each reads at once when it's shown again. `read`
+ * undefined (no live source, or nothing running) is `off`.
  */
 export function useLiveUsage(
 	read: UsageRead | undefined,
 	id: string,
-	{ pollMs = USAGE_POLL_MS, keepMs = USAGE_KEEP_MS }: { pollMs?: number; keepMs?: number } = {},
+	{
+		pollMs = USAGE_POLL_MS,
+		keepMs = USAGE_KEEP_MS,
+		shown = true,
+	}: { pollMs?: number; keepMs?: number; shown?: boolean } = {},
 ): LiveUsage {
 	const [state, setState] = useState<LiveUsage>(read === undefined ? { status: "off" } : { status: "loading" });
 	// The latest `read`, so a source rebuilt on every render doesn't start the loop again.
 	const reader = useRef(read);
 	reader.current = read;
 	const on = read !== undefined;
+	// What it has of which ID, kept while it's out of view.
+	const kept = useRef<{ readonly id: string; readonly series: UsageSeries }>(undefined);
 
 	useEffect(() => {
 		if (!on) {
 			setState({ status: "off" });
 			return;
 		}
-		setState({ status: "loading" });
+		if (!shown) return;
 		let stopped = false;
 		let busy = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		let series: UsageSeries | undefined;
+		let series = kept.current?.id === id ? kept.current.series : undefined;
+		setState(series === undefined ? { status: "loading" } : { status: "ready", series });
 
 		const tick = async () => {
 			timer = undefined;
@@ -122,6 +136,7 @@ export function useLiveUsage(
 				const next = await current(id, since);
 				if (stopped) return;
 				series = mergeSeries(series, next, keepMs);
+				kept.current = { id, series };
 				setState({ status: "ready", series });
 			} catch (error) {
 				if (stopped) return;
@@ -129,7 +144,7 @@ export function useLiveUsage(
 			} finally {
 				busy = false;
 			}
-			if (!stopped && !hidden()) timer = setTimeout(() => void tick(), pollMs);
+			if (!stopped && !hidden()) timer = setTimeout(() => void tick(), untilNextRead(pollMs));
 		};
 		const onVisibility = () => {
 			if (hidden()) {
@@ -145,7 +160,7 @@ export function useLiveUsage(
 			if (timer !== undefined) clearTimeout(timer);
 			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [on, id, pollMs, keepMs]);
+	}, [on, id, pollMs, keepMs, shown]);
 
 	return state;
 }

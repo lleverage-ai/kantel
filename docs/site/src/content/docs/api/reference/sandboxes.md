@@ -371,6 +371,24 @@ CPU, memory, running time and cost per interval, and in `series` its readings as
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found. Each is an [ErrorBody](/api/reference/types/#errorbody).
 
+## Get several sandboxes' readings
+
+`GET /v1/sandbox-usage` (SDK method `listSandboxUsage`)
+
+The `series` of `getSandboxUsage` for each sandbox named, in one call: for live graphs of a list. One the caller may not see, or that is gone, is left out. A key needs `sandboxes:read`.
+
+**Query parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `since` | Record&lt;string, integer&gt; | yes | Each sandbox to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100. |
+
+**Answers**
+
+- `200`: [SandboxReadingsList](/api/reference/types/#sandboxreadingslist) (`application/json`). Their readings.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
 ## List a sandbox's busiest processes
 
 `GET /v1/sandboxes/{sandboxId}/processes` (SDK method `listSandboxProcesses`)

@@ -74,8 +74,11 @@ describe("sticky disks", () => {
 		const next = await tom.commitStickyDisk(second.id, disk.id);
 		expect(next.parent).toBe(version.id);
 		expect((await tom.getStickyDisk("ci-cache")).versions?.map((item) => item.id)).toEqual([next.id, version.id]);
+		// The list says as much of each disk as a read of it, so a page needs no read of each.
+		const empty = await tom.createStickyDisk({ name: "empty", sizeGb: 1 });
+		expect((await tom.listStickyDisks()).items).toEqual([await tom.getStickyDisk("ci-cache"), empty]);
 		await tom.deleteStickyDisk("ci-cache");
-		expect((await tom.listStickyDisks()).items).toEqual([]);
+		expect((await tom.listStickyDisks()).items).toEqual([empty]);
 	});
 
 	it("ends a create in error, said so, when its disk can't be read for its boot", async () => {

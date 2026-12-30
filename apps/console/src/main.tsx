@@ -13,7 +13,6 @@ import {
 	type SignInScreenProps,
 	Spinner,
 	themeController,
-	trackDemandedLoad,
 	trackSpeculativeLoad,
 } from "@kantel/ui";
 import { type ComponentType, StrictMode, useCallback, useEffect, useRef, useState } from "react";
@@ -58,7 +57,7 @@ function SignInScreenLoader(props: SignInScreenProps) {
 		}
 		let live = true;
 		setError(undefined);
-		void trackDemandedLoad(import("@kantel/ui/sign-in")).then(
+		void import("@kantel/ui/sign-in").then(
 			(mod) => {
 				cachedSignInScreen = mod.SignInScreen;
 				if (live) setScreen(() => mod.SignInScreen);

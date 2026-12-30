@@ -1718,6 +1718,13 @@ export interface HostMeshPeer {
 	readonly rttMs?: number;
 }
 
+export interface HostReadingsQuery {
+	/** Each host to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100. */
+	readonly since: {
+		readonly [key: string]: number;
+	};
+}
+
 export interface HostReleaseCheck {
 	/** True when this call read Kantel's latest release again. False when another check was made in the last 30 seconds, whose answer stands: nothing more was read. */
 	readonly checked: boolean;
@@ -1747,6 +1754,10 @@ export interface HostUsage {
 	readonly diskTotalBytes: number;
 	/** Oldest first, at most the last hour; with `since`, only those after it. Empty for a host that doesn't send its readings yet (an older kantel-host). */
 	readonly points: readonly HostUsagePoint[];
+}
+
+export interface HostUsageList {
+	readonly items: readonly HostUsage[];
 }
 
 export interface HostUsagePoint {
@@ -2563,6 +2574,27 @@ export interface SandboxProtectedVariable {
 	readonly environmentId?: string;
 }
 
+export interface SandboxReadings {
+	readonly sandboxId: string;
+	/** As `SandboxUsage`'s. */
+	readonly memLimitBytes?: number;
+	/** As `SandboxUsage`'s. */
+	readonly diskTotalBytes?: number;
+	/** The sandbox's readings as they came, for a live graph: poll with `since` set to the last point's `at` for only the newer ones. */
+	readonly series: SandboxUsageSeries;
+}
+
+export interface SandboxReadingsList {
+	readonly items: readonly SandboxReadings[];
+}
+
+export interface SandboxReadingsQuery {
+	/** Each sandbox to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100. */
+	readonly since: {
+		readonly [key: string]: number;
+	};
+}
+
 export interface SandboxResources {
 	readonly vcpus: number;
 	readonly memoryMb: number;
@@ -2977,7 +3009,7 @@ export interface StickyDisk {
 	readonly sizeGb: number;
 	/** The newest committed version; absent until one is. */
 	readonly head?: string;
-	/** The newest 20, newest first, on a get. */
+	/** The newest 20, newest first; an older gateway has them only on a get. */
 	readonly versions?: readonly StickyDiskVersion[];
 	/** The pool it belongs to (`Pool`): the one its create named, else the pool of the first sandbox it was attached to. It is attached only to sandboxes in that pool. Absent until then. */
 	readonly poolId?: string;
@@ -3947,6 +3979,8 @@ export interface KantelClient {
 	deleteSandbox(sandboxId: string, options?: CallOptions): Promise<Sandbox>;
 	/** Get a sandbox's usage. CPU, memory, running time and cost per interval, and in `series` its readings as they came (every 5 seconds over the last hour from a current host). Poll with `since` set to the last series point's `at` for only the newer points. A key needs `sandboxes:read`. `GET /sandboxes/{sandboxId}/usage` */
 	getSandboxUsage(sandboxId: string, query?: UsageQuery, options?: CallOptions): Promise<SandboxUsage>;
+	/** Get several sandboxes' readings. The `series` of `getSandboxUsage` for each sandbox named, in one call: for live graphs of a list. One the caller may not see, or that is gone, is left out. A key needs `sandboxes:read`. `GET /sandbox-usage` */
+	listSandboxUsage(query: SandboxReadingsQuery, options?: CallOptions): Promise<SandboxReadingsList>;
 	/** List a sandbox's busiest processes. A running microVM's busiest processes, as `top` would list them: each one's CPU over a short sample (about half a second, read when asked) and resident memory, by CPU, then memory. Read from the sandbox's guest agent and kept nowhere. A sandbox that isn't running is `conflict`. An isolate, which shares its runtime with the account's other isolates, is `not_supported`, as is a sandbox whose host or guest agent is from before they could be listed. Command lines are what the sandbox runs, arguments and all, so this needs the scope that running `ps` would. A key needs `exec`. `GET /sandboxes/{sandboxId}/processes` */
 	listSandboxProcesses(
 		sandboxId: string,
@@ -4247,6 +4281,8 @@ export interface KantelClient {
 	getAccountHost(hostId: string, options?: CallOptions): Promise<Host>;
 	/** Get one of an account's hosts' usage. Its CPU, memory and disk as it reported them, every 5 seconds over the last hour. Poll with `since` set to the last point's `at` for only the newer points. A key needs `account:read`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`). `GET /hosts/{hostId}/usage` */
 	getAccountHostUsage(hostId: string, query?: HostUsageQuery, options?: CallOptions): Promise<HostUsage>;
+	/** Get several hosts' usage. `getAccountHostUsage` for each host named, in one call; for a super-admin (scope `hosts:admin`), any host. One the caller may not see is left out. A key needs `account:read`. `GET /host-usage` */
+	listHostUsage(query: HostReadingsQuery, options?: CallOptions): Promise<HostUsageList>;
 	/** Change one of an account's hosts. Renames it, replaces its labels, drains it, moves it to another pool (a drained host with no sandboxes), or sets its limit on each account's saved snapshots. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`). `PATCH /hosts/{hostId}` */
 	updateAccountHost(hostId: string, body?: UpdateHostBody, options?: CallOptions): Promise<Host>;
 	/** Update the agent of one of an account's hosts. Asks the host to update its host agent to `latestVersion`, which it does when `updateAvailable` says so: it fetches that release's `kantel-host`, checks it against the release's `SHA256SUMS` and restarts into it. Its sandboxes keep running, but connections to them through Kantel (SSH, terminals, ports) drop for the few seconds it takes to connect again. Answers once the host has the new binary, with `updating` set until it connects on it. `conflict` when it's revoked or already up to date, `unavailable` when it isn't connected or the latest release can't be read, and `not_supported` when the host refuses. A key needs `account:admin`. Experimental: `not_supported` unless the deployment has turned account hosts on (`KANTEL_ACCOUNT_HOSTS`). `POST /hosts/{hostId}/update` */
@@ -4414,6 +4450,8 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			),
 		getSandboxUsage: (sandboxId, query, callOptions) =>
 			send(options, { method: "GET", path: `/sandboxes/${encodeURIComponent(sandboxId)}/usage`, query }, callOptions),
+		listSandboxUsage: (query, callOptions) =>
+			send(options, { method: "GET", path: "/sandbox-usage", query }, callOptions),
 		listSandboxProcesses: (sandboxId, query, callOptions) =>
 			send(
 				options,
@@ -4828,6 +4866,7 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			send(options, { method: "GET", path: `/hosts/${encodeURIComponent(hostId)}` }, callOptions),
 		getAccountHostUsage: (hostId, query, callOptions) =>
 			send(options, { method: "GET", path: `/hosts/${encodeURIComponent(hostId)}/usage`, query }, callOptions),
+		listHostUsage: (query, callOptions) => send(options, { method: "GET", path: "/host-usage", query }, callOptions),
 		updateAccountHost: (hostId, body = {}, callOptions) =>
 			send(options, { method: "PATCH", path: `/hosts/${encodeURIComponent(hostId)}`, body }, callOptions),
 		updateAccountHostAgent: (hostId, callOptions) =>

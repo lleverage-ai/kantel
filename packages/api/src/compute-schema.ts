@@ -1912,6 +1912,35 @@ export const SandboxUsage = Type.Object(
 	{ title: "SandboxUsage" },
 );
 
+/** At most this many sandboxes or hosts in one read of their usage: more than a screen shows. */
+export const MAX_USAGE_READ = 100;
+
+const usageSince = (what: string) =>
+	Type.Record(Type.String(), Type.Integer(), {
+		minProperties: 1,
+		maxProperties: MAX_USAGE_READ,
+		description:
+			`Each ${what} to read, by ID, with the time (epoch milliseconds) its points are wanted after: ` +
+			`\`since.<id>=<time>\`. At most ${MAX_USAGE_READ}.`,
+	});
+
+export const SandboxReadingsQuery = Type.Object({ since: usageSince("sandbox") }, { title: "SandboxReadingsQuery" });
+
+export const SandboxReadings = Type.Object(
+	{
+		sandboxId: Type.String(),
+		memLimitBytes: Type.Optional(Type.Integer({ minimum: 0, description: "As `SandboxUsage`'s." })),
+		diskTotalBytes: Type.Optional(Type.Integer({ minimum: 0, description: "As `SandboxUsage`'s." })),
+		series: SandboxUsageSeries,
+	},
+	{ title: "SandboxReadings" },
+);
+
+export const SandboxReadingsList = Type.Object(
+	{ items: Type.Array(SandboxReadings) },
+	{ title: "SandboxReadingsList" },
+);
+
 export const SandboxProcess = Type.Object(
 	{
 		pid: Type.Integer({ minimum: 1 }),
@@ -4539,6 +4568,10 @@ export const HostUsageQuery = Type.Object(
 	{ title: "HostUsageQuery" },
 );
 
+export const HostReadingsQuery = Type.Object({ since: usageSince("host") }, { title: "HostReadingsQuery" });
+
+export const HostUsageList = Type.Object({ items: Type.Array(HostUsage) }, { title: "HostUsageList" });
+
 export const UpdateHostBody = Type.Object(
 	{
 		name: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
@@ -5393,6 +5426,7 @@ export type HostMemory = Static<typeof HostMemory>;
 export type HostUsage = Static<typeof HostUsage>;
 export type HostUsagePoint = Static<typeof HostUsagePoint>;
 export type SandboxUsage = Static<typeof SandboxUsage>;
+export type SandboxReadings = Static<typeof SandboxReadings>;
 export type SandboxProcess = Static<typeof SandboxProcess>;
 export type SandboxProcessList = Static<typeof SandboxProcessList>;
 export type SandboxProcessesQuery = Static<typeof SandboxProcessesQuery>;
@@ -5685,7 +5719,11 @@ export const StickyDisk = Type.Object(
 		description: Type.Optional(Type.String()),
 		sizeGb: Type.Integer({ description: "Each copy's size: what a sandbox can fill." }),
 		head: Type.Optional(Type.String({ description: "The newest committed version; absent until one is." })),
-		versions: Type.Optional(Type.Array(StickyDiskVersion, { description: "The newest 20, newest first, on a get." })),
+		versions: Type.Optional(
+			Type.Array(StickyDiskVersion, {
+				description: "The newest 20, newest first; an older gateway has them only on a get.",
+			}),
+		),
 		poolId: Type.Optional(
 			Type.String({
 				description:

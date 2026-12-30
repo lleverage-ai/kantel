@@ -36,6 +36,7 @@ import {
 	type HostingMode,
 	idleStopText,
 	imageLacks,
+	movingPollMs,
 	SANDBOX_KIND_LABELS,
 	SANDBOX_VIEWS,
 	type Sandbox,
@@ -212,7 +213,7 @@ export function SandboxPage({
 	newLikeHref,
 	navigate,
 	now: fixedNow,
-	pollMs = 1000,
+	pollMs = movingPollMs(source),
 	narrow = false,
 	menuOpen = false,
 	filesAt,
@@ -256,7 +257,7 @@ export function SandboxPage({
 		return () => clearTimeout(timer);
 	}, [moving, running, away, pollMs, fixedNow, reload, state]);
 	// And at once when it changes elsewhere: the CLI, the API, its auto-stop, its host going or coming back.
-	useFollowSandboxes(source, sandbox?.accountId, reload, { id: sandboxId, onDeleted: () => setDeleted(true) });
+	useFollowSandboxes(source, sandbox?.accountId, () => reload(), { id: sandboxId, onDeleted: () => setDeleted(true) });
 
 	// No way in to one whose guest agent doesn't answer, or whose host isn't connected: its SSH, screens and ports would
 	// be refused.
@@ -312,7 +313,9 @@ export function SandboxPage({
 			snapshots.history(sandboxId).catch(() => undefined),
 			egress?.get(sandboxId).catch(() => undefined),
 		]);
-		return { snapshots: history?.length, egress: log?.entries.length };
+		const snapshotsText =
+			history === undefined ? undefined : `${history.items.length}${history.more === undefined ? "" : "+"}`;
+		return { snapshots: snapshotsText, egress: log?.entries.length.toString() };
 	}, [snapshots, egress, sandboxId]);
 	// A stop or a save adds a snapshot to count.
 	useReloadOn(sandbox?.snapshot?.id, counts.reload);
@@ -519,11 +522,11 @@ export function SandboxPage({
 	const stops = stopsInText(sandbox, now);
 	const idle = idleStopText(sandbox, now);
 	const stoppedBy = stoppedByText(sandbox);
-	const tabCount = (tab: SandboxTab): number | undefined => {
+	const tabCount = (tab: SandboxTab): string | undefined => {
 		if (counts.state.status !== "ready") return undefined;
 		const count =
 			tab === "egress" ? counts.state.value.egress : tab === "snapshots" ? counts.state.value.snapshots : undefined;
-		return count === 0 ? undefined : count;
+		return count === "0" ? undefined : count;
 	};
 	const labels: Readonly<Record<SandboxTab, string>> = {
 		overview: "Overview",
@@ -871,10 +874,10 @@ function Overview({
 		return (
 			<div className="flex min-w-0 flex-col gap-8">
 				{windows || hint === undefined ? null : <p className="m-0 text-sm text-muted">{hint}</p>}
-				{/* How it's doing first, on a phone, where the side column would otherwise come after the way in. */}
-				{usage}
+				{/* The way in first, as on a wide screen, then how it's doing. */}
 				{ssh}
 				{portsSection}
+				{usage}
 				{envSection}
 				{image}
 				{details}

@@ -11,6 +11,7 @@ import { keepingFocus } from "../primitives/focus.ts";
 import { ChevronDownIcon } from "../primitives/icons.tsx";
 import { CloseIcon, FilterIcon } from "../primitives/lucide.tsx";
 import { Menu } from "../primitives/menu.tsx";
+import { useShortcutsOn } from "../primitives/shortcuts.ts";
 import { Kbd } from "../primitives/spinner.tsx";
 import type { Sandbox } from "./compute-model.ts";
 import {
@@ -252,6 +253,7 @@ export function SandboxToolbar({
 	onChange: (filters: SandboxFilters) => void;
 }) {
 	const [choosing, setChoosing] = useState(false);
+	const shortcutsOn = useShortcutsOn();
 	for (const box of sandboxes)
 		if (box.hostId !== undefined && box.hostName !== undefined) hostNames.set(box.hostId, box.hostName);
 	const offered = filtersOffered(sandboxes, filters, { viewerId, poolNames, hostNames, now });
@@ -266,11 +268,11 @@ export function SandboxToolbar({
 				hideLabel
 				type="search"
 				placeholder={narrow ? "Search" : "Search name, address or ID"}
-				aria-keyshortcuts="/"
+				{...(shortcutsOn ? { "aria-keyshortcuts": "/" } : {})}
 				value={filters.search}
 				onChange={(event) => onChange({ ...filters, search: event.currentTarget.value })}
 			/>
-			{filters.search !== "" ? null : (
+			{filters.search !== "" || !shortcutsOn ? null : (
 				<span
 					className="pointer-events-none absolute inset-y-0 right-2 flex items-center pointer-coarse:hidden"
 					aria-hidden="true"

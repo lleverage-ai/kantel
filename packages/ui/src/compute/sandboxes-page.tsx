@@ -50,18 +50,14 @@ import {
 import { useLoad } from "../primitives/load.ts";
 import { CloseIcon, DesktopIcon, EllipsisIcon, PlayIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
+import { useOnScreen } from "../primitives/on-screen.ts";
 import { OrderedSelectField } from "../primitives/ordered-select.tsx";
 import { useShortcuts } from "../primitives/shortcuts.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
-import {
-	isChunkLoadError,
-	reloadForNewBuild,
-	trackDemandedLoad,
-	trackSpeculativeLoad,
-} from "../primitives/stale-build.ts";
+import { isChunkLoadError, reloadForNewBuild, trackSpeculativeLoad } from "../primitives/stale-build.ts";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
@@ -83,6 +79,7 @@ import {
 	memoryRangeFor,
 	memoryText,
 	microvmsAvailable,
+	movingPollMs,
 	onGrid,
 	type Pool,
 	presetOf,
@@ -190,7 +187,7 @@ function MetricsDialogHost({
 		}
 		let live = true;
 		setError(undefined);
-		void trackDemandedLoad(fetchMetricsDialog()).then(
+		void fetchMetricsDialog().then(
 			(loaded) => {
 				if (live) setDialogComponent(() => loaded);
 			},
@@ -263,7 +260,7 @@ export interface SandboxesPageProps {
 	readonly initialTicked?: readonly string[];
 	/** A fixed time, for stories. */
 	readonly now?: number;
-	/** How often the list is read again while a sandbox is starting or stopping, in milliseconds. Default 1000. */
+	/** How often the list is read again while a sandbox is starting or stopping. Default `movingPollMs`. */
 	readonly pollMs?: number;
 	/** Open New sandbox when the page opens, for a story or a `?new` link. */
 	readonly creating?: boolean;
@@ -291,13 +288,14 @@ export interface SandboxesPageProps {
 }
 
 /**
- * What New makes without asking: "MicroVM, the deployment's default shape, stops after 1 hour". No shape: the API
- * gives the default.
+ * What New makes without asking: a microVM of the deployment's default shape (no shape: the API gives it) that stops
+ * after an hour, or an isolate where the hosts run no microVMs. Hosts that can't be read leave the create to say.
  */
-export const QUICK_SANDBOX = { kind: "microvm", autoStopMinutes: 60 } as const satisfies Omit<
-	CreateSandboxInput,
-	"accountId"
->;
+export async function quickSandbox(source: SandboxesSource, accountId: string): Promise<CreateSandboxInput> {
+	const shapes = await readShapes(source, accountId).catch(() => undefined);
+	const { kind } = newSandboxType(undefined, shapes === undefined || microvmsAvailable(shapes));
+	return { accountId, kind, autoStopMinutes: 60 };
+}
 
 /**
  * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
@@ -338,7 +336,7 @@ export function SandboxesPage({
 	like: likeId,
 	initialTicked,
 	now: fixedNow,
-	pollMs = 1000,
+	pollMs = movingPollMs(source),
 	creating = false,
 	initialFilters,
 	metricsOf,
@@ -347,7 +345,10 @@ export function SandboxesPage({
 	ownHostHref,
 	firstRun,
 }: SandboxesPageProps) {
-	const { state, reload } = useLoad(() => source.list(account.id), [source, account.id]);
+	const { state, reload, pending } = useLoad<readonly Sandbox[]>(
+		(show) => source.list(account.id, show),
+		[source, account.id],
+	);
 	// The account's pools, only to name them in the Pool filter: without them it goes by ID.
 	const poolsRead = useLoad(() => source.pools?.(account.id) ?? Promise.resolve([]), [source, account.id]);
 	// Every host name the list has said, so a chosen host keeps its name once no sandbox is on it.
@@ -370,6 +371,7 @@ export function SandboxesPage({
 	const now = fixedNow ?? Date.now();
 
 	const listed = state.status === "ready" ? state.value : undefined;
+	const partial = state.status === "ready" && state.partial === true;
 	const sandboxes = useMemo(() => {
 		if (listed === undefined) return undefined;
 		const byId = new Map(listed.map((box) => [box.id, box]));
@@ -380,17 +382,15 @@ export function SandboxesPage({
 		return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 	}, [listed, local]);
 
-	// Read again while anything is between states, then forget what this page changed: the list has it now. And, less
-	// often, while any runs or has its host away: the backstop to the live feed's word of a host (`sandboxesPollMs`).
+	// Read again while anything is between states, and, less often, while any runs or has its host away: the backstop to
+	// the live feed (`sandboxesPollMs`). Then forget what this page changed: the list has it now.
 	const wait = sandboxes === undefined ? undefined : sandboxesPollMs(sandboxes, pollMs, fixedNow !== undefined);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next while something moves.
 	useEffect(() => {
-		if (wait === undefined) return;
+		if (wait === undefined || pending) return;
 		const timer = setTimeout(reload, wait);
 		return () => clearTimeout(timer);
-	}, [wait, reload, listed]);
-	// And at once when one changes elsewhere: the CLI, the API, an auto-stop, its host going or coming back.
-	useFollowSandboxes(source, account.id, reload);
+	}, [wait, pending, reload, listed]);
 	useEffect(() => {
 		if (listed === undefined) return;
 		setLocal((current) => {
@@ -400,24 +400,33 @@ export function SandboxesPage({
 				const read = listed.some((entry) => entry.id === id);
 				// A change is forgotten once a read has the sandbox (or, for a delete, no longer has it); a new one's
 				// placeholder stays until its create answers.
-				if (box === null ? !read : read) next.delete(id);
+				if (box === null ? !read && !partial : read) next.delete(id);
 			}
 			return next.size === current.size ? current : next;
 		});
-	}, [listed]);
+	}, [listed, partial]);
 
-	// What this page changed shows at once, and the list is read again behind it. A bulk stop's answer passes what it
-	// asked, so it doesn't undo a change (a delete) that came after it.
+	// What this page changed shows at once. A bulk stop's answer passes what it asked, so it doesn't undo a change (a
+	// delete) that came after it.
 	const changes = useRef(new ChangeCounter()).current;
 	const change = useCallback(
 		(box: Sandbox | null, id: string, asked?: number) => {
-			// An answer overtaken by a later change isn't shown, but the list is still read again, so it catches up.
 			const taken = changeTaken(changes, id, asked);
 			if (taken.show) setLocal((current) => new Map(current).set(id, box));
 			if (taken.reload) reload();
 		},
 		[reload, changes],
 	);
+	// One that changed elsewhere (the CLI, the API, an auto-stop, its host going or coming back) is read again by itself.
+	// Several at once, or any while the list is being read, are the list's to say.
+	useFollowSandboxes(source, account.id, (changed) => {
+		const [only, another] = changed ?? [];
+		if (only === undefined || another !== undefined || pending) return reload();
+		const [id, deleted] = only;
+		if (deleted) return change(null, id);
+		const asked = changes.ask(id);
+		source.get(id).then((box) => change(box.deleted === true ? null : box, id, asked), reload);
+	});
 
 	const openNew = (as?: Sandbox) => {
 		setLike(as);
@@ -428,16 +437,20 @@ export function SandboxesPage({
 	useEffect(() => {
 		if (listed === undefined || wantsLike.current === undefined) return;
 		const box = listed.find((each) => each.id === wantsLike.current);
+		if (box === undefined && partial) return;
 		wantsLike.current = undefined;
 		setLike(box);
 		setNewOpen(true);
-	}, [listed]);
-	useShortcuts({
+	}, [listed, partial]);
+	const shortcutsOn = useShortcuts({
 		"/": () => searchRef.current?.focus(),
 		...(addHostHref === undefined ? { n: () => openNew() } : {}),
 	});
 
-	const create = async (input: CreateSandboxInput) => {
+	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
+	const dialog = useRef({ open: newOpen, like });
+	dialog.current = { open: newOpen, like };
+	const create = async (input: CreateSandboxInput, refused?: (why: string) => void) => {
 		setNewOpen(false);
 		// The new row is at the top, so show it whatever was filtered.
 		setFilters(NO_FILTERS);
@@ -473,10 +486,14 @@ export function SandboxesPage({
 				next.delete(pendingId);
 				return next.set(made.id, made);
 			});
-			reload();
 		} catch (caught) {
 			change(null, pendingId);
-			setNotice({ level: "error", text: messageOf(caught, "Kantel couldn't create the sandbox. Try again.") });
+			const text = messageOf(caught, "Kantel couldn't create the sandbox. Try again.");
+			// Back to the choices it was refused with, unless the person has moved on to another.
+			if (refused !== undefined && !dialog.current.open && dialog.current.like === like) {
+				refused(text);
+				setNewOpen(true);
+			} else setNotice({ level: "error", text });
 		}
 	};
 
@@ -494,11 +511,11 @@ export function SandboxesPage({
 			<SplitButton
 				label="New"
 				icon={<PlusIcon size="sm" />}
-				onClick={() => void create({ accountId: account.id, ...QUICK_SANDBOX })}
-				hint="A medium microVM that stops after an hour"
+				onClick={() => void quickSandbox(source, account.id).then((input) => create(input))}
+				hint="Stops after an hour"
 				moreLabel="New sandbox with options"
 				onMore={() => openNew()}
-				moreShortcut="n"
+				{...(shortcutsOn ? { moreShortcut: "n" } : {})}
 			/>
 		) : undefined;
 
@@ -601,6 +618,11 @@ export function SandboxesPage({
 					onNotice={setNotice}
 				/>
 			)}
+			{partial ? (
+				<p role="status" className="m-0 text-sm text-muted">
+					Loading more
+				</p>
+			) : null}
 			<NewSandboxDialog
 				// A form of its own for each sandbox it starts like, so nothing chosen for one is left in the next.
 				key={like?.id ?? ""}
@@ -621,7 +643,7 @@ export function SandboxesPage({
 				{...(template === undefined ? {} : { template })}
 				now={now}
 				onClose={() => setNewOpen(false)}
-				onCreate={(input) => void create(input)}
+				onCreate={(input, refused) => void create(input, refused)}
 			/>
 			{metricsBox === undefined ? null : (
 				<MetricsDialogHost sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
@@ -1325,26 +1347,30 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 }
 
 /**
- * Its CPU, RAM, disk and IO over the last 10 minutes as one small chart, read again every few seconds while it runs;
- * a click opens its metrics. Without a live source it's its recent CPU as listed, which doesn't move. One that isn't
+ * Its CPU, RAM, disk and IO over the last 10 minutes as one small chart, read again every few seconds while it runs
+ * and the row is in view; a click opens its metrics. Without a live source it's its recent CPU as listed, which doesn't move. One that isn't
  * running, or a row in error, is a faint flat line, still a way into its history.
  */
 function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 	const running = showsCpu(sandbox) && sandbox.state !== "error";
+	const [ref, shown] = useOnScreen<HTMLSpanElement>();
 	const live = useLiveUsage(running ? calls.source.usageSeries : undefined, sandbox.id, {
 		keepMs: ROW_USAGE_SPAN_MS,
+		shown,
 	});
 	if (sandbox.id.startsWith("pending_")) return null;
 	const { onMetrics } = calls;
 	return (
-		<UsageSparkline
-			name={sandbox.name}
-			series={seriesOf(live)}
-			fallback={live.status === "off" ? sandbox.usage : []}
-			loading={live.status === "loading"}
-			running={running}
-			{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
-		/>
+		<span ref={ref} className="inline-flex">
+			<UsageSparkline
+				name={sandbox.name}
+				series={seriesOf(live)}
+				fallback={live.status === "off" ? sandbox.usage : []}
+				loading={live.status === "loading"}
+				running={running}
+				{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
+			/>
+		</span>
 	);
 }
 
@@ -1584,7 +1610,7 @@ function SandboxPhoneRow({
 				<SandboxStateLabel sandbox={sandbox} />
 				<BaseOutdatedBadge base={sandbox.base} now={now} compact />
 			</div>
-			<span className="flex min-w-0 gap-x-3 text-sm whitespace-nowrap text-muted">
+			<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
 				<span className="flex-none">
 					{sandbox.kind === "isolate" && spec !== undefined
 						? `${SANDBOX_KIND_LABELS.isolate}, ${memoryText(Math.round(spec.memoryGb * 1024))}`
@@ -1597,7 +1623,8 @@ function SandboxPhoneRow({
 						{stops}
 					</span>
 				)}
-				{made === undefined ? null : <span className="min-w-0 truncate">{made}</span>}
+				{/* On a line of its own where there's no room beside the rest, and whole either way. */}
+				{made === undefined ? null : <span className="min-w-0 wrap-anywhere">{made}</span>}
 			</span>
 		</div>
 	);
@@ -1827,6 +1854,7 @@ export function ShapeFields({
 				step={cpuRange.step}
 				format={(value) => `${value} vCPU`}
 				marks={presets.map((entry) => entry.vcpus)}
+				formatMark={String}
 				onChange={onVcpus}
 			/>
 			<SliderField
@@ -1886,7 +1914,8 @@ export function DiskField({
 			max={range.max}
 			step={range.step}
 			format={(value) => `${value} GB`}
-			marks={[...new Set(shapes.microvm.presets.map((entry) => entry.diskGb))]}
+			marks={shapes.microvm.presets.map((entry) => entry.diskGb)}
+			formatMark={String}
 			onChange={onDisk}
 		/>
 	);
@@ -2183,7 +2212,8 @@ export function NewSandboxDialog({
 	like?: Sandbox;
 	now: number;
 	onClose: () => void;
-	onCreate: (input: CreateSandboxInput) => void;
+	/** `refused`: call it with why, before opening this again, when the create is refused. */
+	onCreate: (input: CreateSandboxInput, refused: (why: string) => void) => void;
 }) {
 	const [name, setName] = useState("");
 	const [chosenKind, setChosenKind] = useState<SandboxKind | undefined>(like?.kind);
@@ -2218,6 +2248,8 @@ export function NewSandboxDialog({
 	// Whether the sliders were moved from a picked template's own vCPUs, memory and disk.
 	const [shapeChosen, setShapeChosen] = useState(false);
 	const [more, setMore] = useState(false);
+	// Why the last create was refused.
+	const [refusal, setRefusal] = useState<string>();
 	const asked = useRef(false);
 	// The newest read of the shapes: one for a host picked before it lands is dropped.
 	const shapesReads = useRef(0);
@@ -2373,12 +2405,25 @@ export function NewSandboxDialog({
 				host,
 				pool: sentPool,
 			}),
+			(why) => {
+				setName(name);
+				setFrom(from);
+				setEnvironmentIds(environmentIds);
+				setTemplateId(templateId);
+				setShapeChosen(shapeChosen);
+				setRefusal(why);
+			},
 		);
+		setRefusal(undefined);
 		setName("");
 		setFrom("");
 		setEnvironmentIds([]);
 		setTemplateId("");
 		setShapeChosen(false);
+	};
+	const close = () => {
+		setRefusal(undefined);
+		onClose();
 	};
 	// A template the page asked for is what this is about, so it is in front; one picked here is an option.
 	const templateFirst = initialTemplate !== undefined && like === undefined;
@@ -2438,11 +2483,11 @@ export function NewSandboxDialog({
 		<Dialog
 			open={open}
 			title={like === undefined ? "New sandbox" : `New sandbox like ${like.name}`}
-			onClose={onClose}
+			onClose={close}
 			onSubmit={submit}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancel</Button>
+					<Button onClick={close}>Cancel</Button>
 					<Button type="submit" variant="primary" busy={requested.pending} disabled={!ready}>
 						Create
 					</Button>
@@ -2450,6 +2495,7 @@ export function NewSandboxDialog({
 			}
 		>
 			<div className="flex flex-col gap-4 pt-1">
+				{refusal === undefined ? null : <Notice level="error">{refusal}</Notice>}
 				<TextField
 					label="Name"
 					value={name}
@@ -2545,7 +2591,7 @@ export function NewSandboxDialog({
 									value={from}
 									onChange={(event) => setFrom(event.currentTarget.value)}
 									options={[
-										{ value: "", label: kind === "microvm" ? "A clean Ubuntu 24.04" : "A clean isolate" },
+										{ value: "", label: kind === "microvm" ? "A clean Ubuntu" : "A clean isolate" },
 										...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
 									]}
 								/>

@@ -3184,6 +3184,74 @@
 				}
 			}
 		},
+		"/sandbox-usage": {
+			"get": {
+				"operationId": "listSandboxUsage",
+				"summary": "Get several sandboxes' readings",
+				"description": "The `series` of `getSandboxUsage` for each sandbox named, in one call: for live graphs of a list. One the caller may not see, or that is gone, is left out. A key needs `sandboxes:read`.",
+				"tags": ["sandboxes"],
+				"parameters": [
+					{
+						"name": "since",
+						"in": "query",
+						"required": true,
+						"description": "Each sandbox to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100.",
+						"schema": {
+							"type": "object",
+							"patternProperties": {
+								"^.*$": {
+									"type": "integer"
+								}
+							},
+							"minProperties": 1,
+							"maxProperties": 100
+						}
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Their readings.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/SandboxReadingsList"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/sandboxes/{sandboxId}/processes": {
 			"get": {
 				"operationId": "listSandboxProcesses",
@@ -13772,6 +13840,84 @@
 				}
 			}
 		},
+		"/host-usage": {
+			"get": {
+				"operationId": "listHostUsage",
+				"summary": "Get several hosts' usage",
+				"description": "`getAccountHostUsage` for each host named, in one call; for a super-admin (scope `hosts:admin`), any host. One the caller may not see is left out. A key needs `account:read`.",
+				"tags": ["account-hosts"],
+				"parameters": [
+					{
+						"name": "since",
+						"in": "query",
+						"required": true,
+						"description": "Each host to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100.",
+						"schema": {
+							"type": "object",
+							"patternProperties": {
+								"^.*$": {
+									"type": "integer"
+								}
+							},
+							"minProperties": 1,
+							"maxProperties": 100
+						}
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "The hosts' readings.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/HostUsageList"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/hosts/{hostId}/update": {
 			"post": {
 				"operationId": "updateAccountHostAgent",
@@ -19979,6 +20125,19 @@
 				"title": "HostUsage",
 				"description": "A host's readings as they came, for a live graph: poll with `since` set to the last point's `at` for only the newer ones."
 			},
+			"HostUsageList": {
+				"type": "object",
+				"required": ["items"],
+				"properties": {
+					"items": {
+						"type": "array",
+						"items": {
+							"$ref": "#/components/schemas/HostUsage"
+						}
+					}
+				},
+				"title": "HostUsageList"
+			},
 			"HostUsagePoint": {
 				"type": "object",
 				"required": ["at", "cpu", "memUsedBytes", "diskUsedBytes"],
@@ -21881,6 +22040,42 @@
 				"title": "SandboxProtectedVariable",
 				"description": "A protected variable as one sandbox has it: never its value."
 			},
+			"SandboxReadings": {
+				"type": "object",
+				"required": ["sandboxId", "series"],
+				"properties": {
+					"sandboxId": {
+						"type": "string"
+					},
+					"memLimitBytes": {
+						"type": "integer",
+						"minimum": 0,
+						"description": "As `SandboxUsage`'s."
+					},
+					"diskTotalBytes": {
+						"type": "integer",
+						"minimum": 0,
+						"description": "As `SandboxUsage`'s."
+					},
+					"series": {
+						"$ref": "#/components/schemas/SandboxUsageSeries"
+					}
+				},
+				"title": "SandboxReadings"
+			},
+			"SandboxReadingsList": {
+				"type": "object",
+				"required": ["items"],
+				"properties": {
+					"items": {
+						"type": "array",
+						"items": {
+							"$ref": "#/components/schemas/SandboxReadings"
+						}
+					}
+				},
+				"title": "SandboxReadingsList"
+			},
 			"SandboxResources": {
 				"type": "object",
 				"required": ["vcpus", "memoryMb", "diskGb"],
@@ -22971,7 +23166,7 @@
 						"items": {
 							"$ref": "#/components/schemas/StickyDiskVersion"
 						},
-						"description": "The newest 20, newest first, on a get."
+						"description": "The newest 20, newest first; an older gateway has them only on a get."
 					},
 					"poolId": {
 						"type": "string",

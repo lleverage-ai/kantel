@@ -29,6 +29,7 @@ import {
 	type SnapshotReason,
 	type SnapshotsSource,
 } from "./compute-model.ts";
+import { ShowMore, useHistory } from "./history.tsx";
 import { cellSub, computePage, messageOf, rowHover, TableFrame, table, tableFrame, td, th } from "./parts.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
 import { SavedSnapshotHosts } from "./snapshot-hosts.tsx";
@@ -73,7 +74,9 @@ export type SnapshotsView =
 export interface SnapshotsPageProps {
 	readonly source: SnapshotsSource;
 	/** The account's sandboxes, to pick whose history to show. */
-	readonly sandboxes: { list(accountId: string): Promise<readonly Sandbox[]> };
+	readonly sandboxes: {
+		list(accountId: string, show?: (soFar: readonly Sandbox[]) => void): Promise<readonly Sandbox[]>;
+	};
 	readonly account: ComputeAccount;
 	/** A fixed time, for stories. */
 	readonly now?: number;
@@ -296,7 +299,10 @@ function SavedList({
 	onBrowse: (saved: SavedSnapshot) => void;
 	onNotice: NoticeSetter;
 }) {
-	const { state, reload } = useLoad(() => source.saved(account.id), [source, account.id]);
+	const { state, reload } = useLoad<readonly SavedSnapshot[]>(
+		(show) => source.saved(account.id, show),
+		[source, account.id],
+	);
 	// Deleted here, ahead of the next read.
 	const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
 	const [deleting, setDeleting] = useState<SavedSnapshot>();
@@ -508,7 +514,10 @@ function BySandbox({
 	onBrowse: (box: Sandbox, snap: SandboxSnapshot) => void;
 	onNotice: NoticeSetter;
 }) {
-	const { state, reload } = useLoad(() => sandboxes.list(account.id), [sandboxes, account.id]);
+	const { state, reload } = useLoad<readonly Sandbox[]>(
+		(show) => sandboxes.list(account.id, show),
+		[sandboxes, account.id],
+	);
 	if (state.status === "error") {
 		return <ReadFailed error={state.error} fallback="Kantel couldn't read the sandboxes." onRetry={reload} />;
 	}
@@ -566,7 +575,8 @@ export function SandboxHistory({
 	onBrowse: (snap: SandboxSnapshot) => void;
 	onNotice: NoticeSetter;
 }) {
-	const { state, reload } = useLoad(() => source.history(sandbox.id), [source, sandbox.id]);
+	const read = useHistory(() => source.history(sandbox.id), [source, sandbox.id]);
+	const { state, reload } = read;
 	// A stop or a save while it's shown adds a snapshot: read the history again.
 	useReloadOn(sandbox.snapshot?.id, reload);
 	const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
@@ -653,6 +663,7 @@ export function SandboxHistory({
 					</tbody>
 				</table>
 			</TableFrame>
+			<ShowMore of={read} />
 			<DeleteDialog
 				open={deleting !== undefined}
 				title="Delete snapshot?"

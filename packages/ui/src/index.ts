@@ -50,6 +50,7 @@ export type {
 	EnvironmentVariable,
 	FilePart,
 	FileRange,
+	HistoryPage,
 	HostChoice,
 	HostEvacuation,
 	HostEvacuationProgress,
@@ -97,6 +98,7 @@ export type {
 	TemplatesSource,
 	TemplateVersion,
 	UsageRange,
+	UsageRead,
 	UsageSeries,
 	WebhooksSource,
 } from "./compute/compute-model.ts";
@@ -191,7 +193,6 @@ export {
 	STALE_BUILD_RELOAD_KEY,
 	STALE_BUILD_RELOAD_WINDOW_MS,
 	shouldReloadOnPreloadError,
-	trackDemandedLoad,
 	trackSpeculativeLoad,
 } from "./primitives/stale-build.ts";
 export { Badge, type BadgeTone, StatusDot, StatusLabel } from "./primitives/status.tsx";

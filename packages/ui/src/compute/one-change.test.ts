@@ -100,9 +100,9 @@ describe("a sandbox's auto-stop", () => {
 				slow.answer();
 				await saving;
 			}
-			// The one answering second is overtaken and not shown, but each was followed by a fresh read of the list,
-			// so a Stop that answered second still ends with the list as it is now (stopping), not Running.
-			expect(shown.read.count, first).toBe(2);
+			// The one answering second is overtaken and not shown, but followed by a fresh read of the list, so a Stop that
+			// answered second still ends with the list as it is now (stopping), not Running.
+			expect(shown.read.count, first).toBe(1);
 		}
 	});
 

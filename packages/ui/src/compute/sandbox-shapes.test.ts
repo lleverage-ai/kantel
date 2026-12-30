@@ -1,7 +1,7 @@
 import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { onStep, sliderPercent } from "../primitives/slider.tsx";
+import { onStep, sliderKey, sliderPercent, sliderStops, sliderValue } from "../primitives/slider.tsx";
 import {
 	customShapes,
 	DEFAULT_SANDBOX_SHAPES,
@@ -103,8 +103,22 @@ describe("slider steps", () => {
 		expect(onStep(9000, 128, 512, 64)).toBe(512);
 		expect(onStep(0, 128, 512, 64)).toBe(128);
 		expect(onStep(5, 1, 1, 1)).toBe(1);
-		expect(sliderPercent(256, 128, 512)).toBeCloseTo(33.33, 1);
-		expect(sliderPercent(1, 1, 1)).toBe(0);
+	});
+
+	it("spaces a slider's marks evenly, with every step between them reached by pointer and by key", () => {
+		const stops = sliderStops(1, 16, [8, 2, 4, 4, 16, 32]);
+		expect(stops).toEqual([1, 2, 4, 8, 16]);
+		expect(stops.map((stop) => sliderPercent(stop, stops))).toEqual([0, 25, 50, 75, 100]);
+		for (let vcpus = 1; vcpus <= 16; vcpus += 1) {
+			expect(sliderValue(sliderPercent(vcpus, stops), stops)).toBeCloseTo(vcpus);
+			expect(sliderKey("ArrowRight", vcpus, 1, 16, 1)).toBe(Math.min(16, vcpus + 1));
+		}
+		expect(sliderKey("Home", 5, 1, 16, 1)).toBe(1);
+		expect(sliderKey("PageUp", 128, 128, 512, 64)).toBe(192);
+		expect(sliderKey("Tab", 5, 1, 16, 1)).toBeUndefined();
+		// One value alone, and values past the ends.
+		expect(sliderPercent(1, sliderStops(1, 1))).toBe(0);
+		expect([sliderPercent(0, stops), sliderPercent(99, stops)]).toEqual([0, 100]);
 	});
 });
 
@@ -134,7 +148,8 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 	it("offers a disk where the hosts take one off their presets, and not from a snapshot, which keeps its own", () => {
 		const html = disk(DEFAULT_SANDBOX_SHAPES, { diskGb: 80 });
 		expect(html).toContain(">Disk<");
-		expect(html).toMatch(/min="20" max="500" step="1"[^>]*value="80"/);
+		expect(html).toContain('aria-valuetext="80 GB"');
+		expect(html).toMatch(/>20 GB<.*>500 GB</);
 		// Untouched, it is the shapes' default: the medium preset's 60 GB.
 		expect(disk(DEFAULT_SANDBOX_SHAPES)).toContain('aria-valuetext="60 GB"');
 		// From a snapshot: no disk to choose, and it says why.
@@ -280,8 +295,8 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		expect(shapeAllowed(small, { vcpus: 32, memoryMb: 16_384 })).toBe(false);
 		expect(shapeAllowed(small, { vcpus: 2, memoryMb: 16_384 })).toBe(false);
 		const html = fields(small, { vcpus: 16, memoryMb: 8192 });
-		expect(html).toContain('min="1" max="16"');
-		expect(html).not.toContain('max="32"');
+		expect(html).toMatch(/>1 vCPU<.*>16 vCPU</);
+		expect(html).not.toContain(">32 vCPU<");
 	});
 
 	it("keeps presets that share a name apart, each with its own shape", () => {

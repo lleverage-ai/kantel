@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UsageSeries } from "./compute-model.ts";
-import { gbText, lineOf, mergeSeries } from "./live-usage.ts";
+import { gbText, lineOf, mergeSeries, untilNextRead } from "./live-usage.ts";
 import { linePoints, lineSegments } from "./parts.tsx";
 import { STUB_INTERVAL_MS, stubUsage } from "./usage-stub.ts";
 
@@ -11,6 +11,12 @@ const series = (ats: readonly number[], extra: Partial<UsageSeries> = {}): Usage
 });
 
 describe("live usage", () => {
+	it("reads every graph at the same moments, whenever each one's last read ended", () => {
+		const nextAt = (now: number) => now + untilNextRead(5_000, now);
+		expect([12_001, 13_500, 14_999].map(nextAt)).toEqual([15_000, 15_000, 15_000]);
+		expect(nextAt(15_000)).toBe(20_000);
+	});
+
 	it("adds a read's new points after the ones it has, each once, oldest first", () => {
 		const merged = mergeSeries(series([5_000, 10_000]), series([10_000, 15_000]), 60_000);
 		expect(merged.points.map((point) => point.at)).toEqual([5_000, 10_000, 15_000]);

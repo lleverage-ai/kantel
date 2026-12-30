@@ -39,11 +39,26 @@ describe("followSandboxes", () => {
 		send("sbx_1");
 		expect(reload).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(WATCH_SETTLE_MS);
-		expect(reload).toHaveBeenCalledTimes(1);
+		expect(reload.mock.calls).toEqual([
+			[
+				new Map([
+					["sbx_1", false],
+					["sbx_2", false],
+				]),
+			],
+		]);
 
-		send("sbx_3");
+		send("sbx_3", true);
 		vi.advanceTimersByTime(WATCH_SETTLE_MS);
-		expect(reload).toHaveBeenCalledTimes(2);
+		expect(reload).toHaveBeenLastCalledWith(new Map([["sbx_3", true]]));
+
+		// A reconnection says none, whatever else changed with it: anything may have.
+		send("sbx_1");
+		send();
+		send("sbx_2");
+		vi.advanceTimersByTime(WATCH_SETTLE_MS);
+		expect(reload).toHaveBeenLastCalledWith(undefined);
+		expect(reload).toHaveBeenCalledTimes(3);
 
 		stop();
 		expect(watchers.size).toBe(0);
