@@ -748,14 +748,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			(current) => {
 				if (from !== undefined && current.state !== from) return undefined;
 				if (current.state === "ending") {
-					const addTookJob = extra.tookJob === true && current.tookJob !== true;
-					const addCommit = extra.commit !== undefined && current.commit === undefined;
-					if (!addTookJob && !addCommit) return undefined;
-					return {
-						...current,
-						...(addTookJob ? { tookJob: true } : {}),
-						...(addCommit ? { commit: extra.commit } : {}),
-					};
+					// Its disks are committed only by an end that began with its job's success, never by one already under way.
+					return extra.tookJob === true && current.tookJob !== true ? { ...current, tookJob: true } : undefined;
 				}
 				// For want of a job, only a runner still idle: one that took a job meanwhile is left be.
 				if (extra.unused === true && current.state !== "idle") return undefined;
