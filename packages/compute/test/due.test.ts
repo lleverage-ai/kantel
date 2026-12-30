@@ -12,12 +12,13 @@ import {
 	type SandboxDue,
 	STOP_LEASE_MS,
 	sandboxDue,
-	soonest,
+	soonestWake,
 	UPGRADE_STALE_MS,
 } from "../src/due.ts";
 import type { SweepSandboxSummary } from "../src/store.ts";
 
 const T = 1_000_000;
+const soonest = (due: SandboxDue) => Math.min(...Object.values(due));
 const PLACED = { hostId: "host_1" };
 const SETTLES = { create: true, start: true };
 
@@ -115,7 +116,7 @@ describe("runDuties", () => {
 				}),
 			],
 			() => T,
-			20,
+			{ turnMs: 20 },
 		);
 		expect(ran).toEqual(["last"]);
 		expect(next).toBe(T + 5_000);
@@ -144,7 +145,7 @@ describe("runDuties", () => {
 				duty({ name: "healthy", run: async () => T + 90_000 }),
 			],
 			() => T,
-			20,
+			{ turnMs: 20 },
 		);
 		expect(next).toBe(T + 30_000);
 		expect(said).toHaveBeenCalledWith(expect.stringContaining("stalled duty timed out"));
@@ -153,6 +154,29 @@ describe("runDuties", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		said.mockRestore();
 	});
+
+	it("asks for a wake at what a duty that ended after its turn answers, and for none where it owes nothing", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const answers: ((dueAt: number) => void)[] = [];
+		const late = () => duty({ run: () => new Promise<number>((resolve) => answers.push(resolve)) });
+		const wakeAt = vi.fn();
+		const next = await runDuties([late(), late(), late()], () => T, { turnMs: 20, wakeAt });
+		expect(next).toBe(T + 60_000);
+		expect(wakeAt).not.toHaveBeenCalled();
+		[T + 5_000, NEVER, ANY_TIME].forEach((dueAt, index) => {
+			answers[index]?.(dueAt);
+		});
+		await vi.waitFor(() => expect(wakeAt).toHaveBeenCalledTimes(2));
+		// The one still due waits its time, as one answered within its turn does.
+		expect(wakeAt.mock.calls).toEqual([[T + 5_000], [T + 60_000]]);
+		said.mockRestore();
+	});
+});
+
+it("doesn't let something overdue hide what falls due before it is tried again", () => {
+	expect(soonestWake([ANY_TIME, T + 5_000, NEVER], 60_000, T)).toBe(T + 5_000);
+	expect(soonestWake([T, T + 90_000], 60_000, T)).toBe(T + 60_000);
+	expect(soonestWake([], 60_000, T)).toBe(NEVER);
 });
 
 describe("createDutyTimer", () => {

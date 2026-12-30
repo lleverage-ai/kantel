@@ -146,8 +146,8 @@ export function sandboxDue(
 	}
 }
 
-/** The soonest of what a sandbox is owed. */
-export const soonest = (due: SandboxDue): number => Math.min(...Object.values(due));
+/** How long the sweep leaves what is still due after it (a stop whose host is away, say) before it wakes for it again. */
+export const SWEEP_AGAIN_MS = 60_000;
 
 /** When an evacuation is to be carried on, or, ended with sandboxes still moving, settled. */
 export function evacuationDue(evacuation: Pick<StoredEvacuation, "state" | "lease" | "sandboxes">): number {
@@ -187,13 +187,23 @@ export type DutySchedule =
 export const wakeFor = (dueAt: number, againMs: number, now: number): number => (dueAt > now ? dueAt : now + againMs);
 
 /**
- * Runs `work` bounded by `turnMs`: settles with `{ timedOut: true }` if it hasn't settled in time, catching any late
- * rejection so nothing leaks unhandled.
+ * When to wake for the soonest of several times (`NEVER` with none). Each has `wakeFor`'s wait of its own, before they
+ * are compared: something overdue that can't be done yet would otherwise hide what falls due before it is tried again.
+ */
+export function soonestWake(dueAts: Iterable<number>, againMs: number, now: number): number {
+	let next = NEVER;
+	for (const dueAt of dueAts) next = Math.min(next, wakeFor(dueAt, againMs, now));
+	return next;
+}
+
+/**
+ * Runs `work` bounded by `turnMs`: settles with `{ timedOut: true }` if it hasn't settled in time, and then hands its
+ * answer or its failure, once there is one, to `late`.
  */
 function bounded<T>(
 	work: () => Promise<T>,
 	turnMs: number,
-	onLateError: (error: unknown) => void,
+	late: { readonly value: (value: T) => void; readonly error: (error: unknown) => void },
 ): Promise<{ readonly timedOut: true } | { readonly timedOut: false; readonly value: T }> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
@@ -208,14 +218,17 @@ function bounded<T>(
 			.then(
 				(value) => {
 					clearTimeout(over);
-					if (settled) return;
+					if (settled) {
+						late.value(value);
+						return;
+					}
 					settled = true;
 					resolve({ timedOut: false, value });
 				},
 				(error: unknown) => {
 					clearTimeout(over);
 					if (settled) {
-						onLateError(error);
+						late.error(error);
 						return;
 					}
 					settled = true;
@@ -228,18 +241,25 @@ function bounded<T>(
 /**
  * Gives every duty its turn, all at once, and answers when to wake next (undefined with nothing owed). None waits for
  * another, and one whose work fails or takes longer than `turnMs` holds up nothing but itself, falling back to
- * `now() + againMs` so the alarm is never dropped.
+ * `now() + againMs` so the alarm is never dropped. One that ends after its turn may know of something sooner: when to
+ * wake for that goes to `wakeAt`, as the answer here has been given.
  */
 export async function runDuties(
 	duties: readonly Duty[],
 	now: () => number,
-	turnMs = TURN_MS,
+	{ turnMs = TURN_MS, wakeAt }: { readonly turnMs?: number; readonly wakeAt?: (at: number) => void } = {},
 ): Promise<number | undefined> {
 	const wakes = await Promise.all(
 		duties.map(async ({ name, run, againMs }) => {
 			const failed = (error: unknown) => console.error(`kantel: ${name} failed`, error);
 			try {
-				const answer = await bounded(run, turnMs, failed);
+				const answer = await bounded(run, turnMs, {
+					value: (dueAt) => {
+						const at = wakeFor(dueAt, againMs, now());
+						if (at !== NEVER) wakeAt?.(at);
+					},
+					error: failed,
+				});
 				if (answer.timedOut) {
 					console.error(`kantel: ${name} timed out after ${turnMs} ms`);
 					return now() + againMs;

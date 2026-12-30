@@ -87,10 +87,10 @@ import {
 	NEVER,
 	runDuties,
 	STOP_LEASE_MS,
+	SWEEP_AGAIN_MS,
 	sandboxDue,
-	soonest,
+	soonestWake,
 	UPGRADE_STALE_MS,
-	wakeFor,
 } from "./due.ts";
 import {
 	createEgress,
@@ -388,8 +388,8 @@ export interface ComputeService {
 	 * lost hosts, and with templates on reconciles every template's snapshot cache. Single-flight: a call while one is
 	 * under way waits for it rather than starting another. Does not run the other duties (webhooks, deletions, GitHub
 	 * runners): use `runDuties()` (or `ComputeApiOptions.duties`) for all duties. With `scanOnly`, skips waiting for
-	 * settlements and leaves lost-host checks to `runDuties()`. Answers when the next sandbox or evacuation falls due
-	 * (`NEVER` with none).
+	 * settlements and leaves lost-host checks to `runDuties()`. Answers when to sweep next: once the next sandbox or
+	 * evacuation falls due, or in `SWEEP_AGAIN_MS` for what still is (`NEVER` with none).
 	 */
 	sweep(options?: { readonly scanOnly?: boolean }): Promise<number>;
 	/**
@@ -3235,8 +3235,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 	}
 
-	/** How long the sweep leaves what is still due after it (a stop whose host is away, say) before it wakes for it again. */
-	const SWEEP_AGAIN_MS = 60_000;
 	/** The evacuations a sweep looks at: running, or ended with sandboxes perhaps still moving. */
 	const EVACUATIONS_SWEPT = { state: ["running", "stopped", "failed"] } as const;
 	/** What the sweep leaves to turns of their own, so that none holds up another (`runDuties`). */
@@ -3283,12 +3281,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	function wakeForSandbox(sandbox: StoredSandbox): void {
 		if (options.wakeAt === undefined) return;
-		const due = soonest(dueOf(sweepSummaryOf(sandbox)));
-		if (due !== NEVER) {
-			wake(wakeFor(due, SWEEP_AGAIN_MS, now())).catch((error: unknown) =>
-				console.error("kantel: could not schedule sandbox wake", error),
-			);
-		}
+		wakeLater(soonestWake(Object.values(dueOf(sweepSummaryOf(sandbox))), SWEEP_AGAIN_MS, now()));
+	}
+
+	/** Asks for a wake at `at`, if there is one to ask for, without waiting for it. */
+	function wakeLater(at: number): void {
+		if (at === NEVER) return;
+		wake(at).catch((error: unknown) => console.error("kantel: could not schedule a wake", error));
 	}
 
 	/** Asks the deployment to wake at `at` (`ComputeServiceOptions.wakeAt`), and waits: a failure is the caller's. */
@@ -6430,10 +6429,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						}
 					}
 				}
-				let next = NEVER;
-				for (const summary of latestSummaries.values()) next = Math.min(next, soonest(dueOf(summary)));
-				for (const evacuation of evacuations) next = Math.min(next, evacuationDue(evacuation));
-				return next;
+				const owed = [...latestSummaries.values()].flatMap((summary) => Object.values(dueOf(summary)));
+				return soonestWake([...owed, ...evacuations.map(evacuationDue)], SWEEP_AGAIN_MS, now());
 			};
 			if (sweeping !== undefined) return sweeping;
 			const pass = run().finally(() => {
@@ -6455,7 +6452,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				againMs: SWEEP_AGAIN_MS,
 			};
 			try {
-				return await runDuties([sweep, ...otherDuties], now);
+				return await runDuties([sweep, ...otherDuties], now, { wakeAt: wakeLater });
 			} finally {
 				if (captured !== undefined && settleMs !== undefined) {
 					await captured.settle(settleMs);

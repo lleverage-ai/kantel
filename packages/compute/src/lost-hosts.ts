@@ -6,7 +6,7 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendHost, HostSandboxRef, SandboxBackend } from "./backend.ts";
 import type { Commands } from "./commands.ts";
-import { ANY_TIME, NEVER } from "./due.ts";
+import { ANY_TIME, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { Events } from "./events.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -93,7 +93,8 @@ export interface LostHostsOptions {
 
 export interface LostHosts {
 	readonly hostLostAfter: number;
-	/** Marks lost hosts due by `at` and answers when the next host or unfinished loss falls due (`NEVER` with none). */
+	/** Marks lost hosts due by `at` and answers when to look again: once the next host is lost, or in `SWEEP_AGAIN_MS` for
+	 * a loss that couldn't be finished (`NEVER` with none). */
 	markLostHosts(at: number, how?: { readonly forced?: boolean }): Promise<number>;
 	settleLoss(sandbox: StoredSandbox, recreate?: boolean): Promise<void>;
 	finishLoss(lost: StoredSandbox, recreate?: boolean): Promise<void>;
@@ -188,7 +189,8 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 			}
 			const capabilities = await backend.capabilities();
 			const disconnected = capabilities.hosts.filter((host) => host.connected === false);
-			if (disconnected.length === 0) return recoveringPending ? ANY_TIME : NEVER;
+			const recoveryDue = recoveringPending ? [ANY_TIME] : [];
+			if (disconnected.length === 0) return soonestWake(recoveryDue, SWEEP_AGAIN_MS, now());
 			let stored = await store.hosts.list();
 			// One nobody has listed yet has no record here to keep any of this on.
 			if (disconnected.some((host) => !stored.some(({ id }) => id === host.id))) {
@@ -216,9 +218,9 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 					if (updated !== undefined) storedById.set(host.id, updated);
 				}
 			}
-			if (recoveringPending) return ANY_TIME;
 			const after = now();
-			return Math.min(NEVER, ...disconnected.map((host) => lostDue(host, storedById.get(host.id), after).due));
+			const lost = disconnected.map((host) => lostDue(host, storedById.get(host.id), after).due);
+			return soonestWake([...recoveryDue, ...lost], SWEEP_AGAIN_MS, after);
 		} finally {
 			markingLost = false;
 		}
