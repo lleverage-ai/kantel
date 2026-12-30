@@ -1196,8 +1196,44 @@ describe("GitHub runners", () => {
 			reason = "account_limit";
 			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(1);
 			await looks();
+			// Nothing else takes a sandbox off what it runs, though the kind's own hosts have room.
 			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_other" })).toBe(0);
+			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(0);
+			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", many: true })).toBe(0);
 			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(1);
+		});
+
+		it("records a sign that comes as the one before it finishes being recorded", async () => {
+			// However many turns after the first one's write the second comes, up to well past its pass starting.
+			for (let turns = 0; turns <= 12; turns++) {
+				const made = await setUp({ pools: [GOOD] });
+				const { job, runners, sandboxes, clock, settled, store } = made;
+				stillQueued(made, 1);
+				sandboxes.hooks.refuse = full;
+				/** The signs recorded so far: each begins a round. */
+				const rounds = async () => {
+					const record = await store.githubRunners.get("ghr_one");
+					return Object.values(record?.backoff ?? {})[0]?.room?.round ?? 0;
+				};
+				await job("queued", 1, labels("good"));
+				for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, HOST_REPORT_MS]) {
+					clock.now += wait;
+					await runners.tick();
+					await settled();
+				}
+				const before = await rounds();
+				const update = store.githubRunners.update.bind(store.githubRunners);
+				vi.spyOn(store.githubRunners, "update").mockImplementationOnce(async (id, change, known) => {
+					const written = await update(id, change, known);
+					let left = turns;
+					const second = () => (left-- > 0 ? queueMicrotask(second) : runners.freed({ hostId: "host_one" }));
+					second();
+					return written;
+				});
+				runners.freed({ hostId: "host_one" });
+				await settled();
+				expect((await rounds()) - before, `${turns} turns after`).toBe(2);
+			}
 		});
 
 		it("costs a sign of room next to nothing while nothing waits, and nothing where no kind's hosts are", async () => {
@@ -2548,8 +2584,8 @@ describe.each([
 		const github = fakeGithub();
 		const stub = createStubBackend();
 		const account: { id?: string } = {};
-		/** Whether its hosts are full now, and how far on the clock is. */
-		const hosts = { full: false, ahead: 0 };
+		/** Whether its hosts are full now, how far on the clock is, and the pool a third host has joined. */
+		const hosts: { full: boolean; ahead: number; joined?: string } = { full: false, ahead: 0 };
 		const backend: SandboxBackend = {
 			...stub,
 			async create(spec) {
@@ -2574,6 +2610,9 @@ describe.each([
 							tiers: ["isolate"],
 							labels: { site: "local" },
 						},
+						...(hosts.joined === undefined
+							? []
+							: [{ ...own, id: "host_joined", name: "joined", accountId: account.id, poolId: hosts.joined }]),
 					],
 				};
 			},
@@ -2748,6 +2787,34 @@ describe.each([
 			expect(github.registered).toHaveLength(1);
 		},
 	);
+
+	it("tells a kind waiting for room of a host that has only just joined its pool", async () => {
+		const { store, github, api, tom, ci, hosts } = await setUpPools();
+		const { githubRunners, webhookSecret } = await tom.createGithubRunners({
+			name: "ci",
+			appId: 1,
+			privateKey: await testPem(),
+			owner: "octo-org",
+			runnerGroupId: 7,
+		});
+		await tom.updateAccountPool("ci", { runners: [{ integration: githubRunners.id, ...BIG }] });
+		hosts.full = true;
+		await deliver(api, githubRunners.webhookUrl, webhookSecret, {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/app" },
+			workflow_job: { id: 1, run_id: 900, name: "job 1", labels: [BIG.label] },
+		});
+		await api.service.idle();
+		expect(github.registered).toEqual([]);
+		hosts.full = false;
+		hosts.joined = ci.id;
+		expect(await store.hosts.get("host_joined")).toBeUndefined();
+		await api.service.reportHostConnection("host_joined", true);
+		await api.service.idle();
+		expect((await store.hosts.get("host_joined"))?.poolId).toBe(ci.id);
+		expect(github.registered).toHaveLength(1);
+	});
 
 	it("makes a kind's runners only on its pool's hosts, and commits its sticky disk in that pool", async () => {
 		const { store, github, api, tom, ci, defaultPool } = await setUpPools();
