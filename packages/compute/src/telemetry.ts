@@ -6,6 +6,7 @@
  * set (`PutTelemetryBody`); the outcome is kept as the export's `lastExport`.
  */
 import type { computeSchema } from "@kantel/api";
+import { createOutbound, type Outbound } from "./outbound.ts";
 import type { ComputeStore } from "./store.ts";
 import { createStoredSecrets, type StoredSecrets } from "./stored-secrets.ts";
 
@@ -47,6 +48,8 @@ export interface TelemetryResult {
 
 export interface TelemetryExporterOptions {
 	readonly store: ComputeStore;
+	/** The guard exports are sent through. Default one over `fetch`. */
+	readonly outbound?: Outbound;
 	/** Opens exports' header values. Default one that reads only those in the clear. */
 	readonly secrets?: Pick<StoredSecrets, "telemetry">;
 	/** Default the global `fetch`. */
@@ -200,12 +203,18 @@ const groupBy = <T extends { readonly accountId: string }>(items: readonly T[]):
 	return groups;
 };
 
+function withoutTrailingSlashes(url: string): string {
+	let end = url.length;
+	while (end > 0 && url[end - 1] === "/") end -= 1;
+	return url.slice(0, end);
+}
+
 /** The exporter of every account's telemetry to its OTLP endpoint. */
 export function createTelemetryExporter(options: TelemetryExporterOptions): TelemetryExporter {
 	const { store } = options;
 	const secrets = options.secrets ?? createStoredSecrets({ store });
 	const now = options.now ?? (() => Date.now());
-	const doFetch: typeof fetch = options.fetch ?? globalThis.fetch;
+	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? 10_000;
 	let logs: { readonly accountId: string; readonly entry: TelemetryLogEntry }[] = [];
 	let usage: TelemetryUsageSample[] = [];
@@ -213,32 +222,21 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 
 	/** What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value. */
 	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
-		let headers: Headers;
 		try {
-			headers = new Headers({ ...target.headers, "content-type": "application/json" });
+			new Headers(target.headers);
 		} catch {
 			return { ok: false, error: "Not sent: a header has a name or value HTTP doesn't allow, such as a line break" };
 		}
-		const signal = AbortSignal.timeout(timeoutMs);
-		try {
-			const response = await doFetch(`${target.endpoint.replace(/\/+$/, "")}${path}`, {
-				method: "POST",
-				headers,
+		const { ok, status, error } = await outbound.post(
+			`${withoutTrailingSlashes(target.endpoint)}${path}`,
+			"The collector",
+			{
+				headers: { ...target.headers, "content-type": "application/json" },
 				body: JSON.stringify(body),
-				signal,
-			});
-			await response.body?.cancel().catch(() => undefined);
-			return response.ok
-				? { ok: true, status: response.status }
-				: { ok: false, status: response.status, error: `The collector answered ${response.status}` };
-		} catch {
-			return {
-				ok: false,
-				error: signal.aborted
-					? `The collector didn't answer within ${timeoutMs / 1000} seconds`
-					: "The collector could not be reached",
-			};
-		}
+				timeoutMs,
+			},
+		);
+		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }) };
 	}
 
 	async function send(

@@ -95,6 +95,82 @@ export const UNDELETED_SANDBOX_STATES = Object.keys({
 	deleting: true,
 } satisfies Record<Exclude<computeSchema.SandboxState, "deleted">, true>) as readonly computeSchema.SandboxState[];
 
+/** The sandbox states the control-plane sweep inspects (`ComputeService.sweep`, `listSandboxesForSweep`). */
+export const SWEEP_SANDBOX_STATES = [
+	"starting",
+	"stopping",
+	"error",
+	"deleting",
+	"running",
+] as const satisfies readonly computeSchema.SandboxState[];
+
+/**
+ * The small fields of a sandbox the sweep inspects before deciding whether to act on it: SQL stores project these from
+ * a covering partial index without reading or parsing the full record (which carries a day of metric samples).
+ */
+export interface SweepSandboxSummary {
+	readonly id: string;
+	readonly state: computeSchema.SandboxState;
+	readonly type: computeSchema.SandboxType;
+	readonly hostId?: string;
+	readonly latestSnapshotId?: string;
+	readonly stopsAt?: number;
+	readonly stopFor?: string;
+	readonly stopClaimedAt?: number;
+	readonly idleStopMinutes?: number | null;
+	readonly lastActiveAt?: number;
+	readonly startedAt?: number;
+	readonly egressRevision?: number;
+	readonly egressApplied?: number;
+	readonly signingFloor?: number;
+	readonly signingApplied?: number;
+	readonly signingAppliedState?: string;
+	readonly environmentId?: string;
+	readonly environmentIds?: string[];
+	readonly memoryDroppedAt?: number;
+	readonly movingHeartbeatAt?: number;
+	readonly upgradingHeartbeatAt?: number;
+	readonly bootingHeartbeatAt?: number;
+	readonly recreatingHeartbeatAt?: number;
+	readonly deleteOwedAt?: number;
+	readonly deleteOwedClaimedAt?: number;
+	readonly hasLosing?: boolean;
+	readonly hasLostEvent?: boolean;
+}
+
+/** Projects a full `StoredSandbox` down to its `SweepSandboxSummary`. */
+export function sweepSummaryOf(sandbox: StoredSandbox): SweepSandboxSummary {
+	return {
+		id: sandbox.id,
+		state: sandbox.state,
+		type: sandbox.type,
+		...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
+		...(sandbox.latestSnapshotId === undefined ? {} : { latestSnapshotId: sandbox.latestSnapshotId }),
+		...(sandbox.stopsAt === undefined ? {} : { stopsAt: sandbox.stopsAt }),
+		...(sandbox.stopFor === undefined ? {} : { stopFor: sandbox.stopFor }),
+		...(sandbox.stopClaimedAt === undefined ? {} : { stopClaimedAt: sandbox.stopClaimedAt }),
+		...(sandbox.idleStopMinutes === undefined ? {} : { idleStopMinutes: sandbox.idleStopMinutes }),
+		...(sandbox.lastActiveAt === undefined ? {} : { lastActiveAt: sandbox.lastActiveAt }),
+		...(sandbox.startedAt === undefined ? {} : { startedAt: sandbox.startedAt }),
+		...(sandbox.egressRevision === undefined ? {} : { egressRevision: sandbox.egressRevision }),
+		...(sandbox.egressApplied === undefined ? {} : { egressApplied: sandbox.egressApplied }),
+		...(sandbox.signingFloor === undefined ? {} : { signingFloor: sandbox.signingFloor }),
+		...(sandbox.signingApplied === undefined ? {} : { signingApplied: sandbox.signingApplied }),
+		...(sandbox.signingAppliedState === undefined ? {} : { signingAppliedState: sandbox.signingAppliedState }),
+		...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
+		...(sandbox.environmentIds === undefined ? {} : { environmentIds: sandbox.environmentIds }),
+		...(sandbox.memoryDropped === undefined ? {} : { memoryDroppedAt: sandbox.memoryDropped.at }),
+		...(sandbox.moving === undefined ? {} : { movingHeartbeatAt: sandbox.moving.heartbeatAt }),
+		...(sandbox.upgrading === undefined ? {} : { upgradingHeartbeatAt: sandbox.upgrading.heartbeatAt }),
+		...(sandbox.booting === undefined ? {} : { bootingHeartbeatAt: sandbox.booting.heartbeatAt }),
+		...(sandbox.recreating === undefined ? {} : { recreatingHeartbeatAt: sandbox.recreating.heartbeatAt }),
+		...(sandbox.deleteOwed === undefined ? {} : { deleteOwedAt: sandbox.deleteOwed.at }),
+		...(sandbox.deleteOwed?.claimedAt === undefined ? {} : { deleteOwedClaimedAt: sandbox.deleteOwed.claimedAt }),
+		...(sandbox.losing === undefined ? {} : { hasLosing: true }),
+		...(sandbox.lostEvent === undefined ? {} : { hasLostEvent: true }),
+	};
+}
+
 export interface StoredUser {
 	readonly id: string;
 	readonly email?: string;
@@ -119,6 +195,32 @@ export interface PersonWrites {
 	insertAccount(account: StoredAccount, userId: string): Promise<boolean>;
 	/** Inserts a membership; whether it did (not when it is there already, or its person isn't active). */
 	insertMember(member: StoredMember): Promise<boolean>;
+}
+
+/** What a write of `OwnerWrites` did: the membership written (or removed), or why nothing was. */
+export type MemberWritten =
+	| { readonly member: StoredMember }
+	/** `refused`: the caller's own check of the membership as it is now (`change`, `should`) said no. */
+	| { readonly kept: "missing" | "last_owner" | "refused" };
+
+/**
+ * The writes that can take an owner from an organisation. Each checks that another stays and writes in one step, so of
+ * several at once, on any gateway, the one that would leave none is refused. Whoever is deleting their account (a
+ * `StoredDeletion` is recorded) doesn't count as staying, though their membership goes a little later. Every write
+ * that may take an owner goes through here. (SQL: one conditional statement; on Postgres they also take turns, as
+ * two there would each still see the owner the other is removing.)
+ */
+export interface OwnerWrites {
+	/** Changes a membership as it is now; `change` answers undefined to refuse it, and may run more than once. */
+	update(id: string, change: (current: StoredMember) => StoredMember | undefined): Promise<MemberWritten>;
+	/** Removes a membership as it is now, if `should` (given) approves it; it may run more than once. */
+	remove(id: string, should?: (current: StoredMember) => boolean): Promise<MemberWritten>;
+	/**
+	 * Records a person's account deletion, unless they are the last owner of an organisation (any account that exists
+	 * and isn't closing, but their personal one): then answers that account's ID and records nothing. One recorded
+	 * already stays as it is.
+	 */
+	recordDeletion(deletion: StoredDeletion): Promise<{ readonly lastOwnerOf: string } | undefined>;
 }
 
 export interface StoredAccount {
@@ -572,6 +674,13 @@ export type StoredCommand = computeSchema.Command & {
 	 * it reaches its run again (`killCommand`), which itself starts only while this one still runs.
 	 */
 	readonly rerunStarting?: string;
+	/**
+	 * Whether some of each stream was left out as it was recorded (`command-output.ts`), and how long what is kept was
+	 * then: `truncated` says only that one was. A gateway from before this leaves it as it is while the stream grows.
+	 */
+	readonly cut?: {
+		readonly [stream in "stdout" | "stderr"]?: { readonly length: number; readonly cut: boolean };
+	};
 };
 
 /**
@@ -1229,6 +1338,15 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
+/** What a sandbox's running time and its cost are worked out from. */
+export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
+
+/** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
+export interface SandboxRunsCursor {
+	readonly endedAt: number;
+	readonly seq: number;
+}
+
 /** Every record the compute plane keeps. */
 export interface ComputeStore {
 	/**
@@ -1284,11 +1402,27 @@ export interface ComputeStore {
 	/** Which replica exports each numbered usage tick (`StoredUsageClaim`). */
 	readonly usageClaims: Collection<StoredUsageClaim>;
 	/**
+	 * Projects the fields the sweep inspects for every sandbox in `SWEEP_SANDBOX_STATES`, oldest first (`seq` ascending),
+	 * in one indexed read without parsing full records or their metric samples.
+	 */
+	listSandboxesForSweep?(): Promise<SweepSandboxSummary[]>;
+	/**
 	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
 	 * `upgradedFrom.snapshotId`. SQL stores answer this from an index over snapshot-backed sandboxes without loading
 	 * template-backed runner sandboxes into memory.
 	 */
 	snapshotUses?(accountId: string): Promise<Map<string, number>>;
+	/**
+	 * The running time of `accountId`'s sandboxes since `since`: every undeleted one, then the deleted ones whose last run
+	 * ended after it, at most `limit` a page, `after` being the last page's `next`. A sandbox deleted between the two
+	 * reads may be answered twice, and none is missed. SQL stores read only these fields, the deleted ones' from an
+	 * index, so an account with a long history of deleted sandboxes is never loaded into memory.
+	 */
+	sandboxRuns?(
+		accountId: string,
+		since: number,
+		options: { readonly limit: number; readonly after?: SandboxRunsCursor },
+	): Promise<{ readonly items: SandboxRuns[]; readonly next?: SandboxRunsCursor }>;
 	/**
 	 * Deletes up to `limit` expired `usageClaims` (`keepUntil < before`) in the database without loading them into
 	 * memory; answers how many rows were removed.
@@ -1329,6 +1463,8 @@ export interface ComputeStore {
 	readonly diskHolderWrites: DiskHolderWrites;
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
+	/** Writes that may take an owner from an organisation, which never leave it without one. */
+	readonly ownerWrites: OwnerWrites;
 }
 
 /**
@@ -1764,6 +1900,53 @@ function memoryDiskHolderWrites(
 	};
 }
 
+/** `OwnerWrites` over memory tables: each is made in one turn, so nothing changes between its check and its write. */
+function memoryOwnerWrites(
+	members: MemoryTable<StoredMember>,
+	accounts: MemoryTable<StoredAccount>,
+	deletions: MemoryTable<StoredDeletion>,
+): OwnerWrites {
+	const lastOwner = (member: StoredMember) =>
+		member.role === "owner" &&
+		![...members.records.values()].some(
+			(other) =>
+				other.accountId === member.accountId &&
+				other.id !== member.id &&
+				other.role === "owner" &&
+				!deletions.records.has(other.userId),
+		);
+	return {
+		async update(id, change) {
+			const current = members.records.get(id);
+			if (current === undefined) return { kept: "missing" };
+			const next = change(structuredClone(current));
+			if (next === undefined) return { kept: "refused" };
+			if (next.role !== "owner" && lastOwner(current)) return { kept: "last_owner" };
+			members.records.set(id, structuredClone(next));
+			return { member: structuredClone(next) };
+		},
+		async remove(id, should) {
+			const current = members.records.get(id);
+			if (current === undefined) return { kept: "missing" };
+			if (should !== undefined && !should(structuredClone(current))) return { kept: "refused" };
+			if (lastOwner(current)) return { kept: "last_owner" };
+			members.records.delete(id);
+			return { member: structuredClone(current) };
+		},
+		async recordDeletion(deletion) {
+			if (deletions.records.has(deletion.id)) return undefined;
+			for (const member of members.records.values()) {
+				if (member.userId !== deletion.id || member.accountId === deletion.personalAccountId) continue;
+				const account = accounts.records.get(member.accountId);
+				if (account === undefined || account.closedAt !== undefined || !lastOwner(member)) continue;
+				return { lastOwnerOf: member.accountId };
+			}
+			deletions.records.set(deletion.id, structuredClone(deletion));
+			return undefined;
+		},
+	};
+}
+
 /** A `ComputeStore` in memory. */
 export function createMemoryStore(): ComputeStore {
 	const templates = memoryTable<StoredTemplate>(templateNameKey);
@@ -1771,6 +1954,7 @@ export function createMemoryStore(): ComputeStore {
 	const users = memoryTable<StoredUser>();
 	const accounts = memoryTable<StoredAccount>();
 	const members = memoryTable<StoredMember>();
+	const deletions = memoryTable<StoredDeletion>();
 	const stickyDisks = memoryTable<StoredStickyDisk>();
 	const stickyDiskNames = memoryTable<StoredStickyDiskName>();
 	const stickyDiskVersions = memoryTable<StoredStickyDiskVersion>();
@@ -1825,7 +2009,8 @@ export function createMemoryStore(): ComputeStore {
 		fileUrls: memoryCollection(),
 		settings: memoryCollection(),
 		usageClaims: memoryCollection(),
-		deletions: memoryCollection(),
+		deletions: deletions.collection,
+		ownerWrites: memoryOwnerWrites(members, accounts, deletions),
 		evacuations: memoryCollection(),
 		templates: templates.collection,
 		templateVersions: templateVersions.collection,

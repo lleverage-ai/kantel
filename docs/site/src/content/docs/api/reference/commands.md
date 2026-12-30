@@ -125,3 +125,30 @@ Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `l
 - `200`: [CommandOutput](/api/reference/types/#commandoutput) (`application/json`). The part read.
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
+## Follow a command
+
+`GET /v1/sandboxes/{sandboxId}/commands/{commandId}/follow` (SDK method `followCommand`)
+
+A command's state and what is new of its output, in one answer that is held until there is something to say: more of a stream than the offset given, or the command's end, or `waitMs`. Call it again from each part's `offset` plus its length until the command is no longer `running`. With no offsets it waits for the end alone. Prefer it to calling `getCommand` on a timer. Output shows within about a second while it comes, and within about two after a quiet spell. Too many held at once, for a sandbox or a caller, is `exhausted`: call `getCommand` every few seconds instead. A key needs `exec`.
+
+**Path parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sandboxId` | string | yes | The sandbox's ID. |
+| `commandId` | string | yes | The command's ID. |
+
+**Query parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `stdoutOffset` | integer | no | Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered. (minimum 0) |
+| `stderrOffset` | integer | no | The same, for stderr. (minimum 0) |
+| `waitMs` | integer | no | Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now. (minimum 0, maximum 25000) |
+
+**Answers**
+
+- `200`: [CommandFollow](/api/reference/types/#commandfollow) (`application/json`). Its state, and its new output.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict, `429` exhausted. Each is an [ErrorBody](/api/reference/types/#errorbody).

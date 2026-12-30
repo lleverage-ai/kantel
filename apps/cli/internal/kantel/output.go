@@ -33,6 +33,10 @@ type outputTail struct {
 	stream api.CommandStream
 	// shown is how much of the stream has been written out: bytes read by range, or the record's, from its start.
 	shown int
+	// read is how many of its bytes a held look (take) or a read by range has had.
+	read int
+	// text is, where it is shown from the record (record), its output so far, as held looks gave it.
+	text []byte
 	// ranged: some of it was read by range.
 	ranged bool
 	// record: it is shown from the command's own stdout or stderr, as readCommandOutput couldn't answer before any of
@@ -57,6 +61,34 @@ func (t *outputTail) fromRecord(w io.Writer, record string, end int) {
 	}
 	fmt.Fprint(w, record[t.shown:end])
 	t.shown = end
+}
+
+// take takes in a part of the stream a held look answered, writing it to w unless it is shown as text, and says whether it
+// had more.
+func (t *outputTail) take(w io.Writer, part *api.CommandOutput) bool {
+	if part == nil {
+		return false
+	}
+	data, err := base64.StdEncoding.DecodeString(part.Content)
+	return err == nil && t.takeBytes(w, part, data)
+}
+
+func (t *outputTail) takeBytes(w io.Writer, part *api.CommandOutput, data []byte) bool {
+	t.cut, t.limit = part.Truncated, part.Limit
+	// A part that doesn't start where this one asked (never from Kantel) adds nothing.
+	fresh := part.Offset == int64(t.read) && len(data) > 0
+	if fresh {
+		t.read += len(data)
+		if t.record {
+			t.text = append(t.text, data...)
+		} else {
+			t.ranged = true
+			_, _ = w.Write(data)
+			t.shown += len(data)
+		}
+	}
+	t.ended = part.Ended && int64(t.read) >= part.Size
+	return fresh
 }
 
 // more reads the stream on from what is shown, a part at a time, writing it to w, until it has caught up with what
@@ -100,16 +132,8 @@ func (t *outputTail) more(c *cli.Context, client *api.Client, sandboxID, command
 			t.failed(c, sandboxID, commandID, err)
 			return
 		}
-		t.cut, t.limit = part.Truncated, part.Limit
-		// A part that doesn't start where this one asked (never from Kantel) adds nothing, and ends this read.
-		fresh := part.Offset == offset && len(data) > 0
-		if fresh {
-			t.ranged = true
-			_, _ = w.Write(data)
-			t.shown += len(data)
-		}
+		fresh := t.takeBytes(w, part, data)
 		if !fresh || int64(t.shown) >= part.Size {
-			t.ended = part.Ended && int64(t.shown) >= part.Size
 			// Caught up after the command's end, with its sandbox's output not yet ended: asked again for a while, then said.
 			if final && !t.ended && part.Offset == offset && int64(t.shown) >= part.Size {
 				if drains < followDrains && sleep(c, followDrainPause) == nil {

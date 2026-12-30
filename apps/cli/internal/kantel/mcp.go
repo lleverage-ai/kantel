@@ -141,10 +141,43 @@ type toolResult struct {
 
 type toolArgs map[string]any
 
+// waitForEnd waits until a command ends or deadline, with calls Kantel holds; it returns at once where Kantel can't (a
+// gateway from before followCommand), for the caller to ask on a timer.
+func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time) error {
+	for {
+		from := time.Now()
+		left := deadline.Sub(from).Milliseconds()
+		if left <= 0 {
+			return nil
+		}
+		followed, err := client.FollowCommand(ctx, sandbox, command,
+			&api.FollowCommandQuery{WaitMs: api.Ptr(min(left, followHold.Milliseconds()))})
+		if err != nil {
+			if cantHold(err) {
+				return nil
+			}
+			return err
+		}
+		if followed.Command.State != api.CommandStateRunning {
+			return nil
+		}
+		// Answered early while it runs (a gateway closing): not asked again at once.
+		if time.Since(from) < followPoll {
+			timer := time.NewTimer(max(0, min(followPoll, time.Until(deadline))))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+}
+
 type toolContext struct {
 	client  *api.Client
 	account string
-	// poll is the longest command_get waits between polls.
+	// poll is the longest command_get waits between polls, where Kantel can't hold its calls.
 	poll time.Duration
 }
 
@@ -882,6 +915,9 @@ var mcpTools = []mcpTool{
 				wait = *n
 			}
 			deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
+			if err := waitForEnd(ctx, t.client, sandbox, id, deadline); err != nil {
+				return toolResult{}, err
+			}
 			cmd, err := t.client.GetCommand(ctx, sandbox, id)
 			if err != nil {
 				return toolResult{}, err
@@ -1258,7 +1294,7 @@ func newMCPServer(client *api.Client, version, account string, log func(string))
 		log = func(string) {}
 	}
 	s := &mcpServer{client: client, version: version, account: account, log: log, progressEvery: progressInterval,
-		pollEvery: 2 * time.Second, tools: map[string]*mcpTool{}, calls: map[string]context.CancelFunc{}}
+		pollEvery: followQuietPoll, tools: map[string]*mcpTool{}, calls: map[string]context.CancelFunc{}}
 	for i := range mcpTools {
 		s.tools[mcpTools[i].Name] = &mcpTools[i]
 	}

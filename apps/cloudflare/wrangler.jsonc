@@ -16,6 +16,9 @@
 	"workers_dev": false,
 	"preview_urls": false,
 	"observability": { "enabled": true },
+	// The most CPU one request, message or alarm may use: the platform's highest, where its default is 30 s. The stack
+	// object builds the compute store's new indexes as it starts (`migrateComputeStore`), over every record it has kept.
+	"limits": { "cpu_ms": 300000 },
 	// The isolates' code (scripts/build-isolate.ts), imported as text for the Worker Loader; QuickJS's WebAssembly as
 	// bytes for code mode's isolate; and the QuickJS build the in-process isolate's `node` runs (src/sandboxes.ts),
 	// compiled, all copied there by the same script.

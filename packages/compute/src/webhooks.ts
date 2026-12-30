@@ -3,7 +3,9 @@
  * `webhook-signature` (`v1,` and the base64 HMAC-SHA256 of `id.timestamp.body`, keyed with the base64-decoded secret
  * after its `whsec_`). The dispatcher queues a delivery per subscribed webhook for each event, sends it with a 10 s
  * timeout, and retries a failure after 5 s, 30 s, 2 min, 10 min, 1 h, 6 h and 12 h (8 attempts), then marks it failed.
- * A webhook whose deliveries fail every attempt `DISABLE_AFTER_FAILURES` times in a row is disabled.
+ * A webhook whose deliveries fail every attempt `DISABLE_AFTER_FAILURES` times in a row is disabled. One whose URL the
+ * deployment doesn't send to (`outbound.ts`) has its deliveries retried and failed the same way, saying so, but is never
+ * disabled for it: once the deployment allows its host, it is sent events again with nothing to turn back on.
  *
  * Every stored event is delivered, even when the gateway that stored it dies before queueing its deliveries: an event is
  * written with its outbox record (`EventWrites.put`), which `enqueue` deletes only once the deliveries are queued, and
@@ -14,6 +16,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { createOutbound, type Outbound, type OutboundResult } from "./outbound.ts";
 import {
 	type ComputeStore,
 	type StoredDelivery,
@@ -138,6 +141,8 @@ export interface WebhookDispatcherOptions {
 	readonly store: ComputeStore;
 	/** Opens webhooks' signing secrets. Default one that reads only those in the clear. */
 	readonly secrets?: Pick<StoredSecrets, "webhook">;
+	/** The guard deliveries are sent through. Default one over `fetch`. */
+	readonly outbound?: Outbound;
 	/** Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
@@ -172,7 +177,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	const { store } = options;
 	const secrets = options.secrets ?? createStoredSecrets({ store });
 	const now = options.now ?? (() => Date.now());
-	const doFetch: typeof fetch = options.fetch ?? globalThis.fetch;
+	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? DELIVERY_TIMEOUT_MS;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let queue: Promise<void> = Promise.resolve();
@@ -210,29 +215,24 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			return failed;
 		}
 		const timestamp = Math.floor(at / 1000);
-		let status: number | undefined;
-		let error: string | undefined;
-		try {
-			const secret = await secrets.webhook.open(webhook);
-			const response = await doFetch(webhook.url, {
-				method: "POST",
-				headers: {
-					"content-type": "application/json",
-					"user-agent": "Kantel-Webhooks/1",
-					"webhook-id": delivery.eventId,
-					"webhook-timestamp": String(timestamp),
-					"webhook-signature": await signWebhook(secret, delivery.eventId, timestamp, delivery.body),
-				},
-				body: delivery.body,
-				signal: AbortSignal.timeout(timeoutMs),
-			});
-			status = response.status;
-			await response.body?.cancel().catch(() => undefined);
-			if (status < 200 || status > 299) error = `The endpoint answered ${status}`;
-		} catch (thrown) {
-			error = thrown instanceof Error ? thrown.message : String(thrown);
-		}
-		const ok = error === undefined;
+		const { ok, status, error, refused } = await secrets.webhook.open(webhook).then(
+			async (secret) =>
+				outbound.post(webhook.url, "The endpoint", {
+					headers: {
+						"content-type": "application/json",
+						"user-agent": "Kantel-Webhooks/1",
+						"webhook-id": delivery.eventId,
+						"webhook-timestamp": String(timestamp),
+						"webhook-signature": await signWebhook(secret, delivery.eventId, timestamp, delivery.body),
+					},
+					body: delivery.body,
+					timeoutMs,
+				}),
+			(thrown: unknown): OutboundResult => ({
+				ok: false,
+				error: thrown instanceof Error ? thrown.message : "The webhook's signing secret can't be read",
+			}),
+		);
 		const attempts = delivery.attempts + 1;
 		const retryIn = RETRY_DELAYS_MS[attempts - 1];
 		const state: StoredDelivery["state"] = ok ? "delivered" : retryIn === undefined ? "failed" : "pending";
@@ -253,7 +253,8 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		// Only the bookkeeping is written, onto the webhook as it is now: a change or a secret rotation made while the
 		// request was out stays.
 		await store.webhooks.update(webhook.id, (current) => {
-			const failures = ok ? 0 : state === "failed" ? current.consecutiveFailures + 1 : current.consecutiveFailures;
+			const counted = state === "failed" && refused !== true;
+			const failures = ok ? 0 : counted ? current.consecutiveFailures + 1 : current.consecutiveFailures;
 			return {
 				...current,
 				lastDelivery: { at, ok, ...(status === undefined ? {} : { status }) },

@@ -73,6 +73,9 @@ works here as it does there (`src/compute.ts`):
   is the compute super-admin. The console sends no credential behind Access, so the gateway gives the compute API
   Access's token as the bearer it asks for. The compute API's own `ksk_` keys work as on self-hosted; an identity
   `ktk_` key is not a compute caller.
+- Webhooks and telemetry exports go only to HTTPS URLs, never to an address written in one that isn't public, and
+  redirects aren't followed (`@kantel/compute`'s outbound guard). A Worker's `fetch` can't say which address it dials;
+  that it reaches only the public internet is Cloudflare's. There is no `KANTEL_OUTBOUND_ALLOW` here.
 - The webhook and telemetry timers run only while requests come, so they never keep the object awake.
 
 `src/route.ts` decides which part answers. It reads a `POST /v1/keys` or `/v1/invites` body (up to its small limit)

@@ -37,6 +37,8 @@ const { telemetry, test } = await kantel.putTelemetry({
 if (!test.ok) console.error("The collector refused the test export:", test.status, test.error);
 ```
 
+The endpoint must be HTTPS and at an address on the public internet, and Kantel doesn't follow a redirect from it. A self-hosted install can also allow [a collector on its own network](#send-to-your-own-collector).
+
 `signals` chooses `metrics`, `logs` or both, and both is the default. Setting the export replaces any earlier one.
 
 When you save it, Kantel sends the collector an empty export and answers with what came back, in `test`: `ok`, the HTTP `status`, and an `error` if it failed. A wrong URL or header shows up here, straight away.
@@ -70,7 +72,7 @@ service:
 docker run --rm -p 4318:4318 -v "$PWD/otel-collector.yaml:/etc/otelcol/config.yaml" otel/opentelemetry-collector:latest
 ```
 
-Then set `"endpoint": "http://<collector-address>:4318"`, at an address your control plane can reach. Swap the `debug` exporter for your backend's when you're happy with what you see.
+Allow the collector in your control plane's settings, by its host or address: `KANTEL_OUTBOUND_ALLOW=<collector-address>:4318` ([Send to your own network](/self-hosting/install/#send-webhooks-and-telemetry-to-your-own-network)). Then set `"endpoint": "http://<collector-address>:4318"`, at an address your control plane can reach. Swap the `debug` exporter for your backend's when you're happy with what you see.
 
 ## Metrics
 

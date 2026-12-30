@@ -18,7 +18,14 @@ import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
-import type { ComputeAccount, EgressPolicy, ProxySettings, ProxySettingsChange } from "./compute-model.ts";
+import {
+	type ComputeAccount,
+	EGRESS_TABS,
+	type EgressPolicy,
+	type EgressTab,
+	type ProxySettings,
+	type ProxySettingsChange,
+} from "./compute-model.ts";
 import { BUSY_TEXT, type ChangeResult, EgressEditor } from "./egress-editor.ts";
 import { EgressLog } from "./egress-log.tsx";
 import {
@@ -35,9 +42,7 @@ import {
 import { AddRuleDialog, EgressRulesTable, type NewRule, ProtectedVariablesTable } from "./egress-rules-table.tsx";
 import { computePage, messageOf } from "./parts.tsx";
 
-export type EgressTab = "log" | "rules" | "settings";
-
-export const EGRESS_TABS: readonly EgressTab[] = ["log", "rules", "settings"];
+export { EGRESS_TABS, type EgressTab };
 
 /**
  * The `auth` that removes an upstream proxy's credentials and keeps its URL. `ProxySettingsChange` has no other way

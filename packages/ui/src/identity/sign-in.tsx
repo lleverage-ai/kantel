@@ -7,16 +7,41 @@ import { Spinner } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { PROVIDER_NAMES, ProviderMark } from "./provider-marks.tsx";
 import {
+	codeDigits,
 	codeIsDead,
 	createSignInFlow,
+	initialSignIn,
 	type ProviderSignInProblem,
 	SIGN_IN_CODE_DIGITS,
+	SIGN_IN_CODE_TTL_MS,
+	SIGN_IN_MAX_CODES,
+	SIGN_IN_MAX_TRIES,
 	type SignInApi,
 	type SignInFlow,
+	type SignInFlowOptions,
 	type SignInProblem,
 	type SignInProviderLink,
 	type SignInState,
+	signInProblem,
 } from "./sign-in-model.ts";
+
+export {
+	codeDigits,
+	createSignInFlow,
+	initialSignIn,
+	type ProviderSignInProblem,
+	SIGN_IN_CODE_DIGITS,
+	SIGN_IN_CODE_TTL_MS,
+	SIGN_IN_MAX_CODES,
+	SIGN_IN_MAX_TRIES,
+	type SignInApi,
+	type SignInFlow,
+	type SignInFlowOptions,
+	type SignInProblem,
+	type SignInProviderLink,
+	type SignInState,
+	signInProblem,
+};
 
 // Styled with Tailwind utilities (src/tokens/tailwind.css). One narrow column, centred on the canvas, with no panel
 // around it: T3 Code keeps its sign-in to a heading, a field and one button, and so does this. The column is 360px at

@@ -196,6 +196,33 @@ To go back to a version without the setting, first set it to `undo`, restart, an
 
 With [sticky disks](/sandboxes/sticky-disks/) on, the control plane also keeps the key it signs hosts' disk fetch grants with sealed with `KANTEL_SECRETS_KEY`. To replace that grant key, if you think it has leaked, run `kantel-admin grant-key rotate` (or `POST /v1/admin/grant-key/rotate`): connected hosts get the new key at once, it signs grants from 3 minutes later, and hosts accept the old one for 16 minutes after that, so fetches under way finish. If the secrets key changes, the first gateway that can't open the grant key as it signs a grant replaces it, with a new key that signs at once; change the secrets key on every gateway together, as gateways with different secrets keys can't sign with each other's grant keys. Update the control plane before hosts: a host on an older kantel-host holds one key, takes the new one when it begins signing, and asks again for a grant only for a fetch already under way.
 
+## Send webhooks and telemetry to your own network
+
+[Webhooks](/monitoring/webhooks/) and the [OpenTelemetry export](/monitoring/opentelemetry/) go to URLs an account's admins choose, so the control plane sends them only over HTTPS and only to addresses on the public internet. It checks the address it connects to, on every request, and doesn't follow redirects.
+
+To send to a receiver or collector on your own network, name it in `KANTEL_OUTBOUND_ALLOW`. Separate several with commas:
+
+```sh
+KANTEL_OUTBOUND_ALLOW=collector.internal:4318,host.docker.internal,10.20.0.0/16
+```
+
+| Entry | What it allows |
+| --- | --- |
+| `collector.internal` | That host, wherever its name resolves |
+| `*.svc.internal` | Every name under `svc.internal` |
+| `10.0.0.5`, `[fd12::1]` | That address |
+| `10.20.0.0/16` | Every address in the range, and every name that resolves into it |
+
+A host or address can end in a port, such as `collector.internal:4318`, and is then allowed on that port alone. What you allow may use `http://`. Everyone who administers an account on the install can send to what you list, so keep it narrow. Cloud metadata addresses, such as `169.254.169.254`, are refused whatever you list. The setting is only for what the control plane sends: hosts have [their own](/hosts/) (`egressAllowCIDRs`), for sandboxes' traffic, an upstream proxy and bucket mounts.
+
+**When you upgrade** from a version without this setting, a webhook or export saved with an `http://` URL or a private address is no longer sent to. As it starts, the control plane logs a line for each, with its ID and host:
+
+```
+[compute] webhook whk_3m4n5b of acc_7f3k2m9q is not sent to (host receiver.internal:8080): its URL must be at a public address, unless the deployment allows its host (KANTEL_OUTBOUND_ALLOW)
+```
+
+Its deliveries fail with the same reason, and the webhook stays on. Add the host to `KANTEL_OUTBOUND_ALLOW` and restart: deliveries that still have tries left are then sent. The control plane also connects to these URLs directly, not through a proxy set in `HTTPS_PROXY`.
+
 ## When the database restarts
 
 The gateway rides out a Postgres restart or failover without being restarted itself. While the database is away, calls fail within a few seconds instead of hanging; once it's back, or once its address points at the new primary, the gateway drops the connections it had (including any to an old primary that's now read-only) and serves again. A batch of changes whose commit may already have reached the database when the connection broke isn't sent again: the call fails and says so. A gateway that starts while the database is down waits for it, retrying with backoff for as long as it takes, rather than exiting.
@@ -226,6 +253,7 @@ The stack reads its settings from `~/.kantel/src/deploy/compose/.env`, which upg
 | `KANTEL_COMPUTE_PORTS_DOMAIN` | The domain sandboxes' [public ports](/sandboxes/public-ports/) are served under. The console shows sandboxes' addresses under it too (`<subdomain>.<domain>`); without it, under the console's own host |
 | `KANTEL_EGRESS_ATTRIBUTION_KEY` | The secret hosts sign the [`Kantel-Sandbox` and `Kantel-Account` headers](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy) with |
 | `KANTEL_SECRETS_KEY` | 32 random bytes in base64 (`openssl rand -base64 32`) that environments' [protected values and secret files](/sandboxes/environments/) are encrypted with, and, with sticky disks on, the key the control plane signs hosts' disk fetch grants with. Without it, an install with a database refuses protected values and signs no grants. Losing it loses them, and changing it isn't supported yet |
+| `KANTEL_OUTBOUND_ALLOW` | Hosts, addresses and ranges on your own network that webhooks and OpenTelemetry exports may go to, besides public HTTPS endpoints. Default none. See [Send webhooks and telemetry to your own network](#send-webhooks-and-telemetry-to-your-own-network) |
 | `KANTEL_SEAL_STORED_SECRETS` | `on` also encrypts webhooks' signing secrets, and the header values of OpenTelemetry exports and upstream proxies, with `KANTEL_SECRETS_KEY`. `off` by default. `undo` decrypts them before a downgrade. Turn it on only once every gateway runs a version that has it: see [above](#your-own-settings) |
 | `KANTEL_REPLICA_URL` | With several gateways, where the others reach this one on your private network, such as `http://10.0.3.7:8080` |
 | `KANTEL_DATABASE_CONNECT_TIMEOUT_MS`, `KANTEL_DATABASE_STATEMENT_TIMEOUT_MS`, `KANTEL_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, `KANTEL_DATABASE_KEEPALIVE_MS` | How long the gateway waits on Postgres, in milliseconds, `0` for no limit: to connect or get a free connection (default `5000`), for a statement (default `30000`; the gateway gives up on an unanswered one 5 seconds later), in an idle transaction (default `30000`), and the idle time before TCP keepalive starts (default `10000`). See [When the database restarts](#when-the-database-restarts) |
