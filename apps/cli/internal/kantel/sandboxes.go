@@ -46,6 +46,37 @@ func sizeOf(c *cli.Context) (*api.SandboxSizeName, error) {
 
 var memoryGB = regexp.MustCompile(`^\d+(\.\d+)?$`)
 
+// shapeOf is the machine asked for: --size, or --vcpus and --memory, and --disk. Each is nil where it isn't given.
+func shapeOf(c *cli.Context) (*api.SandboxSizeName, *api.SandboxShapeInput, error) {
+	vcpus, err := Whole(c, "vcpus", 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	var memoryMb *int64
+	if memory, ok := c.Str("memory"); ok {
+		gb, err := strconv.ParseFloat(memory, 64)
+		if !memoryGB.MatchString(memory) || err != nil || gb <= 0 {
+			return nil, nil, cli.Usage(`--memory is in GB, such as 16 or 0.5, not "` + memory + `"`)
+		}
+		memoryMb = api.Ptr(int64(gb*1024 + 0.5))
+	}
+	if (vcpus == nil) != (memoryMb == nil) {
+		return nil, nil, cli.Usage("give --vcpus and --memory together")
+	}
+	if _, ok := c.Str("size"); ok && vcpus != nil {
+		return nil, nil, cli.Usage("give --size or --vcpus and --memory, not both")
+	}
+	size, err := sizeOf(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	disk, err := Whole(c, "disk", 1)
+	if err != nil || (disk == nil && vcpus == nil) {
+		return size, nil, err
+	}
+	return size, &api.SandboxShapeInput{VCPUs: vcpus, MemoryMb: memoryMb, DiskGb: disk}, nil
+}
+
 // hostedPort is --port's port[:public].
 func hostedPort(value string) (api.ExposePortBody, error) {
 	port, public, _ := strings.Cut(value, ":")
@@ -444,42 +475,15 @@ func runNew(c *cli.Context) error {
 	// An isolate was asked for by name, or with --auto-upgrade, which only an isolate does.
 	upgrades := c.Bool("auto-upgrade") || into != nil
 	isolate := typ == "isolate" || (upgrades && !from)
-	disk, err := Whole(c, "disk", 1)
-	if err != nil {
+	var err error
+	if body.Size, body.Resources, err = shapeOf(c); err != nil {
 		return err
 	}
-	if disk != nil && isolate {
-		return cli.Usage("--disk is a microVM's: an isolate has no disk of its own")
-	}
-	vcpus, err := Whole(c, "vcpus", 1)
-	if err != nil {
-		return err
-	}
-	var memoryMb *int64
-	if memory, ok := c.Str("memory"); ok {
-		gb, err := strconv.ParseFloat(memory, 64)
-		if !memoryGB.MatchString(memory) || err != nil || gb <= 0 {
-			return cli.Usage(`--memory is in GB, such as 16 or 0.5, not "` + memory + `"`)
+	if isolate && body.Resources != nil {
+		if body.Resources.DiskGb != nil {
+			return cli.Usage("--disk is a microVM's: an isolate has no disk of its own")
 		}
-		mb := int64(gb*1024 + 0.5)
-		memoryMb = &mb
-	}
-	if (vcpus == nil) != (memoryMb == nil) {
-		return cli.Usage("give --vcpus and --memory together")
-	}
-	if vcpus != nil {
-		if isolate {
-			return cli.Usage("--vcpus and --memory are a microVM's, not an isolate's")
-		}
-		if _, ok := c.Str("size"); ok {
-			return cli.Usage("give --size or --vcpus and --memory, not both")
-		}
-	}
-	if body.Size, err = sizeOf(c); err != nil {
-		return err
-	}
-	if disk != nil || vcpus != nil {
-		body.Resources = &api.SandboxShapeInput{VCPUs: vcpus, MemoryMb: memoryMb, DiskGb: disk}
+		return cli.Usage("--vcpus and --memory are a microVM's, not an isolate's")
 	}
 	if len(hosts) > 0 && c.Bool("no-wait") {
 		return cli.Usage("--port needs the sandbox running")
@@ -969,41 +973,17 @@ func upgradeCommand() *cli.Command {
 			{What: "One from a saved snapshot with the project in it", Line: "kantel upgrade sbx_4kq9x2mt --from monorepo-ci"},
 		},
 		Run: func(c *cli.Context) error {
-			vcpus, err := Whole(c, "vcpus", 1)
+			size, resources, err := shapeOf(c)
 			if err != nil {
 				return err
-			}
-			var memoryMb *int64
-			if memory, ok := c.Str("memory"); ok {
-				gb, err := strconv.ParseFloat(memory, 64)
-				if !memoryGB.MatchString(memory) || err != nil || gb <= 0 {
-					return cli.Usage(`--memory is in GB, such as 16 or 0.5, not "` + memory + `"`)
-				}
-				mb := int64(gb*1024 + 0.5)
-				memoryMb = &mb
-			}
-			if (vcpus == nil) != (memoryMb == nil) {
-				return cli.Usage("give --vcpus and --memory together")
-			}
-			if _, ok := c.Str("size"); ok && vcpus != nil {
-				return cli.Usage("give --size or --vcpus and --memory, not both")
 			}
 			if c.Bool("wait") && c.Bool("no-wait") {
 				return cli.Usage("give --wait or --no-wait, not both")
 			}
-			disk, err := Whole(c, "disk", 1)
-			if err != nil {
-				return err
-			}
-			body := api.UpgradeSandboxBody{Image: StrPtr(c, "image"), From: StrPtr(c, "from"), Wait: api.Ptr(!c.Bool("no-wait"))}
-			if disk != nil && body.From != nil {
+			body := api.UpgradeSandboxBody{Image: StrPtr(c, "image"), From: StrPtr(c, "from"), Size: size, Resources: resources,
+				Wait: api.Ptr(!c.Bool("no-wait"))}
+			if body.From != nil && resources != nil && resources.DiskGb != nil {
 				return cli.Usage("a microVM made from a snapshot keeps the snapshot's disk: leave out --disk")
-			}
-			if body.Size, err = sizeOf(c); err != nil {
-				return err
-			}
-			if disk != nil || vcpus != nil {
-				body.Resources = &api.SandboxShapeInput{VCPUs: vcpus, MemoryMb: memoryMb, DiskGb: disk}
 			}
 			client, err := Client(c)
 			if err != nil {
