@@ -232,14 +232,14 @@ const READS: readonly Read[] = [
 		name: "a sandbox's snapshots",
 		kind: "snapshots",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_by_sandbox",
+		index: "compute_api_records_snapshots_by_sandbox_created",
 		fields: 1,
 	},
 	{
 		name: "an account's snapshots by kind (listSnapshots)",
 		kind: "snapshots",
 		where: { accountId: "acc_a", kind: "saved" },
-		index: "compute_api_records_snapshots_by_account_kind",
+		index: "compute_api_records_snapshots_by_account_kind_created",
 		fields: 2,
 	},
 	{
@@ -260,7 +260,7 @@ const READS: readonly Read[] = [
 		name: "a sandbox's commands",
 		kind: "commands",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_by_sandbox",
+		index: "compute_api_records_commands_by_sandbox_started",
 		fields: 1,
 	},
 	{
@@ -736,6 +736,136 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 		);
 		expect(planRows[0]).toContain("USING COVERING INDEX compute_api_records_sandboxes_sweep");
 		expect(planRows.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+	});
+
+	it("pages commands (covering IDs), snapshots and deliveries newest-first and deletes idempotency by prefix via indexes", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const queries: { sql: string; params: readonly SqlValue[] }[] = [];
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				queries.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+		const store = createSqlComputeStore(driver);
+		const planOf = async (sql: string, params: readonly SqlValue[]) =>
+			(await database.driver.query(`EXPLAIN QUERY PLAN ${sql}`, params)).map((row) => String(row.detail));
+
+		// Commands: covering index for IDs, then primary-key lookup only for the page answered.
+		for (let i = 0; i < 6; i++) {
+			await store.commands.put({
+				id: `cmd_${i}`,
+				sandboxId: "sbx_1",
+				accountId: "acc_a",
+				command: `echo ${i}`,
+				cwd: "/",
+				state: "exited",
+				exitCode: 0,
+				stdout: `out_${i}`,
+				stderr: "",
+				truncated: false,
+				startedAt: 1_000 + Math.floor(i / 2) * 100,
+				endedAt: 1_050 + Math.floor(i / 2) * 100,
+				durationMs: 50,
+			});
+		}
+		queries.splice(0);
+		const cmdPage = await store.listCommandsPage?.("sbx_1", { offset: 1, limit: 2 });
+		expect(cmdPage?.items.map((c) => c.id)).toEqual(["cmd_5", "cmd_2"]);
+		expect(cmdPage?.hasMore).toBe(true);
+		const cmdIdQuery = queries.find((q) => q.sql.startsWith("SELECT id FROM compute_api_records"));
+		const cmdDataQuery = queries.find((q) => q.sql.startsWith("SELECT id, data FROM compute_api_records"));
+		expect(cmdIdQuery).toBeDefined();
+		expect(cmdDataQuery).toBeDefined();
+		expect(cmdDataQuery?.params).toEqual(["cmd_5", "cmd_2"]);
+		const cmdIdPlan = await planOf(cmdIdQuery!.sql, cmdIdQuery!.params);
+		expect(cmdIdPlan[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_started");
+		expect(cmdIdPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		// Snapshots: all three filter shapes walk their partial indexes without sorting, both first page and cursor page.
+		for (let i = 0; i < 5; i++) {
+			await store.snapshots.put({
+				id: `snap_${i}`,
+				accountId: "acc_a",
+				kind: i % 2 === 0 ? "saved" : "automatic",
+				sandboxId: "sbx_1",
+				sandboxType: "isolate",
+				state: "ready",
+				trigger: "manual",
+				memory: false,
+				sizeBytes: 100,
+				createdAt: 2_000 + Math.floor(i / 2) * 100,
+				takenAt: 2_000 + Math.floor(i / 2) * 100,
+				createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+			});
+		}
+		const snapshotCases: {
+			readonly where: {
+				readonly accountId: string;
+				readonly sandboxId?: string;
+				readonly kind?: "saved" | "automatic";
+			};
+			readonly index: string;
+		}[] = [
+			{ where: { accountId: "acc_a" }, index: "compute_api_records_snapshots_by_account_created" },
+			{ where: { accountId: "acc_a", kind: "saved" }, index: "compute_api_records_snapshots_by_account_kind_created" },
+			{ where: { accountId: "acc_a", sandboxId: "sbx_1" }, index: "compute_api_records_snapshots_by_sandbox_created" },
+		];
+		for (const testCase of snapshotCases) {
+			queries.splice(0);
+			const p1 = await store.listSnapshotsPage?.(testCase.where, { limit: 2 });
+			const q1 = queries.find((q) => q.sql.includes("kind = 'snapshots'"));
+			const plan1 = await planOf(q1!.sql, q1!.params);
+			expect(plan1[0], testCase.index).toContain(`USING INDEX ${testCase.index}`);
+			expect(plan1.join(" "), testCase.index).not.toContain("TEMP B-TREE FOR ORDER BY");
+			if (p1?.next !== undefined) {
+				queries.splice(0);
+				await store.listSnapshotsPage?.(testCase.where, { limit: 2, after: p1.next });
+				const q2 = queries.find((q) => q.sql.includes("kind = 'snapshots'"));
+				const plan2 = await planOf(q2!.sql, q2!.params);
+				expect(plan2[0], `${testCase.index} cursor`).toContain(`USING INDEX ${testCase.index}`);
+				expect(plan2.join(" "), `${testCase.index} cursor`).not.toContain("TEMP B-TREE FOR ORDER BY");
+			}
+		}
+
+		// Deliveries: seeks by (webhookId, createdAt >= since) in newest-first order with no sort.
+		for (let i = 0; i < 4; i++) {
+			await store.deliveries.put({
+				id: `dlv_${i}`,
+				webhookId: "whk_1",
+				accountId: "acc_a",
+				eventId: `evt_${i}`,
+				eventType: "sandbox.created",
+				state: "delivered",
+				attempts: 1,
+				createdAt: 3_000 + i * 100,
+				body: "{}",
+				history: [],
+			});
+		}
+		queries.splice(0);
+		const dlvPage = await store.listDeliveriesPage?.("whk_1", 3_050, { offset: 0, limit: 2 });
+		expect(dlvPage?.items.map((d) => d.id)).toEqual(["dlv_3", "dlv_2"]);
+		expect(dlvPage?.hasMore).toBe(true);
+		const dlvQuery = queries.find((q) => q.sql.includes("kind = 'deliveries'"));
+		const dlvPlan = await planOf(dlvQuery!.sql, dlvQuery!.params);
+		expect(dlvPlan[0]).toContain("USING INDEX compute_api_records_deliveries_by_webhook_created");
+		expect(dlvPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		// Idempotency prefix delete: range seek on the primary key (kind, id).
+		await store.idempotency.put({ id: "user:usr_Abc:op:1", createdAt: 1_000, body: "{}" });
+		await store.idempotency.put({ id: "user:usr_abc:op:2", createdAt: 1_000, body: "{}" });
+		queries.splice(0);
+		const deleted = await store.deleteIdempotencyByPrefix?.("user:usr_Abc:", 10);
+		expect(deleted).toBe(1);
+		expect((await store.idempotency.list()).map((r) => r.id)).toEqual(["user:usr_abc:op:2"]);
+		const idemQuery = queries.find((q) => q.sql.includes("kind = 'idempotency'"));
+		const idemPlan = await planOf(idemQuery!.sql, idemQuery!.params);
+		expect(idemPlan.join(" ")).toContain("USING COVERING INDEX sqlite_autoindex_compute_api_records_1");
 	});
 });
 
