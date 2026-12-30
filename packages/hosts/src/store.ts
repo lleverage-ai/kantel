@@ -315,11 +315,6 @@ function occupies(placement: PlacementRecord, hostId: string): boolean {
 	);
 }
 
-/** `value` as a whole JSON string, escaped for a `LIKE ... ESCAPE '\'` pattern. */
-function likeValue(value: string): string {
-	return JSON.stringify(value).replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
-}
-
 /** Placements grouped by their host, in the order given. */
 function byHost(placements: readonly PlacementRecord[]): Map<string, PlacementRecord[]> {
 	const grouped = new Map<string, PlacementRecord[]>();
@@ -455,9 +450,13 @@ export function createMemoryHostStore(): HostStore {
 	};
 }
 
-/** The registry's tables, for SQLite and Postgres alike. */
+/** The registry's tables and indexes, for SQLite and Postgres alike. */
 export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
-	const real = dialect === "postgres" ? "DOUBLE PRECISION" : "REAL";
+	const pg = dialect === "postgres";
+	const real = pg ? "DOUBLE PRECISION" : "REAL";
+	const upgradeTarget = pg ? "(data::jsonb -> 'upgrade' ->> 'target')" : "json_extract(data, '$.upgrade.target')";
+	const moveTarget = pg ? "(data::jsonb -> 'move' ->> 'target')" : "json_extract(data, '$.move.target')";
+	const cleanupHost = pg ? "(data::jsonb -> 'cleanup' ->> 'hostId')" : "json_extract(data, '$.cleanup.hostId')";
 	return [
 		`CREATE TABLE IF NOT EXISTS compute_host_join_tokens (
 			hash TEXT PRIMARY KEY,
@@ -479,20 +478,78 @@ export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 			data TEXT NOT NULL
 		)`,
 		"CREATE INDEX IF NOT EXISTS compute_placements_host ON compute_placements (host_id, created_at)",
+		// Partial indexes for `occupying(hostId)`: almost no placements are mid-upgrade, mid-move, or awaiting cleanup, so
+		// each stays tiny and lets `occupying` seek in one snapshot without scanning `compute_placements`.
+		`CREATE INDEX IF NOT EXISTS compute_placements_upgrade_target ON compute_placements (${upgradeTarget}) WHERE ${upgradeTarget} IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS compute_placements_move_target ON compute_placements (${moveTarget}) WHERE ${moveTarget} IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS compute_placements_cleanup_host ON compute_placements (${cleanupHost}) WHERE ${cleanupHost} IS NOT NULL`,
 		// When the latest kantel-host release was last checked, for every replica (`createSqlHostReleasesStore`).
 		...hostReleasesSchema(dialect),
 	];
 }
 
+function pgErrorCode(error: unknown, codes: readonly string[]): boolean {
+	if (typeof error !== "object" || error === null) return false;
+	const { code, cause } = error as { code?: unknown; cause?: unknown };
+	return (
+		(typeof code === "string" && codes.includes(code)) ||
+		(cause !== undefined && cause !== error && pgErrorCode(cause, codes))
+	);
+}
+
 /**
- * Creates the registry's tables if they are missing, in one batch. On Postgres it takes an advisory lock first, so
- * replicas starting together don't race to create them (`migrateRelay` takes its own).
+ * Creates the registry's tables and indexes if they are missing. On Postgres tables are created in one advisory-locked
+ * batch, then any missing indexes are built `CONCURRENTLY` outside a transaction so an existing `compute_placements`
+ * table is never write-locked (falling back to non-concurrent DDL if already inside a transaction block).
  */
 export async function migrateHosts(driver: SqlDriver): Promise<void> {
 	const statements = hostsSchema(driver.dialect).map((text) => ({ sql: text }));
-	await driver.batch(
-		driver.dialect === "postgres" ? [{ sql: "SELECT pg_advisory_xact_lock(7316102024)" }, ...statements] : statements,
+	if (driver.dialect !== "postgres") {
+		await driver.batch(statements);
+		return;
+	}
+	const indexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+	const base = statements.filter(({ sql }) => indexOf(sql) === undefined);
+	await driver.batch([{ sql: "SELECT pg_advisory_xact_lock(7316102024)" }, ...base]);
+	const existing = new Map<string, boolean>(
+		(
+			await driver.query<{ name: string; valid: boolean }>(
+				`SELECT c.relname AS name, i.indisvalid AS valid
+				FROM pg_index i
+				JOIN pg_class c ON c.oid = i.indexrelid
+				JOIN pg_class t ON t.oid = i.indrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE t.relname IN ('compute_placements', 'compute_hosts', 'compute_host_join_tokens')
+					AND n.nspname = current_schema()`,
+			)
+		).map(({ name, valid }) => [name, valid === true]),
 	);
+	const runConcurrent = async (concurrentSql: string, fallbackSql: string) => {
+		try {
+			await driver.query(concurrentSql);
+		} catch (error) {
+			if (pgErrorCode(error, ["25001"])) {
+				await driver.query(fallbackSql);
+				return;
+			}
+			if (pgErrorCode(error, ["42P07", "23505"])) return;
+			throw error;
+		}
+	};
+	for (const statement of statements) {
+		const name = indexOf(statement.sql);
+		if (name === undefined) continue;
+		const valid = existing.get(name);
+		if (valid === true) continue;
+		if (valid === false) {
+			await runConcurrent(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`, `DROP INDEX IF EXISTS ${name}`);
+		}
+		const concurrentSql = statement.sql.replace(
+			/^CREATE (UNIQUE )?INDEX IF NOT EXISTS /,
+			(_, unique: string | undefined) => `CREATE ${unique ?? ""}INDEX CONCURRENTLY IF NOT EXISTS `,
+		);
+		await runConcurrent(concurrentSql, statement.sql);
+	}
 }
 
 const parse = <T>(row: Record<string, unknown>): T => JSON.parse(String(row.data)) as T;
@@ -728,12 +785,22 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			return typeof row.pool === "string" ? { poolId: row.pool } : {};
 		},
 		async occupying(hostId) {
-			// One statement, so one snapshot. Narrowed by the host's column, and by its ID as a whole JSON string value (a
-			// `target`, or a cleanup's `hostId`: quoted, so an ID that starts another's doesn't match), then checked exactly.
-			const quoted = likeValue(hostId);
+			// One statement, so one snapshot: a handover between hosts (one write) is seen on one side or the other.
+			// Each branch seeks its own index (`compute_placements_host` and the three tiny partial indexes for in-flight
+			// upgrades, moves, and pending cleanups), avoiding a full-table scan over `compute_placements`.
+			const pg = driver.dialect === "postgres";
+			const upgradeTarget = pg ? "(data::jsonb -> 'upgrade' ->> 'target')" : "json_extract(data, '$.upgrade.target')";
+			const moveTarget = pg ? "(data::jsonb -> 'move' ->> 'target')" : "json_extract(data, '$.move.target')";
+			const cleanupHost = pg ? "(data::jsonb -> 'cleanup' ->> 'hostId')" : "json_extract(data, '$.cleanup.hostId')";
 			const rows = await driver.query(
-				"SELECT data FROM compute_placements WHERE host_id = ? OR data LIKE ? ESCAPE '\\' OR data LIKE ? ESCAPE '\\'",
-				[hostId, `%"target":${quoted}%`, `%"hostId":${quoted}%`],
+				`SELECT sandbox_id, data FROM compute_placements WHERE host_id = ?
+				UNION
+				SELECT sandbox_id, data FROM compute_placements WHERE ${upgradeTarget} IS NOT NULL AND ${upgradeTarget} = ?
+				UNION
+				SELECT sandbox_id, data FROM compute_placements WHERE ${moveTarget} IS NOT NULL AND ${moveTarget} = ?
+				UNION
+				SELECT sandbox_id, data FROM compute_placements WHERE ${cleanupHost} IS NOT NULL AND ${cleanupHost} = ?`,
+				[hostId, hostId, hostId, hostId],
 			);
 			return rows.map((row) => parse<PlacementRecord>(row)).filter((placement) => occupies(placement, hostId));
 		},
