@@ -72,6 +72,7 @@ import {
 	hostImageChannel,
 	placedBase,
 } from "./base-status.ts";
+import { createSandboxClaims } from "./claims.ts";
 import { createCommands } from "./commands.ts";
 import { createCredentials } from "./credentials.ts";
 import {
@@ -81,17 +82,7 @@ import {
 	type GrantKeyView,
 	type HoldingsReport,
 } from "./disk-holders.ts";
-import {
-	type Duty,
-	evacuationDue,
-	NEVER,
-	runDuties,
-	STOP_LEASE_MS,
-	SWEEP_AGAIN_MS,
-	sandboxDue,
-	soonestWake,
-	UPGRADE_STALE_MS,
-} from "./due.ts";
+import { type Duty, evacuationDue, NEVER, runDuties, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
 import {
 	createEgress,
 	type EgressSubject,
@@ -335,8 +326,6 @@ export interface ComputeServiceOptions {
 	readonly stickyDisks?: boolean;
 }
 
-/** How often an upgrade under way says it is (`upgrading.heartbeatAt`). */
-export const UPGRADE_HEARTBEAT_MS = 20_000;
 /**
  * How long after its host reported a create whose answer was lost (made, or not) the sweep settles it
  * (`settleLostCreate`): time for a gateway still making it, which got the answer, to record it itself.
@@ -796,6 +785,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	const records = createSandboxRecords({ store, now });
 	const { undeleted, later, mustGetSandbox, transition, patchSandbox, withState } = records;
+	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const limits = options.limits ?? {};
 	const mode = options.mode ?? "selfhosted";
@@ -2037,7 +2027,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/**
 	 * An ordinary boot's lease (`StoredSandbox.booting`), written with its move to `starting` from `latest`: said now, and,
-	 * from paused, what it was paused as, for its settling to put back.
+	 * from paused, what it was paused as, for its settling to put back. Kept from that move on (`claims.keep`), through the
+	 * boot's preparation, queueing and publishing, so the sweep, on any gateway, never settles a boot this gateway is still
+	 * at. Once it ends with the sandbox still `starting` (its preparation or publish failed, its host's answer was lost),
+	 * the lease goes quiet, and the sweep settles it from what its host has (`settleStuckStart`).
 	 */
 	const bootLease = (latest: StoredSandbox): Pick<StoredSandbox, "booting"> => ({
 		booting: {
@@ -2056,40 +2049,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				: {}),
 		},
 	});
-
-	/**
-	 * The heartbeat of the ordinary boot of `starting` (as its move to `starting` wrote it, with its lease): begun as soon
-	 * as that move is made, its lease moved on every `UPGRADE_HEARTBEAT_MS` through the boot's preparation, queueing and
-	 * publishing, until `end`, or the boot `over` it settles. So the sweep, on any gateway, never settles a boot this
-	 * gateway is still at. Once it ends with the sandbox still `starting` (its preparation or publish failed, its host's
-	 * answer was lost), the lease goes quiet, and the sweep settles it from what its host has (`settleStuckStart`).
-	 */
-	function bootHeartbeat(starting: StoredSandbox): {
-		readonly over: <T>(work: () => Promise<T>) => Promise<T>;
-		readonly end: () => void;
-	} {
-		const lifecycle = starting.lifecycle ?? 0;
-		const beat = () =>
-			patchSandbox(starting.id, (latest) =>
-				latest.state === "starting" && (latest.lifecycle ?? 0) === lifecycle && latest.booting !== undefined
-					? { ...latest, booting: { ...latest.booting, heartbeatAt: Math.max(now(), latest.booting.heartbeatAt) } }
-					: undefined,
-			).catch(() => undefined);
-		const heartbeat = setInterval(() => void beat(), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		const end = () => clearInterval(heartbeat);
-		return {
-			end,
-			over: <T>(work: () => Promise<T>) => {
-				try {
-					return work().finally(end);
-				} catch (error) {
-					end();
-					throw error;
-				}
-			},
-		};
-	}
 
 	/** `boot`, then, once it runs, the provisioning its create would have done (`provisionedAgain`). */
 	async function bootProvisioned(
@@ -2640,23 +2599,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const marker = starting.recreating;
 		if (marker === undefined) return;
 		const lifecycle = starting.lifecycle ?? 0;
-		const still = (current: StoredSandbox) =>
-			current.state === "starting" &&
-			(current.lifecycle ?? 0) === lifecycle &&
-			current.recreating?.eventId === marker.eventId;
-		const beat = () =>
-			patchSandbox(starting.id, (latest) =>
-				still(latest) && latest.recreating !== undefined
-					? {
-							...latest,
-							recreating: { ...latest.recreating, heartbeatAt: Math.max(now(), latest.recreating.heartbeatAt) },
-						}
-					: undefined,
-			).catch(() => undefined);
-		const heartbeat = setInterval(() => void beat(), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
+		const claim = claims.keep("recreating", starting);
 		// Its create's answer is published only while no loss of its new host has begun (`losing`): that loss settles it.
-		const unlost = (current: StoredSandbox) => still(current) && current.losing === undefined;
+		const unlost = (current: StoredSandbox) => claim.mine(current) && current.losing === undefined;
 		try {
 			await track([starting.id], async () => {
 				let placement: Placement;
@@ -2687,7 +2632,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					// Its host's word on it settles it (`settleLostCreate`).
 					if (isCreateOutcomeUnknown(error)) return;
 					if (retry && error instanceof KantelError && error.code === "conflict") return;
-					await loseRecreation(starting.id, still, notRecreated(`${NOT_RECREATED.failed} (${messageOf(error)})`));
+					await loseRecreation(starting.id, claim.mine, notRecreated(`${NOT_RECREATED.failed} (${messageOf(error)})`));
 					return;
 				}
 				const booted = await boot(
@@ -2707,7 +2652,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (booted !== undefined) await finishRecreate((await store.sandboxes.get(booted.id)) ?? booted);
 			});
 		} finally {
-			clearInterval(heartbeat);
+			claim.end();
 		}
 	}
 
@@ -2719,14 +2664,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * deleted as that host came back). One admitted whose host hasn't said yet keeps its attempt for its host's word
 	 * (`settleLostCreate`), never planned again over it.
 	 */
-	async function retryStaleRecreate(sandboxId: string, at: number): Promise<void> {
+	async function retryStaleRecreate(sandboxId: string): Promise<void> {
 		await settleLostCreate(sandboxId);
 		const latest = await store.sandboxes.get(sandboxId);
-		const marker = latest?.recreating;
-		if (latest === undefined || marker === undefined || !unsettledCreate(latest) || pending.has(sandboxId)) return;
+		if (latest?.recreating === undefined || !unsettledCreate(latest) || pending.has(sandboxId)) return;
 		// Its new host being lost (`losing`): that loss settles it, never a retry planned against the host it left.
 		if (latest.losing !== undefined) return;
-		if (marker.heartbeatAt + UPGRADE_STALE_MS > at) return;
+		if (!claims.stale("recreating", latest)) return;
 		if ((await backend.createAdmitted?.(sandboxId, latest.lifecycle ?? 0)) === true) return;
 		await retryRecreate(latest);
 	}
@@ -2740,24 +2684,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function retryRecreate(read: StoredSandbox): Promise<void> {
 		const marker = read.recreating;
 		if (marker === undefined) return;
-		const lifecycle = read.lifecycle ?? 0;
-		const still = (current: StoredSandbox) =>
-			current.state === "starting" &&
-			(current.lifecycle ?? 0) === lifecycle &&
-			current.recreating?.eventId === marker.eventId;
-		const at = Math.max(now(), marker.heartbeatAt + 1);
-		let won = false;
-		const claimed = await patchSandbox(read.id, (latest) => {
-			won = still(latest) && latest.losing === undefined && latest.recreating?.heartbeatAt === marker.heartbeatAt;
-			return won ? { ...latest, recreating: { ...marker, heartbeatAt: at } } : undefined;
-		});
-		if (!won || claimed?.recreating?.heartbeatAt !== at) return;
-		const plan = await recreationOf(claimed, marker.hostId);
+		const claim = await claims.takeOver("recreating", read, (current) => current.losing === undefined);
+		if (claim === undefined) return;
+		// `recreate` keeps it from here.
+		claim.end();
+		const plan = await recreationOf(claim.sandbox, marker.hostId);
 		if (typeof plan === "string") {
-			await loseRecreation(claimed.id, still, notRecreated(plan));
+			await loseRecreation(read.id, claim.mine, notRecreated(plan));
 			return;
 		}
-		await recreate(claimed, plan, true);
+		await recreate(claim.sandbox, plan, true);
 	}
 
 	/**
@@ -2902,17 +2838,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * its caller is told. Taken over since, it leaves the sandbox to the gateway at it now, and hasn't failed.
 	 */
 	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
-		const ours = (latest: StoredSandbox) =>
-			latest.state === "deleting" && (latest.lifecycle ?? 0) === (current.lifecycle ?? 0);
-		const heartbeat = setInterval(() => {
-			patchSandbox(current.id, (latest) =>
-				ours(latest) && latest.deleteOwed !== undefined
-					? { ...latest, deleteOwed: { ...latest.deleteOwed, claimedAt: now() } }
-					: undefined,
-			).catch(() => undefined);
-		}, UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		await track([current.id], () => destroyClaimed(current, ours, asked)).finally(() => clearInterval(heartbeat));
+		const claim = claims.keep("deleting", current);
+		await claim.over(() => track([current.id], () => destroyClaimed(current, claim.mine, asked)));
 	}
 
 	/** `completeDelete`'s work, once it is its turn. */
@@ -2976,7 +2903,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/** Whether an owed delete in `error` or an abandoned `deleting` attempt is eligible to be claimed now. */
-	function owedDeleteEligible(sandbox: StoredSandbox, at: number): boolean {
+	function owedDeleteEligible(sandbox: StoredSandbox): boolean {
 		if (
 			sandbox.deleteOwed === undefined ||
 			sandbox.moving !== undefined ||
@@ -2986,11 +2913,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			return false;
 		}
 		if (sandbox.state === "error") return true;
-		if (sandbox.state === "deleting") {
-			const claimed = sandbox.deleteOwed.claimedAt;
-			return claimed === undefined || at - claimed >= STOP_LEASE_MS;
-		}
-		return false;
+		return sandbox.state === "deleting" && claims.stale("deleting", sandbox);
 	}
 
 	/**
@@ -2999,8 +2922,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function finishOwedDelete(sandbox: StoredSandbox): Promise<void> {
 		const owed = sandbox.deleteOwed;
-		const at = now();
-		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox, at)) return;
+		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox)) return;
 		if (
 			sandbox.hostId !== undefined &&
 			// A lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
@@ -3010,15 +2932,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		) {
 			return;
 		}
-		const claimAt = now();
 		const began = await transition(
 			sandbox.id,
 			["error", "deleting"],
 			(latest) =>
 				withState(latest, "deleting", {
-					deleteOwed: { ...(latest.deleteOwed ?? owed), claimedAt: claimAt },
+					deleteOwed: { ...(latest.deleteOwed ?? owed), claimedAt: now() },
 				}),
-			(latest) => owedDeleteEligible(latest, claimAt),
+			owedDeleteEligible,
 		);
 		if (!("moved" in began)) return;
 		await completeDelete(began.moved).catch(() => undefined);
@@ -3063,15 +2984,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Whether this is still the stop that is being made: not one whose claim lapsed and was taken over, its sandbox
 		// perhaps started again since. Asked before each step that acts, and of each write, whoever began the stop: a
 		// gateway held up past its claim touches nothing of what is there now.
-		const ours = (current: StoredSandbox) =>
-			current.state === "stopping" && (current.lifecycle ?? 0) === (began.moved.lifecycle ?? 0);
 		// Its claim is kept while this gateway is at it: saving its disk may take longer than one lasts.
-		const heartbeat = setInterval(() => {
-			patchSandbox(sandbox.id, (current) => (ours(current) ? { ...current, stopClaimedAt: now() } : undefined)).catch(
-				() => undefined,
-			);
-		}, UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
+		const claim = claims.keep("stopping", began.moved);
+		const ours = claim.mine;
 		const work = track([sandbox.id], async () => {
 			// How far it is: `before` its host is asked, while it is `asked`, and once it has `taken` the machine down.
 			let at: "before" | "asked" | "taken" = "before";
@@ -3195,7 +3110,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				);
 				throw error;
 			} finally {
-				clearInterval(heartbeat);
+				claim.end();
 			}
 		});
 		return { work, stopping: began.moved };
@@ -4266,7 +4181,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const starting = began.moved;
 				await holdStart(principal, began.was, starting);
 				// Its lease is kept fresh from now, through its preparation, to its end.
-				const heartbeat = bootHeartbeat(starting);
+				const claim = claims.keep("booting", starting);
 				let provisioning: Provisioning | undefined;
 				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
@@ -4274,11 +4189,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
 					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
-					heartbeat.end();
+					claim.end();
 					throw error;
 				}
 				keepGoing(
-					heartbeat.over(() =>
+					claim.over(() =>
 						track([current.id], () =>
 							bootProvisioned(
 								current.id,
@@ -4409,7 +4324,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				await holdStart(principal, began.was, starting);
 				const stopped = current;
 				// Its lease is kept fresh from now, through its preparation, to its end.
-				const heartbeat = bootHeartbeat(starting);
+				const claim = claims.keep("booting", starting);
 				let provisioning: Provisioning | undefined;
 				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
@@ -4418,11 +4333,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
 					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
-					heartbeat.end();
+					claim.end();
 					throw error;
 				}
 				keepGoing(
-					heartbeat.over(() =>
+					claim.over(() =>
 						track([stopped.id], () =>
 							bootProvisioned(
 								stopped.id,
@@ -4467,7 +4382,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// settled yet (a host it used away) is refused as it is, still moving. That is in any state: a running sandbox's
 				// move leaves it running until it is stopped, and a stop or exit meanwhile leaves its move to be settled.
 				if (current.moving !== undefined) {
-					if (current.moving.heartbeatAt + UPGRADE_STALE_MS > now()) {
+					if (!claims.stale("moving", current)) {
 						throw new KantelError("conflict", "The sandbox is moving to another host; delete it once the move ends");
 					}
 					await settleStuckMove(current).catch(() => undefined);
@@ -4805,28 +4720,26 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 		// Depending on its snapshot from the record on (`dependents`), as a create does (`adopt`): one deleted or expired
 		// meanwhile puts the isolate back, nothing sent.
-		if (
-			from !== undefined &&
-			!(await adopt(
-				from.id,
-				async () => undefined,
-				() => restoreUpgrade(sandboxId, operationId),
-			))
-		) {
-			throw deletedMeanwhile();
-		}
 		const starting = began.moved;
-		await holdAccount(principal, starting.accountId, () => restoreUpgrade(sandboxId, operationId));
+		// Kept from now, its wait for its turn included: a record gone quiet is a gateway gone, settled by the sweep.
+		const claim = claims.keep("upgrading", starting);
+		try {
+			if (
+				from !== undefined &&
+				!(await adopt(
+					from.id,
+					async () => undefined,
+					() => restoreUpgrade(sandboxId, operationId),
+				))
+			) {
+				throw deletedMeanwhile();
+			}
+			await holdAccount(principal, starting.accountId, () => restoreUpgrade(sandboxId, operationId));
+		} catch (error) {
+			claim.end();
+			throw error;
+		}
 		const work = track([current.id], async (): Promise<StoredSandbox> => {
-			// Said every so often while this gateway is at it: a record gone quiet is a gateway gone, settled by the sweep.
-			const heartbeat = setInterval(() => {
-				patchSandbox(sandboxId, (latest) =>
-					latest.upgrading?.operationId === operationId
-						? { ...latest, upgrading: { ...latest.upgrading, heartbeatAt: now() } }
-						: undefined,
-				).catch(() => undefined);
-			}, UPGRADE_HEARTBEAT_MS);
-			(heartbeat as { unref?: () => void }).unref?.();
 			try {
 				let egress: Awaited<ReturnType<typeof egressFor>>;
 				try {
@@ -4887,7 +4800,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					)) ?? (await mustGetSandbox(sandboxId))
 				);
 			} finally {
-				clearInterval(heartbeat);
+				claim.end();
 			}
 		});
 		if (body.wait === false) {
@@ -5166,13 +5079,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 	}
 
-	/**
-	 * Whether the gateway at a move, upgrade or start, as just read, has gone quiet. A sweep asks again of the record it is
-	 * to claim, as the summary it chose it by may be from before its gateway renewed it (or before the last one ended and
-	 * this began). The claim is then written only over the very heartbeat judged here, so a renewal since wins.
-	 */
-	const goneQuiet = ({ heartbeatAt }: { readonly heartbeatAt: number }) => heartbeatAt + UPGRADE_STALE_MS <= now();
-
 	/** What the commands a paused sandbox's memory kept running say once a start of it, never seen through, lost that memory. */
 	const START_LOST_MEMORY =
 		"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
@@ -5225,35 +5131,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function settleStuckStart(sandbox: StoredSandbox): Promise<void> {
 		const settleStart = backend.settleStart;
-		const booting = sandbox.booting;
-		if (settleStart === undefined || booting === undefined || !goneQuiet(booting)) return;
-		const lifecycle = sandbox.lifecycle ?? 0;
-		const attempt = (current: StoredSandbox) =>
-			unsettledStart(current) && (current.lifecycle ?? 0) === lifecycle && current.booting !== undefined;
-		// The lease this gateway last wrote: moved on only from it, so a write by anyone else ends this one's hold.
-		let mine = booting.heartbeatAt;
-		const beat = async (to: number) => {
-			const from = mine;
-			const written = await patchSandbox(sandbox.id, (latest) =>
-				attempt(latest) && latest.booting?.heartbeatAt === from
-					? { ...latest, booting: { ...latest.booting, heartbeatAt: to } }
-					: undefined,
-			);
-			if (written !== undefined) mine = to;
-			return written !== undefined;
-		};
-		if (!(await beat(now()))) return;
-		const heartbeat = setInterval(() => beat(now()).catch(() => undefined), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		// Written only while the lease is the one this sweep holds: the heartbeat stops first, so it stays put.
-		const held = (current: StoredSandbox) => attempt(current) && current.booting?.heartbeatAt === mine;
+		if (settleStart === undefined) return;
+		const claim = await claims.takeOver("booting", sandbox, unsettledStart);
+		if (claim === undefined) return;
+		// Each outcome is written only while the lease is the one this sweep holds.
+		const held = claim.mine;
 		let settled = false;
 		try {
 			await track([sandbox.id], async () => {
 				const outcome = await settleStart.call(backend, sandbox.id);
 				if (outcome.state === "pending") return;
 				settled = true;
-				clearInterval(heartbeat);
+				claim.end();
 				const read = await store.sandboxes.get(sandbox.id);
 				if (read === undefined || !held(read)) return;
 				if (outcome.state === "running") {
@@ -5328,9 +5217,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			});
 		} finally {
-			clearInterval(heartbeat);
+			claim.end();
 			// Not settled (its host can't say yet): let go, quiet as it was, for the next sweep on any gateway.
-			if (!settled) await beat(booting.heartbeatAt).catch(() => undefined);
+			if (!settled) await claim.letGo();
 		}
 	}
 
@@ -5344,23 +5233,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function settleStuckUpgrade(sandbox: StoredSandbox): Promise<void> {
 		const upgrading = sandbox.upgrading;
-		if (upgrading === undefined || !goneQuiet(upgrading)) return;
+		if (upgrading === undefined) return;
 		const { operationId } = upgrading;
-		// The heartbeat this gateway last wrote: moved on only from it, so a write by anyone else ends this one's hold.
-		let mine = upgrading.heartbeatAt;
-		const beat = async (to: number) => {
-			const from = mine;
-			const written = await patchSandbox(sandbox.id, (latest) =>
-				latest.upgrading?.operationId === operationId && latest.upgrading.heartbeatAt === from
-					? { ...latest, upgrading: { ...latest.upgrading, heartbeatAt: to } }
-					: undefined,
-			);
-			if (written !== undefined) mine = to;
-			return written !== undefined;
-		};
-		if (!(await beat(now()))) return;
-		const heartbeat = setInterval(() => beat(now()).catch(() => undefined), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
+		const claim = await claims.takeOver("upgrading", sandbox);
+		if (claim === undefined) return;
 		try {
 			await track([sandbox.id], async () => {
 				const outcome: UpgradeOutcome =
@@ -5372,11 +5248,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			});
 		} catch (error) {
 			// Not settled (its backend can't tell yet): let go, quiet as it was, for the next sweep on any gateway.
-			clearInterval(heartbeat);
-			await beat(upgrading.heartbeatAt).catch(() => undefined);
+			await claim.letGo();
 			throw error;
 		} finally {
-			clearInterval(heartbeat);
+			claim.end();
 		}
 	}
 
@@ -5504,7 +5379,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const move = backend.move;
 		if (move === undefined) throw new KantelError("not_supported", MOVE_UNSUPPORTED);
 		if (current.type !== "microvm") throw new KantelError("not_supported", "Only a microVM moves to another host");
-		if (current.moving !== undefined && current.moving.heartbeatAt + UPGRADE_STALE_MS <= now()) {
+		if (claims.stale("moving", current)) {
 			// A move gone quiet (its gateway gone), left on it in any state: settled first, once.
 			if (settled) {
 				throw new KantelError(
@@ -5607,21 +5482,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (!("moved" in began))
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the move again`);
 		const starting = began.moved;
-		// An evacuation's is the deployment's, whoever's account the sandbox is in.
-		if (from === undefined) {
-			await holdAccount(principal, starting.accountId, () => restoreMove(sandboxId, operationId));
+		// Kept from now, its wait for its turn included: a record gone quiet is a gateway gone, settled by the sweep.
+		const claim = claims.keep("moving", starting);
+		let provisioning: Provisioning | undefined;
+		try {
+			// An evacuation's is the deployment's, whoever's account the sandbox is in.
+			if (from === undefined) {
+				await holdAccount(principal, starting.accountId, () => restoreMove(sandboxId, operationId));
+			}
+			provisioning = await provisionedAgain(principal, role, starting, true);
+		} catch (error) {
+			claim.end();
+			throw error;
 		}
-		const provisioning = await provisionedAgain(principal, role, starting, true);
 		const work = track([current.id], async (): Promise<StoredSandbox> => {
-			// Said every so often while this gateway is at it: a record gone quiet is a gateway gone, settled by the sweep.
-			const heartbeat = setInterval(() => {
-				patchSandbox(sandboxId, (latest) =>
-					latest.moving?.operationId === operationId
-						? { ...latest, moving: { ...latest.moving, heartbeatAt: now() } }
-						: undefined,
-				).catch(() => undefined);
-			}, UPGRADE_HEARTBEAT_MS);
-			(heartbeat as { unref?: () => void }).unref?.();
 			try {
 				let egress: Awaited<ReturnType<typeof egressFor>>;
 				try {
@@ -5746,7 +5620,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				return committed ?? (await mustGetSandbox(sandboxId));
 			} finally {
-				clearInterval(heartbeat);
+				claim.end();
 			}
 		});
 		if (body.wait === false) {
@@ -5965,22 +5839,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function settleStuckMove(sandbox: StoredSandbox): Promise<void> {
 		const moving = sandbox.moving;
-		if (moving === undefined || !goneQuiet(moving)) return;
+		if (moving === undefined) return;
 		const { operationId } = moving;
-		let mine = moving.heartbeatAt;
-		const beat = async (to: number) => {
-			const from = mine;
-			const written = await patchSandbox(sandbox.id, (latest) =>
-				latest.moving?.operationId === operationId && latest.moving.heartbeatAt === from
-					? { ...latest, moving: { ...latest.moving, heartbeatAt: to } }
-					: undefined,
-			);
-			if (written !== undefined) mine = to;
-			return written !== undefined;
-		};
-		if (!(await beat(now()))) return;
-		const heartbeat = setInterval(() => beat(now()).catch(() => undefined), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
+		const claim = await claims.takeOver("moving", sandbox);
+		if (claim === undefined) return;
 		try {
 			await track([sandbox.id], async () => {
 				const outcome: MoveOutcome =
@@ -5989,11 +5851,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				else await restoreMove(sandbox.id, operationId);
 			});
 		} catch (error) {
-			clearInterval(heartbeat);
-			await beat(moving.heartbeatAt).catch(() => undefined);
+			await claim.letGo();
 			throw error;
 		} finally {
-			clearInterval(heartbeat);
+			claim.end();
 		}
 	}
 
@@ -6014,7 +5875,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const current = await settledFor(principal, sandbox.id);
 		// A move not yet settled may have a copy running on another host: settled first (one gone quiet here, else the
 		// sweep), never booted over; a running one's too, before it is answered as running.
-		if (current.moving !== undefined && !settled && current.moving.heartbeatAt + UPGRADE_STALE_MS <= now()) {
+		if (!settled && claims.stale("moving", current)) {
 			await settleStuckMove(current).catch(() => undefined);
 			return restart(principal, sandboxId, body, how, true);
 		}
@@ -6064,7 +5925,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const starting = began.moved;
 		await holdStart(principal, began.was, starting);
 		// Its lease is kept fresh from now, through its preparation, to its end.
-		const heartbeat = bootHeartbeat(starting);
+		const claim = claims.keep("booting", starting);
 		let provisioning: Provisioning | undefined;
 		let bootOptions: BootOptions;
 		let egress: Awaited<ReturnType<typeof bootEgressFor>>;
@@ -6082,10 +5943,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
 			};
 		} catch (error) {
-			heartbeat.end();
+			claim.end();
 			throw error;
 		}
-		const work = heartbeat.over(() =>
+		const work = claim.over(() =>
 			track([current.id], async () => {
 				// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
 				// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done.
@@ -6299,7 +6160,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					const due = dueOf(summary);
 					// One being made again on another host whose gateway went quiet (`recreating.heartbeatAt`) is settled as a create
 					// is, then, where that settles nothing, tried again (`retryStaleRecreate`).
-					if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id, at), "recreate");
+					if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id), "recreate");
 					else if (due.settleCreate <= at) keepGoing(settleLostCreate(summary.id), "settle-create");
 					// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
 					// in the background, as each may wait on its host. One with no lease (begun before leases were kept) gets one.

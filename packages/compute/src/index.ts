@@ -8,6 +8,7 @@ export * from "./auth.ts";
 export * from "./backend.ts";
 export * from "./base-images.ts";
 export * from "./base-status.ts";
+export { UPGRADE_HEARTBEAT_MS } from "./claims.ts";
 export * from "./disk-holders.ts";
 export {
 	ACTIVITY_WRITE_MS,
