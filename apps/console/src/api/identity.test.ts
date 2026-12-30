@@ -10,7 +10,7 @@ import { createEmailOtp, createMemoryOtpStores, kantelSessionProvider, MemoryOtp
 import { createOtpHandler } from "@kantel/identity/otp/http";
 import { createMockOAuth, MockCookieJar, mockOAuthSignIn } from "@kantel/identity/testing/oauth";
 import { createSignInFlow } from "@kantel/ui/sign-in";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { orderedSaves } from "../state/theme-sync.ts";
 import {
 	type ConsoleBoot,
@@ -239,11 +239,9 @@ describe("the console's sign-in", () => {
 		await ada.boot.actor.signOut?.();
 		const grace = await signInAs(GRACE);
 		held.shift()?.();
-		await settle();
-		await settle();
+		await vi.waitFor(() => expect(failed).toHaveLength(2));
 		// Ada's queued choice was dropped, not sent with Grace's session.
 		expect(patches.map((patch) => patch.bearer)).toEqual([ada.bearer]);
-		expect(failed).toHaveLength(2);
 		expect(expectKind(await consoleIdentity.boot(), "signed-in").me.preferences).toEqual({});
 
 		// Grace's own writes go out as her.

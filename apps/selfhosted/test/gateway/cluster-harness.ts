@@ -82,7 +82,8 @@ export async function startReplica(
 		store: createSqlClusterStore(driver),
 		url,
 		heartbeatMs: 200,
-		staleMs: 2000,
+		// No test waits for a replica to go stale, and a busy machine can hold a heartbeat up for seconds.
+		staleMs: 30_000,
 		log,
 	});
 	const service = gatewayHosts(HOSTS_CONFIG, createSqlHostStore(driver), log, cluster.cluster);
