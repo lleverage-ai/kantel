@@ -1,7 +1,8 @@
 // Relayed access lasts only while its grantee may still open the sandbox: a held session is closed at the next check
-// once they can't, one check per grantee and sandbox, and a check that fails ends the session rather than keep it.
+// once they can't, one check per grantee and sandbox, and one whose checks get no answer is closed once
+// its last yes is too old.
 import { describe, expect, it } from "vitest";
-import { createRelayAccess, RELAY_REVOKED_REASON } from "../src/relay-access.ts";
+import { createRelayAccess, RELAY_REVOKED_REASON, RELAY_UNCHECKED_REASON } from "../src/relay-access.ts";
 
 const KEY_1 = JSON.stringify({ kind: "key", keyId: "key_1" });
 const KEY_2 = JSON.stringify({ kind: "key", keyId: "key_2" });
@@ -73,19 +74,88 @@ describe("relayed access", () => {
 		expect(access.size).toBe(2);
 	});
 
-	it("ends a session when the check itself fails", async () => {
+	it("keeps sessions through a short outage of the checks, ends them after a long one, and refuses new ones at once", async () => {
+		let now = 0;
+		let down = true;
 		const access = createRelayAccess({
 			stillExposed,
 			stillAllowed: async () => {
-				throw new Error("database down");
+				if (down) throw new Error("database down");
+				return true;
 			},
+			renewWithinMs: 60_000,
+			now: () => now,
+			log: () => undefined,
+		});
+		const ended: string[] = [];
+		access.track({ sandboxId: "sbx_1", grantee: KEY_1, kind: "ssh", end: (reason) => ended.push(reason) });
+		now = 59_999;
+		await access.check();
+		expect(await access.allowed(KEY_1, "sbx_1")).toBe(false);
+		// Back in time: the while starts again from this yes.
+		down = false;
+		await access.check();
+		down = true;
+		now += 59_999;
+		await access.check();
+		expect(ended).toEqual([]);
+		now += 1;
+		await access.check();
+		expect(ended).toEqual([RELAY_UNCHECKED_REASON]);
+		expect(access.size).toBe(0);
+	});
+
+	it("ends a session whose access has gone while an earlier look still waits for another's answer", async () => {
+		const revoked = new Set<string>();
+		const access = createRelayAccess({
+			stillAllowed: async (grantee) => !revoked.has(grantee ?? ""),
+			stillExposed: () => new Promise<boolean>(() => undefined),
+			answerMs: 60_000,
+			log: () => undefined,
+		});
+		const ended: string[] = [];
+		const exposure = { label: "3000-brave-otter" };
+		access.track({ sandboxId: "sbx_1", grantee: KEY_1, exposure, kind: "port", end: () => ended.push("port") });
+		access.track({ sandboxId: "sbx_1", grantee: KEY_2, kind: "ssh", end: () => ended.push("ssh") });
+		void access.check();
+		await new Promise((resolve) => setImmediate(resolve));
+		revoked.add(KEY_2);
+		void access.check();
+		await expect.poll(() => ended).toEqual(["ssh"]);
+	});
+
+	it("gives up on an answer that never comes, and ends its session once its last yes is too old", async () => {
+		let now = 0;
+		const access = createRelayAccess({
+			stillAllowed: () => new Promise<boolean>(() => undefined),
+			stillExposed,
+			answerMs: 5,
+			renewWithinMs: 1000,
+			now: () => now,
 			log: () => undefined,
 		});
 		const ended: string[] = [];
 		access.track({ sandboxId: "sbx_1", grantee: KEY_1, kind: "ssh", end: (reason) => ended.push(reason) });
 		await access.check();
-		expect(ended).toEqual([RELAY_REVOKED_REASON]);
+		expect(ended).toEqual([]);
 		expect(await access.allowed(KEY_1, "sbx_1")).toBe(false);
+		now = 1000;
+		await access.check();
+		expect(ended).toEqual([RELAY_UNCHECKED_REASON]);
+	});
+
+	it("ends a session on a no though its other question gets no answer", async () => {
+		const access = createRelayAccess({
+			stillAllowed: async () => false,
+			stillExposed: () => new Promise<boolean>(() => undefined),
+			answerMs: 60_000,
+			log: () => undefined,
+		});
+		const ended: string[] = [];
+		const exposure = { label: "3000-brave-otter" };
+		access.track({ sandboxId: "sbx_1", exposure, kind: "port 3000", end: (reason) => ended.push(reason) });
+		void access.check();
+		await expect.poll(() => ended).toEqual([RELAY_REVOKED_REASON]);
 	});
 
 	it("reuses an answer for new requests only briefly", async () => {

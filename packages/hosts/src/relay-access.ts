@@ -3,17 +3,31 @@
  * and WebSockets. Each was given to someone (a key, or a person and their sign-in: the grantee), and lasts only while
  * they still may open the sandbox's access, as the compute API decides (`stillAllowed`).
  *
- * A new tunnel or port request asks first. A session already open (a WebSocket, an SSH connection) is held here and
- * asked about again every `intervalMs` (default 2 s): once its grantee's key is revoked, they sign out, they leave the
- * account or lose sight of the sandbox, it is closed. So is a port's, once the port is hidden or exposed again with
- * another token (`stillExposed`). The answers are the compute API's and the relay's records, which every gateway replica
- * shares, so access revoked on one replica ends on all of them within one interval.
+ * A new tunnel or port request asks first, and is refused when there is no answer. A session already open (a WebSocket,
+ * an SSH connection) is held here and asked about again every `intervalMs` (default 2 s): once its grantee's key is
+ * revoked, they sign out, they leave the account or lose sight of the sandbox, it is closed. So is a port's, once the
+ * port is hidden or exposed again with another token (`stillExposed`). The answers are the compute API's and the relay's
+ * records, which every gateway replica shares, so access revoked on one replica ends on all of them within one interval.
+ *
+ * A question that fails, or isn't answered within `answerMs`, says neither yes nor no: an open session goes on until its
+ * last yes is `renewWithinMs` old, and is then closed. No question waits for another, nor does a later look.
  */
 import type { ExposureRecord } from "./relay-store.ts";
 
 /** The close code for a session whose grantee lost access, as for a ticket that isn't valid. */
 export const RELAY_CLOSE_REVOKED = 4003;
 export const RELAY_REVOKED_REASON = "Access to this sandbox was revoked";
+/** What a session is told when its right to stay couldn't be renewed in time. */
+export const RELAY_UNCHECKED_REASON = "Access to this sandbox couldn't be checked: connect again";
+
+/** How long a question about access may go unanswered: far longer than the database takes when it is well. */
+export const RELAY_ANSWER_MS = 5_000;
+/**
+ * How long a session outlives its last yes while no answer comes: a database's restart or failover, which takes up to
+ * about a minute, cuts nobody off. Access can't be revoked in that database meanwhile either, so what this risks is a
+ * gateway that alone has lost it, whose sessions outlast a revocation by at most this.
+ */
+export const RELAY_RENEW_WITHIN_MS = 60_000;
 
 export interface RelayAccessOptions {
 	/** Whether `grantee` may still open `sandboxId`'s access (`ComputeService.stillAllowed`). */
@@ -23,6 +37,10 @@ export interface RelayAccessOptions {
 	/** How long an answer is reused for new requests; default 1 s. */
 	readonly cacheMs?: number;
 	readonly intervalMs?: number;
+	/** Default `RELAY_ANSWER_MS`. */
+	readonly answerMs?: number;
+	/** Default `RELAY_RENEW_WITHIN_MS`. */
+	readonly renewWithinMs?: number;
 	readonly now?: () => number;
 	readonly log?: (message: string) => void;
 }
@@ -46,7 +64,7 @@ export interface RelayAccess {
 	allowed(grantee: string | undefined, sandboxId: string): Promise<boolean>;
 	/** Holds a session open until the returned function is called (when it closes). */
 	track(session: RelaySession): () => void;
-	/** Asks about every held session now, and ends those whose grantee lost access. */
+	/** Asks about every held session now, and ends those whose grantee lost access or whose last yes is too old. */
 	check(): Promise<void>;
 	/** The sessions held now. */
 	readonly size: number;
@@ -57,101 +75,111 @@ export interface RelayAccess {
 export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 	const cacheMs = options.cacheMs ?? 1000;
 	const intervalMs = options.intervalMs ?? 2000;
+	const answerMs = options.answerMs ?? RELAY_ANSWER_MS;
+	const renewWithinMs = options.renewWithinMs ?? RELAY_RENEW_WITHIN_MS;
 	const now = options.now ?? Date.now;
 	const log = options.log ?? ((message: string) => console.error(message));
-	const sessions = new Set<RelaySession>();
+	/** Each held session, and when it was last known to be allowed. */
+	const sessions = new Map<RelaySession, number>();
 	const answers = new Map<string, { at: number; allowed: boolean }>();
+	/** The held sessions' questions under way, by what they ask: a look joins one rather than ask it again. */
+	const asking = new Map<string, Promise<boolean | undefined>>();
 	let timer: ReturnType<typeof setInterval> | undefined;
-	let checking: Promise<void> | undefined;
 
 	const keyOf = (grantee: string | undefined, sandboxId: string) => `${sandboxId}\n${grantee ?? ""}`;
 
-	async function ask(grantee: string | undefined, sandboxId: string): Promise<boolean> {
-		let allowed: boolean;
+	/** What `question` answers, or undefined when it fails or takes longer than `answerMs`. */
+	async function answered(what: string, question: () => Promise<boolean>): Promise<boolean | undefined> {
+		let limit: ReturnType<typeof setTimeout> | undefined;
 		try {
-			allowed = await options.stillAllowed(grantee, sandboxId);
+			return await Promise.race([
+				question(),
+				new Promise<never>((_resolve, reject) => {
+					limit = setTimeout(() => reject(new Error(`no answer in ${answerMs} ms`)), answerMs);
+				}),
+			]);
 		} catch (error) {
-			// Refuse rather than let access outlive a revocation the gateway couldn't check.
-			log(`[relay] could not check access to ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`);
-			allowed = false;
+			log(`[relay] could not check ${what}: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		} finally {
+			if (limit !== undefined) clearTimeout(limit);
 		}
-		answers.set(keyOf(grantee, sandboxId), { at: now(), allowed });
+	}
+
+	async function ask(grantee: string | undefined, sandboxId: string): Promise<boolean | undefined> {
+		const allowed = await answered(`access to ${sandboxId}`, () => options.stillAllowed(grantee, sandboxId));
+		// Refuse a new request rather than let access outlive a revocation the gateway couldn't check.
+		answers.set(keyOf(grantee, sandboxId), { at: now(), allowed: allowed === true });
 		return allowed;
 	}
 
-	/** Asks `holds` of the held sessions, once for all those with the same key, and ends those it doesn't hold for. */
-	async function endUnless(
-		keyed: (session: RelaySession) => string | undefined,
-		holds: (session: RelaySession) => Promise<boolean>,
-		why: string,
-	): Promise<void> {
-		const groups = new Map<string, RelaySession[]>();
-		for (const session of sessions) {
-			const key = keyed(session);
-			if (key === undefined) continue;
-			const group = groups.get(key);
-			if (group === undefined) groups.set(key, [session]);
-			else group.push(session);
+	/** `question`'s answer, asked once at a time for all the sessions with the same `key`. */
+	function once(key: string, question: () => Promise<boolean | undefined>): Promise<boolean | undefined> {
+		let answer = asking.get(key);
+		if (answer === undefined) {
+			answer = question().finally(() => asking.delete(key));
+			asking.set(key, answer);
 		}
-		await Promise.all(
-			[...groups.values()].map(async (group) => {
-				const [first] = group;
-				if (first === undefined || (await holds(first))) return;
-				for (const session of group) {
-					if (!sessions.delete(session)) continue;
-					log(`[relay] ended a ${session.kind} session on ${session.sandboxId}: ${why}`);
-					try {
-						session.end(RELAY_REVOKED_REASON);
-					} catch {
-						// Already closing.
-					}
-				}
-			}),
-		);
+		return answer;
 	}
 
-	async function exposed({ exposure, sandboxId }: RelaySession): Promise<boolean> {
+	function end(session: RelaySession, why: string, reason: string): void {
+		if (!sessions.delete(session)) return;
+		log(`[relay] ended a ${session.kind} session on ${session.sandboxId}: ${why}`);
 		try {
-			return exposure === undefined || (await options.stillExposed(exposure));
-		} catch (error) {
-			log(`[relay] could not check a port of ${sandboxId}: ${error instanceof Error ? error.message : String(error)}`);
-			return false;
+			session.end(reason);
+		} catch {
+			// Already closing.
 		}
 	}
 
-	async function sweep(): Promise<void> {
-		await Promise.all([
+	/** Asks whether `session` may stay, and ends it on the first no, whatever the other question does. */
+	async function look(session: RelaySession): Promise<void> {
+		const { grantee, sandboxId, exposure } = session;
+		const at = now();
+		const endUnless = async (answer: Promise<boolean | undefined>, why: string) => {
+			const holds = await answer;
+			if (holds === false) end(session, why, RELAY_REVOKED_REASON);
+			return holds;
+		};
+		const holds = await Promise.all([
 			endUnless(
-				({ grantee, sandboxId }) => keyOf(grantee, sandboxId),
-				({ grantee, sandboxId }) => ask(grantee, sandboxId),
+				once(`access\n${keyOf(grantee, sandboxId)}`, () => ask(grantee, sandboxId)),
 				"its grantee lost access",
 			),
-			endUnless(
-				({ exposure }) => exposure && `${exposure.label}\n${exposure.tokenHash ?? ""}`,
-				exposed,
-				"its port was hidden or exposed again",
-			),
+			exposure === undefined
+				? true
+				: endUnless(
+						once(`port\n${exposure.label}\n${exposure.tokenHash ?? ""}`, () =>
+							answered(`a port of ${sandboxId}`, () => options.stillExposed(exposure)),
+						),
+						"its port was hidden or exposed again",
+					),
 		]);
-		for (const [key, answer] of answers) if (now() - answer.at > cacheMs * 10) answers.delete(key);
+		const renewedAt = sessions.get(session);
+		if (renewedAt === undefined) return;
+		if (holds.every((each) => each === true)) sessions.set(session, Math.max(renewedAt, at));
+		else if (now() - renewedAt >= renewWithinMs) {
+			end(session, `its access couldn't be checked for ${renewWithinMs} ms`, RELAY_UNCHECKED_REASON);
+		}
 	}
 
 	return {
 		async allowed(grantee, sandboxId) {
 			const cached = answers.get(keyOf(grantee, sandboxId));
 			if (cached !== undefined && now() - cached.at < cacheMs) return cached.allowed;
-			return ask(grantee, sandboxId);
+			return (await ask(grantee, sandboxId)) === true;
 		},
 		track(session) {
-			sessions.add(session);
+			// It was let in on a yes just now.
+			sessions.set(session, now());
 			return () => {
 				sessions.delete(session);
 			};
 		},
-		check() {
-			checking ??= sweep().finally(() => {
-				checking = undefined;
-			});
-			return checking;
+		async check() {
+			await Promise.all([...sessions.keys()].map(look));
+			for (const [key, answer] of answers) if (now() - answer.at > cacheMs * 10) answers.delete(key);
 		},
 		get size() {
 			return sessions.size;
