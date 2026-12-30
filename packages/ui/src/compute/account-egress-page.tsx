@@ -670,7 +670,7 @@ export function SettingsView({
 			) : (
 				<SwitchSection
 					title="The proxy is off"
-					description="The policy, the rules here and the upstream proxy apply again."
+					description="Turn it on for the policy, the rules here and the upstream proxy to apply again."
 					action={
 						<Button size="sm" busy={busy === "enabled"} disabled={busy !== undefined} onClick={onTurnOn}>
 							Turn on

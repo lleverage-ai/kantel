@@ -5,6 +5,7 @@ import { onStep, sliderKey, sliderPercent, sliderStops, sliderValue } from "../p
 import {
 	customShapes,
 	DEFAULT_SANDBOX_SHAPES,
+	diskGiven,
 	diskRangeFor,
 	fitDisk,
 	fitMemory,
@@ -18,7 +19,9 @@ import {
 	shapeAllowed,
 	shapeCentsPerHour,
 	shapeCreatable,
+	shapeOffered,
 	sizeText,
+	unlikeTemplate,
 	vcpuRangeFor,
 } from "./compute-model.ts";
 import {
@@ -167,6 +170,31 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		const listed = { ...DEFAULT_SANDBOX_SHAPES, microvm: { ...DEFAULT_SANDBOX_SHAPES.microvm, custom: false } };
 		expect(diskRangeFor(listed)).toBeUndefined();
 		expect(disk(listed)).toBe("");
+	});
+
+	it("copies a size without its disk where the hosts would give it one, rather than not at all", () => {
+		const large = { vcpus: 8, memoryMb: 16384, diskGb: 120 };
+		expect(shapeOffered(DEFAULT_SANDBOX_SHAPES, "microvm", large)).toEqual(large);
+		expect(shapeOffered(presetsOnly, "microvm", large)).toEqual({ vcpus: 8, memoryMb: 16384 });
+		// A disk past what they take now, too.
+		expect(shapeOffered(DEFAULT_SANDBOX_SHAPES, "microvm", { ...large, diskGb: 900 })).toEqual({
+			vcpus: 8,
+			memoryMb: 16384,
+		});
+		// vCPUs and memory they can't make aren't copied.
+		expect(shapeOffered(presetsOnly, "microvm", { vcpus: 3, memoryMb: 5120, diskGb: 60 })).toBeUndefined();
+	});
+
+	it("tells a size of its own from the one its template makes", () => {
+		const spec = { vcpus: 2, memoryMb: 4096 };
+		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, spec)).toBe(40);
+		// Off the presets, the smallest preset's with its memory, as the host's.
+		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, { vcpus: 3, memoryMb: 5120 })).toBe(60);
+		expect(diskGiven(DEFAULT_SANDBOX_SHAPES, { vcpus: 32, memoryMb: 65536 })).toBe(240);
+		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { ...spec, diskGb: 40 }, spec)).toBe(false);
+		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, spec, spec)).toBe(false);
+		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { ...spec, diskGb: 100 }, spec)).toBe(true);
+		expect(unlikeTemplate(DEFAULT_SANDBOX_SHAPES, { vcpus: 4, memoryMb: 8192, diskGb: 60 }, spec)).toBe(true);
 	});
 
 	it("says what the folded options are set to, and names only what was picked", () => {

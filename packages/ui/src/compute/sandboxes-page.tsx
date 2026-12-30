@@ -96,11 +96,13 @@ import {
 	sandboxSpec,
 	shapeCentsPerHour,
 	shapeCreatable,
+	shapeOffered,
 	showsCpu,
 	sizeText,
 	stoppedByText,
 	stopsInText,
 	type Template,
+	unlikeTemplate,
 	vcpuRangeFor,
 } from "./compute-model.ts";
 import { useFollowSandboxes } from "./live-sandboxes.ts";
@@ -269,6 +271,8 @@ export function SandboxesPage({
 	const [newOpen, setNewOpen] = useState(creating && likeId === undefined);
 	// The sandbox a new one is to be like (its row's New like this); absent, the defaults.
 	const [like, setLike] = useState<Sandbox>();
+	// Counts New like this, so each starts a form of its own, the same sandbox's again too.
+	const [likes, setLikes] = useState(0);
 	const searchRef = useRef<HTMLInputElement>(null);
 	// The sandbox whose metrics are open, by ID, so the dialog follows it as the list is read again.
 	const [metricsId, setMetricsId] = useState(metricsOf);
@@ -336,6 +340,7 @@ export function SandboxesPage({
 
 	const openNew = (as?: Sandbox) => {
 		setLike(as);
+		if (as !== undefined) setLikes((count) => count + 1);
 		setNewOpen(true);
 	};
 	// The address's sandbox, once the list has it; one that has gone since leaves the defaults.
@@ -547,8 +552,8 @@ export function SandboxesPage({
 				</p>
 			) : null}
 			<NewSandboxDialog
-				// A form of its own for each sandbox it starts like, so nothing chosen for one is left in the next.
-				key={like?.id ?? ""}
+				// A form of its own each time it starts like a sandbox, so it's set as that one is, whatever was made before.
+				key={like === undefined ? "" : `${like.id} ${likes}`}
 				open={newOpen}
 				{...(like === undefined ? {} : { like })}
 				account={account}
@@ -1905,8 +1910,8 @@ export function optionsText(set: {
 	].join(", ");
 }
 
-/** Where New sandbox's shapes are: read (or the source can't say, so the defaults stand), being read, or not read. */
-type ShapesRead = "ready" | "reading" | "failed";
+/** Where a read New sandbox waits for is: read (or the source has none, so the defaults stand), being read, or not read. */
+type FormRead = "ready" | "reading" | "failed";
 
 /** New sandbox's read of the account's templates: loading, read, or failed with nothing read yet. */
 export type TemplatesRead =
@@ -2180,6 +2185,7 @@ export function NewSandboxDialog({
 		like?.environments?.map((env) => env.id) ?? [],
 	);
 	const [saved, setSaved] = useState<readonly SavedSnapshot[]>([]);
+	const [savedRead, setSavedRead] = useState<FormRead>(savedSnapshots === undefined ? "ready" : "reading");
 	const [envs, setEnvs] = useState<readonly Environment[]>([]);
 	const [hostList, setHostList] = useState<readonly HostChoice[]>([]);
 	const [host, setHost] = useState("");
@@ -2190,11 +2196,13 @@ export function NewSandboxDialog({
 	const [pool, setPool] = useState(like?.poolId ?? initialPool ?? "");
 	// A source that says what its hosts offer: nothing may be chosen or created until it has, so a create never goes
 	// with the sample's figures. One that can't say keeps the defaults.
-	const [shapesRead, setShapesRead] = useState<ShapesRead>(loadShapes === undefined ? "ready" : "reading");
+	const [shapesRead, setShapesRead] = useState<FormRead>(loadShapes === undefined ? "ready" : "reading");
 	const [templateId, setTemplateId] = useState(like?.template?.id ?? initialTemplate ?? "");
 	const tplRead = useTemplatesRead(open, templates, TEMPLATE_POLL_MS);
 	// Whether the sliders were moved from a picked template's own vCPUs, memory and disk.
 	const [shapeChosen, setShapeChosen] = useState(false);
+	// The microVM size of the one it is to be like, as the hosts offer it.
+	const [likeShape, setLikeShape] = useState<SandboxShape>();
 	const [more, setMore] = useState(false);
 	// Why the last create was refused.
 	const [refusal, setRefusal] = useState<string>();
@@ -2221,17 +2229,19 @@ export function NewSandboxDialog({
 							) ?? presets[0]);
 					// The size of the one it is to be like, where these hosts can make it.
 					const wanted = like === undefined ? undefined : shapeLike(like);
-					const same = wanted !== undefined && shapeCreatable(shapesOf, wanted.kind, wanted.shape) ? wanted : undefined;
-					const microvm = same?.kind === "microvm" ? same.shape : start;
+					const same = wanted === undefined ? undefined : shapeOffered(shapesOf, wanted.kind, wanted.shape);
+					const sameMicrovm = wanted?.kind === "microvm" ? same : undefined;
+					const microvm = sameMicrovm ?? start;
+					setLikeShape(sameMicrovm);
 					setShapes(shapesOf);
 					if (microvm !== undefined) {
 						setVcpus(microvm.vcpus);
 						setMemoryMb(microvm.memoryMb);
 					}
-					setDiskGb((same?.kind === "microvm" ? same.shape.diskGb : undefined) ?? fitDisk(shapesOf));
+					setDiskGb(sameMicrovm?.diskGb ?? fitDisk(shapesOf));
 					setIsolateMb(
-						same?.kind === "isolate"
-							? same.shape.memoryMb
+						wanted?.kind === "isolate" && same !== undefined
+							? same.memoryMb
 							: onGrid(shapesOf.isolate.memoryMb, shapesOf.isolate.memoryMb.default),
 					);
 					setShapesRead("ready");
@@ -2252,6 +2262,21 @@ export function NewSandboxDialog({
 			() => setPoolsRead({ status: "failed" }),
 		);
 	}, [loadPools]);
+	const readSaved = useCallback(() => {
+		if (savedSnapshots === undefined) return;
+		setSavedRead("reading");
+		savedSnapshots().then(
+			(read) => {
+				setSaved(read);
+				const start = read.find((entry) => entry.id === initialFrom);
+				if (start !== undefined) setChosenKind(start.kind);
+				// One since deleted: a clean start, and the options say so.
+				else setFrom((current) => (current === initialFrom ? "" : current));
+				setSavedRead("ready");
+			},
+			() => setSavedRead("failed"),
+		);
+	}, [savedSnapshots, initialFrom]);
 	// The pool the create names, and the shapes are read for: none for the default (`poolSent`).
 	const choices = poolChoices(poolsRead);
 	const sentPool = poolSent(choices, pool);
@@ -2260,16 +2285,7 @@ export function NewSandboxDialog({
 	useEffect(() => {
 		if (!open || asked.current) return;
 		asked.current = true;
-		savedSnapshots?.().then(
-			(read) => {
-				setSaved(read);
-				const start = read.find((entry) => entry.id === initialFrom);
-				if (start !== undefined) setChosenKind(start.kind);
-				// One since deleted: a clean start, and the options say so.
-				else setFrom("");
-			},
-			() => setSaved([]),
-		);
+		readSaved();
 		environments?.().then(
 			(read) => {
 				setEnvs(read);
@@ -2282,7 +2298,7 @@ export function NewSandboxDialog({
 		loadHosts?.().then(setHostList, () => setHostList([]));
 		readPools();
 		readShapesNow("", "");
-	}, [open, savedSnapshots, environments, loadHosts, readPools, readShapesNow, initialFrom]);
+	}, [open, readSaved, environments, loadHosts, readPools, readShapesNow]);
 	useEffect(() => {
 		if (!open || sentPool === shapesPool.current) return;
 		shapesPool.current = sentPool;
@@ -2302,8 +2318,14 @@ export function NewSandboxDialog({
 	const tpls = tplRead.status === "ready" ? tplRead.value : [];
 	const requested = requestedTemplate(templateId, tplRead, type);
 	const picked = requested.template;
-	// A template's sandbox gets the template's own vCPUs and memory until a slider moves.
-	const ownShape = picked !== undefined && !shapeChosen;
+	// The one it is to be like was made from this template with a size of its own: the new one has that size.
+	const likeOwnSize =
+		picked !== undefined &&
+		picked.id === like?.template?.id &&
+		likeShape !== undefined &&
+		unlikeTemplate(shapes, likeShape, picked.spec);
+	// Otherwise a template's sandbox gets the template's own vCPUs and memory until a slider moves.
+	const ownShape = picked !== undefined && !shapeChosen && !likeOwnSize;
 	// A sandbox from a saved snapshot keeps the snapshot's disk, so none is asked for; a template's takes no saved one.
 	const diskKept = from !== "" && picked === undefined;
 	const disk = diskKept || diskGb === undefined ? {} : { diskGb };
@@ -2311,6 +2333,8 @@ export function NewSandboxDialog({
 	const startFrom =
 		kind === "microvm" && picked === undefined ? fromOptions.find((entry) => entry.id === from) : undefined;
 	const keepsMachine = startFrom?.memory === true;
+	// The snapshot asked for says what may be made from it (its type, and whether it holds a machine), once it's read.
+	const startUnread = from !== "" && from === initialFrom && picked === undefined && savedRead !== "ready";
 	const shape: SandboxShape =
 		kind === "isolate"
 			? { vcpus: 0, memoryMb: isolateMb }
@@ -2331,6 +2355,7 @@ export function NewSandboxDialog({
 		valid &&
 		hostError === undefined &&
 		poolError === undefined &&
+		!startUnread &&
 		shapesRead === "ready" &&
 		(ownShape || keepsMachine || shapeCreatable(shapes, kind, shape)) &&
 		!requested.pending &&
@@ -2343,7 +2368,7 @@ export function NewSandboxDialog({
 				name,
 				kind,
 				shape,
-				shapeChosen,
+				shapeChosen: !ownShape,
 				from,
 				fromMemory: keepsMachine,
 				environments: environmentIds,
@@ -2490,6 +2515,23 @@ export function NewSandboxDialog({
 					>
 						Kantel couldn't read what the hosts offer, so a size can't be chosen yet.
 					</Notice>
+				) : startUnread ? (
+					savedRead === "reading" ? (
+						<p className="m-0 text-sm text-muted" role="status">
+							Reading the snapshot…
+						</p>
+					) : (
+						<Notice
+							level="error"
+							action={
+								<Button size="sm" onClick={readSaved}>
+									Try again
+								</Button>
+							}
+						>
+							Kantel couldn't read the snapshot, so a sandbox can't be made from it yet.
+						</Notice>
+					)
 				) : keepsMachine ? (
 					<p className="m-0 text-sm text-muted">
 						This snapshot holds its sandbox's memory, so the new sandbox is the machine it was saved from
@@ -2539,6 +2581,8 @@ export function NewSandboxDialog({
 									onChange={(event) => setFrom(event.currentTarget.value)}
 									options={[
 										{ value: "", label: kind === "microvm" ? "A clean Ubuntu" : "A clean isolate" },
+										// The one asked for, until it's read: it stays picked rather than becoming a clean start.
+										...(startUnread ? [{ value: from, label: `Saved snapshot ${from}` }] : []),
 										...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
 									]}
 								/>
