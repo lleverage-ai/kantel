@@ -41,6 +41,7 @@ import {
 	stickyDiskNameId,
 	stickyRunNoted,
 	type TemplateWrites,
+	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
 } from "./store.ts";
 
@@ -79,7 +80,7 @@ const DELETE_ONE = "DELETE FROM compute_api_records WHERE kind = ? AND id = ? RE
 const DELETE_VERSIONED =
 	"DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND version = ? AND data = ? RETURNING id";
 
-/** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. */
+/** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. A deleted one's have all ended. */
 const lastRunEnd = (postgres: boolean): string =>
 	postgres ? "(data::jsonb -> 'runs' -> -1 ->> 'to')::double precision" : "json_extract(data, '$.runs[#-1].to')";
 /** The fields of `SandboxRuns`, as one JSON object, so the rest of the record (a day of samples) is never read out. */
@@ -168,9 +169,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'sandboxes'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.source.snapshotId'), json_extract(data, '$.upgradedFrom.snapshotId')) WHERE kind = 'sandboxes' AND (json_extract(data, '$.source.snapshotId') IS NOT NULL OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)",
-					// An account's sandboxes by when their last run ended (NULL while it is open, or with none): its usage since a
-					// time (`sandboxRuns`), without the deleted ones that ended before it.
-					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_last_run ON compute_api_records (kind, json_extract(data, '$.accountId'), ${lastRunEnd(false)}, seq) WHERE kind = 'sandboxes'`,
+					// An account's deleted sandboxes by when their last run ended: its usage since a time (`sandboxRuns`), without
+					// those that ended before it.
+					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_deleted_by_last_run ON compute_api_records (kind, json_extract(data, '$.accountId'), ${lastRunEnd(false)}, seq) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') = 'deleted'`,
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (kind, json_extract(data, '$.ref'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (kind, json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
@@ -1017,13 +1018,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				AND (json_extract(data, '$.source.snapshotId') IS NOT NULL
 					OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)`;
 	const accountIs = postgres ? "(data::jsonb ->> 'accountId') = ?" : "json_extract(data, '$.accountId') = ?";
+	const stateIs = postgres ? "(data::jsonb ->> 'state')" : "json_extract(data, '$.state')";
 	const runEnd = lastRunEnd(postgres);
-	const anyRun = postgres ? "(data::jsonb -> 'runs' -> 0) IS NOT NULL" : "json_extract(data, '$.runs[0]') IS NOT NULL";
-	const openRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data FROM compute_api_records
-			WHERE kind = 'sandboxes' AND ${accountIs} AND ${runEnd} IS NULL AND ${anyRun}`;
+	const undeletedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
 	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
-	const endedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
-			WHERE kind = 'sandboxes' AND ${accountIs} AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
+	const deletedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
 			ORDER BY ${runEnd}, seq LIMIT ?`;
 	const pruneUsageClaimsSql = postgres
 		? `DELETE FROM compute_api_records
@@ -1119,14 +1120,15 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		},
 		async sandboxRuns(accountId, since, { limit, after }) {
 			try {
-				// The open ones come with the first page, over its limit: they are the account's running sandboxes.
-				const open = after === undefined ? await driver.query(openRunsSql, [accountId]) : [];
+				// The undeleted ones come with the first page, over its limit, and first: a sandbox may stop, resume or be deleted
+				// as the pages are read, but a deleted one never changes again, so none slips between the two reads.
+				const undeleted = after === undefined ? await driver.query(undeletedRunsSql, [accountId]) : [];
 				const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
-				const ended = await driver.query(endedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
-				const last = ended.at(-1);
+				const deleted = await driver.query(deletedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
+				const last = deleted.at(-1);
 				return {
-					items: [...open, ...ended].map((row) => withoutNulls(parse<SandboxRuns>(row))),
-					...(ended.length === limit && last !== undefined
+					items: [...undeleted, ...deleted].map((row) => withoutNulls(parse<SandboxRuns>(row))),
+					...(deleted.length === limit && last !== undefined
 						? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
 						: {}),
 				};

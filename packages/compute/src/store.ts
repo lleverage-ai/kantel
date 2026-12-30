@@ -1287,10 +1287,10 @@ export interface ComputeStore {
 	 */
 	snapshotUses?(accountId: string): Promise<Map<string, number>>;
 	/**
-	 * The running time of `accountId`'s sandboxes since `since`: every one with a run still open, then those whose last
-	 * run ended after it, at most `limit` a page, `after` being the last page's `next`. Deleted ones are included, and
-	 * ones that ended before `since`, or never ran, are not. SQL stores read only these fields, from an index, so an
-	 * account with a long history of deleted sandboxes is never loaded into memory.
+	 * The running time of `accountId`'s sandboxes since `since`: every undeleted one, then the deleted ones whose last run
+	 * ended after it, at most `limit` a page, `after` being the last page's `next`. A sandbox deleted between the two
+	 * reads may be answered twice, and none is missed. SQL stores read only these fields, the deleted ones' from an
+	 * index, so an account with a long history of deleted sandboxes is never loaded into memory.
 	 */
 	sandboxRuns?(
 		accountId: string,

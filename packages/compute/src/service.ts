@@ -10420,7 +10420,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		let seconds = 0;
 		let total = 0;
 		let running = 0;
-		// Each once: one that stops between the read of the open runs and that of the ended ones is in both.
+		// Each once: one deleted between the read of the undeleted ones and that of the deleted ones is in both.
 		const counted = new Set<string>();
 		const count = (sandbox: SandboxRuns) => {
 			if (counted.has(sandbox.id)) return;

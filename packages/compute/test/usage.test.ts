@@ -1829,7 +1829,47 @@ describe("an account's usage", () => {
 				read.push(...page.items.map((item) => item.id));
 				for (const item of page.items) expect(item).not.toHaveProperty("samples");
 			}
-			expect(read.sort()).toEqual(["sbx_a", "sbx_across", "sbx_b", "sbx_c", "sbx_long", "sbx_open"]);
+			// Undeleted ones whatever they ran, and of the deleted ones, none that ended before the span.
+			const undeleted = ["sbx_long", "sbx_never", "sbx_open"];
+			expect(read.sort()).toEqual(["sbx_a", "sbx_across", "sbx_b", "sbx_c", ...undeleted]);
+		});
+
+		it(`counts a sandbox on ${kind.name} that resumes, or is deleted, as the pages are read`, timeout, async () => {
+			const database = await kind.open();
+			databases.push(database);
+			await migrateComputeStore(database.driver);
+			let between: (() => Promise<void>) | undefined;
+			const store = createSqlComputeStore({
+				...database.driver,
+				async query(sql, params) {
+					const rows = await database.driver.query(sql, params);
+					const then = between;
+					// Just after the first of the two reads.
+					if (then !== undefined && /^SELECT json(b_build)?_object\(/.test(sql)) {
+						between = undefined;
+						await then();
+					}
+					return rows as never;
+				},
+			});
+			const { tom } = setup(hostless(() => NOW).backend, () => NOW, store);
+			const box = await tom.createSandbox({ wait: true });
+			const made = await store.sandboxes.get(box.id);
+			if (made === undefined) throw new Error("no record");
+			await store.sandboxes.delete(box.id);
+			const ran = { from: NOW - 3 * HOUR, to: NOW - HOUR };
+			await store.sandboxes.put({ ...made, id: "sbx_resumes", state: "stopped", runs: [ran] });
+			await store.sandboxes.put({ ...made, id: "sbx_goes", state: "stopped", runs: [ran] });
+			between = async () => {
+				await store.sandboxes.update("sbx_resumes", (now) => ({
+					...now,
+					state: "running",
+					runs: [ran, { from: NOW }],
+				}));
+				await store.sandboxes.update("sbx_goes", (now) => ({ ...now, state: "deleted" }));
+			};
+			expect((await tom.getAccountUsage(made.accountId)).runningSeconds).toBe(2 * 2 * 3600);
+			expect(between).toBeUndefined();
 		});
 	}
 });
