@@ -64,8 +64,8 @@ function Scenario({
 	noHosts?: boolean;
 	/** `live`: the sample's made-up CPU every 5 seconds. `loading`: it never answers. `none`: no live source. */
 	usage?: "live" | "loading" | "none";
-	/** What New sandbox's hosts offer, in place of the sample's. */
-	shapes?: SandboxShapes;
+	/** What New sandbox's hosts offer, in place of the sample's. `unsaid`: the source can't say, so the defaults stand. */
+	shapes?: SandboxShapes | "unsaid";
 }) {
 	const [source] = useState(() => createComputeFixtures({ hosting, ...options }));
 	const { templates } = source;
@@ -77,7 +77,13 @@ function Scenario({
 		const made =
 			refuses === undefined ? listed : { ...listed, create: () => Promise.reject<Sandbox>(new Error(refuses)) };
 		const pooled = poolsLoading ? { ...made, pools: () => new Promise<never>(() => {}) } : made;
-		const shaped = shapes === undefined ? pooled : { ...pooled, shapes: () => Promise.resolve(shapes) };
+		const { shapes: _shapes, ...unsaid } = pooled;
+		const shaped =
+			shapes === undefined
+				? pooled
+				: shapes === "unsaid"
+					? unsaid
+					: { ...pooled, shapes: () => Promise.resolve(shapes) };
 		const offered = olderGuest ? { ...shaped, processes: () => Promise.resolve(undefined) } : shaped;
 		if (usage === "live") return offered;
 		const { usageSeries: _, ...rest } = offered;
@@ -344,10 +350,16 @@ export const CreatePresetsOnly: Story = () => (
  * New like this on a sandbox made from a template with a size of its own (api-server's, for the sample): the new one has
  * the template and that size, not the template's.
  */
-export const CreateLikeSizedTemplate: Story = () => (
+export const CreateLikeSizedTemplate: Story = () => <LikeSizedTemplate />;
+
+/** The same where the source can't say what its hosts offer: the size is still copied, from the defaults. */
+export const CreateLikeSizedTemplateUnsaid: Story = () => <LikeSizedTemplate shapes="unsaid" />;
+
+const LikeSizedTemplate = ({ shapes }: { shapes?: "unsaid" }) => (
 	<Scenario
 		like="sbx_7f3k2m9qa1"
 		options={{ templates: true }}
+		{...(shapes === undefined ? {} : { shapes })}
 		change={(sandboxes) =>
 			sandboxes.map((box) =>
 				box.id === "sbx_7f3k2m9qa1"
