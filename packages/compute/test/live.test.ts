@@ -281,7 +281,7 @@ describe("the live feed", () => {
 		// And once her deletion has finished, its record kept for good, a watch of hers is refused outright.
 		for (let round = 0; round < 5 && (await store.deletions.get("usr_ann"))?.stage === "running"; round++) {
 			await store.deletions.update("usr_ann", ({ lease: _lease, ...current }) => ({ ...current, dueAt: 0 }));
-			await api.service.carryOnDeletions();
+			await api.service.runDuties();
 		}
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 		const again = watch(ann, org.id);
