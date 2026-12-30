@@ -321,6 +321,7 @@ import {
 	unique,
 } from "./util.ts";
 import { deliveryView, newWebhookSecret, type WebhookDispatcher } from "./webhooks.ts";
+import { createGatewayWork } from "./work.ts";
 
 type Sandbox = computeSchema.Sandbox;
 type SandboxState = computeSchema.SandboxState;
@@ -1883,11 +1884,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		return sealer;
 	};
 
-	/** Each sandbox's queue of lifecycle work; settled promises, so a failure doesn't stop the next. */
-	const pending = new Map<string, Promise<void>>();
+	const work = createGatewayWork();
+	const { pending, closed, keepGoing, pauseUnlessClosed, track, settledOn, idle } = work;
 	/** The commands this gateway is waiting for, and what ends each wait. */
 	const runningCommands = new Map<string, AbortController>();
-	const background = new Set<Promise<unknown>>();
 	/** Idempotent calls working on this gateway, by their key's ID, with their request's fingerprint. */
 	const inflight = new Map<string, { readonly fingerprint: string; readonly promise: Promise<unknown> }>();
 	/** Each sandbox's readings, and each host's, as they came (`recordUsage`); in this process's memory. */
@@ -1950,31 +1950,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	let markingLost = false;
 	/** This process, as the owner of the expiry marks it makes (`markExpiring`). */
 	const retireOwner = crypto.randomUUID();
-	/** Set by `close`: a claim sweep under way stops. */
-	let closing = false;
 	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
 	let sweeping: Promise<void> | undefined;
 	/** Sandboxes whose stuck move or upgrade settlement is currently in flight on this service. */
 	const settling = new Set<string>();
-	/** Aborted by `close`: a wait on a command's end here (`awaitedEnd`, `finish`'s retries) is let go. */
-	const closed = new AbortController();
-	/** Waits `ms`, or until `close`. */
-	const pauseUnlessClosed = (ms: number): Promise<void> =>
-		new Promise<void>((resolve) => {
-			if (closed.signal.aborted) return resolve();
-			const done = () => {
-				clearTimeout(timer);
-				closed.signal.removeEventListener("abort", done);
-				resolve();
-			};
-			const timer = setTimeout(done, ms);
-			closed.signal.addEventListener("abort", done, { once: true });
-		});
 
 	/** The held follows of commands on this gateway (`followCommand`). */
 	const follows = createCommandFollows({
 		backend,
-		closed: closed.signal,
+		closed,
 		awaited: (commandId) => runningCommands.has(commandId),
 		fetched: fetchedCommand,
 		recorded: recordedOutput,
@@ -1983,11 +1967,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** A timestamp after `previous`, for a field that must move on with every write whatever the gateways' clocks say. */
 	const later = (previous: number | undefined) => Math.max(now(), (previous ?? 0) + 1);
-
-	const keepGoing = (work: Promise<unknown>) => {
-		const tracked: Promise<unknown> = work.catch(() => undefined).finally(() => background.delete(tracked));
-		background.add(tracked);
-	};
 
 	/**
 	 * Each sandbox's use this gateway has seen (`noteActivity`): its latest use, the latest the store has taken, when it
@@ -1999,11 +1978,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	let activityFlushTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function scheduleActivityFlush(delayMs = ACTIVITY_WRITE_MS): void {
-		if (closing || activityFlushTimer !== undefined) return;
+		if (closed.aborted || activityFlushTimer !== undefined) return;
 		activityFlushTimer = setTimeout(
 			() => {
 				activityFlushTimer = undefined;
-				if (closing) return;
+				if (closed.aborted) return;
 				keepGoing(
 					flushActivity().then(() => {
 						if (activity.size > 0) scheduleActivityFlush();
@@ -3084,7 +3063,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			saved: await store.snapshots.list({ kind: "saved" }),
 		};
 		for (const snapshot of saved) {
-			if (closing) return;
+			if (closed.aborted) return;
 			await keepSnapshotCopies(snapshot, read).catch(() => undefined);
 		}
 	}
@@ -3150,25 +3129,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// A save its host has mapped, or a copy one has fetched: its copies are counted now, so a second is asked for at once.
 		snapshotHeld: (ref) => keepGoing(keepCopiesOf(ref)),
 	});
-
-	/** Runs `work` after every operation already queued on the sandboxes, and answers its promise. */
-	function track<T>(ids: readonly string[], work: () => Promise<T>): Promise<T> {
-		const previous = Promise.all(ids.map((id) => pending.get(id) ?? Promise.resolve()));
-		const next = previous.then(work);
-		const settled: Promise<void> = next
-			.then(
-				() => undefined,
-				() => undefined,
-			)
-			.finally(() => {
-				for (const id of ids) if (pending.get(id) === settled) pending.delete(id);
-			});
-		for (const id of ids) pending.set(id, settled);
-		return next;
-	}
-	const settledOn = async (id: string) => {
-		await pending.get(id);
-	};
 
 	// Hosts: the backend's, refreshed whenever they are needed (hosts join, connect and drop off at any time). The
 	// super-admin's name, labels, drain and revocation are kept; what the host is and whether it's connected follow it.
@@ -6608,12 +6568,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const at = now();
 				// A save left `creating` past its lease (its gateway died mid-admission): taken back, its bytes with it.
 				for (const creating of await store.snapshots.list({ state: "creating", kind: "saved" })) {
-					if (closing) return;
+					if (closed.aborted) return;
 					if (creating.createdAt + SAVE_ADMISSION_LEASE_MS > at) continue;
 					await withdrawSave(creating.id, at).catch(() => undefined);
 				}
 				for (const deleting of await store.snapshots.list({ state: "deleting" })) {
-					if (closing) return;
+					if (closed.aborted) return;
 					const fresh = deleting.retiring !== undefined && deleting.retiring.at + RETIRE_LEASE_MS > at;
 					if (deleting.retiring?.settling !== true && (fresh || !expiring)) continue;
 					await settleSnapshot(deleting).catch(() => "kept");
@@ -6661,7 +6621,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const read = await dependents(new Set(marked.map((snapshot) => snapshot.id))).catch(() => undefined);
 				if (read === undefined) return;
 				for (const snapshot of marked) {
-					if (closing) return;
+					if (closed.aborted) return;
 					await settleSnapshot(snapshot, read).catch(() => "kept");
 				}
 			})(),
@@ -7082,7 +7042,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			}
 			// This gateway closing: the wait is let go, the command left running for the next read, as a closing gateway
 			// leaves any it follows.
-			if (closed.signal.aborted) return stored ?? command;
+			if (closed.aborted) return stored ?? command;
 			await pauseUnlessClosed(wait);
 			wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS);
 		}
@@ -7536,7 +7496,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function reportHostConnection(hostId: string, connected: boolean): Promise<void> {
 		templates.markDirty();
 		// Should it not come back.
-		if (!connected && !closing && backend.fenceHost !== undefined) {
+		if (!connected && !closed.aborted && backend.fenceHost !== undefined) {
 			wake(now() + hostLostAfter).catch((error: unknown) =>
 				console.error("kantel: could not schedule lost-host wake", error),
 			);
@@ -10456,7 +10416,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			(async () => {
 				try {
 					const before = now() - IDEMPOTENCY_TTL_MS;
-					for (let step = 0; step < IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP && !closing; step += 1) {
+					for (let step = 0; step < IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
 						const removed = await store.pruneIdempotency(before, IDEMPOTENCY_PRUNE_BATCH);
 						if (removed < IDEMPOTENCY_PRUNE_BATCH) {
 							idempotencySweptAt = now();
@@ -10487,7 +10447,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			(async () => {
 				try {
 					const before = now() - DELETED_EGRESS_RETENTION_MS;
-					for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closing; step += 1) {
+					for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
 						const result = await store.egressWrites.pruneDeleted(egressPruneSeq, before, EGRESS_PRUNE_BATCH);
 						if (result.done) {
 							egressPruneSeq = 0;
@@ -10517,7 +10477,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		claimsSweptAt = now();
 		keepGoing(
 			(async () => {
-				while (!closing) {
+				while (!closed.aborted) {
 					const removed = await store.pruneUsageClaims(now(), CLAIM_SWEEP_BATCH).catch(() => 0);
 					if (removed < CLAIM_SWEEP_BATCH) break;
 					await new Promise((resolve) => setTimeout(resolve, CLAIM_SWEEP_PAUSE_MS));
@@ -14973,14 +14933,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 	}
 
-	async function idle(): Promise<void> {
-		for (;;) {
-			const waiting = [...pending.values(), ...background];
-			if (waiting.length === 0) return;
-			await Promise.all(waiting);
-		}
-	}
-
 	async function personSummary(userId: string) {
 		const user = await store.users.get(userId);
 		return user === undefined
@@ -15134,7 +15086,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
 			// this gateway closes, which lets it go, left running for the next read.
 			for (let wait = EXEC_FOLLOW_MIN_MS; may === "unknown"; wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS)) {
-				if (closed.signal.aborted) {
+				if (closed.aborted) {
 					runningCommands.delete(command.id);
 					return (await store.commands.get(command.id).catch(() => undefined)) ?? command;
 				}
@@ -16763,7 +16715,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const evacuator = await evacuatorOf(claimed);
 			// Why it is ending (undrained, revoked): no move begins after, and it ends once those under way have.
 			let stopping: { readonly state: "stopped" | "failed"; readonly reason: string } | undefined;
-			while (!closing && held) {
+			while (!closed.aborted && held) {
 				const host = (await ensureHosts()).find((known) => known.id === hostId);
 				if (host === undefined || host.state === "revoked") {
 					stopping = { state: "failed", reason: "The host was revoked" };
@@ -16794,7 +16746,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				} else if ((await connectedHosts()).has(hostId)) {
 					let free = EVACUATION_MOVES - underWay.size;
 					for (const item of looked.sandboxes) {
-						if (free <= 0 || !held || closing) break;
+						if (free <= 0 || !held || closed.aborted) break;
 						if (item.state !== "waiting") continue;
 						const sandbox = await store.sandboxes.get(item.sandboxId);
 						if (
@@ -17225,7 +17177,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		async sweep({ scanOnly = false } = {}) {
-			if (closing) return;
+			if (closed.aborted) return;
 			const settlements: Promise<unknown>[] = [];
 			const startSettlement = (id: string, work: () => Promise<void>) => {
 				if (settling.has(id)) return;
@@ -17497,7 +17449,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		async runDuties() {
-			if (closing) return undefined;
+			if (closed.aborted) return undefined;
 			const sweep: Duty = {
 				name: "the sweep",
 				run: () => service.sweep({ scanOnly: true }),
@@ -17828,12 +17780,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		async close() {
-			closing = true;
 			if (activityFlushTimer !== undefined) {
 				clearTimeout(activityFlushTimer);
 				activityFlushTimer = undefined;
 			}
-			closed.abort();
+			work.close();
 			for (const controller of runningCommands.values()) controller.abort();
 			await sweeping?.catch(() => undefined);
 			await live.close();
