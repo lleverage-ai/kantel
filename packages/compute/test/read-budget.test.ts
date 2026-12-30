@@ -423,7 +423,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(await sql.sandboxes.list({ accountId: box.accountId })).toEqual([]);
 	});
 
-	it("deletes NUL-bearing rows directly in Postgres SQL and propagates row-delete failures in cast fallbacks", {
+	it("deletes NUL-bearing rows directly in Postgres SQL, not one by one", {
 		timeout: pgliteDatabase.testTimeoutMs,
 	}, async () => {
 		const database = await pgliteDatabase.open();
@@ -431,29 +431,16 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		await migrateComputeStore(database.driver);
 
 		let singleDeletes = 0;
-		let forceCastErrorOnce = false;
-		let failNextSingleDelete = false;
-		const flakyDriver: SqlDriver = {
+		const store = createSqlComputeStore({
 			dialect: database.driver.dialect,
-			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
-				if (forceCastErrorOnce && sql.startsWith("DELETE FROM compute_api_records") && sql.includes("id IN (")) {
-					forceCastErrorOnce = false;
-					throw Object.assign(new Error("unsupported Unicode escape sequence"), { code: "22P05" });
-				}
-				if (sql.startsWith("DELETE FROM compute_api_records WHERE kind = ? AND id = ?")) {
-					singleDeletes++;
-					if (failNextSingleDelete) {
-						failNextSingleDelete = false;
-						throw new Error("simulated transient delete failure");
-					}
-				}
-				return database.driver.query<Row>(sql, params);
+			query: (sql, params) => {
+				if (sql.startsWith("DELETE FROM compute_api_records WHERE kind = ? AND id = ?")) singleDeletes++;
+				return database.driver.query(sql, params);
 			},
-			batch: (stmts) => database.driver.batch(stmts),
-		};
-		const store = createSqlComputeStore(flakyDriver);
+			batch: (statements) => database.driver.batch(statements),
+		});
 
-		// 1. Commands containing an escaped NUL delete directly in SQL via compute_api_jsonb (no fallback scan).
+		// 1. Commands containing an escaped NUL delete directly in SQL via compute_api_jsonb.
 		await store.commands.put({
 			id: "cmd_nul_1",
 			sandboxId: "sbx_a",
@@ -490,12 +477,6 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			truncated: false,
 			startedAt: NOW,
 		});
-		// Direct path handles NUL rows without falling back to per-row deletes; if a cast error still forces fallback,
-		// a transient row-delete error propagates and retry cleans up cleanly.
-		forceCastErrorOnce = true;
-		failNextSingleDelete = true;
-		await expect(store.deleteCommandsForSandbox("sbx_a", 200)).rejects.toThrow("simulated transient delete failure");
-		singleDeletes = 0;
 		expect(await store.deleteCommandsForSandbox("sbx_a", 200)).toBe(2);
 		expect(singleDeletes).toBe(0);
 		expect((await store.commands.list()).map((c) => c.id)).toEqual(["cmd_other"]);
@@ -537,18 +518,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			body: "ok",
 			history: [],
 		});
-		forceCastErrorOnce = true;
-		failNextSingleDelete = true;
-		await expect(store.deleteDeliveriesForWebhook("whk_a", 200)).rejects.toThrow("simulated transient delete failure");
-		singleDeletes = 0;
 		expect(await store.deleteDeliveriesForWebhook("whk_a", 200)).toBe(1);
-		expect(singleDeletes).toBe(0);
-		forceCastErrorOnce = true;
-		failNextSingleDelete = true;
-		await expect(store.deleteAccountHistory("deliveries", "acc_a", 200)).rejects.toThrow(
-			"simulated transient delete failure",
-		);
-		singleDeletes = 0;
 		expect(await store.deleteAccountHistory("deliveries", "acc_a", 200)).toBe(1);
 		expect(singleDeletes).toBe(0);
 		expect((await store.deliveries.list()).map((d) => d.id)).toEqual(["dlv_other"]);

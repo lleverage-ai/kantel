@@ -53,11 +53,9 @@ import {
 	type StoredTemplateVersion,
 	type StoredUsageClaim,
 	type StoredWebhook,
-	SWEEP_SANDBOX_STATES,
 	type SweepSandboxSummary,
 	stickyDiskNameId,
 	stickyRunNoted,
-	sweepSummaryOf,
 	type TemplateWrites,
 	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
@@ -71,20 +69,6 @@ function isUniqueViolation(error: unknown): boolean {
 		code === "23505" ||
 		(typeof message === "string" && /UNIQUE constraint failed|duplicate key value violates unique/i.test(message))
 	);
-}
-
-/**
- * Whether `error` is Postgres refusing to cast a record's JSON text to `jsonb`: an escaped NUL (`22P05`,
- * `untranslatable_character`) or a lone surrogate / invalid JSON text (`22P02`, `invalid_text_representation` for
- * `json`/`jsonb`). Any other failure — timeouts, dropped connections, parameter limits, syntax errors — must fail as
- * it is instead of falling back to a full-kind scan.
- */
-function isPostgresJsonCastError(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const { code, message, cause } = error as { code?: unknown; message?: unknown; cause?: unknown };
-	if (code === "22P05") return true;
-	if (code === "22P02" && typeof message === "string" && /type jsonb?\b/i.test(message)) return true;
-	return cause !== undefined && cause !== error && isPostgresJsonCastError(cause);
 }
 
 /** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
@@ -388,7 +372,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 	 */
 	const select = (clauses: readonly string[], params: readonly SqlValue[]) =>
 		driver.query(
-			`SELECT data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")} ORDER BY ${
+			`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")} ORDER BY ${
 				!postgres && clauses.length > 0 ? "+seq" : "seq"
 			}`,
 			params,
@@ -472,73 +456,26 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				if (postgres && values.some(hasUncastableJsonChar)) continue;
 				anyOfFields.push({ column, values: [...new Set(values)] });
 			}
-			if (whereClauses.length === 0 && anyOfFields.length === 0) {
-				const rows = await select([], []);
-				return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
-			}
-			const totalAnyOf = anyOfFields.reduce((sum, entry) => sum + entry.values.length, 0);
-			try {
-				if (whereParams.length + totalAnyOf <= SQL_IN_CHUNK) {
-					const clauses = [
-						...whereClauses,
-						...anyOfFields.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`),
-					];
-					const params: SqlValue[] = [...whereParams, ...anyOfFields.flatMap(({ values }) => values)];
-					const rows = await select(clauses, params);
-					return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			// The longest list is asked for in parts, so that no statement binds more than SQLite takes.
+			const [longest, ...rest] = anyOfFields.sort((a, b) => b.values.length - a.values.length);
+			const bound = whereParams.length + rest.reduce((sum, { values }) => sum + values.length, 0);
+			const parts = longest === undefined ? [[]] : chunksOf(longest.values, SQL_IN_CHUNK - bound);
+			const found = new Map<string, { readonly seq: number; readonly record: T }>();
+			for (const part of parts) {
+				const lists = longest === undefined ? [] : [{ ...longest, values: part }, ...rest];
+				const clauses = lists.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`);
+				const rows = await select(
+					[...whereClauses, ...clauses],
+					[...whereParams, ...lists.flatMap((list) => list.values)],
+				);
+				for (const row of rows) {
+					const record = parse<T>(row);
+					if (matches(record, where, anyOf)) found.set(record.id, { seq: sqlNumber(row.seq), record });
 				}
-				// Chunk oversized `IN (...)` lists so every statement stays within `SQL_IN_CHUNK` bound parameters,
-				// merging deduplicated rows back into oldest-first `seq` order.
-				const budget = Math.max(1, SQL_IN_CHUNK - whereParams.length);
-				const batches: (readonly { readonly column: string; readonly values: readonly string[] }[])[] = [];
-				const split = (fields: readonly { readonly column: string; readonly values: readonly string[] }[]): void => {
-					const count = fields.reduce((sum, entry) => sum + entry.values.length, 0);
-					if (count <= budget) {
-						batches.push(fields);
-						return;
-					}
-					let widest = 0;
-					for (let index = 1; index < fields.length; index++) {
-						if ((fields[index]?.values.length ?? 0) > (fields[widest]?.values.length ?? 0)) widest = index;
-					}
-					const target = fields[widest];
-					if (target === undefined || target.values.length <= 1) {
-						batches.push(fields.slice(0, budget));
-						return;
-					}
-					const otherCount = count - target.values.length;
-					const chunkSize = otherCount < budget ? budget - otherCount : Math.ceil(target.values.length / 2);
-					for (const slice of chunksOf(target.values, chunkSize)) {
-						split(fields.map((entry, index) => (index === widest ? { column: entry.column, values: slice } : entry)));
-					}
-				};
-				split(anyOfFields);
-				const seen = new Map<string, { readonly seq: number; readonly record: T }>();
-				for (const batch of batches) {
-					const clauses = [
-						...whereClauses,
-						...batch.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`),
-					];
-					const params: SqlValue[] = [...whereParams, ...batch.flatMap(({ values }) => values)];
-					const rows = await driver.query(
-						`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")}`,
-						params,
-					);
-					for (const row of rows) {
-						const record = parse<T>(row);
-						if (!matches(record, where, anyOf)) continue;
-						if (!seen.has(record.id)) seen.set(record.id, { seq: sqlNumber(row.seq), record });
-					}
-				}
-				return [...seen.values()].sort((a, b) => a.seq - b.seq).map((entry) => entry.record);
-			} catch (error) {
-				// Postgres's `jsonb` refuses some JSON that JavaScript writes (a `\u0000` escape, as a command's binary output
-				// may hold, or a lone surrogate), and one such row fails the whole query: then the kind is read whole and
-				// checked below alone. Every other error propagates as it is.
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const rows = await select([], []);
-				return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
 			}
+			const inOrder = [...found.values()];
+			if (parts.length > 1) inOrder.sort((a, b) => a.seq - b.seq);
+			return inOrder.map(({ record }) => record);
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
@@ -564,12 +501,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			if (clauses.length === 0) {
 				rows = await run([], []);
 			} else {
-				try {
-					rows = await run(clauses, params);
-				} catch (error) {
-					if (!postgres || !isPostgresJsonCastError(error)) throw error;
-					rows = await (options.beforeSeq === undefined ? run([], []) : run(["seq < ?"], [options.beforeSeq]));
-				}
+				rows = await run(clauses, params);
 			}
 			const items = rows.map((row) => parse<T>(row)).filter((record) => matches(record, where));
 			const last = rows.at(-1);
@@ -1095,11 +1027,7 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 }
 
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
-function sqlEgressWrites(
-	driver: SqlDriver,
-	egress: Collection<StoredEgressEntry>,
-	sandboxes: Collection<StoredSandbox>,
-): EgressWrites {
+function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	const postgres = driver.dialect === "postgres";
 	const upsert = upsertSql(driver.dialect);
 	// Retain the newest `maxEntries` by event time (`at DESC`), with later arrival (`seq DESC`) breaking ties — matching `egressLog`.
@@ -1146,59 +1074,19 @@ function sqlEgressWrites(
 				const data = JSON.stringify(entry);
 				return { sql: upsert, params: postgres ? ["egress", entry.id, data] : ["egress", entry.id, "egress", data] };
 			});
-			try {
-				await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				// Postgres jsonb fails if a row carries an escaped NUL: write the batch without the SQL trim and trim in JS.
-				await driver.batch(inserts);
-				const listed = await egress.list({ sandboxId });
-				const ordered = listed
-					.map((entry, index) => ({ entry, index }))
-					.sort((a, b) => b.entry.at - a.entry.at || b.index - a.index)
-					.map(({ entry }) => entry);
-				for (const stale of ordered.slice(keep)) {
-					await egress.delete(stale.id);
-				}
-			}
+			await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
 		},
 		async deleteForSandbox(sandboxId) {
-			try {
-				await driver.query(deleteForSandboxSql, [sandboxId]);
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				for (const entry of await egress.list({ sandboxId })) await egress.delete(entry.id);
-			}
+			await driver.query(deleteForSandboxSql, [sandboxId]);
 		},
 		async pruneDeleted(afterSeq, before, limit) {
 			const batch = Math.max(1, Math.min(limit, 500));
 			let rows: readonly Record<string, unknown>[];
 			const expiredIds: string[] = [];
-			try {
-				rows = await driver.query(scanDeletedSql, [before, afterSeq, batch]);
-				if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
-				for (const row of rows) {
-					if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
-				}
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				rows = await driver.query(
-					"SELECT seq, id, data FROM compute_api_records WHERE kind = 'egress' AND seq > ? ORDER BY seq ASC LIMIT ?",
-					[afterSeq, batch],
-				);
-				if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
-				const cache = new Map<string, boolean>();
-				for (const row of rows) {
-					const entry = parse<StoredEgressEntry>(row);
-					if (entry.at >= before) continue;
-					let gone = cache.get(entry.sandboxId);
-					if (gone === undefined) {
-						const sandbox = await sandboxes.get(entry.sandboxId);
-						gone = sandbox === undefined || sandbox.state === "deleted";
-						cache.set(entry.sandboxId, gone);
-					}
-					if (gone) expiredIds.push(entry.id);
-				}
+			rows = await driver.query(scanDeletedSql, [before, afterSeq, batch]);
+			if (rows.length === 0) return { removed: 0, nextAfterSeq: afterSeq, done: true };
+			for (const row of rows) {
+				if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
 			}
 			if (expiredIds.length > 0) {
 				const deletes = chunksOf(expiredIds).map((chunk) => ({
@@ -1567,7 +1455,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		deviceLogins,
 		environments: sqlCollection(driver, "environments"),
 		egress,
-		egressWrites: sqlEgressWrites(driver, egress, sandboxes),
+		egressWrites: sqlEgressWrites(driver),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls,
@@ -1591,122 +1479,88 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				}
 			};
 			const flag = (value: unknown): boolean => value === true || value === 1 || value === "1";
-			try {
-				const rows = await driver.query(sandboxesForSweepSql);
-				return rows.map((row): SweepSandboxSummary => {
-					const hostId = optString(row.host_id);
-					const latestSnapshotId = optString(row.latest_snapshot_id);
-					const stopsAt = optNumber(row.stops_at);
-					const stopFor = optString(row.stop_for);
-					const stopClaimedAt = optNumber(row.stop_claimed_at);
-					const idleStopMinutes = optNumber(row.idle_stop_minutes);
-					const lastActiveAt = optNumber(row.last_active_at);
-					const startedAt = optNumber(row.started_at);
-					const egressRevision = optNumber(row.egress_revision);
-					const egressApplied = optNumber(row.egress_applied);
-					const signingFloor = optNumber(row.signing_floor);
-					const signingApplied = optNumber(row.signing_applied);
-					const signingAppliedState = optString(row.signing_applied_state);
-					const environmentId = optString(row.environment_id);
-					const environmentIds = optStringArray(row.environment_ids);
-					const memoryDroppedAt = optNumber(row.memory_dropped_at);
-					const movingHeartbeatAt = optNumber(row.moving_heartbeat_at);
-					const upgradingHeartbeatAt = optNumber(row.upgrading_heartbeat_at);
-					const bootingHeartbeatAt = optNumber(row.booting_heartbeat_at);
-					const recreatingHeartbeatAt = optNumber(row.recreating_heartbeat_at);
-					const deleteOwedAt = optNumber(row.delete_owed_at);
-					const deleteOwedClaimedAt = optNumber(row.delete_owed_claimed_at);
-					return {
-						id: String(row.id),
-						state: String(row.state) as computeSchema.SandboxState,
-						type: String(row.type) as computeSchema.SandboxType,
-						...(hostId === undefined ? {} : { hostId }),
-						...(latestSnapshotId === undefined ? {} : { latestSnapshotId }),
-						...(stopsAt === undefined ? {} : { stopsAt }),
-						...(stopFor === undefined ? {} : { stopFor }),
-						...(stopClaimedAt === undefined ? {} : { stopClaimedAt }),
-						...(idleStopMinutes === undefined ? {} : { idleStopMinutes }),
-						...(lastActiveAt === undefined ? {} : { lastActiveAt }),
-						...(startedAt === undefined ? {} : { startedAt }),
-						...(egressRevision === undefined ? {} : { egressRevision }),
-						...(egressApplied === undefined ? {} : { egressApplied }),
-						...(signingFloor === undefined ? {} : { signingFloor }),
-						...(signingApplied === undefined ? {} : { signingApplied }),
-						...(signingAppliedState === undefined ? {} : { signingAppliedState }),
-						...(environmentId === undefined ? {} : { environmentId }),
-						...(environmentIds === undefined ? {} : { environmentIds }),
-						...(memoryDroppedAt === undefined ? {} : { memoryDroppedAt }),
-						...(movingHeartbeatAt === undefined ? {} : { movingHeartbeatAt }),
-						...(upgradingHeartbeatAt === undefined ? {} : { upgradingHeartbeatAt }),
-						...(bootingHeartbeatAt === undefined ? {} : { bootingHeartbeatAt }),
-						...(recreatingHeartbeatAt === undefined ? {} : { recreatingHeartbeatAt }),
-						...(deleteOwedAt === undefined ? {} : { deleteOwedAt }),
-						...(deleteOwedClaimedAt === undefined ? {} : { deleteOwedClaimedAt }),
-						...(flag(row.has_losing) ? { hasLosing: true } : {}),
-						...(flag(row.has_lost_event) ? { hasLostEvent: true } : {}),
-					};
-				});
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
-				return (await sandboxes.list(undefined, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
-			}
+			const rows = await driver.query(sandboxesForSweepSql);
+			return rows.map((row): SweepSandboxSummary => {
+				const hostId = optString(row.host_id);
+				const latestSnapshotId = optString(row.latest_snapshot_id);
+				const stopsAt = optNumber(row.stops_at);
+				const stopFor = optString(row.stop_for);
+				const stopClaimedAt = optNumber(row.stop_claimed_at);
+				const idleStopMinutes = optNumber(row.idle_stop_minutes);
+				const lastActiveAt = optNumber(row.last_active_at);
+				const startedAt = optNumber(row.started_at);
+				const egressRevision = optNumber(row.egress_revision);
+				const egressApplied = optNumber(row.egress_applied);
+				const signingFloor = optNumber(row.signing_floor);
+				const signingApplied = optNumber(row.signing_applied);
+				const signingAppliedState = optString(row.signing_applied_state);
+				const environmentId = optString(row.environment_id);
+				const environmentIds = optStringArray(row.environment_ids);
+				const memoryDroppedAt = optNumber(row.memory_dropped_at);
+				const movingHeartbeatAt = optNumber(row.moving_heartbeat_at);
+				const upgradingHeartbeatAt = optNumber(row.upgrading_heartbeat_at);
+				const bootingHeartbeatAt = optNumber(row.booting_heartbeat_at);
+				const recreatingHeartbeatAt = optNumber(row.recreating_heartbeat_at);
+				const deleteOwedAt = optNumber(row.delete_owed_at);
+				const deleteOwedClaimedAt = optNumber(row.delete_owed_claimed_at);
+				return {
+					id: String(row.id),
+					state: String(row.state) as computeSchema.SandboxState,
+					type: String(row.type) as computeSchema.SandboxType,
+					...(hostId === undefined ? {} : { hostId }),
+					...(latestSnapshotId === undefined ? {} : { latestSnapshotId }),
+					...(stopsAt === undefined ? {} : { stopsAt }),
+					...(stopFor === undefined ? {} : { stopFor }),
+					...(stopClaimedAt === undefined ? {} : { stopClaimedAt }),
+					...(idleStopMinutes === undefined ? {} : { idleStopMinutes }),
+					...(lastActiveAt === undefined ? {} : { lastActiveAt }),
+					...(startedAt === undefined ? {} : { startedAt }),
+					...(egressRevision === undefined ? {} : { egressRevision }),
+					...(egressApplied === undefined ? {} : { egressApplied }),
+					...(signingFloor === undefined ? {} : { signingFloor }),
+					...(signingApplied === undefined ? {} : { signingApplied }),
+					...(signingAppliedState === undefined ? {} : { signingAppliedState }),
+					...(environmentId === undefined ? {} : { environmentId }),
+					...(environmentIds === undefined ? {} : { environmentIds }),
+					...(memoryDroppedAt === undefined ? {} : { memoryDroppedAt }),
+					...(movingHeartbeatAt === undefined ? {} : { movingHeartbeatAt }),
+					...(upgradingHeartbeatAt === undefined ? {} : { upgradingHeartbeatAt }),
+					...(bootingHeartbeatAt === undefined ? {} : { bootingHeartbeatAt }),
+					...(recreatingHeartbeatAt === undefined ? {} : { recreatingHeartbeatAt }),
+					...(deleteOwedAt === undefined ? {} : { deleteOwedAt }),
+					...(deleteOwedClaimedAt === undefined ? {} : { deleteOwedClaimedAt }),
+					...(flag(row.has_losing) ? { hasLosing: true } : {}),
+					...(flag(row.has_lost_event) ? { hasLostEvent: true } : {}),
+				};
+			});
 		},
 		async snapshotUses(accountId) {
 			const uses = new Map<string, number>();
-			try {
-				const rows = await driver.query(snapshotUsesSql, [accountId]);
-				for (const row of rows) {
-					if (typeof row.src === "string") uses.set(row.src, (uses.get(row.src) ?? 0) + 1);
-					if (typeof row.upg === "string") uses.set(row.upg, (uses.get(row.upg) ?? 0) + 1);
-				}
-				return uses;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
-				for (const sandbox of await sandboxes.list({ accountId })) {
-					const from = sandbox.source?.snapshotId;
-					if (from !== undefined) uses.set(from, (uses.get(from) ?? 0) + 1);
-					const into = sandbox.upgradedFrom?.snapshotId;
-					if (into !== undefined) uses.set(into, (uses.get(into) ?? 0) + 1);
-				}
-				return uses;
+			const rows = await driver.query(snapshotUsesSql, [accountId]);
+			for (const row of rows) {
+				if (typeof row.src === "string") uses.set(row.src, (uses.get(row.src) ?? 0) + 1);
+				if (typeof row.upg === "string") uses.set(row.upg, (uses.get(row.upg) ?? 0) + 1);
 			}
+			return uses;
 		},
 		async sandboxRuns(accountId, since, { limit, after }) {
-			try {
-				// The undeleted ones come with the first page, over its limit, and first: a sandbox may stop, resume or be deleted
-				// as the pages are read, but a deleted one never changes again, so none slips between the two reads.
-				const undeleted = after === undefined ? await driver.query(undeletedRunsSql, [accountId]) : [];
-				const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
-				const deleted = await driver.query(deletedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
-				const last = deleted.at(-1);
-				return {
-					items: [...undeleted, ...deleted].map((row) => withoutNulls(parse<SandboxRuns>(row))),
-					...(deleted.length === limit && last !== undefined
-						? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
-						: {}),
-				};
-			} catch (error) {
-				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS, all in one page.
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				return { items: await sandboxes.list({ accountId }) };
-			}
+			// The undeleted ones come with the first page, over its limit, and first: a sandbox may stop, resume or be deleted
+			// as the pages are read, but a deleted one never changes again, so none slips between the two reads.
+			const undeleted = after === undefined ? await driver.query(undeletedRunsSql, [accountId]) : [];
+			const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
+			const deleted = await driver.query(deletedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
+			const last = deleted.at(-1);
+			return {
+				items: [...undeleted, ...deleted].map((row) => withoutNulls(parse<SandboxRuns>(row))),
+				...(deleted.length === limit && last !== undefined
+					? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
+					: {}),
+			};
 		},
 		async pruneUsageClaims(before, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(pruneUsageClaimsSql, [before, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const expired = (await usageClaims.list()).filter((claim) => claim.keepUntil < before).slice(0, batch);
-				let removed = 0;
-				for (const claim of expired) {
-					if (await usageClaims.delete(claim.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(pruneUsageClaimsSql, [before, batch]);
+			return rows.length;
 		},
 		deletions: sqlCollection(driver, "deletions"),
 		departures: sqlCollection(driver, "departures"),
@@ -1723,32 +1577,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		githubRunnerJobs,
 		async listRecentGithubRunnerJobs(integrationId, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(listRecentGithubRunnerJobsSql, [integrationId, batch]);
-				return rows.map((row) => parse<StoredGithubRunnerJob>(row));
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				return (await githubRunnerJobs.list({ integrationId }))
-					.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
-					.slice(0, batch);
-			}
+			const rows = await driver.query(listRecentGithubRunnerJobsSql, [integrationId, batch]);
+			return rows.map((row) => parse<StoredGithubRunnerJob>(row));
 		},
 		async pruneGithubRunnerJobs(integrationId, before, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(pruneGithubRunnerJobsSql, [integrationId, before, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const expired = (await githubRunnerJobs.list({ integrationId }, { state: ["completed", "ignored"] }))
-					.filter((job) => job.updatedAt < before)
-					.slice(0, batch);
-				let removed = 0;
-				for (const job of expired) {
-					if (await githubRunnerJobs.delete(job.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(pruneGithubRunnerJobsSql, [integrationId, before, batch]);
+			return rows.length;
 		},
 		githubRunnerMachines: sqlCollection(driver, "githubRunnerMachines"),
 		stickyDisks: sqlCollection(driver, STICKY_DISKS),
@@ -1761,36 +1596,26 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		async listCommandsPage(sandboxId, { offset, limit }) {
 			const take = Math.max(1, limit);
 			const skip = Math.max(0, offset);
-			try {
-				// Pick only the page's IDs (plus one lookahead) from the covering index so `data` (stdout/stderr) is read
-				// solely for the commands answered.
-				const idRows = await driver.query(commandIdsSql, [sandboxId, take + 1, skip]);
-				const hasMore = idRows.length > take;
-				const pageIds = idRows.slice(0, take).map((row) => String(row.id));
-				if (pageIds.length === 0) return { items: [], hasMore: false };
-				const byId = new Map<string, StoredCommand>();
-				for (const chunk of chunksOf(pageIds)) {
-					const placeholders = chunk.map(() => "?").join(", ");
-					const rows = await driver.query(
-						`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
-						chunk,
-					);
-					for (const row of rows) byId.set(String(row.id), parse<StoredCommand>(row));
-				}
-				const items = pageIds.flatMap((id) => {
-					const item = byId.get(id);
-					return item === undefined ? [] : [item];
-				});
-				return { items, hasMore };
-			} catch (error) {
-				// Postgres jsonb fails on a row holding an escaped NUL (binary output); fall back to scanning in JS.
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const sorted = [...(await commands.list({ sandboxId }))].sort((a, b) => b.startedAt - a.startedAt);
-				return {
-					items: sorted.slice(skip, skip + take),
-					hasMore: skip + take < sorted.length,
-				};
+			// Pick only the page's IDs (plus one lookahead) from the covering index so `data` (stdout/stderr) is read
+			// solely for the commands answered.
+			const idRows = await driver.query(commandIdsSql, [sandboxId, take + 1, skip]);
+			const hasMore = idRows.length > take;
+			const pageIds = idRows.slice(0, take).map((row) => String(row.id));
+			if (pageIds.length === 0) return { items: [], hasMore: false };
+			const byId = new Map<string, StoredCommand>();
+			for (const chunk of chunksOf(pageIds)) {
+				const placeholders = chunk.map(() => "?").join(", ");
+				const rows = await driver.query(
+					`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
+					chunk,
+				);
+				for (const row of rows) byId.set(String(row.id), parse<StoredCommand>(row));
 			}
+			const items = pageIds.flatMap((id) => {
+				const item = byId.get(id);
+				return item === undefined ? [] : [item];
+			});
+			return { items, hasMore };
 		},
 		async listSnapshotsPage(where, { limit, after }) {
 			const take = Math.max(1, limit);
@@ -1817,64 +1642,32 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				WHERE kind = 'snapshots' AND ${clauses.join(" AND ")}
 				ORDER BY ${snapshotCreated} DESC, seq ASC
 				LIMIT ?`;
-			try {
-				const rows = await driver.query(sql, params);
-				const items = rows
-					.map((row) => parse<StoredSnapshot>(row))
-					.filter(
-						(snapshot) =>
-							snapshot.accountId === where.accountId &&
-							(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
-							(where.kind === undefined || snapshot.kind === where.kind) &&
-							snapshot.state !== "deleting",
-					);
-				const last = rows.at(-1);
-				return {
-					items,
-					...(rows.length === take && last !== undefined
-						? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
-						: {}),
-				};
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const rows = await driver.query(
-					"SELECT seq, data FROM compute_api_records WHERE kind = 'snapshots' ORDER BY seq ASC",
-					[],
+			const rows = await driver.query(sql, params);
+			const items = rows
+				.map((row) => parse<StoredSnapshot>(row))
+				.filter(
+					(snapshot) =>
+						snapshot.accountId === where.accountId &&
+						(where.sandboxId === undefined || snapshot.sandboxId === where.sandboxId) &&
+						(where.kind === undefined || snapshot.kind === where.kind) &&
+						snapshot.state !== "deleting",
 				);
-				const items = rows
-					.map((row) => ({ seq: sqlNumber(row.seq), item: parse<StoredSnapshot>(row) }))
-					.filter(
-						({ seq, item }) =>
-							item.accountId === where.accountId &&
-							(where.sandboxId === undefined || item.sandboxId === where.sandboxId) &&
-							(where.kind === undefined || item.kind === where.kind) &&
-							item.state !== "deleting" &&
-							(after === undefined || item.createdAt < after.at || (item.createdAt === after.at && seq > after.seq)),
-					)
-					.sort((a, b) => b.item.createdAt - a.item.createdAt || a.seq - b.seq)
-					.map(({ item }) => item);
-				return { items };
-			}
+			const last = rows.at(-1);
+			return {
+				items,
+				...(rows.length === take && last !== undefined
+					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
+					: {}),
+			};
 		},
 		async listDeliveriesPage(webhookId, since, { offset, limit }) {
 			const take = Math.max(1, limit);
 			const skip = Math.max(0, offset);
-			try {
-				const rows = await driver.query(deliveriesPageSql, [webhookId, since, take + 1, skip]);
-				return {
-					items: rows.slice(0, take).map((row) => parse<StoredDelivery>(row)),
-					hasMore: rows.length > take,
-				};
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const sorted = (await deliveries.list({ webhookId }))
-					.filter((delivery) => delivery.createdAt >= since)
-					.sort((a, b) => b.createdAt - a.createdAt);
-				return {
-					items: sorted.slice(skip, skip + take),
-					hasMore: skip + take < sorted.length,
-				};
-			}
+			const rows = await driver.query(deliveriesPageSql, [webhookId, since, take + 1, skip]);
+			return {
+				items: rows.slice(0, take).map((row) => parse<StoredDelivery>(row)),
+				hasMore: rows.length > take,
+			};
 		},
 		async deleteIdempotencyByPrefix(prefix, limit) {
 			const batch = Math.max(1, limit);
@@ -1892,34 +1685,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		},
 		async listDueDeliveries(at, limit) {
 			const take = Math.max(1, limit);
-			try {
-				const rows = await driver.query(listDueDeliveriesSql, [at, take]);
-				return rows.map((row) => parse<StoredDelivery>(row));
-			} catch (error) {
-				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning pending deliveries in JS.
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				return (await deliveries.list({ state: "pending" }))
-					.filter((delivery) => (delivery.nextAttemptAt ?? 0) <= at)
-					.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0))
-					.slice(0, take);
-			}
+			const rows = await driver.query(listDueDeliveriesSql, [at, take]);
+			return rows.map((row) => parse<StoredDelivery>(row));
 		},
 		async pruneFinishedDeliveries(before, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const expired = (await deliveries.list(undefined, { state: ["delivered", "failed"] }))
-					.filter((delivery) => delivery.createdAt < before)
-					.slice(0, batch);
-				let removed = 0;
-				for (const delivery of expired) {
-					if (await deliveries.delete(delivery.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
+			return rows.length;
 		},
 		async completeDelivery(deliveryId, webhookId, apply) {
 			const completePg = `WITH locked AS (
@@ -2047,95 +1819,32 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		},
 		async deleteCommandsForSandbox(sandboxId, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const slice = (await commands.list({ sandboxId })).slice(0, batch);
-				let removed = 0;
-				for (const command of slice) {
-					if (await commands.delete(command.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
+			return rows.length;
 		},
 		async deleteDeliveriesForWebhook(webhookId, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const slice = (await deliveries.list({ webhookId })).slice(0, batch);
-				let removed = 0;
-				for (const delivery of slice) {
-					if (await deliveries.delete(delivery.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
+			return rows.length;
 		},
 		async deleteAccountHistory(kind, accountId, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const collection =
-					kind === "deliveries"
-						? deliveries
-						: kind === "events"
-							? events
-							: kind === "eventOutbox"
-								? eventOutbox
-								: egress;
-				const slice = (await collection.list({ accountId })).slice(0, batch);
-				let removed = 0;
-				for (const record of slice) {
-					if (await collection.delete(record.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
+			return rows.length;
 		},
 		async pruneExpiredFileUrls(before, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const expired = (await fileUrls.list()).filter((grant) => grant.expiresAt <= before).slice(0, batch);
-				let removed = 0;
-				for (const grant of expired) {
-					if (await fileUrls.delete(grant.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
+			return rows.length;
 		},
 		async pruneExpiredDeviceLogins(before, limit) {
 			const batch = Math.max(1, limit);
-			try {
-				const rows = await driver.query(pruneExpiredDeviceLoginsSql, [before, batch]);
-				return rows.length;
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				const expired = (await deviceLogins.list()).filter((login) => login.expiresAt <= before).slice(0, batch);
-				let removed = 0;
-				for (const login of expired) {
-					if (await deviceLogins.delete(login.id)) removed++;
-				}
-				return removed;
-			}
+			const rows = await driver.query(pruneExpiredDeviceLoginsSql, [before, batch]);
+			return rows.length;
 		},
 		async countPendingDeviceLogins(at) {
-			try {
-				const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
-				return row === undefined ? 0 : sqlNumber(row.count);
-			} catch (error) {
-				if (!postgres || !isPostgresJsonCastError(error)) throw error;
-				return (await deviceLogins.list({ state: "pending" })).filter((login) => login.expiresAt > at).length;
-			}
+			const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
+			return row === undefined ? 0 : sqlNumber(row.count);
 		},
 	};
 }
