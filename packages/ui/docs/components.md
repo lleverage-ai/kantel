@@ -150,6 +150,15 @@ and value pairs with an optional `extra` (a badge, a copy button).
 
 **Not for** anything the person must decide (use a card) or a whole empty screen (use `EmptyState`).
 
+### useLoad and OutOfDate
+
+**For** one read a page shows: loading, its value or its error, and `reload`. When a reload gets no answer (the network,
+a time limit, a 5xx or 429), the value stays on screen marked `stale` and is tried again every 15 seconds; `OutOfDate`,
+which the console puts over every page, says so once for all of them. A refusal (gone, or no longer yours to see)
+replaces the value with its error.
+
+**Not for** a feed that pages or polls by itself (`useHistory`).
+
 ### EmptyState
 
 **For** what a list or a screen says when it has nothing: one sentence of title, at most one of detail, at most one

@@ -45,6 +45,7 @@ import {
 	type SandboxKind,
 	type SandboxView,
 } from "./compute-model.ts";
+import { OutOfDate } from "./out-of-date.tsx";
 import {
 	type ChunkModules,
 	type ComputeChunkKey,
@@ -872,6 +873,7 @@ export function ComputeConsole({
 						{source.hosting === "hosted" ? "Hosted demo on sample data." : "Sample data."} Nothing here is real.
 					</p>
 				) : null}
+				{failed === undefined && chunkFailed === undefined ? <OutOfDate narrow={narrow} /> : null}
 				{failed !== undefined || chunkFailed !== undefined ? (
 					<div className={`flex min-h-full flex-col ${narrow ? "p-gutter-narrow" : "p-gutter"}`}>
 						<ConsoleUnavailable

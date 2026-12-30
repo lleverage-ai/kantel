@@ -1,13 +1,70 @@
 // One read, as a page shows it: loading, the value, or the error, and a way to read it again. For pages that read a
 // few records from an API when they open (schedules, skills, memory); a feed that pages or polls has its own hook.
 
-import { type DependencyList, useCallback, useEffect, useRef, useState } from "react";
+import { type DependencyList, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 export type Loaded<T> =
 	| { readonly status: "loading" }
 	| { readonly status: "error"; readonly error: unknown }
-	/** `partial`: read so far (`show`), with the rest on its way. */
-	| { readonly status: "ready"; readonly value: T; readonly partial?: true };
+	/**
+	 * `partial`: read so far (`show`), with the rest on its way. `stale`: the last reload failed for want of an answer, so
+	 * this is what an earlier read had (`useStaleReads`).
+	 */
+	| { readonly status: "ready"; readonly value: T; readonly partial?: true; readonly stale?: true };
+
+/** How long after a reload got no answer it is tried again. */
+const STALE_RETRY_MS = 15_000;
+
+/**
+ * Whether a read got no answer, rather than a refusal: the network failed, or the server did (or asked for a pause). It
+ * says nothing against what was read before. A refusal does: it's gone, or no longer yours to see.
+ */
+export function gotNoAnswer(error: unknown): boolean {
+	const { status, name } = (error ?? {}) as { status?: unknown; name?: unknown };
+	if (typeof status === "number") return status === 429 || status === 408 || (status >= 500 && status !== 501);
+	// What `fetch` throws with no network, and with a time limit passed.
+	return error instanceof TypeError || name === "TimeoutError";
+}
+
+/** What shows once a read failed: a whole value already on screen stays when the read got no answer. */
+export function afterFailure<T>(shown: Loaded<T>, error: unknown): Loaded<T> {
+	return shown.status === "ready" && shown.partial !== true && gotNoAnswer(error)
+		? { status: "ready", value: shown.value, stale: true }
+		: { status: "error", error };
+}
+
+/** The reads on screen whose last reload got no answer, by how to read each again. */
+let staleReads: ReadonlySet<() => void> = new Set();
+const staleListeners = new Set<() => void>();
+function setStale(reload: () => void, stale: boolean): void {
+	if (staleReads.has(reload) === stale) return;
+	const next = new Set(staleReads);
+	if (stale) next.add(reload);
+	else next.delete(reload);
+	staleReads = next;
+	for (const listener of staleListeners) listener();
+}
+const onStaleReads = (listener: () => void) => {
+	staleListeners.add(listener);
+	return () => void staleListeners.delete(listener);
+};
+
+/**
+ * Reads again everything on screen that is out of date because its last reload got no answer; undefined with nothing
+ * that is. For the one notice an app shows about it, whichever page it is on.
+ */
+export function useStaleReads(): (() => void) | undefined {
+	const reads = useSyncExternalStore(
+		onStaleReads,
+		() => staleReads,
+		() => staleReads,
+	);
+	return reads.size === 0
+		? undefined
+		: () => {
+				for (const reload of reads) reload();
+			};
+}
 
 export interface UseLoadOptions<T> {
 	/** Value already known when the hook mounts or `deps` change, avoiding a duplicate initial fetch. `reload()` still fetches. */
@@ -19,7 +76,8 @@ export interface UseLoadOptions<T> {
 /**
  * Reads `load()` when `deps` change and on `reload()`. A read that a newer one replaced, or that finishes after the
  * component unmounted, never touches the state. While a reload runs the last value stays on screen, and `pending`
- * says one is on its way, for a caller that polls and mustn't overtake it.
+ * says one is on its way, for a caller that polls and mustn't overtake it. A reload that gets no answer keeps that
+ * value too, marked `stale`, and tries again after a while.
  *
  * A read that comes in parts passes `show` what it has so far, which shows until the whole does. Over a whole value
  * already on screen it shows nothing: a reload never makes a list shorter for a moment.
@@ -75,7 +133,7 @@ export function useLoad<T>(
 			},
 			(error: unknown) => {
 				if (!live) return;
-				setState({ status: "error", error });
+				setState((current) => afterFailure(current, error));
 				setPending(false);
 			},
 		);
@@ -84,6 +142,16 @@ export function useLoad<T>(
 		};
 	}, [...deps, generation, skip]);
 	const reload = useCallback(() => setGeneration((value) => value + 1), []);
+	const stale = state.status === "ready" && state.stale === true;
+	useEffect(() => {
+		setStale(reload, stale);
+		return () => setStale(reload, false);
+	}, [reload, stale]);
+	useEffect(() => {
+		if (!stale || pending) return;
+		const timer = setTimeout(reload, STALE_RETRY_MS);
+		return () => clearTimeout(timer);
+	}, [stale, pending, reload]);
 	return { state, reload, pending };
 }
 

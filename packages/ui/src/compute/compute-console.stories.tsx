@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLoad } from "../primitives/load.ts";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { ComputeConsole, type ComputePage, computePath } from "./compute-console.tsx";
 import type { HostingMode } from "./compute-model.ts";
@@ -121,3 +122,23 @@ MobileEgress.meta = { width: 390 };
 /** Admin on a phone: a way back to the console, and no tab bar. */
 export const MobileAdmin: Story = () => <Scenario page="hosts" narrow />;
 MobileAdmin.meta = { width: 390 };
+
+/** A read that answers once and never again, as every page's do while Kantel is away. */
+function AnsweredOnce() {
+	const answered = useRef(false);
+	const { state, reload } = useLoad(async () => {
+		if (answered.current) throw new TypeError("Failed to fetch");
+		answered.current = true;
+	}, []);
+	useEffect(() => {
+		if (state.status === "ready" && state.stale !== true) reload();
+	}, [state, reload]);
+	return null;
+}
+/** Kantel stopped answering: the list stays, under a notice that it may be out of date. */
+export const OutOfDate: Story = () => (
+	<>
+		<AnsweredOnce />
+		<Scenario />
+	</>
+);
