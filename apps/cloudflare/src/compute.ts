@@ -55,8 +55,7 @@ import {
 	hostSnapshotLinks,
 	type InviteMailing,
 	joinTokenSpender,
-	type PersonIdentity,
-	personName,
+	personSignedIn,
 	type SandboxBackend,
 	type StoredSandbox,
 	secretsKeyMissing,
@@ -64,8 +63,8 @@ import {
 import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import {
+	type AuthenticatedCaller,
 	type Authenticator,
-	callContextFor,
 	type IdentityDirectory,
 	isKantelError,
 	KantelError,
@@ -443,56 +442,18 @@ export const COMPUTE_MEMBERS_ONLY =
 	"Sandboxes here are for the deployment's own organisation until hosts you add can run them";
 
 /**
- * The person a sign-in is, or undefined for a key or no sign-in. As the self-hosted gateway does
- * (`apps/selfhosted/src/gateway/compute.ts`): a person's sign-in carries no role of its own, so `identity` says
- * whether they administer the organisation.
- *
- * Someone acting in another organisation (anyone who signed up on the public origin) is refused: the stub backend
- * keeps files and snapshots in this object's memory, which a stranger mustn't be able to fill. Refusing the person
- * refuses every way in, a compute key or a device sign-in included, since only a person can make either. With account
- * hosts on (`accountHosts`) they are let in, never as a super-admin, to add and use hosts of their own: `sharedHosts`
- * (`membersOf`) keeps them, and their keys, off the stub, with account hosts on or off.
- *
- * Their name and email come from `identity` too (a sign-in carries neither): an invite made for an address is joined
- * by matching it, so without it no such invite could be, and the members list and "created by" name them so.
+ * Who may sign in here (`personSignedIn`, which both gateways share). Someone acting in another organisation (anyone
+ * who signed up on the public origin) is refused: the stub backend keeps files and snapshots in this object's memory,
+ * which a stranger mustn't be able to fill. Refusing the person refuses every way in, a compute key or a device sign-in
+ * included, since only a person can make either. With account hosts on (`accountHosts`) they are let in, never as a
+ * super-admin, to add and use hosts of their own: `sharedHosts` (`membersOf`) keeps them, and their keys, off the stub,
+ * with account hosts on or off.
  */
-async function personOf(
-	authenticator: Authenticator,
-	identity: Pick<IdentityDirectory, "authorize" | "getUser">,
-	request: Request,
-	adminOrganisationId: string | undefined,
-	accountHosts: boolean,
-): Promise<PersonIdentity | undefined> {
-	let caller: Awaited<ReturnType<Authenticator["authenticate"]>>;
-	try {
-		caller = await authenticator.authenticate(request);
-	} catch {
-		return undefined;
-	}
-	if (caller.actor.kind !== "human") return undefined;
-	const outside = adminOrganisationId !== undefined && caller.organisationId !== adminOrganisationId;
-	if (outside && !accountHosts) throw new KantelError("forbidden", COMPUTE_MEMBERS_ONLY);
-	const ctx = callContextFor(caller);
-	const [superAdmin, user] = await Promise.all([
-		// Only an admin of the deployment's organisation, never one of a personal space.
-		!outside &&
-			identity.authorize(ctx, "admin").then(
-				() => true,
-				() => false,
-			),
-		identity.getUser(ctx, caller.actor.userId).catch(() => undefined),
-	]);
-	const email = user?.email === undefined || user.email === "" ? undefined : user.email;
-	// A Kantel session can be ended (signing out), so access given under it records which one, to end with it.
-	const bearer = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-	const session = bearer !== undefined && isSessionToken(bearer) ? await hashSessionToken(bearer) : undefined;
-	return {
-		userId: caller.actor.userId,
-		// As they are known everywhere else: their name, else their email, never their user ID while either is known.
-		name: personName({ userId: caller.actor.userId, name: user?.name, email }),
-		...(email === undefined ? {} : { email }),
-		superAdmin,
-		...(session === undefined ? {} : { session }),
+function outsideOf(adminOrganisationId: string | undefined, accountHosts: boolean) {
+	return (caller: AuthenticatedCaller): boolean => {
+		const outside = adminOrganisationId !== undefined && caller.organisationId !== adminOrganisationId;
+		if (outside && !accountHosts) throw new KantelError("forbidden", COMPUTE_MEMBERS_ONLY);
+		return outside;
 	};
 }
 
@@ -582,7 +543,13 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 						holdsSnapshot: isHostSnapshotRef,
 					}),
 		authenticatePerson: (request) =>
-			personOf(options.authenticator, options.identity, request, options.adminOrganisationId, own !== undefined),
+			personSignedIn(request, {
+				authenticator: options.authenticator,
+				identity: options.identity,
+				outside: outsideOf(options.adminOrganisationId, own !== undefined),
+				sessionOf: async (bearer) => (isSessionToken(bearer) ? hashSessionToken(bearer) : undefined),
+				onUnavailable: (error) => console.error("kantel: sign-in couldn't be checked", error),
+			}),
 		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
 		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
 		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),

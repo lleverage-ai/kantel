@@ -3,7 +3,7 @@
 // object, and a sandbox whose machine went with the object's memory gets a fresh one.
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { migrateComputeStore, sqlCollection } from "@kantel/compute/sql";
-import type { Authenticator } from "@kantel/contracts";
+import { type Authenticator, authenticationError } from "@kantel/contracts";
 import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
 import { describe, expect, it } from "vitest";
@@ -137,6 +137,35 @@ describe("the compute API on the gateway", () => {
 			expect((await call("GET", "/v1/whoami")).body.sandboxDomain).toBe(domain);
 			await close();
 		}
+	});
+
+	it("answers 503 while sign-in can't be asked, 401 only for a sign-in that isn't valid", async () => {
+		let failure: Error | undefined;
+		const compute = await createStackCompute({
+			authenticator: {
+				authenticate: async () => {
+					if (failure !== undefined) throw failure;
+					return {
+						method: "cloudflare_access",
+						actor: { kind: "human", userId: "usr_tom" },
+						organisationId: "org_1",
+					};
+				},
+			},
+			identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users here")) },
+		});
+		const status = async () =>
+			(await compute.fetch(new Request(`${BASE}/v1/whoami`, { headers: { authorization: "Bearer person" } })))?.status;
+		expect(await status()).toBe(200);
+		failure = new Error("D1 is away");
+		expect(await status()).toBe(503);
+		failure = authenticationError("invalid", "The credentials are not valid");
+		expect(await status()).toBe(401);
+		failure = authenticationError("organisation", "Name the organisation to act in");
+		expect(await status()).toBe(403);
+		failure = undefined;
+		expect(await status()).toBe(200);
+		await compute.close();
 	});
 
 	it("keeps the records in the object's SQLite, and gives a sandbox a fresh machine after the object's memory goes", async () => {
