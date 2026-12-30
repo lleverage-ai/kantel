@@ -16,6 +16,7 @@ import {
 	notRecreated,
 	RECREATED_STOP_REASON,
 	type SandboxBackend,
+	type StoredSandbox,
 	UPGRADE_STALE_MS,
 } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
@@ -1107,6 +1108,25 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		expect(await root.getSandbox(sandbox.id)).toMatchObject({ state: "lost", reason });
 		expect(await events("sandbox.lost")).toMatchObject([{ data: { previousState: "running", reason } }]);
 		expect(await events("sandbox.recreated")).toHaveLength(0);
+		expect(b?.host.calls.some((call) => call.method === "sandbox.create")).toBe(false);
+	});
+
+	it("is lost, saying why, where it is private and its person has left the organisation", async () => {
+		const { api, b, sandbox, pass, save, a } = await setup({ onHostLost: "recreate" });
+		await save("kept");
+		const stored = await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, visibility: "private" }));
+		const { accountId, ownerUserId } = stored as StoredSandbox;
+		await api.store.accounts.update(accountId, (account) => ({ ...account, kind: "organisation" }));
+		a.host.connection.closed(1006, "gone");
+		// They leave while it is away, so there is nothing of it to stop.
+		await api.store.members.delete(`${accountId}:${ownerUserId}`);
+		await pass(LOST_AFTER_MS + 1_000);
+		await vi.waitFor(async () =>
+			expect(await api.store.sandboxes.get(sandbox.id)).toMatchObject({
+				state: "lost",
+				reason: expect.stringContaining("its person has left the organisation"),
+			}),
+		);
 		expect(b?.host.calls.some((call) => call.method === "sandbox.create")).toBe(false);
 	});
 

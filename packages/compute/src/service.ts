@@ -1806,6 +1806,7 @@ export const HOST_LOST_REASON = "its host stayed disconnected past the deadline,
 export const NOT_RECREATED = {
 	isolate: "an isolate isn't made again on another host",
 	pinned: "it is kept to its host",
+	left: "it is private, and its person has left the organisation",
 	snapshot: "it has no saved snapshot to make it again from",
 	host: "no other connected host in its pool can take it",
 	copy: "no host it may go on holds its newest saved snapshot, or can fetch it",
@@ -8369,7 +8370,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * Where a lost sandbox to be made again (`onHostLost` `recreate`) can be made, as things are now: its newest saved
 	 * snapshot (ready, of a microVM), the hosts it may go on (connected, in its pool, as its labels and account allow,
 	 * never the lost host), and the hosts holding that snapshot (`snapshotCopiesOf`), one of them eligible or one able to
-	 * fetch it. Else why not: an isolate, one kept to its host, one with no saved snapshot, or no host to take it.
+	 * fetch it. Else why not: an isolate, one kept to its host, the private one of a person who has left, one with no saved
+	 * snapshot, or no host to take it.
 	 */
 	async function recreationOf(
 		sandbox: StoredSandbox,
@@ -8379,6 +8381,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	> {
 		if (sandbox.type !== "microvm") return NOT_RECREATED.isolate;
 		if (sandbox.hostPin !== undefined) return NOT_RECREATED.pinned;
+		// Their leaving stops what of theirs runs, which a lost one doesn't.
+		if (sandbox.visibility === "private" && !(await ownerRemains(store, sandbox))) return NOT_RECREATED.left;
 		const saved = (await store.snapshots.list({ sandboxId: sandbox.id, kind: "saved", state: "ready" }))
 			.filter((snapshot) => snapshot.ref !== undefined && (snapshot.sandboxType ?? "microvm") === "microvm")
 			.sort((a, b) => b.createdAt - a.createdAt);
