@@ -107,7 +107,7 @@ import {
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
-import { cutWith, endStream, keptOutput, MAX_OUTPUT_CHARS, outputCut } from "./command-output.ts";
+import { MAX_OUTPUT_CHARS, outputCut, recordOutput } from "./command-output.ts";
 import {
 	createDiskHolders,
 	type DiskLocateRequest,
@@ -2042,7 +2042,7 @@ function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", ran
 	const text = command[stream];
 	const bytes = new TextEncoder().encode(text);
 	const offset = Math.min(range.offset, bytes.byteLength);
-	const truncated = outputCut(command, stream, bytes.byteLength);
+	const truncated = outputCut(command, stream);
 	return {
 		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
 		offset,
@@ -7175,21 +7175,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const at = now();
 		const ended = await settleCommand(commandId, (latest) => {
 			if (!owner && heldForRerun(latest, result, at)) return undefined;
-			const stdout = endStream(latest.stdout, result.stdout);
-			const stderr = endStream(latest.stderr, result.stderr);
 			return {
 				...latest,
 				state: result.timedOut ? "timed_out" : "exited",
 				exitCode: result.exitCode,
-				stdout: stdout.text,
-				stderr: stderr.text,
-				// One whose recorded output was cut, and that kept it, still has it cut.
-				truncated:
-					stdout.truncated ||
-					stderr.truncated ||
-					result.truncated === true ||
-					(latest.truncated && !(result.stdout.startsWith(latest.stdout) && result.stderr.startsWith(latest.stderr))),
-				...cutWith(latest, { stdout: stdout.truncated, stderr: stderr.truncated }),
+				...recordOutput(latest, result, "end"),
 				endedAt: at,
 				durationMs: at - latest.startedAt,
 				...(result.needsMicrovm === undefined
@@ -7332,19 +7322,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * (its backend keeps the start of each stream, so it only grows).
 	 */
 	async function recordProgress(commandId: string, progress: CommandProgress): Promise<StoredCommand | undefined> {
-		const stdout = keptOutput(progress.stdout);
-		const stderr = keptOutput(progress.stderr);
 		return store.commands
 			.update(commandId, (latest) => {
 				if (latest.state !== "running") return undefined;
-				if (stdout.text.length <= latest.stdout.length && stderr.text.length <= latest.stderr.length) return undefined;
-				return {
-					...latest,
-					stdout: stdout.text.length > latest.stdout.length ? stdout.text : latest.stdout,
-					stderr: stderr.text.length > latest.stderr.length ? stderr.text : latest.stderr,
-					truncated: latest.truncated || stdout.truncated || stderr.truncated || progress.truncated === true,
-					...cutWith(latest, { stdout: stdout.truncated, stderr: stderr.truncated }),
-				};
+				const output = recordOutput(latest, progress, "running");
+				// Nothing new of it: most of a full command's readings.
+				const same =
+					output.stdout === latest.stdout &&
+					output.stderr === latest.stderr &&
+					output.truncated === latest.truncated &&
+					(["stdout", "stderr"] as const).every((stream) => output.cut?.includes(stream) === outputCut(latest, stream));
+				return same ? undefined : { ...latest, ...output };
 			})
 			.then(async (written) => written ?? (await store.commands.get(commandId)));
 	}
