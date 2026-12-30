@@ -138,7 +138,7 @@ Each links to its route in the API reference.
 | Group | Methods |
 | --- | --- |
 | [Sandboxes](/api/reference/sandboxes/) | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `startSandbox`, `stopSandbox`, `resumeSandbox`, `forkSandbox`, `recoverSandbox`, `deleteSandbox`, `getSandboxUsage` |
-| [Commands](/api/reference/commands/) | `runCommand`, `listCommands`, `getCommand`, `killCommand` |
+| [Commands](/api/reference/commands/) | `runCommand`, `listCommands`, `getCommand`, `followCommand`, `readCommandOutput`, `killCommand` |
 | [Files](/api/reference/files/) | `readFile`, `writeFile`, `deleteFile`, `listFiles` |
 | [Access](/api/reference/access/) | `listPorts`, `exposePort`, `hidePort`, `openSsh`, `openDesktop`, `openBrowser` |
 | [Snapshots](/api/reference/snapshots/) | `listSnapshots`, `takeSnapshot`, `saveSnapshot`, `getSnapshot`, `listSnapshotFiles`, `readSnapshotFile`, `deleteSnapshot` |

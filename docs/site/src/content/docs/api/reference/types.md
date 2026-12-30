@@ -394,6 +394,16 @@ The personal access token the call was signed in with, when it was one, and its 
 | `rerunAs` | string | no | It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. |
 | `rerunOf` | string | no | It is a command run again in the microVM its sandbox was just upgraded to (`autoUpgrade`): the ID of the command that answered `needsMicrovm` in the isolate. |
 
+### CommandFollow
+
+A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | [CommandStatus](/api/reference/types/#commandstatus) | yes |  |
+| `stdout` | [CommandOutput](/api/reference/types/#commandoutput) | no |  |
+| `stderr` | [CommandOutput](/api/reference/types/#commandoutput) | no |  |
+
 ### CommandNeedsMicrovm
 
 In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`.
@@ -430,6 +440,26 @@ A part of at most 1 MiB of a command's stdout or stderr. Use `encoding=base64` f
 ### CommandState
 
 One of: `"running"` or `"exited"` or `"killed"` or `"timed_out"`.
+
+### CommandStatus
+
+A command without its output.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The command's ID, such as `cmd_9a8b7c`. |
+| `sandboxId` | string | yes |  |
+| `command` | string | yes |  |
+| `cwd` | string | no |  |
+| `state` | [CommandState](/api/reference/types/#commandstate) | yes |  |
+| `exitCode` | integer | no |  |
+| `startedAt` | integer | yes | Epoch milliseconds, UTC. |
+| `endedAt` | integer | no | Epoch milliseconds, UTC. |
+| `durationMs` | integer | no |  |
+| `needsMicrovm` | [CommandNeedsMicrovm](/api/reference/types/#commandneedsmicrovm) | no |  |
+| `terminated` | [CommandTermination](/api/reference/types/#commandtermination) | no |  |
+| `rerunAs` | string | no | It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. |
+| `rerunOf` | string | no | It is a command run again in the microVM its sandbox was just upgraded to (`autoUpgrade`): the ID of the command that answered `needsMicrovm` in the isolate. |
 
 ### CommandStream
 

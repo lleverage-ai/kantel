@@ -15,6 +15,9 @@ import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { HOST_STATE_LABELS, type Host, POOL_NAME_PATTERN, type Pool } from "./compute-model.ts";
 import { messageOf } from "./parts.tsx";
+import { PoolPicker, poolLabel } from "./pool-picker.tsx";
+
+export { PoolPicker };
 
 /** A pool and the hosts in it, as the Hosts page lists them. */
 export interface PoolGroup {
@@ -319,10 +322,6 @@ export function DeletePoolDialog({
 	);
 }
 
-/** A pool as a choice: its name, and that it's the default when its name doesn't say so. */
-const poolLabel = (pool: Pool): string =>
-	pool.default && pool.name !== "default" ? `${pool.name} (default)` : pool.name;
-
 const sandboxCount = (host: Host): number => host.sandboxes.isolates + host.sandboxes.microvms;
 
 /**
@@ -438,38 +437,5 @@ export function MoveHostDialog({
 				{failure === undefined ? null : <Notice level="error">{failure}</Notice>}
 			</div>
 		</Dialog>
-	);
-}
-
-/**
- * A choice of pool, for an account with more than one: Add host's, and New sandbox's. The default is chosen at first.
- * `hint`: what the choice does; absent, Add host's.
- */
-export function PoolPicker({
-	pools,
-	value,
-	onChange,
-	hint = "The pool the new host joins. Changing it makes the command again.",
-	error,
-}: {
-	pools: readonly Pool[];
-	value: string;
-	onChange: (poolId: string) => void;
-	hint?: string;
-	/** Why the pool picked can't be used, shown under the picker. */
-	error?: string;
-}) {
-	const ordered = [...pools].sort((a, b) =>
-		a.default === b.default ? a.name.localeCompare(b.name) : a.default ? -1 : 1,
-	);
-	return (
-		<SelectField
-			label="Pool"
-			hint={hint}
-			value={value}
-			onChange={(event) => onChange(event.currentTarget.value)}
-			options={ordered.map((pool) => ({ value: pool.id, label: poolLabel(pool) }))}
-			{...(error === undefined ? {} : { error })}
-		/>
 	);
 }

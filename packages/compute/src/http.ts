@@ -24,6 +24,7 @@ import type { SandboxBackend } from "./backend.ts";
 import type { BaseImages } from "./base-status.ts";
 import type { LiveRelay } from "./live.ts";
 import { FILE_URL_PATH, type MountsOptions } from "./mounts.ts";
+import { createOutbound, type Outbound } from "./outbound.ts";
 import {
 	type ComputeLimits,
 	type ComputeService,
@@ -38,8 +39,6 @@ import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
 
 /** The longest body a compute route reads: a 1 MiB file in base64, with room for the rest. */
 export const COMPUTE_BODY_LIMIT = 2 * 1024 * 1024;
-/** How often, at most, a request sweeps for sandboxes past their stop time. */
-const SWEEP_EVERY_MS = 1000;
 /**
  * The host agent's own paths beside the account hosts' `/hosts/{hostId}` (`@kantel/hosts/http`): never the compute API's,
  * so a gateway with no host routes answers them 404 rather than asking for a sign-in. A host's ID starts `host_`.
@@ -58,7 +57,12 @@ export interface ComputeApiOptions {
 	readonly backend: SandboxBackend;
 	/** Checks a bearer that isn't an API key; absent, only API keys sign in. */
 	readonly authenticatePerson?: AuthenticatePerson;
-	/** For webhook deliveries and telemetry exports. Default the global `fetch`. */
+	/**
+	 * The guard on webhook deliveries and telemetry exports, and on their URLs as they are saved (`outbound.ts`). A
+	 * gateway on Node or Bun gives `createNodeOutbound`'s, which judges the address it dials. Default one over `fetch`.
+	 */
+	readonly outbound?: Outbound;
+	/** What the default guard sends with. Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
 	readonly now?: () => number;
@@ -164,16 +168,13 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const store = fenceClosedAccounts(options.store ?? createMemoryStore());
 	const now = options.now ?? (() => Date.now());
 	const basePath = (options.basePath ?? "/v1").replace(/\/+$/, "");
-	const dispatcher = createWebhookDispatcher({
-		store,
-		now,
-		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-	});
+	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
+	const dispatcher = createWebhookDispatcher({ store, now, outbound });
 	let service: ComputeService | undefined;
 	const exporter = createTelemetryExporter({
 		store,
 		now,
-		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+		outbound,
 		collect: async () => (service === undefined ? [] : service.sampleUsage()),
 	});
 	const created = createComputeService({
@@ -181,6 +182,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		backend: options.backend,
 		dispatcher,
 		exporter,
+		outbound,
 		now,
 		apiBasePath: basePath,
 		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
@@ -220,7 +222,6 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	// The routes that take no credential are answered before anyone is signed in.
 	const publicRouter = createRouter(publicComputeRoutes, created.publicHandlers, routerOptions);
 	const patterns = Object.values(computeRoutes).map((route) => pathPattern(route.path));
-	let lastSweep = Number.NEGATIVE_INFINITY;
 
 	return {
 		async fetch(request) {
@@ -251,10 +252,6 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 			}
 			if (HOST_AGENT_PATH.test(path) || !patterns.some((pattern) => pattern.test(path))) return undefined;
 			try {
-				if (now() - lastSweep >= SWEEP_EVERY_MS) {
-					lastSweep = now();
-					await created.sweep();
-				}
 				const open = await publicRouter(undefined, request);
 				if (open !== undefined) return open;
 				const principal = await authenticate(request, {
