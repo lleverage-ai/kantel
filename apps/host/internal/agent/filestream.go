@@ -85,7 +85,9 @@ type fileConn struct {
 	// for the goroutine that sends stream.ack. Write runs on the stream's writer only, so signalled needs no lock.
 	taken     atomic.Int64
 	signalled int64
-	acks      chan struct{}
+	// readAt is when the tier last read any of a write (Unix ms).
+	readAt atomic.Int64
+	acks   chan struct{}
 	// acked is how much of a read Kantel's reader has taken (its stream.ack); more is signalled on each, for sendFile
 	// waiting on its window.
 	acked atomic.Int64
@@ -136,6 +138,20 @@ func (c *fileConn) Write(b []byte) (int, error) {
 		return n, &errFileInput{err: err}
 	}
 	return n, nil
+}
+
+// fileInput is a write's bytes as the tier reads them, noting when it does.
+type fileInput struct {
+	*io.PipeReader
+	conn *fileConn
+}
+
+func (f fileInput) Read(b []byte) (int, error) {
+	n, err := f.PipeReader.Read(b)
+	if n > 0 {
+		f.conn.readAt.Store(time.Now().UnixMilli())
+	}
+	return n, err
 }
 
 // CloseWrite is the end of a write's input: the tier reads io.EOF, and moves the file into place.
@@ -218,7 +234,7 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 		context.AfterFunc(tctx, func() { _ = pw.CloseWithError(errFileStreamAborted) })
 		conn.acks = make(chan struct{}, 1)
 		result = struct{}{}
-		transfer = func() (int64, error) { return streamer.WriteFileStream(tctx, fp, pr) }
+		transfer = func() (int64, error) { return streamer.WriteFileStream(tctx, fp, fileInput{pr, conn}) }
 		finish = func() { _ = pr.CloseWithError(errors.New("the file stream has ended")) }
 	}
 	st := s.addStream(p.Stream, conn)

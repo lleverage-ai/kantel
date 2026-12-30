@@ -280,3 +280,93 @@ func TestAPortKeepsWithinItsWindow(t *testing.T) {
 		t.Fatalf("got %+v", m)
 	}
 }
+
+// slowTier's file writes take what they are sent a little at a time.
+type slowTier struct {
+	*portTier
+	read func(io.Reader) []byte
+	got  chan []byte
+}
+
+func (f slowTier) WriteFileStream(_ context.Context, _ proto.FileParams, r io.Reader) (int64, error) {
+	all := f.read(r)
+	f.got <- all
+	return int64(len(all)), nil
+}
+
+// A sandbox that takes a little within each stall, and less than one write in it, isn't one that has stalled, though
+// its queue is full and the reader waits on it.
+func TestAStreamTakingALittleIsNotStalled(t *testing.T) {
+	shorten(t, &streamStall, 500*time.Millisecond)
+	const slowly = 128 << 10
+	want := content(2 * (streamQueueBytes + 1))
+	trickle := func(r io.Reader) []byte {
+		var all bytes.Buffer
+		all.Grow(len(want) + bytes.MinRead) // growing it would be a stall of the test's own
+		buf := make([]byte, 8<<10)
+		// Over a stall's length for each write, then as fast as it comes.
+		for all.Len() < slowly {
+			n, err := r.Read(buf)
+			all.Write(buf[:n])
+			if err != nil {
+				return all.Bytes()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		_, _ = io.CopyN(&all, r, int64(len(want)-all.Len()))
+		return all.Bytes()
+	}
+	for _, kind := range []string{"port", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			ports := &portTier{newStreamTier(map[string][]byte{}), make(chan net.Conn, 4)}
+			tier := slowTier{ports, trickle, make(chan []byte, 1)}
+			s, cp := connectSession(t, streamHost(t, tier))
+			t.Cleanup(s.endStreams)
+			if kind == "port" {
+				port := ports.opened(t, cp, proto.PortParams{Stream: 3})
+				go func() { tier.got <- trickle(port) }()
+			} else {
+				cp.open("w", proto.FileOpenParams{SandboxID: "sbx_one", Stream: 3, Path: "/a", Op: proto.FileOpWrite})
+				cp.result("w")
+			}
+			// The first fills the queue; the reader waits with the second.
+			cp.frame(3, want[:len(want)/2])
+			cp.frame(3, want[len(want)/2:])
+			select {
+			case all := <-tier.got:
+				if !bytes.Equal(all, want) {
+					t.Fatalf("%d bytes arrived of %d, or out of order", len(all), len(want))
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("not all of it arrived")
+			}
+		})
+	}
+}
+
+// A frame partly written still counts whole: all of it is in memory until the last of it is written.
+func TestAFrameCountsUntilAllOfItIsWritten(t *testing.T) {
+	s, cp, tier := portSession(t)
+	port := tier.opened(t, cp, proto.PortParams{Stream: 3})
+	const size = 1 << 20
+	cp.frame(3, make([]byte, size))
+	if _, err := io.ReadFull(port, make([]byte, size-1)); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.queued
+	}
+	if n := queued(); n != size+frameOverhead {
+		t.Fatalf("%d bytes counted with a byte still to write", n)
+	}
+	if _, err := io.ReadFull(port, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(5 * time.Second); queued() != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("%d bytes still counted", queued())
+		}
+	}
+}

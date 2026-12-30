@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -24,7 +25,7 @@ const (
 	connectionQueueBytes = 64 << 20
 	// frameOverhead is what a queued frame counts beyond its bytes, so empty and tiny ones aren't free.
 	frameOverhead = 64
-	// streamWriteBytes is the most written at once, so a big frame's progress shows.
+	// streamWriteBytes is the most written at once.
 	streamWriteBytes = 64 << 10
 )
 
@@ -32,7 +33,7 @@ var (
 	// streamStall is how long a stream that takes nothing may hold up the reader once the queues are full. It counts
 	// from when it last took any, so one stalled for longer by then is ended at once.
 	streamStall = time.Second
-	// streamWriteWait is how long one write may wait for the sandbox to take it before its stream is ended.
+	// streamWriteWait is how long a stream's bytes may wait with the sandbox taking none before the stream is ended.
 	streamWriteWait = 2 * time.Minute
 	// streamDrainWait is that once Kantel has closed the stream: what it sent before is still written.
 	streamDrainWait = 10 * time.Second
@@ -150,7 +151,7 @@ func (s *session) closeStream(id uint32) {
 	}
 	st.draining = true
 	if st.writing != nil {
-		st.writing.Reset(streamDrainWait)
+		st.writing.Reset(max(0, st.waitLocked()))
 	}
 	s.mu.Unlock()
 	signal(st.wake)
@@ -209,7 +210,7 @@ func (s *session) queueFrame(id uint32, payload []byte) {
 			signal(st.wake)
 			return
 		}
-		left := streamStall - time.Since(full.tookAt)
+		left := streamStall - time.Since(full.lastTookLocked())
 		s.mu.Unlock()
 		if left <= 0 {
 			s.host.log.Warn("ending a stream that has filled its queue and stalled", "stream", full.id)
@@ -225,9 +226,48 @@ func (s *session) queueFrame(id uint32, payload []byte) {
 	}
 }
 
+// lastTookLocked is when the sandbox last took any of what st was sent. A file's is as its tier reads it, which a write
+// to its pipe doesn't show until all of it is.
+func (st *stream) lastTookLocked() time.Time {
+	if fc, ok := st.conn.(*fileConn); ok {
+		if at := time.UnixMilli(fc.readAt.Load()); at.After(st.tookAt) {
+			return at
+		}
+	}
+	return st.tookAt
+}
+
+// waitLocked is how much longer st's write under way may wait for the sandbox to take any of it.
+func (st *stream) waitLocked() time.Duration {
+	wait := streamWriteWait
+	if st.draining {
+		wait = streamDrainWait
+	}
+	return wait - time.Since(st.lastTookLocked())
+}
+
+// checkWrite ends st once its write under way has waited too long, or looks again when it will have.
+func (s *session) checkWrite(st *stream) {
+	s.mu.Lock()
+	if st.writing == nil {
+		s.mu.Unlock()
+		return
+	}
+	left := st.waitLocked()
+	if left > 0 {
+		st.writing.Reset(left)
+	}
+	s.mu.Unlock()
+	if left <= 0 {
+		s.giveUp(st, "the sandbox took nothing it was sent for too long")
+	}
+}
+
 // writeStream is st's writer.
 func (s *session) writeStream(st *stream) {
 	inputEnded := false
+	// written is how much of the oldest frame waiting has been.
+	written := 0
 	for {
 		s.mu.Lock()
 		if st.over {
@@ -255,32 +295,34 @@ func (s *session) writeStream(st *stream) {
 			continue
 		}
 		frame := st.queue[0]
-		part := frame[:min(len(frame), streamWriteBytes)]
-		wait := streamWriteWait
-		if st.draining {
-			wait = streamDrainWait
-		}
-		// Ended rather than given a write deadline: a file's pipe has none, and the stream is over either way.
-		st.writing = time.AfterFunc(wait, func() { s.giveUp(st, "the sandbox took nothing it was sent for too long") })
+		part := frame[written:min(len(frame), written+streamWriteBytes)]
+		// Watched rather than given a write deadline alone: a file's pipe has none.
+		st.writing = time.AfterFunc(st.waitLocked(), func() { s.checkWrite(st) })
 		s.mu.Unlock()
 
-		_, err := st.conn.Write(part)
+		// Returns in time to say how much of the part was taken, where conn can (a port's): a slow sandbox isn't a stalled one.
+		_ = st.conn.SetWriteDeadline(time.Now().Add(streamStall / 4))
+		n, err := st.conn.Write(part)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			err = nil
+		} else if n < len(part) && err != nil {
+			n = len(part)
+		}
 
 		s.mu.Lock()
 		st.writing.Stop()
 		st.writing = nil
-		if !st.over {
-			taken := len(part)
-			if len(part) == len(frame) {
-				st.queue[0] = nil
-				st.queue = st.queue[1:]
-				taken += frameOverhead
-			} else {
-				st.queue[0] = frame[len(part):]
-			}
-			st.queued -= taken
-			s.queued -= taken
+		if n > 0 {
 			st.tookAt = time.Now()
+		}
+		written += n
+		if !st.over && written == len(frame) {
+			// Charged whole until now: a part of it keeps all of it in memory.
+			written = 0
+			st.queue[0] = nil
+			st.queue = st.queue[1:]
+			st.queued -= len(frame) + frameOverhead
+			s.queued -= len(frame) + frameOverhead
 		}
 		s.mu.Unlock()
 		signal(s.space)
