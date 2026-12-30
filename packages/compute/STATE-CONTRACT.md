@@ -43,7 +43,8 @@ sealed with the deployment's secrets key (`sealedSecret`, `sealedHeaders`, `seal
 the record and field). Where a record has both, an older gateway wrote the clear one after the sealing, and it wins.
 Which form is written is the deployment's (`KANTEL_SEAL_STORED_SECRETS`), because a gateway from before the sealed form
 can't read it: `off` until every gateway reads both, then `on`, and `undo` before going back. With `on` or `undo` each
-gateway's sweep converts the stored records, a page of 100 at a time and again every hour. A conversion is an `update`
+gateway's sweep converts the stored records, a page of 100 at a time and again every hour, and `nextSweepAt` counts the
+next page, so a deployment that sleeps wakes for it. A conversion is an `update`
 (§2) that writes only over the value it read, so it never undoes a rotation and any number of gateways may run it.
 Without a secrets key they stay in the clear.
 

@@ -9,8 +9,9 @@
  *
  *   - `off` (the default): new values are written in the clear, and one sealed already stays sealed.
  *   - `on`: new values are written sealed, and `pass()` seals those stored in the clear, a page at a time.
- *   - `undo`: new values are written in the clear and `pass()` opens the sealed ones, saying when none is left: what to do
- *     before going back to a version that reads only the clear form.
+ *   - `undo`: new values are written in the clear and `pass()` opens the sealed ones, saying when a look at every record
+ *     found none: what to do before going back to a version that reads only the clear form. A gateway still at `on` may
+ *     seal one behind that look, so it is the word of the last gateway restarted with `undo` that counts.
  *
  * A record holding both is one an older gateway changed after it was sealed, so the clear value is the newer and wins.
  */
@@ -25,6 +26,8 @@ export type SealMode = "on" | "off" | "undo";
 export const SEAL_PAGE = 100;
 /** How long after every record has been looked at they are looked at again, for what an older gateway wrote since. */
 const SEAL_AGAIN_MS = 60 * 60_000;
+/** How long a pass whose page couldn't be read waits before it reads it again. */
+const SEAL_RETRY_MS = 60_000;
 
 /** `KANTEL_SEAL_STORED_SECRETS`: `on`, `off` or `undo`; unset or empty is `off`. Throws for anything else. */
 export function parseSealMode(raw: string | undefined): SealMode {
@@ -45,9 +48,15 @@ export interface StoredSecret<T, V> {
 	 * can be used inside a store's `update`. Whatever the record held before goes.
 	 */
 	keep(id: string, value: V): Promise<(record: T) => T>;
-	/** Brings one stored record to the form the deployment writes. Whether it changed it. */
-	convert(record: T): Promise<boolean>;
+	/** Brings one stored record to the form the deployment writes, unless it was written meanwhile. */
+	convert(record: T): Promise<Conversion>;
 }
+
+/**
+ * What came of converting a record: `converted`; `none`, as it has nothing in the other form; or `left`, as someone wrote
+ * another value in that form while it was converted.
+ */
+export type Conversion = "converted" | "none" | "left";
 
 export interface StoredSecrets {
 	readonly webhook: StoredSecret<StoredWebhook, string>;
@@ -55,6 +64,8 @@ export interface StoredSecrets {
 	readonly upstream: StoredSecret<StoredProxy, HeaderValues>;
 	/** Converts the next page of stored records, when one is due: a step of the background migration. */
 	pass(): Promise<void>;
+	/** When the next page is due: a past time while pages are left, undefined with `off`. A restart begins at the first. */
+	dueAt(): number | undefined;
 }
 
 export interface StoredSecretsOptions {
@@ -128,6 +139,7 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 				const value = place.clear(record);
 				const sealed = place.sealed(record);
 				let changed: T | undefined;
+				let left = false;
 				if (mode === "on" && sealer !== undefined && value !== undefined) {
 					const text = place.toText(value);
 					const made = await sealer.seal(text, place.aad(record.id));
@@ -135,20 +147,20 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 					// a later pass.
 					changed = await place.collection.update(record.id, (current) => {
 						const there = place.clear(current);
-						return there !== undefined && place.toText(there) === text
-							? place.put(current, undefined, made)
-							: undefined;
+						const same = there !== undefined && place.toText(there) === text;
+						left = there !== undefined && !same;
+						return same ? place.put(current, undefined, made) : undefined;
 					});
 				} else if (mode === "undo" && value === undefined && sealed !== undefined) {
 					const plain = await opened(record, sealed);
 					changed = await place.collection.update(record.id, (current) => {
-						const there = place.sealed(current);
-						return place.clear(current) === undefined && there !== undefined && sameSealedValue(there, sealed)
-							? place.put(current, plain, undefined)
-							: undefined;
+						const there = place.clear(current) === undefined ? place.sealed(current) : undefined;
+						const same = there !== undefined && sameSealedValue(there, sealed);
+						left = there !== undefined && !same;
+						return same ? place.put(current, plain, undefined) : undefined;
 					});
 				}
-				return changed !== undefined;
+				return changed !== undefined ? "converted" : left ? "left" : "none";
 			},
 		};
 	}
@@ -210,9 +222,9 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 					});
 		for (const record of items) {
 			try {
-				if (await secret.convert(record)) converted += 1;
+				counts[await secret.convert(record)] += 1;
 			} catch {
-				failed += 1;
+				counts.failed += 1;
 			}
 		}
 		return nextBeforeSeq;
@@ -224,9 +236,8 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 	];
 	let kind = 0;
 	let before: number | undefined;
-	let converted = 0;
-	let failed = 0;
-	let dueAt = Number.NEGATIVE_INFINITY;
+	const counts = { converted: 0, none: 0, left: 0, failed: 0 };
+	let dueAt = mode === "off" ? undefined : Number.NEGATIVE_INFINITY;
 	let passing = false;
 
 	return {
@@ -234,7 +245,7 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 		telemetry,
 		upstream,
 		async pass() {
-			if (mode === "off" || passing || now() < dueAt) return;
+			if (dueAt === undefined || passing || now() < dueAt) return;
 			passing = true;
 			try {
 				before = await kinds[kind]?.(before);
@@ -242,17 +253,26 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 				kind += 1;
 				if (kind < kinds.length) return;
 				const what = "stored webhook secrets and header values";
-				if (converted > 0) options.log?.(`${mode === "on" ? "sealed" : "opened"} ${converted} ${what}`);
-				if (failed > 0) options.log?.(`${failed} ${what} could not be ${mode === "on" ? "sealed" : "opened"}`);
-				else if (mode === "undo")
+				const { converted, left, failed } = counts;
+				const done = mode === "on" ? "sealed" : "opened";
+				if (converted > 0) options.log?.(`${done} ${converted} ${what}`);
+				if (failed > 0) options.log?.(`${failed} ${what} could not be ${done}`);
+				// Only a look at every record that found none says so. After one that opened some, or met one sealed as it was
+				// being opened, all are looked at again at once.
+				const again = mode === "undo" && failed === 0 && converted + left > 0;
+				if (mode === "undo" && failed === 0 && !again) {
 					options.log?.(`none of the ${what} is sealed now: an older version can read them all`);
+				}
 				kind = 0;
-				converted = 0;
-				failed = 0;
-				dueAt = now() + SEAL_AGAIN_MS;
+				Object.assign(counts, { converted: 0, none: 0, left: 0, failed: 0 });
+				dueAt = again ? Number.NEGATIVE_INFINITY : now() + SEAL_AGAIN_MS;
+			} catch (error) {
+				dueAt = now() + SEAL_RETRY_MS;
+				throw error;
 			} finally {
 				passing = false;
 			}
 		},
+		dueAt: () => dueAt,
 	};
 }

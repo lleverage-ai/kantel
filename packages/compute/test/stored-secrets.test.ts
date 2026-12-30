@@ -342,13 +342,103 @@ describe("the migration", () => {
 		expect(await left()).toBe(0);
 	});
 
+	it.each([
+		["on", 4],
+		["undo", 8],
+	] as const)("wakes a deployment that sleeps until %s is done, then hourly, with no requests", async (mode, pages) => {
+		const { store } = await database();
+		await store.accounts.put({
+			id: "acc_1",
+			kind: "personal",
+			name: "Tom",
+			defaultVisibility: "private",
+			createdAt: NOW,
+		});
+		const sealing = createStoredSecrets({ store, sealer, mode: "on" });
+		for (let index = 0; index < SEAL_PAGE + 5; index++) {
+			const record = hook(`whk_${index}`, `whsec_${index}`);
+			await store.webhooks.put(
+				mode === "on" ? record : (await sealing.webhook.keep(record.id, `whsec_${index}`))(record),
+			);
+		}
+		const left = async () =>
+			(await store.webhooks.list()).filter((each) => (mode === "on" ? each.secret : each.sealedSecret) !== undefined)
+				.length;
+		expect(await left()).toBe(SEAL_PAGE + 5);
+
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		try {
+			let at = NOW;
+			let alarm: number | undefined;
+			const api = createComputeApi({
+				store,
+				backend: createStubBackend(),
+				secretsKey: KEY,
+				sealStoredSecrets: mode,
+				now: () => at,
+				wakeAt: (wanted) => {
+					alarm = Math.min(alarm ?? wanted, wanted);
+				},
+			});
+			cleanups.push(() => api.close());
+			await new Promise((resolve) => setImmediate(resolve));
+			/** Sleeps until the alarm, as the stack object does, and answers how long that was. */
+			const sleep = async () => {
+				if (alarm === undefined) throw new Error("nothing would wake it");
+				const slept = Math.max(0, alarm - at);
+				at += slept;
+				alarm = undefined;
+				await api.service.sweep({ wait: "scan" });
+				await api.service.idle();
+				alarm = await api.service.nextSweepAt();
+				return slept;
+			};
+			// Two pages of webhooks and one of each other kind; with `undo`, all of them again, to see that none is left.
+			for (let page = 0; page < pages; page++) expect(await sleep()).toBeLessThanOrEqual(1_000);
+			expect(await left()).toBe(0);
+			expect(await sleep()).toBe(60 * 60_000);
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it("says an older version can read them all only after a look that found none sealed", async () => {
+		const { store } = await database();
+		const running = createStoredSecrets({ store, sealer, mode: "on" });
+		const record = hook("whk_1", "whsec_1");
+		await store.webhooks.put((await running.webhook.keep("whk_1", "whsec_1"))(record));
+		// A gateway still at `on` rotates the secret once the look has read the old one.
+		const { update } = store.webhooks;
+		let rotate = true;
+		store.webhooks.update = async (id, change) => {
+			if (rotate) {
+				rotate = false;
+				await update(id, await running.webhook.keep(id, "whsec_2"));
+			}
+			return update(id, change);
+		};
+		const said: string[] = [];
+		const undo = createStoredSecrets({ store, sealer, mode: "undo", now: () => NOW, log: (line) => said.push(line) });
+		const look = async () => {
+			for (let kind = 0; kind < 3; kind++) await undo.pass();
+			return said.splice(0);
+		};
+		expect(await look()).toEqual([]);
+		const kept = (await store.webhooks.get("whk_1")) as StoredWebhook;
+		expect(await undo.webhook.open(kept)).toBe("whsec_2");
+		expect(kept.secret).toBeUndefined();
+		expect(await look()).toEqual(["opened 1 stored webhook secrets and header values"]);
+		expect((await store.webhooks.get("whk_1"))?.secret).toBe("whsec_2");
+		expect(await look()).toEqual([expect.stringMatching(/^none of the .* is sealed now/)]);
+	});
+
 	it("leaves a secret rotated under it, and takes a clear value over the sealed one an older gateway left beside it", async () => {
 		const store = createMemoryStore();
 		await store.webhooks.put(hook("whk_1", "whsec_old"));
 		const read = (await store.webhooks.get("whk_1")) as StoredWebhook;
 		const secrets = createStoredSecrets({ store, sealer, mode: "on", now: () => NOW });
 		await store.webhooks.put({ ...read, secret: "whsec_new" });
-		expect(await secrets.webhook.convert(read)).toBe(false);
+		expect(await secrets.webhook.convert(read)).toBe("left");
 		expect((await store.webhooks.get("whk_1"))?.secret).toBe("whsec_new");
 
 		await secrets.pass();
@@ -358,7 +448,8 @@ describe("the migration", () => {
 		await store.webhooks.put({ ...sealed, secret: "whsec_older" });
 		const both = (await store.webhooks.get("whk_1")) as StoredWebhook;
 		expect(await secrets.webhook.open(both)).toBe("whsec_older");
-		expect(await secrets.webhook.convert(both)).toBe(true);
+		expect(await secrets.webhook.convert(both)).toBe("converted");
+		expect(await secrets.webhook.convert((await store.webhooks.get("whk_1")) as StoredWebhook)).toBe("none");
 		const again = (await store.webhooks.get("whk_1")) as StoredWebhook;
 		expect(again.secret).toBeUndefined();
 		expect(await secrets.webhook.open(again)).toBe("whsec_older");

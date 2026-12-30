@@ -697,8 +697,8 @@ export interface ComputeService {
 	 */
 	sweep(options?: { readonly wait?: "stops" | "scan" }): Promise<void>;
 	/**
-	 * When the next sweep has work due (an auto-stop, an idle stop, a stale boot/move/upgrade/stop lease, an owed delete
-	 * or a running evacuation's lease), or undefined with none: for a deployment that wakes for it (`wakeAt`).
+	 * When the next sweep has work due (an auto-stop, an idle stop, a stale boot/move/upgrade/stop lease, an owed delete,
+	 * a running evacuation's lease or a page of stored secrets to convert), or undefined with none: for a deployment that wakes for it (`wakeAt`).
 	 */
 	nextSweepAt(): Promise<number | undefined>;
 	/**
@@ -9702,6 +9702,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** How long a Durable Object alarm waits before retrying work that was already overdue (such as a stop on an offline host). */
 	const OVERDUE_SWEEP_RETRY_MS = 60_000;
+	/** How long an alarm waits between two pages of stored secrets to convert. */
+	const SEAL_PAGE_EVERY_MS = 1_000;
 
 	/** Reads every sandbox the sweep checks in one indexed query, without parsing full records where the store projects them. */
 	const listSweepSandboxes = (): Promise<SweepSandboxSummary[]> =>
@@ -17208,7 +17210,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const at = now();
 				keepGoing(sweepStickyDisks().catch(() => undefined));
 				// Webhook secrets and header values stored in the other form, a page at a time.
-				keepGoing(secrets.pass());
+				keepGoing(
+					secrets
+						.pass()
+						.catch((error: unknown) => console.error("kantel: could not read stored secrets to convert", error)),
+				);
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
 				keepGoing(markLostHosts(at));
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
@@ -17555,6 +17561,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const when = evacuation.lease?.until ?? at + OVERDUE_SWEEP_RETRY_MS;
 				consider(when <= at ? at + OVERDUE_SWEEP_RETRY_MS : when);
 			}
+			// Webhook secrets and header values stored in the other form: page after page, then all of them again hourly.
+			const sealing = secrets.dueAt();
+			consider(sealing === undefined ? undefined : Math.max(sealing, at + SEAL_PAGE_EVERY_MS));
 			return earliest;
 		},
 

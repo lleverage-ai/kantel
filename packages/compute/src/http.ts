@@ -96,7 +96,7 @@ export interface ComputeApiOptions {
 	readonly sharedHosts?: (userId: string) => Promise<boolean>;
 	/** Removes a person from sign-in once they delete their account (`ComputeServiceOptions.deletePerson`). */
 	readonly deletePerson?: (userId: string) => Promise<void>;
-	/** Wakes the deployment for the next account deletion pass (`ComputeServiceOptions.wakeAt`). */
+	/** Wakes the deployment for what is due next, such as an account deletion pass (`ComputeServiceOptions.wakeAt`). */
 	readonly wakeAt?: (at: number) => Promise<void> | void;
 	/** Whether a person administers the deployment (`ComputeServiceOptions.deploymentAdmin`). */
 	readonly deploymentAdmin?: (userId: string) => Promise<boolean>;
@@ -234,6 +234,13 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 	});
 	service = created;
+	// Nothing else wakes a deployment that sleeps for what was stored before it started.
+	if (options.wakeAt !== undefined && secrets.dueAt() !== undefined) {
+		const { wakeAt } = options;
+		Promise.resolve()
+			.then(() => wakeAt(now()))
+			.catch((error: unknown) => console.error("kantel: could not wake to convert stored secrets", error));
+	}
 	const publicIds = new Set<string>(Object.keys(publicComputeRoutes));
 	const signedInRoutes = Object.fromEntries(
 		Object.entries(computeRoutes).filter(([id]) => !publicIds.has(id)),
