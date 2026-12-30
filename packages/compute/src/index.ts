@@ -3,6 +3,7 @@
  * over a `SandboxBackend`; until lane 2's host scheduler implements that seam, `createStubBackend` (`./stub`) runs each
  * sandbox in memory with a just-bash shell. `./serve` is a dev server over the stub.
  */
+export type { InviteMailing } from "./accounts.ts";
 export * from "./auth.ts";
 export * from "./backend.ts";
 export * from "./base-images.ts";
@@ -17,12 +18,21 @@ export {
 	TURN_MS,
 	UPGRADE_STALE_MS,
 } from "./due.ts";
+export { EVACUATION_LEASE_MS } from "./evacuations.ts";
 export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";
 export * from "./grants.ts";
+export { DEFAULT_HOST_JOIN_COMMAND, HOST_NOT_REVOCABLE, publicOrigin } from "./host-admin.ts";
 export * from "./http.ts";
 export * from "./live.ts";
+export {
+	HOST_LOST_AFTER_SETTING,
+	HOST_LOST_REASON,
+	hostLostAfterSetting,
+	NOT_RECREATED,
+	notRecreated,
+} from "./lost-hosts.ts";
 export * from "./mounts.ts";
 export * from "./names.ts";
 export * from "./needs-microvm.ts";

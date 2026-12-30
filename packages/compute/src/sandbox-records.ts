@@ -1,0 +1,158 @@
+/**
+ * Sandboxes' records, and the ways they are changed: a state by `transition` alone, which only moves a sandbox still in
+ * the state it was read in, and anything else by `patchSandbox`.
+ */
+import type { computeSchema } from "@kantel/api";
+import { type ComputeStore, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./store.ts";
+import { notFound } from "./util.ts";
+
+type SandboxState = computeSchema.SandboxState;
+
+export const NOT_DELETED: readonly computeSchema.SandboxState[] = [
+	"starting",
+	"running",
+	"stopping",
+	"stopped",
+	"paused",
+	"error",
+	"lost",
+	"deleting",
+];
+/**
+ * Every state a sandbox list may show, each a stored record may hold but `deleted`: the list reads only these
+ * (`listSandboxes`). A record, so a new state can't be left out of it.
+ */
+export const LISTED_STATES = UNDELETED_SANDBOX_STATES;
+
+export interface SandboxRecordsOptions {
+	readonly store: ComputeStore;
+	readonly now: () => number;
+}
+
+export interface SandboxRecords {
+	undeleted(where: Partial<StoredSandbox>): Promise<StoredSandbox[]>;
+	later(previous: number | undefined): number;
+	/** The sandbox's record; `not_found` when there is none. */
+	mustGetSandbox(id: string): Promise<StoredSandbox>;
+	transition(
+		sandboxId: string,
+		from: SandboxState | readonly SandboxState[],
+		next: (current: StoredSandbox) => StoredSandbox,
+		still?: (current: StoredSandbox) => boolean,
+		expected?: StoredSandbox,
+	): Promise<{ readonly moved: StoredSandbox; readonly was: StoredSandbox } | { readonly lost: StoredSandbox }>;
+	patchSandbox(
+		sandboxId: string,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+	): Promise<StoredSandbox | undefined>;
+	withState(sandbox: StoredSandbox, state: SandboxState, extra?: Partial<StoredSandbox>): StoredSandbox;
+}
+
+export function createSandboxRecords({ store, now }: SandboxRecordsOptions): SandboxRecords {
+	/**
+	 * The sandboxes `where` names but deleted ones, in one read that names the states it wants, so the store never reads
+	 * the deleted ones: they are kept, and in a busy account (a GitHub runner pool's) outnumber the rest many times over.
+	 * Read whole and parsed, they are enough to run the stack object out of memory.
+	 */
+	const undeleted = (where: Partial<StoredSandbox>) => store.sandboxes.list(where, { state: LISTED_STATES });
+
+	/** A timestamp after `previous`, for a field that must move on with every write whatever the gateways' clocks say. */
+	const later = (previous: number | undefined) => Math.max(now(), (previous ?? 0) + 1);
+
+	async function mustGetSandbox(id: string): Promise<StoredSandbox> {
+		const sandbox = await store.sandboxes.get(id);
+		if (sandbox === undefined) throw notFound("sandbox");
+		return sandbox;
+	}
+
+	/**
+	 * Moves a sandbox on with `update`, only while it is still in one of the states `from`: so of two calls racing on
+	 * different gateways (or a stale background step and a newer call) only the first wins, and the other loses cleanly.
+	 * Answers the sandbox as written, or `lost` with the sandbox as it is when it had already moved on (or `still` says
+	 * no).
+	 */
+	async function transition(
+		sandboxId: string,
+		from: SandboxState | readonly SandboxState[],
+		next: (current: StoredSandbox) => StoredSandbox,
+		still: (current: StoredSandbox) => boolean = () => true,
+		expected?: StoredSandbox,
+	): Promise<{ readonly moved: StoredSandbox; readonly was: StoredSandbox } | { readonly lost: StoredSandbox }> {
+		const allowed: readonly SandboxState[] = typeof from === "string" ? [from] : from;
+		let seen: StoredSandbox | undefined;
+		// With `expected` (the record as this call wrote it), the store may skip reading it: see `Collection.update`.
+		const moved = await store.sandboxes.update(
+			sandboxId,
+			(current) => {
+				seen = current;
+				return allowed.includes(current.state) && still(current) ? next(current) : undefined;
+			},
+			expected,
+		);
+		if (seen === undefined) throw notFound("sandbox");
+		if (moved !== undefined) return { moved, was: seen };
+		return { lost: seen };
+	}
+
+	/** Changes a sandbox's fields other than its state with `update`, so it never writes over a newer state. */
+	const patchSandbox = (sandboxId: string, change: (current: StoredSandbox) => StoredSandbox | undefined) =>
+		store.sandboxes.update(sandboxId, change);
+
+	/** The sandbox in a new state, with its run periods, stop time and timestamps kept in step. */
+	function withState(sandbox: StoredSandbox, state: SandboxState, extra: Partial<StoredSandbox> = {}): StoredSandbox {
+		const at = now();
+		const wasRunning = sandbox.state === "running";
+		const running = state === "running";
+		let runs = sandbox.runs;
+		if (wasRunning && !running) runs = runs.map((run) => (run.to === undefined ? { ...run, to: at } : run));
+		if (!wasRunning && running) runs = [...runs, { from: at }];
+		const autoStop = extra.autoStopMinutes === undefined ? sandbox.autoStopMinutes : extra.autoStopMinutes;
+		// Its agent's health is its running machine's: a boot, or a stop once done, leaves none unresponsive
+		// (`reportHealth`). A stop under way keeps it and its reason, for one handed back running with the same machine.
+		const stillUnresponsive =
+			sandbox.health === "unresponsive" && extra.health === undefined && (state === "stopping" || state === "running");
+		return {
+			...sandbox,
+			...extra,
+			state,
+			runs,
+			// Its idle time counts from each start: what it was used for before it stopped doesn't carry over.
+			lastActiveAt: running && !wasRunning ? at : sandbox.lastActiveAt,
+			stopsAt: !running
+				? undefined
+				: wasRunning
+					? sandbox.stopsAt
+					: autoStop === null
+						? undefined
+						: at + autoStop * 60_000,
+			startedAt: running && !wasRunning ? at : sandbox.startedAt,
+			stoppedAt: state === "stopped" || state === "paused" ? at : sandbox.stoppedAt,
+			lifecycle: (sandbox.lifecycle ?? 0) + 1,
+			reason: extra.reason ?? (stillUnresponsive ? sandbox.reason : undefined),
+			placementReason: extra.placementReason,
+			// Stranded only in the state its stranding wrote (`strandOn`).
+			strandedOn: extra.strandedOn,
+			// An owed delete stays attached only across `deleting`/`error` retries; deleting or recovering clears it.
+			deleteOwed:
+				state === "deleting" || state === "error"
+					? "deleteOwed" in extra
+						? extra.deleteOwed
+						: sandbox.deleteOwed
+					: undefined,
+			...(sandbox.health === "unresponsive" && extra.health === undefined && !stillUnresponsive
+				? { health: "ok" as const }
+				: {}),
+			// An ordinary boot's lease only in the `starting` its boot wrote (`bootLease`).
+			booting: extra.booting,
+			// What its stop was asked to do, only in the `stopping` that stop wrote (`beginStop`).
+			stopAsked: extra.stopAsked,
+			// A stop it was due for is done with once it boots again.
+			...(state === "starting" ? { stopFor: undefined } : {}),
+			// A drop of its memory pending only while it starts: its boot's publishing makes it `memoryDropped`, and any
+			// other way out of `starting` (its boot failed, so its host may hold that memory still) lets it go.
+			...(state === "starting" ? {} : { memoryDropping: undefined }),
+		};
+	}
+
+	return { undeleted, later, mustGetSandbox, transition, patchSandbox, withState };
+}

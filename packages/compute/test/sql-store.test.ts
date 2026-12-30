@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { CLAIM_LAPSED, IDEMPOTENCY_CLAIM_MS } from "../src/service.ts";
+import { CLAIM_LAPSED, IDEMPOTENCY_CLAIM_MS } from "../src/idempotency.ts";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
 import {
 	type Collection,

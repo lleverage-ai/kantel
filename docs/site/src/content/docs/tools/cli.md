@@ -349,4 +349,4 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 
 Listing and joining hosts moved to the operators' command: `kantel-admin host list` and `kantel-admin host add`. See [Hosts](/hosts/).
 
-<!-- Sources: apps/cli/internal/kantel/update.go, apps/cli/internal/kantel/notice.go, apps/cli/install-cli.sh, apps/cli/internal/kantel/environments.go, auth.go, transfer.go, agents.go, session.go; device sign-in: packages/compute/src/service.ts (startDeviceLogin, approveDeviceLogin) -->
+<!-- Sources: apps/cli/internal/kantel/update.go, apps/cli/internal/kantel/notice.go, apps/cli/install-cli.sh, apps/cli/internal/kantel/environments.go, auth.go, transfer.go, agents.go, session.go; device sign-in: packages/compute/src/credentials.ts (startDeviceLogin, approveDeviceLogin) -->

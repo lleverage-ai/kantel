@@ -18,6 +18,7 @@
  * answer is written sealed whatever the mode, in a form every version reads, so `on` seals only those kept in the clear
  * before there was a key (or by a version from before they were sealed), and `undo` leaves them.
  */
+
 import { KantelError } from "@kantel/contracts";
 import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
 import type {
@@ -294,4 +295,22 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 			}
 		},
 	};
+}
+
+/**
+ * Refuses a change of settings that gives no header values where it would take the saved ones to another origin than
+ * they were given for, as they are credentials for it: they are to be given again (or `{}`, for none). It goes by the
+ * headers' names, however their values are kept, and names them in the error, never a value.
+ */
+export function requireSameOrigin(
+	saved: { readonly url: string; readonly headerNames: readonly string[] } | undefined,
+	next: { readonly url: string; readonly headers?: object | undefined },
+	what: string,
+): void {
+	if (saved === undefined || saved.headerNames.length === 0 || next.headers !== undefined) return;
+	if (URL.canParse(saved.url) && new URL(saved.url).origin === new URL(next.url).origin) return;
+	throw new KantelError(
+		"invalid",
+		`${what} is at a different address, and its saved header values are for the old one only: enter ${saved.headerNames.join(", ")} again for the new address, or remove the headers`,
+	);
 }

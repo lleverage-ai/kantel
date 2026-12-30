@@ -3,6 +3,7 @@ import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type InviteMail, inviteForSomeoneElse, inviteLink } from "../src/accounts.ts";
 import { type PersonIdentity, personalAccountIdOf } from "../src/auth.ts";
 import {
 	type BackendCapabilities,
@@ -15,30 +16,21 @@ import {
 	type SharedSnapshotBytes,
 	type TakenSnapshot,
 } from "../src/backend.ts";
+import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
+import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
+import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
+import { NEVER_MADE, PLACEHOLDER_RATES } from "../src/service.ts";
+import { checkShape, microvmShapes, shapeFor } from "../src/shapes.ts";
 import {
-	AUTOMATIC_SNAPSHOT_TTL_MS,
 	attributeSnapshotBytes,
-	checkShape,
-	HOST_REVOKED_REASON,
-	hourlyRate,
-	type InviteMail,
-	inviteForSomeoneElse,
-	inviteLink,
-	isLoopbackUrl,
-	microvmShapes,
-	NEVER_MADE,
-	PLACEHOLDER_RATES,
-	publicOrigin,
 	RETIRE_LEASE_MS,
 	SAVE_ADMISSION_LEASE_MS,
-	SHARED_HOSTS_REFUSED,
-	SHARED_KEY_REFUSED,
 	SNAPSHOT_EXPIRY_EVERY_MS,
-	shapeFor,
-} from "../src/service.ts";
+} from "../src/snapshot-bytes.ts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS } from "../src/snapshots.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	type AnyOf,
@@ -50,6 +42,7 @@ import {
 	type StoredSandbox,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { hourlyRate } from "../src/usage.ts";
 
 const BASE_URL = "http://compute.test/v1";
 

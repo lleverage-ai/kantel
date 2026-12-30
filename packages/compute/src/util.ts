@@ -133,3 +133,14 @@ export function paginate<T>(
 	const next = offset + size;
 	return next < items.length ? { items: page, nextCursor: btoa(String(next)) } : { items: page };
 }
+
+export const HOUR_MS = 3_600_000;
+export const DAY_MS = 24 * 3_600_000;
+
+export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+export const notFound = (what: string) => new KantelError("not_found", `No such ${what}`);
+export const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
+export const newestFirst = <T extends { readonly createdAt: number }>(items: readonly T[]): T[] =>
+	[...items].sort((a, b) => b.createdAt - a.createdAt);
+
+export const clip = (text: string, length: number) => (text.length > length ? text.slice(0, length) : text);

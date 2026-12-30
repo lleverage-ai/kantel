@@ -4,6 +4,7 @@
  * or the deployment for its shared hosts) has a default pool, made the first time it needs one, named `default`: where
  * a host joins, and a sandbox goes, naming no pool. The pools' routes, and what the rest of the service asks of them.
  */
+
 import type { accountHostRoutes, computeSchema, hostRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
@@ -47,7 +48,7 @@ export type PoolHandlers = Pick<RouteHandlers<SignedInComputeRoutes, Principal>,
 export interface PoolServiceOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
-	/** Every host as it is now (the service's `ensureHosts`), for how many each pool holds and what may be deleted. */
+	/** Every host as it is now (`host-registry.ts`), for how many each pool holds and what may be deleted. */
 	readonly hosts: () => Promise<readonly StoredHost[]>;
 	/**
 	 * A call set a pool's sync, on or off, changed or not: its hosts are brought into its mesh or taken out
@@ -58,7 +59,7 @@ export interface PoolServiceOptions {
 	readonly runners?: PoolRunners;
 	/** Refuses with `not_supported` while account hosts are off (`KANTEL_ACCOUNT_HOSTS`). */
 	readonly requireAccountHosts: () => void;
-	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (the service's). */
+	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	readonly once: <T>(
 		principal: Principal,
 		operation: string,
@@ -363,4 +364,18 @@ export function createPoolService(options: PoolServiceOptions): PoolService {
 	};
 
 	return { handlers, poolsOf, poolIn, defaultPool };
+}
+
+/** A host's `poolId` field, where it has one. */
+export const pooled = (poolId: string | undefined) => (poolId === undefined ? {} : { poolId });
+
+/**
+ * The pools a sandbox may be placed in, before its labels choose among their hosts: of the account's own hosts, those in
+ * `own`, and of the shared hosts, those in `shared`; none of either where it is absent. `name`: the pool it named, which a
+ * refusal says.
+ */
+export interface PoolChoice {
+	readonly own?: string;
+	readonly shared?: string;
+	readonly name?: string;
 }
