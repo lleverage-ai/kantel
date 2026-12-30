@@ -54,7 +54,7 @@ with the library's rules from a test (see `apps/console/src/ui/tokens.test.ts`),
 pnpm --filter @kantel/ui dev               # Ladle on http://localhost:61000
 pnpm --filter @kantel/ui build:workbench   # static build in packages/ui/build
 node packages/ui/scripts/shoot.ts           # screenshots of every story at 1280px and 420px
-node packages/ui/loop/gates.ts              # axe, keyboard, alignment and state gates on every story
+node packages/ui/loop/gates.ts              # axe, keyboard and alignment gates on every story
 ```
 
 Both scripts read the static build, so run `build:workbench` first. They drive a headless Chromium (`/usr/bin/chromium`,
