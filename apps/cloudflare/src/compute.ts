@@ -707,9 +707,9 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		},
 		async alarm() {
 			// With account hosts on, a connected host keeps the object up and its timer sends what a stop queues, so the alarm
-			// doesn't wait for one: alarms run one at a time, and a host slow to stop a sandbox would hold up the CI runners'
-			// passes and account deletions, which run on it too.
-			await api.service.sweep({ waitStops: own === undefined });
+			// waits for nothing a host does (a stop, a move's disk copied): alarms run one at a time, and a slow host would
+			// hold up the CI runners' passes and account deletions, which run on it too.
+			await api.service.sweep({ wait: own === undefined ? "stops" : "scan" });
 			await api.dispatcher.drain().catch(() => undefined);
 			return api.service.nextSweepAt();
 		},

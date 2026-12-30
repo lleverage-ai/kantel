@@ -2193,7 +2193,7 @@ describe("sandboxes", () => {
 		expect(wakes).toContain(clock + 60_000);
 		clock += 2 * 60_000;
 		wakes.splice(0);
-		await api.service.sweep({ waitStops: true });
+		await api.service.sweep({ wait: "stops" });
 		expect(stops).toBe(1);
 		expect((await tom.getSandbox(box.id)).state).toBe("running");
 		// Handed back overdue: the alarm keeps the earliest time asked of it, so none may be now.
@@ -2223,7 +2223,7 @@ describe("sandboxes", () => {
 		await api.service.sweep();
 		expect((await tom.getSandbox(box.id)).state).toBe("stopping");
 		let done = false;
-		const waiting = api.service.sweep({ waitStops: true }).then(() => {
+		const waiting = api.service.sweep({ wait: "stops" }).then(() => {
 			done = true;
 		});
 		await new Promise((resolve) => setTimeout(resolve, 50));
@@ -2285,22 +2285,19 @@ describe("sandboxes", () => {
 		if (storedDue === undefined) throw new Error("missing due sandbox");
 		await store.sandboxes.put({ ...storedDue, stopsAt: clock + 10_000 });
 
-		const firstSweep = api.service.sweep();
-		for (let i = 0; i < 100 && settleCalls === 0; i++) {
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		}
-		expect(settleCalls).toBe(1);
+		// One that waits for its scan alone is over while the settlement it started goes on.
+		await api.service.sweep({ wait: "scan" });
+		await expect.poll(() => settleCalls).toBe(1);
 
 		// While `settleUpgrade` is still held open, advance past `due`'s auto-stop and run a second sweep.
 		clock += 15_000;
-		await api.service.sweep({ waitStops: true });
+		await api.service.sweep({ wait: "stops" });
 		expect(settleCalls).toBe(1);
 		expect((await store.sandboxes.get(due.id))?.state).toBe("stopped");
 
-		// Now release the gated upgrade settlement and confirm the first sweep completes cleanly.
+		// Now release the gated upgrade settlement, which completes cleanly in the background.
 		releaseSettle?.();
-		await firstSweep;
-		expect((await store.sandboxes.get(upgrading.id))?.upgrading).toBeUndefined();
+		await expect.poll(async () => (await store.sandboxes.get(upgrading.id))?.upgrading).toBeUndefined();
 	});
 });
 

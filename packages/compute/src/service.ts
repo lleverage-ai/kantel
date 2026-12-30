@@ -678,10 +678,12 @@ export interface ComputeService {
 	/**
 	 * Stops every running sandbox whose `stopsAt` has passed, and with templates on reconciles every template's snapshot
 	 * cache (which notices hosts' runtimes changing). Single-flight: a call while one is under way waits for it rather
-	 * than starting another. With `waitStops`, waits for every stop a sweep here began to settle, an earlier pass's too
-	 * (for a Durable Object alarm that drains webhooks right after).
+	 * than starting another. Waits by default for the stuck moves and upgrades this pass settles, which may take as long
+	 * as a disk's copy. `wait` changes that: `stops` waits for every stop a sweep here began instead, an earlier pass's
+	 * too (for a Durable Object alarm that drains webhooks right after), and `scan` for neither, both going on in the
+	 * background.
 	 */
-	sweep(options?: { readonly waitStops?: boolean }): Promise<void>;
+	sweep(options?: { readonly wait?: "stops" | "scan" }): Promise<void>;
 	/**
 	 * When the next sweep has work due (an auto-stop, an idle stop, a stale boot/move/upgrade/stop lease, an owed delete
 	 * or a running evacuation's lease), or undefined with none: for a deployment that wakes for it (`wakeAt`).
@@ -2455,7 +2457,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	let closing = false;
 	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
 	let sweeping: Promise<void> | undefined;
-	/** Stops a sweep here began that are still under way, whichever pass began them: what `waitStops` waits for. */
+	/** Stops a sweep here began that are still under way, whichever pass began them: what a sweep's `wait: "stops"` waits for. */
 	const sweepStops = new Set<Promise<unknown>>();
 	/** Sandboxes whose stuck move or upgrade settlement is currently in flight on this service. */
 	const settling = new Set<string>();
@@ -16705,7 +16707,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		async sweep(sweepOptions) {
 			if (closing) return;
-			const waitStops = sweepOptions?.waitStops === true;
+			const wait = sweepOptions?.wait;
 			const settlements: Promise<unknown>[] = [];
 			const startSettlement = (id: string, work: () => Promise<void>) => {
 				if (settling.has(id)) return;
@@ -17036,7 +17038,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			};
 			if (sweeping !== undefined) {
 				await sweeping;
-				if (!waitStops || closing) return;
+				if (wait !== "stops" || closing) return;
 				// If a non-waiting sweep was already in flight, settle stops by running one short follow-up pass.
 			}
 			const pass = run().finally(() => {
@@ -17044,8 +17046,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			});
 			sweeping = pass;
 			await pass;
-			if (waitStops) await Promise.all(sweepStops);
-			if (!waitStops && settlements.length > 0) await Promise.allSettled(settlements);
+			if (wait === "stops") await Promise.all(sweepStops);
+			else if (wait === undefined) await Promise.all(settlements);
 		},
 
 		async nextSweepAt() {
