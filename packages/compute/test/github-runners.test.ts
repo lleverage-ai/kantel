@@ -507,6 +507,34 @@ describe("GitHub runners", () => {
 		expect(sandboxes.sandboxes.size).toBe(1);
 	});
 
+	it("counts a runner given a job while its end waits to be tried again", async () => {
+		const { job, sandboxes, runners, clock, github, store, signed, jobPayload, settled, afterListing } = await setUp({
+			scope: "repository",
+			pool: { maxRunners: 1 },
+		});
+		await job("queued", 1, {}, "octo-org/a");
+		const [runner] = [...sandboxes.sandboxes.keys()];
+		if (runner === undefined) throw new Error("no runner");
+		sandboxes.boot();
+		await runners.tick();
+		await job("completed", 1, { conclusion: "cancelled" }, "octo-org/a");
+		// Nothing wants it, and GitHub refuses to remove it: its end waits for its next try.
+		github.state.failRemove = true;
+		clock.now += IDLE_GRACE_MS + 1;
+		await runners.tick();
+		expect((await store.githubRunnerMachines.get(runner))?.endRetryAt).toBeGreaterThan(clock.now);
+		// Given a job just after a pass listed it as ending, a pass that has another repository's job to place.
+		afterListing.hook = async () => {
+			afterListing.hook = undefined;
+			const taken = jobPayload("in_progress", 3, { runner_name: runner }, "octo-org/a");
+			await runners.receive("ghr_one", await signed("workflow_job", taken));
+		};
+		await job("queued", 2, {}, "octo-org/b");
+		await settled();
+		expect(await store.githubRunnerMachines.get(runner)).toMatchObject({ state: "busy", jobId: 3 });
+		expect([...sandboxes.sandboxes.keys()]).toEqual([runner]);
+	});
+
 	it("moves a job only forward, whatever order its webhooks come in", async () => {
 		const { job, sandboxes, runners } = await setUp();
 		await job("completed", 1, { conclusion: "cancelled" });
@@ -1659,23 +1687,26 @@ describe("GitHub runners", () => {
 	});
 
 	it("skips passes, wakes and redundant lastWebhookAt writes for deliveries that change nothing a pass acts on", async () => {
-		const { deliver, job, sandboxes, runners, store, clock, wakes, afterListing } = await setUp({
+		const { deliver, job, sandboxes, runners, store, clock, wakes } = await setUp({
 			repositories: ["octo-org/app"],
 		});
-		// Keep background reconcile out of the per-pass machine-listing count.
+		// Keep background reconcile out of the count of passes.
 		await store.githubRunners.update("ghr_one", (current) => ({
 			...current,
 			reconcileAt: clock.now + RECONCILE_EVERY_MS,
 		}));
-		let machineLists = 0;
-		afterListing.hook = async () => {
-			machineLists++;
-		};
+		// Each pass takes a lease of its own.
+		let passes = 0;
+		let holder: string | undefined;
 		let integrationWrites = 0;
 		const updateRunners = store.githubRunners.update;
 		store.githubRunners.update = async (id, change, expected) => {
 			const updated = await updateRunners(id, change, expected);
 			if (updated !== undefined) integrationWrites++;
+			if (updated?.lease !== undefined && updated.lease.owner !== holder) {
+				holder = updated.lease.owner;
+				passes++;
+			}
 			return updated;
 		};
 		let jobGets = 0;
@@ -1700,7 +1731,7 @@ describe("GitHub runners", () => {
 		expect((await store.githubRunners.get("ghr_one"))?.installationId).toBe(42);
 		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
 		expect(integrationWrites).toBe(1);
-		expect(machineLists).toBe(0);
+		expect(passes).toBe(0);
 		expect(wakes).toEqual([]);
 		expect(jobGets).toBe(0);
 
@@ -1730,7 +1761,7 @@ describe("GitHub runners", () => {
 		await job("waiting", 12);
 		await job("queued", 13, {}, "octo-org/excluded");
 		expect(integrationWrites).toBe(0);
-		expect(machineLists).toBe(0);
+		expect(passes).toBe(0);
 		expect(wakes).toEqual([]);
 
 		// Once LAST_WEBHOOK_EVERY_MS has passed, the next delivery refreshes lastWebhookAt once (still no pass or wake).
@@ -1743,36 +1774,36 @@ describe("GitHub runners", () => {
 		});
 		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
 		expect(integrationWrites).toBe(1);
-		expect(machineLists).toBe(0);
+		expect(passes).toBe(0);
 		expect(wakes).toEqual([]);
 
 		// Matching queued, runner binding (in_progress), and runner end (completed) each start a pass and wake once;
 		// redelivering any of them is a no-op with no pass or wake.
 		await job("queued", 20);
-		expect(machineLists).toBe(1);
+		expect(passes).toBe(1);
 		expect(wakes).toHaveLength(1);
 		await job("queued", 20);
-		expect(machineLists).toBe(1);
+		expect(passes).toBe(1);
 		expect(wakes).toHaveLength(1);
 
 		sandboxes.boot();
 		await runners.tick();
 		const [sandboxId = ""] = [...sandboxes.sandboxes.keys()];
-		machineLists = 0;
+		passes = 0;
 		wakes.length = 0;
 
 		await job("in_progress", 20, { runner_name: sandboxId });
-		expect(machineLists).toBe(1);
+		expect(passes).toBe(1);
 		expect(wakes).toHaveLength(1);
 		await job("in_progress", 20, { runner_name: sandboxId });
-		expect(machineLists).toBe(1);
+		expect(passes).toBe(1);
 		expect(wakes).toHaveLength(1);
 
 		await job("completed", 20, { runner_name: sandboxId, conclusion: "success" });
-		expect(machineLists).toBe(2);
+		expect(passes).toBe(2);
 		expect(wakes).toHaveLength(2);
 		await job("completed", 20, { runner_name: sandboxId, conclusion: "success" });
-		expect(machineLists).toBe(2);
+		expect(passes).toBe(2);
 		expect(wakes).toHaveLength(2);
 		expect(sandboxes.sandboxes.size).toBe(0);
 	});
@@ -1809,17 +1840,8 @@ describe("GitHub runners", () => {
 		expect((await peer.receive("ghr_one", await signed("workflow_job", unmatched, rotated.secret))).status).toBe(404);
 	});
 
-	it("reads machines once per pass, throttles orphan sweeps between passes, and still sweeps on schedule and retirement", async () => {
-		const { job, sandboxes, runners, store, clock, afterListing } = await setUp();
-		// Keep background reconcile out of the per-pass machine-listing count.
-		await store.githubRunners.update("ghr_one", (current) => ({
-			...current,
-			reconcileAt: clock.now + 10 * RECONCILE_EVERY_MS,
-		}));
-		let machineLists = 0;
-		afterListing.hook = async () => {
-			machineLists++;
-		};
+	it("sweeps for orphans on schedule rather than on every pass, and always on retirement", async () => {
+		const { job, sandboxes, runners, clock } = await setUp();
 		let orphanScans = 0;
 		const listMadeBy = sandboxes.api.listMadeBy;
 		sandboxes.api.listMadeBy = async (...args) => {
@@ -1827,17 +1849,14 @@ describe("GitHub runners", () => {
 			return listMadeBy(...args);
 		};
 
-		// First pass runs the initial orphan sweep and lists machines exactly once.
+		// The first pass sweeps.
 		await job("queued", 1);
-		expect(machineLists).toBe(1);
 		expect(orphanScans).toBe(1);
 
-		// Subsequent passes within ORPHAN_SWEEP_EVERY_MS list machines once each and skip listMadeBy.
-		machineLists = 0;
+		// Those within ORPHAN_SWEEP_EVERY_MS of it don't.
 		sandboxes.boot();
 		await runners.tick();
 		await job("queued", 2);
-		expect(machineLists).toBe(2);
 		expect(orphanScans).toBe(1);
 
 		// Plant an orphaned runner sandbox (created without a machine record) older than ORPHAN_MIN_AGE_MS.

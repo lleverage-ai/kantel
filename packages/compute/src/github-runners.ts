@@ -772,8 +772,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	/**
 	 * Ends a runner, as the lease holder: marks it `ending`, only from the state it was `observed` in (the state the
 	 * decision was made on), takes its runner off GitHub unless GitHub does that itself, deletes its sandbox, and only then
-	 * forgets it. A step that fails leaves it `ending` for the next pass. Answers whether it has gone and, when not, its
-	 * latest known record; a runner that moved on since it was observed (it took a job, say) is left for a later pass.
+	 * forgets it. A step that fails leaves it `ending` for the next pass. Answers whether it has gone; a runner that moved
+	 * on since it was observed (it took a job, say) is left, and answered as not gone, for a later pass to judge afresh.
 	 */
 	async function end(
 		lease: Lease,
@@ -781,26 +781,23 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		observed: StoredGithubRunnerMachine,
 		why: string,
 		endOptions: { readonly keepBackoff?: boolean; readonly unused?: boolean; readonly principal?: KeyPrincipal } = {},
-	): Promise<{ readonly gone: boolean; readonly machine?: StoredGithubRunnerMachine }> {
+	): Promise<boolean> {
 		await hold(lease);
 		const t = now();
 		let machine: StoredGithubRunnerMachine | undefined;
 		if (observed.state === "ending") {
 			// Already ending: confirm it wasn't rescued to `busy` by a webhook since listing, without rewriting it.
 			machine = await store.githubRunnerMachines.get(observed.id);
-			if (machine === undefined) return { gone: true };
+			if (machine === undefined) return true;
 		} else {
 			machine = await markEnding(observed.id, why, endOptions, observed.state, observed);
-			if (machine === undefined) {
-				const latest = await store.githubRunnerMachines.get(observed.id);
-				return latest === undefined ? { gone: true } : { gone: false, machine: latest };
-			}
+			if (machine === undefined) return (await store.githubRunnerMachines.get(observed.id)) === undefined;
 		}
 		// Not ending after all: it took a job before it could be ended for want of one.
-		if (machine.state !== "ending") return { gone: false, machine };
+		if (machine.state !== "ending") return false;
 		if (machine.endingAt === t) log(`[github-runners] ending runner ${machine.id}: ${why}`);
 		// A step failed lately: left until its next try is due.
-		if (machine.endRetryAt !== undefined && machine.endRetryAt > t) return { gone: false, machine };
+		if (machine.endRetryAt !== undefined && machine.endRetryAt > t) return false;
 		// Its sticky disks first, while its sandbox runs: once, whatever the outcome, and only while this pass holds the
 		// lease (a pass that lost it stops before it publishes or records anything).
 		if (machine.commit !== undefined && machine.commit.done !== true) {
@@ -823,7 +820,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				return false;
 			});
 			if (!removed && t - (machine.endingAt ?? t) <= END_GIVE_UP_MS) {
-				return endFailed(machine, `not taken off GitHub yet: ${messageOf(failure)}`);
+				await endFailed(machine, `not taken off GitHub yet: ${messageOf(failure)}`);
+				return false;
 			}
 			if (!removed)
 				await noteError(record, `left runner ${machine.id} for GitHub to remove: it never ran a job`, lease);
@@ -835,7 +833,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			if (unregistered !== undefined) machine = unregistered;
 			// Given a job while it was taken off GitHub (its `in_progress` came first): the job's, not ended. Its state says so,
 			// not `unused`, which the job took off it.
-			if (machine.state !== "ending") return { gone: false, machine };
+			if (machine.state !== "ending") return false;
 		}
 		const principal = endOptions.principal ?? (await options.cleanupPrincipalOf(record.keyId));
 		if (principal !== undefined) {
@@ -844,7 +842,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				await options.sandboxes.delete(principal, machine.id);
 			} catch (error) {
 				if (!isKantelError(error, "not_found")) {
-					return endFailed(machine, `sandbox not deleted yet: ${messageOf(error)}`);
+					await endFailed(machine, `sandbox not deleted yet: ${messageOf(error)}`);
+					return false;
 				}
 			}
 		}
@@ -854,18 +853,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		if (machine.keepBackoff !== true) {
 			await setBackoff(record.id, demandKey(record, machine.pool, machine.repository), undefined, lease);
 		}
-		return { gone: true };
+		return true;
 	}
 
 	/**
 	 * Notes that a step of a runner's end failed: it is tried again after `endRetryDelay`, which grows with each failure
-	 * in a row, so a runner whose host can't be reached isn't tried (and logged) on every pass. Answers the runner as it is
-	 * now, for the pass to count: one given a job meanwhile is busy, not ending.
+	 * in a row, so a runner whose host can't be reached isn't tried (and logged) on every pass.
 	 */
-	async function endFailed(
-		machine: StoredGithubRunnerMachine,
-		why: string,
-	): Promise<{ readonly gone: boolean; readonly machine?: StoredGithubRunnerMachine }> {
+	async function endFailed(machine: StoredGithubRunnerMachine, why: string): Promise<void> {
 		const t = now();
 		const updated = await store.githubRunnerMachines
 			.update(
@@ -881,9 +876,6 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		const wait =
 			updated?.endRetryAt === undefined ? "" : `; trying again in ${Math.round((updated.endRetryAt - t) / 1000)} s`;
 		log(`[github-runners] runner ${machine.id} ${why}${wait}`);
-		if (updated !== undefined) return { gone: false, machine: updated };
-		const latest = await store.githubRunnerMachines.get(machine.id);
-		return latest === undefined ? { gone: true } : { gone: false, machine: latest };
 	}
 
 	/**
@@ -971,13 +963,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		machine: StoredGithubRunnerMachine,
 		principal: KeyPrincipal,
 		pool: RunnerPool,
-	): Promise<{ readonly gone: boolean; readonly machine?: StoredGithubRunnerMachine }> {
+	): Promise<void> {
 		const scope = scopeOf(record, machine.repository);
 		const installationId = record.installationId;
 		if (scope === undefined || installationId === undefined) {
-			return end(lease, record, machine, "no installation, runner group or repository to register it in", {
+			await end(lease, record, machine, "no installation, runner group or repository to register it in", {
 				principal,
 			});
+			return;
 		}
 		await hold(lease);
 		const t = now();
@@ -989,10 +982,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					: undefined,
 			machine,
 		);
-		if (claimed === undefined) {
-			const latest = await store.githubRunnerMachines.get(machine.id);
-			return latest === undefined ? { gone: true } : { gone: false, machine: latest };
-		}
+		if (claimed === undefined) return;
 		try {
 			const jit = await (await appOf(record)).generateJitConfig(installationId, scope, {
 				name: machine.id,
@@ -1011,7 +1001,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			// take this registration off GitHub, so it goes now.
 			if (registered === undefined) {
 				await (await appOf(record)).removeRunner(installationId, scope, jit.runnerId).catch(() => undefined);
-				return { gone: true };
+				return;
 			}
 			// Still this pass's integration now its ID is kept? Cleanup takes the lease before it looks at any runner, so
 			// either it sees the ID (and takes it off GitHub), or this finds the lease gone and takes it off itself.
@@ -1023,7 +1013,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				}
 				throw error;
 			}
-			if (registered.state !== "registering") return { gone: false, machine: registered };
+			if (registered.state !== "registering") return;
 			const commandId = await options.sandboxes.run(
 				principal,
 				machine.id,
@@ -1032,7 +1022,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					KANTEL_RUNNER_JITCONFIG: jit.encodedJitConfig,
 				},
 			);
-			const started = await store.githubRunnerMachines.update(
+			await store.githubRunnerMachines.update(
 				machine.id,
 				(current) =>
 					current.state === "registering"
@@ -1040,13 +1030,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 						: { ...current, commandId },
 				registered,
 			);
-			return started === undefined ? { gone: true } : { gone: false, machine: started };
 		} catch (error) {
 			if (error instanceof LeaseLost) throw error;
 			await noteError(record, `registering runner ${machine.id}: ${messageOf(error)}`, lease);
 			const current = await store.githubRunnerMachines.get(machine.id);
-			if (current === undefined) return { gone: true };
-			return end(lease, record, current, "its registration failed", { principal });
+			if (current !== undefined) await end(lease, record, current, "its registration failed", { principal });
 		}
 	}
 
@@ -1158,8 +1146,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		if (record.retiringAt !== undefined) {
 			const remaining = new Set<string>();
 			for (const machine of machines) {
-				const outcome = await end(lease, record, machine, "its integration was deleted");
-				if (!outcome.gone) remaining.add(machine.id);
+				if (!(await end(lease, record, machine, "its integration was deleted"))) remaining.add(machine.id);
 			}
 			// Always sweep orphans unconditionally with `minAgeMs = 0` before forgetting a retiring integration.
 			const orphansLeft = await sweepOrphans(lease, record, 0, remaining);
@@ -1175,14 +1162,6 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 
 		const principal = await options.principalOf(record.keyId);
 		const jobs = await store.githubRunnerJobs.list({ integrationId: record.id }, { state: ACTIVE_JOB_STATES });
-		const live = new Map<string, StoredGithubRunnerMachine>(machines.map((machine) => [machine.id, machine]));
-		const applyMachine = (
-			id: string,
-			outcome: { readonly gone: boolean; readonly machine?: StoredGithubRunnerMachine },
-		) => {
-			if (outcome.gone) live.delete(id);
-			else if (outcome.machine !== undefined) live.set(id, outcome.machine);
-		};
 		let active = false;
 
 		// Jobs: give up on queued ones GitHub has cancelled by now, and prune expired ended ones periodically in SQL.
@@ -1233,13 +1212,12 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			why: string,
 			endOptions: { readonly keepBackoff?: boolean; readonly unused?: boolean } = {},
 		) => {
-			const outcome = await end(lease, lease.record, machine, why, {
+			const gone = await end(lease, lease.record, machine, why, {
 				...endOptions,
 				...(principal === undefined ? {} : { principal }),
 			});
-			applyMachine(machine.id, outcome);
 			recordStale = false;
-			return outcome;
+			return gone;
 		};
 
 		// Runners: boot, register, time out, and notice ended jobs whose webhook never came.
@@ -1249,7 +1227,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			if (machine.state === "ending") {
 				// Waiting out a failed step: the idle pass tries it again once it is due, without keeping passes frequent.
 				if (machine.endRetryAt !== undefined && machine.endRetryAt > t) continue;
-				if (!(await endWith(machine, machine.endReason ?? "ending")).gone) active = true;
+				if (!(await endWith(machine, machine.endReason ?? "ending"))) active = true;
 				continue;
 			}
 			if (t >= machine.expiresAt) {
@@ -1287,7 +1265,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				if (sandbox === undefined || sandbox.state === "deleted" || sandbox.state === "deleting") {
 					await endWith(machine, "its sandbox is gone");
 				} else if (sandbox.state === "running") {
-					applyMachine(machine.id, await register(lease, lease.record, machine, principal, pool));
+					await register(lease, lease.record, machine, principal, pool);
 					recordStale = false;
 				} else if (sandbox.state === "error") {
 					const reason = sandbox.placementReason;
@@ -1332,7 +1310,6 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					machine,
 				);
 				const currentMachine = checked ?? machine;
-				if (checked !== undefined) live.set(machine.id, checked);
 				// Its sandbox failed under its job (its host lost it, say): its runner can't finish the job, and the sandbox is
 				// deleted now rather than left in error until GitHub gives up on the job.
 				const failed = await failedSandbox(principal, currentMachine);
@@ -1366,10 +1343,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 								undefined,
 								currentMachine,
 							);
-							if (completed.machine !== undefined) {
-								live.set(machine.id, completed.machine);
-								active = true;
-							}
+							if (completed.machine !== undefined) active = true;
 						}
 					} catch (error) {
 						log(`[github-runners] checking job ${job.jobId} failed: ${messageOf(error)}`);
@@ -1381,6 +1355,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		// Demand: a runner starting or waiting for each queued job, within the pool's limit, unless it waits for room.
 		const hasQueued = activeJobs.some((job) => job.state === "queued");
 		let fresh: StoredGithubRunners | undefined = lease.record;
+		/** The runners this pass knows of, for the orphan sweep: those it listed, and those it makes. */
+		const known = new Set(machines.map((machine) => machine.id));
 		if (hasQueued && principal !== undefined) {
 			if (recordStale) {
 				fresh = await store.githubRunners.get(record.id);
@@ -1389,6 +1365,9 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			if (fresh?.enabled && fresh.retiringAt === undefined) {
 				const activeRecord = fresh;
 				if (activeRecord.installationId !== undefined) {
+					// Read again, now this pass has ended, registered and waited on some: a webhook may have moved any of them since
+					// they were listed (a job given to one being ended, say), and each one not ending takes room in its pool.
+					const live = await store.githubRunnerMachines.list({ integrationId: activeRecord.id });
 					const keys = new Map<string, { readonly pool: RunnerPool; readonly repository: string | undefined }>();
 					for (const job of activeJobs) {
 						const pool = activeRecord.pools.find((candidate) => candidate.label === job.pool);
@@ -1401,12 +1380,11 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					for (const [key, { pool, repository }] of order) {
 						active = true;
 						const waiting = queued(key).length;
-						const liveMachines = [...live.values()];
-						const ofKey = liveMachines.filter(
+						const ofKey = live.filter(
 							(machine) =>
 								machine.state !== "ending" && demandKey(activeRecord, machine.pool, machine.repository) === key,
 						);
-						const ofPool = liveMachines.filter((machine) => machine.state !== "ending" && machine.pool === pool.label);
+						const ofPool = live.filter((machine) => machine.state !== "ending" && machine.pool === pool.label);
 						const supply = ofKey.filter(
 							(machine) => machine.state === "booting" || machine.state === "registering" || machine.state === "idle",
 						).length;
@@ -1419,7 +1397,8 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 							const runner = await makeRunner(lease, lease.record, pool, repository, principal);
 							if (runner === undefined) break;
 							// Counted at once, so the next key's room is the pool's room less this one.
-							live.set(runner.id, runner);
+							live.push(runner);
+							known.add(runner.id);
 						}
 					}
 				} else {
@@ -1429,7 +1408,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		}
 
 		if (t - (sweptOrphansAt.get(record.id) ?? Number.NEGATIVE_INFINITY) >= ORPHAN_SWEEP_EVERY_MS) {
-			const left = await sweepOrphans(lease, lease.record, ORPHAN_MIN_AGE_MS, new Set(live.keys()), principal);
+			const left = await sweepOrphans(lease, lease.record, ORPHAN_MIN_AGE_MS, known, principal);
 			// On a failed listing or delete, retry after an idle tick rather than hammering `listMadeBy` every 5 s.
 			sweptOrphansAt.set(record.id, left > 0 ? t - ORPHAN_SWEEP_EVERY_MS + IDLE_TICK_MS : t);
 		}
