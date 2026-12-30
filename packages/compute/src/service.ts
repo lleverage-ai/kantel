@@ -8814,9 +8814,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
 				// isn't.
 				const refused = error instanceof KantelError && error.code !== "unavailable";
+				const answered = at === "taken" || (at === "asked" && refused);
 				// A stop that is owed is the sweep's to make again, whoever began this one: it may have come to be owed since.
 				const owed = handBack || (await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined;
-				if (owed && (at === "before" || (at === "asked" && !refused))) {
+				if (owed && !answered) {
 					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out
 					// (its host away, its connection lost or replaced on the way, a replica's view of it stale, no answer in
 					// time), so the machine may still be running there: it is running again as it was (its stop time and run
@@ -8842,7 +8843,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					);
 					return;
 				}
-				await fail(sandbox.id, error, "stopping", ours);
+				// Of the record as this is written, too: one that is owed keeps its claim instead, for the sweep, even where it
+				// came to be owed only just now or that couldn't be read above.
+				await fail(
+					sandbox.id,
+					error,
+					"stopping",
+					(current) => ours(current) && (answered || current.stopFor === undefined),
+				);
 				throw error;
 			}
 		});

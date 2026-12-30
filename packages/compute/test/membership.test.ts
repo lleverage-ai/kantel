@@ -448,6 +448,38 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		},
 	);
 
+	it("stops one its person was stopping as they left, though the store fails with its host away", async () => {
+		const { store, clock, gateway, org, api, tom, ann } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		let failing = false;
+		let end = () => {};
+		const away = new Promise<never>((_resolve, reject) => {
+			end = () => {
+				failing = true;
+				reject(new KantelError("unavailable", "The host is away"));
+			};
+		});
+		away.catch(() => undefined);
+		const first = gateway(
+			{
+				sandboxes: {
+					...store.sandboxes,
+					// Its reads fail as the stop does; its writes go through.
+					get: (id) => (failing ? Promise.reject(new Error("the database is away")) : store.sandboxes.get(id)),
+				},
+			},
+			{ stop: () => away },
+		);
+		closers.push(async () => end());
+		await first.ann.stopSandbox(theirs.id);
+		await tom.removeMember(org.id, "usr_ann");
+		end();
+		await first.api.service.idle();
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopping");
+		for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+	});
+
 	it("stops one that was still starting as its person left, once it runs", async () => {
 		const { store, clock, org, api, tom, ann } = await setup();
 		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
