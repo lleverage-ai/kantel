@@ -1401,8 +1401,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			await raw("sandboxes").put({
 				id: `sbx_${i}`,
 				accountId: `acc_${i % 15}`,
+				hostId: `host_${i % 4}`,
 				type: "microvm",
 				state: i < 15 ? "running" : "deleted",
+				capabilities: { ports: i !== 1 },
 				runs: [{ from: 1000, to: 2000 + i }],
 				...(i < 5 ? { source: { snapshotId: "snap_hot" } } : {}),
 			});
@@ -1526,6 +1528,11 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				state: i < 5 ? "pending" : "approved",
 				createdAt: 100,
 				expiresAt: 100 + i * 10,
+			});
+			await store.idempotency.put({
+				id: `idem_${i}`,
+				createdAt: 100 + i * 10,
+				body: "{}",
 			});
 		}
 		await database.driver.query("ANALYZE compute_api_records");
@@ -1708,6 +1715,133 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.pruneExpiredDeviceLogins(130, 5);
 		await expectIndexed("pruneExpiredDeviceLogins", captured[0]!, "compute_api_records_device_logins_expires_at");
+
+		// 13. Hot write/read indexes: host usage projection, active sandbox count, missing-ports microVMs, idempotency prune
+		captured.splice(0);
+		await tracedStore.listHostSandboxesForUsage("host_1");
+		await expectIndexed("listHostSandboxesForUsage", captured[0]!, "compute_api_records_sandboxes_by_host_state");
+
+		captured.splice(0);
+		await tracedStore.countActiveSandboxes("acc_1");
+		await expectIndexed("countActiveSandboxes", captured[0]!, "compute_api_records_sandboxes_by_account_");
+
+		captured.splice(0);
+		await tracedStore.listMicrovmsMissingPorts();
+		await expectIndexed("listMicrovmsMissingPorts", captured[0]!, "compute_api_records_sandboxes_missing_ports");
+
+		captured.splice(0);
+		await tracedStore.pruneIdempotency(130, 5);
+		await expectIndexed("pruneIdempotency", captured[0]!, "compute_api_records_idempotency_created_at");
+	});
+
+	it("uses covering/partial SQLite indexes for usage projection, active counts, missing ports and idempotency pruning, and enforces concurrent limits atomically", async () => {
+		for (const factory of [nodeSqliteDatabase, pgliteDatabase] as const) {
+			const database = await factory.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const store = createSqlComputeStore(database.driver);
+
+			const fullCapabilities = (ports: boolean): StoredSandbox["capabilities"] => ({
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ssh: true,
+				desktop: false,
+				browser: false,
+				ports,
+				docker: false,
+				kvm: false,
+				pause: true,
+			});
+
+			const makeSandbox = (id: string, extra: Partial<StoredSandbox> = {}): StoredSandbox => ({
+				id,
+				accountId: "acc_1",
+				ownerUserId: "usr_1",
+				visibility: "organisation",
+				name: id,
+				subdomain: id,
+				type: "microvm",
+				state: "running",
+				image: "kantel/base:1",
+				hostId: "host_1",
+				capabilities: fullCapabilities(true),
+				env: {},
+				labels: {},
+				hostLabels: {},
+				ports: [],
+				runs: [{ from: 1000 }],
+				samples: [],
+				autoStopMinutes: null,
+				idleStopMinutes: null,
+				createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+				createdAt: 1000,
+				...extra,
+			});
+
+			for (let i = 0; i < 60; i++) {
+				await store.sandboxes.put(
+					makeSandbox(`sbx_${i}`, {
+						hostId: `host_${i % 3}`,
+						state: i < 12 ? "running" : "deleted",
+						...(i === 0 ? { oomKills: { count: 2, at: 1500 } } : {}),
+						...(i === 1 ? { capabilities: fullCapabilities(false) } : {}),
+					}),
+				);
+			}
+			for (let i = 0; i < 40; i++) {
+				await store.idempotency.put({ id: `idem_${i}`, createdAt: 100 + i * 10, body: "{}" });
+			}
+
+			if (database.driver.dialect === "sqlite") {
+				const captured: { sql: string; params: readonly SqlValue[] }[] = [];
+				const traced: SqlDriver = {
+					dialect: "sqlite",
+					query(sql, params = []) {
+						captured.push({ sql, params });
+						return database.driver.query(sql, params);
+					},
+					batch: (stmts) => database.driver.batch(stmts),
+				};
+				const tracedStore = createSqlComputeStore(traced);
+				const explain = async (q: { sql: string; params: readonly SqlValue[] }) =>
+					(await database.driver.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${q.sql}`, q.params))
+						.map((row) => row.detail)
+						.join("\n");
+
+				captured.splice(0);
+				const usageRows = await tracedStore.listHostSandboxesForUsage("host_0");
+				expect(usageRows.find((r) => r.id === "sbx_0")).toEqual({ id: "sbx_0", oomKills: { count: 2, at: 1500 } });
+				expect(await explain(captured[0]!)).toContain("USING COVERING INDEX compute_api_records_sandboxes_host_usage");
+
+				captured.splice(0);
+				expect(await tracedStore.countActiveSandboxes("acc_1")).toBe(12);
+				expect(await explain(captured[0]!)).toContain(
+					"USING COVERING INDEX compute_api_records_sandboxes_by_account_state",
+				);
+
+				captured.splice(0);
+				expect(await tracedStore.listMicrovmsMissingPorts()).toEqual(["sbx_1"]);
+				expect(await explain(captured[0]!)).toContain(
+					"USING COVERING INDEX compute_api_records_sandboxes_missing_ports",
+				);
+
+				captured.splice(0);
+				expect(await tracedStore.pruneIdempotency(150, 3)).toBe(3);
+				expect(await explain(captured[0]!)).toContain("compute_api_records_idempotency_created_at");
+			}
+
+			// Atomic capacity insert: 8 concurrent attempts against a limit of 15 (12 already active) admit exactly 3.
+			const outcomes = await Promise.all(
+				Array.from({ length: 8 }, (_, i) =>
+					store.insertSandboxesWithinLimit([makeSandbox(`sbx_race_${i}`, { state: "starting" })], "acc_1", 15),
+				),
+			);
+			expect(outcomes.filter((outcome) => outcome)).toHaveLength(3);
+			expect(outcomes.filter((outcome) => !outcome)).toHaveLength(5);
+			expect(await store.countActiveSandboxes("acc_1")).toBe(15);
+		}
 	});
 
 	it("builds Postgres indexes CONCURRENTLY outside a transaction and indexes NUL/lone-surrogate rows cleanly", async () => {

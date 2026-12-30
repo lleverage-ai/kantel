@@ -596,7 +596,14 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 	if (options.secretsKey === undefined && store.persistent === true) {
 		console.warn(secretsKeyMissing("Set it as a Worker secret: wrangler secret put KANTEL_SECRETS_KEY"));
 	}
-	if (own !== undefined) await grantPorts(store, await own.microvms());
+	if (own !== undefined) {
+		const missing = await store.listMicrovmsMissingPorts();
+		if (missing.length > 0) {
+			const missingSet = new Set(missing);
+			const toGrant = (await own.microvms()).filter((id) => missingSet.has(id));
+			if (toGrant.length > 0) await grantPorts(store, toGrant);
+		}
+	}
 	own?.service.useJoinTokens(joinTokenSpender(store));
 	// Hosts fetch their sandboxes' protected values over their link, for their egress proxies to swap in, and report what
 	// those proxies did: as the self-hosted gateway's hosts do. Without a secrets key no environment holds a protected
@@ -1123,7 +1130,10 @@ export function sweptAsUsed(tickets: TunnelTickets, now: () => number): TunnelTi
  * else about any record changes.
  */
 export async function grantPorts(store: ComputeStore, sandboxIds: readonly string[]): Promise<void> {
+	if (sandboxIds.length === 0) return;
+	const missing = new Set(await store.listMicrovmsMissingPorts());
 	for (const sandboxId of sandboxIds) {
+		if (!missing.has(sandboxId)) continue;
 		await store.sandboxes.update(sandboxId, (current) =>
 			current.type !== "microvm" || current.state === "deleted" || current.capabilities.ports
 				? undefined

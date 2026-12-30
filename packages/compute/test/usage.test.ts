@@ -221,8 +221,9 @@ describe("a host's usage ticks", () => {
 		expect(before).toMatchObject({ measured: false, cpu: 0 });
 		expect(before?.diskUsedBytes).toBeUndefined();
 		expect(first).toMatchObject({ measured: true, diskUsedBytes: 2048 * MIB, ioPressure: 0.25 });
-		// And the closed 5-minute mean is kept in the sandbox's record with them.
-		const stored = await api.store.sandboxes.get(box.id);
+		// And the closed 5-minute mean is kept in the sandbox's samples record with them, leaving the sandbox record slim.
+		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
+		const stored = await api.store.sandboxSamples.get(box.id);
 		expect(stored?.samples[0]).toMatchObject({ at: start, diskMb: 2048, io: 0.25 });
 		// With how many of its 60 readings had them, for when it is folded into an hour.
 		expect(stored?.samples[0]).toMatchObject({ readings: 60, diskReadings: 55, ioReadings: 55 });
@@ -472,8 +473,9 @@ describe("a host's usage ticks", () => {
 		expect(usage.recentCpu).toHaveLength(6);
 		expect(usage.recentCpu.map((cpu) => Math.round(cpu * 10) / 10)).toEqual([0, 0.1, 0.2, 0.3, 0.4, 0.5]);
 		expect(usage.recentMemory).toEqual([1, 2, 3, 4, 5, 6].map((mib) => mib * MIB));
-		// Closed means are in the sandbox's record, so they outlast this process; the one under way isn't yet.
-		const stored = await api.store.sandboxes.get(box.id);
+		// Closed means are in the sandbox's samples record, so they outlast this process; the one under way isn't yet.
+		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
+		const stored = await api.store.sandboxSamples.get(box.id);
 		expect(stored?.samples.map((sample) => sample.at)).toEqual([0, 1, 2, 3, 4].map((step) => start + step * ROLLUP_MS));
 		expect(stored?.samples.length).toBeLessThanOrEqual(MAX_SAMPLES);
 		// The intervals of 5 minutes are still the means.
@@ -580,7 +582,8 @@ describe("a host's usage ticks, when things happen in between", () => {
 				T0,
 				T0 + USAGE_INTERVAL_MS,
 			]);
-			expect((await api.store.sandboxes.get(id))?.samples).toEqual([
+			expect((await api.store.sandboxes.get(id))?.samples).toEqual([]);
+			expect((await api.store.sandboxSamples.get(id))?.samples).toEqual([
 				{ at: T0 - ROLLUP_MS, cpu: 0.1, memoryMb: 1, cpuMax: 0.1, memoryMbMax: 1, readings: 1 },
 			]);
 		}
@@ -643,7 +646,8 @@ describe("a host's usage ticks, when things happen in between", () => {
 		const box = await tom.createSandbox({ wait: true });
 		clock = T0 + 12 * 60_000;
 		await tom.getSandbox(box.id);
-		const samples = (await api.store.sandboxes.get(box.id))?.samples ?? [];
+		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
+		const samples = (await api.store.sandboxSamples.get(box.id))?.samples ?? [];
 		expect(samples.map((sample) => sample.at)).toEqual([T0, T0 + ROLLUP_MS]);
 		const ticks = Array.from({ length: ROLLUP_MS / USAGE_INTERVAL_MS }, (_, index) => T0 + index * USAGE_INTERVAL_MS);
 		const expected = ticks.reduce((total, at) => total + stubReading(box.id, at, 0).cpu, 0) / ticks.length;
@@ -899,15 +903,15 @@ describe("usage ticks across gateway replicas over one store", () => {
 		clock = T0 + ROLLUP_MS;
 		const next = tick(clock, [reading(id, 0.5)]);
 		await b.service.recordUsage(STUB_HOST_ID, next, { shared: true });
-		expect((await store.sandboxes.get(id))?.samples).toEqual([]);
+		expect((await store.sandboxSamples.get(id))?.samples ?? []).toEqual([]);
 		await a.service.recordUsage(STUB_HOST_ID, next);
-		const [kept] = (await store.sandboxes.get(id))?.samples ?? [];
+		const [kept] = (await store.sandboxSamples.get(id))?.samples ?? [];
 		expect(kept?.readings).toBe(ticks);
 		expect(kept?.cpu).toBeCloseTo((0.1 * (ticks - 1) + 0.9) / ticks, 10);
 		// Settling a 5 minutes passed on only keeps nothing either.
 		clock = T0 + 3 * ROLLUP_MS;
 		await b.service.sampleUsage();
-		expect((await store.sandboxes.get(id))?.samples.map((each) => each.at)).toEqual([T0]);
+		expect((await store.sandboxSamples.get(id))?.samples.map((each) => each.at)).toEqual([T0]);
 	});
 
 	it("keep the fuller mean when a host moves part way through 5 minutes, whichever writes first", async () => {
@@ -928,9 +932,9 @@ describe("usage ticks across gateway replicas over one store", () => {
 		clock = T0 + ROLLUP_MS;
 		const next = tick(clock, [reading(id, 0.5)]);
 		await b.service.recordUsage(STUB_HOST_ID, next);
-		expect((await store.sandboxes.get(id))?.samples[0]?.readings).toBe(ticks / 2);
+		expect((await store.sandboxSamples.get(id))?.samples[0]?.readings).toBe(ticks / 2);
 		await a.service.recordUsage(STUB_HOST_ID, next, { shared: true });
-		const samples = (await store.sandboxes.get(id))?.samples ?? [];
+		const samples = (await store.sandboxSamples.get(id))?.samples ?? [];
 		expect(samples).toHaveLength(1);
 		expect(samples[0]?.readings).toBe(ticks);
 		expect(samples[0]?.cpu).toBeCloseTo(0.4, 10);
@@ -955,7 +959,7 @@ describe("usage ticks across gateway replicas over one store", () => {
 			const [first, second] = order === "fuller first" ? [a, b] : [b, a];
 			await first.service.recordUsage(STUB_HOST_ID, next);
 			await second.service.recordUsage(STUB_HOST_ID, next);
-			const samples = (await store.sandboxes.get(id))?.samples ?? [];
+			const samples = (await store.sandboxSamples.get(id))?.samples ?? [];
 			expect(samples).toHaveLength(1);
 			// The fuller mean, A's, with B's peak.
 			expect(samples[0]).toMatchObject({ readings: (ticks * 2) / 3, cpuMax: 0.9, memoryMbMax: 900 });
@@ -1096,6 +1100,10 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		const state = { down: false };
 		const store: ComputeStore = {
 			...inner,
+			listHostSandboxesForUsage: async (hostId) => {
+				if (state.down) throw new Error("store down");
+				return inner.listHostSandboxesForUsage(hostId);
+			},
 			sandboxes: {
 				...inner.sandboxes,
 				list: async (where) => {
@@ -1229,36 +1237,44 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		const box = await a.tom.createSandbox({ wait: true });
 		clock = T0 + USAGE_INTERVAL_MS;
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 1));
-		// A's claim to 2 is in the store, but A doesn't know: 2 isn't acknowledged, and A holds it.
-		state.lose = true;
 		clock = T0 + 2 * USAGE_INTERVAL_MS;
-		await expect(a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 2))).rejects.toThrow("connection lost");
-		// The host moves to B and sends 2 again, then 3: B draws 2, A's, and exports 3, its own.
+		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 2));
+		// The host moves to B and sends 2 again, then 3; ticks write no claims until export.
 		clock = T0 + 3 * USAGE_INTERVAL_MS;
 		await b.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 2));
 		await b.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 3));
-		// A's next export brings in what it holds, knowing the claim for its own.
-		const fromA = (await a.api.service.sampleUsage()).map((each) => each.at);
+		// A's export writes its claim to 1, then its claim to 2 commits in the store before the connection drops.
+		const a1 = (await a.api.service.sampleUsage()).map((each) => each.at);
+		expect(a1).toEqual([1, 2].map((seq) => T0 + seq * USAGE_INTERVAL_MS));
+		// Now simulate a lost claim reply on 4: A commits the claim, loses the reply, then B exports while A retries.
+		clock = T0 + 4 * USAGE_INTERVAL_MS;
+		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4));
+		await b.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4));
+		state.lose = true;
+		await expect(a.api.service.sampleUsage()).rejects.toThrow("connection lost");
+		// B sees A's committed claim on 4 (and 2) and exports only 3; A's retry sees its own claim and exports 4.
 		const fromB = (await b.api.service.sampleUsage()).map((each) => each.at);
-		expect(fromA).toEqual([1, 2].map((seq) => T0 + seq * USAGE_INTERVAL_MS));
+		const fromA = (await a.api.service.sampleUsage()).map((each) => each.at);
 		expect(fromB).toEqual([T0 + 3 * USAGE_INTERVAL_MS]);
+		expect(fromA).toEqual([T0 + 4 * USAGE_INTERVAL_MS]);
 	});
 
-	it("whose claim was written but its answer lost are exported once when sent to the same replica again", {
+	it("whose claim was written but its answer lost are exported once when retried on the same replica", {
 		...(pgliteDatabase.testTimeoutMs === undefined ? {} : { timeout: pgliteDatabase.testTimeoutMs }),
 	}, async () => {
 		let clock = T0;
 		const { store, state } = await sqlStores();
 		const a = setup(hostless(() => clock).backend, () => clock, store());
 		const box = await a.tom.createSandbox({ wait: true });
-		state.lose = true;
 		clock = T0 + USAGE_INTERVAL_MS;
-		await expect(a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 1))).rejects.toThrow("connection lost");
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 1));
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 2));
+		state.lose = true;
+		await expect(a.api.service.sampleUsage()).rejects.toThrow("connection lost");
 		expect((await a.api.service.sampleUsage()).map((each) => each.at)).toEqual(
 			[1, 2].map((seq) => T0 + seq * USAGE_INTERVAL_MS),
 		);
+		expect(await a.api.service.sampleUsage()).toEqual([]);
 	});
 
 	it("of a restarted host's new run aren't exported twice when an old run's tick comes late to another replica", async () => {
@@ -1277,11 +1293,14 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		await a.api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 1, NEW_RUN, T0 + 5 * USAGE_INTERVAL_MS));
 		const fromA = (await a.api.service.sampleUsage()).map((each) => each.at);
 		const fromB = (await b.api.service.sampleUsage()).map((each) => each.at);
-		expect(fromA).toEqual([T0 + 4 * USAGE_INTERVAL_MS]);
-		expect(fromB).toEqual([T0 + 5 * USAGE_INTERVAL_MS]);
+		// Whichever replica exports first claims the duplicated tick; across both, each point is exported once.
+		expect([...fromA, ...fromB].sort((left, right) => left - right)).toEqual([
+			T0 + 4 * USAGE_INTERVAL_MS,
+			T0 + 5 * USAGE_INTERVAL_MS,
+		]);
 	});
 
-	it("are claimed only while the host could send them again: an hour or more", async () => {
+	it("are claimed only on export and kept only while the host could send them again: an hour or more", async () => {
 		let clock = T0;
 		const store = createMemoryStore();
 		const { api, tom } = setup(hostless(() => clock).backend, () => clock, store);
@@ -1290,11 +1309,15 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 			clock = T0 + seq * USAGE_INTERVAL_MS;
 			await api.service.recordUsage(STUB_HOST_ID, numbered(box.id, seq));
 		}
+		// Ticks themselves write no claims.
+		expect(await store.usageClaims.list()).toHaveLength(0);
+		await api.service.sampleUsage();
 		expect(await store.usageClaims.list()).toHaveLength(3);
-		// Over an hour on, the next tick sweeps them, keeping its own.
+		// Over an hour on, the next export sweeps them, keeping its own.
 		clock = T0 + 2 * 3_600_000;
 		await api.service.recordUsage(STUB_HOST_ID, numbered(box.id, 4, RUN, clock));
-		// In the background: the tick doesn't wait for it.
+		await api.service.sampleUsage();
+		// In the background: the export doesn't wait for it.
 		await vi.waitFor(async () =>
 			expect((await store.usageClaims.list()).map((each) => each.id)).toEqual([`${STUB_HOST_ID}:${RUN}:4`]),
 		);
@@ -1353,9 +1376,13 @@ describe("the stub's replay", () => {
 		release();
 		await read;
 		// Its third 5 minutes are still open, for the ticks it hadn't fetched; the next settle takes them in first.
-		expect((await api.store.sandboxes.get(box.id))?.samples.map((sample) => sample.at)).toEqual([T0, T0 + ROLLUP_MS]);
+		expect((await api.store.sandboxSamples.get(box.id))?.samples.map((sample) => sample.at)).toEqual([
+			T0,
+			T0 + ROLLUP_MS,
+		]);
 		await api.service.sampleUsage();
-		const samples = (await api.store.sandboxes.get(box.id))?.samples ?? [];
+		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
+		const samples = (await api.store.sandboxSamples.get(box.id))?.samples ?? [];
 		expect(samples.map((sample) => [sample.at, sample.readings])).toEqual([
 			[T0, ROLLUP_MS / USAGE_INTERVAL_MS],
 			[T0 + ROLLUP_MS, ROLLUP_MS / USAGE_INTERVAL_MS],
@@ -1374,7 +1401,8 @@ describe("the stub's replay", () => {
 		// 11 minutes on, another host's tick comes before any read: what it settles, it settles with every tick in.
 		clock = T0 + 12 * 60_000;
 		await api.service.recordUsage("host_other", tick(clock, []));
-		const samples = (await api.store.sandboxes.get(box.id))?.samples ?? [];
+		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
+		const samples = (await api.store.sandboxSamples.get(box.id))?.samples ?? [];
 		expect(samples.map((sample) => [sample.at, sample.readings])).toEqual([
 			[T0, ROLLUP_MS / USAGE_INTERVAL_MS],
 			[T0 + ROLLUP_MS, ROLLUP_MS / USAGE_INTERVAL_MS],
@@ -1417,7 +1445,8 @@ describe("the stub's replay", () => {
 		await new Promise((resolve) => setTimeout(resolve, 5));
 		release();
 		await Promise.all([read, live, exported]);
-		const samples = (await api.store.sandboxes.get(box.id))?.samples ?? [];
+		expect((await api.store.sandboxes.get(box.id))?.samples).toEqual([]);
+		const samples = (await api.store.sandboxSamples.get(box.id))?.samples ?? [];
 		expect(samples.map((sample) => [sample.at, sample.readings])).toEqual([
 			[T0, ROLLUP_MS / USAGE_INTERVAL_MS],
 			[T0 + ROLLUP_MS, ROLLUP_MS / USAGE_INTERVAL_MS],
@@ -1704,9 +1733,14 @@ describe("a host's tick", () => {
 		let clock = Date.UTC(2026, 10, 16, 13, 0, 0);
 		const { backend } = hostless(() => clock);
 		const store = createMemoryStore();
+		const projected: string[] = [];
 		const reads: { readonly where: Partial<StoredSandbox>; readonly anyOf?: AnyOf<StoredSandbox> }[] = [];
 		const watched: ComputeStore = {
 			...store,
+			listHostSandboxesForUsage: (hostId) => {
+				projected.push(hostId);
+				return store.listHostSandboxesForUsage(hostId);
+			},
 			sandboxes: {
 				...store.sandboxes,
 				list: (where, anyOf) => {
@@ -1721,6 +1755,7 @@ describe("a host's tick", () => {
 		await tom.deleteSandbox(gone.id);
 		expect((await store.sandboxes.get(gone.id))?.state).toBe("deleted");
 
+		projected.splice(0);
 		reads.splice(0);
 		const reading = (id: string) => ({
 			id,
@@ -1732,12 +1767,9 @@ describe("a host's tick", () => {
 		for (let at = clock; at < clock + 3 * USAGE_INTERVAL_MS; at += USAGE_INTERVAL_MS) {
 			await api.service.recordUsage(STUB_HOST_ID, tick(at, [reading(box.id), reading(gone.id)]));
 		}
-		const byHost = reads.filter(({ where }) => where.hostId === STUB_HOST_ID);
-		expect(byHost.length).toBeGreaterThan(0);
-		for (const { anyOf } of byHost) {
-			expect(anyOf?.state).toContain("running");
-			expect(anyOf?.state).not.toContain("deleted");
-		}
+		expect(projected).toEqual([STUB_HOST_ID, STUB_HOST_ID, STUB_HOST_ID]);
+		expect(reads).toHaveLength(0);
+		expect((await store.listHostSandboxesForUsage(STUB_HOST_ID)).map((entry) => entry.id)).toEqual([box.id]);
 		// The live sandbox's readings are taken; the deleted one's aren't.
 		clock += 3 * USAGE_INTERVAL_MS;
 		const since = clock - 10 * USAGE_INTERVAL_MS;

@@ -3,13 +3,13 @@
 // object, and a sandbox whose machine went with the object's memory gets a fresh one.
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { RequestTiming } from "@kantel/compute";
-import { migrateComputeStore, sqlCollection } from "@kantel/compute/sql";
+import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "@kantel/compute/sql";
 import { type Authenticator, authenticationError } from "@kantel/contracts";
 import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
 import { describe, expect, it } from "vitest";
 import { type ObjectSqlLike, objectSqlDriver } from "../src/audit-outbox.ts";
-import { createStackCompute } from "../src/compute.ts";
+import { createStackCompute, grantPorts } from "../src/compute.ts";
 import { gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
 import { createStack } from "../src/stack.ts";
@@ -454,6 +454,63 @@ describe("the compute records in the stack object's SQLite", () => {
 		expect(JSON.stringify(timings)).not.toContain(sandbox.id);
 
 		await stack.compute.close();
+		db.close();
+	});
+
+	it("skips microVM reads and rewrites in grantPorts on cold start once microVMs have ports: true, and grants any legacy one missing it", async () => {
+		const db = new DatabaseSync(":memory:");
+		// Boot once and create a microVM (which already gets capabilities.ports = true).
+		const first = await start(db);
+		const created = await first.call("POST", "/v1/sandboxes", { name: "vm-ports", type: "microvm", wait: true });
+		expect(created.status).toBe(201);
+		const vmId = String(created.body.id);
+		await first.close();
+
+		// Simulated cold start over the same SQLite DB: observe every statement against compute_api_records.
+		const stats = { sandboxReads: 0, sandboxWrites: 0, rowsRead: 0 };
+		const baseDriver = objectSql(db);
+		const watchedDriver = {
+			dialect: baseDriver.dialect,
+			async query<Row extends Record<string, unknown>>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				const rows = await baseDriver.query<Row>(sql, params);
+				if (sql.includes("compute_api_records") && (params?.includes("sandboxes") || sql.includes("'sandboxes'"))) {
+					if (/^\s*SELECT\b/i.test(sql)) {
+						stats.sandboxReads++;
+						stats.rowsRead += rows.length;
+					} else if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) {
+						stats.sandboxWrites++;
+					}
+				}
+				return rows;
+			},
+			batch: baseDriver.batch.bind(baseDriver),
+		};
+
+		const watchedStore = createSqlComputeStore(watchedDriver);
+		// All microVMs already have ports: true -> 1 indexed check, 0 rows read, 0 writes.
+		await grantPorts(watchedStore, [vmId]);
+		expect(stats.sandboxReads).toBe(1);
+		expect(stats.sandboxWrites).toBe(0);
+		expect(stats.rowsRead).toBe(0);
+
+		// Simulate a legacy microVM record missing capabilities.ports: grantPorts updates it once.
+		const sandboxes = sqlCollection<{ id: string; capabilities?: { ports?: boolean } }>(baseDriver, "sandboxes");
+		await sandboxes.update(vmId, (current) => ({ ...current, capabilities: {} }));
+		stats.sandboxReads = 0;
+		stats.sandboxWrites = 0;
+		stats.rowsRead = 0;
+		await grantPorts(watchedStore, [vmId]);
+		expect((await sandboxes.get(vmId))?.capabilities?.ports).toBe(true);
+		expect(stats.sandboxWrites).toBe(1);
+
+		// Subsequent cold start is back to 0 rows read and 0 writes.
+		stats.sandboxReads = 0;
+		stats.sandboxWrites = 0;
+		stats.rowsRead = 0;
+		await grantPorts(watchedStore, [vmId]);
+		expect(stats.sandboxReads).toBe(1);
+		expect(stats.sandboxWrites).toBe(0);
+		expect(stats.rowsRead).toBe(0);
 		db.close();
 	});
 });

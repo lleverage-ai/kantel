@@ -7,7 +7,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { ANSWER_WITHHELD, CLAIM_LAPSED, canonicalJson, IDEMPOTENCY_CLAIM_MS } from "../src/service.ts";
+import {
+	ANSWER_WITHHELD,
+	CLAIM_LAPSED,
+	canonicalJson,
+	IDEMPOTENCY_CLAIM_MS,
+	IDEMPOTENCY_TTL_MS,
+} from "../src/service.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -444,11 +450,12 @@ describe("a key whose call stalled", () => {
 		const { tom, store, counts } = setup();
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
 		// A recovery whose gateway stopped renewing its claim before it read the sandbox, and may yet go on.
+		const at = Date.now();
 		await store.idempotency.put({
 			id: "user:usr_tom:recoverSandbox:k-lapsed",
-			createdAt: 0,
+			createdAt: at - 60_000,
 			claim: "claim_stalled",
-			claimExpiresAt: 1,
+			claimExpiresAt: at - 1_000,
 		});
 		const retried = await failure(tom.recoverSandbox(sandbox.id, key("k-lapsed")));
 		expect(retried.status).toBe(409);
@@ -463,11 +470,12 @@ describe("a key whose call stalled", () => {
 		const { tom, store } = setup();
 		const made = await tom.createApiKey({ name: "ci", preset: "agent" });
 		// A rotation whose gateway stopped renewing its claim, and may yet finish.
+		const at = Date.now();
 		await store.idempotency.put({
 			id: "user:usr_tom:rotateApiKey:k-lapsed",
-			createdAt: 0,
+			createdAt: at - 60_000,
 			claim: "claim_stalled",
-			claimExpiresAt: 1,
+			claimExpiresAt: at - 1_000,
 		});
 		const retried = await failure(tom.rotateApiKey(made.key.id, key("k-lapsed")));
 		expect(retried.code).toBe("conflict");
@@ -626,6 +634,63 @@ describe("retries that need no key", () => {
 		const first = await tom.exposePort(sandbox.id, { port: 8080, public: true });
 		expect(await tom.exposePort(sandbox.id, { port: 8080, public: true })).toEqual(first);
 		expect(counts.exposePort).toBe(1);
+	});
+});
+
+describe("idempotency expiry and pruning", () => {
+	it("expires completed answers and lapsed claims past IDEMPOTENCY_TTL_MS and prunes them on sweep", async () => {
+		let clock = Date.UTC(2026, 11, 30, 12, 0, 0);
+		const store = createMemoryStore();
+		const api = createComputeApi({
+			backend: createStubBackend(),
+			store,
+			now: () => clock,
+			authenticatePerson: async () => PEOPLE["tom-token"],
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+
+		const sandbox = await tom.createSandbox({ wait: true });
+		const first = await tom.runCommand(sandbox.id, { command: "echo first" }, key("k-ttl"));
+		// Within TTL, the same key replays the first answer and refuses a different request.
+		clock += IDEMPOTENCY_TTL_MS - 1_000;
+		expect(await tom.runCommand(sandbox.id, { command: "echo first" }, key("k-ttl"))).toEqual(first);
+		expect((await failure(tom.runCommand(sandbox.id, { command: "echo second" }, key("k-ttl")))).code).toBe("refused");
+
+		// Past TTL, the expired record no longer blocks reuse (even for a different request).
+		clock += 2_000;
+		const afterTtl = await tom.runCommand(sandbox.id, { command: "echo second" }, key("k-ttl"));
+		expect(afterTtl.id).not.toBe(first.id);
+
+		// A lapsed claim also expires past IDEMPOTENCY_TTL_MS rather than leaking forever.
+		await store.idempotency.put({
+			id: "user:usr_tom:runCommand:k-old-lapsed",
+			createdAt: clock - IDEMPOTENCY_TTL_MS - 1_000,
+			claim: "claim_dead",
+			claimExpiresAt: clock - IDEMPOTENCY_TTL_MS + 1_000,
+		});
+		const reused = await tom.runCommand(sandbox.id, { command: "echo after-lapsed" }, key("k-old-lapsed"));
+		expect(reused.exitCode).toBe(0);
+
+		// Sweep prunes expired idempotency records while leaving fresh ones intact.
+		for (let i = 0; i < 120; i++) {
+			await store.idempotency.put({
+				id: `user:usr_tom:old:${i}`,
+				createdAt: clock - IDEMPOTENCY_TTL_MS - 10_000 + i,
+				body: "{}",
+			});
+		}
+		await api.service.sweep();
+		await api.service.idle();
+		const remaining = (await store.idempotency.list()).map((r) => r.id);
+		expect(remaining.some((id) => id.startsWith("user:usr_tom:old:"))).toBe(false);
+		expect(remaining).toContain("user:usr_tom:runCommand:k-ttl");
+		expect(remaining).toContain("user:usr_tom:runCommand:k-old-lapsed");
 	});
 });
 

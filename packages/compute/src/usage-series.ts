@@ -64,6 +64,13 @@ export interface BackendUsageReport extends ReportedUsage {
 	readonly hostId: string;
 }
 
+/** What a numbered usage tick needs to claim itself in `store.usageClaims` when exported (`sampleUsage`). */
+export interface UsageTickClaim {
+	readonly id: string;
+	readonly hostId: string;
+	readonly keepUntil: number;
+}
+
 export interface UsagePoint {
 	readonly at: number;
 	/** 0 to 1. */
@@ -84,6 +91,8 @@ export interface UsagePoint {
 	readonly memPressureFull?: number;
 	/** Passed on by the gateway replica holding the host, which exports it; not taken here. */
 	readonly shared?: boolean;
+	/** Claim metadata for a numbered tick, used at export time (`sampleUsage`) so 5 s ticks need not write claims. */
+	readonly claim?: UsageTickClaim;
 }
 
 /** What a series knows besides its points: the newest report's limits. */
@@ -239,6 +248,7 @@ export function createUsageSeries(): UsageSeries {
 					? {}
 					: { memPressureFull: clamp01(point.memPressureFull) }),
 				...(point.shared === true ? { shared: true } : {}),
+				...(point.claim === undefined ? {} : { claim: point.claim }),
 			};
 			track.meta = meta;
 			track.points.push(clean);

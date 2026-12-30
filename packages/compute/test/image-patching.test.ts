@@ -267,11 +267,12 @@ describe("image patching on", () => {
 		const sandbox = await tom.createSandbox({ wait: true });
 		const lifecycle = (await api.store.sandboxes.get(sandbox.id))?.lifecycle;
 		// A restart whose gateway stopped renewing its claim before it read the sandbox, and may yet go on.
+		const at = Date.now();
 		await api.store.idempotency.put({
 			id: "user:usr_tom:restartSandboxOnLatest:k-lapsed",
-			createdAt: 0,
+			createdAt: at - 60_000,
 			claim: "claim_stalled",
-			claimExpiresAt: 1,
+			claimExpiresAt: at - 1_000,
 		});
 		const retried = await failure(tom.restartSandboxOnLatest(sandbox.id, { idempotencyKey: "k-lapsed" }));
 		expect(retried.code).toBe("conflict");

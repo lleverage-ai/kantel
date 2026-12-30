@@ -21,17 +21,20 @@ import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
+	ACTIVE_SANDBOX_STATES,
 	type Collection,
 	type ComputeStore,
 	type DiskHolderWrites,
 	type EgressWrites,
 	type EventWrites,
 	eventOutboxOf,
+	type HostSandboxUsageInfo,
 	type MemberWritten,
 	matches,
 	type NewestCursor,
 	type OwnerWrites,
 	type PersonWrites,
+	PLACED_SANDBOX_STATES,
 	type SandboxRuns,
 	type StickyDiskWrites,
 	type StoredCommand,
@@ -44,8 +47,10 @@ import {
 	type StoredEvent,
 	type StoredEventOutbox,
 	type StoredFileUrl,
+	type StoredIdempotency,
 	type StoredMember,
 	type StoredSandbox,
+	type StoredSandboxSamples,
 	type StoredSnapshot,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
@@ -242,6 +247,16 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 			? `CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (seq) WHERE kind = 'sandboxes' AND ${str("state")} IN ('starting', 'stopping', 'error', 'deleting', 'running')`
 			: "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (kind, seq, id, json_extract(data, '$.state'), json_extract(data, '$.type'), json_extract(data, '$.hostId'), json_extract(data, '$.latestSnapshotId'), json_extract(data, '$.stopsAt'), json_extract(data, '$.stopFor'), json_extract(data, '$.stopClaimedAt'), json_extract(data, '$.idleStopMinutes'), json_extract(data, '$.lastActiveAt'), json_extract(data, '$.startedAt'), json_extract(data, '$.egressRevision'), json_extract(data, '$.egressApplied'), json_extract(data, '$.signingFloor'), json_extract(data, '$.signingApplied'), json_extract(data, '$.signingAppliedState'), json_extract(data, '$.environmentId'), json_extract(data, '$.environmentIds'), json_extract(data, '$.memoryDropped.at'), json_extract(data, '$.moving.heartbeatAt'), json_extract(data, '$.upgrading.heartbeatAt'), json_extract(data, '$.booting.heartbeatAt'), json_extract(data, '$.recreating.heartbeatAt'), json_extract(data, '$.deleteOwed.at'), json_extract(data, '$.deleteOwed.claimedAt'), json_extract(data, '$.losing') IS NOT NULL, json_extract(data, '$.lostEvent') IS NOT NULL) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')",
 		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (${k(`${str("hostId")}, ${str("state")}, seq`)}) WHERE kind = 'sandboxes'`,
+		// Covering index on SQLite for 5 s usage ticks (`listHostSandboxesForUsage`) so full sandbox JSON is never read.
+		...(pg
+			? []
+			: [
+					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_host_usage ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), id, json_extract(data, '$.oomKills')) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN (${PLACED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`,
+				]),
+		// Sparse covering index of undeleted microVMs lacking `capabilities.ports`: zero rows in steady state so cold-start `grantPorts` reads nothing.
+		pg
+			? "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_missing_ports ON compute_api_records (id) WHERE kind = 'sandboxes' AND (compute_api_jsonb(data) ->> 'type') = 'microvm' AND (compute_api_jsonb(data) ->> 'state') <> 'deleted' AND COALESCE((compute_api_jsonb(data) -> 'capabilities' ->> 'ports')::boolean, false) = false"
+			: `CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_missing_ports ON compute_api_records (kind, json_extract(data, '$.type'), COALESCE(json_extract(data, '$.capabilities.ports'), 0), json_extract(data, '$.state'), id) WHERE kind = 'sandboxes' AND json_extract(data, '$.type') = 'microvm' AND json_extract(data, '$.state') IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")}) AND COALESCE(json_extract(data, '$.capabilities.ports'), 0) = 0`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'sandboxes'`,
 		pg
 			? "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records ((compute_api_jsonb(data) ->> 'accountId'), (compute_api_jsonb(data) -> 'source' ->> 'snapshotId'), (compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId')) WHERE kind = 'sandboxes' AND ((compute_api_jsonb(data) -> 'source' ->> 'snapshotId') IS NOT NULL OR (compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId') IS NOT NULL)"
@@ -274,8 +289,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Egress: per-sandbox trim & list, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (${k(`${str("sandboxId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'egress'`,
-		// Usage claims & GitHub runners.
+		// Usage claims, idempotency expiry & GitHub runners.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (${k(num("keepUntil"))}) WHERE kind = 'usageClaims'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_idempotency_created_at ON compute_api_records (${k(num("createdAt"))}) WHERE kind = 'idempotency'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, seq`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (${k(`${str("integrationId")}, ${num("queuedAt")} DESC, ${num("jobId")} DESC`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, ${num("updatedAt")}`)}) WHERE kind = 'githubRunnerJobs' AND ${str("state")} IN ('completed', 'ignored')`,
@@ -1233,6 +1249,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const deliveries = sqlCollection<StoredDelivery>(driver, "deliveries");
 	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
+	const idempotency = sqlCollection<StoredIdempotency>(driver, "idempotency");
+	const sandboxSamples = sqlCollection<StoredSandboxSamples>(driver, "sandboxSamples");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
 	const sandboxesForSweepSql = postgres
 		? `WITH matched AS MATERIALIZED (
@@ -1406,6 +1424,79 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				WHERE kind = 'usageClaims' AND json_extract(data, '$.keepUntil') < ?
 				LIMIT ?
 			) RETURNING id`;
+	const pruneIdempotencySql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'idempotency' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'idempotency' AND (compute_api_jsonb(data) ->> 'createdAt')::double precision < ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'idempotency' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'idempotency' AND json_extract(data, '$.createdAt') < ?
+				LIMIT ?
+			) RETURNING id`;
+	const placedStateList = PLACED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const activeStateList = ACTIVE_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const listHostSandboxesForUsageSql = postgres
+		? `SELECT id, (compute_api_jsonb(data) -> 'oomKills')::text AS oom_kills
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (compute_api_jsonb(data) ->> 'hostId') = ?
+				AND (compute_api_jsonb(data) ->> 'state') IN (${placedStateList})`
+		: `SELECT id, json_extract(data, '$.oomKills') AS oom_kills
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.hostId') = ?
+				AND json_extract(data, '$.state') IN (${placedStateList})`;
+	const countActiveSandboxesSql = postgres
+		? `SELECT COUNT(*) AS count FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (compute_api_jsonb(data) ->> 'accountId') = ?
+				AND (compute_api_jsonb(data) ->> 'state') IN (${activeStateList})`
+		: `SELECT COUNT(*) AS count FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.accountId') = ?
+				AND json_extract(data, '$.state') IN (${activeStateList})`;
+	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const listMicrovmsMissingPortsSql = postgres
+		? `SELECT id FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (compute_api_jsonb(data) ->> 'type') = 'microvm'
+				AND (compute_api_jsonb(data) ->> 'state') <> 'deleted'
+				AND COALESCE((compute_api_jsonb(data) -> 'capabilities' ->> 'ports')::boolean, false) = false`
+		: `SELECT id FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.type') = 'microvm'
+				AND json_extract(data, '$.state') IN (${undeletedStateList})
+				AND COALESCE(json_extract(data, '$.capabilities.ports'), 0) = 0`;
+	const sandboxSeqExpr = postgres
+		? "nextval('compute_api_records_seq')"
+		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'sandboxes')";
+	const insertSandboxIfUnderLimitSql = postgres
+		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT 'sandboxes', ?, ${sandboxSeqExpr}, 1, ?
+			WHERE (
+				SELECT COUNT(*) FROM compute_api_records
+				WHERE kind = 'sandboxes'
+					AND (compute_api_jsonb(data) ->> 'accountId') = ?
+					AND (compute_api_jsonb(data) ->> 'state') IN (${activeStateList})
+			) + ? <= ?
+			ON CONFLICT (kind, id) DO NOTHING`
+		: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT 'sandboxes', ?, ${sandboxSeqExpr}, 1, ?
+			WHERE (
+				SELECT COUNT(*) FROM compute_api_records
+				WHERE kind = 'sandboxes'
+					AND json_extract(data, '$.accountId') = ?
+					AND json_extract(data, '$.state') IN (${activeStateList})
+			) + ? <= ?
+			ON CONFLICT (kind, id) DO NOTHING`;
+	const insertSandboxFollowSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT 'sandboxes', ?, ${sandboxSeqExpr}, 1, ?
+		WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?)
+		ON CONFLICT (kind, id) DO NOTHING`;
 	const listRecentGithubRunnerJobsSql = postgres
 		? `SELECT data FROM compute_api_records
 			WHERE kind = 'githubRunnerJobs' AND (compute_api_jsonb(data) ->> 'integrationId') = ?
@@ -1575,7 +1666,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		events,
 		eventOutbox,
 		eventWrites: sqlEventWrites(driver),
-		idempotency: sqlCollection(driver, "idempotency"),
+		idempotency,
 		deviceLogins,
 		environments: sqlCollection(driver, "environments"),
 		egress,
@@ -2149,6 +2240,107 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			} catch (error) {
 				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await deviceLogins.list({ state: "pending" })).filter((login) => login.expiresAt > at).length;
+			}
+		},
+		sandboxSamples,
+		async listHostSandboxesForUsage(hostId) {
+			try {
+				const rows = await driver.query(listHostSandboxesForUsageSql, [hostId]);
+				return rows.map((row): HostSandboxUsageInfo => {
+					const raw = row.oom_kills;
+					let oomKills: StoredSandbox["oomKills"];
+					if (typeof raw === "string") {
+						try {
+							oomKills = JSON.parse(raw) as StoredSandbox["oomKills"];
+						} catch {
+							oomKills = undefined;
+						}
+					}
+					return { id: String(row.id), ...(oomKills === undefined ? {} : { oomKills }) };
+				});
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
+				return (await sandboxes.list({ hostId }, { state: PLACED_SANDBOX_STATES }))
+					.filter((sandbox) => sandbox.state !== "deleted" && sandbox.state !== "deleting")
+					.map((sandbox) => ({
+						id: sandbox.id,
+						...(sandbox.oomKills === undefined ? {} : { oomKills: sandbox.oomKills }),
+					}));
+			}
+		},
+		async countActiveSandboxes(accountId) {
+			try {
+				const [row] = await driver.query(countActiveSandboxesSql, [accountId]);
+				return row === undefined ? 0 : sqlNumber(row.count);
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
+				const active = new Set<string>(ACTIVE_SANDBOX_STATES);
+				return (await sandboxes.list({ accountId }, { state: ACTIVE_SANDBOX_STATES })).filter((s) =>
+					active.has(s.state),
+				).length;
+			}
+		},
+		async insertSandboxesWithinLimit(records, accountId, limit) {
+			if (records.length === 0) return true;
+			if (limit === undefined) {
+				for (const record of records) await sandboxes.put(record);
+				return true;
+			}
+			const first = records[0];
+			if (first === undefined) return true;
+			// On SQLite (single writer), a single-sandbox insert checks the index count and inserts in one statement.
+			if (!postgres && records.length === 1) {
+				const rows = await driver.query(`${insertSandboxIfUnderLimitSql} RETURNING id`, [
+					first.id,
+					JSON.stringify(first),
+					accountId,
+					1,
+					limit,
+				]);
+				return rows.length > 0;
+			}
+			// On Postgres, lock per account for the transaction so concurrent creates cannot both pass the count check.
+			const statements: { sql: string; params: SqlValue[] }[] = [
+				...(postgres ? [{ sql: "SELECT pg_advisory_xact_lock(731610201, hashtext(?))", params: [accountId] }] : []),
+				{
+					sql: insertSandboxIfUnderLimitSql,
+					params: [first.id, JSON.stringify(first), accountId, records.length, limit],
+				},
+				...records.slice(1).map((record) => ({
+					sql: insertSandboxFollowSql,
+					params: [record.id, JSON.stringify(record), first.id],
+				})),
+			];
+			await driver.batch(statements);
+			const [row] = await driver.query("SELECT id FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?", [
+				first.id,
+			]);
+			return row !== undefined;
+		},
+		async listMicrovmsMissingPorts() {
+			try {
+				const rows = await driver.query(listMicrovmsMissingPortsSql);
+				return rows.map((row) => String(row.id));
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
+				return (await sandboxes.list({ type: "microvm" }, { state: UNDELETED_SANDBOX_STATES }))
+					.filter((sandbox) => !sandbox.capabilities.ports)
+					.map((sandbox) => sandbox.id);
+			}
+		},
+		async pruneIdempotency(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneIdempotencySql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
+				const expired = (await idempotency.list()).filter((entry) => entry.createdAt < before).slice(0, batch);
+				let removed = 0;
+				for (const entry of expired) {
+					if (await idempotency.delete(entry.id)) removed++;
+				}
+				return removed;
 			}
 		},
 	};

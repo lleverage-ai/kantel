@@ -138,4 +138,49 @@ describe("the exporter", () => {
 		expect(ok).toEqual({ ok: true, status: 200 });
 		expect(accepting.sent[0]?.url).toBe("https://otel.example/v1/metrics");
 	});
+
+	it("skips metrics collection when no account enables the metrics signal, and scopes collection to accounts that do", async () => {
+		const store = createMemoryStore();
+		const calls: (readonly string[])[] = [];
+		const { fakeFetch, sent } = fakeCollector(200);
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: fakeFetch,
+			collect: async (accountIds) => {
+				calls.push([...(accountIds ?? [])]);
+				return [];
+			},
+		});
+
+		// No targets at all: collect is not called.
+		await exporter.flush();
+		expect(calls).toEqual([]);
+
+		// Logs-only target: collect is still not called.
+		await store.telemetry.put({
+			id: "acc_logs",
+			accountId: "acc_logs",
+			endpoint: "https://otel.example",
+			headerNames: [],
+			headers: {},
+			signals: ["logs"],
+			updatedAt: 0,
+		});
+		await exporter.flush();
+		expect(calls).toEqual([]);
+
+		// Metrics target added: collect is called with only that account ID.
+		await store.telemetry.put({
+			id: "acc_metrics",
+			accountId: "acc_metrics",
+			endpoint: "https://otel.example",
+			headerNames: [],
+			headers: {},
+			signals: ["metrics"],
+			updatedAt: 0,
+		});
+		await exporter.flush();
+		expect(calls).toEqual([["acc_metrics"]]);
+		expect(sent).toHaveLength(0);
+	});
 });

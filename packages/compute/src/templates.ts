@@ -407,9 +407,13 @@ export interface TemplateService {
 	): Promise<TemplateStart>;
 	/**
 	 * Reconciles every template's cache: what the sweep runs, which notices hosts' runtimes changing, and tries again the
-	 * template snapshot deletions still `deleting`. A call while a pass is under way joins it.
+	 * template snapshot deletions still `deleting`. Skips store reads when nothing it depends on changed since the last
+	 * clean pass, until the slow safety pass (`TEMPLATE_RECONCILE_SAFETY_MS`) falls due. A call while a pass is under way
+	 * joins it.
 	 */
 	reconcileAll(): Promise<void>;
+	/** Notes that something template reconciliation depends on (hosts, pools, holdings, templates) changed. */
+	markDirty(): void;
 	/**
 	 * Retires every template of an account being deleted: their records, versions and cache entries (their bytes through
 	 * `deleteTemplateSnapshot`, never a user snapshot's). Whether templates are on or not, so none are left behind.
@@ -417,6 +421,33 @@ export interface TemplateService {
 	retireAccount(accountId: string): Promise<void>;
 	/** Makes `digest` a base channel's current one, and rebuilds the templates following it. */
 	publishTemplateBase(input: computeSchema.PublishTemplateBaseBody): Promise<computeSchema.TemplateBaseChannel>;
+}
+
+/** How long a settled template cache may skip full store sweeps before a safety pass runs again (multi-gateway changes). */
+export const TEMPLATE_RECONCILE_SAFETY_MS = 5 * 60_000;
+
+/** Compact fingerprint of the fleet state `reconcileAll` depends on, built from in-memory capabilities and runtimes. */
+function fleetSignature(all: Fleet): string {
+	const runtimes = [...all.runtimes]
+		.map((r) => [r.hostId, r.kernel, r.firecracker, r.customImages === true])
+		.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+	const hosts = [...all.hosts]
+		.map((h) => [
+			h.id,
+			h.connected !== false,
+			h.accountId ?? "",
+			h.poolId ?? "",
+			h.drainedAt ?? 0,
+			h.capacity.vcpus,
+			h.capacity.memoryMb,
+			h.capacity.diskGb,
+			h.disk?.minGb ?? 0,
+			h.disk?.maxGb ?? 0,
+			h.features ?? [],
+			h.sizes ?? [],
+		])
+		.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+	return JSON.stringify({ runtimes, hosts, sizes: all.sizes });
 }
 
 /** The templates, their versions, their snapshot cache and the base channels, over the store and the backend. */
@@ -427,6 +458,16 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 		backend.templateRuntimes !== undefined &&
 		backend.buildTemplate !== undefined &&
 		backend.deleteTemplateSnapshot !== undefined;
+	let dirty = true;
+	let dirtyVersion = 0;
+	let hasPending = false;
+	let hasTemplates = true;
+	let lastCleanAt = Number.NEGATIVE_INFINITY;
+	let lastFleetSig: string | undefined;
+	const markDirty = (): void => {
+		dirty = true;
+		dirtyVersion += 1;
+	};
 
 	const requireTemplates = () => {
 		if (!options.enabled) throw new KantelError("not_supported", TEMPLATES_OFF);
@@ -678,16 +719,24 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 	 * Tries again to delete the bytes of every entry still `deleting` (`cleanUp`), of any template, gone or not; and
 	 * deletes the copies of entries gone or `discarded` (a copy that finished after its entry was thrown away).
 	 */
-	async function retryDeletions(): Promise<void> {
-		for (const entry of await store.templateSnapshots.list({ state: "deleting" })) await cleanUp(entry);
+	async function retryDeletions(): Promise<boolean> {
+		let pending = false;
+		for (const entry of await store.templateSnapshots.list({ state: "deleting" })) {
+			await cleanUp(entry);
+			if ((await store.templateSnapshots.get(entry.id)) !== undefined) pending = true;
+		}
 		// Each template snapshot with a copy looked up once, however many hosts hold it.
 		const copied = new Set(
 			(await store.diskHolders.list()).filter((holder) => holder.kind === "template").map((holder) => holder.objectId),
 		);
 		for (const snapshotId of copied) {
 			const entry = await store.templateSnapshots.get(snapshotId);
-			if (entry === undefined || entry.state === "discarded") await deleteCopies(snapshotId, undefined);
+			if (entry === undefined || entry.state === "discarded") {
+				pending = true;
+				await deleteCopies(snapshotId, undefined);
+			}
 		}
+		return pending;
 	}
 
 	/** A template that is there to callers: not retired (`retiredAt`), its retirement finished or not. */
@@ -791,6 +840,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			}
 		} finally {
 			building.delete(entry.id);
+			markDirty();
 		}
 		// The entries it replaces go now it is ready.
 		await reconcile(template.id);
@@ -901,6 +951,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 						);
 					} finally {
 						copying.delete(key);
+						markDirty();
 					}
 				})(),
 			);
@@ -1101,7 +1152,37 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			if (replaced) await discard(entry);
 		}
 		// Each ready entry wanted now, on the other hosts of its pool and runtime.
-		for (const entry of replacements) await spread(template, entry, eligible, hosts.hosts, shape, custom);
+		let pendingSpread = false;
+		for (const entry of replacements) {
+			await spread(template, entry, eligible, hosts.hosts, shape, custom);
+			if (options.takesCopies !== undefined && entry.key.poolId !== undefined && entry.hostId !== undefined) {
+				const copies = await copiesOf(entry.id);
+				const holding = new Set([entry.hostId, ...copies.map((holder) => holder.hostId)]);
+				const needsMore = eligible.some((runtime) => {
+					if (holding.has(runtime.hostId) || runtime.poolId !== entry.key.poolId) return false;
+					if (runtime.kernel !== entry.key.kernel || runtime.firecracker !== entry.key.firecracker) return false;
+					const host = hosts.hosts.find((each) => each.id === runtime.hostId);
+					if (host?.features?.includes(TEMPLATE_SYNC_FEATURE) !== true || !options.takesCopies?.(runtime.hostId)) {
+						return false;
+					}
+					if (custom !== undefined && host.features?.includes(TEMPLATE_IMAGE_COPIES_FEATURE) !== true) return false;
+					return true;
+				});
+				if (needsMore) pendingSpread = true;
+			}
+		}
+		if (
+			pendingSpread ||
+			entries.some(
+				(entry) =>
+					entry.state === "queued" ||
+					entry.state === "building" ||
+					entry.state === "stale" ||
+					entry.state === "deleting",
+			)
+		) {
+			hasPending = true;
+		}
 	}
 
 	/** Runs a template's work after whatever of it is under way on this gateway. */
@@ -1345,6 +1426,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 			break;
 		}
 		// Every template following the channel has a new key now: their rebuilds start in the background.
+		markDirty();
 		const all = await fleet();
 		for (const template of await store.templates.list()) {
 			const base = template.spec.base ?? DEFAULT_TEMPLATE_BASE;
@@ -1644,9 +1726,25 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 	function reconcileAll(): Promise<void> {
 		if (!supported) return Promise.resolve();
 		reconciling ??= (async () => {
+			const at = now();
+			const safetyDue = at - lastCleanAt >= TEMPLATE_RECONCILE_SAFETY_MS;
+			const mustRun = dirty || hasPending || building.size > 0 || copying.size > 0 || safetyDue;
+			if (!mustRun && !hasTemplates) return;
 			const all = await fleet();
-			for (const template of await store.templates.list()) await reconcile(template.id, all);
-			await retryDeletions();
+			const sig = fleetSignature(all);
+			if (!mustRun && sig === lastFleetSig) return;
+			const startedVersion = dirtyVersion;
+			hasPending = false;
+			const listed = await store.templates.list();
+			hasTemplates = listed.length > 0;
+			for (const template of listed) {
+				if (template.retiredAt !== undefined) hasPending = true;
+				await reconcile(template.id, all);
+			}
+			if (await retryDeletions()) hasPending = true;
+			lastFleetSig = sig;
+			if (dirtyVersion === startedVersion) dirty = false;
+			if (!dirty && !hasPending && building.size === 0 && copying.size === 0) lastCleanAt = now();
 		})().finally(() => {
 			reconciling = undefined;
 		});
@@ -1715,6 +1813,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 				if (!(await naming(body.name, () => store.templateWrites.insert(template, version)))) {
 					throw new KantelError("conflict", "A template with that ID exists");
 				}
+				markDirty();
 				await reconcile(id);
 				return templateView(template);
 			});
@@ -1761,12 +1860,16 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 				}),
 			);
 			if (changed === undefined) throw new KantelError("not_found", "No such template");
-			if (versioned) await reconcile(changed.id);
+			if (versioned) {
+				markDirty();
+				await reconcile(changed.id);
+			}
 			return templateView(changed);
 		},
 
 		deleteTemplate: async (principal, { params }) => {
 			const template = await templateFor(principal, params.templateId, "account:admin");
+			markDirty();
 			await retire(template);
 			return undefined;
 		},
@@ -1804,6 +1907,7 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 					// One of the new epoch's (or a later one's), claimed meanwhile by another reconcile, is the rebuild's own.
 					if (cacheEpochOf(entry.id) < bumped.cacheEpoch) await setAside(entry);
 				}
+				markDirty();
 				await reconcile(template.id);
 				return templateView(bumped);
 			});
@@ -1828,7 +1932,9 @@ export function createTemplateService(options: TemplateServiceOptions): Template
 		templateIn,
 		startFor,
 		reconcileAll,
+		markDirty,
 		async retireAccount(accountId) {
+			markDirty();
 			for (const template of await store.templates.list({ accountId })) await retire(template);
 			// And every cache entry of the account's still being removed, its template gone or not and templates on or not:
 			// an account deletion calls this on each of its passes, so each is a fresh try at their bytes (`cleanUp`).

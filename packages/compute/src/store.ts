@@ -104,6 +104,45 @@ export const SWEEP_SANDBOX_STATES = [
 	"running",
 ] as const satisfies readonly computeSchema.SandboxState[];
 
+/** The states a host's sandbox is in while it still counts as the host's (`listHostSandboxesForUsage`). */
+export const PLACED_SANDBOX_STATES = [
+	"starting",
+	"running",
+	"stopping",
+	"stopped",
+	"paused",
+	"moving",
+	"error",
+] as const satisfies readonly computeSchema.SandboxState[];
+
+/** The states a sandbox counts against an account's concurrent sandboxes limit (`countActiveSandboxes`). */
+export const ACTIVE_SANDBOX_STATES = [
+	"starting",
+	"running",
+	"stopping",
+] as const satisfies readonly computeSchema.SandboxState[];
+
+/** Compact per-sandbox summary kept on `StoredSandbox` so list/get views render sparklines without loading full samples. */
+export interface StoredSampleSummary {
+	readonly cpuWeighted: number;
+	readonly weightMs: number;
+	readonly recent: readonly { readonly at: number; readonly cpu: number; readonly memoryMb: number }[];
+	readonly lastAt: number;
+}
+
+/** A sandbox's full kept metric samples, stored in its own record (`kind = 'sandboxSamples'`, keyed by sandbox ID). */
+export interface StoredSandboxSamples {
+	readonly id: string;
+	readonly accountId: string;
+	readonly samples: readonly StoredSample[];
+}
+
+/** Lightweight projection of a host's placed sandbox for 5 s usage tick ingestion (`listHostSandboxesForUsage`). */
+export interface HostSandboxUsageInfo {
+	readonly id: string;
+	readonly oomKills?: StoredSandbox["oomKills"];
+}
+
 /**
  * The small fields of a sandbox the sweep inspects before deciding whether to act on it: SQL stores project these from
  * a covering partial index without reading or parsing the full record (which carries a day of metric samples).
@@ -570,8 +609,14 @@ export type StoredSandbox = Omit<
 	 */
 	readonly hostPin?: string;
 	readonly runs: readonly RunPeriod[];
-	/** The newest readings: a day of 5-minute means (`MAX_SAMPLES`), and hourly ones before it (`HOURLY_SAMPLES`). */
+	/**
+	 * Legacy inline samples kept as `[]` on newly written records (samples live in `store.sandboxSamples` so small
+	 * sandbox mutations and list reads never read or rewrite a day of metric history). Older gateways during a rolling
+	 * upgrade may still append here; newer gateways merge them on read and clear them on the next rollup write.
+	 */
 	readonly samples: readonly StoredSample[];
+	/** Compact summary of `sandboxSamples` so `sandboxView` renders sparklines and `cpuSeconds` without loading them. */
+	readonly sampleSummary?: StoredSampleSummary;
 	/**
 	 * The highest readings it has had since it was made, kept with each 5-minute mean (`keepRollup`) and so after its
 	 * samples are folded or it is deleted: memory in bytes and when, CPU 0 to 1. Absent: no mean kept since peaks were.
@@ -1641,6 +1686,34 @@ export interface ComputeStore {
 	 * without loading device login records into memory.
 	 */
 	countPendingDeviceLogins(at: number): Promise<number>;
+	/** Each sandbox's full kept metric samples (`StoredSandboxSamples`), keyed by sandbox ID. */
+	readonly sandboxSamples: Collection<StoredSandboxSamples>;
+	/**
+	 * Projects `(id, oomKills)` for every sandbox placed on `hostId` in `PLACED_SANDBOX_STATES`, without reading or
+	 * parsing full sandbox records.
+	 */
+	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
+	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
+	countActiveSandboxes(accountId: string): Promise<number>;
+	/**
+	 * Atomically inserts `sandboxes` for `accountId` only while its active count plus `sandboxes.length` is at most
+	 * `limit` (unbounded when `limit` is undefined). Answers true if inserted, false if the limit would be exceeded.
+	 */
+	insertSandboxesWithinLimit(
+		sandboxes: readonly StoredSandbox[],
+		accountId: string,
+		limit: number | undefined,
+	): Promise<boolean>;
+	/**
+	 * IDs of undeleted microVMs whose `capabilities.ports` is not yet true, answered from a sparse partial index
+	 * (zero rows in steady state) so cold-start `grantPorts` never loads full sandbox records.
+	 */
+	listMicrovmsMissingPorts(): Promise<readonly string[]>;
+	/**
+	 * Deletes up to `limit` expired idempotency records (`createdAt < before`) directly in the database without loading
+	 * them into memory; answers how many rows were removed.
+	 */
+	pruneIdempotency(before: number, limit: number): Promise<number>;
 }
 
 /**
@@ -2250,6 +2323,7 @@ export function createMemoryStore(): ComputeStore {
 	const fileUrls = memoryTable<StoredFileUrl>();
 	const usageClaims = memoryTable<StoredUsageClaim>();
 	const githubRunnerJobs = memoryTable<StoredGithubRunnerJob>();
+	const sandboxSamples = memoryTable<StoredSandboxSamples>();
 	// Read and written with no await between, so nothing else runs in the middle.
 	const active = (userId: string) => {
 		const user = users.records.get(userId);
@@ -2548,6 +2622,56 @@ export function createMemoryStore(): ComputeStore {
 				if (login.state === "pending" && login.expiresAt > at) count++;
 			}
 			return count;
+		},
+		sandboxSamples: sandboxSamples.collection,
+		async listHostSandboxesForUsage(hostId) {
+			const placed = new Set<string>(PLACED_SANDBOX_STATES);
+			return sandboxes
+				.entries()
+				.filter(({ record }) => record.hostId === hostId && placed.has(record.state))
+				.map(({ record }) => ({
+					id: record.id,
+					...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
+				}));
+		},
+		async countActiveSandboxes(accountId) {
+			const active = new Set<string>(ACTIVE_SANDBOX_STATES);
+			let count = 0;
+			for (const sandbox of sandboxes.records.values()) {
+				if (sandbox.accountId === accountId && active.has(sandbox.state)) count++;
+			}
+			return count;
+		},
+		async insertSandboxesWithinLimit(records, accountId, limit) {
+			if (records.length === 0) return true;
+			if (limit !== undefined) {
+				const active = new Set<string>(ACTIVE_SANDBOX_STATES);
+				let count = 0;
+				for (const sandbox of sandboxes.records.values()) {
+					if (sandbox.accountId === accountId && active.has(sandbox.state)) count++;
+				}
+				if (count + records.length > limit) return false;
+			}
+			for (const record of records) sandboxes.set(structuredClone(record));
+			return true;
+		},
+		async listMicrovmsMissingPorts() {
+			const missing: string[] = [];
+			for (const { record } of sandboxes.entries()) {
+				if (record.type === "microvm" && record.state !== "deleted" && !record.capabilities.ports) {
+					missing.push(record.id);
+				}
+			}
+			return missing;
+		},
+		async pruneIdempotency(before, limit) {
+			const batch = Math.max(1, limit);
+			let removed = 0;
+			for (const { record } of idempotency.entries()) {
+				if (removed >= batch) break;
+				if (record.createdAt < before && idempotency.remove(record.id)) removed++;
+			}
+			return removed;
 		},
 	};
 }

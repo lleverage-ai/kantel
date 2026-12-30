@@ -206,7 +206,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		secrets,
 		now,
 		outbound,
-		collect: async () => (service === undefined ? [] : service.sampleUsage()),
+		collect: async (accountIds) => (service === undefined ? [] : service.sampleUsage(accountIds)),
 	});
 	const created = createComputeService({
 		store,

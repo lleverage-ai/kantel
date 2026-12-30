@@ -20,10 +20,13 @@ import type {
 	StoredEgressEntry,
 	StoredEvent,
 	StoredFileUrl,
+	StoredSample,
 	StoredSandbox,
 	StoredSnapshot,
 } from "../src/store.ts";
-import { createStubBackend } from "../src/stub-backend.ts";
+import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
+import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
 
 interface ReadStats {
@@ -552,5 +555,224 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(await store.deleteAccountHistory("deliveries", "acc_a", 200)).toBe(1);
 		expect(singleDeletes).toBe(0);
 		expect((await store.deliveries.list()).map((d) => d.id)).toEqual(["dlv_other"]);
+	});
+
+	it("keeps usage ticks, sandbox creates, separated samples (with legacy merge) and steady-state template sweeps within SQLite budgets", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+
+		let statements = 0;
+		let writes = 0;
+		let rowsRead = 0;
+		let bytesRead = 0;
+		let bytesWritten = 0;
+		const observed: string[] = [];
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<Row[]> {
+				statements++;
+				observed.push(sql);
+				if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) {
+					writes++;
+					for (const p of params) if (typeof p === "string") bytesWritten += p.length;
+				}
+				const rows = await database.driver.query<Row>(sql, params);
+				rowsRead += rows.length;
+				for (const row of rows) {
+					for (const v of Object.values(row)) if (typeof v === "string") bytesRead += v.length;
+				}
+				return rows;
+			},
+			async batch(stmts) {
+				statements += stmts.length;
+				for (const s of stmts) {
+					observed.push(s.sql);
+					if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(s.sql)) {
+						writes++;
+						for (const p of s.params ?? []) if (typeof p === "string") bytesWritten += p.length;
+					}
+				}
+				return database.driver.batch(stmts);
+			},
+		};
+		const reset = () => {
+			statements = 0;
+			writes = 0;
+			rowsRead = 0;
+			bytesRead = 0;
+			bytesWritten = 0;
+			observed.splice(0);
+		};
+
+		const store = createSqlComputeStore(driver);
+		let clock = NOW;
+		const runtime = { hostId: STUB_HOST_ID, kernel: "6.1.102", firecracker: "1.10.1" };
+		const stub = createStubBackend({ now: () => clock });
+		const api: ComputeApi = createComputeApi({
+			backend: {
+				...stub,
+				usageReports: undefined,
+				templateRuntimes: async () => [{ ...runtime }],
+				buildTemplate: async (spec) => ({
+					hostId: spec.hostId,
+					ref: `tsn_ref_${spec.snapshotId}`,
+					sizeBytes: 1024,
+				}),
+				deleteTemplateSnapshot: async () => undefined,
+			},
+			store,
+			templates: true,
+			limits: { concurrentSandboxes: 23 },
+			now: () => clock,
+			authenticatePerson: async () => ({
+				userId: "usr_tom",
+				name: "Tom",
+				email: "tom@example.test",
+				superAdmin: true,
+			}),
+		});
+		cleanups.push(() => api.close());
+
+		const client = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+
+		// Create 20 microVMs and seed 288 5-minute samples (~45 KB each) into sandboxSamples.
+		const boxes: string[] = [];
+		const daySamples: StoredSample[] = Array.from({ length: 288 }, (_, i) => ({
+			at: NOW - (288 - i) * ROLLUP_MS,
+			cpu: 0.25,
+			memoryMb: 256,
+			cpuMax: 0.4,
+			memoryMbMax: 300,
+			diskMb: 1024,
+			io: 0.05,
+			readings: 60,
+		}));
+		for (let i = 0; i < 20; i++) {
+			const created = await client.createSandbox({ type: "microvm", wait: true });
+			boxes.push(created.id);
+			await store.sandboxSamples.put({ id: created.id, accountId: created.accountId, samples: daySamples });
+		}
+		const targetId = boxes[0]!;
+
+		// 1A: Quiet usage tick -> 0 SQL statements, 0 writes.
+		reset();
+		await api.service.recordUsage(STUB_HOST_ID, {
+			at: clock,
+			intervalMs: USAGE_INTERVAL_MS,
+			run: "run_1",
+			seq: 1,
+			host: { cpu: 0.1, memUsedBytes: 1e9, memTotalBytes: 8e9, diskUsedBytes: 1e9, diskTotalBytes: 8e9 },
+			sandboxes: [],
+		});
+		expect({ statements, writes, rowsRead }).toEqual({ statements: 0, writes: 0, rowsRead: 0 });
+
+		// 1A: Busy usage tick (10 sandboxes) -> 1 covering-index SELECT, 0 writes, tiny bytes read.
+		reset();
+		clock += USAGE_INTERVAL_MS;
+		await api.service.recordUsage(STUB_HOST_ID, {
+			at: clock,
+			intervalMs: USAGE_INTERVAL_MS,
+			run: "run_1",
+			seq: 2,
+			host: { cpu: 0.2, memUsedBytes: 2e9, memTotalBytes: 8e9, diskUsedBytes: 1e9, diskTotalBytes: 8e9 },
+			sandboxes: boxes.slice(0, 10).map((id) => ({
+				id,
+				kind: "microvm" as const,
+				cpu: 0.2,
+				memUsedBytes: 256 * 1024 * 1024,
+				memLimitBytes: 512 * 1024 * 1024,
+			})),
+		});
+		expect(statements).toBe(1);
+		expect(writes).toBe(0);
+		expect(bytesRead).toBeLessThan(4_000);
+		expect(await store.usageClaims.list()).toHaveLength(0);
+
+		// 4: updateSandbox (label edit) and listSandboxes stay slim despite 288 stored samples per sandbox.
+		reset();
+		await client.updateSandbox(targetId, { labels: { env: "prod" } });
+		expect(bytesRead).toBeLessThan(12_000);
+		expect(bytesWritten).toBeLessThan(4_000);
+
+		reset();
+		const listed = await client.listSandboxes();
+		expect(listed.items).toHaveLength(20);
+		expect(bytesRead).toBeLessThan(60_000);
+
+		// 4: Rolling-upgrade merge: legacy samples inline on StoredSandbox merge cleanly with sandboxSamples.
+		const legacySample: StoredSample = {
+			at: NOW + ROLLUP_MS,
+			cpu: 0.75,
+			memoryMb: 400,
+			cpuMax: 0.9,
+			memoryMbMax: 450,
+			readings: 60,
+		};
+		await store.sandboxes.update(targetId, (current) => ({ ...current, samples: [legacySample] }));
+		clock = NOW + 2 * ROLLUP_MS;
+		const usage = await client.getSandboxUsage(targetId, {
+			since: NOW - 2 * ROLLUP_MS,
+			intervalSeconds: 300,
+		});
+		expect(usage.points.some((point) => Math.abs(point.cpu - 0.75) < 0.01)).toBe(true);
+
+		// 2: createSandbox reads bounded bytes (no full sandbox list) and enforces concurrentSandboxes atomically.
+		reset();
+		await client.createSandbox({ type: "microvm", wait: true });
+		expect(bytesRead).toBeLessThan(10_000);
+
+		// 21 active sandboxes, limit is 23 -> 5 racing creates admit exactly 2 and refuse 3.
+		const raced = await Promise.allSettled(
+			Array.from({ length: 5 }, () => client.createSandbox({ type: "microvm", wait: true })),
+		);
+		expect(raced.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+		expect(raced.filter((r) => r.status === "rejected")).toHaveLength(3);
+		expect(await store.countActiveSandboxes(listed.items[0]!.accountId)).toBe(23);
+
+		// 5: Steady-state template sweep reads 0 template rows, re-runs on runtime change and after safety interval.
+		await client.publishTemplateBase({
+			image: "kantel/sandbox",
+			channel: "stable",
+			digest: `sha256:${"a".repeat(64)}`,
+		});
+		for (let i = 0; i < 3; i++) {
+			await client.createTemplate({ name: `tpl-${i}`, spec: {} });
+		}
+		await api.service.idle();
+		await api.service.sweep();
+		await api.service.idle();
+
+		reset();
+		await api.service.sweep();
+		await api.service.idle();
+		expect(observed.filter((sql) => sql.includes("template")).length).toBe(0);
+		expect(statements).toBeLessThanOrEqual(8);
+
+		// Runtime change triggers reconcile on the very next sweep.
+		runtime.kernel = "6.1.120";
+		reset();
+		await api.service.sweep();
+		await api.service.idle();
+		expect(statements).toBeGreaterThan(8);
+
+		// Settled again -> skipped until TEMPLATE_RECONCILE_SAFETY_MS elapses.
+		await api.service.sweep();
+		await api.service.idle();
+		reset();
+		await api.service.sweep();
+		await api.service.idle();
+		expect(statements).toBeLessThanOrEqual(8);
+
+		clock += TEMPLATE_RECONCILE_SAFETY_MS + 1;
+		reset();
+		await api.service.sweep();
+		await api.service.idle();
+		expect(statements).toBeGreaterThan(8);
 	});
 });

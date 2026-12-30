@@ -193,6 +193,14 @@ import {
 } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
 import { createPoolService, defaultPoolOf, type PoolRunners, poolOwnerOf } from "./pools.ts";
+import {
+	applyRollupToSamples,
+	mergeSampleLists,
+	rollupToSample,
+	summarizeSamples,
+	viewMeanCpu,
+	viewSparklines,
+} from "./sandbox-samples.ts";
 import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
 import {
@@ -200,6 +208,7 @@ import {
 	type ComputeStore,
 	type DeletionJob,
 	diskHolderId,
+	type HostSandboxUsageInfo,
 	type MemberWritten,
 	type NewestCursor,
 	type OOMPending,
@@ -746,7 +755,7 @@ export interface ComputeService {
 	 * The running sandboxes' readings since the last call, for the metrics export: what their hosts reported
 	 * (`recordUsage`), and for a host that doesn't report, one read now by running a command in the sandbox.
 	 */
-	sampleUsage(): Promise<TelemetryUsageSample[]>;
+	sampleUsage(accountIds?: ReadonlySet<string>): Promise<TelemetryUsageSample[]>;
 	/**
 	 * Takes a host's usage tick (`HostUsageReport` in @kantel/hosts): its own readings and its sandboxes', kept in
 	 * memory for an hour as they came and as 5-minute means, a sandbox's in its record. Readings for a sandbox not on
@@ -1321,6 +1330,14 @@ const USAGE_FEATURE = "usage";
 export const IDEMPOTENCY_CLAIM_MS = 60_000;
 export const IDEMPOTENCY_RENEW_MS = 20_000;
 /**
+ * How long a completed (or lapsed) idempotency record is kept before expiring: 24 hours outlasts every client, SDK,
+ * CLI and webhook retry window while keeping the `idempotency` kind bounded.
+ */
+export const IDEMPOTENCY_TTL_MS = 24 * 3_600_000;
+const IDEMPOTENCY_PRUNE_BATCH = 100;
+const IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP = 5;
+const IDEMPOTENCY_PRUNE_PAUSE_MS = 25;
+/**
  * What a user is told when the deployment has no secrets key (`ComputeApiOptions.secretsKey`) and a persistent store:
  * nothing they can do about it, so no operator advice. The gateways log that (`secretsKeyMissing`), and the caller says
  * it up front (`Caller.protectedValues`).
@@ -1735,11 +1752,6 @@ const NOT_DELETED: readonly computeSchema.SandboxState[] = [
  */
 const LISTED_STATES = UNDELETED_SANDBOX_STATES;
 /**
- * The states a host's sandbox is in while it still counts as the host's (`sandboxRecordsOn`): every one but deleting,
- * and lost (its host was lost, and its placement fenced: `markLostHosts`).
- */
-const PLACED_STATES = LISTED_STATES.filter((state) => state !== "deleting" && state !== "lost");
-/**
  * The states a lost host's sandbox is moved to `lost` from (`markLostHosts`): a delete under way is left to it, and one
  * already lost stays as it is.
  */
@@ -1782,8 +1794,6 @@ export const RECREATED_STOP_REASON =
 	"It was made again on another host after its host was lost, and stopped again as it was before";
 /** The states a sandbox made again on another host is left running in; from any other, it is stopped again. */
 const RECREATED_RUNNING: readonly computeSchema.SandboxState[] = ["starting", "running", "moving"];
-/** The states a sandbox counts against an account's concurrent sandboxes in (`requireCapacity`). */
-const ACTIVE_STATES: readonly computeSchema.SandboxState[] = ["starting", "running", "stopping"];
 /** The states a revoked host's sandbox is moved to `error` from (`strandOn`): a delete under way is left to it. */
 const STRANDABLE: readonly computeSchema.SandboxState[] = ["starting", "running", "stopping", "stopped", "paused"];
 /**
@@ -2344,6 +2354,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		read: (sandboxId) => options.store.sandboxes.get(sandboxId),
 		...(options.liveRelay === undefined ? {} : { relay: options.liveRelay }),
 	});
+	const notifySandboxInserted = (record: StoredSandbox) => {
+		wakeForSandbox(record);
+		live.publish({ sandboxId: record.id, accountId: record.accountId, state: record.state, at: now() });
+		tellRunners(record, undefined);
+	};
 	const store: ComputeStore = {
 		...options.store,
 		sandboxes: watchSandboxes(
@@ -2353,6 +2368,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			(record, before) => tellRunners(record, before),
 			(record) => wakeForSandbox(record),
 		),
+		async insertSandboxesWithinLimit(records, accountId, limit) {
+			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit);
+			if (inserted) for (const record of records) notifySandboxInserted(record);
+			return inserted;
+		},
 	};
 	/**
 	 * The sandboxes `where` names but deleted ones, in one read that names the states it wants, so the store never reads
@@ -2434,6 +2454,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** This process, as the owner of the usage ticks it claims to export (`StoredUsageClaim.owner`). */
 	const usageOwner = crypto.randomUUID();
 	let claimsSweptAt = Number.NEGATIVE_INFINITY;
+	/** Last completed background prune of expired idempotency records (`sweepIdempotency`). */
+	let idempotencySweptAt = Number.NEGATIVE_INFINITY;
+	let pruningIdempotency = false;
 	/** Cursor and last completed full-pass time for background pruning of deleted sandboxes' egress rows. */
 	let egressPruneSeq = 0;
 	let egressPrunedAt = Number.NEGATIVE_INFINITY;
@@ -3794,6 +3817,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				);
 			}
 			await Promise.all(writes);
+			if (writes.length > 0) templates.markDirty();
 			const answer = [...byId.values()];
 			for (const host of capabilities.hosts) {
 				const record = byId.get(host.id);
@@ -3902,6 +3926,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 		if (refused !== undefined) throw new KantelError("conflict", refused);
 		if (moved === undefined) throw new KantelError("not_found", "No such host");
+		templates.markDirty();
 		await backend.updateHost?.(host.id, { poolId: into.id }).catch(() => undefined);
 		return moved;
 	}
@@ -4339,7 +4364,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * A sandbox's mean CPU over `[from, to)` (all it has kept, without): its kept means and the one under way, each
 	 * weighted by the time it covers, so an hourly mean counts for its hour and one outside the span not at all.
 	 */
-	const meanCpu = (sandbox: StoredSandbox, from = 0, to = now()) => spanMean(withPartial(sandbox), from, to).cpu;
+	const meanCpu = (sandbox: StoredSandbox, from = 0, to = now(), stored?: readonly StoredSample[]) =>
+		stored !== undefined
+			? spanMean(withPartial(sandbox, stored), from, to).cpu
+			: from === 0
+				? viewMeanCpu(sandbox, sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id), to)
+				: spanMean(withPartial(sandbox), from, to).cpu;
 
 	/** Its idle stop, and while it runs with one, its last use and when the stop comes if nothing uses it first. */
 	function idleView(sandbox: StoredSandbox): Pick<Sandbox, "idleStopMinutes" | "lastActiveAt" | "idleStopsAt"> {
@@ -6408,17 +6438,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					once: (principal, operation, input, work) => once(principal, operation, input, work),
 				});
 
+	const capacityError = () =>
+		placementError("exhausted", "account_limit", `The account may run ${limits.concurrentSandboxes} sandboxes at once`);
+
 	async function requireCapacity(accountId: string, adding: number): Promise<void> {
 		if (limits.concurrentSandboxes === undefined) return;
-		const active = (await store.sandboxes.list({ accountId }, { state: ACTIVE_STATES })).filter((sandbox) =>
-			ACTIVE_STATES.includes(sandbox.state),
-		).length;
-		if (active + adding > limits.concurrentSandboxes) {
-			throw placementError(
-				"exhausted",
-				"account_limit",
-				`The account may run ${limits.concurrentSandboxes} sandboxes at once`,
-			);
+		const active = await store.countActiveSandboxes(accountId);
+		if (active + adding > limits.concurrentSandboxes) throw capacityError();
+	}
+
+	async function insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void> {
+		if (limits.concurrentSandboxes === undefined) {
+			for (const sandbox of sandboxes) await store.sandboxes.put(sandbox);
+			return;
+		}
+		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limits.concurrentSandboxes))) {
+			throw capacityError();
 		}
 	}
 
@@ -7944,6 +7979,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** `ComputeService.reportHostConnection`: its sandboxes, published as they are, for a console to read again. */
 	async function reportHostConnection(hostId: string, connected: boolean): Promise<void> {
+		templates.markDirty();
 		// Never its deleted sandboxes, which it isn't told of anyway: every host connects again at once after the stack
 		// object restarts, and a runner pool's host has thousands.
 		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LISTED_STATES })) {
@@ -9438,6 +9474,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 		if (revoked) throw new KantelError("conflict", "The host is revoked");
 		if (updated === undefined) throw new KantelError("not_found", "No such host");
+		templates.markDirty();
 		if (body.draining === false || body.labels !== undefined) await tellRunnersOfHost(host.id);
 		return hostView(updated);
 	}
@@ -9515,6 +9552,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// Bounded SQL batches without loading command stdout/stderr JSON into memory.
 		}
 		await store.egressWrites.deleteForSandbox(sandbox.id);
+		await store.sandboxSamples.delete(sandbox.id);
 		await store.sandboxes.delete(sandbox.id);
 	}
 
@@ -10219,6 +10257,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("unavailable", HOST_NOT_REVOCABLE);
 		}
 		const revoked = await store.hosts.update(host.id, (current) => ({ ...current, state: "revoked" }));
+		templates.markDirty();
 		await strandOn(host.id);
 		// Its copies of saved snapshots no longer count: each is made again on another host from the one left.
 		keepGoing(keepEverySnapshotsCopies());
@@ -10284,13 +10323,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * gateway stalled or died), for good (`CLAIM_LAPSED`). A lapsed claim is never taken over, because its holder may yet
 	 * go on and do the work too: whether it took effect is the caller's to check, under a new key.
 	 */
+	/** Whether an idempotency record is past its TTL and not a live, unlapsed in-flight claim. */
+	const idempotencyExpired = (record: StoredIdempotency, at: number): boolean =>
+		record.createdAt + IDEMPOTENCY_TTL_MS <= at && (record.body !== undefined || (record.claimExpiresAt ?? 0) <= at);
+
 	async function claimKey(id: string, claim: string, fingerprint: string): Promise<StoredIdempotency | true> {
-		const claimed = { id, createdAt: now(), fingerprint, claim, claimExpiresAt: now() + IDEMPOTENCY_CLAIM_MS };
-		// Twice at most: the claim may be released (its call failed) between the insert and the read.
-		for (let attempt = 0; attempt < 2; attempt++) {
+		const at = now();
+		const claimed = { id, createdAt: at, fingerprint, claim, claimExpiresAt: at + IDEMPOTENCY_CLAIM_MS };
+		// Thrice at most: a claim may be released or an expired record pruned between the insert and the read.
+		for (let attempt = 0; attempt < 3; attempt++) {
 			if (await store.idempotency.insert(claimed)) return true;
 			const found = await store.idempotency.get(id);
 			if (found === undefined) continue;
+			if (idempotencyExpired(found, now())) {
+				await store.idempotency.deleteIf(
+					id,
+					(current) =>
+						current.createdAt === found.createdAt &&
+						current.claim === found.claim &&
+						current.body === found.body &&
+						idempotencyExpired(current, now()),
+				);
+				continue;
+			}
 			if (!sameRequest(found, fingerprint)) throw keyReused();
 			if (found.body !== undefined) return found;
 			if ((found.claimExpiresAt ?? 0) <= now())
@@ -10423,30 +10478,60 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function keepRollup(sandboxId: string, rollup: Rollup): Promise<void> {
 		if (!rollup.local) return;
+		const sandbox = await store.sandboxes.get(sandboxId);
+		if (sandbox === undefined) return;
+		let writtenSamples: readonly StoredSample[] | undefined;
+		if (sandbox.state !== "deleted") {
+			// Full sample history lives in `sandboxSamples` so sandbox metadata stays ~1 KiB. Any legacy inline samples
+			// (from before upgrade or written by an older gateway during a rolling upgrade) merge in before applying `rollup`.
+			const applyTo = (existing: readonly StoredSample[]) => {
+				const combined = mergeSampleLists(existing, sandbox.samples);
+				const applied = applyRollupToSamples(combined, rollup, keptSamples);
+				if (!applied.changed && combined === existing) return undefined;
+				return applied.samples;
+			};
+			for (let attempt = 0; attempt < 2; attempt += 1) {
+				const existing = await store.sandboxSamples.get(sandboxId);
+				if (existing === undefined) {
+					const nextSamples = applyTo([]);
+					if (nextSamples === undefined) break;
+					const created = { id: sandboxId, accountId: sandbox.accountId, samples: nextSamples };
+					if (await store.sandboxSamples.insert(created)) {
+						writtenSamples = nextSamples;
+						break;
+					}
+					continue;
+				}
+				const updated = await store.sandboxSamples.update(
+					sandboxId,
+					(current) => {
+						const nextSamples = applyTo(current.samples);
+						return nextSamples === undefined ? undefined : { ...current, samples: nextSamples };
+					},
+					existing,
+				);
+				if (updated !== undefined) writtenSamples = updated.samples;
+				break;
+			}
+		}
+		const summary = writtenSamples === undefined ? undefined : summarizeSamples(writtenSamples);
 		await patchSandbox(sandboxId, (latest) => {
 			const peak = peakWith(latest.peak, rollup);
-			const peaked = peak === latest.peak ? undefined : { ...latest, peak };
+			const peakChanged = peak !== latest.peak;
 			// A deleted sandbox keeps no more means, but its last 5 minutes (closed once it stopped reporting) may hold its peak.
-			if (latest.state === "deleted") return peaked;
-			const sample = sampleOf(rollup);
-			const index = latest.samples.findIndex((each) => each.at >= rollup.at);
-			if (index === -1) return { ...latest, peak, samples: keptSamples([...latest.samples, sample]) };
-			const there = latest.samples[index];
-			if (there?.at !== rollup.at) return peaked;
-			// The fuller mean is kept, but the highest readings of both: the other may have seen a peak this one didn't.
-			const fuller = (there.readings ?? Number.POSITIVE_INFINITY) >= rollup.readings ? there : sample;
-			const merged = withHighest(fuller, there, sample);
-			if (merged === there) return peaked;
-			return { ...latest, peak, samples: latest.samples.map((each, at) => (at === index ? merged : each)) };
+			if (latest.state === "deleted") return peakChanged ? { ...latest, peak } : undefined;
+			const nextSummary = summary ?? latest.sampleSummary;
+			const summaryChanged =
+				summary !== undefined && JSON.stringify(nextSummary) !== JSON.stringify(latest.sampleSummary);
+			const clearLegacy = latest.samples.length > 0 && writtenSamples !== undefined;
+			if (!peakChanged && !summaryChanged && !clearLegacy) return undefined;
+			return {
+				...latest,
+				peak,
+				...(nextSummary === undefined ? {} : { sampleSummary: nextSummary }),
+				...(clearLegacy ? { samples: [] } : {}),
+			};
 		});
-	}
-
-	/** `mean` with the higher of `a`'s and `b`'s highest CPU and memory (a mean stands for its own where it has none). */
-	function withHighest(mean: StoredSample, a: StoredSample, b: StoredSample): StoredSample {
-		const cpuMax = Math.max(a.cpuMax ?? a.cpu, b.cpuMax ?? b.cpu);
-		const memoryMbMax = Math.max(a.memoryMbMax ?? a.memoryMb, b.memoryMbMax ?? b.memoryMb);
-		if (mean.cpuMax === cpuMax && mean.memoryMbMax === memoryMbMax) return mean;
-		return { ...mean, cpuMax, memoryMbMax };
 	}
 
 	/**
@@ -10476,7 +10561,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// A host's backlog is minutes long: an hour without a tick, none of what it would send again is still to come.
 		for (const hostId of takenSeq.keys()) if (!tickArrivedAt.has(hostId)) takenSeq.delete(hostId);
 		for (const hostId of heldUsage.keys()) if (!tickArrivedAt.has(hostId)) heldUsage.delete(hostId);
-		sweepUsageClaims();
 	}
 
 	/**
@@ -10495,7 +10579,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			readonly known?: ReadonlySet<string>;
 			readonly settle?: boolean;
 			readonly shared?: boolean;
-			readonly exports?: () => Promise<boolean>;
 		} = {},
 	): Promise<void> {
 		const meta = { intervalMs: report.intervalMs };
@@ -10505,13 +10588,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const at = report.at - received > MAX_CLOCK_SKEW_MS ? received : report.at;
 		// Whether the host is reporting goes by when its ticks arrive, not by its clock.
 		tickArrivedAt.set(hostId, received);
-		// A host reports only its own sandboxes: one statement for all of them, not one per sandbox. Read before any
-		// reading goes in, so a tick it fails for has none in.
-		// Their records too, as read for this, for their OOM counts (`takeOOMKills`): no read of its own each tick.
+		// A host reports only its own sandboxes: one covering-index read for `(id, oomKills)`, never full sandbox JSON.
+		// Read before any reading goes in, so a tick it fails for has none in.
 		const records =
 			report.sandboxes.length === 0 || how.known !== undefined ? undefined : await sandboxRecordsOn(hostId);
 		const held = report.sandboxes.length === 0 ? new Set<string>() : (how.known ?? new Set(records?.keys()));
-		const shared = how.exports === undefined ? how.shared === true : !(await how.exports());
+		const shared = how.shared === true;
+		// Numbered ticks from this host carry claim metadata for export-time deduplication (`sampleUsage`), avoiding a
+		// `usageClaims` write on every 5 s tick while staying exact across two gateways, crashes and rolling upgrades.
+		const tickClaim =
+			!shared && report.seq !== undefined && report.run !== undefined
+				? {
+						id: usageClaimId(hostId, report.run, report.seq),
+						hostId,
+						keepUntil: received + Math.max(HOUR_MS, 2 * MAX_HELD_USAGE * report.intervalMs),
+					}
+				: undefined;
 		hostSeries.add(
 			hostId,
 			{
@@ -10544,6 +10636,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...(reading.ioPressure === undefined ? {} : { ioPressure: reading.ioPressure }),
 						...guestMemoryOf(reading),
 						...(shared ? { shared: true } : {}),
+						...(tickClaim === undefined ? {} : { claim: tickClaim }),
 					},
 					{
 						...meta,
@@ -10712,18 +10805,50 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * is its own: made now, or by this process before (a claim written whose answer was lost, tried again). A claim of
 	 * another's means that replica took the tick and exports it.
 	 */
-	async function claimUsage(hostId: string, report: NumberedUsage): Promise<boolean> {
-		const id = usageClaimId(hostId, report.run, report.seq);
-		// While the host could still send it again: its backlog is MAX_HELD_USAGE ticks; twice that, and an hour at least.
-		const keepUntil = now() + Math.max(HOUR_MS, 2 * MAX_HELD_USAGE * report.intervalMs);
-		const claim: StoredUsageClaim = { id, hostId, owner: usageOwner, keepUntil };
+	async function claimUsageTick(tick: {
+		readonly id: string;
+		readonly hostId: string;
+		readonly keepUntil: number;
+	}): Promise<boolean> {
+		const claim: StoredUsageClaim = { id: tick.id, hostId: tick.hostId, owner: usageOwner, keepUntil: tick.keepUntil };
 		for (let attempt = 0; attempt < 2; attempt += 1) {
 			if (await store.usageClaims.insert(claim)) return true;
-			const current = await store.usageClaims.get(id);
+			const current = await store.usageClaims.get(tick.id);
 			// None any more (removed between the two, long past): claim it afresh.
 			if (current !== undefined) return current.owner === usageOwner;
 		}
 		return false;
+	}
+
+	/**
+	 * Prunes expired idempotency records (`createdAt < now - IDEMPOTENCY_TTL_MS`) in small indexed batches in the
+	 * background, at most once an hour when caught up.
+	 */
+	function sweepIdempotency(): void {
+		if (pruningIdempotency) return;
+		if (now() - idempotencySweptAt < HOUR_MS) return;
+		pruningIdempotency = true;
+		keepGoing(
+			(async () => {
+				try {
+					const before = now() - IDEMPOTENCY_TTL_MS;
+					for (let step = 0; step < IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP && !closing; step += 1) {
+						const removed = await store.pruneIdempotency(before, IDEMPOTENCY_PRUNE_BATCH);
+						if (removed < IDEMPOTENCY_PRUNE_BATCH) {
+							idempotencySweptAt = now();
+							return;
+						}
+						if (step + 1 < IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP) {
+							await pauseUnlessClosed(IDEMPOTENCY_PRUNE_PAUSE_MS);
+						}
+					}
+				} catch {
+					// Retried on the next sweep.
+				} finally {
+					pruningIdempotency = false;
+				}
+			})(),
+		);
 	}
 
 	/**
@@ -10783,11 +10908,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 */
 	async function takeNumbered(hostId: string, entry: HeldUsage): Promise<void> {
 		if (takenAlready(hostId, entry.report)) return;
-		const exports = async () => {
-			entry.exported ??= await claimUsage(hostId, entry.report);
-			return entry.exported;
-		};
-		await ingest(hostId, entry.report, entry.shared ? { shared: true } : { exports });
+		await ingest(hostId, entry.report, { shared: entry.shared });
 		noteTaken(hostId, entry.report);
 	}
 
@@ -10901,24 +11022,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * The sandboxes placed on a host and not deleted, by ID: read every tick, so only in the states wanted, never the
-	 * host's deleted sandboxes, of which a GitHub runner pool's host has thousands.
+	 * The sandboxes placed on a host and not deleted, by ID: projected `(id, oomKills)` via covering index on SQLite,
+	 * never loading full sandbox JSON or deleted history.
 	 */
-	async function sandboxRecordsOn(hostId: string): Promise<ReadonlyMap<string, StoredSandbox>> {
-		return new Map(
-			(await store.sandboxes.list({ hostId }, { state: PLACED_STATES }))
-				.filter((sandbox) => sandbox.state !== "deleted" && sandbox.state !== "deleting")
-				.map((sandbox) => [sandbox.id, sandbox]),
-		);
+	async function sandboxRecordsOn(hostId: string): Promise<ReadonlyMap<string, HostSandboxUsageInfo>> {
+		return new Map((await store.listHostSandboxesForUsage(hostId)).map((sandbox) => [sandbox.id, sandbox]));
 	}
 
 	/** The sandboxes placed on a host and not deleted, read as `sandboxRecordsOn` reads them. */
 	async function sandboxesOn(hostId: string): Promise<ReadonlySet<string>> {
-		return new Set(
-			(await store.sandboxes.list({ hostId }, { state: PLACED_STATES }))
-				.filter((sandbox) => sandbox.state !== "deleted" && sandbox.state !== "deleting")
-				.map((sandbox) => sandbox.id),
-		);
+		return new Set((await store.listHostSandboxesForUsage(hostId)).map((sandbox) => sandbox.id));
 	}
 
 	/** Whether a sandbox's host sends its readings: then none is read by running a command in the sandbox. */
@@ -10980,25 +11093,23 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * A sandbox's sparklines: its kept 5-minute means and the one under way, the newest `SPARKLINE_POINTS`.
 	 */
 	function sparklines(sandbox: StoredSandbox): { recentCpu: number[]; recentMemory: number[] } {
-		const recent = withPartial(sandbox).slice(-SPARKLINE_POINTS);
-		return {
-			recentCpu: recent.map((sample) => sample.cpu),
-			recentMemory: recent.map((sample) => Math.round(sample.memoryMb * MIB)),
-		};
+		return viewSparklines(sandbox, sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id));
 	}
 
 	/** A sandbox's kept 5-minute means, and the one under way in this process's memory, if any. */
-	function withPartial(sandbox: StoredSandbox): readonly StoredSample[] {
+	function withPartial(sandbox: StoredSandbox, stored?: readonly StoredSample[]): readonly StoredSample[] {
+		const base = stored === undefined ? sandbox.samples : mergeSampleLists(stored, sandbox.samples);
 		const partial = sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id);
-		const last = sandbox.samples[sandbox.samples.length - 1];
-		if (partial === undefined || (last !== undefined && partial.at <= last.at)) return sandbox.samples;
-		return [...sandbox.samples, sampleOf(partial)];
+		const last = base[base.length - 1];
+		if (partial === undefined || (last !== undefined && partial.at <= last.at)) return base;
+		return [...base, rollupToSample(partial)];
 	}
 
 	/** A sandbox's readings after `since` as they came, and what they are out of: its memory and its disk. */
 	function readingsView(
 		sandbox: StoredSandbox,
 		since: number | undefined,
+		stored?: readonly StoredSample[],
 	): Pick<computeSchema.SandboxReadings, "memLimitBytes" | "diskTotalBytes" | "series"> {
 		const { meta, points } = sandboxSeries.read(sandbox.id, since);
 		const { memoryMb, diskGb } = sandbox.resources ?? {};
@@ -11007,7 +11118,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// started, its size's.
 		const diskTotal =
 			meta?.diskTotalBytes ??
-			(diskGb !== undefined && withPartial(sandbox).some((sample) => sample.diskMb !== undefined)
+			(diskGb !== undefined && withPartial(sandbox, stored).some((sample) => sample.diskMb !== undefined)
 				? diskGb * 1024 * MIB
 				: undefined);
 		return {
@@ -11075,30 +11186,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			peakMemoryBytes: Math.round(peak.memoryBytes),
 			peakMemoryAt: peak.memoryAt,
 			peakCpu: Math.min(1, peak.cpu),
-		};
-	}
-
-	/** A 5-minute mean as a sandbox's record keeps it. */
-	function sampleOf(rollup: Rollup): StoredSample {
-		return {
-			at: rollup.at,
-			cpu: rollup.cpu,
-			memoryMb: rollup.memUsedBytes / MIB,
-			cpuMax: rollup.cpuMax,
-			memoryMbMax: rollup.memMaxBytes / MIB,
-			readings: rollup.readings,
-			...(rollup.noDisk === true
-				? {}
-				: {
-						diskMb: rollup.diskUsedBytes / MIB,
-						...(rollup.diskReadings === rollup.readings ? {} : { diskReadings: rollup.diskReadings }),
-					}),
-			...(rollup.ioPressure === undefined
-				? {}
-				: {
-						io: rollup.ioPressure,
-						...(rollup.ioReadings === rollup.readings ? {} : { ioReadings: rollup.ioReadings }),
-					}),
 		};
 	}
 
@@ -12196,8 +12283,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// refused never gives a disk its pool.
 				if (sandboxSticky !== undefined && placedPool !== undefined) await bindStickyDisks(sandboxSticky, placedPool);
 				// The record before its event: who may see an event is decided by its sandbox, so the event is never stored
-				// (or delivered) before the sandbox is.
-				const put = () => store.sandboxes.put(sandbox);
+				// (or delivered) before the sandbox is. Enforces `concurrentSandboxes` atomically so racing creates cannot
+				// exceed the account's quota.
+				const put = () => insertWithinCapacity([sandbox], account.id);
 				if (from === undefined) await put();
 				else if (!(await adopt(from.id, put, () => store.sandboxes.delete(sandbox.id).then(() => undefined)))) {
 					throw deletedMeanwhile();
@@ -12511,9 +12599,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...(current.mounts === undefined ? {} : { mounts: pendingMounts(current.mounts), mountsAt: undefined }),
 					});
 				}
-				const putForks = async () => {
-					for (const fork of forks) await store.sandboxes.put(fork);
-				};
+				const putForks = () => insertWithinCapacity(forks, current.accountId);
 				const dropForks = async () => {
 					for (const fork of forks) await store.sandboxes.delete(fork.id);
 				};
@@ -12914,7 +13000,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
 			// Its record moves only when the fallback's reading closed a 5-minute mean, which is kept in it.
 			const current = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;
-			const kept = withPartial(current);
+			const storedSamples = (await store.sandboxSamples.get(current.id))?.samples ?? [];
+			const kept = withPartial(current, storedSamples);
 			const at = now();
 			const intervalMs = (query.intervalSeconds ?? 300) * 1000;
 			const since = Math.max(query.since ?? at - DAY_MS, current.createdAt - intervalMs);
@@ -12945,11 +13032,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				points,
 				totals: {
 					runningSeconds: round(seconds),
-					cpuSeconds: round(seconds * meanCpu(current, since, at)),
+					cpuSeconds: round(seconds * meanCpu(current, since, at, storedSamples)),
 					cost: { currency: rates.currency, total: round(costOf(current, since, at)), ratePerHour: rate },
 				},
 				...peakView(peakOf(current)),
-				...readingsView(current, query.since),
+				...readingsView(current, query.since, storedSamples),
 				...guestMemoryView(current.id),
 			};
 		},
@@ -17670,6 +17757,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				keepGoing(templates.reconcileAll());
 				expireSnapshots();
 				sweepDeletedEgress();
+				sweepIdempotency();
+				sweepUsageClaims();
 			};
 			if (sweeping !== undefined) return sweeping;
 			const pass = run().finally(() => {
@@ -17693,7 +17782,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		publishTemplateBase: (input) => templates.publishTemplateBase(input),
 
-		async sampleUsage() {
+		async sampleUsage(accountIds) {
 			await catchUpUsage();
 			// Ticks held while the store failed go in first, so they are in this export, not left for a tick that may not come.
 			await retryHeldUsage();
@@ -17703,6 +17792,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const hosts = hostsOnce();
 			for (const sandbox of running) await readUsage(sandbox, 0, hosts);
 			const byId = new Map(running.map((sandbox) => [sandbox.id, sandbox]));
+			// Cache tick claim outcomes across sandboxes sharing the same host tick in this export pass.
+			const claimedInPass = new Map<string, boolean>();
 			// Every reading not yet taken, whatever the sandbox's state now: one that stopped since still sends what it had.
 			for (const id of sandboxSeries.keys()) {
 				// A sandbox the export hasn't taken from yet (this process just began exporting): its last few minutes, not
@@ -17711,14 +17802,35 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const { points } = sandboxSeries.read(id, from);
 				const last = points[points.length - 1];
 				if (last === undefined) continue;
-				exportedUntil.set(id, last.at);
 				// What another replica passed on, the one holding the host exports. A host that moved between replicas leaves
 				// each its own points to send, and a newer passed-on point doesn't skip an older one taken here.
 				const taken = points.filter((point) => point.shared !== true);
-				if (taken.length === 0) continue;
+				if (taken.length === 0) {
+					exportedUntil.set(id, last.at);
+					continue;
+				}
 				const sandbox = byId.get(id) ?? (await store.sandboxes.get(id));
-				if (sandbox === undefined) continue;
+				if (sandbox === undefined) {
+					exportedUntil.set(id, last.at);
+					continue;
+				}
+				if (accountIds !== undefined && !accountIds.has(sandbox.accountId)) {
+					exportedUntil.set(id, last.at);
+					continue;
+				}
+				let advancedTo: number | undefined;
 				for (const point of taken) {
+					if (point.claim !== undefined) {
+						let mine = claimedInPass.get(point.claim.id);
+						if (mine === undefined) {
+							mine = await claimUsageTick(point.claim);
+							claimedInPass.set(point.claim.id, mine);
+						}
+						if (!mine) {
+							advancedTo = point.at;
+							continue;
+						}
+					}
 					samples.push({
 						accountId: sandbox.accountId,
 						sandboxId: sandbox.id,
@@ -17729,9 +17841,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						at: point.at,
 						startedAt: sandbox.startedAt,
 					});
+					advancedTo = point.at;
 				}
+				if (advancedTo !== undefined) exportedUntil.set(id, Math.max(advancedTo, last.at));
 			}
 			await settleUsage();
+			if (claimedInPass.size > 0) sweepUsageClaims();
 			// A cursor lasts as long as its series' points, so a sandbox resumed within the hour doesn't send them again.
 			const kept = new Set(sandboxSeries.keys());
 			for (const id of exportedUntil.keys()) if (!kept.has(id)) exportedUntil.delete(id);
@@ -18000,7 +18115,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			};
 		},
 
-		recordHoldings: (hostId, at, report) => diskHolders.recordHoldings(hostId, at, report),
+		recordHoldings: async (hostId, at, report) => {
+			await diskHolders.recordHoldings(hostId, at, report);
+			if (report.objects?.template !== undefined || report.objects?.rootfs !== undefined) templates.markDirty();
+		},
 		locateDisk: (hostId, request) => diskHolders.locate(hostId, request),
 		grantFetch: (grant) => diskHolders.grant({ ...grant, from: [...grant.from] }),
 		grantPublicKey: async () => (await diskHolders.keys())?.current.publicKey,
