@@ -293,13 +293,14 @@ export interface SandboxesPageProps {
 }
 
 /**
- * What New makes without asking: "MicroVM, the deployment's default shape, stops after 1 hour". No shape: the API
- * gives the default.
+ * What New makes without asking: a microVM of the deployment's default shape (no shape: the API gives it) that stops
+ * after an hour, or an isolate where the hosts run no microVMs. Hosts that can't be read leave the create to say.
  */
-export const QUICK_SANDBOX = { kind: "microvm", autoStopMinutes: 60 } as const satisfies Omit<
-	CreateSandboxInput,
-	"accountId"
->;
+export async function quickSandbox(source: SandboxesSource, accountId: string): Promise<CreateSandboxInput> {
+	const shapes = await readShapes(source, accountId).catch(() => undefined);
+	const { kind } = newSandboxType(undefined, shapes === undefined || microvmsAvailable(shapes));
+	return { accountId, kind, autoStopMinutes: 60 };
+}
 
 /**
  * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
@@ -446,12 +447,15 @@ export function SandboxesPage({
 		setLike(box);
 		setNewOpen(true);
 	}, [listed, partial]);
-	useShortcuts({
+	const shortcutsOn = useShortcuts({
 		"/": () => searchRef.current?.focus(),
 		...(addHostHref === undefined ? { n: () => openNew() } : {}),
 	});
 
-	const create = async (input: CreateSandboxInput) => {
+	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
+	const dialog = useRef({ open: newOpen, like });
+	dialog.current = { open: newOpen, like };
+	const create = async (input: CreateSandboxInput, refused?: (why: string) => void) => {
 		setNewOpen(false);
 		// The new row is at the top, so show it whatever was filtered.
 		setFilters(NO_FILTERS);
@@ -489,7 +493,12 @@ export function SandboxesPage({
 			});
 		} catch (caught) {
 			change(null, pendingId);
-			setNotice({ level: "error", text: messageOf(caught, "Kantel couldn't create the sandbox. Try again.") });
+			const text = messageOf(caught, "Kantel couldn't create the sandbox. Try again.");
+			// Back to the choices it was refused with, unless the person has moved on to another.
+			if (refused !== undefined && !dialog.current.open && dialog.current.like === like) {
+				refused(text);
+				setNewOpen(true);
+			} else setNotice({ level: "error", text });
 		}
 	};
 
@@ -507,11 +516,11 @@ export function SandboxesPage({
 			<SplitButton
 				label="New"
 				icon={<PlusIcon size="sm" />}
-				onClick={() => void create({ accountId: account.id, ...QUICK_SANDBOX })}
-				hint="A medium microVM that stops after an hour"
+				onClick={() => void quickSandbox(source, account.id).then((input) => create(input))}
+				hint="Stops after an hour"
 				moreLabel="New sandbox with options"
 				onMore={() => openNew()}
-				moreShortcut="n"
+				{...(shortcutsOn ? { moreShortcut: "n" } : {})}
 			/>
 		) : undefined;
 
@@ -639,7 +648,7 @@ export function SandboxesPage({
 				{...(template === undefined ? {} : { template })}
 				now={now}
 				onClose={() => setNewOpen(false)}
-				onCreate={(input) => void create(input)}
+				onCreate={(input, refused) => void create(input, refused)}
 			/>
 			{metricsBox === undefined ? null : (
 				<MetricsDialogHost sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
@@ -1606,7 +1615,7 @@ function SandboxPhoneRow({
 				<SandboxStateLabel sandbox={sandbox} />
 				<BaseOutdatedBadge base={sandbox.base} now={now} compact />
 			</div>
-			<span className="flex min-w-0 gap-x-3 text-sm whitespace-nowrap text-muted">
+			<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
 				<span className="flex-none">
 					{sandbox.kind === "isolate" && spec !== undefined
 						? `${SANDBOX_KIND_LABELS.isolate}, ${memoryText(Math.round(spec.memoryGb * 1024))}`
@@ -1619,7 +1628,8 @@ function SandboxPhoneRow({
 						{stops}
 					</span>
 				)}
-				{made === undefined ? null : <span className="min-w-0 truncate">{made}</span>}
+				{/* On a line of its own where there's no room beside the rest, and whole either way. */}
+				{made === undefined ? null : <span className="min-w-0 wrap-anywhere">{made}</span>}
 			</span>
 		</div>
 	);
@@ -1849,6 +1859,7 @@ export function ShapeFields({
 				step={cpuRange.step}
 				format={(value) => `${value} vCPU`}
 				marks={presets.map((entry) => entry.vcpus)}
+				formatMark={String}
 				onChange={onVcpus}
 			/>
 			<SliderField
@@ -1908,7 +1919,8 @@ export function DiskField({
 			max={range.max}
 			step={range.step}
 			format={(value) => `${value} GB`}
-			marks={[...new Set(shapes.microvm.presets.map((entry) => entry.diskGb))]}
+			marks={shapes.microvm.presets.map((entry) => entry.diskGb)}
+			formatMark={String}
 			onChange={onDisk}
 		/>
 	);
@@ -2205,7 +2217,8 @@ export function NewSandboxDialog({
 	like?: Sandbox;
 	now: number;
 	onClose: () => void;
-	onCreate: (input: CreateSandboxInput) => void;
+	/** `refused`: call it with why, before opening this again, when the create is refused. */
+	onCreate: (input: CreateSandboxInput, refused: (why: string) => void) => void;
 }) {
 	const [name, setName] = useState("");
 	const [chosenKind, setChosenKind] = useState<SandboxKind | undefined>(like?.kind);
@@ -2240,6 +2253,8 @@ export function NewSandboxDialog({
 	// Whether the sliders were moved from a picked template's own vCPUs, memory and disk.
 	const [shapeChosen, setShapeChosen] = useState(false);
 	const [more, setMore] = useState(false);
+	// Why the last create was refused.
+	const [refusal, setRefusal] = useState<string>();
 	const asked = useRef(false);
 	// The newest read of the shapes: one for a host picked before it lands is dropped.
 	const shapesReads = useRef(0);
@@ -2395,12 +2410,25 @@ export function NewSandboxDialog({
 				host,
 				pool: sentPool,
 			}),
+			(why) => {
+				setName(name);
+				setFrom(from);
+				setEnvironmentIds(environmentIds);
+				setTemplateId(templateId);
+				setShapeChosen(shapeChosen);
+				setRefusal(why);
+			},
 		);
+		setRefusal(undefined);
 		setName("");
 		setFrom("");
 		setEnvironmentIds([]);
 		setTemplateId("");
 		setShapeChosen(false);
+	};
+	const close = () => {
+		setRefusal(undefined);
+		onClose();
 	};
 	// A template the page asked for is what this is about, so it is in front; one picked here is an option.
 	const templateFirst = initialTemplate !== undefined && like === undefined;
@@ -2460,11 +2488,11 @@ export function NewSandboxDialog({
 		<Dialog
 			open={open}
 			title={like === undefined ? "New sandbox" : `New sandbox like ${like.name}`}
-			onClose={onClose}
+			onClose={close}
 			onSubmit={submit}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancel</Button>
+					<Button onClick={close}>Cancel</Button>
 					<Button type="submit" variant="primary" busy={requested.pending} disabled={!ready}>
 						Create
 					</Button>
@@ -2472,6 +2500,7 @@ export function NewSandboxDialog({
 			}
 		>
 			<div className="flex flex-col gap-4 pt-1">
+				{refusal === undefined ? null : <Notice level="error">{refusal}</Notice>}
 				<TextField
 					label="Name"
 					value={name}
@@ -2567,7 +2596,7 @@ export function NewSandboxDialog({
 									value={from}
 									onChange={(event) => setFrom(event.currentTarget.value)}
 									options={[
-										{ value: "", label: kind === "microvm" ? "A clean Ubuntu 24.04" : "A clean isolate" },
+										{ value: "", label: kind === "microvm" ? "A clean Ubuntu" : "A clean isolate" },
 										...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
 									]}
 								/>
