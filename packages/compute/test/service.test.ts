@@ -16,13 +16,14 @@ import {
 	type SharedSnapshotBytes,
 	type TakenSnapshot,
 } from "../src/backend.ts";
+import { NEVER_MADE } from "../src/boots.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
 import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
-import { NEVER_MADE, PLACEHOLDER_RATES } from "../src/service.ts";
+import { PLACEHOLDER_RATES } from "../src/service.ts";
 import { checkShape, microvmShapes, shapeFor } from "../src/shapes.ts";
 import {
 	attributeSnapshotBytes,

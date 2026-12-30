@@ -31,6 +31,13 @@ export const LISTED_STATES = UNDELETED_SANDBOX_STATES;
 export const neverPlaced = (sandbox: StoredSandbox): boolean =>
 	sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined;
 
+/**
+ * Why a paused sandbox's commands, kept running in its memory, were killed by what let that memory go: a stop, a
+ * delete, or a boot from its disk (a start, a restart on a new base).
+ */
+export const pausedMemoryGone = (by: "stopped" | "deleted" | "started afresh from its disk"): string =>
+	`kantel: killed: the sandbox was ${by}, which let go of the memory it was paused with, and its processes with it\n`;
+
 export interface SandboxRecordsOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
@@ -53,6 +60,8 @@ export interface SandboxRecords {
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 	): Promise<StoredSandbox | undefined>;
 	withState(sandbox: StoredSandbox, state: SandboxState, extra?: Partial<StoredSandbox>): StoredSandbox;
+	/** What a record says once the memory its commands ran in is let go, `why` being what each killed so says. */
+	droppedMemory(sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped">;
 }
 
 export function createSandboxRecords({ store, now }: SandboxRecordsOptions): SandboxRecords {
@@ -161,5 +170,14 @@ export function createSandboxRecords({ store, now }: SandboxRecordsOptions): San
 		};
 	}
 
-	return { undeleted, later, mustGetSandbox, transition, patchSandbox, withState };
+	/**
+	 * What a sandbox's record says as a boot lets go of the memory its commands ran in (`memoryDropped`), `why` being
+	 * what each of them killed so says: written in the same write that moves it to `starting` (a move's, as it is
+	 * published on its new host), so a command started after it (on the machine it boots) carries the new generation.
+	 */
+	const droppedMemory = (sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped"> => ({
+		memoryDropped: { at: now(), generation: (sandbox.memoryDropped?.generation ?? 0) + 1, why },
+	});
+
+	return { undeleted, later, mustGetSandbox, transition, patchSandbox, withState, droppedMemory };
 }

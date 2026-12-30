@@ -3,8 +3,8 @@ import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
+import { unresponsiveReason } from "../src/boots.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { unresponsiveReason } from "../src/service.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const BASE_URL = "http://compute.test/v1";
