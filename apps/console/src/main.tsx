@@ -39,8 +39,13 @@ import {
 } from "./compute/compute-app.tsx";
 import { SOURCE_KEY } from "./compute/tab-query.ts";
 import { orderedSaves, syncTheme } from "./state/theme-sync.ts";
-import { BOOT } from "./ui/shell-styles.ts";
 import "./ui/styles.css";
+
+/**
+ * Before the console can show: one message or the sign-in, centred on the canvas, with `kt-app` for the base. Its muted
+ * colour is `!` because `.kt-app` sets the text colour too, unlayered, and would beat a plain utility on the element.
+ */
+const BOOT = "kt-app grid h-full place-items-center text-muted!";
 
 type SignInScreenComponent = ComponentType<SignInScreenProps>;
 let cachedSignInScreen: SignInScreenComponent | undefined;

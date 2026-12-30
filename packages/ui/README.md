@@ -62,7 +62,8 @@ or the path in `CHROMIUM`). `shoot.ts` writes `<story>-1280.png` and `<story>-42
 `packages/ui/loop/out/shots` (`--out` to change it, `--only` for chosen stories). `gates.ts` checks every story at
 1280px and 420px for WCAG 2.2 A and AA violations with axe, Tab order and a visible focus ring, icons and labels
 centred on their text within 1px, and a story for every required state; `--only` limits it to chosen stories and
-`--json <file>` writes the results. The token and copy lint is `scripts/token-lint.ts`, run by
+`--json <file>` writes the results. CI runs the gates on a pull request that changes this package or the console, and on
+main (`.github/workflows/browser-gates.yml`). The token and copy lint is `scripts/token-lint.ts`, run by
 `pnpm --filter @kantel/ui test`.
 
 ## What's in it

@@ -163,17 +163,7 @@ What caught those conversions out:
 
 ## The console
 
-The console's shell, pages, session layout, files screen, profiler and browser viewer are utilities on its own
-elements; the class strings several of them share (the shell grid, a page, a session's main area) are named in
-`apps/console/src/ui/shell-styles.ts`. Its `src/ui/styles.css` keeps only what utilities can't say, each with a
-comment:
-
-- `html`, `body` and `#root` fill the window, and the body shows the canvas: the page itself, which no component owns.
-- A presented file's preview turns into a sheet over the transcript when the session's main area is under 60rem: a
-  container query at a size the theme has no name for, and it hides the preview's resize handle inside it.
-- The session's browser moves above the transcript under 1340px: a breakpoint the theme lacks, which also sizes the
-  view inside @kantel/ui's `BrowserPanel`.
-
-Those rules select kept hook classes (`console-file-panel`, `console-browser`, `console-main-browser`). Where a
-console utility has to beat a library component's own unlayered CSS (a `Button`'s centred label, `kt-app` on the
-viewer's page), it carries `!` and a comment, as in the library.
+The console's shell, pages and browser viewer are utilities on its own elements. Its `src/ui/styles.css` keeps only
+what utilities can't say: `html`, `body` and `#root` fill the window, and the body shows the canvas, as no component
+owns the page itself. Where a console utility has to beat a library component's own unlayered CSS (a `Button`'s
+centred label, `kt-app` on the viewer's page), it carries `!` and a comment, as in the library.

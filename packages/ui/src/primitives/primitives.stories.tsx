@@ -11,8 +11,9 @@ import {
 	TextAreaField,
 	TextField,
 } from "./controls.tsx";
-import { DotsIcon, PlusIcon, ShieldIcon, StopIcon } from "./icons.tsx";
+import { PlusIcon, StopIcon } from "./icons.tsx";
 import { ListRow } from "./list-row.tsx";
+import { EllipsisIcon, ShieldCheckIcon } from "./lucide.tsx";
 import { Kbd, Skeleton, Spinner } from "./spinner.tsx";
 import { Badge, StatusDot, StatusLabel } from "./status.tsx";
 import { EmptyState, Field, FieldList, Notice, Panel } from "./surface.tsx";
@@ -44,8 +45,8 @@ export const Buttons: Story = () => (
 			</Row>
 			<Row label="Icon only">
 				<IconButton label="New session" icon={<PlusIcon />} variant="ghost" />
-				<IconButton label="Session options" icon={<DotsIcon />} variant="ghost" />
-				<IconButton label="Approve with passkey" icon={<ShieldIcon />} variant="primary" />
+				<IconButton label="Session options" icon={<EllipsisIcon />} variant="ghost" />
+				<IconButton label="Approve with passkey" icon={<ShieldCheckIcon />} variant="primary" />
 			</Row>
 		</Section>
 		<Section title="States">

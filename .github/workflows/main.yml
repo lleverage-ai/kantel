@@ -4,7 +4,8 @@ name: Main
 # Pull requests run only the tests they can break (ci.yml), so they move quickly on the two self-hosted runners. The
 # heavy checks run here once, on main's newest head: CI with every test, the self-hosted stack
 # and the sandbox image, side by side. The Cloudflare deploy needs all three to pass on this same commit; if any fails
-# or is cancelled, nothing deploys and the commit shows the failing check. A run by hand on main (`gh workflow run
+# or is cancelled, nothing deploys and the commit shows the failing check. The browser gates run once it has deployed,
+# and only report: they hold up no release, and can be made to once main has passed them for a while. A run by hand on main (`gh workflow run
 # main.yml --ref main`) is the way to redeploy; `-f restart=true` also makes a new version of the control plane's
 # Worker when nothing in it changed (cloudflare-deploy.yml).
 on:
@@ -53,7 +54,7 @@ on:
 # deploy from 13:53 to after 16:00 UTC on 30 Oct). Earlier, PR #131's group per main run checked every merge and left
 # 55 runs queued on two runners, and #221's single group let every run build and queued them all.
 # The groups' names differ from the called workflows' own (`ci-`, `selfhosted-`, `sandbox-image-<run id>`,
-# `cloudflare-deploy-<ref>`): a shared name would cancel or deadlock the caller.
+# `browser-gates-`, `cloudflare-deploy-<ref>`): a shared name would cancel or deadlock the caller.
 
 permissions:
   contents: read
@@ -188,3 +189,12 @@ jobs:
       deploy: true
       restart: ${{ inputs.restart == true }}
     secrets: inherit
+
+  # After the deploy, so it takes no runner from what a release waits for. A failure shows on the commit, no more.
+  browser-gates:
+    name: Browser gates
+    needs: deploy
+    concurrency:
+      group: main-browser-gates-${{ github.ref }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/browser-gates.yml

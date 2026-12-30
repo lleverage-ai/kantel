@@ -234,19 +234,6 @@ export async function verifyGithubSignatureWithKey(
 	return diff === 0;
 }
 
-/**
- * Whether `signature` (`X-Hub-Signature-256`: `sha256=` and the hex HMAC-SHA256 of the body) is `body`'s under
- * `secret`. Compared in constant time.
- */
-export async function verifyGithubSignature(
-	secret: string,
-	body: Uint8Array,
-	signature: string | null,
-): Promise<boolean> {
-	if (signature === null || !signature.startsWith("sha256=")) return false;
-	return verifyGithubSignatureWithKey(await importWebhookKey(secret), body, signature);
-}
-
 /** A GitHub API failure, with GitHub's status and message, as `unavailable` (or `invalid` for a 4xx GitHub refused). */
 async function githubError(response: Response, what: string): Promise<KantelError> {
 	let message = "";
