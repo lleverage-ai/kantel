@@ -343,7 +343,7 @@ function ImageDetail({ image, now }: { image: BaseImage; now: number }) {
 	return (
 		<div className="flex min-w-0 flex-col gap-4 py-1 whitespace-normal">
 			<div className="flex min-w-0 flex-col gap-2">
-				<span className="text-xs font-medium text-muted">
+				<span className="label-caps text-muted">
 					{image.latest === undefined ? "Findings" : `Findings in ${image.latest.version}`}
 				</span>
 				{scan === undefined ? (
@@ -355,7 +355,7 @@ function ImageDetail({ image, now }: { image: BaseImage; now: number }) {
 				)}
 			</div>
 			<div className="flex min-w-0 flex-col gap-2">
-				<span className="text-xs font-medium text-muted">Recent versions</span>
+				<span className="label-caps text-muted">Recent versions</span>
 				{image.versions.length === 0 ? (
 					<p className="m-0 text-sm text-muted">None yet.</p>
 				) : (

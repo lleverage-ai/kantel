@@ -72,7 +72,7 @@ function timeText(at: number, now: number): string {
 const failed = (entry: LogEntry): boolean =>
 	entry.kind === "command" && entry.command.exitCode !== undefined && entry.command.exitCode !== 0;
 
-const head = "h-control-md border-b border-border px-2 py-0 text-sm font-medium whitespace-nowrap text-muted";
+const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2 align-middle";
 
 export function SandboxLogs({

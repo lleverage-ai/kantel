@@ -216,7 +216,7 @@ function DisksSkeleton() {
 }
 
 /** The table's cells: no frame round it, a hairline under the head and under every row, as Hosts has them. */
-const head = "h-control-md border-b border-border px-2 py-0 text-sm font-medium whitespace-nowrap text-muted";
+const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
 const cellOpen = "px-2 py-2.5 align-middle whitespace-nowrap";
 const COLUMNS = 7;

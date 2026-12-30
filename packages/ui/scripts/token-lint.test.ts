@@ -38,8 +38,12 @@ describe("token and copy lint", () => {
 		expect(lintSource("src/x.css", "  border-radius: var(--kt-radius);")).toEqual([]);
 	});
 
-	it("refuses uppercase tracked labels", () => {
+	it("refuses capitals and letter spacing outside the label-caps utility", () => {
 		expect(lintSource("src/x.css", "  text-transform: uppercase;\n  letter-spacing: 0.06em;")).toHaveLength(2);
+		expect(lintSource("src/x.tsx", '<th className="text-xs uppercase" />')).toHaveLength(1);
+		expect(lintSource("src/x.tsx", '<th className="sm:tracking-wide text-xs" />')).toHaveLength(1);
+		expect(lintSource("src/x.tsx", '<th className="label-caps text-muted" />')).toEqual([]);
+		expect(lintSource("src/x.tsx", "<p>Use uppercase letters only.</p>")).toEqual([]);
 	});
 
 	it("refuses arrows and middle dots in rendered text, and raw values in TSX", () => {

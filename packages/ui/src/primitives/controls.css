@@ -7,8 +7,8 @@
  * arbitrary variants.
  */
 .kt-input:is([type="time"], [type="datetime-local"], [type="date"]):is(:focus, :focus-within) {
-	outline: var(--kt-ring) solid var(--kt-focus);
-	outline-offset: var(--kt-hairline);
+	outline: var(--kt-hairline) solid var(--kt-focus);
+	outline-offset: calc(var(--kt-hairline) * -1);
 }
 
 /*
@@ -22,27 +22,27 @@
 	background: transparent;
 	--kt-slider-track: var(--kt-step-1);
 	--kt-slider-thumb: var(--kt-step-4);
+	--kt-slider-thumb-width: var(--kt-step-2);
 }
 
 .kt-slider::-webkit-slider-runnable-track {
 	height: var(--kt-slider-track);
-	border-radius: var(--kt-radius-full);
+	border-radius: var(--kt-radius-mark);
 	background: linear-gradient(
 		to right,
-		var(--kt-accent) var(--kt-slider-fill, 0%),
+		var(--kt-text) var(--kt-slider-fill, 0%),
 		var(--kt-border-strong) var(--kt-slider-fill, 0%)
 	);
 }
 
 .kt-slider::-webkit-slider-thumb {
 	appearance: none;
-	width: var(--kt-slider-thumb);
+	width: var(--kt-slider-thumb-width);
 	height: var(--kt-slider-thumb);
 	margin-top: calc((var(--kt-slider-track) - var(--kt-slider-thumb)) / 2);
-	border: calc(var(--kt-hairline) * 2) solid var(--kt-raised);
-	border-radius: var(--kt-radius-full);
-	background: var(--kt-accent);
-	box-shadow: var(--kt-shadow-raised);
+	border: 0;
+	border-radius: var(--kt-radius-mark);
+	background: var(--kt-text);
 	transition: transform var(--kt-duration-fast) ease;
 }
 
@@ -52,21 +52,20 @@
 
 .kt-slider::-moz-range-track {
 	height: var(--kt-slider-track);
-	border-radius: var(--kt-radius-full);
+	border-radius: var(--kt-radius-mark);
 	background: var(--kt-border-strong);
 }
 
 .kt-slider::-moz-range-progress {
 	height: var(--kt-slider-track);
-	border-radius: var(--kt-radius-full);
-	background: var(--kt-accent);
+	border-radius: var(--kt-radius-mark);
+	background: var(--kt-text);
 }
 
 .kt-slider::-moz-range-thumb {
-	width: var(--kt-slider-thumb);
+	width: var(--kt-slider-thumb-width);
 	height: var(--kt-slider-thumb);
-	border: calc(var(--kt-hairline) * 2) solid var(--kt-raised);
-	border-radius: var(--kt-radius-full);
-	background: var(--kt-accent);
-	box-shadow: var(--kt-shadow-raised);
+	border: 0;
+	border-radius: var(--kt-radius-mark);
+	background: var(--kt-text);
 }

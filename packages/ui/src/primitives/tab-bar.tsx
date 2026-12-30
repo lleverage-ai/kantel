@@ -3,18 +3,18 @@ import type { ReactNode } from "react";
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md).
 
 /**
- * The bar: as tall as a tab, plus the home indicator's inset on a phone that has one, on the sidebar's panel colour
+ * The bar: as tall as a tab, plus the home indicator's inset on a phone that has one, on the sidebar's colour
  * under a hairline, as the sidebar is beside the page on a wide screen.
  */
 const bar =
-	"kt-tab-bar grid flex-none auto-cols-fr grid-flow-col border-t border-border bg-panel pb-[env(safe-area-inset-bottom)]";
+	"kt-tab-bar grid flex-none auto-cols-fr grid-flow-col border-t border-border bg-canvas pb-[env(safe-area-inset-bottom)]";
 
 /** A tab: icon over a short label, the width of a thumb, muted until it is the page shown. */
 const tab =
 	"kt-tab-bar-item kt-focusable flex h-(--kt-tabbar-height) min-w-0 flex-col items-center justify-center gap-1 px-1 text-xs leading-tight no-underline focus-visible:-outline-offset-(--kt-ring)!";
 
 const tabState = {
-	selected: "font-medium text-fg [&_.kt-icon]:text-accent-text",
+	selected: "text-fg [&_.kt-icon]:text-accent-text",
 	idle: "text-muted hover:text-fg",
 };
 
