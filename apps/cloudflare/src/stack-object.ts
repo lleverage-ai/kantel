@@ -20,6 +20,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { markSqlDriverInstrumented, recordStoreQuery } from "@kantel/compute";
 import { withKantelEnv } from "@kantel/contracts/env";
+import type { SqlDriver } from "@kantel/sql";
 import { d1Driver } from "@kantel/sql/sqlite";
 import { objectSqlDriver } from "./audit-outbox.ts";
 import {
@@ -34,11 +35,13 @@ import {
 import type { GatewayVars } from "./config.ts";
 import { gatewayConfig } from "./config.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
+import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
 import type { PlacementVars } from "./route.ts";
 import type { SignUpRecord } from "./sign-up.ts";
 import { type BootstrapRecord, createStack, type Stack, type StackOptions, type StackStorage } from "./stack.ts";
 import { startOnce } from "./start.ts";
+import { createStorageReporter } from "./storage-report.ts";
 
 export { STACK_NAME } from "./route.ts";
 
@@ -80,7 +83,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 				JSON.stringify(stack.startedIn),
 			);
 			// Nothing may be armed for what is owed: a version before this one may have done it on a timer. Without it, a host
-			// connecting arms one.
+			// connecting arms one. It makes the storage report too, and builds what indexes are missing.
 			const armed = await this.ctx.storage.getAlarm().catch(() => null);
 			if (armed === null) await this.wakeAt(Date.now() + FIRST_ALARM_MS).catch(() => undefined);
 			return { stack, gateway: createGateway(stack) };
@@ -88,6 +91,12 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		reset: (reason) => this.ctx.abort(reason),
 		onStartError: (error) => console.error("kantel: the stack did not start; resetting the object", error),
 	});
+
+	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
+	readonly #storageReporter = createStorageReporter(this.ctx.storage);
+
+	/** Builds the compute store's missing indexes, one at a time (`index-builds.ts`). */
+	readonly #indexBuilder = createIndexBuilder(this.ctx.storage, this.#ownSql());
 
 	/** How the stack is built beyond its config and storage; the dev entry point adds a mock Access issuer. */
 	protected stackOptions(): Omit<StackOptions, "config" | "storage"> {
@@ -118,17 +127,23 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		};
 	}
 
-	/** The stack's storage over this object's bindings and its own SQLite. */
-	protected stackStorage(): StackStorage {
+	/** This object's own SQLite. */
+	#ownSql(): SqlDriver {
 		const storage = this.ctx.storage;
 		// Both adapters report native rows read directly (`cursor.rowsRead` / `meta.rows_read`), so mark them
 		// instrumented to prevent generic wrappers from double-counting.
-		const own = markSqlDriverInstrumented(
+		return markSqlDriverInstrumented(
 			objectSqlDriver(storage.sql, (work) => storage.transactionSync(work), {
 				sync: () => storage.sync(),
 				onQuery: recordStoreQuery,
 			}),
 		);
+	}
+
+	/** The stack's storage over this object's bindings and its own SQLite. */
+	protected stackStorage(): StackStorage {
+		const storage = this.ctx.storage;
+		const own = this.#ownSql();
 		return {
 			sql: markSqlDriverInstrumented(d1Driver(this.env.DB, recordStoreQuery)),
 			// Audit events queue in this object's SQLite and drain to D1 after the answer (src/audit-outbox.ts).
@@ -157,13 +172,17 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 
 	/**
 	 * Does what the compute API owes that is due (`ComputeService.runDuties`): the sweep, webhooks, account deletions and
-	 * the GitHub runner broker's pass, then arms the alarm for whatever is next, a minute off at most while a host is
-	 * connected (`STEADY_CHECK_MS`): they go on even across eviction or when no request comes.
+	 * the GitHub runner broker's pass, reports the storage and builds a missing index, then arms the alarm for whatever is
+	 * next, a minute off at most while a host is connected (`STEADY_CHECK_MS`): they go on even across eviction or when no
+	 * request comes.
 	 */
 	override async alarm(): Promise<void> {
 		await this.#alarms.run(async () => {
 			const { stack } = await this.ready();
-			return stack.compute.alarm();
+			const owed = await stack.compute.alarm();
+			const reported = this.#storageReporter.report();
+			const next = [owed, reported, await this.#indexBuilder.pass()].filter((at) => at !== undefined);
+			return Math.min(...next);
 		});
 	}
 

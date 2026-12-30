@@ -339,46 +339,80 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 	];
 }
 
+/** The most rows a SQLite store may have for its indexes to be changed as it starts. */
+const CHANGE_AT_START_ROWS = 50_000;
+
+const createdIndex = (sql: string): string | undefined =>
+	/^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+const droppedIndex = (sql: string): string | undefined => /^DROP INDEX IF EXISTS (\w+)/.exec(sql)?.[1];
+
+/** A change an index of the store's still needs: the statement that builds it, or that drops one replaced since. */
+export interface IndexChange {
+	readonly name: string;
+	readonly sql: string;
+}
+
+/**
+ * What the SQLite store's indexes still need, in the order to do it: each missing one built, then, once none is, each
+ * replaced one dropped.
+ */
+export async function pendingIndexChanges(driver: SqlDriver): Promise<readonly IndexChange[]> {
+	const built = new Set(
+		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
+			({ name }) => name,
+		),
+	);
+	const statements = computeStoreSchema(driver.dialect);
+	const named = (nameOf: (sql: string) => string | undefined, there: boolean) =>
+		statements.flatMap((sql) => {
+			const name = nameOf(sql);
+			return name === undefined || built.has(name) !== there ? [] : [{ name, sql }];
+		});
+	return [...named(createdIndex, false), ...named(droppedIndex, true)];
+}
+
 /**
  * Creates the store's table and indexes where they are missing, then drops replaced ones.
  *
  * On Postgres the table, sequence and function are made in one short batch under a lock, then the indexes without
  * locking out writes, one gateway at a time (`migratePostgresIndexes`, which says what it asks of `driver`).
  *
- * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
- * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
- * would be undone and begun again at each start, for ever. Apart, each kept (`flush`) before the next begins, a start
- * that is cut short loses only the one it was on, and the next goes on from there. Replaced indexes are dropped only
- * after every replacement exists. Those there already are passed over, so a start with none to build waits for nothing.
+ * On SQLite each index is built on its own, once the rest is in, and kept (`flush`) before the next begins, so a start
+ * that is cut short loses only the one it was on. Those there already are passed over.
+ *
+ * But building one reads the whole table, whatever kind it is for, with nothing else answered meanwhile: in a large
+ * store that is a minute or more, past what a Durable Object may take. So one with more than `CHANGE_AT_START_ROWS` rows
+ * starts with its indexes as they are, which its host sees to later (`pendingIndexChanges`), and until then what would
+ * use a missing one reads its kind in order. All but the unique ones: what they refuse must be refused from the first
+ * write.
  */
 export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	const createIndexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
-	const dropIndexOf = (sql: string) => /^DROP INDEX IF EXISTS (\w+)/.exec(sql)?.[1];
-	const base = statements.filter(({ sql }) => createIndexOf(sql) === undefined && dropIndexOf(sql) === undefined);
+	const base = statements.filter(({ sql }) => createdIndex(sql) === undefined && droppedIndex(sql) === undefined);
 	if (driver.dialect === "postgres") {
 		await driver.batch([{ sql: MIGRATE_LOCK }, ...base]);
 		const indexes = statements.map(({ sql }) => sql).filter(isIndexStatement);
 		return migratePostgresIndexes(driver, ["compute_api_records"], indexes);
 	}
 	await driver.batch(base);
-	const built = new Set(
-		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
-			({ name }) => name,
-		),
+	const pending = await pendingIndexChanges(driver);
+	if (pending.length === 0) return;
+	// How far apart the first and last `rowid` are, which is at least how many rows there are and takes two look-ups.
+	const [rows] = await driver.query(
+		"SELECT (SELECT max(rowid) FROM compute_api_records) - (SELECT min(rowid) FROM compute_api_records) AS most",
 	);
-	for (const statement of statements) {
-		const name = createIndexOf(statement.sql);
-		if (name === undefined || built.has(name)) continue;
-		await driver.batch([statement]);
+	const large = Number(rows?.most ?? 0) > CHANGE_AT_START_ROWS;
+	const later: string[] = [];
+	for (const { name, sql } of pending) {
+		if (large && !sql.startsWith("CREATE UNIQUE")) {
+			later.push(name);
+			continue;
+		}
+		await driver.batch([{ sql }]);
 		await driver.flush?.();
 	}
-	for (const statement of statements) {
-		const name = dropIndexOf(statement.sql);
-		if (name === undefined || !built.has(name)) continue;
-		await driver.batch([statement]);
-		await driver.flush?.();
-	}
+	if (later.length > 0)
+		console.warn("kantel: the compute store is too large to change these indexes as it starts", later);
 }
 
 /** A record read as a JSON object built in SQL, where a field it doesn't have comes as null. */

@@ -7,8 +7,8 @@
  */
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
-import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSqlComputeStore, migrateComputeStore, pendingIndexChanges, sqlCollection } from "../src/sql-store.ts";
 import {
 	type AnyOf,
 	memoryCollection,
@@ -1998,6 +1998,31 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const listed = await store.commands.list({ sandboxId: "sbx_bin" });
 		expect(listed.map((c) => c.id)).toEqual(["cmd_bin"]);
 		expect(listed[0]?.stdout).toBe("hello\u0000world\uD800end");
+	});
+
+	it("starts a large store without the indexes it lacks, all but the unique ones, and builds them in a small one", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const lost = ["compute_api_records_sandboxes_by_state", "compute_api_records_pool_name"];
+		const lose = () => database.driver.batch(lost.map((name) => ({ sql: `DROP INDEX ${name}` })));
+		const record = (rowid: number) => ({
+			sql: "INSERT INTO compute_api_records (rowid, kind, id, seq, version, data) VALUES (?, 'events', ?, ?, 1, '{}')",
+			params: [rowid, `evt_${rowid}`, rowid],
+		});
+		await lose();
+		await database.driver.batch([record(1), record(50_001)]);
+		await migrateComputeStore(database.driver);
+		expect(await pendingIndexChanges(database.driver)).toEqual([]);
+		expect(warn).not.toHaveBeenCalled();
+
+		await lose();
+		await database.driver.batch([record(50_002)]);
+		await migrateComputeStore(database.driver);
+		expect((await pendingIndexChanges(database.driver)).map(({ name }) => name)).toEqual([lost[0]]);
+		expect(warn).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
 	});
 
 	it("keeps the indexes a migration built before it was cut short, and builds the rest the next time", async () => {
