@@ -378,6 +378,25 @@ describe("sandboxes", () => {
 		expect(sandboxActions("running", false)).toMatchObject({ connect: true, recover: false });
 	});
 
+	it("shows a sandbox lost with its host as lost, with why, and nothing of the machine that's gone", async () => {
+		const { fetchApi } = setup();
+		const source = await open(async (input, init) => {
+			const response = await fetchApi(input, init);
+			if (!/\/sandboxes(\?|$)/.test(new Request(new URL(String(input), ORIGIN)).url)) return response;
+			const body = (await response.json()) as { items?: object[] };
+			const lost = { state: "lost", reason: "its host was counted as lost", hostReachable: false };
+			const items = body.items?.map((item) => ({ ...item, ...lost }));
+			return Response.json(items === undefined ? body : { ...body, items }, { status: response.status });
+		});
+		const accountId = await personalAccount(source);
+		await source.sandboxes.create({ accountId, name: "gone", kind: "microvm" });
+		const [gone] = await source.sandboxes.list(accountId);
+		expect(gone).toMatchObject({ state: "lost", error: "Its host was counted as lost." });
+		// Host unreachable would offer a Stop, and an outdated base a restart: the API refuses both.
+		expect(gone).not.toHaveProperty("hostUnreachable");
+		expect(gone).not.toHaveProperty("base");
+	});
+
 	it("says a sandbox's host isn't connected, and offers only Stop", async () => {
 		let connected = true;
 		const backend = Object.assign(createStubBackend(), { hostConnected: async () => connected });

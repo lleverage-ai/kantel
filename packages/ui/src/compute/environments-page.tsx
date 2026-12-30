@@ -4,7 +4,7 @@
 // `kph_` placeholder for it, and the host's egress proxy swaps the placeholder for the value only on a request to one
 // of those hosts, so the value never enters a sandbox. Every call goes through the `EnvironmentsSource` the host binds.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { SelectField, TextAreaField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
@@ -139,19 +139,19 @@ export function EnvironmentsPage({
 								<th className={th} scope="col">
 									Name
 								</th>
-								<th className={th} scope="col">
+								<th className={`${th} text-right`} scope="col">
 									Variables
 								</th>
-								<th className={th} scope="col" data-from="half">
+								<th className={`${th} text-right`} scope="col" data-from="half">
 									Files
 								</th>
-								<th className={th} scope="col" data-from="half">
+								<th className={`${th} text-right`} scope="col" data-from="half">
 									Repositories
 								</th>
-								<th className={th} scope="col" data-from="half">
+								<th className={`${th} text-right`} scope="col" data-from="half">
 									Grants
 								</th>
-								<th className={th} scope="col">
+								<th className={`${th} text-right`} scope="col">
 									Sandboxes
 								</th>
 								<th className={th} scope="col">
@@ -175,20 +175,20 @@ export function EnvironmentsPage({
 												<span className={`${cellSub} max-w-(--kt-card-width) truncate`}>{env.description}</span>
 											)}
 										</td>
-										<td className={td}>
+										<td className={`${td} text-right`}>
 											<span className="tabular-nums">{env.variables.length}</span>
 											{protectedCount === 0 ? null : <span className={cellSub}>{protectedCount} protected</span>}
 										</td>
-										<td className={`${td} tabular-nums`} data-from="half">
+										<td className={`${td} text-right tabular-nums`} data-from="half">
 											{env.files.length}
 										</td>
-										<td className={`${td} tabular-nums`} data-from="half">
+										<td className={`${td} text-right tabular-nums`} data-from="half">
 											{env.repos.length}
 										</td>
-										<td className={`${td} tabular-nums`} data-from="half">
+										<td className={`${td} text-right tabular-nums`} data-from="half">
 											{env.grants.length}
 										</td>
-										<td className={`${td} tabular-nums`}>{env.sandboxCount}</td>
+										<td className={`${td} text-right tabular-nums`}>{env.sandboxCount}</td>
 										<td className={td}>
 											<span className="text-muted" title={new Date(env.updatedAt).toLocaleString("en-GB")}>
 												{agoText(env.updatedAt, now)}
@@ -317,6 +317,8 @@ export interface EnvironmentPageProps {
 	/** The list, for the way back and after a delete. */
 	readonly listHref: string;
 	readonly navigate?: (path: string) => void;
+	/** Its name, once read and when it changes: for the window's title. */
+	readonly onName?: (id: string, name: string) => void;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	/** Open Add variable when the page opens, protected, for a story. */
@@ -337,6 +339,7 @@ export function EnvironmentPage({
 	accountId,
 	listHref,
 	navigate,
+	onName,
 	now: fixedNow,
 	addingProtected = false,
 }: EnvironmentPageProps) {
@@ -352,6 +355,10 @@ export function EnvironmentPage({
 	const [savingRepos, setSavingRepos] = useState(false);
 	const now = fixedNow ?? Date.now();
 	const env = saved ?? (state.status === "ready" ? state.value : undefined);
+	const name = env?.name;
+	useEffect(() => {
+		if (name !== undefined) onName?.(environmentId, name);
+	}, [onName, environmentId, name]);
 
 	const apply = async (change: Promise<Environment>, done?: string): Promise<void> => {
 		const next = await change;

@@ -1214,7 +1214,7 @@ function NameCell({
 			</span>
 			{pending ? null : (
 				<span className={`relative z-1 flex-none gap-0.5 ${inHover}`}>
-					{rename === undefined ? null : (
+					{rename === undefined || sandbox.state === "lost" ? null : (
 						<IconButton
 							size="xs"
 							variant="ghost"
@@ -1252,11 +1252,12 @@ type LinkClick = Pick<
 	readonly currentTarget: Pick<HTMLAnchorElement, "getAttribute">;
 };
 
-/** What went wrong with a sandbox, to say under its row: its error, or why its guest agent doesn't answer. */
+/** What went wrong with a sandbox, to say under its row: its error, what lost it, or why its guest agent doesn't answer. */
 export function failureOf(
 	sandbox: Pick<Sandbox, "state" | "error" | "unresponsive" | "hostUnreachable">,
 ): string | undefined {
 	if (sandbox.state === "error") return sandbox.error ?? "It stopped working.";
+	if (sandbox.state === "lost") return sandbox.error ?? "Its host was lost, and it went with it.";
 	// A host that's away is the reason, and its state says so.
 	return sandbox.state === "running" && sandbox.hostUnreachable !== true ? sandbox.unresponsive : undefined;
 }
@@ -1306,16 +1307,21 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 	const resume = () => void act("resume", () => source.resume(sandbox.id));
 	const recover = () => void act("recover", () => source.recover(sandbox.id));
 
+	const lost = sandbox.state === "lost";
 	const entries: MenuEntry[] = [
-		{
-			kind: "item",
-			id: "stop",
-			label: "Stop",
-			icon: <StopIcon size="sm" />,
-			disabled: !can.stop,
-			onSelect: () => void act("stop", () => source.stop(sandbox.id)),
-		},
-		{ kind: "separator", id: "sep-stop" },
+		...(lost
+			? []
+			: [
+					{
+						kind: "item" as const,
+						id: "stop",
+						label: "Stop",
+						icon: <StopIcon size="sm" />,
+						disabled: !can.stop,
+						onSelect: () => void act("stop", () => source.stop(sandbox.id)),
+					},
+					{ kind: "separator" as const, id: "sep-stop" },
+				]),
 		...(onLike === undefined
 			? []
 			: [
@@ -1327,7 +1333,7 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 						onSelect: () => onLike(sandbox),
 					},
 				]),
-		...(onRename === undefined || source.rename === undefined
+		...(onRename === undefined || source.rename === undefined || lost
 			? []
 			: [
 					{
@@ -1641,7 +1647,7 @@ function SandboxPhoneRow({
 			className={`kt-sandbox-row flex min-w-0 flex-wrap items-center gap-x-3 border-b border-border ${ticked ? "bg-selected" : ""}`}
 			data-sandbox={sandbox.id}
 		>
-			<TickBox label={`Select ${sandbox.name}`} checked={ticked} disabled={pending} onChange={onTick} />
+			<TickBox touch label={`Select ${sandbox.name}`} checked={ticked} disabled={pending} onChange={onTick} />
 			{href === undefined ? (
 				<div className="flex min-w-0 flex-1 items-center gap-2 py-3">
 					{body}
@@ -1674,16 +1680,22 @@ function SandboxPhoneRow({
 	);
 }
 
-/** A row's checkbox, or the head's for all of them: `indeterminate` when some are ticked. Above a row's link. */
+/**
+ * A row's checkbox, or the head's for all of them: `indeterminate` when some are ticked. Above a row's link, which a
+ * near miss would open, so its target reaches past it into the space around it, taking none: 34px, or 46px for a thumb
+ * (`touch`).
+ */
 function TickBox({
 	id,
 	label,
 	checked,
 	indeterminate = false,
 	disabled = false,
+	touch = false,
 	onChange,
 }: {
 	id?: string;
+	touch?: boolean;
 	label: string;
 	checked: boolean;
 	indeterminate?: boolean;
@@ -1695,16 +1707,18 @@ function TickBox({
 		if (ref.current !== null) ref.current.indeterminate = indeterminate;
 	}, [indeterminate]);
 	return (
-		<input
-			ref={ref}
-			id={id}
-			type="checkbox"
-			className="kt-checkbox kt-focusable relative z-1 m-0 grid size-3.5 flex-none cursor-pointer disabled:cursor-default"
-			aria-label={label}
-			checked={checked}
-			disabled={disabled}
-			onChange={(event) => onChange(event.target.checked)}
-		/>
+		<label className={`relative z-1 inline-grid flex-none ${touch ? "-m-4 p-4" : "-m-2.5 p-2.5"}`}>
+			<input
+				ref={ref}
+				id={id}
+				type="checkbox"
+				className="kt-checkbox kt-focusable m-0 grid size-3.5 cursor-pointer disabled:cursor-default"
+				aria-label={label}
+				checked={checked}
+				disabled={disabled}
+				onChange={(event) => onChange(event.target.checked)}
+			/>
+		</label>
 	);
 }
 
@@ -1733,7 +1747,7 @@ function SelectionBar({
 		<div className="kt-selection-bar flex min-w-0 flex-wrap items-center gap-2 text-sm">
 			{narrow ? (
 				<span className="mr-auto flex min-w-0 items-center gap-3">
-					<TickBox id={allId} label="Select all" checked={all} indeterminate={some} onChange={onAll} />
+					<TickBox touch id={allId} label="Select all" checked={all} indeterminate={some} onChange={onAll} />
 					<label htmlFor={allId} className="cursor-pointer">
 						{words}
 					</label>

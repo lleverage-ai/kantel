@@ -93,6 +93,11 @@ export const Templates: Story = () => <Scenario page="templates" options={{ temp
 export const TemplateDetail: Story = () => (
 	<Scenario page="templates" sandboxId="tpl_node" options={{ templates: true }} />
 );
+/** On a phone, where Environments and Templates share a tab. */
+export const MobileTemplates: Story = () => <Scenario page="templates" options={{ templates: true }} narrow />;
+MobileTemplates.meta = { width: 390 };
+/** A sandbox lost with its host. */
+export const SandboxLost: Story = () => <Scenario sandboxId="sbx_7f3k2m9qa1" options={{ lost: ["sbx_7f3k2m9qa1"] }} />;
 export const HostsHosted: Story = () => <Scenario page="hosts" hosting="hosted" />;
 /** Admin's Images: the base images, their scans and the templates. */
 export const Images: Story = () => <Scenario page="images" />;

@@ -12,6 +12,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { Breadcrumbs } from "../primitives/breadcrumbs.tsx";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
+import { keepingFocus } from "../primitives/focus.ts";
 import { compactAge } from "../primitives/format.ts";
 import { CheckIcon, ClockIcon, GlobeIcon, MinusCircleIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
@@ -126,6 +127,8 @@ export interface SandboxPageProps {
 	readonly newLikeHref?: string;
 	/** Goes to a path in the app; without it the page changes view in place. */
 	readonly navigate?: (path: string) => void;
+	/** Its name, once read and when it changes: for the window's title. */
+	readonly onName?: (id: string, name: string) => void;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	/** How often the sandbox is read again while it starts or stops, in milliseconds. Default 1000. */
@@ -193,6 +196,9 @@ function useAccess(source: SandboxesSource, sandboxId: string, reachable: boolea
 	return { access, read, fresh, stale };
 }
 
+/** What a sandbox shows as while a call that changes its state is on its way. */
+const ACTING_STATES = { stop: "stopping", resume: "starting", recover: "starting" } as const;
+
 /** The live graphs' edges: they span the last ten minutes. */
 const GRAPH_ENDS = ["10m ago", "Now"] as const;
 
@@ -212,6 +218,7 @@ export function SandboxPage({
 	templateHref,
 	newLikeHref,
 	navigate,
+	onName,
 	now: fixedNow,
 	pollMs = movingPollMs(source),
 	narrow = false,
@@ -243,6 +250,10 @@ export function SandboxPage({
 		if (state.status === "ready") setLocal(undefined);
 	}, [state]);
 	const sandbox = local ?? read;
+	const name = sandbox?.name;
+	useEffect(() => {
+		if (name !== undefined) onName?.(sandboxId, name);
+	}, [onName, sandboxId, name]);
 
 	// Read again while it moves between states; while it runs or its host isn't connected, every 15 seconds, for its CPU
 	// and as the backstop to the live feed's word of its host (`HOST_CHECK_POLL_MS`).
@@ -264,12 +275,14 @@ export function SandboxPage({
 	const windows = running && !away && sandbox?.unresponsive === undefined && sandbox?.kind === "microvm";
 	const { access, read: readAccess, stale: accessStale } = useAccess(source, sandboxId, windows);
 
+	// A lost one's commands and files went with its host; what Kantel kept of it, its egress and snapshots, is still here.
+	const lost = sandbox?.state === "lost";
 	const tabsShown: readonly SandboxTab[] = [
 		"overview",
-		"logs",
+		...(lost ? [] : ["logs" as const]),
 		...(egress === undefined ? [] : ["egress" as const]),
 		"snapshots",
-		"files",
+		...(lost ? [] : ["files" as const]),
 	];
 	// A screen its image lacks (no desktop in it, say) is never opened: its address shows Overview, which says so.
 	const lacked =
@@ -333,15 +346,24 @@ export function SandboxPage({
 		onNotice: setNotice,
 	});
 
-	const act = (what: string, call: () => Promise<Sandbox>) => {
-		if (sandbox === undefined) return;
+	// The one of these on its way. While it is, the state says what it does, and none can be pressed again.
+	const [acting, setActing] = useState<keyof typeof ACTING_STATES>();
+	const act = (what: keyof typeof ACTING_STATES, call: () => Promise<Sandbox>) => {
+		if (sandbox === undefined || acting !== undefined) return;
+		setActing(what);
 		call().then(
 			(box) => {
-				setLocal(box);
+				// The button that was pressed goes with the state it was for.
+				keepingFocus(() => {
+					setActing(undefined);
+					setLocal(box);
+				});
 				reload();
 			},
-			(caught: unknown) =>
-				setNotice({ level: "error", text: messageOf(caught, `Kantel couldn't ${what} ${sandbox.name}. Try again.`) }),
+			(caught: unknown) => {
+				setActing(undefined);
+				setNotice({ level: "error", text: messageOf(caught, `Kantel couldn't ${what} ${sandbox.name}. Try again.`) });
+			},
 		);
 	};
 
@@ -425,7 +447,14 @@ export function SandboxPage({
 	const entries: readonly MenuEntry[] = [
 		...(narrow && can.stop
 			? [
-					{ kind: "item" as const, id: "stop", label: "Stop", icon: <StopIcon size="sm" />, onSelect: stop },
+					{
+						kind: "item" as const,
+						id: "stop",
+						label: "Stop",
+						icon: <StopIcon size="sm" />,
+						disabled: acting !== undefined,
+						onSelect: stop,
+					},
 					{ kind: "separator" as const, id: "sep-stop" },
 				]
 			: []),
@@ -488,6 +517,8 @@ export function SandboxPage({
 				<Button
 					size={narrow ? "md" : "sm"}
 					icon={<ReconnectIcon size="sm" />}
+					busy={acting === "recover"}
+					disabled={acting === "resume"}
 					onClick={() => act("recover", () => source.recover(sandbox.id))}
 				>
 					Recover
@@ -498,13 +529,15 @@ export function SandboxPage({
 					size={narrow ? "md" : "sm"}
 					variant={can.recover ? "secondary" : "primary"}
 					icon={<PlayIcon size="sm" />}
+					busy={acting === "resume"}
+					disabled={acting === "recover"}
 					onClick={() => act("resume", () => source.resume(sandbox.id))}
 				>
 					Resume
 				</Button>
 			) : null}
 			{can.stop && !narrow ? (
-				<Button size="sm" icon={<StopIcon size="sm" />} onClick={stop}>
+				<Button size="sm" icon={<StopIcon size="sm" />} busy={acting === "stop"} onClick={stop}>
 					Stop
 				</Button>
 			) : null}
@@ -542,7 +575,7 @@ export function SandboxPage({
 			<header className="kt-sandbox-header flex min-w-0 flex-col gap-3">
 				<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-3">
 					<h1 className="m-0 min-w-0 truncate text-heading font-strong leading-tight text-fg">{sandbox.name}</h1>
-					<SandboxStateLabel sandbox={sandbox} />
+					<SandboxStateLabel sandbox={acting === undefined ? sandbox : { state: ACTING_STATES[acting] }} />
 					<div className={`flex items-center gap-2 ${narrow ? "w-full" : "ml-auto"}`}>{actions}</div>
 				</div>
 				<div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1 text-sm text-muted">
@@ -619,6 +652,22 @@ export function SandboxPage({
 				</div>
 			</header>
 			{sandbox.state === "error" && sandbox.error !== undefined ? <Notice level="error">{sandbox.error}</Notice> : null}
+			{lost ? (
+				<Notice
+					level="error"
+					{...(newLikeHref === undefined || navigate === undefined
+						? {}
+						: {
+								action: (
+									<Button size="xs" onClick={() => navigate(newLikeHref)}>
+										New like this
+									</Button>
+								),
+							})}
+				>
+					{sandbox.error ?? "Its host was lost, and it went with it."} It can only be deleted.
+				</Notice>
+			) : null}
 			{sandbox.hostUnreachable === true ? (
 				<Notice level="warning">{HOST_UNREACHABLE_NOTICE}</Notice>
 			) : sandbox.state === "running" && sandbox.unresponsive !== undefined ? (
@@ -828,7 +877,8 @@ function Overview({
 	);
 
 	const envSection =
-		source.environments === undefined ? null : (
+		// A lost one's can't be changed; the header names them.
+		source.environments === undefined || sandbox.state === "lost" ? null : (
 			<SandboxEnvironments
 				source={source.environments}
 				sandboxId={sandbox.id}
@@ -870,7 +920,8 @@ function Overview({
 							: `Resume it to use its ${screen} and SSH.`
 						: undefined;
 
-	if (narrow) {
+	// A lost one has only its details: nothing for a second column.
+	if (narrow || sandbox.state === "lost") {
 		return (
 			<div className="flex min-w-0 flex-col gap-8">
 				{windows || hint === undefined ? null : <p className="m-0 text-sm text-muted">{hint}</p>}

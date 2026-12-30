@@ -5,6 +5,7 @@ import {
 	egressTabPath,
 	parseComputePath,
 	pathAfterAccountSwitch,
+	routeTitle,
 	sandboxPath,
 	screenSearch,
 } from "./compute-console.tsx";
@@ -17,6 +18,31 @@ describe("a screen's page in a new tab", () => {
 		);
 		// What the tab runs on, not what the address says now: it was chosen once, when the app started.
 		expect(screenSearch("?hosting=hosted", "hosting=self-hosted&data=sample")).toBe("?hosting=self-hosted&data=sample");
+	});
+});
+
+describe("the window's title", () => {
+	const titleOf = (path: string, subject?: string) => {
+		const route = parseComputePath(path, "");
+		return route === undefined ? undefined : routeTitle(route, subject);
+	};
+
+	it("is the page's name, each page its own", () => {
+		expect(titleOf("/")).toBe("Sandboxes");
+		expect(titleOf("/keys")).toBe("API keys");
+		const titles = COMPUTE_PAGES.map((page) => routeTitle({ page }));
+		expect(new Set(titles).size).toBe(COMPUTE_PAGES.length);
+	});
+
+	it("is a sandbox's name, with its tab or screen, so its Desktop and Browser tell apart in tabs of their own", () => {
+		expect(titleOf("/sandboxes/sbx_7f3k", "api-server")).toBe("api-server");
+		expect(titleOf("/sandboxes/sbx_7f3k/logs", "api-server")).toBe("api-server: Logs");
+		expect(titleOf("/sandboxes/sbx_7f3k/desktop", "api-server")).toBe("api-server: Desktop");
+		expect(titleOf("/sandboxes/sbx_7f3k/browser", "api-server")).toBe("api-server: Browser");
+		expect(titleOf("/environments/env_1", "backend-dev")).toBe("backend-dev");
+		// Until its name is read, what it is.
+		expect(titleOf("/sandboxes/sbx_7f3k/desktop")).toBe("Sandbox: Desktop");
+		expect(titleOf("/templates/tpl_1")).toBe("Template");
 	});
 });
 

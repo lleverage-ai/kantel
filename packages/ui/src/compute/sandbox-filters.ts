@@ -5,7 +5,7 @@
 import { DAY } from "../primitives/format.ts";
 import type { Sandbox, SandboxKind, SandboxState } from "./compute-model.ts";
 
-export type StateFilter = "all" | "running" | "stopped" | "error";
+export type StateFilter = "all" | "running" | "stopped" | "error" | "lost";
 export type SnapshotFilter = "all" | "day" | "older" | "none";
 export type TypeFilter = "all" | SandboxKind;
 /** `all`, or the ID of the person or API key that made it. */
@@ -84,6 +84,7 @@ export const STATE_FILTERS: readonly { value: StateFilter; label: string }[] = [
 	{ value: "running", label: "Running" },
 	{ value: "stopped", label: "Stopped" },
 	{ value: "error", label: "Error" },
+	{ value: "lost", label: "Lost" },
 ];
 
 export const SNAPSHOT_FILTERS: readonly { value: SnapshotFilter; label: string; short: string }[] = [
@@ -101,7 +102,7 @@ export const TYPE_FILTERS: readonly { value: TypeFilter; label: string }[] = [
 
 /** Which state filter a state counts under: starting and stopping are running's, paused is stopped's. */
 export const stateBucket = (state: SandboxState): Exclude<StateFilter, "all"> =>
-	state === "error" ? "error" : state === "stopped" || state === "paused" ? "stopped" : "running";
+	state === "error" || state === "lost" ? state : state === "stopped" || state === "paused" ? "stopped" : "running";
 
 /**
  * Which snapshot filter a sandbox counts under: `unknown`, which no filter but Any picks, for a snapshot whose time the

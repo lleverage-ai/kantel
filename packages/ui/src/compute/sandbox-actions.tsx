@@ -109,7 +109,8 @@ export const canSaveSnapshot = (sandbox: Pick<Sandbox, "snapshot" | "hostUnreach
  * The menu's items for `sandbox`, and the dialogs they open (render `dialogs` once beside the menu). Each item is
  * there whatever the state, disabled when it can't be done now, so the menu doesn't change shape under the pointer;
  * Restart on latest base is there only for a sandbox on an outdated base that can restart now, where the source can
- * do it. `restartOnLatest` opens its confirmation from elsewhere on the page (the sandbox page's notice), when offered.
+ * do it. A lost one, which nothing brings back, has Delete alone. `restartOnLatest` opens its confirmation from
+ * elsewhere on the page (the sandbox page's notice), when offered.
  */
 export function useSandboxMenu(
 	sandbox: Sandbox | undefined,
@@ -323,7 +324,8 @@ export function useSandboxMenu(
 			)}
 		</>
 	);
-	return { entries, dialogs, ...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}) };
+	const offered = sandbox?.state === "lost" ? entries.filter((entry) => entry.id === "delete") : entries;
+	return { entries: offered, dialogs, ...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}) };
 }
 
 /** A dialog whose one action may fail: it stays open with the reason. */
@@ -595,8 +597,8 @@ function RestartOnLatestDialog({
 	);
 }
 
-/** "1 minute", "45 minutes", "2 hours", "1 day": an idle stop's minutes as its choice reads. */
-function idleStopLabel(minutes: number): string {
+/** "1 minute", "45 minutes", "2 hours", "1 day": an auto-stop's or idle stop's minutes as its choice reads. */
+function minutesText(minutes: number): string {
 	const [count, unit] =
 		minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
 	return `${count} ${unit}${count === 1 ? "" : "s"}`;
@@ -614,7 +616,7 @@ export function idleStopChoices(minutes: number | undefined): {
 	const choice = String(minutes);
 	if (IDLE_STOP_CHOICES.some((offered) => offered.value === choice)) return { options: IDLE_STOP_CHOICES, choice };
 	const [never, ...presets] = IDLE_STOP_CHOICES;
-	const options = [...presets, { value: choice, label: idleStopLabel(minutes) }].sort(
+	const options = [...presets, { value: choice, label: minutesText(minutes) }].sort(
 		(a, b) => Number(a.value) - Number(b.value),
 	);
 	return { options: [never, ...options], choice };
@@ -676,6 +678,17 @@ function IdleStopDialog({
 	);
 }
 
+/**
+ * The Auto-stop dialog's choices: first to leave it, naming what it has now where that's known, then the presets. An
+ * auto-stop counts from when it's set, so choosing the time it already has is a change too: it starts again from now.
+ */
+export function autoStopChoices(
+	minutes: number | null | undefined,
+): readonly { readonly value: string; readonly label: string }[] {
+	const has = minutes === undefined ? "" : ` (${minutes === null ? "never" : minutesText(minutes)})`;
+	return [{ value: "", label: `No change${has}` }, ...AUTO_STOP_CHOICES];
+}
+
 function AutoStopDialog({
 	sandbox,
 	onClose,
@@ -685,15 +698,16 @@ function AutoStopDialog({
 	onClose: () => void;
 	onSet: (box: Sandbox, minutes: number | undefined) => Promise<void>;
 }) {
-	const [choice, setChoice] = useState<string>("60");
-	const { busy, failure, setFailure, run } = useAttempt(onClose);
+	const [choice, setChoice] = useState("");
+	const close = () => {
+		setFailure(undefined);
+		setChoice("");
+		onClose();
+	};
+	const { busy, failure, setFailure, run } = useAttempt(close);
 	// A change from another view, or from before this dialog last closed, still on its way.
 	const changing = useSyncExternalStore(autoStopChanges.subscribe, autoStopChanges.changing);
 	const elsewhere = !busy && sandbox !== undefined && changing.has(sandbox.id);
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
 		<Dialog
 			open={sandbox !== undefined}
@@ -701,6 +715,7 @@ function AutoStopDialog({
 			onClose={close}
 			onSubmit={() => {
 				if (sandbox === undefined) return;
+				if (choice === "") return close();
 				run(
 					() => onSet(sandbox, choice === "never" ? undefined : Number(choice)),
 					"Kantel couldn't change it. Try again.",
@@ -720,9 +735,9 @@ function AutoStopDialog({
 					label="Stop after"
 					value={choice}
 					onChange={(event) => setChoice(event.currentTarget.value)}
-					options={AUTO_STOP_CHOICES}
+					options={autoStopChoices(sandbox?.autoStopMinutes)}
 				/>
-				<span className="text-sm text-muted">Counts from now.</span>
+				<span className="text-sm text-muted">Counts from when you save it.</span>
 			</div>
 			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>

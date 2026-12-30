@@ -20,7 +20,15 @@ import {
 } from "./compute-model.ts";
 import { API_SERVER, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
 import { SandboxStateLabel } from "./parts.tsx";
-import { canRestartOnLatest, canSaveSnapshot, IDLE_STOP_CHOICES, idleStopChoices } from "./sandbox-actions.tsx";
+import {
+	AUTO_STOP_CHOICES,
+	autoStopChoices,
+	canRestartOnLatest,
+	canSaveSnapshot,
+	IDLE_STOP_CHOICES,
+	idleStopChoices,
+	useSandboxMenu,
+} from "./sandbox-actions.tsx";
 import {
 	creatorFilters,
 	creatorText,
@@ -32,6 +40,7 @@ import {
 	NO_FILTERS,
 	poolFilters,
 	type SandboxFilters,
+	STATE_FILTERS,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
@@ -69,6 +78,19 @@ const box = (name: string, state: SandboxState): Sandbox => ({
 	createdBy: "",
 	usage: [],
 });
+
+/** Says which items a sandbox's menu offers. */
+function MenuProbe({ sandbox, onItems }: { sandbox: Sandbox; onItems: (ids: readonly string[]) => void }) {
+	const { sandboxes: source, snapshots } = createComputeFixtures();
+	const menu = useSandboxMenu(sandbox, {
+		source,
+		save: snapshots.save,
+		onChange: () => undefined,
+		onNotice: () => undefined,
+	});
+	onItems(menu.entries.map((entry) => entry.id));
+	return null;
+}
 
 describe("a sandbox's logs", () => {
 	it("puts its commands, its making and its snapshots in one timeline, newest first", () => {
@@ -214,6 +236,43 @@ describe("a sandbox whose host isn't connected", () => {
 		// A story's page, frozen at one time, isn't read again for its host.
 		expect(sandboxesPollMs([{ state: "running", hostUnreachable: true }], 1_000, true)).toBeUndefined();
 		expect(HOST_CHECK_POLL_MS).toBe(15_000);
+	});
+});
+
+describe("a sandbox lost with its host", () => {
+	const lost = { ...API_SERVER, state: "lost" as const };
+
+	it("says Lost, and why under its row", () => {
+		const label = renderToStaticMarkup(createElement(SandboxStateLabel, { sandbox: lost })).replace(/<[^>]+>/g, "");
+		expect(label).toBe("Lost");
+		expect(failureOf({ state: "lost", error: "Its host stayed disconnected." })).toBe("Its host stayed disconnected.");
+		expect(failureOf({ state: "lost" })).toBe("Its host was lost, and it went with it.");
+	});
+
+	it("offers nothing the API refuses: no way in, start, fork or recovery, and Delete alone in its menu", () => {
+		expect(sandboxActions("lost")).toEqual({ connect: false, stop: false, resume: false, fork: false, recover: false });
+		const itemsOf = (sandbox: Sandbox): readonly string[] => {
+			let items: readonly string[] = [];
+			renderToStaticMarkup(createElement(MenuProbe, { sandbox, onItems: (ids) => (items = ids) }));
+			return items;
+		};
+		expect(itemsOf(lost)).toEqual(["delete"]);
+		expect(itemsOf(API_SERVER)).toContain("fork");
+	});
+
+	it("has a filter of its own, and counts under neither Error nor Running", () => {
+		const all = [box("gone", "lost"), box("broken", "error"), box("up", "running")];
+		const shown = (state: SandboxFilters["state"]) =>
+			sandboxesShown(all, { ...NO_FILTERS, state }, 0).map((each) => each.name);
+		expect(shown("lost")).toEqual(["gone"]);
+		expect(shown("error")).toEqual(["broken"]);
+		expect(shown("running")).toEqual(["up"]);
+		expect(filterCounts(all, NO_FILTERS, "state", STATE_FILTERS, 0).get("lost")).toBe(1);
+	});
+
+	it("isn't read again and again, nor for its usage", () => {
+		expect(sandboxesPollMs([{ state: "lost" }], 1_000)).toBeUndefined();
+		expect(showsCpu({ state: "lost" })).toBe(false);
 	});
 });
 
@@ -622,6 +681,16 @@ describe("New sandbox", () => {
 		expect(hostProblem(hosts, "microvm", "hst_gone")).toBe("That host is gone. Pick another.");
 		expect(hostProblem(hosts, "microvm", "hst_a")).toBeUndefined();
 		expect(hostProblem(hosts, "microvm", "")).toBeUndefined();
+	});
+
+	it("opens Auto-stop on leaving it as it is, whatever it has, with every time still there to start from now", () => {
+		const first = (minutes: number | null | undefined) => autoStopChoices(minutes)[0];
+		expect(first(480)).toEqual({ value: "", label: "No change (8 hours)" });
+		// One no preset has, set by the CLI or API.
+		expect(first(90)).toEqual({ value: "", label: "No change (90 minutes)" });
+		expect(first(null)).toEqual({ value: "", label: "No change (never)" });
+		expect(first(undefined)).toEqual({ value: "", label: "No change" });
+		expect(autoStopChoices(480).slice(1)).toEqual(AUTO_STOP_CHOICES);
 	});
 
 	it("keeps a sandbox's own idle stop in its dialog when no preset matches it, so an untouched Save keeps it", () => {

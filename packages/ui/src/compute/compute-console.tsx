@@ -146,6 +146,60 @@ export function parseComputePath(pathname: string, base = "/compute"): ComputeRo
 	return parts.length === 1 ? { page } : undefined;
 }
 
+/** Each page's name, as the window's title and a screen reader say it. */
+const PAGE_NAMES: Readonly<Record<ComputePage, string>> = {
+	sandboxes: "Sandboxes",
+	snapshots: "Snapshots",
+	environments: "Environments",
+	templates: "Templates",
+	egress: "Egress",
+	keys: "API keys",
+	webhooks: "Webhooks",
+	telemetry: "OpenTelemetry",
+	organisation: "Organisation",
+	profile: "Profile",
+	billing: "Plan and billing",
+	hosts: "Hosts",
+	mounts: "Mounts",
+	disks: "Disks",
+	runners: "Runners",
+	install: "Install",
+	images: "Images",
+	device: "Sign in a device",
+};
+
+/** A sandbox's view as its title says it after the sandbox's name; its overview is the sandbox itself. */
+const VIEW_NAMES: Readonly<Record<Exclude<SandboxView, "overview">, string>> = {
+	logs: "Logs",
+	egress: "Egress",
+	snapshots: "Snapshots",
+	files: "Files",
+	desktop: "Desktop",
+	watch: "Desktop",
+	browser: "Browser",
+};
+
+/** The one thing a route is about, by ID: a sandbox, an environment or a template. */
+const subjectOf = (route: ComputeRoute): string | undefined =>
+	route.sandboxId ?? route.environmentId ?? route.templateId;
+
+/**
+ * What a route shows, in words: "Snapshots", or for one thing's page its name (`subject`, once read), and for a
+ * sandbox's the view: "api-server: Desktop".
+ */
+export function routeTitle(route: ComputeRoute, subject?: string): string {
+	const { page, sandboxView: view } = route;
+	const named =
+		page === "sandboxes" && route.sandboxId !== undefined
+			? (subject ?? "Sandbox")
+			: page === "environments" && route.environmentId !== undefined
+				? (subject ?? "Environment")
+				: page === "templates" && route.templateId !== undefined
+					? (subject ?? "Template")
+					: PAGE_NAMES[page];
+	return view === undefined || view === "overview" ? named : `${named}: ${VIEW_NAMES[view]}`;
+}
+
 /** Preloads the page chunk for `pathname` under `base` (called at startup and on link hover, focus or touch). */
 export function preloadComputePath(pathname: string, base = "/compute"): void {
 	const route = parseComputePath(pathname, base) ?? { page: "sandboxes" as const };
@@ -315,7 +369,8 @@ export interface ComputeConsoleProps {
 const SHELL = "kt-app grid h-dvh";
 const SHELL_WIDE = "grid-cols-[var(--kt-nav-width)_minmax(0,1fr)]";
 const SHELL_NARROW = "grid-rows-[auto_minmax(0,1fr)_auto]";
-const MAIN = "flex min-h-0 min-w-0 flex-col overflow-y-auto bg-canvas";
+// Focused only by the console, when the page changes, so it draws no ring: there is nothing on it to press.
+const MAIN = "flex min-h-0 min-w-0 flex-col overflow-y-auto bg-canvas outline-none";
 const MAIN_WIDE = "border-l border-border";
 
 /** The pages under Settings: your profile and the account's own settings, each at the address it had before. */
@@ -563,6 +618,32 @@ export function ComputeConsole({
 				: undefined;
 	const chunkTransitioning = targetModule === undefined && chunkFailed === undefined && shownPage !== undefined;
 
+	// The window's title is the page on screen, by name where it is about one thing, which that page says once it has
+	// read it. The console is gone at sign-out, and its last page's title with it.
+	const [named, setNamed] = useState<{ readonly id: string; readonly name: string }>();
+	const onName = useCallback((id: string, name: string) => setNamed({ id, name }), []);
+	const shownRoute: ComputeRoute =
+		shownPage === undefined ? { ...route, page } : { ...shownPage.route, page: shownPage.page };
+	const title = routeTitle(shownRoute, named?.id === subjectOf(shownRoute) ? named?.name : undefined);
+	useEffect(() => {
+		const was = document.title;
+		document.title = `${title} – Kantel`;
+		return () => {
+			document.title = was;
+		};
+	}, [title]);
+
+	// Following a link in the app loads no page, so nothing tells a screen reader that this one changed: focus goes to
+	// the page, which says its name. Not to the first page, nor between one sandbox's tabs, whose link keeps it.
+	const mainRef = useRef<HTMLElement>(null);
+	const shownPlace = `${shownRoute.page}/${subjectOf(shownRoute) ?? ""}`;
+	const focusedPlace = useRef(shownPlace);
+	useEffect(() => {
+		if (focusedPlace.current === shownPlace) return;
+		focusedPlace.current = shownPlace;
+		mainRef.current?.focus({ preventScroll: true });
+	}, [shownPlace]);
+
 	const failed =
 		sourceError !== undefined
 			? { error: new Error(sourceError.message), retry: sourceError.onRetry }
@@ -630,13 +711,20 @@ export function ComputeConsole({
 			label: "Environments",
 			short: "Environments",
 			icon: <EnvironmentIcon />,
-			on: page === "environments",
+			on: page === "environments" || (narrow && page === "templates"),
 		},
 		{ id: "egress", label: "Egress", short: "Egress", icon: <ProxyIcon />, on: page === "egress" && !sandboxEgress },
 		{ id: "organisation", label: "Settings", short: "Settings", icon: <SettingsIcon />, on: inSettings },
 	] as const;
-	// Templates (experimental), where the deployment has them: in the sidebar after Environments, not in a phone's tab
-	// bar, which keeps its five.
+	// Templates (experimental), where the deployment has them: in the sidebar after Environments. A phone's tab bar keeps
+	// its five, so there the two share the Environments tab, with a link to each over the page.
+	const templatesShared = narrow && source?.templates !== undefined;
+	const sharedItems: SettingsNavItem[] = (["environments", "templates"] as const).map((id) => ({
+		id,
+		label: PAGE_NAMES[id],
+		href: computePath(id, base),
+		selected: page === id,
+	}));
 	const sidebarPages = [
 		...pages.slice(0, 3),
 		...(source?.templates === undefined
@@ -748,6 +836,7 @@ export function ComputeConsole({
 						onLeft={() => accounts.reload()}
 						onOpenAccount={setAccountId}
 						tabQuery={tabQuery}
+						onName={onName}
 					/>
 				)}
 			</div>
@@ -760,6 +849,7 @@ export function ComputeConsole({
 	const shownInAdmin =
 		adminShown && (renderedPage === "hosts" || renderedPage === "install" || renderedPage === "images");
 	const shownInSettings = SETTINGS_PAGES.has(renderedPage) || (ownHostsShown && renderedPage === "hosts");
+	const shownShared = templatesShared && (renderedPage === "environments" || renderedPage === "templates");
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks and preload hints on the links inside; each link is focusable.
@@ -865,7 +955,13 @@ export function ComputeConsole({
 					)}
 				</Sidebar>
 			)}
-			<main className={narrow ? MAIN : `${MAIN} ${MAIN_WIDE}`} aria-busy={chunkTransitioning || undefined}>
+			<main
+				ref={mainRef}
+				tabIndex={-1}
+				aria-label={title}
+				className={narrow ? MAIN : `${MAIN} ${MAIN_WIDE}`}
+				aria-busy={chunkTransitioning || undefined}
+			>
 				{sample && source !== undefined && failed === undefined && chunkFailed === undefined ? (
 					<p
 						className={`kt-sample-banner m-0 border-b border-border bg-accent-soft py-1.5 text-sm text-accent-text ${narrow ? "px-gutter-narrow" : "px-gutter"}`}
@@ -894,10 +990,10 @@ export function ComputeConsole({
 					// A list page's table may fill the room under its header (TableFrame's `fill`); a phone scrolls the page.
 					<div className={`flex flex-col ${narrow ? "p-gutter-narrow" : "kt-fill p-gutter"}`}>
 						<SettingsFrameFor
-							shown={shownInSettings || (shownInAdmin && narrow && adminItems.length > 1)}
-							items={shownInAdmin ? adminItems : settingsItems}
-							label={shownInAdmin ? "Admin" : "Settings"}
-							titled={!shownInAdmin}
+							shown={shownInSettings || shownShared || (shownInAdmin && narrow && adminItems.length > 1)}
+							items={shownShared ? sharedItems : shownInAdmin ? adminItems : settingsItems}
+							label={shownShared ? "Environments and templates" : shownInAdmin ? "Admin" : "Settings"}
+							titled={!shownInAdmin && !shownShared}
 							narrow={narrow}
 						>
 							<PageFor
@@ -942,6 +1038,7 @@ export function ComputeConsole({
 									accounts.reload();
 								}}
 								tabQuery={tabQuery}
+								onName={onName}
 								{...(githubReturn === undefined ? {} : { githubReturn })}
 								onGithubReturnDone={(accountId) => {
 									onGithubReturnDone?.();
@@ -1023,6 +1120,7 @@ function PageFor({
 	onLeft,
 	onOpenAccount,
 	tabQuery,
+	onName,
 	githubReturn,
 	onGithubReturnDone,
 }: {
@@ -1067,6 +1165,8 @@ function PageFor({
 	 */
 	onOpenAccount?: (accountId: string) => void;
 	tabQuery: string | undefined;
+	/** The sandbox, environment or template the page is about has been read, or renamed. */
+	onName: (id: string, name: string) => void;
 	githubReturn?: GithubReturn;
 	/** Runners has connected it, in this account, or couldn't. */
 	onGithubReturnDone?: (accountId?: string) => void;
@@ -1098,6 +1198,7 @@ function PageFor({
 							? {}
 							: { templateHref: (id: string) => computePath("templates", base, id) })}
 						navigate={navigate}
+						onName={onName}
 						narrow={narrow}
 						{...(route.sandboxView === "files" ? { filesAt: filesAtOf(search) } : {})}
 						filesHref={(at) => `${sandboxPath(base, route.sandboxId ?? "", "files")}${filesSearch(search, at)}`}
@@ -1169,6 +1270,7 @@ function PageFor({
 					accountId={account.id}
 					listHref={computePath("environments", base)}
 					navigate={navigate}
+					onName={onName}
 					{...timing}
 				/>
 			);
@@ -1193,6 +1295,7 @@ function PageFor({
 					listHref={computePath("templates", base)}
 					newSandboxHref={(id) => `${computePath("sandboxes", base)}?new&template=${encodeURIComponent(id)}`}
 					navigate={navigate}
+					onName={onName}
 					{...timing}
 				/>
 			);
