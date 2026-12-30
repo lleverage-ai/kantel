@@ -23,7 +23,6 @@ import {
 	AUTOMATIC_SNAPSHOT_TTL_MS,
 	attributeSnapshotBytes,
 	HOST_REVOKED_REASON,
-	hourlyRate,
 	type InviteMail,
 	inviteForSomeoneElse,
 	inviteLink,
@@ -48,6 +47,7 @@ import {
 	type StoredSandbox,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { hourlyRate } from "../src/usage.ts";
 
 const BASE_URL = "http://compute.test/v1";
 
