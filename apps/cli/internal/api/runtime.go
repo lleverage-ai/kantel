@@ -41,6 +41,13 @@ type Client struct {
 // gateway's restart or a network blip, and then the error.
 var RetryDelays = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
+// busyRetries is how many times a call is sent again to a Kantel that answers it is restarting or busy and when to come
+// back: a restart is over in a second or two, and one overloaded is given no more than that.
+const busyRetries = 2
+
+// longestRetryAfter is the longest such wait taken: past it the answer is the call's.
+const longestRetryAfter = 30 * time.Second
+
 // Call is one request, as the generated methods describe it.
 type Call struct {
 	Method string
@@ -256,13 +263,19 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 		}
 	}
 	again := !o.noRetry && retried(call, key != "")
+	// Only a Kantel that keeps every key's promise says when to come back, so any call with one may.
+	comesBack := again || (!o.noRetry && call.Raw == nil && key != "")
 	delays := c.RetryDelays
 	if delays == nil {
 		delays = RetryDelays
 	}
 	for attempt := 0; ; attempt++ {
-		answer, status, err := c.send(ctx, call, body, key, o, again)
+		answer, status, retryAfter, err := c.send(ctx, call, body, key, o, again)
 		retry := again && attempt < len(delays) && ctx.Err() == nil
+		var wait time.Duration
+		if attempt < len(delays) {
+			wait = delays[attempt]
+		}
 		if err != nil {
 			var unreachable *UnreachableError
 			if !retry || !errors.As(err, &unreachable) {
@@ -270,9 +283,15 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 			}
 		} else if status >= 400 {
 			apiErr := errorOf(status, answer)
-			// Kantel's own answer is the call's outcome, even a 503; only a proxy's failure, which never said what
-			// Kantel did, is sent again.
-			if !retry || !retriedStatuses[status] || kantelAnswered(answer) {
+			// Kantel's own answer is the call's outcome, even a 503, unless it says when to come back; a proxy's failure,
+			// which never said what Kantel did, is sent again.
+			if retryAfter > 0 && apiErr.Code == "unavailable" && kantelAnswered(answer) {
+				deadline, ends := ctx.Deadline()
+				if !comesBack || attempt >= busyRetries || retryAfter > longestRetryAfter || (ends && time.Until(deadline) <= retryAfter) {
+					return apiErr
+				}
+				wait = retryAfter
+			} else if !retry || !retriedStatuses[status] || kantelAnswered(answer) {
 				return apiErr
 			}
 		} else {
@@ -286,7 +305,7 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 			}
 			return nil
 		}
-		if err := c.sleep(ctx, delays[attempt]); err != nil {
+		if err := c.sleep(ctx, wait); err != nil {
 			return err
 		}
 	}
@@ -306,7 +325,8 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o callOptions, again bool) ([]byte, int, error) {
+// send sends a call once: its answer, its status and, on a 503, the wait its Retry-After asks for in seconds.
+func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o callOptions, again bool) ([]byte, int, time.Duration, error) {
 	target := strings.TrimRight(c.BaseURL, "/") + call.Path
 	if len(call.Query) > 0 {
 		target += "?" + call.Query.Encode()
@@ -320,7 +340,7 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 	}
 	req, err := http.NewRequestWithContext(ctx, call.Method, target, reader)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if c.UserAgent != "" {
@@ -376,28 +396,32 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
+			return nil, 0, 0, ctx.Err()
 		}
 		var redirect *RedirectError
 		if errors.As(err, &redirect) {
-			return nil, 0, redirect
+			return nil, 0, 0, redirect
 		}
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return nil, 0, &UnreachableError{Origin: origin(c.BaseURL), Err: err}
+		return nil, 0, 0, &UnreachableError{Origin: origin(c.BaseURL), Err: err}
 	}
 	defer res.Body.Close()
 	answer, err := io.ReadAll(res.Body)
 	if err != nil {
-		return nil, 0, &UnreachableError{Origin: origin(c.BaseURL), Err: err}
+		return nil, 0, 0, &UnreachableError{Origin: origin(c.BaseURL), Err: err}
 	}
 	if res.StatusCode >= 400 && !strings.Contains(res.Header.Get("Content-Type"), "application/json") {
 		// A proxy's page, not Kantel's JSON: its code comes from the status alone.
-		return []byte{}, res.StatusCode, nil
+		return []byte{}, res.StatusCode, 0, nil
 	}
-	return answer, res.StatusCode, nil
+	var retryAfter time.Duration
+	if seconds, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && res.StatusCode == http.StatusServiceUnavailable {
+		retryAfter = time.Duration(seconds) * time.Second
+	}
+	return answer, res.StatusCode, retryAfter, nil
 }
 
 // kantelAnswered says whether an error's body is Kantel's own, {"error": {"code": …}}.

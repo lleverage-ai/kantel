@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,79 @@ func TestAKeyedCallOnTheListIsRetriedUnderOneKey(t *testing.T) {
 	}
 	if len(keys) != 3 || keys[0] == "" || keys[0] != keys[1] || keys[1] != keys[2] {
 		t.Errorf("keys %v", keys)
+	}
+}
+
+// restarting is a gateway that answers its first calls a 503 with a Retry-After, as it does while it is deployed.
+func restarting(t *testing.T, times int, retryAfter string) (c *Client, keys *[]string, waits *[]time.Duration) {
+	t.Helper()
+	keys, waits = &[]string{}, &[]time.Duration{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*keys = append(*keys, r.Header.Get("Idempotency-Key"))
+		w.Header().Set("Content-Type", "application/json")
+		if len(*keys) <= times {
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"Kantel is restarting or busy; try again shortly"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	return &Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client(), Sleep: func(_ context.Context, d time.Duration) error {
+		*waits = append(*waits, d)
+		return nil
+	}}, keys, waits
+}
+
+// A Kantel that says it is restarting, and when to come back, is asked again then: for a read, or any call with a key,
+// under the same one.
+func TestACallComesBackWhenKantelSays(t *testing.T) {
+	for _, call := range []Call{
+		{Method: "GET", Path: "/whoami"},
+		{Method: "POST", Path: "/accounts/acc_1/invites", Body: map[string]any{}, Idempotent: true},
+	} {
+		c, keys, waits := restarting(t, 2, "3")
+		if err := c.Do(context.Background(), call); err != nil {
+			t.Errorf("%s: %v", call.Path, err)
+		}
+		if len(*keys) != 3 || (*keys)[0] != (*keys)[2] || ((*keys)[0] != "") != call.Idempotent {
+			t.Errorf("%s: keys %q", call.Path, *keys)
+		}
+		if len(*waits) != 2 || (*waits)[0] != 3*time.Second || (*waits)[1] != 3*time.Second {
+			t.Errorf("%s: waited %v", call.Path, *waits)
+		}
+	}
+}
+
+func TestACallDoesntComeBack(t *testing.T) {
+	soon, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	read := Call{Method: "GET", Path: "/whoami"}
+	for name, c := range map[string]struct {
+		ctx        context.Context
+		call       Call
+		retryAfter string
+		sent       int
+	}{
+		"more than twice":            {context.Background(), read, "1", 3},
+		"when it isn't told when":    {context.Background(), read, "", 1},
+		"after too long a wait":      {context.Background(), read, "3600", 1},
+		"past its deadline":          {soon, read, "10", 1},
+		"when it could do it twice":  {context.Background(), Call{Method: "POST", Path: "/sandboxes/sbx_1/stop"}, "1", 1},
+		"with a body read only once": {context.Background(), Call{Method: "POST", Path: "/x", Raw: strings.NewReader("tar"), Idempotent: true}, "1", 1},
+	} {
+		client, keys, _ := restarting(t, 100, c.retryAfter)
+		err := client.Do(c.ctx, c.call)
+		var answered *Error
+		if !errors.As(err, &answered) || answered.Status != 503 {
+			t.Errorf("%s: err %v", name, err)
+		}
+		if len(*keys) != c.sent {
+			t.Errorf("%s: sent %d times, want %d", name, len(*keys), c.sent)
+		}
 	}
 }
 
