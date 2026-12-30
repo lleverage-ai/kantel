@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+	"github.com/lleverage-ai/kantel/apps/host/internal/vsock"
 )
 
 // maxRequestBytes bounds a POST /sign: a payload of MaxPayloadBytes, base64, in JSON.
@@ -88,7 +88,7 @@ func (m *Manager) Listen(sandboxID, vmDir, udsName string) error {
 	}
 	m.closeListener(sandboxID)
 	_ = os.Remove(path)
-	l, err := net.Listen("unix", path)
+	l, err := vsock.ListenHost(path)
 	if err != nil {
 		return fmt.Errorf("signing socket: %w", err)
 	}

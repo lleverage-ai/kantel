@@ -489,7 +489,7 @@ func (m *Manager) bootBuilder(ctx context.Context, job builderJob) (builderOutpu
 	bld := &sandbox{meta: meta{ID: job.id, Egress: job.egress, Owner: job.owner}, link: &link}
 	m.attach(bld, link.Slot)
 	defer m.detach(link.Slot)
-	machine, err := fc.Launch(ctx, m.cfg.Firecracker, vm)
+	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
 	if err != nil {
 		return builderOutput{}, err
 	}

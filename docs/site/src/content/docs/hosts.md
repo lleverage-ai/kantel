@@ -64,7 +64,7 @@ ok      memory                 128776 MiB (4 GiB or more recommended)
 This machine can run both tiers: microVMs (Firecracker) and isolates (kantel-isolate, inside a microVM).
 ```
 
-On a machine that already has `kantel-host`, `sudo kantel-host doctor` runs the same checks.
+On a machine that already has `kantel-host`, `sudo kantel-host doctor` runs the same checks, and tries out [what each VM's process is kept to](#what-each-vms-process-can-reach) (`confined VMs`, which is advice unless `requireConfinedVMs` is set).
 
 `kvm`, `root`, `ip`, `iptables`, `mkfs.ext4`, `cp` and `tun` are required for microVMs. `doctor` exits 0 only when every required check is `ok`: one that fails says `FAIL`, one it couldn't find out says `unknown`, and either exits 1, so a script can stop there. `disk`, `memory`, `nested virtualisation`, `docker` (which only template builds need) and `mkfs.erofs` (without it, the host offers no bundle mounts) are advice, and say `warn` when they're short. A machine that is itself a VM gets a `host is a VM` line too, which warns without nested virtualisation. With `--isolate-runtime native` (see [Without KVM](#without-kvm)), only `root` is required. A check that didn't pass and has an obvious fix (running as root, a package to install, a module to load) says it on the next line, after `to fix:`. `--json` prints the checks as JSON, each with its `state`, whether it's `required` and, when there is one, its `fix`. Options after `--check` that change the checks go on to `doctor`: `--root`, `--config`, `--isolate-runtime` and `--json`.
 
@@ -268,6 +268,14 @@ curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/insta
 ```
 
 Every isolate of an account then runs in one process on the host, with no VM around it, so give such a host only code you trust. `kantel-host` keeps accounts' runtimes apart as far as it can without one: each runs as a uid of its own (from 1900000000), in a cgroup of its own (`/sys/fs/cgroup/kantel-isolate`, with the account's memory as `memory.max` and a `pids.max`), and reaches the host only through Unix sockets in its own directory under `/run/kantel-isolate`. A host installed with workerd and updated by its binary alone keeps running workerd, with a warning in its log, until the install command is run again. The install fetches `kantel-isolate-amd64` (or `-arm64`) and `isolate-assets-amd64.tar.gz` from the images, which image releases carry from the first one built with `kantel-isolate`; older releases have neither. The binary needs glibc 2.36 or later.
+
+### What each VM's process can reach
+
+A microVM is kept in by the CPU's virtualisation (KVM), and the Firecracker process around it by what it is given. Each one runs as a user of its own (from 1910000001), with no capabilities, and sees only its own VM's directory, the files it boots or restores from, `/dev/kvm` and its own network device. It can't open another VM's files, the host's settings or anything else on the machine. The files themselves stay root's, let to a VM through its group.
+
+`kantel-host` tries this when it starts. On a machine where it can't be done, such as a container that may not mount, it says so once in its log and in `sudo kantel-host doctor`, and runs Firecracker as itself. Set `requireConfinedVMs` to `true` to have it refuse to start there instead. VMs already running when a host is updated carry on as they are, until they next stop and start.
+
+After going back to a version of `kantel-host` from before this, VMs started this way can be stopped, resumed, saved without their memory and deleted as usual. Until each is next stopped and started, it can't be forked or saved with its memory, and its mounts and Git signing don't answer.
 
 ## Check on a host
 
@@ -504,6 +512,7 @@ Uninstalling doesn't tell the control plane, so revoke the host as well.
 | `autoUpdate` | `true` | Whether the control plane may move the host to another version |
 | `allowUnverifiedUpdates` | `false` | Install updates without [checking who built them](#what-an-update-checks), for hosts you serve your own builds |
 | `usageIntervalSeconds` | `5` | How often the host sends its and its sandboxes' usage, up to `300`. Below `0`, never |
+| `requireConfinedVMs` | `false` | Refuse to start where VMs' processes [can't be confined](#what-each-vms-process-can-reach), rather than run them as `kantel-host` itself |
 | `keepForkSnapshots` | `false` | Keep the snapshot a running microVM's fork is made from as one of its source's automatic snapshots, its disk copied into the fork. By default the fork takes that snapshot's disk, one copy of the disk fewer, and the snapshot, which nothing restores again, is deleted once the fork has started |
 | `microvm.sharedTemplate` | `true` | One template snapshot per vCPU count, serving every memory and disk, rather than one per size (see above) |
 | `microvm.minDiskGiB` | the smallest size's disk | The least disk a create may ask for apart from its size (`resources.diskGb`). Less than the smallest size's boots from scratch, as the templates are made with that |

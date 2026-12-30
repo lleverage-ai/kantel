@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/hostinfo"
 	"github.com/lleverage-ai/kantel/apps/host/internal/images"
 	"github.com/lleverage-ai/kantel/apps/host/internal/memplan"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -34,6 +35,9 @@ type Config struct {
 	SandboxImage string `json:"sandboxImage,omitempty"`
 	IsolateImage string `json:"isolateImage,omitempty"`
 	Firecracker  string `json:"firecracker,omitempty"`
+	// RequireConfinedVMs refuses to start on a machine where each VM's Firecracker can't run as a user of its own,
+	// seeing only that VM's files (fc.Confiner). Off (the default), such a host says so once and runs them as itself.
+	RequireConfinedVMs bool `json:"requireConfinedVMs,omitempty"`
 	// IsolateBinary and IsolateAssets are the native isolate runtime's kantel-isolate and its assets directory
 	// (default Root/bin/kantel-isolate and Root/isolate-assets); the VM runtime has both in its image.
 	IsolateBinary string `json:"isolateBinary,omitempty"`
@@ -276,6 +280,18 @@ func (c *Config) Defaults() {
 	set(&c.Cosign, c.OwnCosign())
 	set(&c.ImagesDir, imageDir)
 	set(&c.ControlSocket, DefaultControlSocket)
+}
+
+// spool is where memory snapshots go first, and the most it holds; "" when that is off.
+func (c Config) spool() (dir string, maxMiB int64) {
+	maxMiB = c.SpoolMaxMiB
+	if maxMiB == 0 {
+		maxMiB = min(16384, hostinfo.MemoryMiB()/8)
+	}
+	if maxMiB <= 0 {
+		return "", maxMiB
+	}
+	return c.SpoolDir, maxMiB
 }
 
 // OwnCosign is Kantel's own copy of cosign, kept at the version kantel-host pins (images.FetchCosign).
