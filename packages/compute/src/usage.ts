@@ -337,8 +337,6 @@ export function createUsage(options: UsageOptions): Usage {
 	const usageOwner = crypto.randomUUID();
 	let claimsSweptAt = Number.NEGATIVE_INFINITY;
 
-	// Views: what the API answers for a record.
-
 	/**
 	 * What an hour of it costs: by what its host gave it, else what it asked for, else its named size (an isolate made
 	 * before shapes counts as the default 256 MB).

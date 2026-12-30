@@ -127,8 +127,6 @@ export function createEvents(options: EventsOptions): Events {
 	}
 
 	const handlers: EventHandlers = {
-		// Events, webhooks and telemetry.
-
 		listEvents: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "sandboxes:read", role);

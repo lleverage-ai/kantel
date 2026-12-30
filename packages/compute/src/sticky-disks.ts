@@ -26,11 +26,6 @@ import {
 import { notFound, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
-/**
- * What a user is told when the deployment has no secrets key (`ComputeApiOptions.secretsKey`) and a persistent store:
- * nothing they can do about it, so no operator advice. The gateways log that (`secretsKeyMissing`), and the caller says
- * it up front (`Caller.protectedValues`).
- */
 /** What sticky disks' routes answer while they are off. */
 const STICKY_DISKS_OFF =
 	"Sticky disks are off here; the deployment turns them on with KANTEL_STICKY_DISKS=experimental";

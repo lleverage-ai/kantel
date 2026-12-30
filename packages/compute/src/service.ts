@@ -3,18 +3,23 @@
  * `SandboxBackend`. The service keeps every record (accounts, sandboxes and their lifecycle, commands, snapshots, keys,
  * webhooks, telemetry, hosts) and asks the backend only for machines and bytes.
  *
+ * Each subject is a module of its own, which takes what it needs and gives what others ask of it (`createCommands`,
+ * `createUsage`, `createEgress` and the rest); this one makes them and gives them each other. It keeps what a sandbox
+ * goes through itself: made, booted, stopped, started again, forked, upgraded, moved, recovered and deleted, and the
+ * sweep that finishes what a gateway left.
+ *
  * A sandbox moves `starting` → `running` → `stopping` → `stopped` or `paused`, into `error` when the backend fails, and
  * through `deleting` to `deleted`. A lifecycle call puts the sandbox in its passing state and answers at once, leaving
  * the backend's work running in the background, or answers when it is done with `wait`; calls on one sandbox run one
  * after another. Every change is an event (`EVENT_TYPES`), stored, queued for the account's webhooks and exported as an
  * OpenTelemetry log record.
  *
- * Cost uses a rate table per vCPU and per GB of memory an hour; the default, `PLACEHOLDER_RATES`, is a placeholder until
+ * Cost (`usage.ts`) uses a rate table per vCPU and per GB of memory an hour; the default, `PLACEHOLDER_RATES`, is a placeholder until
  * real pricing exists. CPU seconds are estimated from the usage readings taken while a sandbox runs.
  *
- * An environment is what a sandbox starts with: plain variables, protected ones, secret files, repositories and egress
+ * An environment (`environments.ts`) is what a sandbox starts with: plain variables, protected ones, secret files, repositories and egress
  * grants. A protected variable's value is sealed (`secrets.ts`) and never answered: the sandbox gets a placeholder of
- * its own, and only the sandbox's host is given the value (`protectedTable`, over its link), for its egress proxy to
+ * its own, and only the sandbox's host is given the value (`egress.ts`, over its link), for its egress proxy to
  * swap in on requests to the variable's bindings.
  *
  * A template (experimental, `templates.ts`) is a versioned microVM profile whose snapshots are built in the background
@@ -329,7 +334,6 @@ export interface ComputeServiceOptions {
 	readonly stickyDisks?: boolean;
 }
 
-/** What someone kept off the shared hosts is told about a sandbox on one. */
 /** How often an upgrade under way says it is (`upgrading.heartbeatAt`). */
 export const UPGRADE_HEARTBEAT_MS = 20_000;
 /**
@@ -666,6 +670,11 @@ const BOOT_RECONCILE_ROUNDS = 5;
 /** How long the sweep leaves between the broker's passes when it has no word of when the next is due. */
 const IDLE_RUNNER_PASS_MS = 60_000;
 
+/**
+ * What a user is told when the deployment has no secrets key (`ComputeApiOptions.secretsKey`) and a persistent store:
+ * nothing they can do about it, so no operator advice. The gateways log that (`secretsKeyMissing`), and the caller says
+ * it up front (`Caller.protectedValues`).
+ */
 export const PROTECTED_VALUES_UNSUPPORTED =
 	"This deployment doesn't support protected variables or secret files; plain variables still work";
 export const BUCKET_CREDENTIALS_UNSUPPORTED = "This deployment doesn't support bucket sources with credentials";
@@ -1090,6 +1099,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		connectedHosts,
 		hostMeshAddress,
 	} = hostRegistry;
+
+	// Views: what the API answers for a record.
 
 	/** Its idle stop, and while it runs with one, its last use and when the stop comes if nothing uses it first. */
 	function idleView(sandbox: StoredSandbox): Pick<Sandbox, "idleStopMinutes" | "lastActiveAt" | "idleStopsAt"> {
@@ -2872,12 +2883,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * Puts a running (or paused) sandbox in `stopping` and stops or pauses it in the background; answers once it is
-	 * `stopping`, with the work (wrapped, so awaiting the answer doesn't await the work). The move is conditional on the
-	 * state `sandbox` was read in: when another call (on any gateway) moved it first, it is `conflict` and nothing is
-	 * stopped.
-	 */
-	/**
 	 * Runs the backend destroy, automatic-snapshot cleanup, and `deleting` → `deleted` transition for a sandbox already
 	 * moved to `deleting`. On an `unavailable` failure, records `deleteOwed` on the resulting `error` record so the host's
 	 * next reconnect (`reportHostConnection`) or the sweep finishes the delete instead of leaving a running VM stranded.
@@ -2987,6 +2992,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		});
 	}
 
+	/**
+	 * Puts a running (or paused) sandbox in `stopping` and stops or pauses it in the background; answers once it is
+	 * `stopping`, with the work (wrapped, so awaiting the answer doesn't await the work). The move is conditional on the
+	 * state `sandbox` was read in: when another call (on any gateway) moved it first, it is `conflict` and nothing is
+	 * stopped.
+	 */
 	async function beginStop(
 		sandbox: StoredSandbox,
 		keepMemory: boolean,

@@ -59,8 +59,6 @@ export function createSandboxRecords({ store, now }: SandboxRecordsOptions): San
 	/** A timestamp after `previous`, for a field that must move on with every write whatever the gateways' clocks say. */
 	const later = (previous: number | undefined) => Math.max(now(), (previous ?? 0) + 1);
 
-	// Sandbox records.
-
 	async function mustGetSandbox(id: string): Promise<StoredSandbox> {
 		const sandbox = await store.sandboxes.get(id);
 		if (sandbox === undefined) throw notFound("sandbox");

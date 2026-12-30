@@ -824,8 +824,6 @@ export function createCommands(options: CommandsOptions): Commands {
 	}
 
 	const handlers: CommandHandlers = {
-		// Commands and files.
-
 		runCommand: async (principal, { params, body, idempotencyKey }, request) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
 			const started = await once(principal, "runCommand", { params, body, idempotencyKey }, async () => {

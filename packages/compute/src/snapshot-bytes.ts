@@ -412,7 +412,6 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		return { holders, memory, fetch, ...(fetch && architectures.length > 0 ? { architectures } : {}) };
 	}
 
-	/** Lets the backend drop a snapshot's bytes once no snapshot record shares them. */
 	/**
 	 * Whether a snapshot's bytes hold memory: its own say, or that of another snapshot of the same bytes (a save made
 	 * before saves kept the flag shares its pause's ref but says no). Reads report it, so a client sees what a create
@@ -761,6 +760,10 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		return attributeSnapshotBytes(records, new Map([[kept.ref, kept.uniqueBytes]]), shared).get(kept.ref) ?? 0;
 	}
 
+	/**
+	 * The host a snapshot's bytes are on: its ref's (`<hostId>/<id>`, a host backend's), else its sandbox's while that
+	 * is placed. Undefined when neither says.
+	 */
 	async function hostOfSnapshot(snapshot: StoredSnapshot): Promise<string | undefined> {
 		const named = snapshot.hostId ?? (snapshot.ref === undefined ? undefined : refHost(snapshot.ref));
 		if (named !== undefined) return named;

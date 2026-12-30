@@ -365,7 +365,7 @@ export interface TemplateServiceOptions {
 	/** Refuses resources a microVM can't ask for (`checkShape`): a template's sandboxes ask for them. */
 	readonly checkResources: (resources: computeSchema.TemplateResources) => void;
 	readonly actorOf: (principal: Principal) => Actor;
-	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (the service's). */
+	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	readonly once: <T>(
 		principal: Principal,
 		operation: string,

@@ -85,7 +85,7 @@ export interface MountsDeps {
 	readonly requireRunningByToken: (sandboxId: string) => Promise<StoredSandbox>;
 	/** Whoever made a file URL (`encodeGrantee`'s text), as they are now; undefined once they may no longer act. */
 	readonly granteePrincipal: (grantee: string) => Promise<Principal | undefined>;
-	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (the service's). */
+	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	/**
 	 * Whether an account still takes new records: it exists, and no account deletion holds it (`holdAccount` in the
 	 * service). An upload asks once its bundle is published, so one that overlaps a deletion is found or refused.

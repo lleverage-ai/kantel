@@ -24,6 +24,7 @@ import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
 
+/** What someone kept off the shared hosts is told about a sandbox on one. */
 export const SHARED_HOSTS_REFUSED =
 	"This sandbox is on the deployment's shared hosts, which are for its own organisation; use a host of your own";
 /** The scopes of the only calls a lost sandbox takes: reads of it, and its delete. Any other is refused (`sandboxLost`). */
@@ -85,11 +86,6 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	};
 
 	/**
-	 * A watcher as they are now: a key's current scopes and limits, or a person whose sign-in is still live; undefined once
-	 * the key is revoked or expired, the sign-in has ended, or the person has deleted their account (their deletion is
-	 * recorded, or their user record retired), whatever memberships of theirs remain.
-	 */
-	/**
 	 * Who was given access (`encodeGrantee`'s text), as they are now: undefined once the key or personal token is revoked
 	 * or expired, the sign-in has ended, or the person is gone or being deleted. Their rights are checked by the caller.
 	 */
@@ -117,6 +113,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		};
 	}
 
+	/**
+	 * A watcher as they are now: a key's current scopes and limits, or a person whose sign-in is still live; undefined once
+	 * the key is revoked or expired, the sign-in has ended, or the person has deleted their account (their deletion is
+	 * recorded, or their user record retired), whatever memberships of theirs remain.
+	 */
 	async function watcherNow(principal: Principal): Promise<Principal | undefined> {
 		if (principal.kind === "key") return liveKeyPrincipal(store, principal.keyId, now());
 		if (principal.token !== undefined) return liveTokenPrincipal(store, principal.token.id, now());

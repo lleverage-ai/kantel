@@ -29,7 +29,6 @@ type SandboxType = computeSchema.SandboxType;
  */
 export const HOST_SEEN_PRECISION_MS = 60_000;
 
-/** Whether a host record needs writing: anything but `lastSeenAt` changed, or that is `HOST_SEEN_PRECISION_MS` stale. */
 /** "a" or "an" before a sandbox type: an isolate, a microvm. */
 function article(type: string): string {
 	return /^[aeiou]/i.test(type) ? "an" : "a";
@@ -71,6 +70,7 @@ function fingerprintsOf(host: BackendHost): Pick<StoredHost, "cpuFingerprint" | 
 	};
 }
 
+/** Whether a host record needs writing: anything but `lastSeenAt` changed, or that is `HOST_SEEN_PRECISION_MS` stale. */
 function hostChanged(known: StoredHost, next: StoredHost): boolean {
 	const { lastSeenAt: knownSeen, ...knownRest } = known;
 	const { lastSeenAt: nextSeen, ...nextRest } = next;

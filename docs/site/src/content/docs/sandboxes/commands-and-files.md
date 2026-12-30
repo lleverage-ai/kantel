@@ -324,4 +324,4 @@ try {
 
 `kantel exec` and the other CLI commands print the error and, on the next line, what to run, such as `Resume it with: kantel resume sbx_4kq9x2mt`.
 
-<!-- Sources (9cc20eb3): packages/api/src/compute-routes.ts:509-620, packages/api/src/compute-schema.ts:506-613; files in parts: packages/api/src/compute-routes.ts (writeFilePart, completeFileParts, abortFileParts), apps/host/internal/guest/parts.go; not-running calls: packages/compute/src/not-running.ts, packages/compute/src/service.ts requireRunning -->
+<!-- Sources (9cc20eb3): packages/api/src/compute-routes.ts:509-620, packages/api/src/compute-schema.ts:506-613; files in parts: packages/api/src/compute-routes.ts (writeFilePart, completeFileParts, abortFileParts), apps/host/internal/guest/parts.go; not-running calls: packages/compute/src/not-running.ts, packages/compute/src/sandbox-access.ts requireRunning -->

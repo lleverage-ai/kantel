@@ -348,10 +348,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	};
 
 	/**
-	 * The host a snapshot's bytes are on: its ref's (`<hostId>/<id>`, a host backend's), else its sandbox's while that
-	 * is placed. Undefined when neither says.
-	 */
-	/**
 	 * The pool a snapshot of `sandbox` at `ref` belongs to (`StoredSnapshot.poolId`): its host's, the host the ref names
 	 * (else, a backend's opaque ref, the sandbox's host), where Kantel knows it; else the sandbox's pool. Absent only for a
 	 * sandbox from before pools on a host with none.
@@ -363,8 +359,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	}
 
 	const handlers: SnapshotHandlers = {
-		// Snapshots.
-
 		listSnapshots: async (principal, { query }) => {
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "snapshots:read", role);

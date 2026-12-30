@@ -28,7 +28,6 @@ export const HOST_REVOKED_REASON = "Its host was revoked, so it can't be reached
 export const HOST_NOT_REVOCABLE =
 	"This host's credential is kept by a part of the deployment that is off (account hosts); turn it on to revoke the host";
 
-/** The largest file the files routes read or write. */
 /**
  * The join command shown with a host join token: the host installer from Kantel's latest GitHub Release
  * (`apps/host/install.sh`), which downloads kantel-host, checks its SHA-256 and runs its `install`. It pastes into
@@ -216,11 +215,6 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		};
 	}
 
-	/** A join token, shown once, and its command; an account's joins the host to `owner.accountId`. */
-	/**
-	 * Where hosts reach this control plane: the URL a super-admin set in the console, else the deployment's own
-	 * (`publicUrl`, or the address the call came in at).
-	 */
 	/** The grant keys as the API answers them. */
 	function grantKeysView(keys: GrantKeyring): computeSchema.GrantKeys {
 		return {
@@ -232,6 +226,10 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		};
 	}
 
+	/**
+	 * Where hosts reach this control plane: the URL a super-admin set in the console, else the deployment's own
+	 * (`publicUrl`, or the address the call came in at).
+	 */
 	async function publicUrlView(request: Request): Promise<computeSchema.PublicUrl> {
 		const deploymentUrl = (options.publicUrl ?? new URL(request.url).origin).replace(/\/+$/, "");
 		const set = await store.settings.get("publicUrl");
@@ -244,6 +242,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		};
 	}
 
+	/** A join token, shown once, and its command; an account's joins the host to `owner.accountId`. */
 	async function mintJoinToken(
 		body: {
 			readonly name?: string;

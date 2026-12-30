@@ -106,7 +106,7 @@ that won the transition may call the backend for it. The background step that fi
 must also be conditional on the passing state still being the one it set. Otherwise a `delete` that landed meanwhile
 would be overwritten.
 
-**How (#597).** Every lifecycle write in `service.ts` goes through `transition()`, an `update` (§2) that
+**How (#597).** Every lifecycle write goes through `transition()` (`sandbox-records.ts`), an `update` (§2) that
 writes only while the sandbox is still in the state the call read it in:
 
 - **Into a passing state.** `stop` (and pause), `start`, `resume` and `recover` move from the state they read. A
@@ -161,7 +161,7 @@ stops at once (one `backend.stop` each, none `error`), and two sweeps of one exp
 create **at most one** sandbox (or fork set, or command), whichever gateway each attempt lands on, and must answer the
 first answer to every retry.
 
-**How (#596).** `once()` in `service.ts` **claims the key before it does the work**, with `insert`
+**How (#596).** `once()` in `idempotency.ts` **claims the key before it does the work**, with `insert`
 (§2): a record `{id, createdAt, claim, claimExpiresAt}` with no `body`. Then:
 
 - The call that wins the insert does the work and `put`s the answer as `body`. That is the same two round trips as

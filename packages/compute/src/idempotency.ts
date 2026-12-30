@@ -103,6 +103,10 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 	let idempotencySweptAt = Number.NEGATIVE_INFINITY;
 	let pruningIdempotency = false;
 
+	/** Whether an idempotency record is past its TTL and not a live, unlapsed in-flight claim. */
+	const idempotencyExpired = (record: StoredIdempotency, at: number): boolean =>
+		record.createdAt + IDEMPOTENCY_TTL_MS <= at && (record.body !== undefined || (record.claimExpiresAt ?? 0) <= at);
+
 	/**
 	 * Takes the key's claim for `claim` by inserting it. Answers the first call's stored record when it has answered, and
 	 * `true` when the claim is now `claim`'s. A key kept for a different request (another `fingerprint`) is `refused`,
@@ -110,10 +114,6 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 	 * gateway stalled or died), for good (`CLAIM_LAPSED`). A lapsed claim is never taken over, because its holder may yet
 	 * go on and do the work too: whether it took effect is the caller's to check, under a new key.
 	 */
-	/** Whether an idempotency record is past its TTL and not a live, unlapsed in-flight claim. */
-	const idempotencyExpired = (record: StoredIdempotency, at: number): boolean =>
-		record.createdAt + IDEMPOTENCY_TTL_MS <= at && (record.body !== undefined || (record.claimExpiresAt ?? 0) <= at);
-
 	async function claimKey(id: string, claim: string, fingerprint: string): Promise<StoredIdempotency | true> {
 		const at = now();
 		const claimed = { id, createdAt: at, fingerprint, claim, claimExpiresAt: at + IDEMPOTENCY_CLAIM_MS };

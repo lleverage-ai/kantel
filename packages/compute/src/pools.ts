@@ -48,7 +48,7 @@ export type PoolHandlers = Pick<RouteHandlers<SignedInComputeRoutes, Principal>,
 export interface PoolServiceOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
-	/** Every host as it is now (the service's `ensureHosts`), for how many each pool holds and what may be deleted. */
+	/** Every host as it is now (`host-registry.ts`), for how many each pool holds and what may be deleted. */
 	readonly hosts: () => Promise<readonly StoredHost[]>;
 	/**
 	 * A call set a pool's sync, on or off, changed or not: its hosts are brought into its mesh or taken out
@@ -59,7 +59,7 @@ export interface PoolServiceOptions {
 	readonly runners?: PoolRunners;
 	/** Refuses with `not_supported` while account hosts are off (`KANTEL_ACCOUNT_HOSTS`). */
 	readonly requireAccountHosts: () => void;
-	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (the service's). */
+	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	readonly once: <T>(
 		principal: Principal,
 		operation: string,

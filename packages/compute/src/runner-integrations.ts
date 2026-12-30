@@ -439,8 +439,6 @@ export function createRunnerIntegrations(options: RunnerIntegrationsOptions): Ru
 	};
 
 	const handlers: RunnerHandlers = {
-		// GitHub Actions runners.
-
 		listGithubRunners: async (principal, { query }, request) => {
 			requireGithubRunners();
 			const { account, role } = await actingAccount(store, principal, query.account);

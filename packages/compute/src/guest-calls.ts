@@ -14,7 +14,6 @@ import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
 import { base64ToBytes, bytesToBase64, homeFor, notFound, paginate, resolvePath } from "./util.ts";
 
-/** Refuses a write into one of the sandbox's mounts, which are read-only. */
 /** Why a sandbox's files aren't written in parts. */
 function partsUnsupported(sandbox: StoredSandbox): KantelError {
 	return new KantelError(
@@ -45,6 +44,7 @@ function atMost(limit: number): TransformStream<Uint8Array, Uint8Array> {
 	});
 }
 
+/** Refuses a write into one of the sandbox's mounts, which are read-only. */
 function refuseInMount(sandbox: StoredSandbox, path: string): void {
 	const mount = mountCovering(sandbox.mounts, path);
 	if (mount !== undefined) throw new KantelError("conflict", `${path} is in the read-only mount at ${mount.path}`);
@@ -58,6 +58,7 @@ function withoutPortToken(url: string): string {
 	return parsed.toString();
 }
 
+/** The largest file the files routes read or write. */
 export const MAX_FILE_BYTES = 1024 * 1024;
 /**
  * How long SSH, desktop and browser access can be opened for, unless the call says: a bearer URL that leaks is good for
