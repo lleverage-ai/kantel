@@ -1328,6 +1328,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		},
 		deletions: sqlCollection(driver, "deletions"),
 		departures: sqlCollection(driver, "departures"),
+		organisationDeletions: sqlCollection(driver, "organisationDeletions"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
 		ownerWrites: sqlOwnerWrites(driver),
