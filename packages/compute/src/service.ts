@@ -119,6 +119,7 @@ import {
 } from "./disk-holders.ts";
 import {
 	ACTIVITY_WRITE_MS,
+	ANY_TIME,
 	type Duty,
 	evacuationDue,
 	NEVER,
@@ -8146,7 +8147,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// since. Before the deadline too, as nothing new is begun here.
 			if (forced || at - lossesRecoveredAt >= Math.min(LOSS_RECOVERY_MS, hostLostAfter)) {
 				lossesRecoveredAt = at;
-				for (const sandbox of await store.sandboxes.list({}, { state: [...LOSABLE, "lost"] })) {
+				for (const sandbox of await store.listSandboxesForLossRecovery()) {
 					// One made again on another host whose finish (its event, its stop again) a gateway didn't see through.
 					if (sandbox.recreating !== undefined && sandbox.state !== "starting" && !pending.has(sandbox.id)) {
 						await finishRecreate(sandbox).catch(() => undefined);
@@ -8186,6 +8187,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** Soonest deadline at which a disconnected host will count as lost, or `NEVER` when none is pending. */
 	async function nextLostHostDue(): Promise<number> {
 		if (backend.fenceHost === undefined) return NEVER;
+		const recovering = await store.listSandboxesForLossRecovery();
+		if (
+			recovering.some(
+				(sandbox) =>
+					sandbox.losing !== undefined ||
+					sandbox.lostEvent !== undefined ||
+					(sandbox.recreating !== undefined && sandbox.state !== "starting"),
+			)
+		) {
+			return ANY_TIME;
+		}
 		const capabilities = await backend.capabilities();
 		const disconnected = capabilities.hosts.filter((host) => host.connected === false);
 		if (disconnected.length === 0) return NEVER;
@@ -12013,11 +12025,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					: pinnableHost(principal, account.id, await ensureHosts(), query.host, { revoked: true }).id;
 			const visible: StoredSandbox[] = [];
 			const owned = query.mine === true ? { ownerUserId: principal.userId } : {};
+			const named = query.name === undefined ? {} : { name: query.name };
 			// Only the states it may show, in one read, so the store never reads the account's deleted sandboxes, which are
 			// kept and in a busy account outnumber the rest many times over, and a sandbox changing state as it reads is
 			// answered once. Checked again below as before.
 			const states = query.all === true || query.state !== undefined ? LISTED_STATES : active;
-			for (const sandbox of await store.sandboxes.list({ accountId: account.id, ...owned }, { state: states })) {
+			for (const sandbox of await store.sandboxes.list(
+				{ accountId: account.id, ...owned, ...named },
+				{ state: states },
+			)) {
 				if (sandbox.state === "deleted") continue;
 				if (onHost !== undefined && sandbox.hostId !== onHost) continue;
 				if (query.name !== undefined && sandbox.name !== query.name) continue;
