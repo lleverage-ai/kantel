@@ -18,6 +18,7 @@ import {
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
+import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
 import {
 	AUTOMATIC_SNAPSHOT_TTL_MS,
 	attributeSnapshotBytes,
@@ -32,7 +33,6 @@ import {
 	publicOrigin,
 	RETIRE_LEASE_MS,
 	SAVE_ADMISSION_LEASE_MS,
-	SHARED_HOSTS_REFUSED,
 	SHARED_KEY_REFUSED,
 	SNAPSHOT_EXPIRY_EVERY_MS,
 } from "../src/service.ts";
