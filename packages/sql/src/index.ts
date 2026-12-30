@@ -28,6 +28,11 @@ export interface SqlDriver {
 	 * transaction runs them as part of it.
 	 */
 	batch(statements: readonly SqlStatement[]): Promise<void>;
+	/**
+	 * Resolves once everything written so far would survive the process stopping, for a driver that answers a write
+	 * before then (a Durable Object's own SQLite). Absent from one whose writes are kept by the time they resolve.
+	 */
+	flush?(): Promise<void>;
 }
 
 /** A statement, for building batches. */

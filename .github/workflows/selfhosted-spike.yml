@@ -56,6 +56,10 @@ jobs:
       - name: Typecheck
         run: pnpm --filter @kantel/selfhosted typecheck
 
+      # On the image's Bun, as ci.yml's check job runs it on Node alone.
+      - name: The outbound guard on Bun
+        run: bun packages/compute/test/outbound-dial.ts
+
       # The runner shares the host's Docker with other Kantel stacks, so this run's stack gets a Docker daemon of its
       # own, a throwaway docker:dind container (privileged, on the default bridge, never the host network), and every
       # docker and compose command below talks to it over TLS. The stack keeps compose.yaml's defaults inside it:

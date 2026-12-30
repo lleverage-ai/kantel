@@ -17,6 +17,7 @@ import {
 	type ApiKeyScope,
 	type Caller,
 	type Command,
+	type CommandFollow,
 	type CommandOutput,
 	createKantelClient,
 	type EventType,
@@ -86,7 +87,7 @@ import {
 	parseGrant,
 	withoutProtectedValues,
 } from "./environments.ts";
-import { CliError, notRunningOf, UnreachableError, UsageError } from "./errors.ts";
+import { CliError, cantHold, notRunningOf, UnreachableError, UsageError } from "./errors.ts";
 import { ago, bytes, duration, fields, money, table, timestamp, until } from "./format.ts";
 import {
 	openInBrowser,
@@ -1512,6 +1513,12 @@ function killed(ctx: Context, command: Command): number {
 const FOLLOW_RETRY_MS = 120_000;
 /** How long one look at a followed command may take before it counts as Kantel out of reach. */
 const FOLLOW_LOOK_MS = 30_000;
+/** How long Kantel is asked to hold a look (`followCommand`), and how long once looks held that long keep being cut off. */
+const FOLLOW_HOLD_MS = 20_000;
+const FOLLOW_SHORT_HOLD_MS = 5_000;
+/** The longest wait between looks Kantel can't hold (a gateway from before `followCommand`): while output comes, and not. */
+const FOLLOW_POLL_MS = 1_000;
+const FOLLOW_QUIET_POLL_MS = 5_000;
 /**
  * A plain `exec`'s limit when `--timeout` gives none, in seconds: the API's default. Kantel enforces it, as it does any
  * detached command's `timeoutMs` (#683).
@@ -1557,11 +1564,12 @@ function hasCode(value: unknown): boolean {
 }
 
 /**
- * Follows a command by its ID: prints what it has written since the last look, every second or so, until it ends, and
- * answers its exit code. It reads the output by range (`OutputTail`), as much as Kantel keeps (64 MiB a stream in a
- * microVM on a current kantel-host), or from the command's record (its first 1 MiB) where it can't. Kantel out of
- * reach for a while (a gateway restarting, a network blip, this connection reset) is asked again; given up on, it says
- * the command may still be running and how to follow it again.
+ * Follows a command by its ID: prints what it writes as it comes, until it ends, and answers its exit code. Kantel holds
+ * each look until there is more output or the command ends (`followCommand`). A gateway that can't is looked at every
+ * second while output comes, slowing to every 5 s while none does, reading the output by range (`OutputTail`), or from
+ * the command's record (its first 1 MiB) where it can't. Either way it is all Kantel keeps (64 MiB a stream in a
+ * microVM on a current kantel-host). Kantel out of reach for a while (a gateway restarting, a network blip, this
+ * connection reset) is asked again; given up on, it says the command may still be running and how to follow it again.
  */
 async function follow(
 	ctx: Context,
@@ -1571,17 +1579,20 @@ async function follow(
 	first?: Command,
 	options: FollowOptions = {},
 ): Promise<number> {
-	// Its output is read by range (`OutputTail`), all Kantel keeps of it; a pseudo-shell's (`marker`) from its record,
-	// which holds back its trailer.
+	// Its output is read by range (`OutputTail`), all Kantel keeps of it; a pseudo-shell's (`marker`) as text, or from its
+	// record, which holds back its trailer.
 	const away = { said: false };
 	const tails = {
 		stdout: new OutputTail(ctx, client, sandboxId, commandId, "stdout", options.marker !== undefined, away),
 		stderr: new OutputTail(ctx, client, sandboxId, commandId, "stderr", options.marker !== undefined, away),
 	};
-	// Soon after its start, so a short command's end comes quickly, then every second.
+	// Soon after its start, so a short command's end comes quickly, then less and less often.
 	let wait = 100;
 	const again = `kantel attach ${sandboxId} ${commandId}`;
-	const fetch = async (): Promise<Command> => {
+	const ask = async <T>(
+		look: (signal: AbortSignal, again: boolean) => Promise<T>,
+		final: (error: unknown) => boolean = () => false,
+	): Promise<T> => {
 		// An outage's time so far: from the start of its first failed look, each look's time and each wait's. (The waits are
 		// counted too, as asked for, since a test's sleep returns at once.)
 		let outageFrom: number | undefined;
@@ -1593,8 +1604,9 @@ async function follow(
 			const limit = Math.max(1, Math.min(FOLLOW_LOOK_MS, FOLLOW_RETRY_MS - (outageFrom === undefined ? 0 : elapsed())));
 			const deadline = AbortSignal.timeout(limit);
 			try {
-				return await client.getCommand(sandboxId, commandId, { signal: deadline });
+				return await look(deadline, outageFrom !== undefined);
 			} catch (error) {
+				if (final(error)) throw error;
 				// This look's own deadline, whatever the error it ended with (before its answer, or in its body).
 				const why = deadline.aborted ? `Kantel didn't answer within ${Math.round(limit / 1000)} s` : transient(error);
 				if (why === undefined) throw error;
@@ -1611,22 +1623,73 @@ async function follow(
 			}
 		}
 	};
-	let command = first ?? (await fetch());
+	const fetch = () => ask((signal) => client.getCommand(sandboxId, commandId, { signal }));
+	const showText = (stdout: string, stderr: string) => {
+		const end = options.marker === undefined ? stdout.length : shownLength(stdout, options.marker);
+		tails.stdout.fromRecord(ctx.io.stdout, stdout, end);
+		tails.stderr.fromRecord(ctx.io.stderr, stderr, stderr.length);
+	};
+	/** Follows it with looks Kantel holds, to its end; undefined where Kantel can't hold them. */
+	const hold = async (): Promise<Command | undefined> => {
+		// Looks held long that were cut off after a while with no answer, as by a proxy that allows a request less.
+		let cutOff = 0;
+		for (;;) {
+			let from = 0;
+			let answer: CommandFollow;
+			try {
+				answer = await ask(async (signal, retry) => {
+					from = Date.now();
+					const waitMs = retry || cutOff > 1 ? FOLLOW_SHORT_HOLD_MS : FOLLOW_HOLD_MS;
+					try {
+						return await client.followCommand(
+							sandboxId,
+							commandId,
+							// In JSON, only its end is waited for: its record is printed then.
+							ctx.json ? { waitMs } : { waitMs, stdoutOffset: tails.stdout.read, stderrOffset: tails.stderr.read },
+							{ signal },
+						);
+					} catch (error) {
+						if (waitMs === FOLLOW_HOLD_MS && Date.now() - from > FOLLOW_SHORT_HOLD_MS) cutOff++;
+						throw error;
+					}
+				}, cantHold);
+			} catch (error) {
+				if (cantHold(error)) return undefined;
+				throw error;
+			}
+			const more = [tails.stdout.take(ctx.io.stdout, answer.stdout), tails.stderr.take(ctx.io.stderr, answer.stderr)];
+			if (options.marker !== undefined) showText(tails.stdout.text, tails.stderr.text);
+			const fresh = more.includes(true);
+			if (answer.command.state === "running") {
+				// Answered early with nothing new (a gateway closing): not asked again at once.
+				if (!fresh && Date.now() - from < FOLLOW_POLL_MS) await ctx.io.sleep(FOLLOW_POLL_MS);
+				continue;
+			}
+			if (ctx.json) return fetch();
+			if (tails.stdout.ended && tails.stderr.ended) {
+				return { ...answer.command, stdout: tails.stdout.text, stderr: tails.stderr.text, truncated: false };
+			}
+			// More of it than one answer holds; else some of it can't be read this way, and is read as below.
+			if (!fresh) return fetch();
+		}
+	};
 	if (!ctx.json && options.announce === true) {
-		ctx.note(`kantel: started ${command.id}; Ctrl-C leaves it running, and ${again} follows it again`);
+		ctx.note(`kantel: started ${commandId}; Ctrl-C leaves it running, and ${again} follows it again`);
 	}
+	const held = first === undefined || first.state === "running" ? await hold() : undefined;
+	let command = held ?? first ?? (await fetch());
 	for (;;) {
+		const shown = tails.stdout.shown + tails.stderr.shown;
 		if (!ctx.json) {
 			const final = command.state !== "running";
 			await tails.stdout.more(ctx.io.stdout, final);
 			await tails.stderr.more(ctx.io.stderr, final);
-			const end = options.marker === undefined ? command.stdout.length : shownLength(command.stdout, options.marker);
-			tails.stdout.fromRecord(ctx.io.stdout, command.stdout, end);
-			tails.stderr.fromRecord(ctx.io.stderr, command.stderr, command.stderr.length);
+			showText(command.stdout, command.stderr);
 		}
 		if (command.state !== "running") break;
+		if (tails.stdout.shown + tails.stderr.shown > shown) wait = Math.min(wait, FOLLOW_POLL_MS);
 		await ctx.io.sleep(wait);
-		wait = Math.min(wait * 2, 1000);
+		wait = Math.min(wait * 2, FOLLOW_QUIET_POLL_MS);
 		command = await fetch();
 	}
 	// Its isolate upgraded itself to a microVM (`autoUpgrade`) and ran it again there: that one is what it came to.
@@ -1671,12 +1734,17 @@ const OUTPUT_DRAINS = 30;
 class OutputTail {
 	/** How much has been written out: bytes read by range, or the record's characters, from its start. */
 	shown = 0;
+	/** How many of its bytes a held look (`take`) or a read by range has had. */
+	read = 0;
+	/** Where it is shown from the record (`record`): its text so far, as held looks gave its bytes. */
+	text = "";
+	private readonly decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 	/** Some of it was read by range. */
 	private ranged = false;
 	/** Failed by range after some of it was read: nothing more of it is shown. */
 	private stopped = false;
 	/** The command has ended and all Kantel kept of the stream has been shown. */
-	private ended = false;
+	ended = false;
 	/** Kantel kept only the first `limit` bytes of the stream. */
 	cut = false;
 	limit = 0;
@@ -1716,6 +1784,27 @@ class OutputTail {
 		this.shown = end;
 	}
 
+	/** Takes in a part of the stream a look answered, writing it to `to` unless it is shown as text; whether it had more. */
+	take(to: Output, part: CommandOutput | undefined): boolean {
+		if (part === undefined) return false;
+		const bytes = Uint8Array.from(atob(part.content), (char) => char.charCodeAt(0));
+		this.cut = part.truncated;
+		this.limit = part.limit;
+		// A part that doesn't start where this one asked (never from Kantel) adds nothing.
+		const fresh = part.offset === this.read && bytes.byteLength > 0;
+		if (fresh) {
+			this.read += bytes.byteLength;
+			if (this.record) this.text += this.decoder.decode(bytes, { stream: true });
+			else {
+				this.ranged = true;
+				to.write(bytes);
+				this.shown += bytes.byteLength;
+			}
+		}
+		this.ended = part.ended && this.read >= part.size;
+		return fresh;
+	}
+
 	/**
 	 * Reads the stream on from what is shown to what Kantel keeps, writing it to `to`. With `final`, the command has
 	 * ended: a part Kantel can't answer for now is asked for again a few times.
@@ -1744,18 +1833,8 @@ class OutputTail {
 				this.failed(error);
 				return;
 			}
-			const bytes = Uint8Array.from(atob(part.content), (char) => char.charCodeAt(0));
-			this.cut = part.truncated;
-			this.limit = part.limit;
-			// A part that doesn't start where this one asked (never from Kantel) adds nothing, and ends this read.
-			const fresh = part.offset === offset && bytes.byteLength > 0;
-			if (fresh) {
-				this.ranged = true;
-				to.write(bytes);
-				this.shown += bytes.byteLength;
-			}
+			const fresh = this.take(to, part);
 			if (!fresh || this.shown >= part.size) {
-				this.ended = part.ended && this.shown >= part.size;
 				// Caught up after the command's end, with its sandbox's output not yet ended (a kill it hasn't taken yet): asked
 				// again for a while, then said.
 				if (final && !this.ended && this.shown >= part.size && part.offset === offset) {

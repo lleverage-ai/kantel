@@ -106,6 +106,27 @@ func (q *ExtractArchiveQuery) values() url.Values {
 	return v
 }
 
+// FollowCommandQuery is FollowCommand's query.
+type FollowCommandQuery struct {
+	// Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered.
+	StdoutOffset *int64
+	// The same, for stderr.
+	StderrOffset *int64
+	// Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now.
+	WaitMs *int64
+}
+
+func (q *FollowCommandQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "stdoutOffset", q.StdoutOffset)
+	setQuery(v, "stderrOffset", q.StderrOffset)
+	setQuery(v, "waitMs", q.WaitMs)
+	return v
+}
+
 // GetAccountHostUsageQuery is GetAccountHostUsage's query.
 type GetAccountHostUsageQuery struct {
 	// Only the points after this time (epoch milliseconds).
@@ -1582,6 +1603,15 @@ func (c *Client) KillCommand(ctx context.Context, sandboxID string, commandID st
 func (c *Client) GetCommand(ctx context.Context, sandboxID string, commandID string, opts ...CallOption) (*Command, error) {
 	var out Command
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/commands/%s", url.PathEscape(sandboxID), url.PathEscape(commandID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FollowCommand GET /sandboxes/{sandboxId}/commands/{commandId}/follow: Follow a command. A command's state and what is new of its output, in one answer that is held until there is something to say: more of a stream than the offset given, or the command's end, or `waitMs`. Call it again from each part's `offset` plus its length until the command is no longer `running`. With no offsets it waits for the end alone. Prefer it to calling `getCommand` on a timer. Output shows within about a second while it comes, and within about two after a quiet spell. Too many held at once, for a sandbox or a caller, is `exhausted`: call `getCommand` every few seconds instead. A key needs `exec`.
+func (c *Client) FollowCommand(ctx context.Context, sandboxID string, commandID string, query *FollowCommandQuery, opts ...CallOption) (*CommandFollow, error) {
+	var out CommandFollow
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/commands/%s/follow", url.PathEscape(sandboxID), url.PathEscape(commandID)), Query: query.values(), Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -422,6 +422,16 @@ export interface Command {
 	readonly rerunOf?: string;
 }
 
+/** A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` says why. */
+export interface CommandFollow {
+	/** A command without its output. */
+	readonly command: CommandStatus;
+	/** A part of at most 1 MiB of a command's stdout or stderr. Use `encoding=base64` for parts, as a cut can fall inside a UTF-8 character. */
+	readonly stdout?: CommandOutput;
+	/** A part of at most 1 MiB of a command's stdout or stderr. Use `encoding=base64` for parts, as a cut can fall inside a UTF-8 character. */
+	readonly stderr?: CommandOutput;
+}
+
 /** In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`. */
 export interface CommandNeedsMicrovm {
 	/** What it ran that an isolate doesn't have, such as `tar`. */
@@ -459,6 +469,30 @@ export interface CommandPage {
 }
 
 export type CommandState = "running" | "exited" | "killed" | "timed_out";
+
+/** A command without its output. */
+export interface CommandStatus {
+	/** The command's ID, such as `cmd_9a8b7c`. */
+	readonly id: string;
+	readonly sandboxId: string;
+	readonly command: string;
+	readonly cwd?: string;
+	readonly state: CommandState;
+	readonly exitCode?: number;
+	/** Epoch milliseconds, UTC. */
+	readonly startedAt: number;
+	/** Epoch milliseconds, UTC. */
+	readonly endedAt?: number;
+	readonly durationMs?: number;
+	/** In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`. */
+	readonly needsMicrovm?: CommandNeedsMicrovm;
+	/** In an isolate: its runtime stopped the command for using too much CPU time (`cpu`), memory (`memory`) or wall time (`wall`). */
+	readonly terminated?: CommandTermination;
+	/** It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. */
+	readonly rerunAs?: string;
+	/** It is a command run again in the microVM its sandbox was just upgraded to (`autoUpgrade`): the ID of the command that answered `needsMicrovm` in the isolate. */
+	readonly rerunOf?: string;
+}
 
 /** One of a command's output streams. Reading, `stdout` is the default. */
 export type CommandStream = "stdout" | "stderr";
@@ -1131,6 +1165,15 @@ export interface FileUrlBody {
 	readonly path: string;
 	/** How long the URL may be used: default 900 (15 minutes), at most 3600. */
 	readonly ttlSeconds?: number;
+}
+
+export interface FollowCommandQuery {
+	/** Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered. */
+	readonly stdoutOffset?: number;
+	/** The same, for stderr. */
+	readonly stderrOffset?: number;
+	/** Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now. */
+	readonly waitMs?: number;
 }
 
 export interface ForkedSandboxes {
@@ -3907,6 +3950,13 @@ export interface KantelClient {
 		query?: ReadCommandOutputQuery,
 		options?: CallOptions,
 	): Promise<CommandOutput>;
+	/** Follow a command. A command's state and what is new of its output, in one answer that is held until there is something to say: more of a stream than the offset given, or the command's end, or `waitMs`. Call it again from each part's `offset` plus its length until the command is no longer `running`. With no offsets it waits for the end alone. Prefer it to calling `getCommand` on a timer. Output shows within about a second while it comes, and within about two after a quiet spell. Too many held at once, for a sandbox or a caller, is `exhausted`: call `getCommand` every few seconds instead. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands/{commandId}/follow` */
+	followCommand(
+		sandboxId: string,
+		commandId: string,
+		query?: FollowCommandQuery,
+		options?: CallOptions,
+	): Promise<CommandFollow>;
 	/** Kill a command. Ends a running command and the processes it started; one that has ended is answered as it is. Where its host's kantel-host is too old to stop it, it is marked killed all the same and its `stderr` says it may still be running. A key needs `exec`. `DELETE /sandboxes/{sandboxId}/commands/{commandId}` */
 	killCommand(sandboxId: string, commandId: string, options?: CallOptions): Promise<Command>;
 	/** Read a file. A file of up to 1 MiB, as UTF-8 text unless `encoding` asks for base64. A larger file is read in parts of up to 1 MiB with `offset` and `length`; `size` in the answer is the whole file's. Use base64 for a part of a binary file, or of a text file cut mid-character. A key needs `files`. `GET /sandboxes/{sandboxId}/files` */
@@ -4381,6 +4431,16 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 				{
 					method: "GET",
 					path: `/sandboxes/${encodeURIComponent(sandboxId)}/commands/${encodeURIComponent(commandId)}/output`,
+					query,
+				},
+				callOptions,
+			),
+		followCommand: (sandboxId, commandId, query, callOptions) =>
+			send(
+				options,
+				{
+					method: "GET",
+					path: `/sandboxes/${encodeURIComponent(sandboxId)}/commands/${encodeURIComponent(commandId)}/follow`,
 					query,
 				},
 				callOptions,

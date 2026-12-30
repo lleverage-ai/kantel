@@ -9,7 +9,7 @@ import { createOAuthSignIn } from "@kantel/identity/oauth";
 import { createEmailOtp, createMemoryOtpStores, kantelSessionProvider, MemoryOtpMailer } from "@kantel/identity/otp";
 import { createOtpHandler } from "@kantel/identity/otp/http";
 import { createMockOAuth, MockCookieJar, mockOAuthSignIn } from "@kantel/identity/testing/oauth";
-import { createSignInFlow } from "@kantel/ui";
+import { createSignInFlow } from "@kantel/ui/sign-in";
 import { describe, expect, it, vi } from "vitest";
 import { orderedSaves } from "../state/theme-sync.ts";
 import {
