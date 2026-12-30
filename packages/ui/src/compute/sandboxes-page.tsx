@@ -992,16 +992,20 @@ function NameCell({
 	now,
 	href,
 	onLink,
+	editing,
+	setEditing,
 	calls,
 }: {
 	sandbox: Sandbox;
 	creator: string | undefined;
 	now: number;
+	/** Its name is a field, from the pencil or the row's Rename. */
+	editing: boolean;
+	setEditing: (editing: boolean) => void;
 	href: string | undefined;
 	onLink: (event: LinkClick) => void;
 	calls: RowCalls;
 }) {
-	const [editing, setEditing] = useState(false);
 	const [draft, setDraft] = useState(sandbox.name);
 	const [busy, setBusy] = useState(false);
 	const input = useRef<HTMLInputElement>(null);
@@ -1009,8 +1013,13 @@ function NameCell({
 	const rename = calls.source.rename;
 	const pending = sandbox.id.startsWith("pending_");
 	const edited = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only opening the field starts it from the name; a read while someone types doesn't.
 	useEffect(() => {
-		if (editing) input.current?.select();
+		if (editing) {
+			setDraft(sandbox.name);
+			// After the menu that asked for it has given its button focus back.
+			requestAnimationFrame(() => input.current?.select());
+		}
 		// The field had focus and is gone: its name takes it.
 		else if (edited.current && focusLost()) link.current?.querySelector("a")?.focus();
 		edited.current = editing;
@@ -1086,10 +1095,7 @@ function NameCell({
 							variant="ghost"
 							label={`Rename ${sandbox.name}`}
 							icon={<PencilIcon size="sm" />}
-							onClick={() => {
-								setDraft(sandbox.name);
-								setEditing(true);
-							}}
+							onClick={() => setEditing(true)}
 						/>
 					)}
 					<span data-below="wide">
@@ -1131,7 +1137,7 @@ export function failureOf(
 }
 
 /** What a row can do: its buttons, and ⋯ with Stop, New like this and the sandbox menu's own. */
-function useRowActions(sandbox: Sandbox, calls: RowCalls) {
+function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void) {
 	const { source, save, onChange, asked, onNotice, onLike } = calls;
 	const row = useRef<HTMLElement | null>(null);
 	const [busy, setBusy] = useState<string>();
@@ -1196,6 +1202,17 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 						onSelect: () => onLike(sandbox),
 					},
 				]),
+		...(onRename === undefined || source.rename === undefined
+			? []
+			: [
+					{
+						kind: "item" as const,
+						id: "rename",
+						label: "Rename",
+						icon: <PencilIcon size="sm" />,
+						onSelect: onRename,
+					},
+				]),
 		...menu.entries,
 	];
 	const actions = pending ? null : (
@@ -1239,8 +1256,11 @@ function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 const onHover =
 	"opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100 transition-opacity";
 
-/** The same, but taking its room only while it shows: beside a name, which has it the rest of the time. */
-const inHover = "hidden group-hover/row:flex group-focus-within/row:flex pointer-coarse:flex";
+/**
+ * The same, but taking its room only while it shows: beside a name, which has it the rest of the time, and always on a
+ * touch screen, where ⋯ has Rename and the sandbox's page its ID.
+ */
+const inHover = "hidden pointer-fine:group-hover/row:flex pointer-fine:group-focus-within/row:flex";
 
 /** What went wrong, whole, with Recover beside it. */
 function Failure({
@@ -1295,9 +1315,11 @@ function SandboxRow({
 	ticked: boolean;
 	onTick: (on: boolean) => void;
 }) {
+	const [editing, setEditing] = useState(false);
 	const { row, busy, pending, can, windows, screen, resume, recover, actions, href, onLink } = useRowActions(
 		sandbox,
 		calls,
+		() => setEditing(true),
 	);
 	// What went wrong gets a line of its own under the row, across the columns, rather than being cut short in one.
 	const failure = failureOf(sandbox);
@@ -1328,7 +1350,16 @@ function SandboxRow({
 			</td>
 			{/* The name takes the room the other columns leave, and truncates, so the row's actions never go off the edge. */}
 			<td className={`${cell} w-full min-w-32 max-w-0`}>
-				<NameCell sandbox={sandbox} creator={creator} now={now} href={href?.()} onLink={onLink} calls={calls} />
+				<NameCell
+					sandbox={sandbox}
+					creator={creator}
+					now={now}
+					href={href?.()}
+					onLink={onLink}
+					editing={editing}
+					setEditing={setEditing}
+					calls={calls}
+				/>
 			</td>
 			<td className={cell}>{stoppedBy === undefined ? state : <Tooltip content={stoppedBy}>{state}</Tooltip>}</td>
 			<td className={cell} data-from="half">
@@ -1569,7 +1600,7 @@ function SelectionBar({
 	const allId = useId();
 	const words = <span className="whitespace-nowrap text-fg tabular-nums">{count} selected</span>;
 	return (
-		<div className="kt-selection-bar flex min-w-0 items-center gap-2 text-sm">
+		<div className="kt-selection-bar flex min-w-0 flex-wrap items-center gap-2 text-sm">
 			{narrow ? (
 				<span className="mr-auto flex min-w-0 items-center gap-3">
 					<TickBox id={allId} label="Select all" checked={all} indeterminate={some} onChange={onAll} />
@@ -2297,7 +2328,9 @@ export function NewSandboxDialog({
 		(!templateFirst && (requested.problem !== undefined || requested.pending));
 	const optionsSet = optionsText({
 		from: picked !== undefined ? picked.name : fromOptions.find((entry) => entry.id === from)?.name,
-		environments: environmentIds.map((id) => envs.find((env) => env.id === id)?.name ?? id),
+		environments: environmentIds.map(
+			(id) => [...envs, ...(like?.environments ?? [])].find((env) => env.id === id)?.name ?? id,
+		),
 		autoStop,
 		idleStop,
 		diskGb:
@@ -2403,97 +2436,99 @@ export function NewSandboxDialog({
 						}}
 					/>
 				)}
-				<Disclosure
-					open={moreOpen}
-					onOpenChange={setMore}
-					className="border-t border-border pt-3"
-					summary={
-						<>
-							<span className="font-medium text-fg">Options</span>
-							{`: ${optionsSet}`}
-						</>
-					}
-				>
-					<div className="flex flex-col gap-4 pt-2 pb-1">
-						{savedSnapshots === undefined || picked !== undefined ? null : (
+				<div className="flex min-w-0 flex-col border-t border-border pt-3">
+					<Disclosure
+						open={moreOpen}
+						onOpenChange={setMore}
+						summary={<span className="font-medium text-fg">Options</span>}
+					>
+						<div className="flex flex-col gap-4 pt-2 pb-1">
+							{savedSnapshots === undefined || picked !== undefined ? null : (
+								<SelectField
+									label="Start from"
+									value={from}
+									onChange={(event) => setFrom(event.currentTarget.value)}
+									options={[
+										{ value: "", label: kind === "microvm" ? "A clean Ubuntu 24.04" : "A clean isolate" },
+										...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
+									]}
+								/>
+							)}
+							{templateFirst ? null : templateField}
+							{envs.length === 0 ? null : (
+								<OrderedSelectField
+									label="Environments"
+									value={environmentIds}
+									onChange={setEnvironmentIds}
+									options={envs.map((env) => ({ value: env.id, label: env.name }))}
+									placeholder="Pick an environment"
+									max={MAX_SANDBOX_ENVIRONMENTS}
+									hint={environmentIds.length > 1 ? "Where two set the same thing, the later one wins." : undefined}
+								/>
+							)}
 							<SelectField
-								label="Start from"
-								value={from}
-								onChange={(event) => setFrom(event.currentTarget.value)}
-								options={[
-									{ value: "", label: kind === "microvm" ? "A clean Ubuntu 24.04" : "A clean isolate" },
-									...fromOptions.map((entry) => ({ value: entry.id, label: `Saved snapshot ${entry.name}` })),
-								]}
+								label="Stop after"
+								value={autoStop}
+								onChange={(event) => setAutoStop(event.currentTarget.value)}
+								options={AUTO_STOP_CHOICES}
 							/>
-						)}
-						{templateFirst ? null : templateField}
-						{envs.length === 0 ? null : (
-							<OrderedSelectField
-								label="Environments"
-								value={environmentIds}
-								onChange={setEnvironmentIds}
-								options={envs.map((env) => ({ value: env.id, label: env.name }))}
-								placeholder="Pick an environment"
-								max={MAX_SANDBOX_ENVIRONMENTS}
-								hint={environmentIds.length > 1 ? "Where two set the same thing, the later one wins." : undefined}
-							/>
-						)}
-						<SelectField
-							label="Stop after"
-							value={autoStop}
-							onChange={(event) => setAutoStop(event.currentTarget.value)}
-							options={AUTO_STOP_CHOICES}
-						/>
-						<SelectField
-							label="Stop when unused for"
-							value={idleStop}
-							onChange={(event) => setIdleStop(event.currentTarget.value)}
-							options={IDLE_STOP_CHOICES}
-							hint={IDLE_STOP_HINT}
-						/>
-						{kind === "isolate" || shapesRead !== "ready" ? null : (
-							<DiskField
-								shapes={shapes}
-								diskGb={shape.diskGb}
-								kept={diskKept}
-								inherited={ownShape}
-								onDisk={(next) => {
-									setShapeChosen(true);
-									setVcpus(shape.vcpus);
-									setMemoryMb(shape.memoryMb);
-									setDiskGb(next);
-								}}
-							/>
-						)}
-						{choices === undefined ? null : (
-							<PoolPicker
-								pools={choices}
-								value={sentPool === "" ? (choices.find((each) => each.default)?.id ?? "") : sentPool}
-								onChange={(picked) => {
-									const next = choices.find((each) => each.id === picked)?.default === true ? "" : picked;
-									setPool(next);
-								}}
-								{...(poolError === undefined ? {} : { error: poolError })}
-							/>
-						)}
-						{pooledHosts.length === 0 ? null : (
 							<SelectField
-								label="Host"
-								value={host}
-								onChange={(event) => {
-									const picked = event.currentTarget.value;
-									setHost(picked);
-									// What that host offers, or every host's again: the sliders start over from its defaults.
-									setShapeChosen(false);
-									readShapesNow(picked, sentPool);
-								}}
-								options={hostOptions(pooledHosts, kind, host)}
-								hint="It stays on the host it starts on."
-								{...(hostError === undefined ? {} : { error: hostError })}
+								label="Stop when unused for"
+								value={idleStop}
+								onChange={(event) => setIdleStop(event.currentTarget.value)}
+								options={IDLE_STOP_CHOICES}
+								hint={IDLE_STOP_HINT}
 							/>
-						)}
-					</div>
-				</Disclosure>
+							{kind === "isolate" || shapesRead !== "ready" ? null : (
+								<DiskField
+									shapes={shapes}
+									diskGb={shape.diskGb}
+									kept={diskKept}
+									inherited={ownShape}
+									onDisk={(next) => {
+										setShapeChosen(true);
+										setVcpus(shape.vcpus);
+										setMemoryMb(shape.memoryMb);
+										setDiskGb(next);
+									}}
+								/>
+							)}
+							{choices === undefined ? null : (
+								<PoolPicker
+									pools={choices}
+									value={sentPool === "" ? (choices.find((each) => each.default)?.id ?? "") : sentPool}
+									onChange={(picked) => {
+										const next = choices.find((each) => each.id === picked)?.default === true ? "" : picked;
+										setPool(next);
+									}}
+									{...(poolError === undefined ? {} : { error: poolError })}
+								/>
+							)}
+							{pooledHosts.length === 0 ? null : (
+								<SelectField
+									label="Host"
+									value={host}
+									onChange={(event) => {
+										const picked = event.currentTarget.value;
+										setHost(picked);
+										// What that host offers, or every host's again: the sliders start over from its defaults.
+										setShapeChosen(false);
+										readShapesNow(picked, sentPool);
+									}}
+									options={hostOptions(pooledHosts, kind, host)}
+									hint="It stays on the host it starts on."
+									{...(hostError === undefined ? {} : { error: hostError })}
+								/>
+							)}
+						</div>
+					</Disclosure>
+					{/* What is set in it, whole, while it's folded. */}
+					{moreOpen ? null : (
+						<p className="kt-options-set m-0 pl-4 text-sm text-muted">
+							{optionsSet.charAt(0).toUpperCase() + optionsSet.slice(1)}
+						</p>
+					)}
+				</div>
 				{poolsRead.status === "failed" ? (
 					<Notice
 						level="warning"

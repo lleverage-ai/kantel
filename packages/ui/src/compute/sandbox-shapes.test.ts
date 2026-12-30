@@ -359,6 +359,6 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		expect(create(defaults)).not.toMatch(/\sdisabled=""/);
 		// The rest is folded, with what it is set to: nothing has to be chosen.
 		expect(defaults).toContain('aria-expanded="false"');
-		expect(defaults).toContain("stops after 1 hour, 60 GB disk");
+		expect(defaults).toContain("Stops after 1 hour, 60 GB disk");
 	});
 });
