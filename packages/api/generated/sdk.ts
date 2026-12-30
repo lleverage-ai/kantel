@@ -3092,6 +3092,15 @@ export interface StartGithubAppBody {
 	readonly owner?: string;
 }
 
+export interface StartSandboxBody {
+	/** A microVM's named size; a deployment may offer fewer. Isolates have none. Superseded by `resources` on create: a named size is still taken for now, alone or with a disk of its own (`resources` with only `diskGb`). */
+	readonly size?: SandboxSizeName;
+	/** Answer once it is `running` (or `error`). */
+	readonly wait?: boolean;
+	/** Whether a paused sandbox's memory may be let go. `false` refuses to start a paused one (`conflict`, with `details.code` `sandbox_paused`), which `resume` carries on instead; any other state starts as usual. Default `true`, as every start did before this field. */
+	readonly dropMemory?: boolean;
+}
+
 /** A named, versioned disk, attached to microVMs at a path. Each sandbox gets its own copy-on-write copy of the newest version its host has (an empty disk at first), writes what it likes, and its writes go when it does unless it is committed: a commit makes that sandbox's copy the disk's next version. For caches that jobs warm and reuse, such as a pnpm store, Docker's images or a git mirror. Experimental. */
 export interface StickyDisk {
 	/** The sticky disk's ID, such as `sdk_3m4n5b`. */
@@ -4088,8 +4097,8 @@ export interface KantelClient {
 	getSandbox(sandboxId: string, options?: CallOptions): Promise<Sandbox>;
 	/** Change a sandbox. Renames it, changes its auto-stop or idle stop or moves its stop time (`extendMinutes`), shares it with its organisation or makes it private again, or replaces its labels. A key needs `sandboxes:write`. Idempotent with `options.idempotencyKey`. `PATCH /sandboxes/{sandboxId}` */
 	updateSandbox(sandboxId: string, body?: UpdateSandboxBody, options?: CallOptions): Promise<Sandbox>;
-	/** Start a sandbox. Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`. `POST /sandboxes/{sandboxId}/start` */
-	startSandbox(sandboxId: string, body?: ResumeSandboxBody, options?: CallOptions): Promise<Sandbox>;
+	/** Start a sandbox. Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go, unless `dropMemory` is `false`, which refuses to. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`. `POST /sandboxes/{sandboxId}/start` */
+	startSandbox(sandboxId: string, body?: StartSandboxBody, options?: CallOptions): Promise<Sandbox>;
 	/** Stop or pause a sandbox. Saves its disk as a snapshot and lets the machine go; running programs end. With `keepMemory`, pauses it instead, keeping its memory too (microVMs only; `not_supported` on an isolate). A stopped sandbox costs nothing to run. A key needs `sandboxes:write`. `POST /sandboxes/{sandboxId}/stop` */
 	stopSandbox(sandboxId: string, body?: StopSandboxBody, options?: CallOptions): Promise<Sandbox>;
 	/** Resume a sandbox. Carries on a paused sandbox from its memory, or starts a stopped one from its newest snapshot, on the same size or the one given. Same ID; a new machine. A key needs `sandboxes:write`. `POST /sandboxes/{sandboxId}/resume` */

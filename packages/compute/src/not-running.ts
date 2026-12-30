@@ -102,6 +102,21 @@ export function sandboxUnresponsive(sandbox: NotRunningSandbox, apiBasePath: str
 	});
 }
 
+/** The refusal to start a paused `sandbox` afresh, which would let its memory go, for a call that asked it not to. */
+export function startDropsMemory(sandbox: NotRunningSandbox, apiBasePath: string): KantelError {
+	const path = `${apiBasePath.replace(/\/+$/, "")}/sandboxes/${sandbox.id}`;
+	const details: computeSchema.SandboxNotRunning = {
+		code: "sandbox_paused",
+		sandboxId: sandbox.id,
+		state: sandbox.state,
+		...(sandbox.reason === undefined ? {} : { stopReason: sandbox.reason }),
+		hint: `Resume it with kantel resume ${sandbox.id} or POST ${path}/resume, or start it with dropMemory true to let its memory go`,
+	};
+	return new KantelError("conflict", "The sandbox is paused, and starting it afresh would lose its memory", {
+		...details,
+	});
+}
+
 /**
  * The refusal for `sandbox`, not running. `apiBasePath` is where the API's routes are served (such as `/v1`), for the
  * resume call it names; `heldMs` is how long the call waited for a start that didn't finish.

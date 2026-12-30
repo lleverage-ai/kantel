@@ -147,7 +147,7 @@ Erases it and its automatic snapshots for good; saved snapshots of it stay. It c
 
 `POST /v1/sandboxes/{sandboxId}/start` (SDK method `startSandbox`)
 
-Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`.
+Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go, unless `dropMemory` is `false`, which refuses to. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`.
 
 **Path parameters**
 
@@ -155,7 +155,7 @@ Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: 
 | --- | --- | --- | --- |
 | `sandboxId` | string | yes | The sandbox's ID. |
 
-**Body**: [ResumeSandboxBody](/api/reference/types/#resumesandboxbody)
+**Body**: [StartSandboxBody](/api/reference/types/#startsandboxbody)
 
 **Answers**
 

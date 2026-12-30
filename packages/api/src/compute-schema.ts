@@ -1728,6 +1728,21 @@ export const ResumeSandboxBody = Type.Object(
 	{ title: "ResumeSandboxBody" },
 );
 
+export const StartSandboxBody = Type.Object(
+	{
+		...ResumeSandboxBody.properties,
+		dropMemory: Type.Optional(
+			Type.Boolean({
+				description:
+					"Whether a paused sandbox's memory may be let go. `false` refuses to start a paused one (`conflict`, with " +
+					"`details.code` `sandbox_paused`), which `resume` carries on instead; any other state starts as usual. Default " +
+					"`true`, as every start did before this field.",
+			}),
+		),
+	},
+	{ title: "StartSandboxBody" },
+);
+
 export const ForkSandboxBody = Type.Object(
 	{
 		name: Type.Optional(Type.String({ maxLength: 63 })),

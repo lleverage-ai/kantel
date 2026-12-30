@@ -145,6 +145,113 @@ func TestHelpJSONAndExamples(t *testing.T) {
 	}
 }
 
+// The help opens with what people use every day and the groups; --all has every command.
+func TestHelpOpensShort(t *testing.T) {
+	short := run(t, nil, opts{}).Stdout
+	eq(t, "help is the same", run(t, []string{"help"}, opts{}).Stdout, short)
+	if n := strings.Count(short, "\n"); n > 50 {
+		t.Errorf("the help is %d lines", n)
+	}
+	all := run(t, []string{"help", "--all"}, opts{}).Stdout
+	p := Program()
+	for _, c := range p.Commands() {
+		if !c.Hidden && !strings.Contains(all, "\n  "+c.Name) {
+			t.Errorf("help --all leaves out %s", c.Name)
+		}
+	}
+	for _, g := range p.Groups {
+		if g.Name != p.SandboxGroup {
+			contains(t, "group", short, "\n  "+g.Name+" ")
+		}
+	}
+	contains(t, "the rest", short, `"kantel help --all" lists every command`)
+}
+
+func TestHelpDescribesAGroupAsJSON(t *testing.T) {
+	r := run(t, []string{"help", "files", "--json"}, opts{})
+	eq(t, "exit", r.Code, 0)
+	var group cli.GroupSchema
+	if err := json.Unmarshal([]byte(r.Stdout), &group); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range group.Commands {
+		names = append(names, c.Name)
+	}
+	eq(t, "group", group.Name+": "+strings.Join(names, ", "), "files: files ls, files cat, files put, files get, files rm")
+	eq(t, "unknown", run(t, []string{"help", "files", "nope", "--json"}, opts{}).Code, 2)
+}
+
+// A sandbox made is always said, with its ID, whatever becomes of its ports: then what failed, and how to try again.
+func TestNewKeepsTheSandboxWhenAPortFails(t *testing.T) {
+	made := func(state string) routes {
+		return routes{
+			"POST /v1/sandboxes": func(call) any { return sandbox(map[string]any{"state": state}) },
+			"POST /v1/sandboxes/sbx_test1/ports": func(c call) any {
+				if c.Body["port"] == float64(3000) {
+					return kantelError(503, "unavailable", "The tunnel isn't up")
+				}
+				return map[string]any{"port": c.Body["port"], "url": "https://p8080.kantel.test", "public": true, "createdAt": 1}
+			},
+		}
+	}
+	argv := []string{"new", "--port", "3000:public", "--port", "8080"}
+	r := run(t, argv, opts{routes: made("running")})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "the sandbox", r.Stdout, "Created sbx_test1 (brisk-otter)")
+	contains(t, "the port that worked", r.Stdout, "https://p8080.kantel.test")
+	contains(t, "why", r.Stderr, "unavailable: The tunnel isn't up")
+	contains(t, "again", r.Stderr, "Try again with: kantel host sbx_test1 3000 --public\n")
+
+	r = run(t, append(argv, "--json"), opts{routes: made("running")})
+	eq(t, "json exit", r.Code, 1)
+	var out struct {
+		ID          string           `json:"id"`
+		HostedPorts []map[string]any `json:"hostedPorts"`
+	}
+	if err := json.Unmarshal([]byte(r.Stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "json id", out.ID, "sbx_test1")
+	eq(t, "json ports", len(out.HostedPorts), 1)
+	var failed struct{ Error cli.Failure }
+	if err := json.Unmarshal([]byte(r.Stderr), &failed); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "json code", failed.Error.Code, "unavailable")
+	contains(t, "json again", failed.Error.Hint, "kantel host sbx_test1 3000 --public")
+
+	// Still starting once its wait ran out: its ports were skipped without a word.
+	r = run(t, argv, opts{routes: made("starting")})
+	eq(t, "starting exit", r.Code, 1)
+	contains(t, "starting", r.Stdout, "Created sbx_test1")
+	contains(t, "starting why", r.Stderr, "sbx_test1 is still starting")
+	contains(t, "starting again", r.Stderr, "kantel host sbx_test1 3000 --public; kantel host sbx_test1 8080")
+}
+
+// Starting a paused sandbox drops its memory, so it takes saying so. Kantel decides, on the state it starts it from.
+func TestStartAsksBeforeDroppingMemory(t *testing.T) {
+	start := "POST /v1/sandboxes/sbx_test1/start"
+	paused := func(call) any {
+		return reply{Status: 409, Body: map[string]any{"error": map[string]any{"code": "conflict", "message": "The sandbox is paused",
+			"details": map[string]any{"code": "sandbox_paused", "sandboxId": "sbx_test1", "state": "paused"}}}}
+	}
+	r := run(t, []string{"start", "sbx_test1"}, opts{routes: routes{start: paused}})
+	eq(t, "exit", r.Code, 1)
+	eq(t, "body", string(r.Calls[0].Raw), `{"dropMemory":false,"wait":true}`)
+	contains(t, "resume", r.Stderr, "kantel resume sbx_test1")
+	contains(t, "drop", r.Stderr, "kantel start sbx_test1 --drop-memory")
+
+	started := func(call) any { return sandbox(nil) }
+	r = run(t, []string{"start", "sbx_test1", "--drop-memory"}, opts{routes: routes{start: started}})
+	eq(t, "dropped exit", r.Code, 0)
+	eq(t, "dropped body", string(r.Calls[0].Raw), `{"dropMemory":true,"wait":true}`)
+	// As a script starts a stopped one, today and before.
+	r = run(t, []string{"start", "sbx_test1"}, opts{routes: routes{start: started}})
+	eq(t, "stopped exit", r.Code, 0)
+	eq(t, "stopped", r.Stdout, "sbx_test1 running\n")
+}
+
 func TestCompletion(t *testing.T) {
 	complete := func(o opts, words ...string) string {
 		return run(t, append([]string{"__complete", "--"}, words...), o).Stdout

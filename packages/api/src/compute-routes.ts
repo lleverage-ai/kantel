@@ -170,6 +170,7 @@ import {
 	SshAccessBody,
 	StartDeviceLoginBody,
 	StartGithubAppBody,
+	StartSandboxBody,
 	StickyDisk,
 	StickyDiskList,
 	StickyDiskPath,
@@ -544,12 +545,12 @@ export const startSandbox = defineRoute({
 	summary: "Start a sandbox",
 	description: describe(
 		"Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a",
-		"paused sandbox's memory is let go. To carry on where a paused sandbox left off, `resume` it instead. A running",
-		"sandbox is answered as it is.",
+		"paused sandbox's memory is let go, unless `dropMemory` is `false`, which refuses to. To carry on where a paused",
+		"sandbox left off, `resume` it instead. A running sandbox is answered as it is.",
 		scope("sandboxes:write"),
 	),
 	params: SandboxPath,
-	body: ResumeSandboxBody,
+	body: StartSandboxBody,
 	answer: { status: 200, description: "The sandbox, starting.", schema: Sandbox },
 	errors: [...lifecycleErrors, "exhausted"],
 });

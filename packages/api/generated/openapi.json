@@ -1974,7 +1974,7 @@
 			"post": {
 				"operationId": "startSandbox",
 				"summary": "Start a sandbox",
-				"description": "Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`.",
+				"description": "Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go, unless `dropMemory` is `false`, which refuses to. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`.",
 				"tags": ["sandboxes"],
 				"parameters": [
 					{
@@ -1992,7 +1992,7 @@
 					"content": {
 						"application/json": {
 							"schema": {
-								"$ref": "#/components/schemas/ResumeSandboxBody"
+								"$ref": "#/components/schemas/StartSandboxBody"
 							}
 						}
 					}
@@ -23916,6 +23916,23 @@
 					}
 				},
 				"title": "StartGithubAppBody"
+			},
+			"StartSandboxBody": {
+				"type": "object",
+				"properties": {
+					"size": {
+						"$ref": "#/components/schemas/SandboxSizeName"
+					},
+					"wait": {
+						"type": "boolean",
+						"description": "Answer once it is `running` (or `error`)."
+					},
+					"dropMemory": {
+						"type": "boolean",
+						"description": "Whether a paused sandbox's memory may be let go. `false` refuses to start a paused one (`conflict`, with `details.code` `sandbox_paused`), which `resume` carries on instead; any other state starts as usual. Default `true`, as every start did before this field."
+					}
+				},
+				"title": "StartSandboxBody"
 			},
 			"StickyDisk": {
 				"type": "object",

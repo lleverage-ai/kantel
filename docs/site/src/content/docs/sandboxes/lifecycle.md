@@ -223,6 +223,8 @@ curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/resume" \
 
 Give `size` to come back bigger or smaller. A start (`POST /v1/sandboxes/{sandboxId}/start`, `startSandbox`) takes the same body but always boots fresh from the newest disk snapshot: a paused sandbox's memory is let go, and its programs start again (the commands it was running are killed, saying so). Use it when a paused sandbox's programs are in a state you don't want back. Starting a sandbox that's already running answers it as it is.
 
+Send `"dropMemory": false` to have a start refuse a paused sandbox (`409` `conflict`, with `details.code` `sandbox_paused`) rather than let its memory go. `kantel start` does, unless you give it `--drop-memory`.
+
 If a start or resume is never seen through (its host's answer is lost, or the Kantel gateway handling it stops), Kantel doesn't guess what happened. The sandbox stays `starting` while the gateway is still at it, and about two minutes after it goes quiet Kantel asks the host what it has:
 
 - **Running**: the sandbox is `running`.

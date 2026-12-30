@@ -868,6 +868,30 @@ describe("sandboxes", () => {
 		expect(plain.resources).toMatchObject({ memoryMb: 256 });
 	});
 
+	it("starts a paused sandbox afresh unless the start says to keep its memory, which leaves it paused to resume", async () => {
+		const backend = createStubBackend();
+		const start = vi.spyOn(backend, "start");
+		const { tom } = setup(backend);
+		const vm = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+		const refused = await failure(tom.startSandbox(vm.id, { dropMemory: false, wait: true }));
+		expect(refused.code).toBe("conflict");
+		expect(refused.details).toMatchObject({ code: "sandbox_paused", sandboxId: vm.id, state: "paused" });
+		expect(start).not.toHaveBeenCalled();
+		expect((await tom.getSandbox(vm.id)).state).toBe("paused");
+		expect((await tom.resumeSandbox(vm.id, { wait: true })).state).toBe("running");
+
+		// A stopped one has no memory to lose, so what a script starts still starts.
+		await tom.stopSandbox(vm.id, { wait: true });
+		expect((await tom.startSandbox(vm.id, { dropMemory: false, wait: true })).state).toBe("running");
+
+		// A client from before the field starts a paused one as it always did, and one that says so does too.
+		for (const body of [{}, { dropMemory: true }]) {
+			await tom.stopSandbox(vm.id, { keepMemory: true, wait: true });
+			expect((await tom.startSandbox(vm.id, { ...body, wait: true })).state).toBe("running");
+		}
+	});
+
 	it("makes a sandbox from a snapshot holding memory as the snapshot's machine, refusing another before storing it", async () => {
 		const backend = createStubBackend();
 		const create = vi.spyOn(backend, "create");

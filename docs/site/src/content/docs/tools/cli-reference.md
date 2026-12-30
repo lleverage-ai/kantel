@@ -234,8 +234,17 @@ Also: `kantel sandbox start`.
 
 | Flag | What it does |
 | --- | --- |
+| `--drop-memory` | Start a paused sandbox too, booting it on its disk (its memory is lost) |
 | `--no-wait` | Answer at once rather than once it runs |
 | `--size <size>` | A microVM's named size, such as small, default or large (kantel sizes lists the hosts') |
+
+```sh
+# Boot a stopped sandbox
+kantel start sbx_4kq9x2mt
+
+# Boot a paused one afresh, letting go of the memory it was paused with
+kantel start sbx_4kq9x2mt --drop-memory
+```
 
 ### kantel stop
 
@@ -337,7 +346,7 @@ A running or paused one keeps its memory where both hosts' CPU and runtime match
 
 | Flag | What it does |
 | --- | --- |
-| `--to <host>` | The host to move it to, by ID (default: the scheduler's pick) |
+| `--to <host>` | The host to move it to, its name or ID (default: the scheduler's pick) |
 | `--drop-memory` | Restart a running or paused sandbox on the new host, booting it on its disk (its memory is lost) |
 | `--dry-run` | Move nothing: list the hosts it may move to, whether each keeps its memory, and the pause expected |
 | `--wait` | Answer once it runs on the new host (the default) |
@@ -351,7 +360,7 @@ kantel move sbx_4kq9x2mt
 kantel move sbx_4kq9x2mt --dry-run
 
 # To a host of your choosing
-kantel move sbx_4kq9x2mt --to hst_7c2m9q4k
+kantel move sbx_4kq9x2mt --to box-b
 
 # Move a running sandbox, restarting it on the new host
 kantel move sbx_4kq9x2mt --drop-memory
@@ -1718,13 +1727,17 @@ kantel agent setup --no-mcp
 
 ### kantel help
 
-Every command, or one command's flags and examples.
+The everyday commands (--all: every one), or one command's flags and examples.
 
 ```sh
 kantel help [command…] [flags]
 ```
 
-With --json it prints every command, its arguments, flags and examples, and the exit codes, as JSON (or one command's, given its name): for an agent or a tool, with no sign-in and no network.
+With --json it prints every command, its arguments, flags and examples, and the exit codes, as JSON (or one command's or group's, given its name): for an agent or a tool, with no sign-in and no network.
+
+| Flag | What it does |
+| --- | --- |
+| `--all` | Every command, by section |
 
 ### kantel version
 

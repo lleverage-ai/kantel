@@ -37,6 +37,46 @@ func TestMoveSendsWhatWasAsked(t *testing.T) {
 	eq(t, "calls", len(r.Calls), 0)
 }
 
+// A host's name goes to Kantel as its ID, which is all a move takes; an ID goes as it is, with nothing looked up.
+func TestMoveTakesAHostsName(t *testing.T) {
+	named := func(items ...any) func(call) any {
+		return func(call) any { return map[string]any{"items": items} }
+	}
+	host := func(id, name string) any { return map[string]any{"id": id, "name": name} }
+	moved := func(call) any {
+		return sandbox(map[string]any{"type": "microvm", "hostId": "hst_b", "hostName": "box-b"})
+	}
+	forbidden := func(call) any { return kantelError(403, "forbidden", "Super-admins only") }
+	move := "POST /v1/sandboxes/sbx_test1/move"
+	to := func(ref string, r routes) result {
+		return run(t, []string{"move", "sbx_test1", "--to", ref}, opts{routes: r})
+	}
+
+	r := to("box-b", routes{"GET /v1/hosts": named(host("hst_a", "box-a"), host("hst_b", "box-b")), "GET /v1/admin/hosts": forbidden, move: moved})
+	eq(t, "exit", r.Code, 0)
+	last := r.Calls[len(r.Calls)-1]
+	eq(t, "the ID", last.Body["hostId"], any("hst_b"))
+
+	// A super-admin's: the deployment's own, where accounts have no hosts. One in both lists is one host.
+	off := func(call) any { return kantelError(501, "not_supported", "No account hosts") }
+	r = to("box-b", routes{"GET /v1/hosts": off, "GET /v1/admin/hosts": named(host("hst_b", "box-b")), move: moved})
+	eq(t, "admin exit", r.Code, 0)
+	r = to("box-b", routes{"GET /v1/hosts": named(host("hst_b", "box-b")), "GET /v1/admin/hosts": named(host("hst_b", "box-b")), move: moved})
+	eq(t, "in both", r.Code, 0)
+
+	r = to("hst_b", routes{move: moved})
+	eq(t, "by ID exit", r.Code, 0)
+	eq(t, "by ID calls", len(r.Calls), 1)
+
+	// Neither moves anything.
+	r = to("box-z", routes{"GET /v1/hosts": named(host("hst_b", "box-b")), "GET /v1/admin/hosts": forbidden})
+	eq(t, "unknown exit", r.Code, 1)
+	contains(t, "unknown", r.Stderr, `there is no host called "box-z"`)
+	r = to("box", routes{"GET /v1/hosts": named(host("hst_b", "box"), host("hst_c", "box")), "GET /v1/admin/hosts": forbidden})
+	eq(t, "two exit", r.Code, 1)
+	contains(t, "two", r.Stderr, "2 hosts are called box: give one's ID (hst_b, hst_c)")
+}
+
 // A move that kept its memory says so; one that restarted says why; a dry run lists each host's way and pause.
 func TestMoveSaysWhatBecameOfItsMemory(t *testing.T) {
 	kept := func(call) any {

@@ -292,3 +292,20 @@ func TestPersonalTokensAndKeys(t *testing.T) {
 		eq(t, strings.Join(argv, " ")+" calls", len(bad.Calls), 0)
 	}
 }
+
+// An organisation made is said, with its ID, though this computer can't keep it as the one to act in.
+func TestOrgCreateIsSaidWhenItCantBeUsed(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config")
+	r := run(t, []string{"org", "create", "Acme", "--use"}, opts{configDir: config, home: t.TempDir(), cwd: t.TempDir(), routes: routes{
+		"POST /v1/accounts": func(call) any {
+			// A file where the config directory would be, from here on: nothing can be saved in it.
+			if err := os.WriteFile(config, nil, 0o600); err != nil {
+				t.Error(err)
+			}
+			return map[string]any{"id": "acc_new1", "name": "Acme", "kind": "organisation", "role": "owner"}
+		},
+	}})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "made", r.Stdout, "Created Acme (acc_new1). Act in it with: kantel org use acc_new1")
+	contains(t, "again", r.Stderr, "try again with: kantel org use acc_new1")
+}

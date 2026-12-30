@@ -39,6 +39,15 @@ func UsageHint(message, hint string) *Error {
 	return &Error{Message: message, Code: "usage", Hint: hint, Exit: ExitUsage}
 }
 
+// Hinted is a failure with the command's own word on what to do about it, in place of the program's hint.
+type Hinted struct {
+	Err  error
+	Hint string
+}
+
+func (h *Hinted) Error() string { return h.Err.Error() }
+func (h *Hinted) Unwrap() error { return h.Err }
+
 // ExitCode is a command's own exit, with nothing more to say (exec's, the command's).
 type ExitCode int
 
@@ -57,6 +66,12 @@ type Failure struct {
 
 // FailureOf is err as a Failure, with hint for Kantel's errors where the program has one.
 func FailureOf(err error, hint func(*api.Error) string) Failure {
+	var hinted *Hinted
+	if errors.As(err, &hinted) {
+		f := FailureOf(hinted.Err, hint)
+		f.Hint = hinted.Hint
+		return f
+	}
 	var apiErr *api.Error
 	var cliErr *Error
 	var unreachable *api.UnreachableError

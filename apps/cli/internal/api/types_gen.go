@@ -3292,6 +3292,14 @@ type StartGithubAppBody struct {
 	Owner *string `json:"owner,omitempty"`
 }
 
+type StartSandboxBody struct {
+	// Whether a paused sandbox's memory may be let go. `false` refuses to start a paused one (`conflict`, with `details.code` `sandbox_paused`), which `resume` carries on instead; any other state starts as usual. Default `true`, as every start did before this field.
+	DropMemory *bool            `json:"dropMemory,omitempty"`
+	Size       *SandboxSizeName `json:"size,omitempty"`
+	// Answer once it is `running` (or `error`).
+	Wait *bool `json:"wait,omitempty"`
+}
+
 // A named, versioned disk, attached to microVMs at a path. Each sandbox gets its own copy-on-write copy of the newest version its host has (an empty disk at first), writes what it likes, and its writes go when it does unless it is committed: a commit makes that sandbox's copy the disk's next version. For caches that jobs warm and reuse, such as a pnpm store, Docker's images or a git mirror. Experimental.
 type StickyDisk struct {
 	AccountID string `json:"accountId"`

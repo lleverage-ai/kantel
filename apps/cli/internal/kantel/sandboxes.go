@@ -2,6 +2,7 @@ package kantel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -138,13 +139,28 @@ func sandboxes() cli.Section {
 				return nil
 			},
 		},
-		lifecycle("start", "Boot a stopped sandbox fresh from its newest snapshot", []cli.Flag{noWaitFlag, sizeFlag}, nil,
+		lifecycle("start", "Boot a stopped sandbox fresh from its newest snapshot",
+			[]cli.Flag{
+				{Name: "drop-memory", Type: cli.Bool, Description: "Start a paused sandbox too, booting it on its disk (its memory is lost)"},
+				noWaitFlag, sizeFlag,
+			},
+			[]cli.Example{
+				{What: "Boot a stopped sandbox", Line: "kantel start sbx_4kq9x2mt"},
+				{What: "Boot a paused one afresh, letting go of the memory it was paused with", Line: "kantel start sbx_4kq9x2mt --drop-memory"},
+			},
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 				body, err := resumeBody(c)
 				if err != nil {
 					return nil, err
 				}
-				return client.StartSandbox(c.Ctx, id, body, api.Raw(raw))
+				sandbox, err := client.StartSandbox(c.Ctx, id, api.StartSandboxBody{Size: body.Size, Wait: body.Wait,
+					DropMemory: api.Ptr(c.Bool("drop-memory"))}, api.Raw(raw))
+				var refused *api.Error
+				if errors.As(err, &refused) && refused.Details["code"] == "sandbox_paused" {
+					err = &cli.Hinted{Err: err, Hint: "Carry on where it left off with: kantel resume " + id +
+						"\nOr let its memory go with: kantel start " + id + " --drop-memory"}
+				}
+				return sandbox, err
 			}),
 		lifecycle("stop", "Stop a sandbox, keeping its disk; it then costs nothing to run",
 			[]cli.Flag{
@@ -538,14 +554,30 @@ func runNew(c *cli.Context) error {
 	}); err != nil {
 		return err
 	}
+	// The sandbox is there whatever becomes of its ports, so it is printed first, then the first failure and how to try
+	// each again. One in error has said so already.
 	var ports []api.ExposedPort
-	if sandbox.State == api.SandboxStateRunning {
+	var portErr error
+	var again []string
+	if sandbox.State != api.SandboxStateError {
 		for _, h := range hosts {
-			port, err := client.ExposePort(c.Ctx, sandbox.ID, h)
-			if err != nil {
-				return err
+			var port *api.ExposedPort
+			err := error(cli.Fail(fmt.Sprintf("%s is still %s, so its ports have no URLs yet", sandbox.ID, sandbox.State)))
+			if sandbox.State == api.SandboxStateRunning {
+				port, err = client.ExposePort(c.Ctx, sandbox.ID, h)
 			}
-			ports = append(ports, *port)
+			if err == nil {
+				ports = append(ports, *port)
+				continue
+			}
+			if portErr == nil {
+				portErr = err
+			}
+			command := fmt.Sprintf("kantel host %s %d", sandbox.ID, h.Port)
+			if h.Public != nil {
+				command += " --public"
+			}
+			again = append(again, command)
 		}
 	}
 	var value any = sandbox
@@ -580,6 +612,10 @@ func runNew(c *cli.Context) error {
 		lines = append(lines, "  "+s.Paint(cli.Dim, "Stop it:")+"        kantel stop "+sandbox.ID)
 		return strings.Join(lines, "\n")
 	})
+	if portErr != nil {
+		return &cli.Hinted{Err: portErr, Hint: sandbox.ID + " is made, without a URL for every port. Try again with: " +
+			strings.Join(again, "; ")}
+	}
 	if sandbox.State == api.SandboxStateError {
 		return cli.ExitCode(cli.ExitFailed)
 	}
@@ -733,7 +769,7 @@ func moveCommand() *cli.Command {
 	return &cli.Command{
 		Name: "move", Summary: "Move a sandbox to another host in its pool, and start it there", Args: SandboxArg,
 		Flags: []cli.Flag{
-			{Name: "to", Type: cli.String, Value: "<host>", Description: "The host to move it to, by ID (default: the scheduler's pick)"},
+			{Name: "to", Type: cli.String, Value: "<host>", Description: "The host to move it to, its name or ID (default: the scheduler's pick)"},
 			{Name: "drop-memory", Type: cli.Bool, Description: "Restart a running or paused sandbox on the new host, booting it on its disk (its memory is lost)"},
 			{Name: "dry-run", Type: cli.Bool, Description: "Move nothing: list the hosts it may move to, whether each keeps its memory, and the pause expected"},
 			{Name: "wait", Type: cli.Bool, Description: "Answer once it runs on the new host (the default)"},
@@ -752,7 +788,7 @@ func moveCommand() *cli.Command {
 		Examples: []cli.Example{
 			{What: "Move a sandbox to whichever host the scheduler picks, with its memory where it can", Line: "kantel move sbx_4kq9x2mt"},
 			{What: "See where it may go, and whether each keeps its memory", Line: "kantel move sbx_4kq9x2mt --dry-run"},
-			{What: "To a host of your choosing", Line: "kantel move sbx_4kq9x2mt --to hst_7c2m9q4k"},
+			{What: "To a host of your choosing", Line: "kantel move sbx_4kq9x2mt --to box-b"},
 			{What: "Move a running sandbox, restarting it on the new host", Line: "kantel move sbx_4kq9x2mt --drop-memory"},
 		},
 		Run: func(c *cli.Context) error {
@@ -766,6 +802,13 @@ func moveCommand() *cli.Command {
 			client, err := Client(c)
 			if err != nil {
 				return err
+			}
+			if body.HostID != nil {
+				id, err := hostID(c, client, *body.HostID)
+				if err != nil {
+					return err
+				}
+				body.HostID = &id
 			}
 			var raw json.RawMessage
 			if c.Bool("dry-run") {

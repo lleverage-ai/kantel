@@ -1982,8 +1982,8 @@ func (c *Client) OpenSSH(ctx context.Context, sandboxID string, body SSHAccessBo
 	return &out, nil
 }
 
-// StartSandbox POST /sandboxes/{sandboxId}/start: Start a sandbox. Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`.
-func (c *Client) StartSandbox(ctx context.Context, sandboxID string, body ResumeSandboxBody, opts ...CallOption) (*Sandbox, error) {
+// StartSandbox POST /sandboxes/{sandboxId}/start: Start a sandbox. Boots a stopped, paused or errored sandbox fresh from its newest disk snapshot: programs start again, and a paused sandbox's memory is let go, unless `dropMemory` is `false`, which refuses to. To carry on where a paused sandbox left off, `resume` it instead. A running sandbox is answered as it is. A key needs `sandboxes:write`.
+func (c *Client) StartSandbox(ctx context.Context, sandboxID string, body StartSandboxBody, opts ...CallOption) (*Sandbox, error) {
 	var out Sandbox
 	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/start", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
 		return nil, err

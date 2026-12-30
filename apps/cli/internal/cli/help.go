@@ -92,7 +92,35 @@ func visible(commands []*Command) []*Command {
 	return out
 }
 
+// mainHelp is the help a program opens with: its everyday commands and its groups, where it names some, else all of it.
 func (p *Program) mainHelp(s Styler) string {
+	if len(p.Everyday) == 0 {
+		return p.allHelp(s)
+	}
+	var everyday []*Command
+	width := 0
+	for _, name := range p.Everyday {
+		c := p.byName(name)
+		everyday = append(everyday, c)
+		width = max(width, Width(p.synopsis(c)))
+	}
+	var groups []string
+	for _, g := range p.Groups {
+		if g.Name != p.SandboxGroup {
+			groups = append(groups, "  "+Pad(g.Name, width)+"  "+g.Summary)
+		}
+	}
+	return strings.Join([]string{
+		fmt.Sprintf("%s %s: %s", p.Name, p.Version, p.Tagline), "",
+		s.Paint(Bold, "Usage:") + " " + p.Name + " <command> [flags]", "",
+		s.Paint(Bold, "Everyday commands:"), p.commandList(everyday, width), "",
+		s.Paint(Bold, "Groups of commands:"), strings.Join(groups, "\n"), "",
+		fmt.Sprintf(`"%s help <command>" shows a command's flags and examples, or a group's commands.`, p.Name),
+		fmt.Sprintf(`"%s help --all" lists every command, and the flags they all take.`, p.Name),
+	}, "\n")
+}
+
+func (p *Program) allHelp(s Styler) string {
 	width := 0
 	for _, c := range visible(p.Commands()) {
 		width = max(width, Width(p.synopsis(c)))
@@ -122,8 +150,8 @@ func (p *Program) mainHelp(s Styler) string {
 	return strings.Join(lines, "\n")
 }
 
-func (p *Program) groupHelp(group string, s Styler) string {
-	g, _ := p.group(group)
+// groupCommands is a group's commands, in the help's order: for the sandbox group, the ones its words stand for.
+func (p *Program) groupCommands(group string) []*Command {
 	var commands []*Command
 	if group == p.SandboxGroup && p.SandboxGroup != "" {
 		seen := map[string]bool{}
@@ -144,6 +172,12 @@ func (p *Program) groupHelp(group string, s Styler) string {
 			}
 		}
 	}
+	return commands
+}
+
+func (p *Program) groupHelp(group string, s Styler) string {
+	g, _ := p.group(group)
+	commands := p.groupCommands(group)
 	width := 0
 	for _, c := range commands {
 		width = max(width, Width(p.synopsis(c)))
@@ -218,6 +252,13 @@ type Schema struct {
 	GlobalFlags   []FlagSchema      `json:"globalFlags"`
 	Groups        []Group           `json:"groups"`
 	Commands      []CommandSchema   `json:"commands"`
+}
+
+// GroupSchema is a group as help --json describes it: its commands, each as it is on its own.
+type GroupSchema struct {
+	Name     string          `json:"name"`
+	Summary  string          `json:"summary"`
+	Commands []CommandSchema `json:"commands"`
 }
 
 func (e Example) MarshalJSON() ([]byte, error) {
@@ -303,17 +344,20 @@ func (p *Program) SchemaOf() Schema {
 
 // HelpCommand is `help [command…]`, and help --json.
 func HelpCommand(p *Program) *Command {
-	return &Command{
+	help := &Command{
 		Name:    "help",
 		Summary: "Every command, or one command's flags and examples",
 		Args:    []Arg{{Name: "command", Optional: true, Variadic: true}},
 		Details: "With --json it prints every command, its arguments, flags and examples, and the exit codes, as JSON\n" +
-			"(or one command's, given its name): for an agent or a tool, with no sign-in and no network.",
+			"(or one command's or group's, given its name): for an agent or a tool, with no sign-in and no network.",
 		Run: func(c *Context) error {
 			if len(c.Args) == 0 {
-				if c.JSON {
+				switch {
+				case c.JSON:
 					c.Out(IndentJSON(nil, p.SchemaOf()))
-				} else {
+				case c.Bool("all"):
+					c.Out(p.allHelp(c.Style))
+				default:
 					c.Out(p.mainHelp(c.Style))
 				}
 				return nil
@@ -324,7 +368,14 @@ func HelpCommand(p *Program) *Command {
 				c.Out(IndentJSON(nil, p.CommandSchemaOf(r.command)))
 			case r.kind == "command":
 				c.Out(p.commandHelp(r.command, c.Style))
-			case r.kind == "group" && r.unknown == "" && !c.JSON:
+			case r.kind == "group" && r.unknown == "" && c.JSON:
+				g, _ := p.group(r.group)
+				schema := GroupSchema{Name: g.Name, Summary: g.Summary, Commands: []CommandSchema{}}
+				for _, command := range p.groupCommands(r.group) {
+					schema.Commands = append(schema.Commands, p.CommandSchemaOf(command))
+				}
+				c.Out(IndentJSON(nil, schema))
+			case r.kind == "group" && r.unknown == "":
 				c.Out(p.groupHelp(r.group, c.Style))
 			case r.kind == "moved" && !c.JSON:
 				c.Out(r.word + " is for operators now: " + r.moved)
@@ -334,6 +385,11 @@ func HelpCommand(p *Program) *Command {
 			return nil
 		},
 	}
+	if len(p.Everyday) > 0 {
+		help.Summary = "The everyday commands (--all: every one), or one command's flags and examples"
+		help.Flags = []Flag{{Name: "all", Type: Bool, Description: "Every command, by section"}}
+	}
+	return help
 }
 
 // VersionCommand is `version`, and version --json.
