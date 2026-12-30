@@ -8,8 +8,7 @@ import { refusedBeforeTheMachine } from "./backend.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, StoredIdempotency } from "./store.ts";
 import { openAnswer, sealedAnswer } from "./stored-secrets.ts";
-import { HOUR_MS, randomId, sha256Hex } from "./util.ts";
-import type { GatewayWork } from "./work.ts";
+import { randomId, sha256Hex } from "./util.ts";
 
 /**
  * How long an idempotency key's claim lasts without a renewal: a gateway that dies mid-call frees its key within this,
@@ -67,7 +66,6 @@ export function canonicalJson(value: unknown): string {
 export interface IdempotencyOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
-	readonly work: GatewayWork;
 	/** Seals an answer that holds a secret; without one it isn't kept. */
 	readonly sealer?: Sealer;
 	/** The sealer, or a refusal that says the deployment has no secrets key. */
@@ -91,7 +89,6 @@ export interface Idempotency {
 
 export function createIdempotency(options: IdempotencyOptions): Idempotency {
 	const { store, now, sealer, requireSealer } = options;
-	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 
 	/** Idempotent calls working on this gateway, by their key's ID, with their request's fingerprint. */
 	const inflight = new Map<string, { readonly fingerprint: string; readonly promise: Promise<unknown> }>();

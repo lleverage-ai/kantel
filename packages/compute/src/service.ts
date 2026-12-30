@@ -834,7 +834,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const { once } = createIdempotency({
 		store,
 		now,
-		work,
 		...(sealer === undefined ? {} : { sealer }),
 		requireSealer,
 	});
