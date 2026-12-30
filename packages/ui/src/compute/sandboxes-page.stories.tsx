@@ -33,7 +33,10 @@ function Scenario({
 	like,
 	from,
 	change,
+	refuses,
 }: {
+	/** Why every create is refused. */
+	refuses?: string;
 	/** The sandboxes ticked at first, by ID. */
 	ticked?: readonly string[];
 	/** Opens New sandbox like this one, by ID. */
@@ -67,7 +70,9 @@ function Scenario({
 			change === undefined
 				? source.sandboxes
 				: { ...source.sandboxes, list: async (id: string) => change(await source.sandboxes.list(id)) };
-		const pooled = poolsLoading ? { ...listed, pools: () => new Promise<never>(() => {}) } : listed;
+		const made =
+			refuses === undefined ? listed : { ...listed, create: () => Promise.reject<Sandbox>(new Error(refuses)) };
+		const pooled = poolsLoading ? { ...made, pools: () => new Promise<never>(() => {}) } : made;
 		const shaped = shapes === undefined ? pooled : { ...pooled, shapes: () => Promise.resolve(shapes) };
 		const offered = olderGuest ? { ...shaped, processes: () => Promise.resolve(undefined) } : shaped;
 		if (usage === "live") return offered;
@@ -103,6 +108,11 @@ function Scenario({
  * rest of what is known and its pencil (rename), and an underlined heading for what it means. Press New.
  */
 export const SelfHosted: Story = () => <Scenario />;
+
+/** Every create is refused: press Create and New sandbox comes back as it was filled in, saying why. */
+export const CreateRefused: Story = () => (
+	<Scenario creating refuses="Every host is full. Stop a sandbox or add a host." />
+);
 
 /** Each running sandbox's usage while its first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;

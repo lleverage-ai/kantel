@@ -342,7 +342,8 @@ function WebhookRow({
 						className={`mt-0.5 flex-none text-faint transition-transform ${open ? "rotate-90" : ""}`}
 					/>
 					<span className="flex min-w-0 flex-col">
-						<span className="block max-w-(--kt-card-width) truncate font-mono text-code text-fg">{webhook.url}</span>
+						{/* Whole: what tells two endpoints apart is often at the end. */}
+						<span className="block font-mono text-code wrap-anywhere whitespace-normal text-fg">{webhook.url}</span>
 						{webhook.description === undefined ? null : <span className={cellSub}>{webhook.description}</span>}
 					</span>
 				</button>

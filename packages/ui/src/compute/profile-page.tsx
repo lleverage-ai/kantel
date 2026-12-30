@@ -1,4 +1,4 @@
-// Profile (compute console, under Settings): who is signed in, the theme, the personal account's Keep saved snapshots
+// Profile (compute console, under Settings): who is signed in, the theme, the single-key shortcuts, the personal account's Keep saved snapshots
 // on two hosts, their personal access tokens, and deleting the account. The name and email come from sign-in and
 // can't be changed here; the theme is the same System, Light or Dark as in your menu.
 
@@ -7,6 +7,8 @@ import { useId, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
+import { shortcuts, useShortcutsOn } from "../primitives/shortcuts.ts";
+import { Switch } from "../primitives/switch.tsx";
 import { ThemeSwitch } from "../theme/theme-switch.tsx";
 import type { ComputeAccount, PersonalTokensSource } from "./compute-model.ts";
 import { computePage, messageOf, SectionHeading } from "./parts.tsx";
@@ -58,6 +60,7 @@ export function ProfilePage({
 	snapshotCopies,
 }: ProfilePageProps) {
 	const themeId = useId();
+	const shortcutsOn = useShortcutsOn();
 	const headingId = useId();
 	const [deleting, setDeleting] = useState(false);
 	return (
@@ -70,6 +73,12 @@ export function ProfilePage({
 			<FormField id={themeId} label="Theme">
 				<ThemeSwitch {...(onThemeChoose === undefined ? {} : { onChoose: onThemeChoose })} />
 			</FormField>
+			<Switch
+				label="Single-key shortcuts"
+				hint="On Sandboxes, / searches and N opens New sandbox."
+				checked={shortcutsOn}
+				onChange={shortcuts.set}
+			/>
 			{snapshotCopies === undefined ? null : (
 				<SnapshotCopiesSwitch on={snapshotCopies.on} manager onChange={snapshotCopies.onChange} />
 			)}

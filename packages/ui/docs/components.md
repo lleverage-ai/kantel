@@ -203,6 +203,8 @@ rest under one `Disclosure` whose summary says what is set in it, as New sandbox
 `useShortcuts` (`src/primitives/shortcuts.ts`) gives a page single keys while it is mounted: Sandboxes has `/` for its
 search and `n` for New sandbox. None acts while someone types, with a modifier held, or while a dialog or a menu is open.
 Every one has a control that does the same, which shows it: a `Kbd` in the field or the tooltip, and `aria-keyshortcuts`.
+Profile's Single-key shortcuts turns them all off in this browser (`shortcuts`), and then none is shown either
+(`useShortcutsOn`).
 
 `keepingFocus` and `restoreFocus` (`src/primitives/focus.ts`) are for a control that takes itself away (Clear, a filter's
 remove): focus goes to what is nearest, never to nothing.
@@ -343,7 +345,8 @@ several (use a `SegmentedControl`).
 **For** a number chosen along a range, where the position matters more than typing it: a new sandbox's vCPUs and
 memory. The browser's range input, so arrow keys move a step, Page Up and Down further and Home and End to the ends,
 and a screen reader reads `format`'s words ("4 vCPU", "256 MB") as its value. The value shows beside the label, the
-range's ends under the track, and a tick at each of `marks` (the shapes a host offers by name). `onChange` gets a
+range's ends and each of `marks` (a few: the shapes a host offers by name) under the track, evenly spaced however far
+apart their values are. `onChange` gets a
 value already on a step and within `min` and `max`; the owner may narrow `min` and `max` as other fields change (memory
 follows vCPUs). Its track and thumb are drawn in controls.css, since they are engine pseudo-elements.
 

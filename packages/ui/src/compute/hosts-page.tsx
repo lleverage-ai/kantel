@@ -968,12 +968,9 @@ function HostRow({
 							<Chevron open={open} />
 						</span>
 						<span className="flex min-w-0 flex-col">
-							<span className="block max-w-(--kt-popover-width) truncate font-medium text-fg">{host.name}</span>
+							<span className="block truncate font-medium text-fg">{host.name}</span>
 							{labels.length === 0 ? null : (
-								<span
-									className="block max-w-(--kt-popover-width) truncate font-mono text-code text-muted"
-									title={labels.map(([key, value]) => `${key}=${value}`).join(" ")}
-								>
+								<span className="block font-mono text-code wrap-anywhere whitespace-normal text-muted">
 									{labels.map(([key, value]) => `${key}=${value}`).join(" ")}
 								</span>
 							)}

@@ -3,12 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import {
+	DEFAULT_SANDBOX_SHAPES,
 	HOST_CHECK_POLL_MS,
 	HOST_UNREACHABLE_LABEL,
 	type HostChoice,
 	idleStopText,
 	type Pool,
 	type Sandbox,
+	type SandboxShapes,
 	type SandboxState,
 	sandboxActions,
 	sandboxesPollMs,
@@ -45,7 +47,7 @@ import {
 	newSandboxType,
 	poolChoices,
 	poolSent,
-	QUICK_SANDBOX,
+	quickSandbox,
 	requestedTemplate,
 	SandboxesPage,
 	sandboxesShown,
@@ -223,8 +225,18 @@ describe("the sandboxes list", () => {
 		for (const state of ["stopped", "paused", "starting"] as const) expect(showsCpu({ state })).toBe(false);
 	});
 
-	it("makes New's sandbox with New sandbox's defaults: a medium microVM that stops after an hour", () => {
-		expect(QUICK_SANDBOX).toEqual({ kind: "microvm", autoStopMinutes: 60 });
+	it("makes New's sandbox of what the hosts run: a microVM that stops after an hour, else an isolate", async () => {
+		const made = (shapes?: () => Promise<SandboxShapes>) => {
+			const { shapes: _, ...source } = createComputeFixtures().sandboxes;
+			return quickSandbox({ ...source, ...(shapes === undefined ? {} : { shapes }) }, "acc_1");
+		};
+		const microvm = { accountId: "acc_1", kind: "microvm", autoStopMinutes: 60 };
+		expect(await made(async () => DEFAULT_SANDBOX_SHAPES)).toEqual(microvm);
+		const none = { ...DEFAULT_SANDBOX_SHAPES, microvm: { ...DEFAULT_SANDBOX_SHAPES.microvm, available: false } };
+		expect(await made(async () => none)).toEqual({ ...microvm, kind: "isolate" });
+		// Hosts that can't be read, or a source that doesn't say: the create answers for it.
+		expect(await made(() => Promise.reject(new Error("offline")))).toEqual(microvm);
+		expect(await made()).toEqual(microvm);
 	});
 
 	it("filters by state and by a trimmed, case-blind search, and shows everything with no search", () => {
