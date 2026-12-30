@@ -507,3 +507,74 @@ describe("following a command", () => {
 		expect(update.mock.calls.length).toBeLessThanOrEqual(5);
 	});
 });
+
+describe("a start held for its command's end", () => {
+	/** A gateway with a microVM, and the commands its host was given, by the ID the test ends them with. */
+	async function ready() {
+		const host = machine();
+		const ids: string[] = [];
+		const exec = host.backend.exec;
+		const made = gateway({
+			...host.backend,
+			exec: (id, request) => {
+				ids.push(request.commandId as string);
+				return exec(id, request);
+			},
+		});
+		const sandbox = await made.client.createSandbox({ type: "microvm", wait: true });
+		const start = (waitMs: number, options: { idempotencyKey?: string; signal?: AbortSignal } = {}) => {
+			const from = Date.now();
+			return made.client
+				.runCommand(sandbox.id, { command: "echo hi", detached: true, waitMs }, options)
+				.then((command) => ({ command, ms: Date.now() - from }));
+		};
+		return { ...made, host, ids, sandbox, start };
+	}
+
+	it("answers a short command whole, as it ends", async () => {
+		const { host, ids, start } = await ready();
+		const held = start(500);
+		await vi.advanceTimersByTimeAsync(40);
+		host.write(ids[0] as string, "hi\n");
+		host.end(ids[0] as string, { exitCode: 3 });
+		await vi.advanceTimersByTimeAsync(0);
+		const { command, ms } = await held;
+		expect(command).toMatchObject({ id: ids[0], state: "exited", exitCode: 3, stdout: "hi\n" });
+		expect(ms).toBe(40);
+	});
+
+	it("answers a longer one running once its time is up, to be followed", async () => {
+		const { ids, start } = await ready();
+		const held = start(500);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(await held).toMatchObject({ command: { id: ids[0], state: "running" }, ms: 500 });
+	});
+
+	it("waits for the same command when its caller asks again after its connection dropped", async () => {
+		const { api, host, ids, start } = await ready();
+		const dropped = new AbortController();
+		const first = start(5_000, { idempotencyKey: "once", signal: dropped.signal }).catch(() => undefined);
+		await vi.advanceTimersByTimeAsync(100);
+		dropped.abort();
+		await first;
+		const again = start(5_000, { idempotencyKey: "once" });
+		await vi.advanceTimersByTimeAsync(100);
+		expect(ids).toHaveLength(1);
+		host.end(ids[0] as string);
+		await vi.advanceTimersByTimeAsync(0);
+		expect((await again).command).toMatchObject({ id: ids[0], state: "exited" });
+		await api.service.idle();
+	});
+
+	it("answers the start alone when too many calls are held already", async () => {
+		const { client, ids, sandbox, start } = await ready();
+		const other = await client.runCommand(sandbox.id, { command: "./serve", detached: true });
+		for (let at = 0; at < FOLLOWS_PER_SANDBOX; at++) {
+			client.followCommand(sandbox.id, other.id, {}).catch(() => undefined);
+		}
+		await vi.advanceTimersByTimeAsync(0);
+		const held = start(500);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await held).toMatchObject({ command: { id: ids[1], state: "running" }, ms: 0 });
+	});
+});

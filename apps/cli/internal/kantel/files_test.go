@@ -98,7 +98,9 @@ func TestExecRoutesOutputAndExitsWithItsCode(t *testing.T) {
 	eq(t, "stdout", r.Stdout, "out\n")
 	eq(t, "stderr", r.Stderr, "err\n")
 	// Started with its limit and followed by its ID (here it had ended by its start's answer).
-	eq(t, "body", string(r.Calls[0].Raw), `{"command":"sh -c 'echo hi; exit 3'","cwd":"/app","detached":true,"env":{"A":"1"},"timeoutMs":5000}`)
+	eq(t, "body", string(r.Calls[0].Raw), `{"command":"sh -c 'echo hi; exit 3'","cwd":"/app","detached":true,"env":{"A":"1"},"timeoutMs":5000,"waitMs":500}`)
+	// Its start said all there is: nothing more is asked.
+	eq(t, "calls", len(r.Calls), 1)
 	eq(t, "auth", r.Calls[0].Auth, "Bearer ksk_test")
 }
 
@@ -113,7 +115,7 @@ func TestExecExitsZeroOr124(t *testing.T) {
 	}}})
 	eq(t, "slow exit", slow.Code, 124)
 	contains(t, "slow stderr", slow.Stderr, "timed out after 10 s")
-	eq(t, "slow body", string(slow.Calls[0].Raw), `{"command":"sleep 5","detached":true,"timeoutMs":10000}`)
+	eq(t, "slow body", string(slow.Calls[0].Raw), `{"command":"sleep 5","detached":true,"timeoutMs":10000,"waitMs":500}`)
 }
 
 func TestExecJSONKeepsItsExitCode(t *testing.T) {
@@ -125,6 +127,28 @@ func TestExecJSONKeepsItsExitCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "json", jsonOf(t, got), jsonOf(t, answer))
+	eq(t, "calls", len(r.Calls), 1)
+}
+
+func TestReadsOnFromAStartWhoseRecordIsntAllOfIt(t *testing.T) {
+	// Bytes that aren't UTF-8, which its record can't hold, and a kill, whose output may still come.
+	for _, record := range []map[string]any{{"stdout": "\uFFFD"}, {"state": "killed", "exitCode": 137, "stdout": "a"}} {
+		r := run(t, []string{"exec", "sbx_test1", "--", "./tool"}, opts{routes: routes{
+			commands:      func(call) any { return command(record) },
+			commandOutput: func(c call) any { return keptOutput("\xff\xfe", "", true)(c) },
+		}})
+		eq(t, "stdout", r.Stdout, "\xff\xfe")
+	}
+}
+
+func TestHoldsNoStartThatIsALongJobs(t *testing.T) {
+	for _, flags := range [][]string{{"-d"}, {"--timeout", "0"}} {
+		argv := append(append([]string{"exec", "sbx_test1"}, flags...), "--", "./serve")
+		r := run(t, argv, opts{routes: routes{commands: func(call) any { return command(nil) }}})
+		if _, held := r.Calls[0].Body["waitMs"]; held {
+			t.Errorf("%v held: %s", flags, r.Calls[0].Raw)
+		}
+	}
 }
 
 func TestExecNeedsACommandWhichMayComeWithoutDashes(t *testing.T) {
@@ -135,7 +159,7 @@ func TestExecNeedsACommandWhichMayComeWithoutDashes(t *testing.T) {
 	r := run(t, []string{"exec", "sbx_test1", "make && make test"}, opts{routes: routes{commands: func(call) any { return command(nil) }}})
 	eq(t, "exit", r.Code, 0)
 	// With the default limit of 30 s.
-	eq(t, "body", string(r.Calls[0].Raw), `{"command":"make \u0026\u0026 make test","detached":true,"timeoutMs":30000}`)
+	eq(t, "body", string(r.Calls[0].Raw), `{"command":"make \u0026\u0026 make test","detached":true,"timeoutMs":30000,"waitMs":500}`)
 }
 
 func TestExecDetachesAndAttachFollows(t *testing.T) {

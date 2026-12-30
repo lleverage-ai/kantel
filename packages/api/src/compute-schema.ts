@@ -2016,6 +2016,9 @@ export const AccountUsage = Type.Object(
 
 // Commands.
 
+/** The longest a start is held for its command's end (`waitMs`). */
+export const RUN_MAX_WAIT_MS = 5_000;
+
 export const RunCommandBody = Type.Object(
 	{
 		command: Type.String({
@@ -2041,6 +2044,15 @@ export const RunCommandBody = Type.Object(
 			Type.Boolean({
 				description:
 					"Start it and answer at once; it runs with no time limit unless `timeoutMs` gives one. Read it back by its ID.",
+			}),
+		),
+		waitMs: Type.Optional(
+			Type.Integer({
+				minimum: 0,
+				maximum: RUN_MAX_WAIT_MS,
+				description:
+					"For a detached command: hold the answer up to this long for its end, so a short one's output comes with " +
+					"it. One still running then is answered `running`, to follow by its ID.",
 			}),
 		),
 	},
