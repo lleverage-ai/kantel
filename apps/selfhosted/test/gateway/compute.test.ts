@@ -31,6 +31,7 @@ import {
 const RELEASES = { updateUrl: DEFAULT_HOST_UPDATE_URL, releasesUrl: DEFAULT_HOST_RELEASES_URL };
 
 import { createGateway } from "../../src/gateway/gateway.ts";
+import { eventually } from "./eventually.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -353,7 +354,7 @@ describe("the compute plane on the gateway", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		try {
 			const refusing = await started({});
-			await vi.waitFor(() =>
+			await eventually(() =>
 				expect(warn.mock.calls.flat().join()).toMatch(new RegExp(`${webhook.id}.*127\\.0\\.0\\.1`)),
 			);
 			await expect(refusing.createWebhook({ name: "two", url, events: ["sandbox.created"] })).rejects.toMatchObject({
