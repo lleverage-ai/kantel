@@ -146,12 +146,16 @@ services:
       # How long a host may stay disconnected before it counts as lost, in minutes (default 5, at least 1): its
       # sandboxes move to `lost`, and the host deletes them when it connects again, before it is used.
       KANTEL_HOST_LOST_AFTER_MINUTES: ${KANTEL_HOST_LOST_AFTER_MINUTES:-}
+      # Where webhooks and OpenTelemetry exports may go besides public HTTPS endpoints: host names, addresses and
+      # ranges, separated by commas, such as `collector.internal:4318,10.20.0.0/16`. Empty allows none.
+      KANTEL_OUTBOUND_ALLOW: ${KANTEL_OUTBOUND_ALLOW:-}
     ports: ["127.0.0.1:${KANTEL_GATEWAY_PORT:-${HARBOUR_GATEWAY_PORT:-58090}}:8080"]
     networks: [control]
     volumes:
       - gatewaystate:/var/lib/harbour
     # A webhook or OpenTelemetry endpoint on this machine is
-    # http://host.docker.internal:<port> from the gateway.
+    # http://host.docker.internal:<port> from the gateway, once
+    # KANTEL_OUTBOUND_ALLOW names host.docker.internal.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

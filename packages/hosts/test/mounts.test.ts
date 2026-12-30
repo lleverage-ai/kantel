@@ -813,16 +813,20 @@ describe("the backend's file streams", () => {
 		await backend.create(spec("sbx_one", hostId));
 		host.files.set("/home/user/big", new Uint8Array(FILE_STREAM_WINDOW_BYTES * 4));
 		// Nobody reads, and the host goes on sending anyway: the gateway keeps no more than its window of it.
-		const { body } = await read(backend, "sbx_one", "/home/user/big");
-		await pause(20);
-		const refused = await new Response(body).arrayBuffer().catch((error: unknown) => error);
+		const refused = await (async () => {
+			// This host sends it all before the read is open, which may refuse it there already.
+			const { body } = await read(backend, "sbx_one", "/home/user/big");
+			await pause(20);
+			return new Response(body).arrayBuffer();
+		})().catch((error: unknown) => error);
 		expect((refused as KantelError).code).toBe("unavailable");
 
 		// One frame larger than any a host sends.
 		host.ignoreWindow = false;
 		host.chunkBytes = FILE_STREAM_FRAME_MAX_BYTES + 1;
-		const second = await read(backend, "sbx_one", "/home/user/big");
-		const failed = await new Response(second.body).arrayBuffer().catch((error: unknown) => error);
+		const failed = await read(backend, "sbx_one", "/home/user/big")
+			.then(({ body }) => new Response(body).arrayBuffer())
+			.catch((error: unknown) => error);
 		expect((failed as KantelError).code).toBe("unavailable");
 
 		// A host within its window, in frames of at most the largest, reads whole.
