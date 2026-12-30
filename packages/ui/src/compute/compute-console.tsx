@@ -44,6 +44,7 @@ import {
 	type SandboxKind,
 	type SandboxView,
 } from "./compute-model.ts";
+import { OutOfDate } from "./out-of-date.tsx";
 import {
 	type ChunkModules,
 	type ComputeChunkKey,
@@ -874,60 +875,63 @@ export function ComputeConsole({
 						title={inSettings ? "Settings" : sidebarPages.find((each) => each.on)?.label}
 					/>
 				) : (
-					// A list page's table may fill the room under its header (TableFrame's `fill`); a phone scrolls the page.
-					<div className={`flex flex-col ${narrow ? "p-gutter-narrow" : "kt-fill p-gutter"}`}>
-						<SettingsFrameFor
-							shown={shownInSettings || (shownInAdmin && narrow && adminItems.length > 1)}
-							items={shownInAdmin ? adminItems : settingsItems}
-							label={shownInAdmin ? "Admin" : "Settings"}
-							titled={!shownInAdmin}
-							narrow={narrow}
-						>
-							<PageFor
-								// A new account or page starts afresh: nothing of the last one's dialogs or filters carries over.
-								key={`${account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
-								page={shownPage.page}
-								route={shownPage.route}
-								chunkKey={shownPage.key}
-								chunkModule={shownPage.mod}
-								{...(firstRunModule === undefined ? {} : { FirstRunComponent: firstRunModule.FirstRun })}
-								source={source}
-								account={account}
-								viewer={me}
-								now={now}
-								base={base}
-								search={shownPage.search}
-								navigate={navigate}
-								noHosts={noHosts}
+					<>
+						<OutOfDate narrow={narrow} />
+						{/* A list page's table may fill the room under its header (TableFrame's `fill`); a phone scrolls the page. */}
+						<div className={`flex flex-col ${narrow ? "p-gutter-narrow" : "kt-fill p-gutter"}`}>
+							<SettingsFrameFor
+								shown={shownInSettings || (shownInAdmin && narrow && adminItems.length > 1)}
+								items={shownInAdmin ? adminItems : settingsItems}
+								label={shownInAdmin ? "Admin" : "Settings"}
+								titled={!shownInAdmin}
 								narrow={narrow}
-								hosts={hostsSource}
-								ownHosts={!superAdmin}
-								accounts={list ?? []}
-								onSwitch={switchTo}
-								onRenamed={() => accounts.reload()}
-								you={{ name: name ?? me.name, email: email ?? me.email }}
-								{...(onThemeChoose === undefined ? {} : { onThemeChoose })}
-								{...(source.accounts.deleteAccount === undefined
-									? {}
-									: {
-											onDeleteAccount: async () => {
-												await source.accounts.deleteAccount?.();
-												// Their sign-in has gone with them: signing out takes them back to the start.
-												onSignOut?.();
-											},
-										})}
-								onHostJoined={hosts.reload}
-								onCreate={() => setDialog("create")}
-								onJoin={() => setDialog("join")}
-								onLeft={() => {
-									const personal = list?.find((each) => each.kind === "personal");
-									if (personal !== undefined) switchTo(personal);
-									accounts.reload();
-								}}
-								tabQuery={tabQuery}
-							/>
-						</SettingsFrameFor>
-					</div>
+							>
+								<PageFor
+									// A new account or page starts afresh: nothing of the last one's dialogs or filters carries over.
+									key={`${account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
+									page={shownPage.page}
+									route={shownPage.route}
+									chunkKey={shownPage.key}
+									chunkModule={shownPage.mod}
+									{...(firstRunModule === undefined ? {} : { FirstRunComponent: firstRunModule.FirstRun })}
+									source={source}
+									account={account}
+									viewer={me}
+									now={now}
+									base={base}
+									search={shownPage.search}
+									navigate={navigate}
+									noHosts={noHosts}
+									narrow={narrow}
+									hosts={hostsSource}
+									ownHosts={!superAdmin}
+									accounts={list ?? []}
+									onSwitch={switchTo}
+									onRenamed={() => accounts.reload()}
+									you={{ name: name ?? me.name, email: email ?? me.email }}
+									{...(onThemeChoose === undefined ? {} : { onThemeChoose })}
+									{...(source.accounts.deleteAccount === undefined
+										? {}
+										: {
+												onDeleteAccount: async () => {
+													await source.accounts.deleteAccount?.();
+													// Their sign-in has gone with them: signing out takes them back to the start.
+													onSignOut?.();
+												},
+											})}
+									onHostJoined={hosts.reload}
+									onCreate={() => setDialog("create")}
+									onJoin={() => setDialog("join")}
+									onLeft={() => {
+										const personal = list?.find((each) => each.kind === "personal");
+										if (personal !== undefined) switchTo(personal);
+										accounts.reload();
+									}}
+									tabQuery={tabQuery}
+								/>
+							</SettingsFrameFor>
+						</div>
+					</>
 				)}
 			</main>
 			{narrow && !inAdmin ? (
