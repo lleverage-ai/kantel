@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -264,4 +265,8 @@ func TestGuardStepsLeaveAReplacedVM(t *testing.T) {
 	if s.meta.Error != KilledForMemory {
 		t.Fatalf("stopped with %q", s.meta.Error)
 	}
+}
+
+func processAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
 }

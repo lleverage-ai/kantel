@@ -37,8 +37,10 @@ const (
 
 // Machine is one Firecracker process.
 type Machine struct {
-	Dir  string
-	pid  int
+	Dir string
+	// proc is held by a pidfd where the kernel has them (os.Process), so a signal never reaches a later process that was
+	// given its number.
+	proc *os.Process
 	http *http.Client
 	done chan struct{}
 	err  error
@@ -65,19 +67,20 @@ func ScoreForOOM(pid int) {
 	_ = os.WriteFile(filepath.Join("/proc", strconv.Itoa(pid), "oom_score_adj"), []byte(strconv.Itoa(OOMScoreAdj)), 0o644)
 }
 
-// Attach takes over a Firecracker process a previous run of the host started (it is no longer our child, so its
-// exit is noticed by polling).
+// Attach takes over the Firecracker process a previous run of the host started in dir (it is no longer our child, so its
+// exit is noticed by polling), if pid is still it (processIn).
 func Attach(dir string, pid int) (*Machine, error) {
-	if syscall.Kill(pid, 0) != nil {
+	proc := processIn(dir, pid)
+	if proc == nil {
 		return nil, fmt.Errorf("firecracker %d is gone", pid)
 	}
 	if _, err := os.Stat(filepath.Join(dir, APISocket)); err != nil {
 		return nil, err
 	}
-	m := &Machine{Dir: dir, pid: pid, http: apiClient(dir), done: make(chan struct{})}
+	m := &Machine{Dir: dir, proc: proc, http: apiClient(dir), done: make(chan struct{})}
 	ScoreForOOM(pid)
 	go func() {
-		for syscall.Kill(pid, 0) == nil {
+		for alive(proc) {
 			time.Sleep(time.Second)
 		}
 		close(m.done)
@@ -116,7 +119,7 @@ func Launch(ctx context.Context, binary, dir string) (*Machine, error) {
 		logFile.Close()
 		return nil, err
 	}
-	m := &Machine{Dir: dir, pid: cmd.Process.Pid, http: apiClient(dir), done: make(chan struct{})}
+	m := &Machine{Dir: dir, proc: cmd.Process, http: apiClient(dir), done: make(chan struct{})}
 	ScoreForOOM(cmd.Process.Pid)
 	_ = os.WriteFile(filepath.Join(dir, PidFile), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600)
 	go func() {
@@ -157,7 +160,7 @@ func (m *Machine) tailLog() string {
 }
 
 // Pid is the Firecracker process's.
-func (m *Machine) Pid() int { return m.pid }
+func (m *Machine) Pid() int { return m.proc.Pid }
 
 // Done is closed when the process exits.
 func (m *Machine) Done() <-chan struct{} { return m.done }
@@ -513,9 +516,12 @@ func ReadBalloonStats(ctx context.Context, dir string) (BalloonStats, error) {
 	return stats, nil
 }
 
+// End kills the process, without waiting for it to have gone (Done).
+func (m *Machine) End() error { return m.proc.Kill() }
+
 // Kill ends the process and waits for it.
 func (m *Machine) Kill() {
-	_ = syscall.Kill(m.pid, syscall.SIGKILL)
+	_ = m.End()
 	select {
 	case <-m.done:
 	case <-time.After(5 * time.Second):
@@ -546,18 +552,35 @@ func KillLeftover(dir string) {
 		return
 	}
 	var pid int
-	if _, err := fmt.Sscan(strings.TrimSpace(string(raw)), &pid); err != nil || pid <= 1 {
+	if _, err := fmt.Sscan(strings.TrimSpace(string(raw)), &pid); err != nil {
 		return
 	}
-	// Only if that PID is still a process working in dir (PIDs are reused).
-	if !workingIn(pid, dir) {
+	proc := processIn(dir, pid)
+	if proc == nil {
 		return
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	for deadline := time.Now().Add(leftoverExit); !exited(pid) && time.Now().Before(deadline); {
+	_ = proc.Kill()
+	for deadline := time.Now().Add(leftoverExit); !exited(proc) && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// processIn is process pid, if it is running and works in dir, as a VM's Firecracker does its own: a number noted by an
+// earlier run of the host may be some other process's by now. Nil otherwise. It is taken hold of before it is looked at,
+// and still running after, so what was looked at is what is held.
+func processIn(dir string, pid int) *os.Process {
+	if pid <= 1 {
+		return nil
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil || !workingIn(pid, dir) || !alive(proc) {
+		return nil
+	}
+	return proc
+}
+
+// alive says a process hasn't gone (a zombie hasn't).
+func alive(proc *os.Process) bool { return proc.Signal(syscall.Signal(0)) == nil }
 
 // workingIn says process pid's working directory is dir. They are compared as directories (device and inode), not
 // as paths: /proc gives the working directory's resolved path, so a dir reached through a symlink (the host's state
@@ -583,11 +606,11 @@ func workingIn(pid int, dir string) bool {
 }
 
 // exited says a process is gone, or a zombie (its memory freed, waiting for its parent to reap it).
-func exited(pid int) bool {
-	if syscall.Kill(pid, 0) != nil {
+func exited(proc *os.Process) bool {
+	if !alive(proc) {
 		return true
 	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", proc.Pid))
 	if err != nil {
 		return true
 	}
