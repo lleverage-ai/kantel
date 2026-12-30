@@ -264,6 +264,11 @@ export interface HostStore {
 	 */
 	occupying(hostId: string): Promise<PlacementRecord[]>;
 	/**
+	 * Every placement with a pending fence on `hostId`, in one read: placements on `hostId` with `fenced` set, and
+	 * placements elsewhere with a fenced cleanup owed to `hostId` (`cleanup.hostId === hostId && cleanup.fenced`).
+	 */
+	fencedOn(hostId: string): Promise<PlacementRecord[]>;
+	/**
 	 * Changes a placement as it is now, atomically, as `updateHost` does a host: `change` is given the stored record and
 	 * answers the next (undefined leaves it), and a write that raced another is redone on the newer record. A host's
 	 * report goes through it, so one read before an upgrade's handover never writes back the placement it read. Resolves
@@ -390,6 +395,16 @@ export function createMemoryHostStore(): HostStore {
 		async occupying(hostId) {
 			return [...placements.values()].filter((placement) => occupies(placement, hostId)).map(copy);
 		},
+		async fencedOn(hostId) {
+			return [...placements.values()]
+				.filter(
+					(placement) =>
+						(placement.hostId === hostId && placement.fenced !== undefined) ||
+						(placement.cleanup?.hostId === hostId && placement.cleanup.fenced === true),
+				)
+				.sort((a, b) => a.createdAt - b.createdAt || a.sandboxId.localeCompare(b.sandboxId))
+				.map(copy);
+		},
 		async placeOnTakingHost(placement, poolId, maxVcpus) {
 			const host = hosts.get(placement.hostId);
 			if (!admits(host, poolId)) return undefined;
@@ -458,6 +473,7 @@ export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 	const upgradeTarget = pg ? "(data::jsonb -> 'upgrade' ->> 'target')" : "json_extract(data, '$.upgrade.target')";
 	const moveTarget = pg ? "(data::jsonb -> 'move' ->> 'target')" : "json_extract(data, '$.move.target')";
 	const cleanupHost = pg ? "(data::jsonb -> 'cleanup' ->> 'hostId')" : "json_extract(data, '$.cleanup.hostId')";
+	const fencedField = pg ? "(data::jsonb -> 'fenced')" : "json_extract(data, '$.fenced')";
 	return [
 		`CREATE TABLE IF NOT EXISTS compute_host_join_tokens (
 			hash TEXT PRIMARY KEY,
@@ -479,11 +495,12 @@ export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 			data TEXT NOT NULL
 		)`,
 		"CREATE INDEX IF NOT EXISTS compute_placements_host ON compute_placements (host_id, created_at)",
-		// Partial indexes for `occupying(hostId)`: almost no placements are mid-upgrade, mid-move, or awaiting cleanup, so
-		// each stays tiny and lets `occupying` seek in one snapshot without scanning `compute_placements`.
+		// Partial indexes for `occupying(hostId)` and `fencedOn(hostId)`: almost no placements are mid-upgrade, mid-move,
+		// awaiting cleanup, or fenced, so each stays tiny and avoids scanning `compute_placements`.
 		`CREATE INDEX IF NOT EXISTS compute_placements_upgrade_target ON compute_placements (${upgradeTarget}) WHERE ${upgradeTarget} IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS compute_placements_move_target ON compute_placements (${moveTarget}) WHERE ${moveTarget} IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS compute_placements_cleanup_host ON compute_placements (${cleanupHost}) WHERE ${cleanupHost} IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS compute_placements_fenced_host ON compute_placements (host_id, created_at) WHERE ${fencedField} IS NOT NULL`,
 		// When the latest kantel-host release was last checked, for every replica (`createSqlHostReleasesStore`).
 		...hostReleasesSchema(dialect),
 	];
@@ -753,6 +770,28 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				[hostId, hostId, hostId, hostId],
 			);
 			return rows.map((row) => parse<PlacementRecord>(row)).filter((placement) => occupies(placement, hostId));
+		},
+		async fencedOn(hostId) {
+			const pg = driver.dialect === "postgres";
+			const fencedField = pg ? "(data::jsonb -> 'fenced')" : "json_extract(data, '$.fenced')";
+			const cleanupHost = pg ? "(data::jsonb -> 'cleanup' ->> 'hostId')" : "json_extract(data, '$.cleanup.hostId')";
+			const cleanupFenced = pg
+				? "(data::jsonb -> 'cleanup' ->> 'fenced') = 'true'"
+				: "json_extract(data, '$.cleanup.fenced') = 1";
+			const rows = await driver.query(
+				`SELECT sandbox_id, data FROM compute_placements WHERE host_id = ? AND ${fencedField} IS NOT NULL
+				UNION
+				SELECT sandbox_id, data FROM compute_placements WHERE ${cleanupHost} IS NOT NULL AND ${cleanupHost} = ? AND ${cleanupFenced}`,
+				[hostId, hostId],
+			);
+			return rows
+				.map((row) => parse<PlacementRecord>(row))
+				.filter(
+					(placement) =>
+						(placement.hostId === hostId && placement.fenced !== undefined) ||
+						(placement.cleanup?.hostId === hostId && placement.cleanup.fenced === true),
+				)
+				.sort((a, b) => a.createdAt - b.createdAt || a.sandboxId.localeCompare(b.sandboxId));
 		},
 		async updatePlacement(sandboxId, change) {
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {

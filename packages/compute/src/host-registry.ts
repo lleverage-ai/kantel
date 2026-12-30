@@ -79,6 +79,22 @@ function hostChanged(known: StoredHost, next: StoredHost): boolean {
 	return knownSeen === undefined || Math.abs(nextSeen - knownSeen) >= HOST_SEEN_PRECISION_MS;
 }
 
+/** Whether fields that template reconciliation depends on changed (ignoring `lastSeenAt`, `capacity`, `diskUsage`). */
+function hostTemplateChanged(known: StoredHost, next: StoredHost): boolean {
+	return (
+		known.state !== next.state ||
+		known.poolId !== next.poolId ||
+		known.accountId !== next.accountId ||
+		known.os !== next.os ||
+		known.arch !== next.arch ||
+		known.kvm !== next.kvm ||
+		known.version !== next.version ||
+		JSON.stringify(known.tiers) !== JSON.stringify(next.tiers) ||
+		JSON.stringify(known.cpuFingerprint) !== JSON.stringify(next.cpuFingerprint) ||
+		JSON.stringify(known.runtimeFingerprints) !== JSON.stringify(next.runtimeFingerprints)
+	);
+}
+
 export interface HostRegistryOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
@@ -195,6 +211,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 			]);
 			const byId = new Map(records.map((record) => [record.id, record]));
 			const writes: Promise<void>[] = [];
+			let templateInputsChanged = false;
 			hostMemory.clear();
 			poolsRead = allPools;
 			hostMeshAddress.clear();
@@ -303,9 +320,13 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 				if (known !== undefined) {
 					const next = refresh(known);
 					byId.set(host.id, next);
-					if (hostChanged(known, next)) writes.push(store.hosts.update(host.id, refresh).then(kept));
+					if (hostChanged(known, next)) {
+						if (hostTemplateChanged(known, next)) templateInputsChanged = true;
+						writes.push(store.hosts.update(host.id, refresh).then(kept));
+					}
 					continue;
 				}
+				templateInputsChanged = true;
 				const joined: StoredHost = {
 					id: host.id,
 					name: host.name,
@@ -345,6 +366,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 						? record.poolId
 						: await poolFor(poolOwnerOf(record), record.poolId);
 				if (poolId !== undefined && poolId !== record.poolId) {
+					templateInputsChanged = true;
 					byId.set(record.id, { ...(byId.get(record.id) ?? record), poolId });
 					writes.push(
 						store.hosts
@@ -353,6 +375,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 					);
 				}
 				if (advertised.has(record.id) || record.state !== "online") continue;
+				templateInputsChanged = true;
 				byId.set(record.id, { ...(byId.get(record.id) ?? record), state: "unreachable" });
 				writes.push(
 					store.hosts
@@ -363,7 +386,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 				);
 			}
 			await Promise.all(writes);
-			if (writes.length > 0) templates.markDirty();
+			if (templateInputsChanged) templates.markDirty();
 			const answer = [...byId.values()];
 			for (const host of capabilities.hosts) {
 				const record = byId.get(host.id);

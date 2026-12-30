@@ -185,9 +185,10 @@ export interface WebhookDispatcher {
 	test(webhookId: string): Promise<StoredDelivery>;
 	/**
 	 * Queues the deliveries of events whose outbox record is `OUTBOX_GRACE_MS` old (its gateway never did), then attempts
-	 * those due by `now()`: up to a batch of each, and none begun once `DRAIN_MS` have passed.
+	 * those due by `now()`: up to a batch of each, and none begun once `DRAIN_MS` have passed. Answers when the next
+	 * delivery or outbox record is due (`NEVER` with none).
 	 */
-	drain(): Promise<void>;
+	drain(): Promise<number>;
 	/** When the next delivery, or event whose deliveries were never queued, is due; `NEVER` with none. */
 	dueAt(): Promise<number>;
 	/** Has events sent as they are queued, and retries as they fall due, until `stop`. */
@@ -208,7 +209,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	let started = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timerAt = NEVER;
-	let activeDrain: Promise<void> | undefined;
+	let activeDrain: Promise<number> | undefined;
 
 	const newDelivery = async (webhook: StoredWebhook, event: computeSchema.Event): Promise<StoredDelivery> => ({
 		id: await deliveryId(event.id, webhook.id),
@@ -348,9 +349,28 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		(timer as { unref?: () => void }).unref?.();
 	}
 
-	/** Queues the deliveries of events whose gateway didn't (it died, or failed to), each claimed at its own time. */
-	async function queueStranded(): Promise<void> {
-		for (const record of await store.listDueOutbox(now(), batchSize)) {
+	const nextDueOf = (
+		delivery: Pick<StoredDelivery, "nextAttemptAt"> | undefined,
+		record: Parameters<typeof outboxDue>[0] | undefined,
+	): number =>
+		Math.min(
+			delivery === undefined ? NEVER : (delivery.nextAttemptAt ?? 0),
+			record === undefined ? NEVER : outboxDue(record),
+		);
+
+	/**
+	 * Queues the deliveries of events whose gateway didn't (it died, or failed to), each claimed at its own time.
+	 * Answers whether any outbox record was due (so callers know to re-query) and the soonest pending outbox record read.
+	 */
+	async function queueStranded(): Promise<{
+		readonly acted: boolean;
+		readonly first?: Parameters<typeof outboxDue>[0];
+	}> {
+		const listed = await store.listDueOutbox(Number.MAX_SAFE_INTEGER, batchSize);
+		const at = now();
+		const due = listed.filter((record) => outboxDue(record) <= at);
+		if (due.length === 0) return { acted: false, ...(listed[0] === undefined ? {} : { first: listed[0] }) };
+		for (const record of due) {
 			try {
 				const claimAt = now();
 				// Claimed as deliveries are: another dispatcher then leaves it, and one that dies holding it lets it fall due again.
@@ -367,10 +387,17 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 				// Left for a later drain, once its claim has lapsed.
 			}
 		}
+		return { acted: true };
 	}
 
-	/** Claims one due delivery at the current clock with a fresh claim ID, then sends it using the dispatch-time webhook. */
-	async function dispatchOne(delivery: StoredDelivery, webhook: StoredWebhook | undefined): Promise<void> {
+	/**
+	 * Claims one due delivery at the current clock with a fresh claim ID, then sends it using the dispatch-time webhook.
+	 * Answers its next attempt time (`NEVER` once delivered or failed, or undefined if a failure left its deadline unknown).
+	 */
+	async function dispatchOne(
+		delivery: StoredDelivery,
+		webhook: StoredWebhook | undefined,
+	): Promise<number | undefined> {
 		try {
 			const claimAt = now();
 			const claimId = randomId("clm");
@@ -381,16 +408,22 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 					? { ...current, nextAttemptAt: claimAt + timeoutMs + DELIVERY_CLAIM_GRACE_MS, claimId }
 					: undefined,
 			);
-			if (claimed !== undefined) await attempt(claimed, false, webhook);
+			if (claimed === undefined) return undefined;
+			const done = await attempt(claimed, false, webhook);
+			return done.state === "pending" ? (done.nextAttemptAt ?? 0) : NEVER;
 		} catch {
 			// Left for a later drain once its claim lapses.
+			return undefined;
 		}
 	}
 
-	async function runDue(): Promise<void> {
-		await queueStranded();
+	async function runDue(): Promise<number> {
+		const outbox = await queueStranded();
 		const at = now();
-		const due = await store.listDueDeliveries(at, batchSize);
+		const pending = await store.listDueDeliveries(Number.MAX_SAFE_INTEGER, batchSize);
+		const due = pending.filter((delivery) => (delivery.nextAttemptAt ?? 0) <= at);
+		let needRequery = outbox.acted || pending.length >= batchSize;
+		let nextDelivery = pending[due.length] === undefined ? NEVER : (pending[due.length]?.nextAttemptAt ?? 0);
 		if (due.length > 0) {
 			// Initial endpoint URLs are only a scheduling hint so distinct endpoints can start together; every attempt
 			// re-reads the webhook right before claiming and sending so disables, URL edits and secret rotations made
@@ -432,6 +465,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 							webhook = await store.webhooks.get(delivery.webhookId);
 						} catch {
 							// Left for a later drain.
+							needRequery = true;
 							return;
 						}
 						const actualEndpoint = webhook?.url ?? delivery.webhookId;
@@ -446,7 +480,9 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 							endpoint = actualEndpoint;
 							incEndpoint(endpoint);
 						}
-						await dispatchOne(delivery, webhook);
+						const next = await dispatchOne(delivery, webhook);
+						if (next === undefined) needRequery = true;
+						else nextDelivery = Math.min(nextDelivery, next);
 					})().finally(() => {
 						inFlightTotal--;
 						decEndpoint(endpoint);
@@ -459,7 +495,10 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 
 			schedule();
 			while (active.size > 0) await Promise.race(active);
+			if (remaining.length > 0) needRequery = true;
 		}
+		if (!needRequery) return Math.min(nextDelivery, outbox.first === undefined ? NEVER : outboxDue(outbox.first));
+		return dispatcher.dueAt();
 	}
 
 	/** Queues `event`'s deliveries, each unless it is queued already, and answers those it queued. */
@@ -519,8 +558,9 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			// Single-flight: never overlap drains or accumulate an unbounded promise chain when a drain outlasts the tick.
 			if (activeDrain !== undefined) return activeDrain;
 			const run = runDue()
-				.then(async () => {
-					if (started) wakeAt(wakeFor(await dispatcher.dueAt(), DRAIN_AGAIN_MS, now()));
+				.then((next) => {
+					if (started) wakeAt(wakeFor(next, DRAIN_AGAIN_MS, now()));
+					return next;
 				})
 				.finally(() => {
 					if (activeDrain === run) activeDrain = undefined;
@@ -534,10 +574,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 				store.listDueDeliveries(Number.MAX_SAFE_INTEGER, 1),
 				store.listDueOutbox(Number.MAX_SAFE_INTEGER, 1),
 			]);
-			return Math.min(
-				delivery === undefined ? NEVER : (delivery.nextAttemptAt ?? 0),
-				record === undefined ? NEVER : outboxDue(record),
-			);
+			return nextDueOf(delivery, record);
 		},
 
 		start() {

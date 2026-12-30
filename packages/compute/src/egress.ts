@@ -889,6 +889,7 @@ export function createEgress(options: EgressOptions): Egress {
 					pruningEgress = false;
 				}
 			})(),
+			"egress-cleanup",
 		);
 	}
 

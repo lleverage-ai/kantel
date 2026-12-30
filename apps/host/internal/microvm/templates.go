@@ -80,6 +80,7 @@ func (m *Manager) templateRootfs(ctx context.Context, img templateImage) (string
 	}
 	path, digest, err := m.tpl.rootfs.rootfs(ctx, img)
 	if err == nil {
+		m.noteHoldingsChanged()
 		// For peers to fetch it (rootfssync.go): made in the background unless it has one.
 		m.mapRootfsLater(img.key())
 	}
@@ -384,6 +385,7 @@ func (m *Manager) BuildTemplate(ctx context.Context, p proto.TemplateBuildParams
 		_ = os.RemoveAll(dir)
 		return proto.TemplateBuildResult{}, err
 	}
+	m.noteHoldingsChanged()
 	m.log.Info("template snapshot ready", "snapshot", p.SnapshotID, "timings", t)
 	// For peers to fetch it (templatesync.go): made in the background once the build has let its lock go.
 	m.mapTemplateLater(p.SnapshotID)

@@ -1537,6 +1537,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		// Ticks are acknowledged once this gateway's compute plane has taken them (`onUsage`): with none linked, nothing
 		// would be, so the host is told nothing and does as with an older Kantel.
 		...(compute?.recordUsage === undefined ? {} : { usageAcks: true }),
+		holdingsDelta: true,
 	});
 	/**
 	 * Whether a host may be in its pool's mesh as far as the host is concerned: it runs the mesh and is in a pool, with
@@ -1905,6 +1906,25 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 * holds: absent isn't none.
 	 */
 	const holdingsRecorded = new Map<string, Promise<void>>();
+	/** Last reported holdings per connected host, carried forward on heartbeats that omit unchanged holdings. */
+	const lastHoldings = new Map<string, Pick<HostCapacity, "stickyDisks" | "holdings" | "fetches">>();
+	const withCarriedHoldings = (hostId: string, capacity: HostCapacity): HostCapacity => {
+		const prev = lastHoldings.get(hostId);
+		const stickyDisks = capacity.stickyDisks ?? prev?.stickyDisks;
+		const holdings = capacity.holdings ?? prev?.holdings;
+		const fetches = capacity.fetches ?? prev?.fetches;
+		lastHoldings.set(hostId, {
+			...(stickyDisks === undefined ? {} : { stickyDisks }),
+			...(holdings === undefined ? {} : { holdings }),
+			...(fetches === undefined ? {} : { fetches }),
+		});
+		return {
+			...capacity,
+			...(stickyDisks === undefined ? {} : { stickyDisks }),
+			...(holdings === undefined ? {} : { holdings }),
+			...(fetches === undefined ? {} : { fetches }),
+		};
+	};
 	const recordHoldings = (hostId: string, at: number, capacity: HostCapacity) => {
 		const link = compute;
 		const { stickyDisks, holdings: objects, fetches } = capacity;
@@ -1992,6 +2012,11 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
 		liveHeartbeats.delete(hostId);
 		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), capacity: capacity.value, lastSeenAt: now });
+		lastHoldings.set(hostId, {
+			...(capacity.value.stickyDisks === undefined ? {} : { stickyDisks: capacity.value.stickyDisks }),
+			...(capacity.value.holdings === undefined ? {} : { holdings: capacity.value.holdings }),
+			...(capacity.value.fetches === undefined ? {} : { fetches: capacity.value.fetches }),
+		});
 		// Its place in its pool's mesh: its address given before its peers are told of it, and they are told when it is
 		// new to them, or its key, address or endpoints changed (a reinstall makes a new key; a move of network, new
 		// endpoints).
@@ -2176,14 +2201,18 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				return;
 			}
 			endLegacyPools(hostId, reported);
-			const capacity = parsed.value;
+			const rawCapacity = parsed.value;
+			const capacity = withCarriedHoldings(hostId, rawCapacity);
 			reserved.delete(hostId);
 			refreshImages(hostId);
 			reconcileMesh(hostId);
 			reconcileGrantKeys(hostId);
 			readSnapshots(hostId);
 			runCleanups(hostId);
-			if (fencesDue.has(hostId) || receivedAt - (fencesCheckedAt.get(hostId) ?? 0) >= FENCE_CHECK_MS) {
+			if (
+				fencesDue.has(hostId) ||
+				(cluster !== undefined && receivedAt - (fencesCheckedAt.get(hostId) ?? 0) >= FENCE_CHECK_MS)
+			) {
 				fencesCheckedAt.set(hostId, receivedAt);
 				report(fenceConnected(hostId));
 			}
@@ -2206,7 +2235,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					})(),
 				);
 			}
-			recordHoldings(hostId, receivedAt, capacity);
+			recordHoldings(hostId, receivedAt, rawCapacity);
 		},
 		onEvent(hostId, event) {
 			const sandbox = event.sandbox;
@@ -2360,6 +2389,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			fencesCheckedAt.delete(hostId);
 			liveHeartbeats.delete(hostId);
 			persistedHeartbeats.delete(hostId);
+			lastHoldings.delete(hostId);
 			cluster?.release(hostId);
 			report(
 				(async () => {
@@ -3558,9 +3588,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		hostId: string,
 		call: (method: string, params: unknown) => Promise<unknown>,
 	): Promise<number> => {
-		const fenced = (await store.placementsOn(hostId)).filter(
-			(placement) => placement.fenced !== undefined && placement.hostId === hostId,
-		);
+		const pending = await store.fencedOn(hostId);
+		const fenced = pending.filter((placement) => placement.fenced !== undefined && placement.hostId === hostId);
 		let deferred = 0;
 		for (const placement of fenced) {
 			// A late copy of a deleted sandbox (`orphan`) is only deleted: its sandbox wasn't lost.
@@ -3581,7 +3610,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			log(`[hosts] sandbox ${placement.sandboxId} deleted on host ${hostId}, which was lost with it`);
 		}
 		// The fenced copies of sandboxes made again on other hosts since (`replacesLost`): deleted as these are, first.
-		for (const placement of await store.occupying(hostId)) {
+		for (const placement of pending) {
 			if (placement.cleanup?.hostId !== hostId || placement.cleanup.fenced !== true) continue;
 			await cleanUpSource(hostId, placement.sandboxId, call);
 			log(
@@ -4304,6 +4333,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					}
 				}
 				const { tier, shape, chosen, template, placement, admitted } = attempt;
+				if (owed?.fenced === true) {
+					if (hub.connected(owed.hostId)) report(fenceConnected(owed.hostId));
+					else fencesDue.add(owed.hostId);
+				}
 				reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
 				const mounts = mountHandoff(chosen.host.facts?.features, input.mounts);
 				try {

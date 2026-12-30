@@ -269,6 +269,7 @@ func (m *Manager) PublishFetchedRootfs(key, version string, partial *os.File, ma
 		}
 	}
 	m.discardRootfsPartial(key)
+	m.noteHoldingsChanged()
 	return nil
 }
 
@@ -432,6 +433,7 @@ func (m *Manager) mapRootfs(ctx context.Context, key string) error {
 	if _, err := blockmap.WriteFile(b.mapPath(key), bm); err != nil {
 		return err
 	}
+	m.noteHoldingsChanged()
 	m.log.Info("template root filesystem mapped", "key", key, "blocks", st.Blocks, "empty", st.Empty, "read", st.Read,
 		"took", time.Since(start).Round(time.Millisecond))
 	return nil

@@ -16,6 +16,7 @@ import {
 	GRANT_KEY_OVERLAP_MS,
 	GRANT_KEY_PUBLISH_MS,
 	GRANT_KEY_REPLACE_AFTER_MS,
+	HOLDINGS_RECONCILE_MS,
 	type HoldingsReport,
 	SNAPSHOT_ORPHAN_GRACE_MS,
 } from "../src/disk-holders.ts";
@@ -2217,5 +2218,77 @@ describe.skipIf(postgresUrl === undefined || postgresUrl === "")("disk holders, 
 		await store.diskHolderWrites.reconcile("host_b", 20, { hold: [], release: [holder("host_b", 10)] });
 		await store.diskHolderWrites.reconcile("host_b", 10, { hold: [holder("host_b", 10)], release: [] });
 		expect(await store.diskHolders.list()).toEqual([]);
+	});
+});
+
+describe("unchanged holdings report deduplication", () => {
+	it("skips store claims and reads on identical reports until HOLDINGS_RECONCILE_MS, while still releasing holders on time after reportGraceMs", async () => {
+		const baseStore = createMemoryStore();
+		let claims = 0;
+		let lists = 0;
+		const store: ComputeStore = {
+			...baseStore,
+			diskHolders: {
+				...baseStore.diskHolders,
+				async list(...args) {
+					lists += 1;
+					return baseStore.diskHolders.list(...args);
+				},
+			},
+			diskHolderWrites: {
+				...baseStore.diskHolderWrites,
+				async claim(hostId, at) {
+					claims += 1;
+					return baseStore.diskHolderWrites.claim(hostId, at);
+				},
+			},
+		};
+		const tom = setUp({ store });
+		await tom.pool();
+		const snap = await tom.saved("hs_dedup");
+		const report: HoldingsReport = {
+			objects: {
+				snapshot: [{ objectId: "hs_dedup", versions: [{ version: "disk", mapDigest: DIGEST }] }],
+			},
+			fetches: [],
+		};
+
+		// First report reconciles and claims once.
+		await tom.api.service.recordHoldings(STUB_HOST_ID, tom.clock.now, report);
+		expect(claims).toBe(1);
+		expect(lists).toBeGreaterThan(0);
+
+		// Identical reports within HOLDINGS_RECONCILE_MS skip claim and store reads completely.
+		claims = 0;
+		lists = 0;
+		for (let i = 0; i < 4; i++) {
+			tom.clock.now += 15_000;
+			await tom.api.service.recordHoldings(STUB_HOST_ID, tom.clock.now, report);
+		}
+		expect(claims).toBe(0);
+		expect(lists).toBe(0);
+
+		// Once HOLDINGS_RECONCILE_MS elapses, a safety pass runs.
+		tom.clock.now += HOLDINGS_RECONCILE_MS;
+		await tom.api.service.recordHoldings(STUB_HOST_ID, tom.clock.now, report);
+		expect(claims).toBe(1);
+
+		// A missing holder inside reportGraceMs is deferred, NOT suppressed for HOLDINGS_RECONCILE_MS: the identical empty
+		// report releases it as soon as reportGraceMs expires.
+		const holderKey = `snapshot:hs_dedup:disk:${STUB_HOST_ID}`;
+		await tom.api.store.diskHolders.update(holderKey, (current) => ({ ...current, since: tom.clock.now }));
+		const emptyReport: HoldingsReport = { objects: { snapshot: [] }, fetches: [] };
+		tom.clock.now += 1_000;
+		await tom.api.service.recordHoldings(STUB_HOST_ID, tom.clock.now, emptyReport);
+		// Still within grace: kept.
+		expect(await tom.api.store.diskHolders.get(holderKey)).toBeDefined();
+
+		// Advance past reportGraceMs (2 min) but well short of HOLDINGS_RECONCILE_MS (5 min): identical empty report runs!
+		tom.clock.now += 2 * 60_000;
+		await tom.api.service.recordHoldings(STUB_HOST_ID, tom.clock.now, emptyReport);
+		expect(await tom.api.store.diskHolders.get(holderKey)).toBeUndefined();
+
+		// Ensure the snapshot exists so the test didn't trip over unrelated state.
+		expect(snap.id).toBeTruthy();
 	});
 });

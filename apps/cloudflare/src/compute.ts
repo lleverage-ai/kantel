@@ -536,7 +536,16 @@ export interface StackComputeOptions {
 	readonly onRequest?: (timing: RequestTiming) => void;
 	/** When the hosting object started, for host link-close uptime logging. */
 	readonly startedAt?: number;
+	/** How long `alarm()` waits for sweep background work before returning. Default `ALARM_SETTLE_MS`. */
+	readonly alarmSettleMs?: number;
 }
+
+/**
+ * How long `alarm()` waits for background work started by `runDuties()` (sticky disk sweeps, snapshot expiry, egress
+ * and idempotency pruning, template reconciliation) before letting the Durable Object go idle again. Keeps short
+ * housekeeping from being dropped by eviction without letting a stalled task block the next alarm.
+ */
+export const ALARM_SETTLE_MS = 10_000;
 
 /**
  * The longest the stack object goes between alarms while a host is connected, or was a moment ago. The alarm is armed for the soonest thing
@@ -772,7 +781,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		grantFetch: (grant) => api.service.grantFetch(grant),
 		grantKeys: () => api.service.grantKeys(),
 		recordUsage: (hostId, usage) => {
-			timers.touchUsage();
+			if (usage.sandboxes.length > 0) timers.touchUsage();
 			return api.service.recordUsage(hostId, usage);
 		},
 		// Snapshot sizes always; the images and bases only with image patching on.
@@ -818,7 +827,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			return answer;
 		},
 		async alarm() {
-			const next = await api.service.runDuties();
+			const next = await api.service.runDuties({ settleMs: options.alarmSettleMs ?? ALARM_SETTLE_MS });
 			// For a moment after one goes it is still counted as here (`reconnectWaitMs`), so when it would be lost isn't in
 			// `next` yet.
 			if (connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS) return next;

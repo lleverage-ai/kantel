@@ -282,4 +282,107 @@ describe("heartbeat persistence", () => {
 		await beat({ freeMemoryMiB: 11_100, committableMiB: 11_100, freeDiskGiB: 143, running: 1, memState: "tight" });
 		expect(hostUpdates).toBe(1);
 	});
+
+	it("skips periodic fence placement scans in single-process mode and carries forward omitted holdings", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+
+		const placementQueries: string[] = [];
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				if (sql.includes("compute_placements")) placementQueries.push(sql);
+				return database.driver.query<Row>(sql, params);
+			},
+			batch: (stmts) => database.driver.batch(stmts),
+		};
+
+		const store = createSqlHostStore(driver);
+		const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+		let clock = NOW;
+		const receivedHoldings: unknown[] = [];
+		let welcome: Record<string, unknown> | undefined;
+		const service = createHostsService({
+			store,
+			clock: { now: () => clock },
+			publicUrl: "https://kantel.test",
+			log: () => undefined,
+		});
+		service.useCompute({
+			secrets: async () => undefined,
+			recordEgress: async () => undefined,
+			recordHoldings: async (_hostId, _at, report) => {
+				receivedHoldings.push(report);
+			},
+		});
+		cleanups.push(async () => service.close());
+
+		const join = await service.createJoinToken({ name: "h-quiet", labels: {} });
+		const hostFacts = facts();
+		const registered = await service.register({ token: join.token, name: "h-quiet", facts: hostFacts });
+		const conn = service.hub.accept(registered.hostId, {
+			sendText: (text) => {
+				const parsed = JSON.parse(text) as { type?: string; welcome?: Record<string, unknown> };
+				if (parsed.type === "welcome") welcome = parsed.welcome;
+			},
+			sendBinary: () => undefined,
+			close: () => undefined,
+		});
+
+		const initialSticky = [
+			{
+				diskId: "dsk_1",
+				versions: [{ version: "v1", allocatedBytes: 4096, at: NOW, mapDigest: `sha256:${"a".repeat(64)}` }],
+			},
+		];
+		conn.receive(
+			JSON.stringify({
+				type: "hello",
+				hello: {
+					hostId: registered.hostId,
+					credential: registered.credential,
+					facts: hostFacts,
+					capacity: {
+						freeMemoryMiB: 12_000,
+						freeDiskGiB: 150,
+						load1: 0.1,
+						running: 0,
+						stopped: 0,
+						stickyDisks: initialSticky,
+						fetches: [],
+					},
+					sandboxes: [],
+				},
+			}),
+		);
+		await expect.poll(() => service.hub.connected(registered.hostId)).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(welcome?.holdingsDelta).toBe(true);
+
+		// Over 2+ minutes of idle heartbeats omitting unchanged holdings, single-process mode runs 0 placement queries
+		// and carries forward the last stickyDisks/fetches onto the host's capacity.
+		placementQueries.length = 0;
+		receivedHoldings.length = 0;
+		for (let i = 0; i < 8; i++) {
+			clock += 15_000;
+			conn.receive(
+				JSON.stringify({
+					type: "heartbeat",
+					heartbeat: {
+						capacity: { freeMemoryMiB: 12_000, freeDiskGiB: 150, load1: 0.1, running: 0, stopped: 0 },
+					},
+				}),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		expect(placementQueries).toEqual([]);
+		const reports = await service.stickyReports();
+		expect(reports[0]?.stickyDisks).toEqual(initialSticky);
+		const stored = await store.getHost(registered.hostId);
+		expect(stored?.capacity?.stickyDisks).toEqual(initialSticky);
+		expect(stored?.capacity?.fetches).toEqual([]);
+		// Omitted holdings on heartbeats do not re-invoke compute.recordHoldings; only reports carrying holdings do.
+		expect(receivedHoldings).toEqual([]);
+	});
 });

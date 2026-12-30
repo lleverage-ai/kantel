@@ -659,6 +659,7 @@ func (m *Manager) publishSnapshotDisk(id, path string, mapFile []byte) error {
 	if err := os.Rename(staging, m.snapshotDir(id)); err != nil {
 		return fail(err)
 	}
+	m.noteHoldingsChanged()
 	return syncDir(filepath.Join(m.cfg.Root, "snapshots"))
 }
 
@@ -692,7 +693,11 @@ func (m *Manager) publishSnapshotMemory(id, path string, mapFile, state []byte) 
 	snap.Memory, snap.ColdBoot = true, false
 	snap.SizeBytes = m.snapshotBytes(dir)
 	raw, _ := json.MarshalIndent(snap, "", "  ")
-	return fsutil.WriteFileDurably(filepath.Join(dir, "meta.json"), raw, 0o600)
+	if err := fsutil.WriteFileDurably(filepath.Join(dir, "meta.json"), raw, 0o600); err != nil {
+		return err
+	}
+	m.noteHoldingsChanged()
+	return nil
 }
 
 // publishSnapshotDrive puts a fetched drive's file into a copy's directory: its map first, then the file, so a drive's
@@ -718,7 +723,11 @@ func (m *Manager) publishSnapshotDrive(id, version, path string, mapFile []byte)
 	}
 	snap.SizeBytes = m.snapshotBytes(dir)
 	raw, _ := json.MarshalIndent(snap, "", "  ")
-	return fsutil.WriteFileDurably(filepath.Join(dir, "meta.json"), raw, 0o600)
+	if err := fsutil.WriteFileDurably(filepath.Join(dir, "meta.json"), raw, 0o600); err != nil {
+		return err
+	}
+	m.noteHoldingsChanged()
+	return nil
 }
 
 // dropSnapshotFetch ends a fetch of a snapshot this host hasn't published yet, as a delete of it does: its fetch's
@@ -985,6 +994,7 @@ func (m *Manager) mapSnapshotFile(ctx context.Context, id, path, mapPath string,
 	if _, err := blockmap.WriteFile(mapPath, bm); err != nil {
 		return err
 	}
+	m.noteHoldingsChanged()
 	m.log.Info("saved snapshot mapped", "snapshot", id, "file", filepath.Base(path), "blocks", st.Blocks, "empty", st.Empty,
 		"read", st.Read, "took", time.Since(start).Round(time.Millisecond))
 	return nil

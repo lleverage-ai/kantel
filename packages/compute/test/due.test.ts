@@ -95,8 +95,7 @@ it("has an evacuation due once its lease is over, and one that ended until its m
 describe("runDuties", () => {
 	const duty = (fields: Partial<Duty>): Duty => ({
 		name: "a duty",
-		run: async () => undefined,
-		dueAt: async () => NEVER,
+		run: async () => NEVER,
 		againMs: 60_000,
 		...fields,
 	});
@@ -106,9 +105,14 @@ describe("runDuties", () => {
 		const ran: string[] = [];
 		const next = await runDuties(
 			[
-				duty({ run: () => new Promise(() => {}), dueAt: async () => T + 5_000 }),
-				duty({ run: () => Promise.reject(new Error("no store")), dueAt: () => Promise.reject(new Error("no store")) }),
-				duty({ run: async () => ran.push("last") }),
+				duty({ run: () => new Promise(() => {}), againMs: 5_000 }),
+				duty({ run: () => Promise.reject(new Error("no store")) }),
+				duty({
+					run: async () => {
+						ran.push("last");
+						return T + 90_000;
+					},
+				}),
 			],
 			() => T,
 			20,
@@ -120,30 +124,30 @@ describe("runDuties", () => {
 	});
 
 	it("leaves what is still due its wait, and wakes for nothing where nothing is owed", async () => {
-		expect(await runDuties([duty({ dueAt: async () => ANY_TIME })], () => T)).toBe(T + 60_000);
+		expect(await runDuties([duty({ run: async () => ANY_TIME })], () => T)).toBe(T + 60_000);
 		expect(await runDuties([duty({})], () => T)).toBeUndefined();
 	});
 
-	it("bounds a stalled dueAt query by turnMs and falls back to againMs instead of hanging", async () => {
+	it("bounds a stalled duty run by turnMs and falls back to againMs instead of hanging", async () => {
 		const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
 		let rejectLate: ((error: Error) => void) | undefined;
 		const next = await runDuties(
 			[
 				duty({
-					name: "stalled query",
-					dueAt: () =>
+					name: "stalled duty",
+					run: () =>
 						new Promise<number>((_resolve, reject) => {
 							rejectLate = reject;
 						}),
 					againMs: 30_000,
 				}),
-				duty({ name: "healthy", dueAt: async () => T + 90_000 }),
+				duty({ name: "healthy", run: async () => T + 90_000 }),
 			],
 			() => T,
 			20,
 		);
 		expect(next).toBe(T + 30_000);
-		expect(said).toHaveBeenCalledWith(expect.stringContaining("stalled query deadline check timed out"));
+		expect(said).toHaveBeenCalledWith(expect.stringContaining("stalled duty timed out"));
 		// A late rejection after timeout is caught and logged rather than leaking unhandled.
 		rejectLate?.(new Error("late failure"));
 		await new Promise((resolve) => setTimeout(resolve, 10));
