@@ -1,7 +1,9 @@
 // A pull request runs only the tests picked here before it merges, and a green main deploys, so what matters is that
 // nothing a change can break is left out.
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { planTests, readUnits, type Unit } from "../affected.ts";
 
 const unit = (dir: string, options: Partial<Unit> = {}): Unit => ({
@@ -66,6 +68,36 @@ describe("planTests", () => {
 			expect([...plan.units.keys()].sort(), path).toEqual(all);
 			expect(plan.everything, path).toContain(path);
 		}
+	});
+});
+
+describe("a file the change removes or renames", () => {
+	/** What a change picks in a repository holding only `files`: what it removed is already gone. */
+	const pickedIn = (files: Record<string, string>, ...changed: string[]): string[] => {
+		const root = mkdtempSync(join(tmpdir(), "kantel-affected-"));
+		onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+		for (const [path, text] of Object.entries({ "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n', ...files })) {
+			mkdirSync(join(root, dirname(path)), { recursive: true });
+			writeFileSync(join(root, path), text);
+		}
+		return [...planTests(changed, readUnits(root, changed)).units.keys()];
+	};
+	const reader = (path: string): Record<string, string> => ({
+		"packages/hosts/package.json": "{}",
+		"packages/hosts/test/image.test.ts": `readFileSync(new URL("${path}", import.meta.url))`,
+	});
+
+	it("runs the tests that still name it, or a folder it was the last file of", () => {
+		const moved = ["apps/host/guest/Dockerfile", "apps/host/guest/Dockerfile.base"];
+		expect(pickedIn(reader("../../../apps/host/guest/Dockerfile"), ...moved)).toEqual(["packages/hosts"]);
+		expect(pickedIn(reader("../../../images/browser/agent.mjs"), "images/browser/agent.mjs")).toEqual([
+			"packages/hosts",
+		]);
+		expect(pickedIn(reader("../../../deploy/compose"), "deploy/compose/compose.yaml")).toEqual(["packages/hosts"]);
+	});
+
+	it("runs nothing when no test names it", () => {
+		expect(pickedIn(reader("../../../apps/host/guest/Dockerfile"), "apps/host/main.go")).toEqual([]);
 	});
 });
 

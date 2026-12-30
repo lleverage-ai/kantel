@@ -101,8 +101,12 @@ interface Manifest {
 	readonly peerDependencies?: { readonly [name: string]: string };
 }
 
-/** Every package pnpm-workspace.yaml names, and every folder of tools/. */
-export function readUnits(root: string): Unit[] {
+/**
+ * Every package pnpm-workspace.yaml names, and every folder of tools/. `changed` is what the change touches: the files
+ * it removed or renamed are gone from the checkout, but code that still names one depends on it.
+ */
+export function readUnits(root: string, changed: readonly string[] = []): Unit[] {
+	const removed = changed.filter((path) => !existsSync(join(root, path)));
 	const patterns = [...readFileSync(join(root, "pnpm-workspace.yaml"), "utf8").matchAll(/^\s*-\s*"(!?)([^"]+)"/gm)];
 	const matching = (excluded: boolean): string[] =>
 		patterns
@@ -123,18 +127,20 @@ export function readUnits(root: string): Unit[] {
 				dependencies: Object.entries({ ...dependencies, ...devDependencies, ...peerDependencies })
 					.filter(([, version]) => version.startsWith("workspace:"))
 					.map(([dependency]) => dependency),
-				reads: readsOf(root, dir),
+				reads: readsOf(root, dir, removed),
 			};
 		}),
-		...tools.sort().map((dir): Unit => ({ dir, ownSuite: false, dependencies: [], reads: readsOf(root, dir) })),
+		...tools
+			.sort()
+			.map((dir): Unit => ({ dir, ownSuite: false, dependencies: [], reads: readsOf(root, dir, removed) })),
 	];
 }
 
 /**
- * What a folder's code names outside it: every string that is a relative path to something that exists. A source file
- * counts as its whole folder, since it may import its neighbours.
+ * What a folder's code names outside it: every string that is a relative path to something that exists, or did until
+ * this change removed it. A source file counts as its whole folder, since it may import its neighbours.
  */
-function readsOf(root: string, dir: string): string[] {
+function readsOf(root: string, dir: string, removed: readonly string[]): string[] {
 	const reads = new Set<string>();
 	const sources = globSync(`${dir}/**/*.{ts,tsx,mts,js,mjs}`, {
 		cwd: root,
@@ -146,8 +152,10 @@ function readsOf(root: string, dir: string): string[] {
 			const named = relative(root, target);
 			// Not in the repository, in this folder, or a folder that holds this one (a script finding the root).
 			if (named === "" || named.startsWith("..") || within(named, dir) || within(dir, named)) continue;
-			if (!existsSync(target)) continue;
-			reads.add(SOURCE.test(extname(named)) && statSync(target).isFile() ? dirname(named) : named);
+			const exists = existsSync(target);
+			if (!exists && !removed.some((path) => within(path, named))) continue;
+			const isFile = exists ? statSync(target).isFile() : removed.includes(named);
+			reads.add(isFile && SOURCE.test(extname(named)) ? dirname(named) : named);
 		}
 	}
 	return [...reads].sort();

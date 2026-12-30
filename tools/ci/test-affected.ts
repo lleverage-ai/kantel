@@ -101,8 +101,8 @@ async function runTests(units: readonly Unit[]): Promise<boolean> {
 	return (await rootSuite()) && (await ownSuites());
 }
 
-const units = readUnits(root);
 const changed = changedFiles();
+const units = readUnits(root, changed);
 const plan = changed === undefined ? everything("a change that can't be listed", units) : planTests(changed, units);
 const summary = describePlan(plan, changed?.length ?? 0);
 console.log(summary);
