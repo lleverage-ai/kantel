@@ -103,6 +103,14 @@ import {
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
 import {
+	appendWithBudget,
+	fitCommandRecord,
+	isRowTooBigError,
+	MAX_COMMAND_ROW_BYTES,
+	MAX_OUTPUT_BYTES,
+	truncateJsonBytes,
+} from "./command-output.ts";
+import {
 	createDiskHolders,
 	type DiskLocateRequest,
 	type DiskLocation,
@@ -1978,24 +1986,22 @@ function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", ran
 	};
 }
 
-const truncate = (text: string): { text: string; truncated: boolean } =>
-	text.length > MAX_OUTPUT_CHARS
-		? { text: text.slice(0, MAX_OUTPUT_CHARS), truncated: true }
-		: { text, truncated: false };
+const truncate = (text: string): { text: string; truncated: boolean } => {
+	const result = truncateJsonBytes(text, MAX_OUTPUT_BYTES);
+	return { text: result.text, truncated: result.truncated };
+};
 
 /**
  * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
  * recorded (its backend keeps the start of each stream), and is kept to the cap. Any other is an end Kantel made up,
- * such as its result lost, which says why: what was recorded is kept whole, and the reason follows it, past the cap if
- * it must be, so it is never cut off and an attach that has shown what was recorded shows it next.
+ * such as its result lost, which says why: the reason follows what was recorded, trimming the recorded prefix if
+ * needed so the reason is never cut off and the row still fits in SQLite.
  */
-function endStream(recorded: string, final: string): { text: string; truncated: boolean } {
+function endStream(recorded: string, final: string): { text: string; truncated: boolean; suffix?: string } {
 	if (final.startsWith(recorded)) return truncate(final);
 	if (final === "") return { text: recorded, truncated: false };
-	return {
-		text: recorded === "" || recorded.endsWith("\n") ? recorded + final : `${recorded}\n${final}`,
-		truncated: false,
-	};
+	const appended = appendWithBudget(recorded, final, MAX_OUTPUT_BYTES);
+	return { text: appended.text, truncated: appended.truncated, suffix: final };
 }
 
 // Environments: names, destinations and grants, checked and kept in one form.
@@ -7026,55 +7032,81 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		owner = false,
 	): Promise<StoredCommand | undefined> {
 		const at = now();
-		const ended = await settleCommand(commandId, (latest) => {
-			if (!owner && heldForRerun(latest, result, at)) return undefined;
-			const stdout = endStream(latest.stdout, result.stdout);
-			const stderr = endStream(latest.stderr, result.stderr);
-			return {
-				...latest,
-				state: result.timedOut ? "timed_out" : "exited",
-				exitCode: result.exitCode,
-				stdout: stdout.text,
-				stderr: stderr.text,
-				// One whose recorded output was cut, and that kept it, still has it cut.
-				truncated:
-					stdout.truncated ||
-					stderr.truncated ||
-					result.truncated === true ||
-					(latest.truncated && !(result.stdout.startsWith(latest.stdout) && result.stderr.startsWith(latest.stderr))),
-				endedAt: at,
-				durationMs: at - latest.startedAt,
-				...(result.needsMicrovm === undefined
-					? {}
-					: {
-							needsMicrovm: {
-								command: result.needsMicrovm.command,
-								reason: result.needsMicrovm.reason,
-								...(result.needsMicrovm.inferred === true ? { inferred: true } : {}),
-							},
-						}),
-				...(result.terminated === undefined ? {} : { terminated: result.terminated }),
-				...(rerunAs === undefined ? {} : { rerunAs }),
-			};
-		});
+		let preserveSuffix: string | undefined;
+		const ended = await settleCommand(
+			commandId,
+			(latest) => {
+				if (!owner && heldForRerun(latest, result, at)) return undefined;
+				const stdout = endStream(latest.stdout, result.stdout);
+				const stderr = endStream(latest.stderr, result.stderr);
+				preserveSuffix = stderr.suffix;
+				return {
+					...latest,
+					state: result.timedOut ? "timed_out" : "exited",
+					exitCode: result.exitCode,
+					stdout: stdout.text,
+					stderr: stderr.text,
+					// One whose recorded output was cut, and that kept it, still has it cut.
+					truncated:
+						stdout.truncated ||
+						stderr.truncated ||
+						result.truncated === true ||
+						(latest.truncated && !(result.stdout.startsWith(latest.stdout) && result.stderr.startsWith(latest.stderr))),
+					endedAt: at,
+					durationMs: at - latest.startedAt,
+					...(result.needsMicrovm === undefined
+						? {}
+						: {
+								needsMicrovm: {
+									command: result.needsMicrovm.command,
+									reason: result.needsMicrovm.reason,
+									...(result.needsMicrovm.inferred === true ? { inferred: true } : {}),
+								},
+							}),
+					...(result.terminated === undefined ? {} : { terminated: result.terminated }),
+					...(rerunAs === undefined ? {} : { rerunAs }),
+				};
+			},
+			() => preserveSuffix,
+		);
 		return ended ?? (await store.commands.get(commandId));
 	}
 
 	/**
 	 * Moves a command out of `running` with `change`, atomically: `undefined` when it was no longer running (another
-	 * end, a kill or a stop got there first, on any gateway), which is then kept as it is.
+	 * end, a kill or a stop got there first, on any gateway), which is then kept as it is. Every settled record is
+	 * fitted within `MAX_COMMAND_ROW_BYTES`, and if a store still rejects the row for size, retries with output omitted
+	 * so a command's end is always recorded.
 	 */
 	async function settleCommand(
 		commandId: string,
 		change: (running: StoredCommand) => StoredCommand | undefined,
+		preserveStderrSuffix?: () => string | undefined,
 	): Promise<StoredCommand | undefined> {
 		let won = false;
-		const written = await store.commands.update(commandId, (latest) => {
-			const next = latest.state === "running" ? change(latest) : undefined;
-			won = next !== undefined;
-			return next;
-		});
-		return won ? written : undefined;
+		try {
+			const written = await store.commands.update(commandId, (latest) => {
+				const next = latest.state === "running" ? change(latest) : undefined;
+				won = next !== undefined;
+				return next === undefined ? undefined : fitCommandRecord(next, MAX_COMMAND_ROW_BYTES, preserveStderrSuffix?.());
+			});
+			return won ? written : undefined;
+		} catch (error) {
+			if (!isRowTooBigError(error)) throw error;
+			won = false;
+			const written = await store.commands.update(commandId, (latest) => {
+				const next = latest.state === "running" ? change(latest) : undefined;
+				won = next !== undefined;
+				if (next === undefined) return undefined;
+				return {
+					...next,
+					stdout: "",
+					stderr: "kantel: command output omitted because the record exceeded the store's row size limit\n",
+					truncated: true,
+				};
+			});
+			return won ? written : undefined;
+		}
 	}
 
 	/**
@@ -7169,18 +7201,31 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function recordProgress(commandId: string, progress: CommandProgress): Promise<StoredCommand | undefined> {
 		const stdout = truncate(progress.stdout);
 		const stderr = truncate(progress.stderr);
-		return store.commands
-			.update(commandId, (latest) => {
+		try {
+			const written = await store.commands.update(commandId, (latest) => {
 				if (latest.state !== "running") return undefined;
 				if (stdout.text.length <= latest.stdout.length && stderr.text.length <= latest.stderr.length) return undefined;
-				return {
+				const candidate = fitCommandRecord({
 					...latest,
 					stdout: stdout.text.length > latest.stdout.length ? stdout.text : latest.stdout,
 					stderr: stderr.text.length > latest.stderr.length ? stderr.text : latest.stderr,
 					truncated: latest.truncated || stdout.truncated || stderr.truncated || progress.truncated === true,
-				};
-			})
-			.then(async (written) => written ?? (await store.commands.get(commandId)));
+				});
+				// Skip rewriting once the stored record has already reached the row-size cap.
+				if (
+					candidate.stdout === latest.stdout &&
+					candidate.stderr === latest.stderr &&
+					candidate.truncated === latest.truncated
+				) {
+					return undefined;
+				}
+				return candidate;
+			});
+			return written ?? (await store.commands.get(commandId));
+		} catch (error) {
+			if (!isRowTooBigError(error)) throw error;
+			return store.commands.get(commandId);
+		}
 	}
 
 	/**
@@ -7268,11 +7313,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Only while it is still pending: once another attempt has delivered it, a late failure changes nothing.
 		const written = await store.commands.update(command.id, (latest) => {
 			if (latest.state !== "killed" || latest.killPending !== true) return undefined;
-			const stderr =
-				note === undefined || latest.stderr.includes(note) ? latest.stderr : truncate(`${latest.stderr}${note}`).text;
-			if (!final) return { ...latest, stderr, killPending: true };
-			const { killPending: _, ...done } = latest;
-			return { ...done, stderr };
+			const appended =
+				note === undefined || latest.stderr.includes(note)
+					? { text: latest.stderr, truncated: false }
+					: appendWithBudget(latest.stderr, note, MAX_OUTPUT_BYTES);
+			const truncated = latest.truncated || appended.truncated;
+			const next: StoredCommand = !final
+				? { ...latest, stderr: appended.text, truncated, killPending: true }
+				: (() => {
+						const { killPending: _, ...done } = latest;
+						return { ...done, stderr: appended.text, truncated };
+					})();
+			return fitCommandRecord(next, MAX_COMMAND_ROW_BYTES, note);
 		});
 		return written ?? (await store.commands.get(command.id)) ?? command;
 	}
@@ -7349,7 +7401,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** A command's stderr with `note` added, cut to what a command keeps. */
 	const noted = (command: StoredCommand, note: string): Pick<StoredCommand, "stderr" | "truncated"> => {
-		const stderr = truncate(`${command.stderr}${note}`);
+		const stderr = appendWithBudget(command.stderr, note, MAX_OUTPUT_BYTES);
 		return { stderr: stderr.text, truncated: command.truncated || stderr.truncated };
 	};
 
