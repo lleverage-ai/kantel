@@ -1895,6 +1895,24 @@ function checkUrl(url: string, what: string): void {
 }
 
 /**
+ * The saved header values a change of settings goes on with when it gives none: only to the origin they were given for,
+ * as they are credentials for it. A new origin is refused until they are given again (or `{}`, for none). The error names
+ * the headers, never a value.
+ */
+function keptHeaders(
+	saved: { readonly url: string; readonly headers: { readonly [name: string]: string } } | undefined,
+	url: string,
+	what: string,
+): { readonly [name: string]: string } {
+	if (saved === undefined || Object.keys(saved.headers).length === 0) return {};
+	if (URL.canParse(saved.url) && new URL(saved.url).origin === new URL(url).origin) return saved.headers;
+	throw new KantelError(
+		"invalid",
+		`${what} is at a different address, and its saved header values are for the old one only: enter ${Object.keys(saved.headers).join(", ")} again for the new address, or remove the headers`,
+	);
+}
+
+/**
  * A host the join command can carry as plain data: a DNS name (an international one in its punycode form, as the URL
  * parser writes it) or an IPv4 address, or an IPv6 literal in brackets. The URL parser alone lets through hosts such as
  * `$(id).example.com`, which a shell would run when the command is pasted.
@@ -13132,7 +13150,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				let upstreamHeaders: StoredProxy["upstreamHeaders"];
 				if (body.upstream !== undefined && body.upstream !== null) {
 					upstreamHeaders =
-						body.upstream.headers === undefined ? (existing?.upstreamHeaders ?? {}) : { ...body.upstream.headers };
+						body.upstream.headers === undefined
+							? keptHeaders(
+									existing?.upstream && { url: existing.upstream.url, headers: existing.upstreamHeaders ?? {} },
+									body.upstream.url,
+									"The upstream",
+								)
+							: { ...body.upstream.headers };
 					upstream = { url: body.upstream.url, headerNames: Object.keys(upstreamHeaders) };
 				}
 				return {
@@ -14103,7 +14127,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				accountId: account.id,
 				endpoint: body.endpoint,
 				headerNames: [],
-				headers: body.headers === undefined ? (existing?.headers ?? {}) : { ...body.headers },
+				headers:
+					body.headers === undefined
+						? keptHeaders(
+								existing && { url: existing.endpoint, headers: existing.headers },
+								body.endpoint,
+								"The endpoint",
+							)
+						: { ...body.headers },
 				signals: unique(signals),
 				updatedAt: now(),
 			};

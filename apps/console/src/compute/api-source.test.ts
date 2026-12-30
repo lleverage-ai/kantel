@@ -814,6 +814,20 @@ describe("telemetry", () => {
 });
 
 describe("proxy", () => {
+	it("asks for the upstream's credentials again when its address changes", async () => {
+		const { fetchApi } = setup();
+		const source = await open(fetchApi);
+		const accountId = await personalAccount(source);
+		await source.proxy.update(accountId, { upstream: { url: "http://old.example:3128", auth: "ada:lovelace" } });
+		await expect(source.proxy.update(accountId, { upstream: { url: "http://new.example:3128" } })).rejects.toThrow(
+			/enter Proxy-Authorization again/,
+		);
+		const moved = await source.proxy.update(accountId, {
+			upstream: { url: "http://new.example:3128", auth: "ada:byron" },
+		});
+		expect(moved.upstream).toEqual({ url: "http://new.example:3128", authSet: true });
+	});
+
 	it("reads the defaults and updates the policy and upstream", async () => {
 		const { fetchApi } = setup();
 		const source = await open(fetchApi);

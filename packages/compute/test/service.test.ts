@@ -81,16 +81,17 @@ function setup(
 		| "accountHosts"
 		| "wakeAt"
 		| "now"
+		| "fetch"
 	> = {},
 ) {
 	const api = createComputeApi({
+		fetch: async () => new Response(null, { status: 204 }),
 		...extra,
 		backend,
 		authenticatePerson: async (request) => {
 			const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
 			return token === undefined ? undefined : PEOPLE[token];
 		},
-		fetch: async () => new Response(null, { status: 204 }),
 	});
 	opened.push(api);
 	const client = (token: string | undefined) =>
@@ -2727,6 +2728,70 @@ describe("keys and scopes", () => {
 		expect(settings.upstream?.headerNames).toEqual(["authorization"]);
 		expect(JSON.stringify(settings)).not.toContain("hush-123");
 		expect(JSON.stringify(await tom.getProxySettings())).not.toContain("hush-123");
+	});
+
+	it("sends saved header values only where they were given for: a new origin needs them again", async () => {
+		const exported: { url: string; key: string | null }[] = [];
+		const store = createMemoryStore();
+		const { tom } = setup(undefined, {
+			store,
+			fetch: async (input, init) => {
+				const request = new Request(input, init);
+				exported.push({ url: request.url, key: request.headers.get("x-api-key") });
+				return new Response(null, { status: 200 });
+			},
+		});
+		const account = (await tom.getCaller()).accountId;
+		const old = "https://otlp.example.com";
+		await tom.putTelemetry({ endpoint: old, headers: { "x-api-key": "hush-123" } });
+		// The same origin, by another path, port written out and all, keeps them.
+		await tom.putTelemetry({ endpoint: "https://OTLP.example.com:443/collect" });
+		expect(exported.length).toBeGreaterThan(0);
+		expect(exported.every(({ key }) => key === "hush-123")).toBe(true);
+		await tom.putTelemetry({ endpoint: old });
+
+		exported.length = 0;
+		for (const endpoint of [
+			"https://other.example",
+			"https://otlp.example.com.other.example",
+			"https://otlp.example.com:8443",
+			"http://otlp.example.com",
+		]) {
+			const refused = await failure(tom.putTelemetry({ endpoint }));
+			expect(refused).toMatchObject({ code: "invalid", message: expect.stringContaining("x-api-key") });
+			expect(refused.message).not.toContain("hush-123");
+		}
+		// Nothing was sent, and the export goes on as it was.
+		expect(exported).toEqual([]);
+		expect(await store.telemetry.get(account)).toMatchObject({ endpoint: old, headers: { "x-api-key": "hush-123" } });
+		// Given again, or none asked for, it moves; and with none saved, freely.
+		await tom.putTelemetry({ endpoint: "https://other.example", headers: { "x-api-key": "new-456" } });
+		expect(new Set(exported.map(({ key }) => key))).toEqual(new Set(["new-456"]));
+		await tom.putTelemetry({ endpoint: "https://third.example", headers: {} });
+		expect((await tom.putTelemetry({ endpoint: "https://fourth.example" })).telemetry.headerNames).toEqual([]);
+
+		const upstream = { url: "http://gateway.example:3128", headers: { "x-gateway-key": "hush-789" } };
+		const first = await tom.putProxySettings({ enabled: true, upstream });
+		for (const expected of [undefined, first]) {
+			const refused = await failure(
+				tom.putProxySettings({
+					enabled: true,
+					upstream: { url: "http://other.example:3128" },
+					...(expected === undefined ? {} : { expected }),
+				}),
+			);
+			expect(refused).toMatchObject({ code: "invalid", message: expect.stringContaining("x-gateway-key") });
+		}
+		expect(await store.proxies.get(account)).toMatchObject({
+			upstream: { url: upstream.url },
+			upstreamHeaders: upstream.headers,
+		});
+		// Removing the upstream lets its values go, so one set later starts with none.
+		await tom.putProxySettings({ enabled: true, upstream: null });
+		expect(
+			(await tom.putProxySettings({ enabled: true, upstream: { url: "http://other.example:3128" } })).upstream
+				?.headerNames,
+		).toEqual([]);
 	});
 
 	it("refuses a proxy write made from an older read, with `expected`, and leaves the settings as they were", async () => {
