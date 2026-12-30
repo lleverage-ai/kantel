@@ -1103,7 +1103,7 @@ A short-lived URL for one file of one sandbox, streamed to or from the sandbox's
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `items` | [GithubRunnerJob](/api/reference/types/#githubrunnerjob)[] | yes | The newest 200, newest first. |
+| `items` | [GithubRunnerJob](/api/reference/types/#githubrunnerjob)[] | yes | Every waiting and running job, plus the newest 20 ended jobs, newest first. |
 
 ### GithubRunnerKind
 
@@ -1183,7 +1183,8 @@ A GitHub App whose `workflow_job` webhooks Kantel answers with ephemeral runners
 | `installationId` | integer | no | The App's installation, as the first webhook from it named it. |
 | `lastWebhookAt` | integer | no | When a webhook with the right signature last came, to the minute. |
 | `lastError` | [GithubRunnersError](/api/reference/types/#githubrunnerserror) | no |  |
-| `status` | [GithubRunnerPoolStatus](/api/reference/types/#githubrunnerpoolstatus)[] | no | Each pool's queue and runners, on a get. |
+| `status` | [GithubRunnerPoolStatus](/api/reference/types/#githubrunnerpoolstatus)[] | no | Each pool's queue and runners, on a get or when `status=true`. |
+| `jobs` | [GithubRunnerJob](/api/reference/types/#githubrunnerjob)[] | no | Every waiting and running job, plus the newest 20 ended jobs, newest first; present when `jobs=true`. |
 | `createdAt` | integer | yes | Epoch milliseconds, UTC. |
 | `updatedAt` | integer | yes | Epoch milliseconds, UTC. |
 

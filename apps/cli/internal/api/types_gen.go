@@ -1394,7 +1394,7 @@ type GithubRunnerJob struct {
 }
 
 type GithubRunnerJobList struct {
-	// The newest 200, newest first.
+	// Every waiting and running job, plus the newest 20 ended jobs, newest first.
 	Items []GithubRunnerJob `json:"items"`
 }
 
@@ -1508,8 +1508,10 @@ type GithubRunners struct {
 	// The runner integration's ID, such as `ghr_3m4n5b`.
 	ID string `json:"id"`
 	// The App's installation, as the first webhook from it named it.
-	InstallationID *int64              `json:"installationId,omitempty"`
-	LastError      *GithubRunnersError `json:"lastError,omitempty"`
+	InstallationID *int64 `json:"installationId,omitempty"`
+	// Every waiting and running job, plus the newest 20 ended jobs, newest first; present when `jobs=true`.
+	Jobs      []GithubRunnerJob   `json:"jobs,omitzero"`
+	LastError *GithubRunnersError `json:"lastError,omitempty"`
 	// When a webhook with the right signature last came, to the minute.
 	LastWebhookAt *int64 `json:"lastWebhookAt,omitempty"`
 	Name          string `json:"name"`
@@ -1522,7 +1524,7 @@ type GithubRunners struct {
 	RunnerGroupID *int64 `json:"runnerGroupId,omitempty"`
 	// Where runners are registered: on the GitHub organization (in `runnerGroupId`'s group), or on each job's repository.
 	Scope GithubRunnersScope `json:"scope"`
-	// Each pool's queue and runners, on a get.
+	// Each pool's queue and runners, on a get or when `status=true`.
 	Status []GithubRunnerPoolStatus `json:"status,omitzero"`
 	// Epoch milliseconds, UTC.
 	UpdatedAt int64 `json:"updatedAt"`

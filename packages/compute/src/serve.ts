@@ -159,6 +159,7 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 		store,
 		backend: options.backend ?? createStubBackend(),
 		publicUrl: options.publicUrl ?? url,
+		duties: { mode: "timer" },
 		...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
 		...(options.fetch === undefined ? { outbound: createNodeOutbound(allow) } : { fetch: options.fetch }),
 		...(secretsKey === undefined ? {} : { secretsKey }),
@@ -198,17 +199,12 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 
 	api.dispatcher.start();
 	api.exporter.start(options.telemetryIntervalMs ?? 60_000);
-	const sweeper = setInterval(() => {
-		api.service.sweep().catch(() => undefined);
-	}, 5000);
-	(sweeper as { unref?: () => void }).unref?.();
 
 	return {
 		url,
 		apiKey,
 		api,
 		async close() {
-			clearInterval(sweeper);
 			await api.close();
 			await new Promise<void>((resolve) => {
 				server.close(() => resolve());

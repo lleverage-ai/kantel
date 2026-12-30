@@ -1260,7 +1260,7 @@ export interface GithubRunnerJob {
 }
 
 export interface GithubRunnerJobList {
-	/** The newest 200, newest first. */
+	/** Every waiting and running job, plus the newest 20 ended jobs, newest first. */
 	readonly items: readonly GithubRunnerJob[];
 }
 
@@ -1369,8 +1369,10 @@ export interface GithubRunners {
 	readonly lastWebhookAt?: number;
 	/** The last failure talking to GitHub or making a runner. */
 	readonly lastError?: GithubRunnersError;
-	/** Each pool's queue and runners, on a get. */
+	/** Each pool's queue and runners, on a get or when `status=true`. */
 	readonly status?: readonly GithubRunnerPoolStatus[];
+	/** Every waiting and running job, plus the newest 20 ended jobs, newest first; present when `jobs=true`. */
+	readonly jobs?: readonly GithubRunnerJob[];
 	/** Epoch milliseconds, UTC. */
 	readonly createdAt: number;
 	/** Epoch milliseconds, UTC. */
@@ -1889,6 +1891,15 @@ export interface ListFilesQuery {
 	readonly limit?: number;
 	/** A previous page's `nextCursor`. */
 	readonly cursor?: string;
+}
+
+export interface ListGithubRunnersQuery {
+	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
+	readonly account?: string;
+	/** Include each pool's queue and runners (`status`). */
+	readonly status?: boolean;
+	/** Include each integration's shown jobs (`jobs`). */
+	readonly jobs?: boolean;
 }
 
 export interface ListSandboxesQuery {
@@ -4320,7 +4331,7 @@ export interface KantelClient {
 		options?: CallOptions,
 	): Promise<WebhookDeliveryPage>;
 	/** List GitHub runner integrations. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`. `GET /github-runners` */
-	listGithubRunners(query?: AccountScopedQuery, options?: CallOptions): Promise<GithubRunnersList>;
+	listGithubRunners(query?: ListGithubRunnersQuery, options?: CallOptions): Promise<GithubRunnersList>;
 	/** Connect a GitHub App for runners. From then on, each `workflow_job` the App's webhook sends whose `runs-on` labels a pool's label matches gets a runner: a microVM made from the pool's template on the account's hosts, deleted once its job ends. Answers the webhook's URL and secret (shown once) to give the App. Its runners act through an API key it makes, named for it; revoking that key stops them. Needs protected values (`KANTEL_SECRETS_KEY`), as the App's key is kept sealed. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`. Idempotent with `options.idempotencyKey`. `POST /github-runners` */
 	createGithubRunners(body: CreateGithubRunnersBody, options?: CallOptions): Promise<GithubRunnersWithSecret>;
 	/** Start making a GitHub App for runners. Answers the form that makes the App on GitHub, with its webhook, permissions and events filled in (GitHub's App manifest flow). GitHub then sends the browser to the console's Runners page with a `code` and the `state`, for `finishGithubApp` within the hour. Nothing is kept until then. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`. `POST /github-runners/app` */

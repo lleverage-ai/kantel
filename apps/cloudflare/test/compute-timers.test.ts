@@ -1,5 +1,5 @@
-// The stack object's compute timers: a request runs the telemetry export, and the sweep where no host keeps one going,
-// until it has been idle a while; a host's usage tick keeps only the export going, as the metrics are fed from the ticks.
+// The stack object's compute timers: a request or host usage tick runs the telemetry export until it has been idle a
+// while, then flushes what is queued and stops it. Duties run on the Durable Object alarm, never on a busy timer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_MS, whileBusy } from "../src/compute.ts";
 
@@ -38,38 +38,16 @@ describe("whileBusy", () => {
 		expect(state).toEqual({ exporting: false, flushes: 1 });
 	});
 
-	it("keeps the export going while ticks come, with no request, and not the sweep", () => {
+	it("keeps the export going while ticks come with no request, and stops once ticks stop", () => {
 		const { api, state } = fakeApi();
-		let sweeps = 0;
-		const timers = whileBusy(api, () => Date.now(), { sweep: () => void sweeps++, sweepIntervalMs: 10_000 });
+		const timers = whileBusy(api, () => Date.now());
 		for (let elapsed = 0; elapsed < 3 * IDLE_MS; elapsed += 5000) {
 			timers.touchUsage();
 			vi.advanceTimersByTime(5000);
 		}
 		expect(state).toEqual({ exporting: true, flushes: 0 });
-		expect(sweeps).toBe(0);
 		// Ticks stop: it does too.
 		vi.advanceTimersByTime(IDLE_MS + IDLE_MS / 5);
 		expect(state).toEqual({ exporting: false, flushes: 1 });
-	});
-
-	it("runs the sweep timer while requests come, and stops it on idle", () => {
-		const { api } = fakeApi();
-		let sweeps = 0;
-		const timers = whileBusy(api, () => Date.now(), {
-			sweep: () => {
-				sweeps += 1;
-			},
-			sweepIntervalMs: 10_000,
-		});
-		timers.touch();
-		expect(sweeps).toBe(0);
-		vi.advanceTimersByTime(25_000);
-		expect(sweeps).toBe(2);
-		vi.advanceTimersByTime(IDLE_MS + IDLE_MS / 5);
-		const afterIdle = sweeps;
-		// Once idle, no more sweeps run until another request arrives.
-		vi.advanceTimersByTime(60_000);
-		expect(sweeps).toBe(afterIdle);
 	});
 });

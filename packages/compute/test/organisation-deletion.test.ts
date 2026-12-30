@@ -145,11 +145,11 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 		}
 		return { ...first, store, clock, revoked, gateway, account, key };
 	}
-	/** Sweeps, each once whatever the last left is due, until the deletion has ended. */
+	/** Runs duties, each once whatever the last left is due, until the deletion has ended. */
 	async function carryOn(store: ComputeStore, clock: { now: number }, apis: readonly ComputeApi[]) {
 		for (let round = 0; round < 8 && (await store.organisationDeletions.list()).length > 0; round++) {
 			clock.now += 15 * 60_000;
-			await Promise.all(apis.map((api) => api.service.sweep()));
+			await Promise.all(apis.map((api) => api.service.runDuties()));
 			await Promise.all(apis.map((api) => api.service.idle()));
 		}
 		expect(await store.organisationDeletions.list()).toEqual([]);

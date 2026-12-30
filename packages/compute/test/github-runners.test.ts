@@ -2905,4 +2905,93 @@ describe.each([
 		// The empty list the integration now answers is one its pools take back.
 		expect((await tom.updateGithubRunners(githubRunners.id, { pools: [], enabled: false })).pools).toEqual([]);
 	});
+
+	it("returns status and shown jobs from listGithubRunners when requested, and caps ended jobs at 20 while keeping all active", async () => {
+		const store = createMemoryStore();
+		const api = createComputeApi({
+			store,
+			backend: createStubBackend(),
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.com" }),
+			fetch: async () => new Response(null, { status: 204 }),
+			githubRunners: { log: () => undefined },
+			templates: true,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tom",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		await tom.createTemplate({ name: "ci", spec: { setup: "true" } });
+		const { githubRunners } = await tom.createGithubRunners({
+			name: "ci",
+			appId: 1,
+			privateKey: await testPem(),
+			owner: "octo-org",
+			runnerGroupId: 7,
+			pools: [POOL],
+		});
+		const base = 1_700_000_000_000;
+		// 25 ended jobs (older first), plus 2 waiting and 1 running job.
+		for (let i = 1; i <= 25; i++) {
+			await store.githubRunnerJobs.put({
+				id: `${githubRunners.id}:${i}`,
+				integrationId: githubRunners.id,
+				accountId: githubRunners.accountId,
+				jobId: i,
+				runId: i,
+				repository: "octo-org/app",
+				name: `ended-${i}`,
+				labels: [POOL.label],
+				pool: POOL.label,
+				state: "completed",
+				conclusion: "success",
+				queuedAt: base + i * 1_000,
+				completedAt: base + i * 1_000 + 500,
+				updatedAt: base + i * 1_000 + 500,
+			});
+		}
+		for (const active of [
+			{ jobId: 101, name: "waiting-1", state: "queued" as const, at: base - 10_000 },
+			{ jobId: 102, name: "waiting-2", state: "queued" as const, at: base - 5_000 },
+			{ jobId: 103, name: "running-1", state: "in_progress" as const, at: base - 1_000 },
+		]) {
+			await store.githubRunnerJobs.put({
+				id: `${githubRunners.id}:${active.jobId}`,
+				integrationId: githubRunners.id,
+				accountId: githubRunners.accountId,
+				jobId: active.jobId,
+				runId: active.jobId,
+				repository: "octo-org/app",
+				name: active.name,
+				labels: [POOL.label],
+				pool: POOL.label,
+				state: active.state,
+				queuedAt: active.at,
+				updatedAt: active.at,
+			});
+		}
+
+		// Plain list omits status and jobs (backwards-compatible default).
+		const plain = await tom.listGithubRunners({});
+		expect(plain.items).toHaveLength(1);
+		expect(plain.items[0]?.status).toBeUndefined();
+		expect(plain.items[0]?.jobs).toBeUndefined();
+
+		// Combined list returns status and the exact shown jobs (all 3 active + newest 20 ended = 23).
+		const combined = await tom.listGithubRunners({ status: true, jobs: true });
+		expect(combined.items).toHaveLength(1);
+		expect(combined.items[0]?.status).toMatchObject([{ label: POOL.label, queued: 2, busy: 0, idle: 0, starting: 0 }]);
+		const combinedJobs = combined.items[0]?.jobs ?? [];
+		expect(combinedJobs).toHaveLength(23);
+		expect(combinedJobs.filter((job) => job.state === "queued" || job.state === "in_progress")).toHaveLength(3);
+		expect(combinedJobs.filter((job) => job.state === "completed").map((job) => job.id)).toEqual(
+			Array.from({ length: 20 }, (_, idx) => String(25 - idx)),
+		);
+
+		// Per-connection jobs route returns the exact same bounded slice.
+		const direct = await tom.listGithubRunnerJobs(githubRunners.id);
+		expect(direct.items).toEqual(combinedJobs);
+	});
 });

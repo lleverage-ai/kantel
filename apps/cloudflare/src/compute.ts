@@ -322,8 +322,9 @@ export interface MessageSocket {
 /**
  * Hands an accepted socket's messages to `handle` in order, binary ones as bytes. Workers deliver binary messages as a
  * `Blob` unless asked for an `ArrayBuffer` (and the hub drops anything else), so the socket is asked; a `Blob` that
- * comes anyway is read without letting a later message overtake it. A frame whose handling fails is logged and
- * skipped, so one bad frame never leaves a host's connection open but deaf.
+ * comes anyway is read without letting a later message overtake it. When nothing is queued ahead of a string or
+ * `ArrayBuffer` frame it is handled synchronously without allocating a promise chain. A frame whose handling fails is
+ * logged and skipped, so one bad frame never leaves a host's connection open but deaf.
  */
 export function onMessages(
 	socket: MessageSocket,
@@ -335,20 +336,115 @@ export function onMessages(
 	} catch {
 		// A runtime that won't: Blobs, read below.
 	}
-	let queue: Promise<void> = Promise.resolve();
+	let queue: Promise<void> | undefined;
 	const failed = (error: unknown) => log("kantel: a WebSocket frame could not be handled", error);
+	const deliver = (frame: string | Uint8Array) => {
+		try {
+			handle(frame);
+		} catch (error) {
+			failed(error);
+		}
+	};
+	const enqueue = (step: () => Promise<void> | void) => {
+		const prev = queue ?? Promise.resolve();
+		const next = prev.then(async () => {
+			try {
+				await step();
+			} catch (error) {
+				failed(error);
+			}
+			if (queue === next) queue = undefined;
+		});
+		queue = next;
+	};
 	socket.addEventListener("message", (event) => {
 		const data = event.data;
 		if (typeof data === "string" || data instanceof ArrayBuffer) {
 			const frame = typeof data === "string" ? data : new Uint8Array(data);
-			queue = queue.then(() => handle(frame)).catch(failed);
+			if (queue === undefined) deliver(frame);
+			else enqueue(() => handle(frame));
 		} else if (data instanceof Blob) {
 			const read = data.arrayBuffer();
 			// Read now, handled in turn; a read that fails is caught there, not left unhandled meanwhile.
 			read.catch(() => undefined);
-			queue = queue.then(async () => handle(new Uint8Array(await read))).catch(failed);
+			enqueue(async () => handle(new Uint8Array(await read)));
 		}
 	});
+}
+
+/** Safety alarm armed before a Durable Object alarm runs, so a crash or eviction never leaves no wake behind. */
+export const ALARM_SAFETY_MS = 60_000;
+
+/** The alarm methods `runSafeAlarm` needs from Durable Object storage. */
+export interface AlarmStorage {
+	getAlarm(): Promise<number | null>;
+	setAlarm(at: number): Promise<void>;
+	deleteAlarm(): Promise<void>;
+}
+
+/**
+ * Coordinates Durable Object alarm wakes: `wakeAt` arms an alarm unless one is already armed sooner (logging any
+ * failure before rethrowing), and `run` arms a safety wake before running `work`, then replaces or removes it from
+ * `work`'s answer and any `wakeAt` calls made while `work` ran.
+ */
+export function createAlarmCoordinator(
+	storage: AlarmStorage,
+	options: {
+		readonly now?: () => number;
+		readonly safetyMs?: number;
+		readonly log?: (message: string, error: unknown) => void;
+	} = {},
+) {
+	const now = options.now ?? Date.now;
+	const safetyMs = options.safetyMs ?? ALARM_SAFETY_MS;
+	const log = options.log ?? ((message, error) => console.error(message, error));
+	let active = false;
+	let pendingWake = Number.POSITIVE_INFINITY;
+
+	return {
+		async wakeAt(at: number): Promise<void> {
+			if (active && at < pendingWake) pendingWake = at;
+			try {
+				const armed = await storage.getAlarm();
+				if (armed === null || at < armed) await storage.setAlarm(at);
+			} catch (error) {
+				log("kantel: could not set alarm", error);
+				throw error;
+			}
+		},
+		async run(work: () => Promise<number | undefined>): Promise<void> {
+			const safetyAt = now() + safetyMs;
+			let safetyArmed = false;
+			try {
+				await storage.setAlarm(safetyAt);
+				safetyArmed = true;
+			} catch (error) {
+				log("kantel: could not set safety alarm", error);
+			}
+			active = true;
+			pendingWake = Number.POSITIVE_INFINITY;
+			let next: number | undefined;
+			try {
+				next = await work();
+			} finally {
+				active = false;
+			}
+			const during = pendingWake;
+			pendingWake = Number.POSITIVE_INFINITY;
+			try {
+				const armed = await storage.getAlarm();
+				const realArmed = armed !== null && (!safetyArmed || armed !== safetyAt) ? armed : Number.POSITIVE_INFINITY;
+				const desired = Math.min(next ?? Number.POSITIVE_INFINITY, realArmed, during);
+				if (Number.isFinite(desired)) {
+					if (armed !== desired) await storage.setAlarm(desired);
+				} else if (safetyArmed && armed === safetyAt) {
+					await storage.deleteAlarm();
+				}
+			} catch (error) {
+				log("kantel: could not update alarm after duties", error);
+			}
+		},
+	};
 }
 
 /** `/v1/hosts/tunnel/{ticket}`'s ticket, or undefined for any other path (a path after it is not served here). */
@@ -427,7 +523,7 @@ export interface StackComputeOptions {
 	readonly secretsKey?: string;
 	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
 	readonly sealStoredSecrets?: SealMode;
-	/** With account hosts on, how often sandboxes past their auto-stop time are stopped. Default `HOST_SWEEP_MS`. */
+	/** Without `wakeAt`, how often everything is checked whether or not it is due. Default never. */
 	readonly hostSweepMs?: number;
 	/** Image patching (KANTEL_IMAGE_PATCHING=experimental): where the base image index is read. Absent, off. */
 	readonly imagePatching?: { readonly indexUrl: string };
@@ -440,13 +536,12 @@ export interface StackComputeOptions {
 }
 
 /**
- * How often the stack object's sweep runs while awake (always when account hosts are on, and while requests come when
- * they are off), stopping sandboxes past their auto-stop or idle-stop time and sending due webhook deliveries. Kept at
- * 10 s so an auto-stop is at most 10 s late without sweeping on the request path. When the object goes idle or is
- * evicted, the Durable Object alarm (`wakeAt` / `alarm`) wakes it at the soonest deadline.
- * What was due on a host while it was away is done once it is back (`SWEEP_AFTER_CONNECT_MS`).
+ * The longest the stack object goes between alarms while a host is connected, or was a moment ago. The alarm is armed for the soonest thing
+ * due; this is for what has no time of its own: housekeeping, and trying again what a host refused or failed at. The
+ * object is awake then anyway, holding the host's connection. What was due on a host while it was away is done once it
+ * is back (`SWEEP_AFTER_CONNECT_MS`).
  */
-export const HOST_SWEEP_MS = 10_000;
+export const STEADY_CHECK_MS = 60_000;
 /**
  * How long after a host connects what was due on it is done (`ComputeService.sweepHost`), with that of every other host
  * that connects meanwhile: the object moving drops them all, and they are all back within seconds.
@@ -570,7 +665,13 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			}),
 		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
 		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
-		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
+		// Explicit duty mode: when a Durable Object alarm (`wakeAt`) is wired, every duty wakes on the alarm alone and no
+		// periodic polling timer is started; without `wakeAt` (e.g. local in-process tests), an in-process timer runs duties
+		// when due (with optional `hostSweepMs` as its reconcile interval).
+		duties:
+			options.wakeAt !== undefined
+				? { mode: "alarm", wakeAt: options.wakeAt }
+				: { mode: "timer", ...(options.hostSweepMs === undefined ? {} : { reconcileMs: options.hostSweepMs }) },
 		...(deploymentAdmin === undefined ? {} : { deploymentAdmin }),
 		// The stub is its members', account hosts on or off: with them on, people outside get in for hosts of their own,
 		// and a key one of them made then must stay off the stub once they are off.
@@ -629,7 +730,15 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		// A microVM its host ended (its memory guard, an OOM kill, a crash) is in error, not left running.
 		reportExit: (...report) => api.service.reportExit(...report),
 		hostConnection: (hostId, connected) => {
-			if (connected) sweepReturned(hostId);
+			if (connected) {
+				connectedHosts.add(hostId);
+				sweepReturned(hostId);
+				// It logs its own failure, and the next connection or write arms it again.
+				void Promise.resolve(options.wakeAt?.(now() + STEADY_CHECK_MS)).catch(() => undefined);
+			} else {
+				connectedHosts.delete(hostId);
+				lastWentAt = now();
+			}
 			return api.service.reportHostConnection(hostId, connected);
 		},
 		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
@@ -653,15 +762,12 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		(grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId),
 		(sandboxId) => api.service.portNotRunning(sandboxId),
 	);
-	// Events are sent as they are queued, and retries on the alarm: nothing polls for them.
+	// Events are sent as they are queued, and retries on the alarm (or duty timer): nothing polls for them.
 	api.dispatcher.start();
-	const sweep = () => void api.service.sweep().catch(() => undefined);
-	const sweepIntervalMs = options.hostSweepMs ?? HOST_SWEEP_MS;
-	// With account hosts on, the sweep runs on its own interval so a sandbox used over SSH alone still stops on time;
-	// with them off, `whileBusy` runs it only while requests come. Every write of what is owed arms the alarm (`wakeAt`),
-	// so an evicted or quiet object still wakes to stop sandboxes on time.
-	const timers = whileBusy(api, now, own === undefined ? { sweep, sweepIntervalMs } : {});
-	const sweeper = own === undefined ? undefined : setInterval(sweep, sweepIntervalMs);
+	const timers = whileBusy(api, now);
+	/** Hosts connected now, and when the last of them to go did. */
+	const connectedHosts = new Set<string>();
+	let lastWentAt = Number.NEGATIVE_INFINITY;
 	/** Hosts that connected since the last pass over those that did, and that pass once it is due or under way. */
 	const returned = new Set<string>();
 	let afterConnect: ReturnType<typeof setTimeout> | undefined;
@@ -691,10 +797,15 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			if (answer !== undefined) timers.touch();
 			return answer;
 		},
-		alarm: () => api.service.runDuties(),
+		async alarm() {
+			const next = await api.service.runDuties();
+			// For a moment after one goes it is still counted as here (`reconnectWaitMs`), so when it would be lost isn't in
+			// `next` yet.
+			if (connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS) return next;
+			return Math.min(next ?? Number.POSITIVE_INFINITY, now() + STEADY_CHECK_MS);
+		},
 		async close() {
 			timers.stop();
-			if (sweeper !== undefined) clearInterval(sweeper);
 			closed = true;
 			if (afterConnect !== undefined) clearTimeout(afterConnect);
 			own?.access.stop();
@@ -754,6 +865,7 @@ async function accountHostsSide(
 	const service = createHostsService({
 		store: hostStore,
 		publicUrl: config.publicUrl,
+		clock: { now },
 		...(releases === undefined ? {} : { releases }),
 		onHostCall: recordHostWait,
 		...(config.startedAt === undefined ? {} : { startedAt: config.startedAt }),
@@ -1167,30 +1279,18 @@ function hostImage(request: Request, path: string): Response {
 }
 
 /**
- * Runs the API's timers from a request until `IDLE_MS` after the last one, then sends what telemetry is queued. A host's
- * usage tick (`touchUsage`) keeps the telemetry export's timer going too, as the metrics export is fed from the ticks.
- * When `sweep` is given (a hosted gateway with no account hosts), it sweeps on `sweepIntervalMs` while requests come.
+ * Runs the telemetry exporter's timer from a request or host usage tick until `IDLE_MS` after the last one, then
+ * flushes what telemetry is queued so it never keeps the Durable Object awake on its own.
  */
 export function whileBusy(
 	api: Pick<ComputeApi, "exporter">,
 	now: () => number,
-	options: {
-		readonly sweep?: () => void;
-		readonly sweepIntervalMs?: number;
-	} = {},
 ): { touch(): void; touchUsage(): void; stop(): void } {
 	let lastRequest = Number.NEGATIVE_INFINITY;
 	let lastUsage = Number.NEGATIVE_INFINITY;
-	let sweeper: ReturnType<typeof setInterval> | undefined;
 	let check: ReturnType<typeof setTimeout> | undefined;
 	const idle = (since: number) => now() - since >= IDLE_MS;
-	const stopSweeper = () => {
-		if (sweeper === undefined) return;
-		clearInterval(sweeper);
-		sweeper = undefined;
-	};
 	const stop = () => {
-		stopSweeper();
 		if (check === undefined) return;
 		clearTimeout(check);
 		check = undefined;
@@ -1198,7 +1298,6 @@ export function whileBusy(
 	};
 	const watch = () => {
 		check = setTimeout(() => {
-			if (idle(lastRequest)) stopSweeper();
 			if (!idle(lastRequest) || !idle(lastUsage)) return watch();
 			stop();
 			api.exporter.flush().catch(() => undefined);
@@ -1211,9 +1310,6 @@ export function whileBusy(
 	return {
 		touch() {
 			lastRequest = now();
-			if (options.sweep !== undefined && sweeper === undefined) {
-				sweeper = setInterval(options.sweep, options.sweepIntervalMs ?? HOST_SWEEP_MS);
-			}
 			running();
 		},
 		touchUsage() {

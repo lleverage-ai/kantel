@@ -435,6 +435,10 @@ func (q *ListFilesQuery) values() url.Values {
 type ListGithubRunnersQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
 	Account *string
+	// Include each pool's queue and runners (`status`).
+	Status *bool
+	// Include each integration's shown jobs (`jobs`).
+	Jobs *bool
 }
 
 func (q *ListGithubRunnersQuery) values() url.Values {
@@ -443,6 +447,8 @@ func (q *ListGithubRunnersQuery) values() url.Values {
 		return v
 	}
 	setQuery(v, "account", q.Account)
+	setQuery(v, "status", q.Status)
+	setQuery(v, "jobs", q.Jobs)
 	return v
 }
 

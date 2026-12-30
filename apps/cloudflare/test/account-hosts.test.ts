@@ -727,6 +727,59 @@ describe("Account hosts on the Worker", () => {
 		await expect.poll(() => slow.calls).toContain("sandbox.stop");
 	});
 
+	it("wakes at least every minute while a host is connected, and only for what is due once none is", async () => {
+		let clock = Date.now();
+		const wakes: number[] = [];
+		const compute = await createStackCompute({
+			authenticator: {
+				authenticate: async () => ({
+					method: "cloudflare_access",
+					actor: { kind: "human", userId: "usr_tom" },
+					organisationId: "org_1",
+				}),
+			},
+			identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users here")) },
+			sql: objectSql(new DatabaseSync(":memory:")),
+			accountHosts: { publicUrl: BASE },
+			now: () => clock,
+			wakeAt: (at) => void wakes.push(at),
+			hostLostAfterMs: 300_000,
+		});
+		closers.push(() => compute.close());
+		const hosts = compute.hosts;
+		if (hosts === undefined) throw new Error("Account hosts are on");
+		const joined = await compute.fetch(
+			new Request(`${BASE}/v1/hosts/join-tokens`, {
+				method: "POST",
+				headers: { authorization: "Bearer person", "content-type": "application/json" },
+				body: "{}",
+			}),
+		);
+		if (joined === undefined) throw new Error("The join token wasn't served");
+		const { token } = (await joined.json()) as { token: string };
+		const registered = await hosts.fetch(
+			new Request(`${BASE}/v1/hosts/register`, { method: "POST", body: JSON.stringify({ token }) }),
+		);
+		if (registered === undefined) throw new Error("Registration wasn't served");
+		const { hostId, credential } = (await registered.json()) as { hostId: string; credential: string };
+		const host = fakeHost();
+		const held = await hosts.connect(credential, host.socket);
+		if (held === undefined) throw new Error("The host's credential was refused");
+		host.attach(held, hostId);
+		await expect.poll(() => wakes).toContain(clock + 60_000);
+		expect(await compute.alarm()).toBeLessThanOrEqual(clock + 60_000);
+
+		held.closed(1006, "gone");
+		const wentAt = clock;
+		await expect.poll(() => wakes).toContain(wentAt + 300_000);
+		// It may be back in a moment, and isn't counted as away yet.
+		expect(await compute.alarm()).toBeLessThanOrEqual(clock + 60_000);
+		clock += 120_000;
+		expect(await compute.alarm()).toBe(wentAt + 300_000);
+		clock = wentAt + 300_000;
+		expect(await compute.alarm()).toBeUndefined();
+	});
+
 	it("refuses a host's snapshot on the stub rather than booting an empty disk in its place", async () => {
 		const stub = revivingStub(createStubBackend(), createMemoryStore().sandboxes);
 		const ref = "host_abc/snap_1";

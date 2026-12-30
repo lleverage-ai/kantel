@@ -29,6 +29,7 @@ import {
 	type EventWrites,
 	eventOutboxOf,
 	type HostSandboxUsageInfo,
+	LOSS_RECOVERY_SANDBOX_STATES,
 	type MemberWritten,
 	matches,
 	type NewestCursor,
@@ -217,9 +218,17 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		pg
 			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (((data::jsonb ->> 'owner')), ((data::jsonb ->> 'name'))) WHERE kind = 'pools'"
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (json_extract(data, '$.owner'), json_extract(data, '$.name')) WHERE kind = 'pools'",
-		// Auth sign-in lookups (`auth.ts`), scoped to their kinds.
+		// Auth sign-in lookups (`auth.ts`) and per-account/per-user listings, scoped to their kinds.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_secret_hash ON compute_api_records (${k(str("secretHash"))}) WHERE kind = 'apiKeys'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'apiKeys'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_personal_tokens_by_secret_hash ON compute_api_records (${k(str("secretHash"))}) WHERE kind = 'personalTokens'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_personal_tokens_by_user ON compute_api_records (${k(`${str("userId")}, seq`)}) WHERE kind = 'personalTokens'`,
+		// Memberships: per-user sign-in / console boot and per-account member lists & teardown.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_members_by_user ON compute_api_records (${k(`${str("userId")}, seq`)}) WHERE kind = 'members'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_members_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'members'`,
+		// Account deletions & host evacuations: duty scans over active rows only.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_deletions_by_stage ON compute_api_records (${k(`${str("stage")}, seq`)}) WHERE kind = 'deletions'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_evacuations_by_state ON compute_api_records (${k(`${str("state")}, seq`)}) WHERE kind = 'evacuations'`,
 		// Disk holders by host (each capacity report) and by object (template/sticky placement).
 		`CREATE INDEX IF NOT EXISTS compute_api_records_disk_holders_by_host ON compute_api_records (${k(`${str("hostId")}, seq`)}) WHERE kind = 'diskHolders'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_disk_holders_by_object ON compute_api_records (${k(`${str("objectId")}, seq`)}) WHERE kind = 'diskHolders'`,
@@ -238,6 +247,11 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 			: [
 					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_host_usage ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), id, json_extract(data, '$.oomKills')) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN (${PLACED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`,
 				]),
+		// Sparse partial index for `markLostHosts` recovery (`listSandboxesForLossRecovery`): zero rows in steady state
+		// so recovering interrupted recreates or losses never scans every undeleted sandbox.
+		pg
+			? `CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_loss_recovery ON compute_api_records (seq) WHERE kind = 'sandboxes' AND ${str("state")} IN (${LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")}) AND ((compute_api_jsonb(data) -> 'recreating') IS NOT NULL OR (compute_api_jsonb(data) -> 'losing') IS NOT NULL OR (compute_api_jsonb(data) -> 'lostEvent') IS NOT NULL)`
+			: `CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_loss_recovery ON compute_api_records (kind, seq) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN (${LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")}) AND (json_extract(data, '$.recreating') IS NOT NULL OR json_extract(data, '$.losing') IS NOT NULL OR json_extract(data, '$.lostEvent') IS NOT NULL)`,
 		// Sparse covering index of undeleted microVMs lacking `capabilities.ports`: zero rows in steady state so cold-start `grantPorts` reads nothing.
 		pg
 			? "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_missing_ports ON compute_api_records (id) WHERE kind = 'sandboxes' AND (compute_api_jsonb(data) ->> 'type') = 'microvm' AND (compute_api_jsonb(data) ->> 'state') <> 'deleted' AND COALESCE((compute_api_jsonb(data) -> 'capabilities' ->> 'ports')::boolean, false) = false"
@@ -279,6 +293,7 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Usage claims, idempotency expiry & GitHub runners.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (${k(num("keepUntil"))}) WHERE kind = 'usageClaims'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_idempotency_created_at ON compute_api_records (${k(num("createdAt"))}) WHERE kind = 'idempotency'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_github_runners_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'githubRunners'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, seq`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (${k(`${str("integrationId")}, ${num("queuedAt")} DESC, ${num("jobId")} DESC`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, ${num("updatedAt")}`)}) WHERE kind = 'githubRunnerJobs' AND ${str("state")} IN ('completed', 'ignored')`,
@@ -1350,6 +1365,18 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'sandboxes'
 				AND json_extract(data, '$.accountId') = ?
 				AND json_extract(data, '$.state') IN (${activeStateList})`;
+	const lossRecoveryStateList = LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const listSandboxesForLossRecoverySql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (compute_api_jsonb(data) ->> 'state') IN (${lossRecoveryStateList})
+				AND ((compute_api_jsonb(data) -> 'recreating') IS NOT NULL OR (compute_api_jsonb(data) -> 'losing') IS NOT NULL OR (compute_api_jsonb(data) -> 'lostEvent') IS NOT NULL)
+			ORDER BY seq`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.state') IN (${lossRecoveryStateList})
+				AND (json_extract(data, '$.recreating') IS NOT NULL OR json_extract(data, '$.losing') IS NOT NULL OR json_extract(data, '$.lostEvent') IS NOT NULL)
+			ORDER BY seq`;
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const listMicrovmsMissingPortsSql = postgres
 		? `SELECT id FROM compute_api_records
@@ -2032,6 +2059,10 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		async listMicrovmsMissingPorts() {
 			const rows = await driver.query(listMicrovmsMissingPortsSql);
 			return rows.map((row) => String(row.id));
+		},
+		async listSandboxesForLossRecovery() {
+			const rows = await driver.query(listSandboxesForLossRecoverySql);
+			return rows.map((row) => JSON.parse(String(row.data)) as StoredSandbox);
 		},
 		async pruneIdempotency(before, limit) {
 			const batch = Math.max(1, limit);

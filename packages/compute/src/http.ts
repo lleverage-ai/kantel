@@ -20,6 +20,7 @@ import {
 } from "@kantel/api";
 import { isKantelError } from "@kantel/contracts";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
+import { createDutyTimer, type DutySchedule, type DutyTimer } from "./due.ts";
 import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
@@ -45,7 +46,7 @@ const GITHUB_WEBHOOK = /^\/github-runners\/(ghr_[a-z0-9]+)\/webhook$/;
 const FILE_URL_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "PUT"]);
 
 /** What `createComputeApi` makes for the service itself, so no caller gives it. */
-type MadeForService = "dispatcher" | "exporter" | "secrets" | "sealer" | "apiBasePath";
+type MadeForService = "dispatcher" | "exporter" | "secrets" | "sealer" | "apiBasePath" | "wakeAt";
 
 /** The service's own options, all but those made here, and what the HTTP API needs besides. */
 export interface ComputeApiOptions extends Omit<ComputeServiceOptions, MadeForService | "store" | "outbound" | "now"> {
@@ -64,6 +65,14 @@ export interface ComputeApiOptions extends Omit<ComputeServiceOptions, MadeForSe
 	readonly now?: () => number;
 	/** The prefix before every route. Default `/v1`. */
 	readonly basePath?: string;
+	/**
+	 * How duties (sweeps, webhooks, deletions, GitHub runners, lost hosts) are scheduled (`DutySchedule`):
+	 * - `{ mode: "manual" }` (default, for tests): nothing runs on a timer.
+	 * - `{ mode: "alarm", wakeAt }`: an external alarm (such as a Durable Object's) wakes to run `service.runDuties()`.
+	 * - `{ mode: "timer", reconcileMs? }`: one in-process timer wakes when the soonest duty is due, plus an optional slow
+	 *   check for work left by another gateway replica.
+	 */
+	readonly duties?: DutySchedule;
 	/**
 	 * `KANTEL_SECRETS_KEY`: 32 bytes, base64, sealing environments' protected values and secret files. Absent, a memory
 	 * store makes one for the process and a persistent store refuses them. Not a key: `createComputeApi` throws.
@@ -136,14 +145,27 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		);
 	}
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
+	let service: ComputeService | undefined;
+	const duties = options.duties ?? { mode: "manual" };
+	let dutyTimer: DutyTimer | undefined;
+	let wakeAt: ((at: number) => Promise<void> | void) | undefined;
+	if (duties.mode === "alarm") {
+		wakeAt = duties.wakeAt;
+	} else if (duties.mode === "timer") {
+		dutyTimer = createDutyTimer({
+			run: () => (service === undefined ? Promise.resolve(undefined) : service.runDuties()),
+			now,
+			...(duties.reconcileMs === undefined ? {} : { reconcileMs: duties.reconcileMs }),
+		});
+		wakeAt = (at) => dutyTimer?.wakeAt(at);
+	}
 	const dispatcher = createWebhookDispatcher({
 		store,
 		secrets,
 		now,
 		outbound,
-		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
+		...(wakeAt === undefined ? {} : { wakeAt }),
 	});
-	let service: ComputeService | undefined;
 	const exporter = createTelemetryExporter({
 		store,
 		secrets,
@@ -161,9 +183,11 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		secrets,
 		now,
 		apiBasePath: basePath,
+		...(wakeAt === undefined ? {} : { wakeAt }),
 		...(sealer === undefined ? {} : { sealer }),
 	});
 	service = created;
+	dutyTimer?.start();
 	const publicIds = new Set<string>(Object.keys(publicComputeRoutes));
 	const signedInRoutes = Object.fromEntries(
 		Object.entries(computeRoutes).filter(([id]) => !publicIds.has(id)),
@@ -244,6 +268,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		store,
 		service: created,
 		async close() {
+			dutyTimer?.stop();
 			dispatcher.stop();
 			exporter.stop();
 			await created.close();

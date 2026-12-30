@@ -1989,3 +1989,104 @@ describe("an account's usage", () => {
 		});
 	}
 });
+
+describe("sampleUsage scoping", () => {
+	it("reads zero sandboxes when no account is taking metrics, while still settling closed 5-minute means", async () => {
+		let clock = ROLLUP_MS * 1000;
+		const store = createMemoryStore();
+		const { backend } = hostless(() => clock);
+		let sandboxLists = 0;
+		let sandboxGets = 0;
+		const watched: ComputeStore = {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				list: (where, anyOf) => {
+					sandboxLists++;
+					return store.sandboxes.list(where, anyOf);
+				},
+				get: (id) => {
+					sandboxGets++;
+					return store.sandboxes.get(id);
+				},
+			},
+		};
+		const { api, tom } = setup(backend, () => clock, watched);
+		const box = await tom.createSandbox({ wait: true });
+		await api.service.recordUsage(
+			STUB_HOST_ID,
+			tick(clock, [{ id: box.id, kind: "microvm", cpu: 0.5, memUsedBytes: 256 * MIB, memLimitBytes: 0 }]),
+		);
+
+		sandboxLists = 0;
+		sandboxGets = 0;
+		// Ordinary tick before the 5-minute rollup closes: zero sandbox reads at all.
+		clock += USAGE_INTERVAL_MS;
+		expect(await api.service.sampleUsage(new Set())).toEqual([]);
+		expect(sandboxLists).toBe(0);
+		expect(sandboxGets).toBe(0);
+
+		// Advance past the 5-minute span + grace so settle closes the partial mean (still zero sandbox list scans).
+		clock += ROLLUP_MS + 15_000;
+		const samples = await api.service.sampleUsage(new Set());
+		expect(samples).toEqual([]);
+		expect(sandboxLists).toBe(0);
+		// Settling still ran and persisted the closed 5-minute mean.
+		const stored = await store.sandboxSamples.get(box.id);
+		expect(stored?.samples).toHaveLength(1);
+		expect(stored?.samples[0]).toMatchObject({ at: ROLLUP_MS * 1000 });
+	});
+
+	it("reads only the requested accounts' running sandboxes and skips other accounts' series", async () => {
+		let clock = ROLLUP_MS * 1000;
+		const store = createMemoryStore();
+		const { backend } = hostless(() => clock);
+		const listArgs: [unknown, unknown][] = [];
+		const getIds: string[] = [];
+		const watched: ComputeStore = {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				list: (where, anyOf) => {
+					listArgs.push([where, anyOf]);
+					return store.sandboxes.list(where, anyOf);
+				},
+				get: (id) => {
+					getIds.push(id);
+					return store.sandboxes.get(id);
+				},
+			},
+		};
+		const { api, tom, root } = setup(backend, () => clock, watched);
+		const tomBox = await tom.createSandbox({ wait: true });
+		const rootBox = await root.createSandbox({ wait: true });
+		await api.service.recordUsage(
+			STUB_HOST_ID,
+			tick(clock, [
+				{ id: tomBox.id, kind: "microvm", cpu: 0.2, memUsedBytes: 100 * MIB, memLimitBytes: 0 },
+				{ id: rootBox.id, kind: "microvm", cpu: 0.8, memUsedBytes: 200 * MIB, memLimitBytes: 0 },
+			]),
+		);
+
+		listArgs.length = 0;
+		getIds.length = 0;
+		const first = await api.service.sampleUsage(new Set([tomBox.accountId]));
+		expect(first.map((sample) => sample.sandboxId)).toEqual([tomBox.id]);
+		// Only tom's account was queried (never a global scan).
+		expect(listArgs).toEqual([[{ state: "running" }, { accountId: [tomBox.accountId] }]]);
+
+		// On a subsequent tick, root's sandbox account is cached so store.sandboxes.get is not called for it.
+		clock += USAGE_INTERVAL_MS;
+		await api.service.recordUsage(
+			STUB_HOST_ID,
+			tick(clock, [
+				{ id: tomBox.id, kind: "microvm", cpu: 0.3, memUsedBytes: 120 * MIB, memLimitBytes: 0 },
+				{ id: rootBox.id, kind: "microvm", cpu: 0.9, memUsedBytes: 220 * MIB, memLimitBytes: 0 },
+			]),
+		);
+		getIds.length = 0;
+		const second = await api.service.sampleUsage(new Set([tomBox.accountId]));
+		expect(second.map((sample) => sample.sandboxId)).toEqual([tomBox.id]);
+		expect(getIds).not.toContain(rootBox.id);
+	});
+});

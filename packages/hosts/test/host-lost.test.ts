@@ -906,6 +906,172 @@ describe("a control plane that has just started", () => {
 		await pass(31_000);
 		expect((await root.getSandbox(sandbox.id)).state).toBe("lost");
 	});
+
+	it("counts a host lost from when it was last seen, whatever restarts since, and stops waking once it is marked", async () => {
+		let clock = Date.UTC(2026, 0, 1, 12, 0, 0);
+		const hostStore = createMemoryHostStore();
+		const computeStore = (await import("@kantel/compute")).createMemoryStore();
+		const wakes: number[] = [];
+
+		const boot = () => {
+			const service = createHostsService({
+				reconnectWaitMs: 0,
+				store: hostStore,
+				publicUrl: "https://kantel.test",
+				log: () => undefined,
+				clock: { now: () => clock },
+			});
+			const backend = createHostBackend({
+				hosts: service,
+				publicUrl: "https://kantel.test",
+				tickets: createTunnelTickets(createMemoryRelayStore()),
+			});
+			const api = createComputeApi({
+				store: computeStore,
+				backend,
+				authenticatePerson: async (request) =>
+					request.headers.get("authorization") === "Bearer root" ? ROOT : undefined,
+				fetch: async () => new Response(null, { status: 204 }),
+				publicUrl: "https://kantel.test",
+				now: () => clock,
+				hostLostAfterMs: 60_000,
+				duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) },
+			});
+			service.useJoinTokens(joinTokenSpender(api.store));
+			service.useCompute({
+				secrets: async () => undefined,
+				recordEgress: async () => undefined,
+				reportExit: (...report) => api.service.reportExit(...report),
+				hostConnection: (...report) => api.service.reportHostConnection(...report),
+				sandboxLost: (...report) => api.service.reportSandboxLost(...report),
+			});
+			closers.push(
+				() => service.close(),
+				() => api.close(),
+			);
+			const root = createKantelClient({
+				baseUrl: "https://kantel.test/v1",
+				token: "root",
+				fetch: (input, init) =>
+					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+			return { api, service, root };
+		};
+
+		const first = boot();
+		const token = await first.root.createHostJoinToken({ name: "evict-box" });
+		const { hostId } = await first.service.register({ token: token.token });
+		const host = new FakeHost(first.service, hostId, FEATURES);
+		host.connect();
+		await vi.waitFor(() => expect(first.service.hub.connected(hostId)).toBe(true));
+		const sandbox = await first.root.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+
+		// It goes: a wake is armed for when it would count as lost.
+		const disconnectAt = clock;
+		host.connection.closed(1006, "gone");
+		await vi.waitFor(() => expect(wakes).toContain(disconnectAt + 60_000));
+		await first.service.close();
+		await first.api.close();
+
+		// The control plane restarts 40 s later. It may have been the one away, so the host has a while to come back to it.
+		clock = disconnectAt + 40_000;
+		const second = boot();
+		expect(await second.api.service.runDuties()).toBe(disconnectAt + 100_000);
+		clock = disconnectAt + 60_000;
+		await second.api.service.runDuties();
+		expect((await second.root.getSandbox(sandbox.id)).state).toBe("running");
+		await second.service.close();
+		await second.api.close();
+
+		// Restarting again doesn't start that wait again: it runs from when the host was first found past its deadline.
+		clock = disconnectAt + 90_000;
+		const third = boot();
+		expect(await third.api.service.runDuties()).toBe(disconnectAt + 120_000);
+		expect((await third.root.getSandbox(sandbox.id)).state).toBe("running");
+
+		clock = disconnectAt + 120_000;
+		const nextAfter = await third.api.service.runDuties();
+		await third.api.service.idle();
+		expect((await third.root.getSandbox(sandbox.id)).state).toBe("lost");
+		expect((await computeStore.hosts.get(hostId))?.lostMarkedAt).toBe(clock);
+		expect(nextAfter).toBeUndefined();
+	});
+
+	it("gives hosts the whole wait to come back after the control plane itself was down for long", async () => {
+		let clock = Date.UTC(2026, 0, 1, 12, 0, 0);
+		const hostStore = createMemoryHostStore();
+		const computeStore = (await import("@kantel/compute")).createMemoryStore();
+
+		const boot = () => {
+			const service = createHostsService({
+				reconnectWaitMs: 0,
+				store: hostStore,
+				publicUrl: "https://kantel.test",
+				log: () => undefined,
+				clock: { now: () => clock },
+			});
+			const backend = createHostBackend({
+				hosts: service,
+				publicUrl: "https://kantel.test",
+				tickets: createTunnelTickets(createMemoryRelayStore()),
+			});
+			const api = createComputeApi({
+				store: computeStore,
+				backend,
+				authenticatePerson: async (request) =>
+					request.headers.get("authorization") === "Bearer root" ? ROOT : undefined,
+				fetch: async () => new Response(null, { status: 204 }),
+				publicUrl: "https://kantel.test",
+				now: () => clock,
+				hostLostAfterMs: 60_000,
+			});
+			service.useJoinTokens(joinTokenSpender(api.store));
+			service.useCompute({
+				secrets: async () => undefined,
+				recordEgress: async () => undefined,
+				reportExit: (...report) => api.service.reportExit(...report),
+				hostConnection: (...report) => api.service.reportHostConnection(...report),
+				sandboxLost: (...report) => api.service.reportSandboxLost(...report),
+			});
+			closers.push(
+				() => service.close(),
+				() => api.close(),
+			);
+			const root = createKantelClient({
+				baseUrl: "https://kantel.test/v1",
+				token: "root",
+				fetch: (input, init) =>
+					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+			return { api, service, root };
+		};
+
+		const first = boot();
+		const token = await first.root.createHostJoinToken({ name: "rolling-box" });
+		const { hostId } = await first.service.register({ token: token.token });
+		const host = new FakeHost(first.service, hostId, FEATURES);
+		host.connect();
+		await vi.waitFor(() => expect(first.service.hub.connected(hostId)).toBe(true));
+		const sandbox = await first.root.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+
+		// The control plane stops with the host connected, and is back an hour later.
+		await first.service.close();
+		await first.api.close();
+		clock += 3_600_000;
+		const restartAt = clock;
+		const second = boot();
+		expect(await second.api.service.runDuties()).toBe(restartAt + 60_000);
+		expect((await second.root.getSandbox(sandbox.id)).state).toBe("running");
+
+		clock = restartAt + 59_000;
+		expect(await second.api.service.runDuties()).toBe(restartAt + 60_000);
+		expect((await second.root.getSandbox(sandbox.id)).state).toBe("running");
+
+		clock = restartAt + 60_000;
+		expect(await second.api.service.runDuties()).toBeUndefined();
+		await second.api.service.idle();
+		expect((await second.root.getSandbox(sandbox.id)).state).toBe("lost");
+	});
 });
 
 describe("KANTEL_HOST_LOST_AFTER_MINUTES", () => {

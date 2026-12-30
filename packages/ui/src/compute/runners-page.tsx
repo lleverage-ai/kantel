@@ -68,7 +68,11 @@ interface Read {
 function useRunners(source: RunnersSource, accountId: string, live: boolean) {
 	const { state, reload, pending } = useLoad(async (): Promise<Read> => {
 		const connections = await source.list(accountId);
-		const jobs = await Promise.all(connections.map(async ({ id }) => [id, await source.jobs(id)] as const));
+		const jobs = await Promise.all(
+			connections.map(
+				async (connection) => [connection.id, connection.jobs ?? (await source.jobs(connection.id))] as const,
+			),
+		);
 		return { connections, jobs: new Map(jobs) };
 	}, [source, accountId]);
 	const last = useRef<Read>(undefined);

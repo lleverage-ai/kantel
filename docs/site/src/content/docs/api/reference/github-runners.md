@@ -24,6 +24,8 @@ Experimental: a deployment serves these only with `KANTEL_GITHUB_RUNNERS=experim
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
+| `status` | boolean | no | Include each pool's queue and runners (`status`). |
+| `jobs` | boolean | no | Include each integration's shown jobs (`jobs`). |
 
 **Answers**
 

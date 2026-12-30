@@ -153,4 +153,133 @@ describe("heartbeat persistence", () => {
 		await expect.poll(async () => (await store.getHost(registered.hostId))?.lastSeenAt).toBe(clock);
 		expect(hostUpdates).toBe(1);
 	});
+
+	it("on multi-replica ignores noise in load1, disk, and small memory/disk moves until 60 s, but writes material changes at once", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+
+		let hostUpdates = 0;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql) && sql.includes("compute_hosts")) hostUpdates++;
+				return database.driver.query<Row>(sql, params);
+			},
+			async batch(stmts) {
+				for (const stmt of stmts) {
+					if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(stmt.sql) && stmt.sql.includes("compute_hosts")) hostUpdates++;
+				}
+				return database.driver.batch(stmts);
+			},
+		};
+
+		const store = createSqlHostStore(driver);
+		const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+		let clock = NOW;
+		const service = createHostsService({
+			store,
+			clock: { now: () => clock },
+			publicUrl: "https://kantel.test",
+			log: () => undefined,
+			// Any cluster object enables multi-replica mode.
+			cluster: {
+				id: "rep_1",
+				route: (local: unknown) => local,
+				claim: async () => undefined,
+				release: () => undefined,
+				shareUsage: () => undefined,
+				onRemoteChange: () => () => undefined,
+			} as unknown as Parameters<typeof createHostsService>[0]["cluster"],
+		});
+		cleanups.push(async () => service.close());
+
+		const join = await service.createJoinToken({ name: "h-multi", labels: {} });
+		const hostFacts = facts();
+		const registered = await service.register({ token: join.token, name: "h-multi", facts: hostFacts });
+		const conn = service.hub.accept(registered.hostId, {
+			sendText: () => undefined,
+			sendBinary: () => undefined,
+			close: () => undefined,
+		});
+		const makeCap = (overrides: {
+			freeMemoryMiB?: number;
+			committableMiB?: number;
+			freeDiskGiB?: number;
+			running?: number;
+			memState?: "ok" | "tight" | "critical";
+		}) => ({
+			freeMemoryMiB: overrides.freeMemoryMiB ?? 12_000,
+			freeDiskGiB: overrides.freeDiskGiB ?? 150,
+			load1: (clock % 10) / 10,
+			running: overrides.running ?? 0,
+			stopped: 0,
+			memory: {
+				mode: "reserved" as const,
+				state: overrides.memState ?? ("ok" as const),
+				totalMiB: 16_000,
+				reserveMiB: 1_000,
+				capacityMiB: 15_000,
+				reservedMiB: 0,
+				committedMiB: 0,
+				guestUsedMiB: clock % 1_000,
+				residentMiB: clock % 900,
+				availableMiB: 14_000,
+				swapUsedMiB: 0,
+				pressureSome: 0,
+				pressureFull: 0,
+				maxRatio: 1,
+				measuredAt: clock,
+				admission: {
+					state: overrides.memState ?? ("ok" as const),
+					committableMiB: overrides.committableMiB ?? 12_000,
+					availableFloorMiB: 1_000,
+				},
+			},
+			disk: {
+				totalGiB: 200,
+				availableGiB: overrides.freeDiskGiB ?? 150,
+				measuredAt: clock,
+			},
+		});
+		conn.receive(
+			JSON.stringify({
+				type: "hello",
+				hello: {
+					hostId: registered.hostId,
+					credential: registered.credential,
+					facts: hostFacts,
+					capacity: makeCap({}),
+					sandboxes: [],
+				},
+			}),
+		);
+		await expect.poll(() => service.hub.connected(registered.hostId)).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		const beat = async (overrides: Parameters<typeof makeCap>[0]) => {
+			clock += 15_000;
+			hostUpdates = 0;
+			conn.receive(JSON.stringify({ type: "heartbeat", heartbeat: { capacity: makeCap(overrides) } }));
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		};
+
+		// Small moves (< 512 MiB memory, < 10 GiB disk) + fresh measuredAt + load1 jitter: zero DB writes.
+		await beat({ freeMemoryMiB: 11_800, committableMiB: 11_750, freeDiskGiB: 146 });
+		expect(hostUpdates).toBe(0);
+		await beat({ freeMemoryMiB: 11_600, committableMiB: 11_550, freeDiskGiB: 143 });
+		expect(hostUpdates).toBe(0);
+
+		// A material memory drop (>= 512 MiB vs persisted 12_000) writes immediately.
+		await beat({ freeMemoryMiB: 11_200, committableMiB: 11_200, freeDiskGiB: 143 });
+		expect(hostUpdates).toBe(1);
+
+		// A sandbox count change writes immediately even within 15 s.
+		await beat({ freeMemoryMiB: 11_150, committableMiB: 11_150, freeDiskGiB: 143, running: 1 });
+		expect(hostUpdates).toBe(1);
+
+		// A memory admission state transition writes immediately.
+		await beat({ freeMemoryMiB: 11_100, committableMiB: 11_100, freeDiskGiB: 143, running: 1, memState: "tight" });
+		expect(hostUpdates).toBe(1);
+	});
 });

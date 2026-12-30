@@ -340,7 +340,9 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	function wakeAt(at: number): void {
 		if (!started || at === NEVER) return;
 		if (options.wakeAt !== undefined) {
-			Promise.resolve(options.wakeAt(at)).catch(() => undefined);
+			Promise.resolve()
+				.then(() => options.wakeAt?.(at))
+				.catch((error: unknown) => console.error("kantel: could not schedule webhook wake", error));
 			return;
 		}
 		if (at >= timerAt) return;
