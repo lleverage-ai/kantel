@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -44,8 +43,14 @@ type session struct {
 	ws      *websocket.Conn
 	writeMu sync.Mutex
 	mu      sync.Mutex
-	streams map[uint32]net.Conn
-	cancel  context.CancelFunc
+	// streams are the open port and file streams (streams.go), and queued what waits in all their queues.
+	streams map[uint32]*stream
+	// live are those and the ones Kantel has closed that are still being written out.
+	live   map[*stream]struct{}
+	queued int
+	// space is signalled as a stream takes some of what waits, for the reader waiting on a full queue.
+	space  chan struct{}
+	cancel context.CancelFunc
 	// calls are the host's own calls to Kantel on this connection.
 	calls *caller
 }
@@ -274,7 +279,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		return false, err
 	}
 	ws.SetReadLimit(64 << 20)
-	s := &session{host: h, ws: ws, streams: map[uint32]net.Conn{}, cancel: cancel}
+	s := &session{host: h, ws: ws, streams: map[uint32]*stream{}, cancel: cancel}
 	s.calls = newCaller(s.send)
 	defer func() {
 		h.mu.Lock()
@@ -286,11 +291,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		// Calls waiting on this connection fail now rather than at their timeout.
 		s.calls.close()
 		ws.Close(websocket.StatusGoingAway, "host stopping")
-		s.mu.Lock()
-		for _, c := range s.streams {
-			c.Close()
-		}
-		s.mu.Unlock()
+		s.endStreams()
 	}()
 	facts := h.Facts()
 	hello := proto.Message{Type: "hello", Hello: &proto.Hello{HostID: h.cfg.HostID, Facts: facts, Sandboxes: h.List(), Capacity: h.Capacity(), Run: h.operations.run()}}
@@ -400,12 +401,9 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 	case "stream.close":
 		s.closeStream(m.Stream)
 	case "stream.ack":
-		// Kantel's reader of a file read stream has taken this much: its window moves on.
-		s.mu.Lock()
-		conn := s.streams[m.Stream]
-		s.mu.Unlock()
-		if fc, ok := conn.(*fileConn); ok {
-			fc.ack(m.Acked)
+		// Kantel's reader of a stream has taken this much: its window moves on.
+		if st := s.stream(m.Stream); st != nil {
+			st.ack(m.Acked)
 		}
 	}
 }
@@ -526,33 +524,34 @@ func (s *session) openPort(ctx context.Context, raw json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	if old, ok := s.streams[p.Stream]; ok {
-		old.Close()
-	}
-	s.streams[p.Stream] = conn
-	s.mu.Unlock()
+	st := s.addStream(p.Stream, conn)
 	go func() {
 		buf := make([]byte, 32*1024)
+		var sent int64
 		for {
 			n, err := conn.Read(buf)
+			// Closed by Kantel, and only written out now: nothing more goes back on it.
+			if s.stream(p.Stream) != st {
+				if err != nil {
+					break
+				}
+				continue
+			}
 			if n > 0 {
+				// Waited for with the bytes in hand, so the port's end isn't held back once all of it is sent.
+				if p.Acks && !st.roomFor(sent) {
+					break
+				}
 				if s.sendBinary(ctx, p.Stream, buf[:n]) != nil {
 					break
 				}
+				sent += int64(n)
 			}
 			if err != nil {
 				break
 			}
 		}
-		s.mu.Lock()
-		current := s.streams[p.Stream] == conn
-		if current {
-			delete(s.streams, p.Stream)
-		}
-		s.mu.Unlock()
-		conn.Close()
-		if current {
+		if s.endStream(st) {
 			_ = s.send(ctx, proto.Message{Type: "stream.close", Stream: p.Stream, Reason: "closed by the sandbox"})
 		}
 	}()
@@ -563,35 +562,5 @@ func (s *session) binary(frame []byte) {
 	if len(frame) < 4 {
 		return
 	}
-	id := binary.BigEndian.Uint32(frame)
-	s.mu.Lock()
-	conn := s.streams[id]
-	s.mu.Unlock()
-	if conn == nil {
-		return
-	}
-	if len(frame) == 4 {
-		if c, ok := conn.(interface{ CloseWrite() error }); ok {
-			_ = c.CloseWrite()
-		}
-		return
-	}
-	if _, err := conn.Write(frame[4:]); err != nil {
-		// A file write whose tier gave up on its input still owns its stream: its transfer reports how it went.
-		var input *errFileInput
-		if errors.As(err, &input) {
-			return
-		}
-		s.closeStream(id)
-	}
-}
-
-func (s *session) closeStream(id uint32) {
-	s.mu.Lock()
-	conn := s.streams[id]
-	delete(s.streams, id)
-	s.mu.Unlock()
-	if conn != nil {
-		conn.Close()
-	}
+	s.queueFrame(binary.BigEndian.Uint32(frame), frame[4:])
 }

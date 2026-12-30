@@ -5,6 +5,7 @@
  * the gateway runs on Bun, whose `node:http` can't be handed a stream that isn't a socket.
  */
 import type { PortSink, PortStream } from "./hub.ts";
+import { FILE_STREAM_ACK_BYTES } from "./protocol.ts";
 
 export interface PortHttpOptions {
 	/** The Host the server sees: the public name it was reached at, so a dev server's host check can pass. */
@@ -270,6 +271,15 @@ export function proxyHttp(
 		let feed: ((bytes: Uint8Array) => void) | undefined;
 		let settled = false;
 		let ended = false;
+		/** What the port has sent, and how much of it the host was told is taken. */
+		let arrived = 0;
+		let acked = 0;
+		/** Tells the host all that arrived is taken, once whoever reads the answer has room for more. */
+		const ack = () => {
+			if (arrived - acked < FILE_STREAM_ACK_BYTES || (controller?.desiredSize ?? 1) <= 0) return;
+			acked = arrived;
+			stream?.ack?.(arrived);
+		};
 		/** Aborted when the proxy fails: the request's body stops being read, and the request is never sent. */
 		const given = new AbortController();
 		/** Whether the body has a length or chunks, so the stream ending first means it was cut short. */
@@ -331,15 +341,20 @@ export function proxyHttp(
 				resolve(new Response(null, { status: parsed.status, statusText: parsed.statusText, headers }));
 				return;
 			}
-			const body = new ReadableStream<Uint8Array>({
-				start(c) {
-					controller = c;
+			const body = new ReadableStream<Uint8Array>(
+				{
+					start(c) {
+						controller = c;
+					},
+					// Whoever reads it is behind by less than an ack's worth again.
+					pull: ack,
+					cancel() {
+						ended = true;
+						stream?.close();
+					},
 				},
-				cancel() {
-					ended = true;
-					stream?.close();
-				},
-			});
+				{ highWaterMark: FILE_STREAM_ACK_BYTES, size: (chunk) => chunk?.byteLength ?? 0 },
+			);
 			const emit = (bytes: Uint8Array) => {
 				if (ended || bytes.length === 0) return;
 				if (options.take === undefined) return controller?.enqueue(bytes);
@@ -366,8 +381,14 @@ export function proxyHttp(
 		};
 
 		const sink: PortSink = {
+			acks: true,
 			data(bytes) {
-				if (feed !== undefined) return feed(bytes);
+				arrived += bytes.length;
+				if (feed !== undefined) {
+					feed(bytes);
+					ack();
+					return;
+				}
 				buffer = concat(buffer, bytes);
 				for (;;) {
 					const end = indexOfCrlfCrlf(buffer);

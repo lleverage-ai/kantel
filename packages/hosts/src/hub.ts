@@ -129,6 +129,12 @@ export interface PortSink {
 	data(bytes: Uint8Array): void;
 	/** The sandbox's side ended. */
 	end(reason: string): void;
+	/**
+	 * Whoever takes the bytes says how much it has taken (`PortStream.ack`), so the host stays within
+	 * `FILE_STREAM_WINDOW_BYTES` of that rather than sending all the port has: for a reader that may be slower than the
+	 * port, whose bytes would otherwise pile up here. A host from before it could sends as fast as it can.
+	 */
+	readonly acks?: boolean;
 }
 
 /** The other end: bytes written go to the sandbox's port. */
@@ -137,6 +143,8 @@ export interface PortStream {
 	write(bytes: Uint8Array): void;
 	/** Closes the stream both ways. */
 	close(): void;
+	/** With the sink's `acks`: its reader has taken `taken` bytes of the port's in all. Absent where it can't be told. */
+	ack?(taken: number): void;
 }
 
 /** `sandbox.files.open`'s params but the stream, which the hub picks. */
@@ -1149,12 +1157,20 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			const connection = current(hostId);
 			const stream = register(connection, sink);
 			try {
-				await this.call(hostId, HostMethods.portOpen, { sandboxId, port, stream }, { timeoutMs });
+				const params = { sandboxId, port, stream, ...(sink.acks === true ? { acks: true } : {}) };
+				await this.call(hostId, HostMethods.portOpen, params, { timeoutMs });
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;
 			}
-			return portStream(connection, stream);
+			return {
+				...portStream(connection, stream),
+				ack(bytes) {
+					if (sink.acks === true && connection.streams.has(stream)) {
+						send(connection, { type: "stream.ack", stream, acked: bytes });
+					}
+				},
+			};
 		},
 		async openFile(hostId, params, sink, timeoutMs = OPEN_TIMEOUT_MS) {
 			const connection = current(hostId);
