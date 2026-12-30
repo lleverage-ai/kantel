@@ -11,7 +11,7 @@
  * - **A look** is one `commandResult` while the output is small (both streams, and the end, in one call), and past
  *   `SMALL_OUTPUT` a `commandOutput` of each stream from the follower's own offset, so output already sent isn't read again.
  * - **What it costs:** at most `FOLLOWS_PER_SANDBOX` and `FOLLOWS_PER_CALLER` held here at once, and none past its
- *   client's disconnect, its `waitMs`, or this gateway's close.
+ *   client's disconnect, its `waitMs`, or this gateway's close, whatever its host has yet to answer (`Lifetime`).
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
@@ -31,6 +31,8 @@ const LOOK_AGAIN_MS = 1_000;
 const LOOK_MS = 500;
 /** While none comes: a quarter of the time since the last, up to this. */
 const LOOK_MAX_MS = 2_000;
+/** The least a call allows its host to answer in, when its `waitMs` is less: one that waits for nothing still looks once. */
+const LOOK_WITHIN_MS = 5_000;
 /** How often a held call reads its caller's access and the command's record again. */
 const RECHECK_MS = 5_000;
 /** The most output, in bytes, a look reads whole rather than by range. */
@@ -71,6 +73,7 @@ export interface CommandFollowsOptions {
 	readonly fetched: (
 		command: StoredCommand,
 		progress: (progress: CommandProgress) => boolean,
+		signal: AbortSignal,
 	) => Promise<StoredCommand>;
 	/** A part of a stream as a command's record holds it. */
 	readonly recorded: (command: StoredCommand, stream: Stream, range: FileRange) => CommandOutputPart;
@@ -118,13 +121,21 @@ interface Watch {
 	/** The shared wait for its end, and when it may next be asked. */
 	ending: boolean;
 	endAgainAt: number;
-	/** Its backend said it ended. */
+	/** Its backend said it ended, or that it no longer knows it. */
 	ended: boolean;
 	/** How many times its record was said to have changed (`wake`): a follower that saw fewer reads it again. */
 	changes: number;
 }
 
 type Parts = { [stream in Stream]?: CommandOutputPart };
+
+/** How long a held call may last: `signal` is aborted once it is over, which ends its reads of the host too. */
+interface Lifetime {
+	readonly signal: AbortSignal;
+	/** `work`'s answer, or `otherwise` if the call is over first. */
+	within<T>(work: Promise<T>, otherwise: T): Promise<T>;
+	end(): void;
+}
 
 /** Whether text stands for its stream's own bytes: U+FFFD may be bytes that weren't UTF-8, so offsets in it wouldn't be theirs. */
 const exact = (output: { readonly stdout: string; readonly stderr: string; readonly truncated?: boolean }): boolean =>
@@ -177,6 +188,28 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		return watch;
 	}
 
+	/** Over at the client's going, the gateway's close, or `waitMs` (at least `LOOK_WITHIN_MS`, for its first look). */
+	function lifetimeOf(request: FollowRequest): Lifetime {
+		const over = new AbortController();
+		const stop = () => over.abort();
+		const timer = setTimeout(stop, Math.max(request.waitMs, LOOK_WITHIN_MS));
+		const ended = new Promise<void>((resolve) =>
+			over.signal.addEventListener("abort", () => resolve(), { once: true }),
+		);
+		for (const signal of [request.signal, closed]) {
+			if (signal.aborted) stop();
+			signal.addEventListener("abort", stop, { once: true });
+		}
+		return {
+			signal: over.signal,
+			within: (work, otherwise) => Promise.race([work, ended.then(() => otherwise)]),
+			end() {
+				clearTimeout(timer);
+				for (const signal of [request.signal, closed]) signal.removeEventListener("abort", stop);
+			},
+		};
+	}
+
 	/** When the command is next looked at for a follower with these offsets. */
 	function nextLook(watch: Watch, offsets: FollowOffsets): number {
 		// More was seen than this follower has: read at once.
@@ -215,17 +248,15 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	});
 
 	/** Each stream asked for, by range from its offset; a stream that can't be read now is left out, one never kept throws. */
-	async function byRange(command: StoredCommand, offsets: FollowOffsets): Promise<Parts> {
+	async function byRange(command: StoredCommand, offsets: FollowOffsets, signal: AbortSignal): Promise<Parts> {
 		const parts: Parts = {};
 		await Promise.all(
 			STREAMS.map(async (stream) => {
 				const offset = offsets[stream];
 				if (offset === undefined || backend.commandOutput === undefined) return;
 				try {
-					parts[stream] = await backend.commandOutput(command.sandboxId, command.id, stream, {
-						offset,
-						length: MAX_PART,
-					});
+					const range = { offset, length: MAX_PART };
+					parts[stream] = await backend.commandOutput(command.sandboxId, command.id, stream, range, signal);
 				} catch (error) {
 					if (outputUnkept(error)) throw error;
 				}
@@ -238,15 +269,22 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	 * `byRange`, the sizes it saw taken in, or undefined where the sandbox keeps no output to read so. A stream that
 	 * couldn't be read counts as empty: what was seen of it before is no reason to look again at once.
 	 */
-	async function rangesOf(command: StoredCommand, watch: Watch, offsets: FollowOffsets): Promise<Parts | undefined> {
+	async function rangesOf(
+		command: StoredCommand,
+		watch: Watch,
+		offsets: FollowOffsets,
+		signal: AbortSignal,
+	): Promise<Parts | undefined> {
 		if (backend.commandOutput === undefined || watch.unranged) return undefined;
 		let parts: Parts;
 		try {
-			parts = await byRange(command, offsets);
+			parts = await byRange(command, offsets, signal);
 		} catch {
 			watch.unranged = true;
 			return undefined;
 		}
+		// Given up on: what it didn't read says nothing of the command, for its other followers.
+		if (signal.aborted) return parts;
 		const sizeOf = (stream: Stream) => (offsets[stream] === undefined ? undefined : (parts[stream]?.size ?? 0));
 		seen(watch, { stdout: sizeOf("stdout"), stderr: sizeOf("stderr") });
 		return parts;
@@ -261,6 +299,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		command: StoredCommand,
 		watch: Watch,
 		offsets: FollowOffsets,
+		signal: AbortSignal,
 	): Promise<FollowedCommand> {
 		watch.lookedAt = Date.now();
 		const ranged = sandbox.type !== "isolate";
@@ -268,21 +307,25 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		const recordDue = (size: number) =>
 			Date.now() - watch.recordedAt >= (size > SMALL_OUTPUT ? RECORD_LARGE_MS : RECORD_MS);
 		if (ranged && large && !(watch.unrecorded && recordDue(watch.size.stdout + watch.size.stderr))) {
-			const parts = await rangesOf(command, watch, offsets);
+			const parts = await rangesOf(command, watch, offsets, signal);
 			// Its sandbox says it ended: read whole below, which records its end.
 			if (parts !== undefined && !STREAMS.some((stream) => parts[stream]?.ended === true)) {
 				return { command, ...fresh(command.id, parts, offsets) };
 			}
 		}
 		const told: { progress?: CommandProgress; recorded?: boolean } = {};
-		const current = await options.fetched(command, (progress) => {
-			const size = progress.stdout.length + progress.stderr.length;
-			told.progress = progress;
-			told.recorded = size > command.stdout.length + command.stderr.length && recordDue(size);
-			if (told.recorded) watch.recordedAt = Date.now();
-			return told.recorded;
-		});
-		if (current.state !== "running") return { command: current };
+		const current = await options.fetched(
+			command,
+			(progress) => {
+				const size = progress.stdout.length + progress.stderr.length;
+				told.progress = progress;
+				told.recorded = size > command.stdout.length + command.stderr.length && recordDue(size);
+				if (told.recorded) watch.recordedAt = Date.now();
+				return told.recorded;
+			},
+			signal,
+		);
+		if (current.state !== "running" || signal.aborted) return { command: current };
 		const { progress } = told;
 		watch.silent = progress === undefined;
 		if (progress === undefined) {
@@ -291,7 +334,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			return { command: current };
 		}
 		// Text that isn't its bytes gives no offsets in them: read by range, where its sandbox keeps them.
-		let parts = ranged && !exact(progress) ? await rangesOf(current, watch, offsets) : undefined;
+		let parts = ranged && !exact(progress) ? await rangesOf(current, watch, offsets, signal) : undefined;
 		if (parts === undefined) {
 			const so: StoredCommand = { ...current, ...progress, state: "running", truncated: progress.truncated === true };
 			const read = (stream: Stream) => options.recorded(so, stream, { offset: offsets[stream] ?? 0, length: MAX_PART });
@@ -325,6 +368,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		sandbox: StoredSandbox,
 		command: StoredCommand,
 		offsets: FollowOffsets,
+		signal: AbortSignal,
 	): Promise<FollowedCommand> {
 		const answer: { [stream in Stream]?: computeSchema.CommandOutput } = {};
 		const whole = (command.state === "exited" || command.state === "timed_out") && exact(command);
@@ -333,7 +377,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			parts = {};
 			if (sandbox.state === "running") {
 				try {
-					parts = await byRange(command, offsets);
+					parts = await byRange(command, offsets, signal);
 				} catch {
 					parts = undefined;
 				}
@@ -364,33 +408,39 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			watch.ended = true;
 			for (const wake of [...watch.wakes]) wake();
 		};
-		backend.commandResult(command.sandboxId, command.id, { waitMs: END_WAIT_MS, signal: closed }).then(told, () => {
-			watch.ending = false;
-		});
+		backend
+			.commandResult(command.sandboxId, command.id, { waitMs: END_WAIT_MS, signal: closed })
+			.then(told, (error: unknown) => {
+				watch.ending = false;
+				// Its host no longer knows it: whether that is its end is `fetched`'s to say, as for `getCommand`.
+				if (!(error instanceof KantelError && error.code === "not_found")) return;
+				watch.ended = true;
+				for (const wake of [...watch.wakes]) wake();
+			});
 	}
 
-	/** Waits until `at`, or until the watch, the client's going or the gateway's close ends it. */
-	const pause = (watch: Watch, at: number, signal: AbortSignal): Promise<void> =>
+	/** Waits until `at`, or until the watch is woken or the call is over. */
+	const pause = (watch: Watch, at: number, over: AbortSignal): Promise<void> =>
 		new Promise<void>((resolve) => {
+			if (over.aborted) return resolve();
 			const done = () => {
 				clearTimeout(timer);
 				watch.wakes.delete(done);
-				signal.removeEventListener("abort", done);
-				closed.removeEventListener("abort", done);
+				over.removeEventListener("abort", done);
 				resolve();
 			};
 			const timer = setTimeout(done, Math.max(0, at - Date.now()));
 			watch.wakes.add(done);
-			signal.addEventListener("abort", done, { once: true });
-			closed.addEventListener("abort", done, { once: true });
+			over.addEventListener("abort", done, { once: true });
 		});
 
 	async function holding(
 		request: FollowRequest,
 		first: { sandbox: StoredSandbox; command: StoredCommand },
 		watch: Watch,
-	) {
-		const { offsets, signal } = request;
+		life: Lifetime,
+	): Promise<FollowedCommand> {
+		const { offsets } = request;
 		const wanted = STREAMS.some((stream) => offsets[stream] !== undefined);
 		const until = Date.now() + request.waitMs;
 		let { sandbox, command } = first;
@@ -404,33 +454,41 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 				readAt = Date.now();
 				({ sandbox, command } = await request.read());
 			}
-			if (command.state !== "running") return atEnd(sandbox, command, offsets);
-			if (signal.aborted || closed.aborted) return { command };
+			if (command.state !== "running") return life.within(atEnd(sandbox, command, offsets, life.signal), { command });
+			if (life.signal.aborted) return { command };
 			if (watch.ended) {
 				// Recorded now, or, where its end can't be yet (its sandbox moving, say), left for the next wait to say again.
 				watch.ended = false;
-				command = await options.fetched(command, () => false);
+				command = await life.within(
+					options.fetched(command, () => false, life.signal),
+					command,
+				);
 				continue;
 			}
 			if (wanted && (request.waitMs === 0 || Date.now() >= nextLook(watch, offsets))) {
-				const looked = await look(sandbox, command, watch, offsets);
+				const looked = await life.within(look(sandbox, command, watch, offsets, life.signal), { command });
 				command = looked.command;
 				if (command.state !== "running") continue;
 				if (looked.stdout !== undefined || looked.stderr !== undefined) return looked;
 			}
-			if (Date.now() >= until) return { command };
+			if (Date.now() >= until || life.signal.aborted) return { command };
 			awaitEnd(command, watch);
 			// Said while it was looked at.
 			if (watch.ended || watch.changes !== changes) continue;
 			const next = wanted ? nextLook(watch, offsets) : Number.POSITIVE_INFINITY;
-			await pause(watch, Math.min(until, readAt + RECHECK_MS, next), signal);
+			await pause(watch, Math.min(until, readAt + RECHECK_MS, next), life.signal);
 		}
 	}
 
 	return {
 		async follow(request) {
 			const first = await request.read();
-			if (first.command.state !== "running") return atEnd(first.sandbox, first.command, request.offsets);
+			if (first.command.state !== "running") {
+				const { sandbox, command } = first;
+				const life = lifetimeOf(request);
+				const ended = life.within(atEnd(sandbox, command, request.offsets, life.signal), { command });
+				return await ended.finally(() => life.end());
+			}
 			const { sandboxId } = first.command;
 			if ((bySandbox.get(sandboxId) ?? 0) >= FOLLOWS_PER_SANDBOX) {
 				throw new KantelError(
@@ -449,9 +507,11 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			held++;
 			count(bySandbox, sandboxId, 1);
 			count(byCaller, request.caller, 1);
+			const life = lifetimeOf(request);
 			try {
-				return await holding(request, first, watch);
+				return await holding(request, first, watch, life);
 			} finally {
+				life.end();
 				watch.followers--;
 				watch.usedAt = Date.now();
 				held--;

@@ -1832,17 +1832,17 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				...(status.truncated === true ? { truncated: true } : {}),
 			} satisfies CommandProgress;
 		},
-		async commandOutput(sandboxId, commandId, stream, range) {
+		async commandOutput(sandboxId, commandId, stream, range, signal) {
 			const { hostId } = await tierOf(sandboxId);
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
 				throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
 			}
-			const answer = await callForCommand<HostExecOutput>(sandboxId, HostMethods.execOutput, {
-				commandId,
-				stream,
-				offset: range.offset,
-				length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ),
-			});
+			const answer = await callForCommand<HostExecOutput>(
+				sandboxId,
+				HostMethods.execOutput,
+				{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
+				signal,
+			);
 			return {
 				bytes: fromBase64(answer.data),
 				offset: answer.offset,

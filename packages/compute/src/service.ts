@@ -57,6 +57,7 @@ import {
 	requireUnlimitedToken,
 	roleIn,
 	tokenRefusal,
+	UnauthenticatedError,
 } from "./auth.ts";
 import {
 	type BackendCapabilities,
@@ -2460,7 +2461,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		backend,
 		closed: closed.signal,
 		awaited: (commandId) => runningCommands.has(commandId),
-		fetched: (command, progress) => fetchedCommand(command, progress),
+		fetched: fetchedCommand,
 		recorded: recordedOutput,
 		now,
 	});
@@ -7108,10 +7109,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 *
 	 * `progress`, a held follow's (`follow.ts`), is given its output so far, and says whether to record it: it looks more
 	 * often than the record needs writing, and has just read the command with its sandbox (`endedWithMemory`) itself.
+	 * `signal` ends its wait for the backend, which leaves the command as it was.
 	 */
 	async function fetchedCommand(
 		command: StoredCommand,
 		progress?: (progress: CommandProgress) => boolean,
+		signal?: AbortSignal,
 	): Promise<StoredCommand> {
 		if (command.state !== "running") return command;
 		// Its memory let go by a boot since it started: killed, saying why, never asked for.
@@ -7122,12 +7125,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// A foreground one a gateway here waits for is ended by that wait, and only its output so far is recorded; one none
 		// here does outlived its gateway (on a backend that runs commands on past their call) or is another replica's, and
 		// is asked for as a detached one is.
-		if (command.detached !== true && followed) return progressOf(command, progress);
+		if (command.detached !== true && followed) return progressOf(command, progress, signal);
 		let result: ExecResult | CommandProgress | undefined;
 		// Made up here (its backend no longer knows it), not its backend's answer.
 		let lost = false;
 		try {
-			result = await backend.commandResult(command.sandboxId, command.id);
+			result = await backend.commandResult(command.sandboxId, command.id, { signal });
 		} catch (error) {
 			// Not just started (a start the backend hasn't recorded yet reads as unknown too).
 			// Nor while its sandbox isn't running: paused, its commands run on in its memory; starting, they are its
@@ -7180,8 +7183,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function progressOf(
 		command: StoredCommand,
 		progress?: (progress: CommandProgress) => boolean,
+		signal?: AbortSignal,
 	): Promise<StoredCommand> {
-		const result = await backend.commandResult?.(command.sandboxId, command.id).catch(() => undefined);
+		const result = await backend.commandResult?.(command.sandboxId, command.id, { signal }).catch(() => undefined);
 		if (result === undefined || !isCommandProgress(result)) return command;
 		if (progress?.(result) === false) return command;
 		return (await recordProgress(command.id, result)) ?? command;
@@ -12421,10 +12425,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		followCommand: async (principal, { params, query }, request) => {
+			let checked = false;
 			const followed = await follows.follow({
 				caller: encodeGrantee(principal),
 				read: async () => {
-					const { sandbox } = await sandboxFor(principal, params.sandboxId, "exec");
+					// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
+					// key or token was revoked or has run out, or whose sign-in has ended, is told no more.
+					const current = checked ? await watcherNow(principal) : principal;
+					checked = true;
+					if (current === undefined) throw new UnauthenticatedError("The credentials are no longer valid");
+					const { sandbox } = await sandboxFor(current, params.sandboxId, "exec");
 					const stored = await store.commands.get(params.commandId);
 					if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
 					const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;

@@ -26,8 +26,18 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 	const looks = { status: 0, held: 0, ranges: [] as { stream: string; offset: number }[] };
 	/** Set: its host is out of reach. */
 	const away = { now: false };
-	const reach = () => {
+	/** Set: its host is connected and answers nothing. `waiting` is how many calls still wait for it. */
+	const stalled = { now: false, waiting: 0 };
+	const reach = async (signal?: AbortSignal) => {
 		if (away.now) throw new KantelError("unavailable", "The host isn't connected");
+		if (!stalled.now) return;
+		stalled.waiting++;
+		await new Promise<void>((_resolve, reject) => {
+			signal?.addEventListener("abort", () => {
+				stalled.waiting--;
+				reject(new KantelError("unavailable", "The call was aborted"));
+			});
+		});
 	};
 	const get = (id: string) => {
 		const found = processes.get(id);
@@ -59,7 +69,7 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 			return process.ended;
 		},
 		async commandResult(_id, commandId, held) {
-			reach();
+			await reach(held?.signal);
 			const process = get(commandId);
 			if (held?.waitMs === undefined) looks.status++;
 			else {
@@ -78,8 +88,9 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 						commandId: string,
 						stream: "stdout" | "stderr",
 						range: { offset: number; length: number },
+						signal?: AbortSignal,
 					) {
-						reach();
+						await reach(signal);
 						const process = get(commandId);
 						looks.ranges.push({ stream, offset: range.offset });
 						const kept = new TextEncoder().encode(process[stream]);
@@ -104,7 +115,9 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 	const write = (id: string, text: string, stream: "stdout" | "stderr" = "stdout") => {
 		get(id)[stream] += text;
 	};
-	return { backend, looks, away, end, write };
+	/** Its host no longer knows the command, as after a restart. */
+	const forget = (id: string) => processes.delete(id);
+	return { backend, looks, away, stalled, end, write, forget };
 }
 
 const opened: ComputeApi[] = [];
@@ -117,14 +130,22 @@ afterEach(async () => {
 });
 
 function gateway(backend: SandboxBackend, store: ComputeStore = createMemoryStore()) {
-	const api = createComputeApi({ backend, store, authenticatePerson: async () => TOM });
-	opened.push(api);
-	const client = createKantelClient({
-		baseUrl: BASE_URL,
-		token: "tom",
-		fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+	/** Tom's sign-in, until it is ended. */
+	const session = { live: true };
+	const api = createComputeApi({
+		backend,
+		store,
+		authenticatePerson: async () => ({ ...TOM, session: "tom's" }),
+		sessionLive: async () => session.live,
 	});
-	return { api, store, client };
+	opened.push(api);
+	const clientFor = (token: string) =>
+		createKantelClient({
+			baseUrl: BASE_URL,
+			token,
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+	return { api, store, client: clientFor("tom"), clientFor, session };
 }
 
 /** A gateway with a sandbox and a detached command running in it. */
@@ -335,6 +356,98 @@ describe("following a command", () => {
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect((await held).error).toMatchObject({ status: 404 });
 	});
+
+	it.each([
+		["its key is revoked", 401],
+		["its key runs out", 401],
+		["its key loses the scope", 403],
+		["its key is held to other sandboxes", 404],
+		["its token is revoked", 401],
+		["its sign-in ends", 401],
+	])("tells a caller nothing more once %s", async (what, status) => {
+		const host = machine();
+		const { id, store, follow, client, clientFor, session } = await running(host);
+		const key = await client.createApiKey({ name: "ci", scopes: ["exec", "sandboxes:read"] });
+		const token = await client.createPersonalToken({ name: "laptop" });
+		const caller = what.startsWith("its key")
+			? clientFor(key.secret)
+			: what.startsWith("its token")
+				? clientFor(token.secret)
+				: client;
+		// One whose credentials stay as they are is told, whichever kind they are.
+		host.write(id, "early\n");
+		const before = follow({ stdoutOffset: 0 }, caller);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(text((await before).followed.stdout)).toBe("early\n");
+		const held = follow({ stdoutOffset: 6 }, caller);
+		await vi.advanceTimersByTimeAsync(1_000);
+		const [stored] = await store.apiKeys.list({});
+		const change = (fields: object) =>
+			store.apiKeys.update(stored?.id as string, (current) => ({ ...current, ...fields }));
+		if (what === "its key is revoked") await change({ revokedAt: Date.now() });
+		else if (what === "its key runs out") await change({ expiresAt: Date.now() });
+		else if (what === "its key loses the scope") await change({ scopes: ["sandboxes:read"] });
+		else if (what === "its key is held to other sandboxes") await change({ sandboxIds: ["sbx_other"] });
+		else if (what === "its token is revoked") {
+			const [kept] = await store.personalTokens.list({});
+			await store.personalTokens.update(kept?.id as string, (current) => ({ ...current, revokedAt: Date.now() }));
+		} else session.live = false;
+		await vi.advanceTimersByTimeAsync(4_500);
+		host.write(id, "late\n");
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect((await held).error).toMatchObject({ status });
+	});
+
+	it("ends one its host no longer knows, for a follower that asked for no output", async () => {
+		const host = machine();
+		const { id, follow, store } = await running(host);
+		const second = gateway(host.backend, store).client;
+		host.forget(id);
+		// Not known, soon after its start: perhaps not started yet.
+		const early = follow({ waitMs: 20_000 }, second);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect((await early).followed.command.state).toBe("running");
+		await vi.advanceTimersByTimeAsync(35_000);
+		const held = follow({ waitMs: 20_000 }, second);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect((await held).followed.command).toMatchObject({ state: "exited", exitCode: 1 });
+		expect((await store.commands.get(id))?.stderr).toContain("no longer knows it");
+	});
+
+	it.each([true, false])(
+		"lasts no longer than it may while its host answers nothing (by range: %s)",
+		async (ranges) => {
+			const host = machine({ ranges });
+			const { api, id, follow } = await running(host);
+			// More than is read whole, so the next looks are by range where they can be.
+			host.write(id, "x".repeat(100_000));
+			await vi.advanceTimersByTimeAsync(1_000);
+			await follow();
+			host.stalled.now = true;
+			const past = { stdoutOffset: 100_000, stderrOffset: 0 };
+			const all = Array.from({ length: FOLLOWS_PER_SANDBOX }, () => follow({ ...past, waitMs: 8_000 }));
+			await vi.advanceTimersByTimeAsync(8_000);
+			for (const { followed, ms } of await Promise.all(all)) {
+				expect(followed).toEqual({ command: expect.objectContaining({ state: "running" }) });
+				expect(ms).toBe(8_000);
+			}
+			// Their share is free again, and the host's calls were given up on with them.
+			expect(host.stalled.waiting).toBe(0);
+			const once = follow({ ...past, waitMs: 0 });
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect((await once).followed.command.state).toBe("running");
+			const client = new AbortController();
+			const gone = follow({ ...past, waitMs: 20_000 }, undefined, client.signal);
+			await vi.advanceTimersByTimeAsync(3_000);
+			client.abort();
+			await vi.advanceTimersByTimeAsync(0);
+			expect((await gone).ms).toBe(3_000);
+			const last = follow({ ...past, waitMs: 20_000 });
+			await vi.advanceTimersByTimeAsync(3_000);
+			await api.close();
+			expect((await last).ms).toBe(3_000);
+		},
+	);
 
 	it("counts as a use of its sandbox, written no more often than any other", async () => {
 		const host = machine();

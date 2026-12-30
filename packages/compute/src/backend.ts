@@ -1379,12 +1379,14 @@ export interface SandboxBackend {
 	 * At most `range.length` bytes of a command's stream from `range.offset`, as its sandbox keeps it, past what its
 	 * result holds. `not_supported` where the sandbox keeps none (an isolate, a host or guest agent too old), and
 	 * `not_found` for a command whose output it doesn't keep. Absent, a command's output is its result's alone.
+	 * `signal` ends the wait for the answer.
 	 */
 	commandOutput?(
 		sandboxId: string,
 		commandId: string,
 		stream: "stdout" | "stderr",
 		range: FileRange,
+		signal?: AbortSignal,
 	): Promise<CommandOutputPart>;
 	/** Reads a file, or with a range, at most `range.length` bytes of it from `range.offset`. */
 	readFile(sandboxId: string, path: string, range?: FileRange): Promise<FileRead>;
