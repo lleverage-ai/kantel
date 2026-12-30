@@ -16,6 +16,7 @@
 // plane's tables (sessions, workspaces, skills, memory, sharing, connections, the vault and the rest) in this schema
 // and beside it: they are left as they are, never read, written or dropped.
 import { createSqlAuditStore, migrateAudit } from "@kantel/audit/sql";
+import { instrumentSqlDriver } from "@kantel/compute";
 import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 import { createSqlClusterStore } from "@kantel/hosts/cluster";
 import { createSqlRelayStore, migrateRelay } from "@kantel/hosts/relay-store";
@@ -276,10 +277,12 @@ export async function createDurableGatewayComponents(config: DurableConfig): Pro
 		);
 		closers.push(() => pool.end());
 
-		const driver = postgresPoolDriver(pool, {
-			retryMs: config.callRetryMs ?? CALL_RETRY_MS,
-			onConnectionLost: (error) => pool.renew(error),
-		});
+		const driver = instrumentSqlDriver(
+			postgresPoolDriver(pool, {
+				retryMs: config.callRetryMs ?? CALL_RETRY_MS,
+				onConnectionLost: (error) => pool.renew(error),
+			}),
+		);
 		const computeStore = createSqlComputeStore(driver);
 		// Replicas over this database share the hosts: each records the hosts connected to it, and sends calls for the
 		// others' to them.

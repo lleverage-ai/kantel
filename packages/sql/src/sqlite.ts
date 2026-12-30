@@ -12,22 +12,39 @@ export interface D1Like {
 
 export interface D1PreparedLike {
 	bind(...values: unknown[]): D1PreparedLike;
-	all(): Promise<{ readonly results: readonly unknown[] }>;
+	all(): Promise<{ readonly results: readonly unknown[]; readonly meta?: { readonly rows_read?: number } }>;
 }
 
-/** A driver over D1. `batch` is D1's own, which runs its statements in one transaction. */
-export function d1Driver(database: D1Like): SqlDriver {
+const d1RowsRead = (entry: unknown, fallback: number): number => {
+	if (typeof entry === "object" && entry !== null && "meta" in entry) {
+		const meta = (entry as { readonly meta?: { readonly rows_read?: unknown } }).meta;
+		if (typeof meta?.rows_read === "number") return meta.rows_read;
+	}
+	return fallback;
+};
+
+/**
+ * A driver over D1. `batch` is D1's own, which runs its statements in one transaction. When `onQuery` is given, each
+ * statement reports its count and rows read (native `meta.rows_read` from D1 when present, else returned row count).
+ */
+export function d1Driver(database: D1Like, onQuery?: (statements: number, rowsRead: number) => void): SqlDriver {
 	const prepared = (text: string, params: readonly SqlValue[] = []) =>
 		params.length === 0 ? database.prepare(text) : database.prepare(text).bind(...params);
 	return {
 		dialect: "sqlite",
 		async query<Row extends SqlRow>(text: string, params?: readonly SqlValue[]): Promise<Row[]> {
-			const { results } = await prepared(text, params).all();
-			return results as Row[];
+			const result = await prepared(text, params).all();
+			onQuery?.(1, d1RowsRead(result, result.results.length));
+			return result.results as Row[];
 		},
 		async batch(statements: readonly SqlStatement[]): Promise<void> {
 			if (statements.length === 0) return;
-			await database.batch(statements.map((statement) => prepared(statement.sql, statement.params)));
+			const results = await database.batch(statements.map((statement) => prepared(statement.sql, statement.params)));
+			if (onQuery !== undefined) {
+				let rowsRead = 0;
+				for (const entry of results) rowsRead += d1RowsRead(entry, 0);
+				onQuery(statements.length, rowsRead);
+			}
 		},
 	};
 }
