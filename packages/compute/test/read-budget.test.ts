@@ -1,0 +1,366 @@
+/**
+ * Statement- and row-read budgets for hot compute plane routes and periodic passes over a counting `SqlDriver`.
+ *
+ * The hosted gateway runs inside a 128 MB Durable Object, so hot routes must stay O(page) or O(active) even when the
+ * database holds a large accumulated history of deleted sandboxes, exited commands with big outputs, snapshots, events,
+ * webhook deliveries, egress entries, expired file URLs and expired device logins. Each budget below is far below the
+ * seeded history size so any regression back to an unbounded collection read fails immediately.
+ */
+import { createKantelClient } from "@kantel/api/sdk";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import { createMemoryBundleStore } from "../src/bundles.ts";
+import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import type {
+	StoredCommand,
+	StoredDelivery,
+	StoredDeviceLogin,
+	StoredEgressEntry,
+	StoredEvent,
+	StoredFileUrl,
+	StoredSandbox,
+	StoredSnapshot,
+} from "../src/store.ts";
+import { createStubBackend } from "../src/stub-backend.ts";
+import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
+
+interface ReadStats {
+	readonly statements: number;
+	readonly rowsRead: number;
+	readonly bytesRead: number;
+}
+
+function countingDriver(inner: SqlDriver) {
+	let statements = 0;
+	let rowsRead = 0;
+	let bytesRead = 0;
+	const driver: SqlDriver = {
+		dialect: inner.dialect,
+		async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+			statements++;
+			const rows = await inner.query<Row>(sql, params);
+			rowsRead += rows.length;
+			for (const row of rows) {
+				if (typeof row.data === "string") bytesRead += row.data.length;
+			}
+			return rows;
+		},
+		async batch(stmts) {
+			statements += stmts.length;
+			return inner.batch(stmts);
+		},
+	};
+	return {
+		driver,
+		reset() {
+			statements = 0;
+			rowsRead = 0;
+			bytesRead = 0;
+		},
+		stats: (): ReadStats => ({ statements, rowsRead, bytesRead }),
+	};
+}
+
+const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+const cleanups: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+describe("hot route statement and row read budgets", { timeout: 60_000 }, () => {
+	it("keeps command get, lists, sandbox lifecycle, device login, file URLs, webhooks and sweep within budget despite large history", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+
+		const counter = countingDriver(database.driver);
+		const store = createSqlComputeStore(counter.driver);
+		let clock = NOW;
+		const api: ComputeApi = createComputeApi({
+			backend: createStubBackend(),
+			store,
+			mounts: { bundles: createMemoryBundleStore() },
+			now: () => clock,
+			authenticatePerson: async () => ({
+				userId: "usr_tom",
+				name: "Tom",
+				email: "tom@example.test",
+				superAdmin: true,
+			}),
+		});
+		cleanups.push(() => api.close());
+
+		const client = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+
+		// Seed realistic live entities + a large accumulated history that dwarfs every budget below.
+		const liveBox = await client.createSandbox({ wait: true });
+		const accountId = liveBox.accountId;
+		const tempBox = await client.createSandbox({ wait: true });
+		await client.deleteSandbox(tempBox.id);
+		const deletedProto = (await store.sandboxes.get(tempBox.id)) as StoredSandbox;
+
+		// 400 deleted sandboxes
+		for (let i = 0; i < 400; i++) {
+			await store.sandboxes.put({ ...deletedProto, id: `sbx_deleted_${i}` });
+		}
+		// 200 exited commands with 64 KiB output each (~12.8 MiB total) + 1 target command
+		const bigOut = "x".repeat(64 * 1024);
+		for (let i = 0; i < 200; i++) {
+			const cmd: StoredCommand = {
+				id: `cmd_old_${i}`,
+				sandboxId: liveBox.id,
+				accountId,
+				command: `echo ${i}`,
+				cwd: "/",
+				state: "exited",
+				exitCode: 0,
+				stdout: bigOut,
+				stderr: "",
+				truncated: false,
+				startedAt: NOW - 10_000 + i,
+				endedAt: NOW - 9_900 + i,
+				durationMs: 100,
+			};
+			await store.commands.put(cmd);
+		}
+		const targetCmd: StoredCommand = {
+			id: "cmd_target",
+			sandboxId: liveBox.id,
+			accountId,
+			command: "echo ok",
+			cwd: "/",
+			state: "exited",
+			exitCode: 0,
+			stdout: "ok\n",
+			stderr: "",
+			truncated: false,
+			startedAt: NOW - 100,
+			endedAt: NOW - 50,
+			durationMs: 50,
+		};
+		await store.commands.put(targetCmd);
+
+		// 300 snapshots (saved + automatic)
+		for (let i = 0; i < 300; i++) {
+			const snap: StoredSnapshot = {
+				id: `snp_hist_${i}`,
+				accountId,
+				kind: i % 3 === 0 ? "saved" : "automatic",
+				name: i % 3 === 0 ? `snap-${i}` : undefined,
+				sandboxId: `sbx_deleted_${i}`,
+				sandboxType: "microvm",
+				state: "ready",
+				createdAt: NOW - 100_000 + i,
+				memory: false,
+			};
+			await store.snapshots.put(snap);
+		}
+
+		// 500 events
+		for (let i = 0; i < 500; i++) {
+			const evt: StoredEvent = {
+				id: `evt_hist_${i}`,
+				type: "sandbox.running",
+				accountId,
+				sandboxId: liveBox.id,
+				createdAt: NOW - 500_000 + i * 1000,
+				data: { state: "running" },
+			};
+			await store.events.put(evt);
+		}
+
+		// 1 enabled webhook with 500 finished deliveries + 1 due pending delivery
+		await store.webhooks.put({
+			id: "whk_main",
+			accountId,
+			name: "main",
+			url: "https://hooks.example.test/in",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: NOW - 10_000,
+			secret: newWebhookSecret(),
+			consecutiveFailures: 0,
+		});
+		for (let i = 0; i < 500; i++) {
+			const dlv: StoredDelivery = {
+				id: `dlv_hist_${i}`,
+				webhookId: "whk_main",
+				accountId,
+				eventId: `evt_hist_${i}`,
+				eventType: "sandbox.running",
+				state: "delivered",
+				attempts: 1,
+				createdAt: NOW - 500_000 + i * 1000,
+				body: "{}",
+				history: [],
+			};
+			await store.deliveries.put(dlv);
+		}
+		await store.deliveries.put({
+			id: "dlv_due",
+			webhookId: "whk_main",
+			accountId,
+			eventId: "evt_due",
+			eventType: "sandbox.running",
+			state: "pending",
+			attempts: 0,
+			nextAttemptAt: NOW,
+			createdAt: NOW,
+			body: "{}",
+			history: [],
+		});
+
+		// 500 expired device logins + 1 live pending
+		for (let i = 0; i < 500; i++) {
+			const dl: StoredDeviceLogin = {
+				id: `dev_exp_${i}`,
+				userCode: `EXP0-${String(i).padStart(4, "0")}`,
+				clientName: "cli",
+				state: "pending",
+				createdAt: NOW - 3_600_000,
+				expiresAt: NOW - 60_000,
+			};
+			await store.deviceLogins.put(dl);
+		}
+		await store.deviceLogins.put({
+			id: "dev_live",
+			userCode: "LIVE-0001",
+			clientName: "cli",
+			state: "pending",
+			createdAt: NOW - 1_000,
+			expiresAt: NOW + 600_000,
+		});
+
+		// 500 expired file URLs
+		for (let i = 0; i < 500; i++) {
+			const fu: StoredFileUrl = {
+				id: `fu_exp_${i}`,
+				sandboxId: liveBox.id,
+				accountId,
+				path: `/tmp/${i}.txt`,
+				method: "GET",
+				createdAt: NOW - 3_600_000,
+				expiresAt: NOW - 60_000,
+				grantee: "user:usr_tom",
+			};
+			await store.fileUrls.put(fu);
+		}
+
+		// 500 egress rows on deleted sandboxes
+		for (let i = 0; i < 500; i++) {
+			const egr: StoredEgressEntry = {
+				id: `egr_old_${i}`,
+				sandboxId: `sbx_deleted_${i % 400}`,
+				accountId,
+				at: NOW - 10 * 86_400_000,
+				method: "CONNECT",
+				host: "example.test",
+				port: 443,
+				decision: "allowed",
+				swapped: [],
+				inspected: false,
+				bytesUp: 0,
+				bytesDown: 0,
+			};
+			await store.egress.put(egr);
+		}
+
+		// 1. Command get: O(1) lookup, never touches the 200 other commands' outputs.
+		counter.reset();
+		const got = await client.getCommand(liveBox.id, targetCmd.id);
+		expect(got.id).toBe(targetCmd.id);
+		const cmdGetStats = counter.stats();
+		expect(cmdGetStats.statements, `getCommand stats: ${JSON.stringify(cmdGetStats)}`).toBeLessThanOrEqual(15);
+		expect(cmdGetStats.rowsRead, `getCommand stats: ${JSON.stringify(cmdGetStats)}`).toBeLessThanOrEqual(15);
+		expect(cmdGetStats.bytesRead, `getCommand stats: ${JSON.stringify(cmdGetStats)}`).toBeLessThan(64 * 1024);
+
+		// 2. Sandbox list: never reads the 400 deleted sandboxes.
+		counter.reset();
+		const boxes = await client.listSandboxes();
+		expect(boxes.items.map((b) => b.id)).toEqual([liveBox.id]);
+		const listBoxesStats = counter.stats();
+		expect(listBoxesStats.statements, `listSandboxes stats: ${JSON.stringify(listBoxesStats)}`).toBeLessThanOrEqual(50);
+		expect(listBoxesStats.rowsRead, `listSandboxes stats: ${JSON.stringify(listBoxesStats)}`).toBeLessThanOrEqual(50);
+		expect(listBoxesStats.bytesRead, `listSandboxes stats: ${JSON.stringify(listBoxesStats)}`).toBeLessThan(64 * 1024);
+
+		// 3. Events list (page of 20): pages newest-first, never reads all 500 events.
+		counter.reset();
+		const eventsPage = await client.listEvents({ limit: 20 });
+		expect(eventsPage.items).toHaveLength(20);
+		const listEventsStats = counter.stats();
+		expect(listEventsStats.statements, `listEvents stats: ${JSON.stringify(listEventsStats)}`).toBeLessThanOrEqual(20);
+		expect(listEventsStats.rowsRead, `listEvents stats: ${JSON.stringify(listEventsStats)}`).toBeLessThanOrEqual(250);
+
+		// 4. Start device login: prunes a bounded batch (<= 100) and counts pending via covering index.
+		counter.reset();
+		const devRes = await api.fetch(
+			new Request("http://compute.test/v1/auth/device", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ clientName: "cli" }),
+			}),
+		);
+		expect(devRes?.ok).toBe(true);
+		const devStats = counter.stats();
+		expect(devStats.statements, `startDeviceLogin stats: ${JSON.stringify(devStats)}`).toBeLessThanOrEqual(10);
+		expect(devStats.rowsRead, `startDeviceLogin stats: ${JSON.stringify(devStats)}`).toBeLessThanOrEqual(110);
+		expect(devStats.bytesRead, `startDeviceLogin stats: ${JSON.stringify(devStats)}`).toBeLessThan(8 * 1024);
+
+		// 5. Mint signed file URL + background sweep: prunes a bounded batch (<= 100) in SQL.
+		counter.reset();
+		await client.createDownloadUrl(liveBox.id, { path: "/tmp/a.txt" });
+		let prev = -1;
+		while (counter.stats().statements !== prev) {
+			prev = counter.stats().statements;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		const fileStats = counter.stats();
+		expect(fileStats.statements, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(20);
+		expect(fileStats.rowsRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThanOrEqual(120);
+		expect(fileStats.bytesRead, `createDownloadUrl stats: ${JSON.stringify(fileStats)}`).toBeLessThan(32 * 1024);
+
+		// 6. Stop sandbox: seeks running commands via (sandboxId, state), never loads the 200 exited commands.
+		counter.reset();
+		await client.stopSandbox(liveBox.id, { wait: true });
+		const stopStats = counter.stats();
+		expect(stopStats.statements, `stopSandbox stats: ${JSON.stringify(stopStats)}`).toBeLessThanOrEqual(35);
+		expect(stopStats.rowsRead, `stopSandbox stats: ${JSON.stringify(stopStats)}`).toBeLessThanOrEqual(35);
+		expect(stopStats.bytesRead, `stopSandbox stats: ${JSON.stringify(stopStats)}`).toBeLessThan(64 * 1024);
+
+		// 7. Webhook drain: reads only pending deliveries, never the 500 delivered ones.
+		const dispatcher = createWebhookDispatcher({
+			store,
+			now: () => clock,
+			fetch: async () => new Response("", { status: 200 }),
+		});
+		counter.reset();
+		await dispatcher.drain();
+		const webhookStats = counter.stats();
+		expect(webhookStats.statements, `webhook drain stats: ${JSON.stringify(webhookStats)}`).toBeLessThanOrEqual(20);
+		expect(webhookStats.rowsRead, `webhook drain stats: ${JSON.stringify(webhookStats)}`).toBeLessThanOrEqual(20);
+
+		// 8. Delete webhook with 500 deliveries: bounded SQL batches, zero delivery JSON bytes loaded.
+		counter.reset();
+		await client.deleteWebhook("whk_main");
+		const delWhStats = counter.stats();
+		expect(delWhStats.statements, `deleteWebhook stats: ${JSON.stringify(delWhStats)}`).toBeLessThanOrEqual(20);
+		expect(delWhStats.bytesRead, `deleteWebhook stats: ${JSON.stringify(delWhStats)}`).toBeLessThan(16 * 1024);
+
+		// 9. Sweep: bounded statements and rows (never loads the 400 deleted sandboxes, 200 exited commands, or 500 events).
+		clock += 1_000;
+		counter.reset();
+		await api.service.sweep();
+		const sweepStats = counter.stats();
+		expect(sweepStats.statements, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(60);
+		expect(sweepStats.rowsRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThanOrEqual(300);
+		expect(sweepStats.bytesRead, `sweep stats: ${JSON.stringify(sweepStats)}`).toBeLessThan(512 * 1024);
+	});
+});

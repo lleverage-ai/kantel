@@ -27,6 +27,8 @@ interface Row {
 	readonly memory?: boolean;
 	readonly sandboxId?: string;
 	readonly integrationId?: string;
+	readonly userCode?: string;
+	readonly personalUserCode?: string;
 }
 
 /** Every sandbox state but `deleted`, as `listSandboxes` and `undeleted` read them (`LISTED_STATES`). */
@@ -74,8 +76,19 @@ function seed(): Record<string, Row[]> {
 			id: `sbx_${index}`,
 			integrationId: `ghr_${index % 3}`,
 		})),
-		commands: Array.from({ length: 300 }, (_, index) => ({ id: `cmd_${index}`, sandboxId: `sbx_${index % 10}` })),
+		commands: Array.from({ length: 300 }, (_, index) => ({
+			id: `cmd_${index}`,
+			sandboxId: `sbx_${index % 10}`,
+			state: index % 30 === 0 ? "running" : "exited",
+		})),
 		diskHolders: Array.from({ length: 100 }, (_, index) => ({ id: `hold_${index}`, hostId: `host_${index % 4}` })),
+		deviceLogins: Array.from({ length: 60 }, (_, index) => ({
+			id: `dev_${index}`,
+			...(index % 2 === 0
+				? { userCode: `AAAA-${String(index).padStart(4, "0")}` }
+				: { personalUserCode: `BBBB-${String(index).padStart(4, "0")}` }),
+			state: index % 5 === 0 ? "pending" : "approved",
+		})),
 	};
 }
 
@@ -226,8 +239,15 @@ const READS: readonly Read[] = [
 		name: "a sandbox's snapshots",
 		kind: "snapshots",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_by_sandbox",
+		index: "compute_api_records_snapshots_by_sandbox_kind_state",
 		fields: 1,
+	},
+	{
+		name: "a sandbox's ready saved snapshots (recreationOf)",
+		kind: "snapshots",
+		where: { sandboxId: "sbx_5", kind: "saved", state: "ready" },
+		index: "compute_api_records_snapshots_by_sandbox_kind_state",
+		fields: 3,
 	},
 	{
 		name: "an account's snapshots by kind (listSnapshots)",
@@ -254,7 +274,28 @@ const READS: readonly Read[] = [
 		name: "a sandbox's commands",
 		kind: "commands",
 		where: { sandboxId: "sbx_3" },
-		index: "compute_api_records_by_sandbox",
+		index: "compute_api_records_commands_by_sandbox_state",
+		fields: 1,
+	},
+	{
+		name: "a sandbox's running commands (stopSandbox, deleteSandbox, lostHost)",
+		kind: "commands",
+		where: { sandboxId: "sbx_0", state: "running" },
+		index: "compute_api_records_commands_by_sandbox_state",
+		fields: 2,
+	},
+	{
+		name: "a device sign-in by userCode (pendingDeviceLogin, startDeviceLogin)",
+		kind: "deviceLogins",
+		where: { userCode: "AAAA-0004" },
+		index: "compute_api_records_device_logins_user_code",
+		fields: 1,
+	},
+	{
+		name: "a device sign-in by personalUserCode (pendingDeviceLogin, startDeviceLogin)",
+		kind: "deviceLogins",
+		where: { personalUserCode: "BBBB-0005" },
+		index: "compute_api_records_device_logins_personal_user_code",
 		fields: 1,
 	},
 	{
@@ -586,6 +627,171 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 			await database.driver.query(`EXPLAIN QUERY PLAN ${lastEgressPruneScan?.sql}`, lastEgressPruneScan?.params)
 		).map((row) => String(row.detail));
 		expect(prunePlan[0]).toContain("compute_api_records_order");
+	});
+
+	it("runs bounded history deletes, file URL/device login prunes and pending login counts through their partial indexes", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const captured: { sql: string; params: readonly SqlValue[] }[] = [];
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				captured.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+		const store = createSqlComputeStore(driver);
+		const planOfLast = async () => {
+			const last = captured.at(-1);
+			if (last === undefined) throw new Error("no query captured");
+			return (await database.driver.query(`EXPLAIN QUERY PLAN ${last.sql}`, last.params))
+				.map((row) => String(row.detail))
+				.join(" | ");
+		};
+
+		// Commands bulk delete by sandboxId
+		for (let i = 0; i < 4; i++) {
+			await store.commands.put({
+				id: `cmd_${i}`,
+				sandboxId: i < 3 ? "sbx_a" : "sbx_b",
+				accountId: "acc_a",
+				command: "echo hi",
+				cwd: "/",
+				state: "exited",
+				stdout: "hi",
+				stderr: "",
+				truncated: false,
+				startedAt: 1000 + i,
+			});
+		}
+		expect(await store.deleteCommandsForSandbox?.("sbx_a", 2)).toBe(2);
+		expect(await planOfLast()).toContain("compute_api_records_commands_by_sandbox_state");
+		expect(await store.deleteCommandsForSandbox?.("sbx_a", 2)).toBe(1);
+		expect((await store.commands.list()).map((c) => c.id)).toEqual(["cmd_3"]);
+
+		// Deliveries bulk delete by webhookId
+		for (let i = 0; i < 4; i++) {
+			await store.deliveries.put({
+				id: `dlv_${i}`,
+				webhookId: i < 3 ? "whk_a" : "whk_b",
+				accountId: i < 3 ? "acc_a" : "acc_b",
+				eventId: `evt_${i}`,
+				eventType: "sandbox.created",
+				state: "delivered",
+				attempts: 1,
+				createdAt: 1000 + i,
+				body: "{}",
+				history: [],
+			});
+		}
+		expect(await store.deleteDeliveriesForWebhook?.("whk_a", 2)).toBe(2);
+		expect(await planOfLast()).toContain("compute_api_records_deliveries_by_webhook");
+		expect(await store.deleteDeliveriesForWebhook?.("whk_a", 2)).toBe(1);
+		expect((await store.deliveries.list()).map((d) => d.id)).toEqual(["dlv_3"]);
+
+		// Account history bulk delete across all 4 history collections
+		await store.deliveries.put({
+			id: "dlv_acc",
+			webhookId: "whk_x",
+			accountId: "acc_del",
+			eventId: "evt_x",
+			eventType: "sandbox.created",
+			state: "delivered",
+			attempts: 1,
+			createdAt: 1000,
+			body: "{}",
+			history: [],
+		});
+		await store.events.put({
+			id: "evt_acc",
+			type: "sandbox.created",
+			accountId: "acc_del",
+			sandboxId: "sbx_x",
+			createdAt: 1000,
+			data: { state: "starting" },
+		});
+		await store.eventOutbox.put({ id: "evt_acc", accountId: "acc_del", createdAt: 1000 });
+		await store.egress.put({
+			id: "egr_acc",
+			sandboxId: "sbx_x",
+			accountId: "acc_del",
+			at: 1000,
+			method: "CONNECT",
+			host: "example.test",
+			port: 443,
+			decision: "allowed",
+			swapped: [],
+			inspected: false,
+			bytesUp: 0,
+			bytesDown: 0,
+		});
+		for (const [kind, indexName] of [
+			["deliveries", "compute_api_records_deliveries_by_account"],
+			["events", "compute_api_records_events_by_account_seq"],
+			["eventOutbox", "compute_api_records_event_outbox_by_account"],
+			["egress", "compute_api_records_egress_by_account"],
+		] as const) {
+			expect(await store.deleteAccountHistory?.(kind, "acc_del", 10)).toBe(1);
+			expect(await planOfLast()).toContain(indexName);
+		}
+
+		// File URLs prune
+		await store.fileUrls.put({
+			id: "fu_old",
+			sandboxId: "sbx_a",
+			accountId: "acc_a",
+			path: "/a",
+			method: "GET",
+			createdAt: 100,
+			expiresAt: 200,
+			grantee: "user:u1",
+		});
+		await store.fileUrls.put({
+			id: "fu_live",
+			sandboxId: "sbx_a",
+			accountId: "acc_a",
+			path: "/b",
+			method: "GET",
+			createdAt: 100,
+			expiresAt: 500,
+			grantee: "user:u1",
+		});
+		expect(await store.pruneExpiredFileUrls?.(300, 10)).toBe(1);
+		expect(await planOfLast()).toContain("compute_api_records_file_urls_expires_at");
+		expect((await store.fileUrls.list()).map((f) => f.id)).toEqual(["fu_live"]);
+
+		// Device logins prune and covering pending count
+		await store.deviceLogins.put({
+			id: "dl_exp",
+			userCode: "AAAA-0001",
+			clientName: "cli",
+			state: "pending",
+			createdAt: 100,
+			expiresAt: 200,
+		});
+		await store.deviceLogins.put({
+			id: "dl_pend",
+			userCode: "AAAA-0002",
+			clientName: "cli",
+			state: "pending",
+			createdAt: 100,
+			expiresAt: 500,
+		});
+		await store.deviceLogins.put({
+			id: "dl_done",
+			userCode: "AAAA-0003",
+			clientName: "cli",
+			state: "approved",
+			createdAt: 100,
+			expiresAt: 500,
+		});
+		expect(await store.countPendingDeviceLogins?.(300)).toBe(1);
+		expect(await planOfLast()).toContain("USING COVERING INDEX compute_api_records_device_logins_pending_expires");
+		expect(await store.pruneExpiredDeviceLogins?.(300, 10)).toBe(1);
+		expect(await planOfLast()).toContain("compute_api_records_device_logins_expires_at");
+		expect((await store.deviceLogins.list()).map((d) => d.id).sort()).toEqual(["dl_done", "dl_pend"]);
 	});
 });
 

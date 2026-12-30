@@ -639,6 +639,11 @@ export function createMounts(deps: MountsDeps) {
 
 	async function sweepFileUrls(): Promise<void> {
 		const at = now();
+		if (store.pruneExpiredFileUrls !== undefined) {
+			// Prune a small indexed batch per mint so a burst of expired URLs never loads the collection into memory.
+			await store.pruneExpiredFileUrls(at, 100);
+			return;
+		}
 		for (const grant of await store.fileUrls.list()) {
 			if (grant.expiresAt <= at) await store.fileUrls.delete(grant.id);
 		}

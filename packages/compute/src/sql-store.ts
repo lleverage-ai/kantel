@@ -28,9 +28,15 @@ import {
 	matches,
 	type PersonWrites,
 	type StickyDiskWrites,
+	type StoredCommand,
+	type StoredDelivery,
+	type StoredDeviceLogin,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
+	type StoredEvent,
+	type StoredEventOutbox,
+	type StoredFileUrl,
 	type StoredSandbox,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
@@ -169,6 +175,19 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC) WHERE kind = 'githubRunnerJobs'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
+					// Running/killed commands of one sandbox without scanning exited commands' outputs, saved/automatic
+					// snapshots of one sandbox, webhook/account history deletion, and expired file URL / device login sweeps.
+					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.state'), seq) WHERE kind = 'commands'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_kind_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook ON compute_api_records (kind, json_extract(data, '$.webhookId')) WHERE kind = 'deliveries'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'deliveries'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_event_outbox_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'eventOutbox'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'egress'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_file_urls_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'fileUrls'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_pending_expires ON compute_api_records (kind, json_extract(data, '$.state'), json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.state') = 'pending'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_user_code ON compute_api_records (kind, json_extract(data, '$.userCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.userCode') IS NOT NULL",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_personal_user_code ON compute_api_records (kind, json_extract(data, '$.personalUserCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.personalUserCode') IS NOT NULL",
 				]),
 	];
 }
@@ -1038,6 +1057,93 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					AND json_extract(data, '$.updatedAt') < ?
 				LIMIT ?
 			) RETURNING id`;
+	const commands = sqlCollection<StoredCommand>(driver, "commands");
+	const deliveries = sqlCollection<StoredDelivery>(driver, "deliveries");
+	const events = sqlCollection<StoredEvent>(driver, EVENTS);
+	const eventOutbox = sqlCollection<StoredEventOutbox>(driver, EVENT_OUTBOX);
+	const fileUrls = sqlCollection<StoredFileUrl>(driver, "fileUrls");
+	const deviceLogins = sqlCollection<StoredDeviceLogin>(driver, "deviceLogins");
+	const deleteCommandsForSandboxSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'commands' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'commands' AND (data::jsonb ->> 'sandboxId') = ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'commands' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
+				LIMIT ?
+			) RETURNING id`;
+	const deleteDeliveriesForWebhookSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries' AND (data::jsonb ->> 'webhookId') = ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries' AND json_extract(data, '$.webhookId') = ?
+				LIMIT ?
+			) RETURNING id`;
+	const deleteAccountHistorySqlFor = (kind: "deliveries" | "events" | "eventOutbox" | "egress") =>
+		postgres
+			? `DELETE FROM compute_api_records
+				WHERE kind = '${kind}' AND id IN (
+					SELECT id FROM compute_api_records
+					WHERE kind = '${kind}' AND (data::jsonb ->> 'accountId') = ?
+					LIMIT ?
+				) RETURNING id`
+			: `DELETE FROM compute_api_records
+				WHERE kind = '${kind}' AND id IN (
+					SELECT id FROM compute_api_records
+					WHERE kind = '${kind}' AND json_extract(data, '$.accountId') = ?
+					LIMIT ?
+				) RETURNING id`;
+	const deleteAccountHistorySql = {
+		deliveries: deleteAccountHistorySqlFor("deliveries"),
+		events: deleteAccountHistorySqlFor("events"),
+		eventOutbox: deleteAccountHistorySqlFor("eventOutbox"),
+		egress: deleteAccountHistorySqlFor("egress"),
+	} as const;
+	const pruneExpiredFileUrlsSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'fileUrls' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'fileUrls' AND (data::jsonb ->> 'expiresAt')::double precision <= ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'fileUrls' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'fileUrls' AND json_extract(data, '$.expiresAt') <= ?
+				LIMIT ?
+			) RETURNING id`;
+	const pruneExpiredDeviceLoginsSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deviceLogins' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deviceLogins' AND (data::jsonb ->> 'expiresAt')::double precision <= ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deviceLogins' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deviceLogins' AND json_extract(data, '$.expiresAt') <= ?
+				LIMIT ?
+			) RETURNING id`;
+	const countPendingDeviceLoginsSql = postgres
+		? `SELECT COUNT(*) AS count FROM compute_api_records
+			WHERE kind = 'deviceLogins'
+				AND (data::jsonb ->> 'state') = 'pending'
+				AND (data::jsonb ->> 'expiresAt')::double precision > ?`
+		: `SELECT COUNT(*) AS count FROM compute_api_records
+			WHERE kind = 'deviceLogins'
+				AND json_extract(data, '$.state') = 'pending'
+				AND json_extract(data, '$.expiresAt') > ?`;
 	return {
 		persistent: true,
 		users: sqlCollection(driver, "users"),
@@ -1045,28 +1151,28 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		members: sqlCollection(driver, "members"),
 		invites: sqlCollection(driver, "invites"),
 		sandboxes,
-		commands: sqlCollection(driver, "commands"),
+		commands,
 		snapshots: sqlCollection(driver, "snapshots"),
 		apiKeys: sqlCollection(driver, "apiKeys"),
 		personalTokens: sqlCollection(driver, "personalTokens"),
 		webhooks: sqlCollection(driver, WEBHOOKS),
-		deliveries: sqlCollection(driver, "deliveries"),
+		deliveries,
 		telemetry: sqlCollection(driver, "telemetry"),
 		proxies: sqlCollection(driver, "proxies"),
 		hosts: sqlCollection(driver, "hosts"),
 		joinTokens: sqlCollection(driver, "joinTokens"),
 		pools: sqlCollection(driver, "pools"),
-		events: sqlCollection(driver, EVENTS),
-		eventOutbox: sqlCollection(driver, EVENT_OUTBOX),
+		events,
+		eventOutbox,
 		eventWrites: sqlEventWrites(driver),
 		idempotency: sqlCollection(driver, "idempotency"),
-		deviceLogins: sqlCollection(driver, "deviceLogins"),
+		deviceLogins,
 		environments: sqlCollection(driver, "environments"),
 		egress,
 		egressWrites: sqlEgressWrites(driver, egress, sandboxes),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
-		fileUrls: sqlCollection(driver, "fileUrls"),
+		fileUrls,
 		settings: sqlCollection(driver, "settings"),
 		usageClaims,
 		async snapshotUses(accountId) {
@@ -1149,6 +1255,98 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
+		async deleteCommandsForSandbox(sandboxId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const slice = (await commands.list({ sandboxId })).slice(0, batch);
+				let removed = 0;
+				for (const command of slice) {
+					if (await commands.delete(command.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async deleteDeliveriesForWebhook(webhookId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const slice = (await deliveries.list({ webhookId })).slice(0, batch);
+				let removed = 0;
+				for (const delivery of slice) {
+					if (await deliveries.delete(delivery.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async deleteAccountHistory(kind, accountId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const collection =
+					kind === "deliveries"
+						? deliveries
+						: kind === "events"
+							? events
+							: kind === "eventOutbox"
+								? eventOutbox
+								: egress;
+				const slice = (await collection.list({ accountId })).slice(0, batch);
+				let removed = 0;
+				for (const record of slice) {
+					if (await collection.delete(record.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async pruneExpiredFileUrls(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const expired = (await fileUrls.list()).filter((grant) => grant.expiresAt <= before).slice(0, batch);
+				let removed = 0;
+				for (const grant of expired) {
+					if (await fileUrls.delete(grant.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async pruneExpiredDeviceLogins(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneExpiredDeviceLoginsSql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const expired = (await deviceLogins.list()).filter((login) => login.expiresAt <= before).slice(0, batch);
+				let removed = 0;
+				for (const login of expired) {
+					if (await deviceLogins.delete(login.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async countPendingDeviceLogins(at) {
+			try {
+				const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
+				return row === undefined ? 0 : sqlNumber(row.count);
+			} catch (error) {
+				if (!postgres) throw error;
+				return (await deviceLogins.list({ state: "pending" })).filter((login) => login.expiresAt > at).length;
+			}
+		},
 	};
 }
 
