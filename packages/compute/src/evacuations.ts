@@ -1,11 +1,12 @@
 /**
  * Evacuations: a host's sandboxes moved off it, a few at a time, by whichever gateway holds the evacuation's lease, and
- * where each got to. The moves themselves are the service's (`moveToHost`).
+ * where each got to. The moves themselves are `moves.ts`'s (`moveToHost`).
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementReasonOf } from "@kantel/contracts";
 import type { PersonPrincipal, Principal } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
+import { keepRenewed, leaseLapsed } from "./claims.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { delay } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
@@ -225,7 +226,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 			if (current.run !== run) return undefined;
 			if (
 				token !== undefined &&
-				(current.state !== "running" || current.lease?.token !== token || current.lease.until <= now())
+				(current.state !== "running" || current.lease?.token !== token || leaseLapsed(current.lease, now()))
 			) {
 				return undefined;
 			}
@@ -348,7 +349,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 		await store.evacuations.update(hostId, (current) => {
 			// Only by the gateway holding it: one that lost it never ends another's.
 			if (current.run !== run || current.state !== "running") return undefined;
-			if (current.lease?.token !== token || current.lease.until <= now()) return undefined;
+			if (current.lease?.token !== token || leaseLapsed(current.lease, now())) return undefined;
 			const { lease: _lease, ...rest } = current;
 			return { ...rest, state, ...(reason === undefined ? {} : { reason }), endedAt: now() };
 		});
@@ -497,7 +498,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 		if (evacuating.has(hostId)) return;
 		const token = randomSlug(12);
 		const claimed = await store.evacuations.update(hostId, (current) =>
-			current.state !== "running" || (current.lease !== undefined && current.lease.until > now())
+			current.state !== "running" || !leaseLapsed(current.lease, now())
 				? undefined
 				: { ...current, lease: { token, until: now() + EVACUATION_LEASE_MS } },
 		);
@@ -508,26 +509,20 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 			console.error("kantel: could not schedule evacuation wake", error),
 		);
 		const { run } = claimed;
-		let held = true;
-		const heartbeat = setInterval(() => {
-			store.evacuations
-				.update(hostId, (current) =>
-					current.lease?.token === token && current.state === "running"
-						? { ...current, lease: { token, until: now() + EVACUATION_LEASE_MS } }
-						: undefined,
-				)
-				.then((written) => {
-					if (written === undefined) held = false;
-				})
-				.catch(() => undefined);
+		const lease = keepRenewed(async () => {
+			const renewed = await store.evacuations.update(hostId, (current) =>
+				current.lease?.token === token && current.state === "running"
+					? { ...current, lease: { token, until: now() + EVACUATION_LEASE_MS } }
+					: undefined,
+			);
+			return renewed !== undefined;
 		}, EVACUATION_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
 		const moves = new Map<string, Promise<void>>();
 		try {
 			const evacuator = await evacuatorOf(claimed);
 			// Why it is ending (undrained, revoked): no move begins after, and it ends once those under way have.
 			let stopping: { readonly state: "stopped" | "failed"; readonly reason: string } | undefined;
-			while (!closed.aborted && held) {
+			while (!closed.aborted && !lease.lost()) {
 				const host = (await ensureHosts()).find((known) => known.id === hostId);
 				if (host === undefined || host.state === "revoked") {
 					stopping = { state: "failed", reason: "The host was revoked" };
@@ -558,7 +553,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 				} else if ((await connectedHosts()).has(hostId)) {
 					let free = EVACUATION_MOVES - underWay.size;
 					for (const item of looked.sandboxes) {
-						if (free <= 0 || !held || closed.aborted) break;
+						if (free <= 0 || lease.lost() || closed.aborted) break;
 						if (item.state !== "waiting") continue;
 						const sandbox = await store.sandboxes.get(item.sandboxId);
 						if (
@@ -597,7 +592,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 				tick.cancel();
 			}
 		} finally {
-			clearInterval(heartbeat);
+			lease.end();
 			evacuating.delete(hostId);
 			// Let go, so another gateway may take it on at once (a move of this one's still under way is waited for there).
 			await store.evacuations

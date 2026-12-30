@@ -1,0 +1,361 @@
+import { KantelError } from "@kantel/contracts";
+import type { AccountFence } from "./account-fence.ts";
+import type { Principal } from "./auth.ts";
+import type { SandboxBackend } from "./backend.ts";
+import type { Boots } from "./boots.ts";
+import type { SandboxClaims } from "./claims.ts";
+import type { Commands } from "./commands.ts";
+import type { Events } from "./events.ts";
+import { recordedMachine } from "./machine.ts";
+import type { Makers } from "./makers.ts";
+import { movingConflict } from "./moves.ts";
+import { pooled } from "./pools.ts";
+import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
+import type { SnapshotBytes } from "./snapshot-bytes.ts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, madeOnOf, type Snapshots } from "./snapshots.ts";
+import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
+import { randomId } from "./util.ts";
+import type { GatewayWork } from "./work.ts";
+
+/** Why a pause's commands were killed when its host stopped the sandbox instead, without its memory. */
+const PAUSE_STOPPED_COLD =
+	"kantel: killed: the sandbox's host couldn't pause it keeping its memory, so it stopped it, which ended its processes\n";
+
+export interface StopsOptions {
+	readonly store: ComputeStore;
+	readonly backend: SandboxBackend;
+	readonly now: () => number;
+	readonly work: Pick<GatewayWork, "pending" | "track">;
+	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
+	readonly claims: Pick<SandboxClaims, "keep" | "stale">;
+	readonly boots: Pick<Boots, "fail">;
+	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands">;
+	readonly snapshots: Pick<Snapshots, "poolOfTaken">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
+	readonly fence: Pick<AccountFence, "holdSnapshot">;
+	readonly makers: Pick<Makers, "actorOf">;
+	readonly emit: Events["emit"];
+}
+
+export interface Stops {
+	/**
+	 * Moves a sandbox to `stopping`, only while it is as it was read (and `still` holds), and stops it in the background,
+	 * or pauses it (`keepMemory`). With `handBack`, the sweep's: one its host didn't answer is left running, for a later
+	 * sweep, not in `error`.
+	 */
+	beginStop(
+		sandbox: StoredSandbox,
+		keepMemory: boolean,
+		reason: string | undefined,
+		actor: Principal | undefined,
+		still?: (current: StoredSandbox) => boolean,
+		handBack?: boolean,
+	): Promise<{ readonly work: Promise<void>; readonly stopping: StoredSandbox }>;
+	/** Carries out the delete a sandbox just moved to `deleting` is owed. */
+	completeDelete(current: StoredSandbox, asked?: boolean): Promise<void>;
+	/** Finishes a delete its host was away for, or whose gateway has gone, once it can be. */
+	finishOwedDelete(sandbox: StoredSandbox): Promise<void>;
+}
+
+export function createStops(options: StopsOptions): Stops {
+	const { store, backend, now, claims, emit } = options;
+	const { pending, track } = options.work;
+	const { droppedMemory, transition, withState } = options.records;
+	const { fail } = options.boots;
+	const { killCommandsOf, reconciledCommands } = options.commands;
+	const { poolOfTaken } = options.snapshots;
+	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
+	const { holdSnapshot } = options.fence;
+	const { actorOf } = options.makers;
+
+	/**
+	 * Carries out the delete that `current`, just moved to `deleting`, is owed (`deleteOwed`): the backend destroy,
+	 * automatic-snapshot cleanup, and `deleting` → `deleted` transition. Its claim is renewed for as long as this gateway
+	 * is at it, waiting its turn included, so another takes it over only once this one has gone. A host that couldn't be
+	 * reached leaves it in `error` and owed still, for that host's next reconnect (`reportHostConnection`) or the sweep to
+	 * finish rather than leave a running VM stranded. Any other failure of a delete that is `asked` for afresh ends it, as
+	 * its caller is told. Taken over since, it leaves the sandbox to the gateway at it now, and hasn't failed.
+	 */
+	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
+		const claim = claims.keep("deleting", current);
+		await claim.over(() => track([current.id], () => destroyClaimed(current, claim.mine, asked)));
+	}
+
+	/** `completeDelete`'s work, once it is its turn. */
+	async function destroyClaimed(
+		current: StoredSandbox,
+		ours: (latest: StoredSandbox) => boolean,
+		asked: boolean,
+	): Promise<void> {
+		const was = current.deleteOwed?.previousState;
+		const actor = current.deleteOwed?.actor;
+		try {
+			// A paused one's commands, kept in its memory, go with it, as its guest can't be asked.
+			await killCommandsOf(
+				current.id,
+				was === "paused"
+					? { note: pausedMemoryGone("deleted"), reconcile: false }
+					: // A lost one's host can't be asked.
+						was === "lost"
+						? { reconcile: false }
+						: {},
+			);
+			// With the host its record names: a backend whose placement of it went (its host deleted it, and the answer was
+			// lost) settles it by that host, rather than leave it in error with nothing to delete.
+			// A lost one is deleted on its host by its fence when the host is back (`markLostHosts`): one that host can't
+			// be asked about now is deleted all the same.
+			await backend
+				.destroy(current.id, current.hostId === undefined ? undefined : { hostId: current.hostId })
+				.catch((error: unknown) => {
+					if (was !== "lost") throw error;
+				});
+			for (const snapshot of await store.snapshots.list({ sandboxId: current.id })) {
+				if (snapshot.kind === "automatic") {
+					await forgetSnapshot(snapshot);
+					await releaseRef(snapshot);
+				} else {
+					// As it is now: forgetting an automatic one may have just passed its memory flag on to it.
+					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
+				}
+			}
+			const result = await transition(current.id, "deleting", (latest) =>
+				withState(latest, "deleted", {
+					ports: [],
+					latestSnapshotId: undefined,
+					latestSnapshotAt: undefined,
+					pausedSnapshotId: undefined,
+					// Kept only to make it again, which a deleted one never is, and often most of its record.
+					templateBoot: undefined,
+				}),
+			);
+			if (!("moved" in result)) return;
+			const deleted = result.moved;
+			await emit("sandbox.deleted", deleted.accountId, {
+				sandbox: deleted,
+				data: { previousState: was, ...(actor === undefined ? {} : { actor }) },
+			});
+		} catch (error) {
+			const unreached = error instanceof KantelError && error.code === "unavailable";
+			await fail(current.id, error, "deleting", ours, () => (asked && !unreached ? { deleteOwed: undefined } : {}));
+			const left = await store.sandboxes.get(current.id).catch(() => undefined);
+			if (left?.state === "deleted" || (left?.state === "deleting" && !ours(left))) return;
+			throw error;
+		}
+	}
+
+	/** Whether an owed delete in `error` or an abandoned `deleting` attempt is eligible to be claimed now. */
+	function owedDeleteEligible(sandbox: StoredSandbox): boolean {
+		if (
+			sandbox.deleteOwed === undefined ||
+			sandbox.moving !== undefined ||
+			sandbox.losing !== undefined ||
+			sandbox.lostEvent !== undefined
+		) {
+			return false;
+		}
+		if (sandbox.state === "error") return true;
+		return sandbox.state === "deleting" && claims.stale("deleting", sandbox);
+	}
+
+	/**
+	 * Finishes an owed delete once its host is connected (`reportHostConnection`, `sweep`): one its host was away for, or
+	 * one whose gateway went while at it, the first try or a later one, once its claim has run out.
+	 */
+	async function finishOwedDelete(sandbox: StoredSandbox): Promise<void> {
+		const owed = sandbox.deleteOwed;
+		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox)) return;
+		if (
+			sandbox.hostId !== undefined &&
+			// A lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
+			owed.previousState !== "lost" &&
+			backend.hostConnected !== undefined &&
+			!(await backend.hostConnected(sandbox.hostId).catch(() => false))
+		) {
+			return;
+		}
+		const began = await transition(
+			sandbox.id,
+			["error", "deleting"],
+			(latest) =>
+				withState(latest, "deleting", {
+					deleteOwed: { ...(latest.deleteOwed ?? owed), claimedAt: now() },
+				}),
+			owedDeleteEligible,
+		);
+		if (!("moved" in began)) return;
+		await completeDelete(began.moved).catch(() => undefined);
+	}
+
+	/**
+	 * Puts a running (or paused) sandbox in `stopping` and stops or pauses it in the background; answers once it is
+	 * `stopping`, with the work (wrapped, so awaiting the answer doesn't await the work). The move is conditional on the
+	 * state `sandbox` was read in: when another call (on any gateway) moved it first, it is `conflict` and nothing is
+	 * stopped.
+	 */
+	async function beginStop(
+		sandbox: StoredSandbox,
+		keepMemory: boolean,
+		reason: string | undefined,
+		actor: Principal | undefined,
+		still?: (current: StoredSandbox) => boolean,
+		handBack = false,
+	): Promise<{ readonly work: Promise<void>; readonly stopping: StoredSandbox }> {
+		// The record as the move to stopping found it: what is stopped (its type and machine, for its snapshot) and what a
+		// handed-back stop puts back, never the caller's earlier read, which an upgrade may have changed since.
+		let was = sandbox;
+		// Never while it moves (a running sandbox's first copy being made, on any gateway): its move stops it, and it is
+		// stopped once it runs where it went.
+		const began = await transition(
+			sandbox.id,
+			sandbox.state,
+			(current) => {
+				was = current;
+				// Whatever it is for, it is claimed, and says what was asked: should this gateway go, the sweep makes it again.
+				return withState(current, "stopping", {
+					stopClaimedAt: now(),
+					stopAsked: { ...(reason === undefined ? {} : { reason }), ...(keepMemory ? { keepMemory } : {}) },
+				});
+			},
+			(current) => current.moving === undefined && (still?.(current) ?? true),
+		);
+		if (!("moved" in began)) {
+			if (began.lost.moving !== undefined) throw movingConflict();
+			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
+		}
+		// Whether this is still the stop that is being made: not one whose claim lapsed and was taken over, its sandbox
+		// perhaps started again since. Asked before each step that acts, and of each write, whoever began the stop: a
+		// gateway held up past its claim touches nothing of what is there now.
+		// Its claim is kept while this gateway is at it: saving its disk may take longer than one lasts.
+		const claim = claims.keep("stopping", began.moved);
+		const ours = claim.mine;
+		const work = track([sandbox.id], async () => {
+			// How far it is: `before` its host is asked, while it is `asked`, and once it has `taken` the machine down.
+			let at: "before" | "asked" | "taken" = "before";
+			const stillOurs = async () => {
+				const current = await store.sandboxes.get(sandbox.id);
+				return current !== undefined && ours(current);
+			};
+			try {
+				// Listed before the check, so those ended below are the run's this stops, never a later one's.
+				const listed = await store.commands.list({ sandboxId: sandbox.id, state: "running" });
+				if (!(await stillOurs())) return;
+				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
+				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
+				// its memory, which a later boot may let go, can't be asked once it is paused. A paused sandbox's stop lets
+				// that memory go, and its commands with it: they are killed as they are, saying so, as its guest can't be asked.
+				if (keepMemory) await reconciledCommands(sandbox.id, listed);
+				else if (was.state === "paused") {
+					await killCommandsOf(sandbox.id, { listed, note: pausedMemoryGone("stopped"), reconcile: false });
+				} else await killCommandsOf(sandbox.id, { listed });
+				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
+				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
+				if (!(await stillOurs())) return;
+				at = "asked";
+				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
+				at = "taken";
+				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
+				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
+				const kept = keepMemory && taken.memory !== false;
+				// Best effort: its stop records its memory gone (below), so a later read or the sweep kills any not killed now.
+				if (keepMemory && !kept) {
+					await killCommandsOf(sandbox.id, { listed, note: PAUSE_STOPPED_COLD, reconcile: false }).catch(
+						() => undefined,
+					);
+				}
+				const stoppedAt = now();
+				const snapshot: StoredSnapshot = {
+					id: randomId("snap"),
+					accountId: sandbox.accountId,
+					kind: "automatic",
+					sandboxId: sandbox.id,
+					sandboxType: was.type,
+					state: "ready",
+					trigger: "stop",
+					memory: kept,
+					...recordedMachine(was),
+					sizeBytes: taken.sizeBytes,
+					createdAt: stoppedAt,
+					expiresAt: stoppedAt + AUTOMATIC_SNAPSHOT_TTL_MS,
+					ref: taken.ref,
+					...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
+					...(taken.base === undefined ? {} : { base: taken.base }),
+					...madeOnOf(taken),
+					...pooled(await poolOfTaken(was, taken.ref)),
+				};
+				await store.snapshots.put(snapshot);
+				await holdSnapshot(snapshot);
+				const finished = (current: StoredSandbox) =>
+					withState(current, kept ? "paused" : "stopped", {
+						// A pause its host turned into a cold stop: its memory, and the processes it kept, are gone, recorded
+						// with the stop, so that the rule kills any of its commands the kill above couldn't write.
+						...(keepMemory && !kept ? droppedMemory(current, PAUSE_STOPPED_COLD) : {}),
+						latestSnapshotId: snapshot.id,
+						latestSnapshotAt: snapshot.createdAt,
+						// Its ports are kept: their exposures outlast the stop (a request is told it is stopped), and its start or
+						// resume keeps them as they were, the same URL and token (`BootOptions.ports`).
+						pausedSnapshotId: kept ? snapshot.id : undefined,
+						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
+						reason,
+					});
+				const result = await transition(sandbox.id, "stopping", finished, ours);
+				if (!("moved" in result)) return;
+				const next = result.moved;
+				await emit(kept ? "sandbox.paused" : "sandbox.stopped", next.accountId, {
+					sandbox: next,
+					data: {
+						previousState: sandbox.state,
+						...(reason === undefined ? {} : { reason }),
+						...(actor === undefined ? {} : { actor: actorOf(actor) }),
+					},
+				});
+			} catch (error) {
+				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
+				// isn't.
+				const refused = error instanceof KantelError && error.code !== "unavailable";
+				const answered = at === "taken" || (at === "asked" && refused);
+				// A stop that is owed is the sweep's to make again, whoever began this one: it may have come to be owed since.
+				const owed = handBack || (await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined;
+				if (owed && !answered) {
+					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out
+					// (its host away, its connection lost or replaced on the way, a replica's view of it stale, no answer in
+					// time), so the machine may still be running there: it is running again as it was (its stop time and run
+					// unchanged), for a later sweep to stop. What the host refused outright (`conflict`, `not_found`, ...) is an
+					// error as before. It is decided by the failure, not by whether the host is connected by now, which a
+					// reconnection or a stale view could answer either way.
+					//
+					// One that wasn't running (paused, or in error) isn't said to be: it is left as it is, its claim on it, for
+					// the sweep to take up once that lapses, as it does the stop of a gateway that went.
+					if (was.state === "paused" || was.state === "error") return;
+					await transition(
+						sandbox.id,
+						"stopping",
+						(current) => ({
+							...current,
+							state: "running",
+							runs: was.runs,
+							stopsAt: was.stopsAt,
+							// The same machine: its guest agent's health (and why) as the stop found it.
+							reason: current.health === "unresponsive" ? current.reason : undefined,
+						}),
+						ours,
+					);
+					return;
+				}
+				// Of the record as this is written, too: one that is owed keeps its claim instead, for the sweep, even where it
+				// came to be owed only just now or that couldn't be read above.
+				await fail(
+					sandbox.id,
+					error,
+					"stopping",
+					(current) => ours(current) && (answered || current.stopFor === undefined),
+				);
+				throw error;
+			} finally {
+				claim.end();
+			}
+		});
+		return { work, stopping: began.moved };
+	}
+
+	return { beginStop, completeDelete, finishOwedDelete };
+}

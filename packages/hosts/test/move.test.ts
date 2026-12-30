@@ -1205,7 +1205,7 @@ describe("moving a running sandbox to another host, with a restart", () => {
 		expect(a.exports.size).toBe(0);
 	});
 
-	it("refuses a stop, pause or recovery while it moves, as another gateway would find it", async () => {
+	it("refuses a stop, pause, recovery or live fork while it moves, as another gateway would find it", async () => {
 		const { root, api, join } = await setup();
 		const a = await join(MOVES_RUNNING);
 		const sandbox = await runningOn(root, api, a, "disk");
@@ -1219,11 +1219,13 @@ describe("moving a running sandbox to another host, with a restart", () => {
 			root.stopSandbox(sandbox.id, { wait: true }),
 			root.stopSandbox(sandbox.id, { keepMemory: true, wait: true }),
 			root.recoverSandbox(sandbox.id),
+			root.forkSandbox(sandbox.id, {}),
 		]) {
 			const refused = await failure(call);
 			expect(refused.code).toBe("conflict");
 			expect(refused.message).toContain("moving");
 		}
+		expect(a.calls.some((call) => call.method === "sandbox.fork")).toBe(false);
 		expect(await api.store.sandboxes.get(sandbox.id)).toMatchObject({ state: "running" });
 		expect(methodsOf(a, sandbox.id)).not.toContain("sandbox.stop");
 	});

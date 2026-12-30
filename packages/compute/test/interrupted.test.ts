@@ -6,9 +6,9 @@ import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
+import { UPGRADE_HEARTBEAT_MS } from "../src/claims.ts";
 import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
-import { UPGRADE_HEARTBEAT_MS } from "../src/service.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -26,16 +26,16 @@ afterEach(async () => {
 	for (const api of opened.splice(0)) await api.close();
 });
 
-/** Gateways over one store and one stub, on a clock the test moves; each may have its own `destroy`. */
+/** Gateways over one store and one stub, on a clock the test moves; each may have its own `destroy`, or run behind. */
 function gateways() {
 	const clock = { at: Date.UTC(2026, 0, 1) };
 	const store = createMemoryStore();
 	const stub = createStubBackend({ now: () => clock.at });
-	const gateway = (over: Partial<SandboxBackend> = {}, seen: ComputeStore = store) => {
+	const gateway = (over: Partial<SandboxBackend> = {}, seen: ComputeStore = store, behindMs = 0) => {
 		const api = createComputeApi({
 			backend: { ...stub, ...over },
 			store: seen,
-			now: () => clock.at,
+			now: () => clock.at - behindMs,
 			authenticatePerson: async (request) =>
 				PEOPLE[request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? ""],
 			fetch: async () => new Response(null, { status: 204 }),
@@ -285,5 +285,136 @@ describe("work its gateway renews between a sweep's two reads of it", () => {
 		clock.at += UPGRADE_STALE_MS;
 		await sweep();
 		expect(settled).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("work its gateway is still at", () => {
+	const beats = async (clock: { at: number }, forMs: number) => {
+		for (let past = 0; past < forMs; past += UPGRADE_HEARTBEAT_MS) {
+			clock.at += UPGRADE_HEARTBEAT_MS;
+			await vi.advanceTimersByTimeAsync(UPGRADE_HEARTBEAT_MS);
+		}
+	};
+
+	it.each([
+		{ name: "a move", type: "microvm", mark: "moving" },
+		{ name: "an upgrade", type: "isolate", mark: "upgrading" },
+	] as const)("keeps its claim on $name while it is still being prepared", async ({ type, mark }) => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const { clock, store, gateway, stored } = gateways();
+		// Its first read of the account, once the work is claimed, stalls: nothing is asked of a host yet.
+		let sandboxId = "";
+		let stalled: (() => void) | undefined;
+		const refused = vi.fn(async (): Promise<never> => {
+			throw new KantelError("conflict", "The host refused");
+		});
+		const { api, tom } = gateway(
+			{ move: refused, upgrade: refused },
+			{
+				...store,
+				accounts: {
+					...store.accounts,
+					get: async (accountId) => {
+						if (stalled === undefined && (await store.sandboxes.get(sandboxId))?.[mark] !== undefined) {
+							await new Promise<void>((resolve) => {
+								stalled = resolve;
+								held.push(resolve);
+							});
+						}
+						return store.accounts.get(accountId);
+					},
+				},
+			},
+		);
+		sandboxId = (await tom.createSandbox({ wait: true, autoStopMinutes: null, type })).id;
+		const asked = mark === "moving" ? tom.moveSandbox(sandboxId, {}) : tom.upgradeSandbox(sandboxId, {});
+		const answered = expect(asked).rejects.toThrow("The host refused");
+		await vi.waitFor(() => expect(stalled).toBeDefined());
+		await beats(clock, 2 * UPGRADE_STALE_MS);
+		const settle = vi.fn(async () => ({ state: "failed" as const }));
+		await gateway({ settleMove: settle, settleUpgrade: settle }).sweep();
+		expect(settle).not.toHaveBeenCalled();
+		expect((await stored(sandboxId))[mark]).toBeDefined();
+		stalled?.();
+		await answered;
+		await api.service.idle();
+		expect(refused).toHaveBeenCalledTimes(1);
+		expect(await stored(sandboxId)).toMatchObject({ state: "running", type });
+	});
+
+	it("isn't settled by two gateways at once when its own, whose clock is behind, renews it as one does", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const { clock, store, gateway } = gateways();
+		const upgrading = vi.fn();
+		const first = gateway(
+			{
+				upgrade: async () => {
+					upgrading();
+					await new Promise<void>((resolve) => held.push(resolve));
+					throw new KantelError("conflict", "The host refused");
+				},
+			},
+			store,
+			2 * UPGRADE_STALE_MS,
+		);
+		const { id } = await first.tom.createSandbox({ wait: true, autoStopMinutes: null });
+		await first.tom.upgradeSandbox(id, { wait: false });
+		await vi.waitFor(() => expect(upgrading).toHaveBeenCalled());
+		const settling = vi.fn(async () => {
+			await new Promise<void>((resolve) => held.push(resolve));
+			return { state: "failed" as const };
+		});
+		void gateway({ settleUpgrade: settling }).api.service.sweep();
+		await vi.waitFor(() => expect(settling).toHaveBeenCalledTimes(1));
+		await beats(clock, UPGRADE_HEARTBEAT_MS);
+		const again = vi.fn(async () => ({ state: "failed" as const }));
+		await gateway({ settleUpgrade: again }).sweep();
+		expect(again).not.toHaveBeenCalled();
+	});
+
+	it("has a start settled as its host says, though the settling gateway's last renewal is still unanswered", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const { clock, store, gateway, stored } = gateways();
+		const { id } = await gateway().tom.createSandbox({ wait: true, autoStopMinutes: null });
+		await store.sandboxes.update(id, (current) => ({
+			...current,
+			state: "starting",
+			booting: { heartbeatAt: clock.at },
+		}));
+		clock.at += UPGRADE_STALE_MS;
+		let answers = true;
+		let answer: () => void = () => undefined;
+		const asked = vi.fn();
+		const settling = gateway(
+			{
+				settleStart: async () => {
+					asked();
+					await new Promise<void>((resolve) => {
+						answer = resolve;
+						held.push(resolve);
+					});
+					return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
+				},
+			},
+			{
+				...store,
+				sandboxes: {
+					...store.sandboxes,
+					update: async (...args) => {
+						const written = await store.sandboxes.update(...args);
+						if (!answers) await new Promise<void>((resolve) => held.push(resolve));
+						return written;
+					},
+				},
+			},
+		);
+		void settling.api.service.sweep();
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+		answers = false;
+		await beats(clock, UPGRADE_HEARTBEAT_MS);
+		answers = true;
+		expect((await stored(id)).booting?.heartbeatAt).toBe(clock.at);
+		answer();
+		await vi.waitFor(async () => expect(await stored(id)).toMatchObject({ state: "error", reason: "It isn't there" }));
 	});
 });

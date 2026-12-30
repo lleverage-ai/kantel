@@ -4,9 +4,10 @@
  * webhooks, telemetry, hosts) and asks the backend only for machines and bytes.
  *
  * Each subject is a module of its own, which takes what it needs and gives what others ask of it (`createCommands`,
- * `createUsage`, `createEgress` and the rest); this one makes them and gives them each other. It keeps what a sandbox
- * goes through itself: made, booted, stopped, started again, forked, upgraded, moved, recovered and deleted, and the
- * sweep that finishes what a gateway left.
+ * `createUsage`, `createEgress` and the rest); this one makes them and gives them each other. Of what a sandbox goes
+ * through, it keeps the calls that make, fork, start, recover, stop and delete one, and the sweep that finishes what a
+ * gateway left; how it boots, stops, moves, is upgraded and is made again are modules too (`boots.ts`, `stops.ts`,
+ * `moves.ts`, `upgrades.ts`, `recreations.ts`).
  *
  * A sandbox moves `starting` → `running` → `stopping` → `stopped` or `paused`, into `error` when the backend fails, and
  * through `deleting` to `deleted`. A lifecycle call puts the sandbox in its passing state and answers at once, leaving
@@ -39,28 +40,17 @@ import {
 	defaultAccountOf,
 	encodeGrantee,
 	liveKeyPrincipal,
-	ownerRemains,
 	type Principal,
 	requireScope,
 } from "./auth.ts";
-import {
-	type BackendMountStatus,
-	type BootOptions,
-	isBootDroppedMemory,
-	isCreateOutcomeUnknown,
-	isStartOutcomeUnknown,
-	isUpgradeOutcomeUnknown,
-	type MoveOutcome,
-	type Placement,
-	type ReportedSigning,
-	type ResolvedSigningKey,
-	type SandboxBackend,
-	type SandboxSpec,
-	type SandboxTemplateBoot,
-	type SharedSnapshotBytes,
-	type SnapshotCopies,
-	type UpgradedPlacement,
-	type UpgradeOutcome,
+import type {
+	BackendMountStatus,
+	BootOptions,
+	ReportedSigning,
+	ResolvedSigningKey,
+	SandboxBackend,
+	SandboxTemplateBoot,
+	SharedSnapshotBytes,
 } from "./backend.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import {
@@ -70,8 +60,9 @@ import {
 	baseStatus,
 	HOST_BASE_IMAGE,
 	hostImageChannel,
-	placedBase,
 } from "./base-status.ts";
+import { createBoots, sizingOf, unresponsiveReason } from "./boots.ts";
+import { createSandboxClaims } from "./claims.ts";
 import { createCommands } from "./commands.ts";
 import { createCredentials } from "./credentials.ts";
 import {
@@ -81,56 +72,23 @@ import {
 	type GrantKeyView,
 	type HoldingsReport,
 } from "./disk-holders.ts";
-import {
-	type Duty,
-	evacuationDue,
-	NEVER,
-	runDuties,
-	STOP_LEASE_MS,
-	SWEEP_AGAIN_MS,
-	sandboxDue,
-	soonestWake,
-	UPGRADE_STALE_MS,
-} from "./due.ts";
-import {
-	createEgress,
-	type EgressSubject,
-	type ProtectedTable,
-	type ReportedEgress,
-	UNENFORCED,
-	UNSUPPORTED_SIGNING,
-} from "./egress.ts";
-import {
-	checkVariableName,
-	clonePath,
-	copyGrant,
-	fileAad,
-	gitCredentialArgs,
-	newPlaceholder,
-	normaliseGrants,
-	refuseReserved,
-	repoCredential,
-	shellWord,
-} from "./environment-forms.ts";
-import {
-	composeEnv,
-	environmentFields,
-	environmentIdsOf,
-	protectedWinners,
-	signingVersionOf,
-} from "./environment-resolution.ts";
+import { type Duty, evacuationDue, NEVER, runDuties, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
+import { createEgress, type EgressSubject, type ProtectedTable, type ReportedEgress } from "./egress.ts";
+import { checkVariableName, copyGrant, newPlaceholder, normaliseGrants, refuseReserved } from "./environment-forms.ts";
+import { composeEnv, environmentFields, environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
+import { createEnvironmentSetup, type Provisioning } from "./environment-setup.ts";
 import { createEnvironments, pendingWithout, workFor } from "./environments.ts";
-import { createEvacuations, MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
+import { createEvacuations } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
 import { createExpiry } from "./expiry.ts";
 import { createGithubApp } from "./github-app.ts";
 import { createGithubRunners, RUNNER_LABEL, WAITING_REASONS } from "./github-runners.ts";
 import { createGuestCalls } from "./guest-calls.ts";
-import { createHostAdmin, HOST_REVOKED_REASON } from "./host-admin.ts";
+import { createHostAdmin } from "./host-admin.ts";
 import { createHostRegistry } from "./host-registry.ts";
 import { createIdempotency } from "./idempotency.ts";
 import { createLiveFeed, type LiveRelay, watchSandboxes } from "./live.ts";
-import { createLostHosts, HOST_LOST_REASON, NOT_RECREATED, notRecreated } from "./lost-hosts.ts";
+import { createLostHosts } from "./lost-hosts.ts";
 import {
 	type AskedMachine,
 	copiedOn,
@@ -148,30 +106,29 @@ import type { MountsOptions, ResolvedBucketSource, StoredBlob } from "./mounts.t
 import {
 	backendMounts,
 	createMounts,
-	laterMountsAt,
 	type MountHandlers,
-	mountsAfter,
 	pendingMounts,
 	reportMountStatuses,
 } from "./mounts-service.ts";
+import { createMoves, movingConflict } from "./moves.ts";
 import { personName } from "./names.ts";
 import { portNotRunningText, START_HOLD_MS, START_POLL_MS, startDropsMemory } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
 import { createPoolService, pooled } from "./pools.ts";
+import { createRecreations } from "./recreations.ts";
 import { createRunnerIntegrations, type GithubRunnersSettings } from "./runner-integrations.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
-import { createSandboxRecords, LISTED_STATES, NOT_DELETED } from "./sandbox-records.ts";
+import { createSandboxRecords, LISTED_STATES, NOT_DELETED, neverPlaced, pausedMemoryGone } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
 import { checkDisk, checkShape, microvmShapes, requireMaker, shapeFor, withoutDisk } from "./shapes.ts";
 import { createSnapshotBytes, type SnapshotSizeReport } from "./snapshot-bytes.ts";
-import { hostRef, refHost, reportsOwn, takenHere } from "./snapshot-refs.ts";
-import { AUTOMATIC_SNAPSHOT_TTL_MS, createSnapshots, madeOnOf } from "./snapshots.ts";
+import { reportsOwn, takenHere } from "./snapshot-refs.ts";
+import { createSnapshots } from "./snapshots.ts";
 import { createStickyDisks, STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
+import { createStops } from "./stops.ts";
 import {
 	type ComputeStore,
-	type StoredCommand,
 	type StoredEnvironment,
-	type StoredEnvironmentFile,
 	type StoredHost,
 	type StoredSandbox,
 	type StoredSnapshot,
@@ -181,22 +138,17 @@ import {
 } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
-import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES, templateBootImage } from "./templates.ts";
+import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES } from "./templates.ts";
+import { createUpgrades, UPGRADE_IN_POOL } from "./upgrades.ts";
 import { type ComputeLimits, createUsage, type RateTable, round, runningMs } from "./usage.ts";
 import type { ReportedUsage } from "./usage-series.ts";
-import { clip, messageOf, newestFirst, notFound, paginate, randomId, randomSlug } from "./util.ts";
+import { messageOf, newestFirst, notFound, paginate, randomId, randomSlug } from "./util.ts";
 import type { WebhookDispatcher } from "./webhooks.ts";
 import { createGatewayWork } from "./work.ts";
 
 type Sandbox = computeSchema.Sandbox;
 type SandboxState = computeSchema.SandboxState;
 type SandboxType = computeSchema.SandboxType;
-type MemberRole = computeSchema.MemberRole;
-
-/** The environments whose repositories a boot's set-up may clone once it runs, as the call read them. */
-interface Provisioning {
-	readonly environments: readonly StoredEnvironment[];
-}
 
 /** A placeholder until real pricing exists: rough figures so the console has something to show. */
 export const PLACEHOLDER_RATES: RateTable = {
@@ -333,39 +285,6 @@ export interface ComputeServiceOptions {
 	 * `KANTEL_STICKY_DISKS=experimental`.
 	 */
 	readonly stickyDisks?: boolean;
-}
-
-/** How often an upgrade under way says it is (`upgrading.heartbeatAt`). */
-export const UPGRADE_HEARTBEAT_MS = 20_000;
-/**
- * How long after its host reported a create whose answer was lost (made, or not) the sweep settles it
- * (`settleLostCreate`): time for a gateway still making it, which got the answer, to record it itself.
- */
-export const CREATE_SETTLE_GRACE_MS = 30_000;
-/** What an upgrade whose outcome can't be told yet answers. */
-export const UPGRADE_OUTCOME_UNKNOWN =
-	"The sandbox's host didn't answer, so whether it is a microVM yet isn't known: it stays starting until Kantel " +
-	"settles the upgrade with its host, and is then the microVM or the isolate it was";
-
-/** What an upgrade is refused with where no backend upgrades isolates. */
-export const UPGRADE_UNSUPPORTED =
-	"This deployment's hosts don't upgrade isolates to microVMs; make a microVM and copy the files across";
-
-/** What an upgrade into a snapshot whose pool can't be told is told to do instead (`poolOfSnapshot`). */
-const UPGRADE_IN_POOL = "upgrade into a snapshot saved in the sandbox's pool";
-
-/** A sandbox whose making from another failed, with nothing left to make it from. */
-export const NEVER_MADE =
-	"This sandbox was never made from its source, and there's no snapshot left to make it from; fork or create it again";
-
-/**
- * Why a sandbox whose guest agent stopped answering is in `error`: the host's words (how long, whether it is out of
- * memory), and what to do, which a host's reason may already say.
- */
-export function unresponsiveReason(reported: string | undefined): string {
-	const said = reported?.trim().replace(/\.$/, "") ?? "";
-	const why = said === "" ? "Its guest agent stopped answering" : said;
-	return /\brecover\b/i.test(why) ? why : `${why}. Recover it: a restart that keeps its disk`;
 }
 /**
  * Why a running sandbox whose host ended its VM (`ComputeService.reportExit`) is in `error`: the host's words (its memory
@@ -664,11 +583,6 @@ const BASE_ROUTES = [
 ] as const satisfies readonly (keyof SignedInComputeRoutes)[];
 /** How often the sweep counts every saved snapshot's copies, and asks for those missing (`keepEverySnapshotsCopies`). */
 export const SNAPSHOT_COPIES_EVERY_MS = 5 * 60_000;
-/** How long a repository's clone may take when a sandbox starts. */
-const CLONE_TIMEOUT_MS = 10 * 60_000;
-
-/** How many times a boot sends egress changed while it started (or tries again), before it is stopped instead. */
-const BOOT_RECONCILE_ROUNDS = 5;
 /** How long the sweep leaves between the broker's passes when it has no word of when the next is due. */
 const IDLE_RUNNER_PASS_MS = 60_000;
 
@@ -700,11 +614,6 @@ function lastUse(sandbox: Pick<StoredSandbox, "lastActiveAt" | "startedAt">): nu
 }
 /** The states in which a sandbox has given back what it had of its host's memory and vCPUs. */
 const OFF_HOST: ReadonlySet<computeSchema.SandboxState> = new Set(["stopped", "paused", "error", "lost", "deleted"]);
-/** Why a sandbox made again on another host was stopped again (`stopFor`): it was lost stopped, paused or in error. */
-export const RECREATED_STOP_REASON =
-	"It was made again on another host after its host was lost, and stopped again as it was before";
-/** The states a sandbox made again on another host is left running in; from any other, it is stopped again. */
-const RECREATED_RUNNING: readonly computeSchema.SandboxState[] = ["starting", "running", "moving"];
 
 /**
  * An isolate's until its host says what its runtime has (the placement's capabilities): no `node` or `python` yet,
@@ -796,6 +705,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	const records = createSandboxRecords({ store, now });
 	const { undeleted, later, mustGetSandbox, transition, patchSandbox, withState } = records;
+	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const limits = options.limits ?? {};
 	const mode = options.mode ?? "selfhosted";
@@ -1092,7 +1002,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const {
 		ensureHosts,
 		requireHosts,
-		requireHostsOrNone,
 		placementPool,
 		poolOfSandbox,
 		poolChoiceOf,
@@ -1118,15 +1027,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			? { idleStopMinutes: minutes }
 			: { idleStopMinutes: minutes, lastActiveAt: last, idleStopsAt: last + minutes * 60_000 };
 	}
-
-	/** The stop a move owed its sandbox (`moving.stopAfter`), as its `stopFor` once it runs again; none kept otherwise. */
-	const owedStop = (sandbox: StoredSandbox): Pick<StoredSandbox, "stopFor"> =>
-		sandbox.moving?.stopAfter === undefined || sandbox.stopFor !== undefined
-			? {}
-			: { stopFor: sandbox.moving.stopAfter };
-
-	const movingConflict = () =>
-		new KantelError("conflict", "The sandbox is moving to another host; try again once the move ends");
 
 	/**
 	 * Whether a sandbox is moving as the API answers it: a move under way is `starting` here, as a boot is, and `running`
@@ -1255,137 +1155,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 
 	/**
-	 * Does a running sandbox's pending environment set-up (`pendingProvision`): writes the secret files each item names
-	 * (an environment's, at the paths it wins; or whatever wins the paths a move changed), and clones an environment's
-	 * repositories through the sandbox's egress proxy (so a protected token bound to a repository's host is swapped in).
-	 * A failure is an event on the sandbox, which keeps running: what failed is named, never a file's contents.
-	 *
-	 * Each item comes off by its ID once done, never before, so a set-up that stops leaves the rest for the next start,
-	 * and never one another change added. Each set-up takes a fence past every earlier one's (in the store), which its
-	 * writes carry: the host drops one below a fence it has taken, so an older set-up's write, however late it lands,
-	 * never overwrites a newer one's. Every change that moves a file's winner records the item that writes it, so the
-	 * newest set-up writes the newest winner.
-	 *
-	 * `authorised` is the environments whose repositories the call that started it may have cloned (its caller may run
-	 * commands, and a clone runs with the sandbox's env), as it read them: not any added since. A repositories item of
-	 * another environment waits for a set-up that may.
-	 */
-	async function provision(sandboxId: string, authorised: readonly StoredEnvironment[]): Promise<void> {
-		const fenced = await patchSandbox(sandboxId, (latest) =>
-			latest.state === "running" && (latest.pendingProvision?.length ?? 0) > 0
-				? { ...latest, provisionFence: (latest.provisionFence ?? 0) + 1 }
-				: undefined,
-		);
-		if (fenced === undefined) return;
-		const fence = fenced.provisionFence ?? 1;
-		const work = fenced.pendingProvision ?? [];
-		const asAuthorised = new Map(authorised.map((environment) => [environment.id, environment]));
-		const environments = await environmentsOf(fenced);
-		const resolution = resolved(
-			environments.map((latest) => {
-				const read = asAuthorised.get(latest.id);
-				return read === undefined ? latest : { ...latest, repos: read.repos };
-			}),
-		);
-		const degraded = (reason: string) =>
-			emit("sandbox.degraded", fenced.accountId, { sandbox: fenced, data: { reason } }).catch(() => undefined);
-		const label = (environment: StoredEnvironment) =>
-			environments.length > 1 ? `The environment ${environment.name}'s` : "The environment's";
-		const credentials = { variables: protectedWinners(fenced, resolution).map(({ winner }) => winner.item) };
-		/** Writes a file; false when its outcome is unknown (it failed in flight), so its item stays pending. */
-		const write = async ({
-			environment,
-			item: file,
-		}: {
-			environment: StoredEnvironment;
-			item: StoredEnvironmentFile;
-		}) => {
-			let bytes: Uint8Array;
-			try {
-				bytes = await requireSealer().open(file.sealed, fileAad(environment.id, file.path));
-			} catch (error) {
-				await degraded(`${label(environment)} secret file ${file.path} wasn't written: ${messageOf(error)}`);
-				return true;
-			}
-			try {
-				// Fenced (dropped by its host): a newer set-up's write of this path landed, whose winner is newer than this
-				// one's, so this item's part there is done.
-				await backend.writeFile(sandboxId, file.path, bytes, file.mode, { fence });
-				return true;
-			} catch (error) {
-				await degraded(`${label(environment)} secret file ${file.path} wasn't written: ${messageOf(error)}`);
-				return false;
-			}
-		};
-		/** Clones a repository; false when its outcome is unknown, so its item stays pending. */
-		const clone = async ({
-			environment,
-			item: repo,
-		}: {
-			environment: StoredEnvironment;
-			item: computeSchema.EnvironmentRepo;
-		}) => {
-			const path = clonePath(repo);
-			// Git reads no token from the environment: a credential helper answers with the placeholder of the protected
-			// variable bound to the repository, which the host's proxy swaps for the token inside Basic auth.
-			const credential = repoCredential(credentials, repo, fenced.placeholders ?? {});
-			const command = [
-				"git",
-				...(credential === undefined ? [] : gitCredentialArgs(credential)),
-				"clone --depth 1",
-				...(repo.ref === undefined ? [] : [`--branch ${shellWord(repo.ref)}`]),
-				"--",
-				shellWord(repo.url),
-				shellWord(path),
-			].join(" ");
-			try {
-				const result = await backend.exec(sandboxId, {
-					command,
-					// No terminal to ask on: a repository that wants a login fails at once, saying so.
-					env: { ...fenced.env, GIT_TERMINAL_PROMPT: "0" },
-					timeoutMs: CLONE_TIMEOUT_MS,
-				});
-				if (result.exitCode !== 0 || result.timedOut) {
-					const why = result.timedOut
-						? "it took too long"
-						: clip(result.stderr.trim(), 500) || `exit ${result.exitCode}`;
-					await degraded(`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${why}`);
-				}
-				return true;
-			} catch (error) {
-				await degraded(`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${messageOf(error)}`);
-				return false;
-			}
-		};
-		const done: string[] = [];
-		for (const item of work) {
-			let finished = true;
-			if (item.kind === "repos") {
-				// Only for a set-up a caller who may run commands started; otherwise it waits for one.
-				if (item.environmentId === undefined || !asAuthorised.has(item.environmentId)) continue;
-				for (const winner of resolution.repos.values()) {
-					if (winner.environment.id === item.environmentId && !(await clone(winner))) finished = false;
-				}
-			} else {
-				const targets =
-					item.kind === "files"
-						? [...resolution.files.values()].filter((winner) => winner.environment.id === item.environmentId)
-						: (item.paths ?? []).flatMap((path) => {
-								const winner = resolution.files.get(path);
-								return winner === undefined ? [] : [winner];
-							});
-				for (const target of targets) if (!(await write(target))) finished = false;
-			}
-			if (finished) done.push(item.id);
-		}
-		if (done.length === 0) return;
-		await patchSandbox(sandboxId, (latest) => {
-			const pending = (latest.pendingProvision ?? []).filter((item) => !done.includes(item.id));
-			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
-		});
-	}
-
-	/**
 	 * Takes environments deleted since a create or fork read them off the sandbox it has just stored: the delete looked
 	 * for its sandboxes before this one was there. Nothing was given its host yet, so only the record changes.
 	 */
@@ -1492,8 +1261,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		requireSticky,
 		stickyDisksFor,
 		stickySpecOf,
-		stickyAfter,
-		noteStickyRuns,
 		poolOfStickyDisks,
 		stickyPoolRefusal,
 		bindStickyDisks,
@@ -1520,15 +1287,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		holdsMemory,
 		adopt,
 		deletedMeanwhile,
-		forgetSnapshot,
-		releaseRef,
 		expireSnapshots,
 		recordSnapshotSizes,
 	} = snapshotBytes;
 
 	// What may still be made in an account being deleted (`account-fence.ts`).
 	const fence = createAccountFence({ store, now, records, snapshotBytes });
-	const { takesNew, holdSnapshot, holdAccount, holdStart } = fence;
+	const { takesNew, holdAccount, holdStart } = fence;
 
 	// Hosts, for whoever administers them (`host-admin.ts`).
 	const hostAdmin = createHostAdmin({
@@ -1598,10 +1363,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		activity,
 		fence,
 		once,
-		moveNote,
-		upgradeIsolate,
+		moveNote: (sandboxId) => moves.moveNote(sandboxId),
+		upgradeIsolate: (...args) => upgrades.upgradeIsolate(...args),
 	});
-	const { runCommandOnce, reconciledCommands, sendPendingKills, killCommandsOf, killDroppedOf, stopWaiting } = commands;
+	const { runCommandOnce, sendPendingKills, killCommandsOf, killDroppedOf, stopWaiting } = commands;
 
 	// Snapshots (`snapshots.ts`).
 	const snapshots = createSnapshots({
@@ -1622,15 +1387,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		fileEntry,
 		baseView,
 	});
-	const {
-		snapshotFrom,
-		requireMicrovmSnapshot,
-		checkAutoUpgradeFrom,
-		readyRef,
-		poolOfSnapshot,
-		poolOfTaken,
-		withSnapshotTimes,
-	} = snapshots;
+	const { snapshotFrom, checkAutoUpgradeFrom, readyRef, poolOfSnapshot, withSnapshotTimes } = snapshots;
 
 	// Sandboxes' egress and Git signing (`egress.ts`).
 	const egress = createEgress({
@@ -1643,24 +1400,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		records,
 		fence,
 		emit,
-		beginStop,
+		beginStop: (...args) => stops.beginStop(...args),
 		wake,
 	});
 	const {
-		environmentsOf,
 		resolved,
 		egressFor,
-		backendEgressOf,
-		sentSigningOf,
 		bootEgressFor,
 		pushEgress,
 		pushSigning,
-		deliverEgress,
-		deliverSigning,
 		delivering,
 		deliveringSigning,
-		enforceStop,
-		unenforceable,
 		hasPendingSigning,
 		signingStateToken,
 		markSigningApplied,
@@ -1670,6 +1420,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		recordEgress,
 		recordSigning,
 	} = egress;
+
+	// Environments' set-up in a sandbox that runs (`environment-setup.ts`).
+	const environmentSetup = createEnvironmentSetup({ backend, requireSealer, records, egress, emit });
+	const { provision, provisionedAgain, requireSetupScope } = environmentSetup;
 
 	// Environments (`environments.ts`).
 	const environments = createEnvironments({
@@ -1687,6 +1441,87 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		provision,
 	});
 	const { environmentsNamed, refuseProtectedClashes, sandboxEnv } = environments;
+
+	// Boots (`boots.ts`).
+	const boots = createBoots({
+		store,
+		backend,
+		now,
+		work,
+		records,
+		claims,
+		hosts: hostRegistry,
+		commands,
+		egress,
+		environmentSetup,
+		snapshots,
+		snapshotBytes,
+		stickyDisks,
+		emit,
+	});
+	const { boot, bootProvisioned, bootAgain, hostsToBoot, latestRef, bootLease, leaseStart, settleStuckStart } = boots;
+
+	// Moves between hosts (`moves.ts`).
+	const moves = createMoves({
+		store,
+		backend,
+		now,
+		work,
+		records,
+		claims,
+		hosts: hostRegistry,
+		access,
+		fence,
+		egress,
+		commands,
+		boots,
+		environmentSetup,
+		requireCapacity,
+		sandboxView,
+	});
+	const { moveToHost, planMoveOf, settleStuckMove } = moves;
+
+	// Stops, pauses and deletes (`stops.ts`).
+	const stops = createStops({
+		store,
+		backend,
+		now,
+		work,
+		records,
+		claims,
+		boots,
+		commands,
+		snapshots,
+		snapshotBytes,
+		fence,
+		makers,
+		emit,
+	});
+	const { beginStop, completeDelete, finishOwedDelete } = stops;
+
+	// Isolates' upgrades to microVMs (`upgrades.ts`).
+	const upgrades = createUpgrades({
+		store,
+		backend,
+		now,
+		work,
+		records,
+		claims,
+		hosts: hostRegistry,
+		access,
+		fence,
+		egress,
+		snapshots,
+		snapshotBytes,
+		guestCalls,
+		boots,
+		environmentSetup,
+		makers,
+		usage,
+		emit,
+		requireCapacity,
+	});
+	const { upgradeIsolate, settleStuckUpgrade } = upgrades;
 
 	// API keys, personal tokens and device logins (`credentials.ts`).
 	const credentials = createCredentials({
@@ -1726,10 +1561,31 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		commands,
 		snapshotBytes,
 		emit,
-		recreateLost,
-		finishRecreate,
+		recreateLost: (sandbox, due) => recreations.recreateLost(sandbox, due),
+		finishRecreate: (sandbox) => recreations.finishRecreate(sandbox),
 	});
-	const { hostLostAfter, markLostHosts, settleLoss, finishLoss, endWithLostHost, reportSandboxLost } = lostHosts;
+	const { hostLostAfter, markLostHosts, settleLoss, reportSandboxLost } = lostHosts;
+
+	// Lost creates, and lost sandboxes made again (`recreations.ts`).
+	const recreations = createRecreations({
+		store,
+		backend,
+		now,
+		...(options.sharedHosts === undefined ? {} : { sharedHosts: options.sharedHosts }),
+		work,
+		records,
+		claims,
+		hosts: hostRegistry,
+		lostHosts,
+		egress,
+		snapshotBytes,
+		stickyDisks,
+		boots,
+		stops,
+		environmentSetup,
+		emit,
+	});
+	const { retryStaleRecreate, settleLostCreate } = recreations;
 
 	// Deletions of people and organisations, and members' departures (`account-deletion.ts`).
 	const accountDeletion = createAccountDeletion({
@@ -1814,124 +1670,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 	}
 
-	/**
-	 * The snapshot a start or recovery makes the sandbox from: its newest, or, when it was never placed (its create or
-	 * fork failed), the one it was to be made from (none for a plain create: its image, as its create had). A sandbox
-	 * made from another that has no such snapshot (a running sandbox's fork) can't be made again here, so it is refused
-	 * rather than started empty under its source's name; the same keeps an account's own host's snapshot with the host
-	 * (routed there, or refused while it is unreachable).
-	 */
-	async function latestRef(sandbox: StoredSandbox): Promise<string | undefined> {
-		if (sandbox.latestSnapshotId !== undefined) {
-			const latest = await store.snapshots.get(sandbox.latestSnapshotId);
-			return latest === undefined ? undefined : hostRef(latest);
-		}
-		if (!neverPlaced(sandbox) || sandbox.source === undefined) return undefined;
-		const from = sandbox.source.snapshotId;
-		const source = from === undefined ? undefined : await store.snapshots.get(from);
-		if (source === undefined) throw new KantelError("conflict", NEVER_MADE);
-		return readyRef(source);
-	}
-
-	/**
-	 * A sandbox whose create or fork failed: it was never placed on a host, so no backend has it (a backend lets a failed
-	 * create's placement go), and it has no snapshot of its own. Made from a snapshot or not.
-	 */
-	const neverPlaced = (sandbox: StoredSandbox): boolean =>
-		sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined;
-
-	/**
-	 * The hosts a start or recovery may boot the sandbox on: as for its create when it was never placed and isn't made
-	 * from a snapshot (the account's own hosts first, online ones only), else any qualifying host, so a backend that
-	 * holds its disk or snapshot finds its own host among them.
-	 */
-	async function hostsToBoot(principal: Principal, sandbox: StoredSandbox): Promise<string[]> {
-		const affine = !neverPlaced(sandbox) || sandbox.source !== undefined;
-		return requireHosts(
-			await ensureHosts(),
-			sandbox.accountId,
-			sandbox.type,
-			sandbox.hostLabels,
-			affine,
-			await mayShare(principal),
-			sandbox.hostPin,
-			// Placed afresh, in its pool again.
-			affine ? undefined : await poolOfSandbox(sandbox),
-		);
-	}
-
-	/**
-	 * Boots a sandbox for a start or recovery with `boot`: `booted` where a backend has it, or, when it was never placed
-	 * (`neverPlaced`), made as its create would make it (from its source's snapshot, `latestRef`, or its image, or its
-	 * template's base and setup as its create resolved them, booted fresh, at its own size and shape), placed as a create
-	 * is, since no backend has it to start. `sandbox` is the record as the boot moved it (a restart's new size and shape
-	 * included), and `boot` its sizing.
-	 */
-	async function bootAgain(
-		sandbox: StoredSandbox,
-		boot: BootOptions,
-		booted: (boot: BootOptions) => Promise<Placement>,
-	): Promise<Placement> {
-		if (!neverPlaced(sandbox)) return booted(boot);
-		const stored = sandbox.source === undefined ? sandbox.templateBoot : undefined;
-		let template:
-			| Omit<SandboxTemplateBoot, "snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages">
-			| undefined;
-		let eligibleHosts = boot.eligibleHosts;
-		if (stored !== undefined) {
-			const { holders, ...fresh } = stored;
-			template = fresh;
-			// A custom image boots only where it was built: on its holders the sandbox may still use.
-			if (holders !== undefined) {
-				eligibleHosts = holders.filter((hostId) => boot.eligibleHosts.includes(hostId));
-				if (eligibleHosts.length === 0) {
-					throw placementError(
-						"unavailable",
-						"host_unavailable",
-						"No host this sandbox may use holds its template's image now; make a new sandbox from the template once it's built",
-					);
-				}
-			}
-		}
-		// From a saved snapshot named by its ID alone: on its holders in its pool, or a host that fetches it, as its create.
-		const source =
-			sandbox.source?.snapshotId === undefined || boot.fromSnapshot === undefined
-				? undefined
-				: await store.snapshots.get(sandbox.source.snapshotId);
-		let fromCopies: Pick<SandboxSpec, "fromSnapshot" | "snapshotCopies"> = {};
-		// Either kind of ref: an older one names its host and is never fetched, but goes on a copy held under it too.
-		if (source?.ref !== undefined && (refHost(source.ref) !== undefined || source.hostId !== undefined)) {
-			const known = await ensureHosts();
-			const poolId = sandbox.poolId ?? source.poolId;
-			fromCopies = { fromSnapshot: source.ref, snapshotCopies: await snapshotCopiesOf(source, known, poolId) };
-			if (poolId !== undefined) {
-				const inPool = new Set(known.filter((host) => host.poolId === poolId).map((host) => host.id));
-				eligibleHosts = eligibleHosts.filter((hostId) => inPool.has(hostId));
-			}
-		}
-		const placement = await backend.create({
-			...boot,
-			...fromCopies,
-			// This attempt, as the boot moved it to starting.
-			attempt: sandbox.lifecycle ?? 0,
-			eligibleHosts,
-			// Placed afresh (from its source's snapshot too): in its pool, kept to it as the host admits it.
-			...pooled(sandbox.poolId),
-			sandboxId: sandbox.id,
-			accountId: sandbox.accountId,
-			type: sandbox.type,
-			subdomain: sandbox.subdomain,
-			...(boot.shape === undefined ? {} : { shape: boot.shape }),
-			...(sandbox.image === undefined ? {} : { image: sandbox.image }),
-			...(template === undefined ? {} : { template: { ...template } }),
-			...(await stickySpecOf(sandbox)),
-		});
-		// Made again from its template's base, its setup run: no longer the snapshot its create was to start from.
-		return template === undefined || sandbox.template?.start !== "snapshot"
-			? placement
-			: { ...placement, bootedFresh: true };
-	}
-
 	/** A template's boot as a sandbox keeps it for a retry of its create (`templateBoot`): its base and setup, no snapshot. */
 	const freshBoot = ({
 		snapshot: _cached,
@@ -1943,460 +1681,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		SandboxTemplateBoot,
 		"snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages"
 	> => fresh;
-
-	/**
-	 * Template snapshot and image provenance as a placement outcome reports it (both live creates and lost-create
-	 * settlements, running or ended): a fresh boot clears the snapshot and uses the resolved base; a secondary runtime's
-	 * snapshot updates both `template.snapshotId` and (for base-image templates) `image`.
-	 */
-	const placedTemplate = (
-		sandbox: StoredSandbox,
-		placement: Placement,
-	): Partial<Pick<StoredSandbox, "template" | "image">> => {
-		if (placement.bootedFresh === true) {
-			return {
-				...(sandbox.template === undefined
-					? {}
-					: {
-							template: (() => {
-								const { snapshotId: _none, ...rest } = sandbox.template;
-								return { ...rest, start: "boot" as const };
-							})(),
-						}),
-				...(sandbox.templateBoot === undefined ? {} : { image: templateBootImage(sandbox.templateBoot) }),
-			};
-		}
-		if (placement.templateSnapshotId !== undefined && sandbox.template !== undefined) {
-			return {
-				template: { ...sandbox.template, snapshotId: placement.templateSnapshotId, start: "snapshot" as const },
-				...(placement.templateImage !== undefined && sandbox.templateBoot?.rootfsKey === undefined
-					? { image: placement.templateImage }
-					: {}),
-			};
-		}
-		return {};
-	};
-
-	/** A boot's sizing from the record as it moved: its named size and, where it has one, its shape. */
-	const sizingOf = (sandbox: StoredSandbox): Pick<BootOptions, "size" | "shape"> => ({
-		...(sandbox.size === undefined ? {} : { size: sandbox.size }),
-		...(sandbox.shape === undefined ? {} : { shape: sandbox.shape }),
-	});
-
-	/**
-	 * What a boot's set-up may do once the sandbox runs, if it has any pending (`pendingProvision`): the environments whose
-	 * repositories it may clone, checked as a create checks it (only a caller that may run commands has repositories
-	 * cloned; `lenient` leaves them pending for one that may, rather than refuse). A sandbox made before set-up was
-	 * recorded, whose create never placed it, has its environments' set-up recorded now.
-	 */
-	async function provisionedAgain(
-		principal: Principal,
-		role: MemberRole,
-		sandbox: StoredSandbox,
-		lenient = false,
-	): Promise<Provisioning | undefined> {
-		let pending = sandbox.pendingProvision ?? [];
-		const environments = await environmentsOf(sandbox);
-		const older = sandbox.envLayers === undefined && neverPlaced(sandbox) && sandbox.source === undefined;
-		if (pending.length === 0 && older) {
-			const work = environments.flatMap(workFor);
-			if (work.length === 0) return undefined;
-			await patchSandbox(sandbox.id, (latest) =>
-				(latest.pendingProvision?.length ?? 0) > 0 ? undefined : { ...latest, pendingProvision: work },
-			);
-			pending = work;
-		}
-		if (pending.length === 0) return undefined;
-		const cloning = new Set(pending.filter((work) => work.kind === "repos").map((work) => work.environmentId));
-		let authorised = environments.filter((environment) => cloning.has(environment.id));
-		if (authorised.length > 0) {
-			if (!lenient) requireScope(principal, "exec", role);
-			else if (!mayScope(principal, "exec", role)) authorised = [];
-		}
-		return { environments: authorised };
-	}
-
-	/** Whether a caller may act with `scope`, as `requireScope` would let them. */
-	function mayScope(principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean {
-		try {
-			requireScope(principal, scope, role);
-			return true;
-		} catch {
-			return false;
-		}
-	}
-
-	/**
-	 * Refuses a start, recovery or restart on latest that makes a sandbox again from its template (`bootAgain`), running
-	 * the template's setup with its env, to a caller that may not run commands, as its create does.
-	 */
-	function requireSetupScope(principal: Principal, role: MemberRole, sandbox: StoredSandbox): void {
-		if (!neverPlaced(sandbox) || sandbox.source !== undefined || sandbox.templateBoot?.setup === undefined) return;
-		requireScope(principal, "exec", role);
-	}
-
-	/**
-	 * An ordinary boot's lease (`StoredSandbox.booting`), written with its move to `starting` from `latest`: said now, and,
-	 * from paused, what it was paused as, for its settling to put back.
-	 */
-	const bootLease = (latest: StoredSandbox): Pick<StoredSandbox, "booting"> => ({
-		booting: {
-			heartbeatAt: now(),
-			...(latest.state === "paused"
-				? {
-						paused: {
-							...(latest.stoppedAt === undefined ? {} : { stoppedAt: latest.stoppedAt }),
-							...(latest.pausedSnapshotId === undefined ? {} : { pausedSnapshotId: latest.pausedSnapshotId }),
-							...(latest.size === undefined ? {} : { size: latest.size }),
-							...(latest.shape === undefined ? {} : { shape: latest.shape }),
-							...(latest.mounts === undefined ? {} : { mounts: latest.mounts }),
-							...(latest.mountsAt === undefined ? {} : { mountsAt: latest.mountsAt }),
-						},
-					}
-				: {}),
-		},
-	});
-
-	/**
-	 * The heartbeat of the ordinary boot of `starting` (as its move to `starting` wrote it, with its lease): begun as soon
-	 * as that move is made, its lease moved on every `UPGRADE_HEARTBEAT_MS` through the boot's preparation, queueing and
-	 * publishing, until `end`, or the boot `over` it settles. So the sweep, on any gateway, never settles a boot this
-	 * gateway is still at. Once it ends with the sandbox still `starting` (its preparation or publish failed, its host's
-	 * answer was lost), the lease goes quiet, and the sweep settles it from what its host has (`settleStuckStart`).
-	 */
-	function bootHeartbeat(starting: StoredSandbox): {
-		readonly over: <T>(work: () => Promise<T>) => Promise<T>;
-		readonly end: () => void;
-	} {
-		const lifecycle = starting.lifecycle ?? 0;
-		const beat = () =>
-			patchSandbox(starting.id, (latest) =>
-				latest.state === "starting" && (latest.lifecycle ?? 0) === lifecycle && latest.booting !== undefined
-					? { ...latest, booting: { ...latest.booting, heartbeatAt: Math.max(now(), latest.booting.heartbeatAt) } }
-					: undefined,
-			).catch(() => undefined);
-		const heartbeat = setInterval(() => void beat(), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		const end = () => clearInterval(heartbeat);
-		return {
-			end,
-			over: <T>(work: () => Promise<T>) => {
-				try {
-					return work().finally(end);
-				} catch (error) {
-					end();
-					throw error;
-				}
-			},
-		};
-	}
-
-	/** `boot`, then, once it runs, the provisioning its create would have done (`provisionedAgain`). */
-	async function bootProvisioned(
-		sandboxId: string,
-		run: () => Promise<Placement>,
-		provisioning: Provisioning | undefined,
-		sent: {
-			readonly egressRevision: number | undefined;
-			readonly signingVersion?: number;
-			readonly signingState?: string;
-		},
-	): Promise<StoredSandbox | undefined> {
-		const booted = await boot(sandboxId, run, undefined, sent);
-		if (booted?.state === "running" && provisioning !== undefined)
-			await provision(booted.id, provisioning.environments).catch(() => undefined);
-		return booted;
-	}
-
-	/**
-	 * What a running command's failure adds when its sandbox was being moved, from its stop on (`moving.phase` past
-	 * `copying`): its call may have broken with that stop, which a move that restarts the sandbox makes to end its
-	 * processes, and which a move that keeps its memory carries commands on through, except on a host or guest image from
-	 * before that. Undefined while it isn't being moved so. Said beside the failure, never instead of it: the failure
-	 * may be the command's own.
-	 */
-	async function moveNote(sandboxId: string): Promise<string | undefined> {
-		const moving = (await store.sandboxes.get(sandboxId).catch(() => undefined))?.moving;
-		if (moving === undefined || moving.from !== "running" || moving.phase === "copying") return undefined;
-		if (moving.keepMemory !== true) {
-			return `kantel: the sandbox's move to another host was stopping it to restart it there (${restartWhy(moving.restartReason)}) as this command ended\n`;
-		}
-		return "kantel: the sandbox's move to another host was stopping it, keeping its memory, as this command ended; a kantel-host or guest image from before commands carried on across a move ends a command so\n";
-	}
-
-	/** Why a command ended with its sandbox's move to another host that restarted it, `reason` its move's restartReason. */
-	const restartedByMove = (reason: string | undefined): string =>
-		`kantel: killed: the sandbox moved to another host and restarted there (${restartWhy(reason)}), which ended its processes\n`;
-
-	/** Why a move restarted a sandbox, as a clause: its restartReason, or that it was asked to. */
-	const restartWhy = (reason: string | undefined): string =>
-		reason === undefined ? "the move was asked to restart it" : `${reason.charAt(0).toLowerCase()}${reason.slice(1)}`;
-
-	/**
-	 * Why a paused sandbox's commands, kept running in its memory, were killed by what let that memory go: a stop, a
-	 * delete, or a boot from its disk (a start, a restart on a new base).
-	 */
-	const pausedMemoryGone = (by: "stopped" | "deleted" | "started afresh from its disk"): string =>
-		`kantel: killed: the sandbox was ${by}, which let go of the memory it was paused with, and its processes with it\n`;
-
-	/**
-	 * What a sandbox's record says as a boot lets go of the memory its commands ran in (`memoryDropped`), `why` being
-	 * what each of them killed so says: written in the same write that moves it to `starting` (a move's, as it is
-	 * published on its new host), so a command started after it (on the machine it boots) carries the new generation.
-	 */
-	const droppedMemory = (sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped"> => ({
-		memoryDropped: { at: now(), generation: (sandbox.memoryDropped?.generation ?? 0) + 1, why },
-	});
-
-	/** Why a pause's commands were killed when its host stopped the sandbox instead, without its memory. */
-	const PAUSE_STOPPED_COLD =
-		"kantel: killed: the sandbox's host couldn't pause it keeping its memory, so it stopped it, which ended its processes\n";
-
-	/**
-	 * Boots a sandbox in `starting` with `run`, and records `running`, or `error` when it fails; either only while it is
-	 * still `starting`, so a delete that landed meanwhile (on any gateway) is kept.
-	 */
-	async function boot(
-		sandboxId: string,
-		run: () => Promise<Placement>,
-		written?: StoredSandbox,
-		/** The `egressRevision`, `signingVersion` and `signingState` of what `run` sent, read before it. */
-		sent?: {
-			readonly egressRevision: number | undefined;
-			readonly signingVersion?: number;
-			readonly signingState?: string;
-		},
-		/** What else changes as it is published (an upgrade's microVM: its type, size and image). */
-		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
-		/** Only while this holds is it published or its egress sent (a settlement's claim, `settleLostCreate`). */
-		fence: (sandbox: StoredSandbox) => boolean = () => true,
-	): Promise<StoredSandbox | undefined> {
-		let placement: Placement;
-		const calledAt = now();
-		try {
-			placement = await run();
-		} catch (error) {
-			// Its host was sent it and didn't answer (its connection dropped): it may have made it, so it stays starting
-			// until the sweep settles it from what the host reports (`settleLostCreate`), never failed on a guess.
-			if (isCreateOutcomeUnknown(error)) return undefined;
-			// An ordinary boot (one with a lease, `booting`) its host was sent and never answered: it may have booted, or let
-			// go of the memory it was paused with, so it stays starting until the sweep settles it from what its host has
-			// (`settleStuckStart`), never failed on a guess. One with no lease (a move's start again) fails, as ever.
-			if (isStartOutcomeUnknown(error)) {
-				return fail(sandboxId, error, "starting", (current) => current.booting === undefined);
-			}
-			// Failed after its backend let go of the memory it was paused with (a rebase): the drop is recorded with its
-			// `error`, as its publishing would have, and the commands that ran in that memory killed, saying why. So too for
-			// a retry from `error` of a start that failed before the drop (which cleared the pending one): the backend's
-			// word is that the memory went.
-			if (isBootDroppedMemory(error)) {
-				const failed = await fail(sandboxId, error, "starting", undefined, (sandbox) =>
-					droppedMemory(sandbox, sandbox.memoryDropping ?? pausedMemoryGone("started afresh from its disk")),
-				);
-				if (failed !== undefined) await killDroppedOf(failed).catch(() => undefined);
-				return failed;
-			}
-			return fail(sandboxId, error, "starting");
-		}
-		// Its machine's phases, from this start: none where its backend didn't say, not a previous start's.
-		const startup: computeSchema.SandboxStartup | undefined =
-			placement.startup === undefined
-				? undefined
-				: { ...placement.startup, totalMs: Math.max(placement.startup.hostMs, now() - calledAt) };
-		// The revision and signing version/state its backend has: what the boot sent, or what reconciling sent since.
-		let applied = sent?.egressRevision;
-		let signingApplied = sent?.signingVersion;
-		let signingAppliedState = sent?.signingState;
-		// What its publishing changes goes with every outcome once its machine exists: running, stopped for its egress, or
-		// `error` with its host revoked. An upgrade's isolate is gone by then, so none of them may say it is one.
-		// A drop of its memory pending (`memoryDropping`): its machine booted fresh, so that memory is gone, written as it
-		// is published (`memoryDropped`), whatever the outcome. `drops`: whether its publishing let go of its memory
-		// (pending, or as a move's publishing says), so its commands go.
-		let drops = false;
-		const published = (stored: StoredSandbox): StoredSandbox => {
-			const dropped =
-				stored.memoryDropping === undefined
-					? stored
-					: { ...stored, ...droppedMemory(stored, stored.memoryDropping), memoryDropping: undefined };
-			const out = publishing === undefined ? dropped : { ...dropped, ...publishing(dropped) };
-			drops = (out.memoryDropped?.generation ?? 0) > (stored.memoryDropped?.generation ?? 0);
-			return out;
-		};
-		const toRunning = (stored: StoredSandbox) => {
-			const sandbox = published(stored);
-			return withState(sandbox, "running", {
-				hostId: placement.hostId,
-				// The pool its host was in as its backend admitted it there, where it says: the one it was kept to, or for one
-				// from before pools, the one it landed in.
-				...pooled(placement.poolId),
-				// This run's machine, which fences a late report of an earlier one's exit (`reportExit`); none where not said.
-				machineAt: placement.machineAt,
-				resources: placement.resources ?? sandbox.resources,
-				// A microVM's shape is what its machine runs as, where its backend says: a host that can't resize a stopped or
-				// live-forked machine keeps the one it had, and its next restart, fork or revival reads that, not a size it asked for.
-				...(sandbox.type === "microvm" && placement.resources !== undefined
-					? {
-							shape: {
-								vcpus: placement.resources.vcpus,
-								memoryMb: placement.resources.memoryMb,
-								// Its disk too, so a fork or a start from its snapshot asks for the disk it has.
-								...(placement.resources.diskGb > 0 ? { diskGb: placement.resources.diskGb } : {}),
-							},
-						}
-					: {}),
-				...placedTemplate(sandbox, placement),
-				capabilities: placement.capabilities,
-				// A fresh boot's agent answers; a machine that ran before this answer (a settled create) is as its host said.
-				...(placement.reportedHealth?.unresponsive === true
-					? { health: "unresponsive" as const, reason: unresponsiveReason(placement.reportedHealth.reason) }
-					: { health: "ok" as const }),
-				...(placement.reportedHealth?.healthAt === undefined ? {} : { healthAt: placement.reportedHealth.healthAt }),
-				startup,
-				// What its root file system is now (a rebase moves it on); a backend that doesn't say leaves what it was.
-				...placedBase(placement),
-				...(placement.stickyDisks === undefined
-					? {}
-					: { stickyDisks: stickyAfter(sandbox.stickyDisks ?? [], placement.stickyDisks) }),
-				...(sandbox.mounts === undefined
-					? {}
-					: {
-							mounts: mountsAfter(sandbox.mounts, placement.mounts, {
-								stored: sandbox.mountsAt,
-								reported: placement.mountsAt,
-							}),
-							mountsAt: laterMountsAt(sandbox.mountsAt, placement.mountsAt),
-						}),
-				...(applied === undefined || (sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) >= applied
-					? {}
-					: { egressApplied: applied }),
-				...(signingApplied === undefined && signingAppliedState === undefined
-					? {}
-					: signingApplied !== undefined && (sandbox.signingApplied ?? Number.NEGATIVE_INFINITY) > signingApplied
-						? {}
-						: {
-								...(signingApplied === undefined ? {} : { signingApplied }),
-								...(signingAppliedState === undefined
-									? {}
-									: { signingAppliedState: signingAppliedState === "" ? undefined : signingAppliedState }),
-							}),
-			});
-		};
-		const reconciles = sent !== undefined && backend.updateEgress !== undefined;
-		const targetType = (sandbox: StoredSandbox) =>
-			publishing === undefined ? sandbox.type : (publishing(sandbox).type ?? sandbox.type);
-		const signingPending = (sandbox: StoredSandbox) =>
-			sent !== undefined &&
-			backend.updateSigning !== undefined &&
-			targetType(sandbox) === "microvm" &&
-			sandbox.signingFloor !== undefined &&
-			(signingApplied ?? Number.NEGATIVE_INFINITY) < sandbox.signingFloor;
-		const egressUpToDate = (sandbox: StoredSandbox) => !reconciles || sandbox.egressRevision === applied;
-		// Running only if its egress and signing are what its backend has (what the boot sent, at first), on every move to
-		// running: the usual case, in one write.
-		const upToDate = (sandbox: StoredSandbox) => egressUpToDate(sandbox) && !signingPending(sandbox);
-		// Its host revoked while it booted, by a scan that found it placed there (`strandOn`): its own move from `starting`
-		// is its outcome, `error`, whenever it comes (now, or after its egress is reconciled), and its egress isn't waited
-		// for. A host another attempt was placed on, or this one before it moved, isn't its host and doesn't count.
-		const revokedUnder = (sandbox: StoredSandbox) => sandbox.strandedOn?.includes(placement.hostId) === true;
-		const publish = (sandbox: StoredSandbox) =>
-			revokedUnder(sandbox)
-				? withState(published(sandbox), "error", { reason: HOST_REVOKED_REASON, ports: [] })
-				: toRunning(sandbox);
-		const ready = (sandbox: StoredSandbox) => fence(sandbox) && (revokedUnder(sandbox) || upToDate(sandbox));
-		// Its record deleted, or being deleted, while it booted (a delete, or its account's deletion, whose destroy may have
-		// come before this machine existed): what booted is destroyed, so no machine outlives its record.
-		const orphaned = async () => {
-			await backend.destroy(sandboxId).catch(() => undefined);
-			return undefined;
-		};
-		let result: Awaited<ReturnType<typeof transition>>;
-		try {
-			result = await transition(sandboxId, "starting", publish, ready, written);
-			// What its egress or Git signing is made of changed while it started (a grant, its environment, the proxy
-			// settings, a signing key): a change skips a starting sandbox, so it is sent now, before it is running, and
-			// again for each change made while that was sent. One whose egress or signing can't be got there (its host can't
-			// enforce or sign, or it fails or keeps changing for every round) never runs: it is stopped, as `enforceStop`
-			// does, never given up on.
-			for (let round = 0; "lost" in result && result.lost.state === "starting" && fence(result.lost); round++) {
-				const lost = result.lost;
-				if (round >= BOOT_RECONCILE_ROUNDS) {
-					const reason = signingPending(lost)
-						? "Its Git signing configuration couldn't be applied to it while it started"
-						: "Its egress couldn't be applied to it while it started";
-					if (await enforceStop(sandboxId, reason, false, lost, placement, published, fence)) return undefined;
-					result = await transition(sandboxId, "starting", publish, ready);
-					continue;
-				}
-				let reconcilingSigning = false;
-				try {
-					if (!egressUpToDate(lost)) {
-						await deliverEgress(lost);
-						applied = lost.egressRevision;
-					}
-					if (signingPending(lost)) {
-						reconcilingSigning = true;
-						const appliedSigning = await deliverSigning(published(lost));
-						if (appliedSigning !== undefined) {
-							signingApplied = appliedSigning.version;
-							signingAppliedState = appliedSigning.state;
-						}
-						reconcilingSigning = false;
-					}
-				} catch (error) {
-					// Refused for the egress or signing it has still: stopped. One changed since is sent next round.
-					if (unenforceable(error)) {
-						const reason = reconcilingSigning ? UNSUPPORTED_SIGNING : UNENFORCED;
-						if (await enforceStop(sandboxId, reason, false, lost, placement, published, fence)) return undefined;
-					}
-					// A call that didn't get through: tried again, a moment on.
-					await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** round));
-				}
-				result = await transition(sandboxId, "starting", publish, ready);
-			}
-		} catch (error) {
-			if (error instanceof KantelError && error.code === "not_found") return orphaned();
-			throw error;
-		}
-		// Deleted, or being deleted (whose destroy, on another replica, may have come before this machine existed): either
-		// way the machine goes. Destroying is idempotent, so one the delete destroys too is no harm.
-		if ("lost" in result && (result.lost.state === "deleted" || result.lost.state === "deleting")) return orphaned();
-		if (!("moved" in result)) return undefined;
-		const next = result.moved;
-		if (next.state === "error") {
-			await emit("sandbox.error", next.accountId, {
-				sandbox: next,
-				data: { previousState: "starting", reason: HOST_REVOKED_REASON },
-			});
-			return undefined;
-		}
-		// Changed again while that was sent (or committed to an environment before `signingFloor` was written): now it
-		// runs, an ordinary update.
-		if (sent !== undefined && next.egressRevision !== applied) pushEgress([next]);
-		if (
-			sent !== undefined &&
-			next.type === "microvm" &&
-			(next.signingFloor !== undefined ||
-				next.signingAppliedState !== undefined ||
-				environmentIdsOf(next).length > 0) &&
-			hasPendingSigning(next, await environmentsOf(next))
-		) {
-			pushSigning([next]);
-		}
-		// Its memory let go as it was published: the commands it ran killed, saying why (and by any later read or sweep,
-		// if not now).
-		if (drops) await killDroppedOf(next).catch(() => undefined);
-		// Its host uses its sticky disks: sent their new heads from now on.
-		if (next.stickyDisks !== undefined && next.stickyDisks.length > 0) keepGoing(noteStickyRuns(next));
-		await emit("sandbox.running", next.accountId, {
-			sandbox: next,
-			data: { previousState: "starting", ...(startup === undefined ? {} : { startup }) },
-		});
-		// Running with an agent its host said doesn't answer (a settled create): said as `reportHealth` says it.
-		if (next.health === "unresponsive") {
-			await emit("sandbox.degraded", next.accountId, { sandbox: next, data: { reason: next.reason } });
-		}
-		return next;
-	}
 
 	/**
 	 * `ComputeService.reportHealth`: a running sandbox whose guest agent its host says doesn't answer stays `running`
@@ -2520,307 +1804,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * Where a lost sandbox to be made again (`onHostLost` `recreate`) can be made, as things are now: its newest saved
-	 * snapshot (ready, of a microVM), the hosts it may go on (connected, in its pool, as its labels and account allow,
-	 * never the lost host), and the hosts holding that snapshot (`snapshotCopiesOf`), one of them eligible or one able to
-	 * fetch it. Else why not: an isolate, one kept to its host, the private one of a person who has left, one with no saved
-	 * snapshot, or no host to take it.
-	 */
-	async function recreationOf(
-		sandbox: StoredSandbox,
-		lostHost: string,
-	): Promise<
-		{ readonly snapshot: StoredSnapshot; readonly eligibleHosts: string[]; readonly copies: SnapshotCopies } | string
-	> {
-		if (sandbox.type !== "microvm") return NOT_RECREATED.isolate;
-		if (sandbox.hostPin !== undefined) return NOT_RECREATED.pinned;
-		// Their leaving stops what of theirs runs, which a lost one doesn't.
-		if (sandbox.visibility === "private" && !(await ownerRemains(store, sandbox))) return NOT_RECREATED.left;
-		const saved = (await store.snapshots.list({ sandboxId: sandbox.id, kind: "saved", state: "ready" }))
-			.filter((snapshot) => snapshot.ref !== undefined && (snapshot.sandboxType ?? "microvm") === "microvm")
-			.sort((a, b) => b.createdAt - a.createdAt);
-		const snapshot = saved[0];
-		if (snapshot === undefined) return NOT_RECREATED.snapshot;
-		const hosts = await ensureHosts();
-		// Shared hosts as its owner may use them (`mayShare`).
-		const shared =
-			options.sharedHosts === undefined || sandbox.ownerUserId === undefined
-				? true
-				: await options.sharedHosts(sandbox.ownerUserId);
-		const eligibleHosts = requireHostsOrNone(
-			hosts.filter((host) => host.id !== lostHost),
-			sandbox.accountId,
-			"microvm",
-			sandbox.hostLabels,
-			false,
-			shared,
-			false,
-			await poolOfSandbox(sandbox),
-		);
-		if (eligibleHosts.length === 0) return NOT_RECREATED.host;
-		const copies = await snapshotCopiesOf(snapshot, hosts, sandbox.poolId ?? snapshot.poolId);
-		if (!copies.fetch && !copies.holders.some((holder) => eligibleHosts.includes(holder.hostId))) {
-			return NOT_RECREATED.copy;
-		}
-		return { snapshot, eligibleHosts, copies };
-	}
-
-	/**
-	 * Makes a lost sandbox whose `onHostLost` was `recreate` again (`finishLoss`), under its ID, on another connected host
-	 * in its pool, from its newest saved snapshot. Its loss's end (`endWithLostHost`) first; then, where it can be made
-	 * (`recreationOf`), it moves from `lost` to `starting`, never placed, its loss's event ID and previous state kept on it
-	 * (`recreating`), and its create goes in the background (`recreate`). Answers whether it was taken on so (by this
-	 * call or another); where it can't be made, its loss's record says why (`lostEvent.reason`), and it is answered false,
-	 * for its loss to be said.
-	 */
-	async function recreateLost(sandbox: StoredSandbox, due: NonNullable<StoredSandbox["lostEvent"]>): Promise<boolean> {
-		const lostHost = sandbox.hostId;
-		const { eventId } = due;
-		const ours = (current: StoredSandbox) =>
-			current.lostEvent?.eventId === eventId && current.lostEvent.recreate === true;
-		await endWithLostHost(sandbox, eventId);
-		const plan = lostHost === undefined ? NOT_RECREATED.host : await recreationOf(sandbox, lostHost);
-		if (typeof plan === "string" || lostHost === undefined) {
-			const reason = notRecreated(typeof plan === "string" ? plan : NOT_RECREATED.host);
-			await store.sandboxes.update(sandbox.id, (current) => {
-				if (!ours(current) || current.lostEvent === undefined) return undefined;
-				const { recreate: _, ...lost } = current.lostEvent;
-				return { ...current, reason, lostEvent: { ...lost, reason } };
-			});
-			return false;
-		}
-		const began = await transition(
-			sandbox.id,
-			"lost",
-			(current) => {
-				const { lostEvent: _, ...rest } = current;
-				return withState(rest, "starting", {
-					// Never placed: it is made as a create from the snapshot, and its settling is a create's (`settleLostCreate`).
-					hostId: undefined,
-					latestSnapshotId: undefined,
-					latestSnapshotAt: undefined,
-					pausedSnapshotId: undefined,
-					reason: undefined,
-					ports: [],
-					...(rest.mounts === undefined ? {} : { mounts: pendingMounts(rest.mounts), mountsAt: undefined }),
-					// Its egress read afresh for the boot, as a start's is.
-					egressRevision: later(rest.egressRevision),
-					// A new machine: the lost one's commands are behind it, and ended as such (`endWithLostHost`, `killDroppedOf`),
-					// while those its replacement runs carry the new generation, so no late loss pass ends one of them.
-					...droppedMemory(rest, `kantel: killed: the sandbox was lost: ${HOST_LOST_REASON}\n`),
-					recreating: {
-						hostId: lostHost,
-						eventId,
-						previousState: due.previousState,
-						snapshotId: plan.snapshot.id,
-						heartbeatAt: now(),
-					},
-				});
-			},
-			ours,
-		);
-		if (!("moved" in began)) return began.lost.recreating?.eventId === eventId;
-		keepGoing(recreate(began.moved, plan));
-		return true;
-	}
-
-	/**
-	 * The create of a sandbox being made again (`recreating`, `starting`), from `plan`'s snapshot on one of its hosts, over
-	 * the lost host's fence (`SandboxSpec.replacesLost`), as attempt `lifecycle`: its gateway's lease kept fresh
-	 * (`recreating.heartbeatAt`) all the while. Running, it is published as any boot is (`boot`), then finished
-	 * (`finishRecreate`). A create refused (no room, no copy, its fence changed) puts it back in `lost`, saying why
-	 * (`loseRecreation`); one whose outcome isn't known is left `starting`, for the sweep (`settleLostCreate`).
-	 */
-	async function recreate(
-		starting: StoredSandbox,
-		plan: Exclude<Awaited<ReturnType<typeof recreationOf>>, string>,
-		/** A retry of a quiet gateway's (`retryRecreate`): a `conflict` (its earlier try's create was admitted) leaves it. */
-		retry = false,
-	): Promise<void> {
-		const marker = starting.recreating;
-		if (marker === undefined) return;
-		const lifecycle = starting.lifecycle ?? 0;
-		const still = (current: StoredSandbox) =>
-			current.state === "starting" &&
-			(current.lifecycle ?? 0) === lifecycle &&
-			current.recreating?.eventId === marker.eventId;
-		const beat = () =>
-			patchSandbox(starting.id, (latest) =>
-				still(latest) && latest.recreating !== undefined
-					? {
-							...latest,
-							recreating: { ...latest.recreating, heartbeatAt: Math.max(now(), latest.recreating.heartbeatAt) },
-						}
-					: undefined,
-			).catch(() => undefined);
-		const heartbeat = setInterval(() => void beat(), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		// Its create's answer is published only while no loss of its new host has begun (`losing`): that loss settles it.
-		const unlost = (current: StoredSandbox) => still(current) && current.losing === undefined;
-		try {
-			await track([starting.id], async () => {
-				let placement: Placement;
-				let egress: Awaited<ReturnType<typeof egressFor>>;
-				try {
-					const { snapshot, eligibleHosts, copies } = plan;
-					if (snapshot.ref === undefined) throw new KantelError("conflict", "The snapshot isn't ready");
-					egress = await egressFor(starting.accountId, starting);
-					placement = await backend.create({
-						sandboxId: starting.id,
-						attempt: lifecycle,
-						accountId: starting.accountId,
-						type: starting.type,
-						subdomain: starting.subdomain,
-						...sizingOf(starting),
-						...(starting.image === undefined ? {} : { image: starting.image }),
-						env: starting.env,
-						eligibleHosts,
-						...pooled(starting.poolId),
-						fromSnapshot: snapshot.ref,
-						snapshotCopies: copies,
-						...backendEgressOf(egress),
-						...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-						...(await stickySpecOf(starting)),
-						replacesLost: { hostId: marker.hostId },
-					});
-				} catch (error) {
-					// Its host's word on it settles it (`settleLostCreate`).
-					if (isCreateOutcomeUnknown(error)) return;
-					if (retry && error instanceof KantelError && error.code === "conflict") return;
-					await loseRecreation(starting.id, still, notRecreated(`${NOT_RECREATED.failed} (${messageOf(error)})`));
-					return;
-				}
-				const booted = await boot(
-					starting.id,
-					async () => placement,
-					undefined,
-					{
-						egressRevision: starting.egressRevision,
-						...sentSigningOf(egress),
-					},
-					undefined,
-					unlost,
-				);
-				// Its environments' files now it runs, as a settled create's are; their repositories wait for a start by someone
-				// who may clone them.
-				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
-				if (booted !== undefined) await finishRecreate((await store.sandboxes.get(booted.id)) ?? booted);
-			});
-		} finally {
-			clearInterval(heartbeat);
-		}
-	}
-
-	/**
-	 * The sweep's settling of a sandbox being made again whose gateway went quiet at it: as a create whose answer was lost
-	 * first (`settleLostCreate`: its host's word, where its create was admitted), then, once that is done and still
-	 * nothing settles it, tried again (`retryRecreate`), unless this gateway is at it. Only one whose create its backend
-	 * doesn't hold admitted (`createAdmitted`: never sent, refused, or its placement gone, the lost host's fenced copy
-	 * deleted as that host came back). One admitted whose host hasn't said yet keeps its attempt for its host's word
-	 * (`settleLostCreate`), never planned again over it.
-	 */
-	async function retryStaleRecreate(sandboxId: string, at: number): Promise<void> {
-		await settleLostCreate(sandboxId);
-		const latest = await store.sandboxes.get(sandboxId);
-		const marker = latest?.recreating;
-		if (latest === undefined || marker === undefined || !unsettledCreate(latest) || pending.has(sandboxId)) return;
-		// Its new host being lost (`losing`): that loss settles it, never a retry planned against the host it left.
-		if (latest.losing !== undefined) return;
-		if (marker.heartbeatAt + UPGRADE_STALE_MS > at) return;
-		if ((await backend.createAdmitted?.(sandboxId, latest.lifecycle ?? 0)) === true) return;
-		await retryRecreate(latest);
-	}
-
-	/**
-	 * Tries again the making again of a sandbox whose gateway went quiet at it (`recreating.heartbeatAt`), taken on first
-	 * (its lease moved on from the one read), so one gateway does. Its create may never have been sent: it is sent again,
-	 * as the same attempt, over the lost host's fence; one whose earlier try was admitted is refused, and its host's word
-	 * settles it (`settleLostCreate`). Where it can't be made now, it is lost again, saying why.
-	 */
-	async function retryRecreate(read: StoredSandbox): Promise<void> {
-		const marker = read.recreating;
-		if (marker === undefined) return;
-		const lifecycle = read.lifecycle ?? 0;
-		const still = (current: StoredSandbox) =>
-			current.state === "starting" &&
-			(current.lifecycle ?? 0) === lifecycle &&
-			current.recreating?.eventId === marker.eventId;
-		const at = Math.max(now(), marker.heartbeatAt + 1);
-		let won = false;
-		const claimed = await patchSandbox(read.id, (latest) => {
-			won = still(latest) && latest.losing === undefined && latest.recreating?.heartbeatAt === marker.heartbeatAt;
-			return won ? { ...latest, recreating: { ...marker, heartbeatAt: at } } : undefined;
-		});
-		if (!won || claimed?.recreating?.heartbeatAt !== at) return;
-		const plan = await recreationOf(claimed, marker.hostId);
-		if (typeof plan === "string") {
-			await loseRecreation(claimed.id, still, notRecreated(plan));
-			return;
-		}
-		await recreate(claimed, plan, true);
-	}
-
-	/**
-	 * Puts a sandbox whose making again failed (`recreating`, `starting`, while `still` holds) back in `lost`, with its
-	 * loss's event owed (`lostEvent`, the same ID) saying why, then finishes that loss (`finishLoss`).
-	 */
-	async function loseRecreation(
-		sandboxId: string,
-		still: (current: StoredSandbox) => boolean,
-		reason: string,
-	): Promise<void> {
-		const result = await transition(
-			sandboxId,
-			"starting",
-			(current) => {
-				const { recreating: marker, ...rest } = current;
-				if (marker === undefined) return current;
-				return withState(rest, "lost", {
-					reason,
-					ports: [],
-					hostId: marker.hostId,
-					lostEvent: { eventId: marker.eventId, previousState: marker.previousState, reason },
-				});
-			},
-			// Never over a loss of its new host begun (`losing`), which settles it: lost, made again, or, where its fence
-			// didn't land, dropped, for a later retry (`retryStaleRecreate`).
-			(current) => still(current) && current.recreating !== undefined && current.losing === undefined,
-		);
-		if ("moved" in result) await finishLoss(result.moved, false);
-	}
-
-	/**
-	 * Finishes a sandbox made again on another host, once it is no longer `starting` (it runs, or its new machine ended):
-	 * its `sandbox.recreated` event, under its loss's ID (a retry writes over it), naming the snapshot it was made from;
-	 * then its marker cleared, in the one write that makes it owe a stop (`stopFor`, `RECREATED_STOP_REASON`) where it
-	 * runs and was lost stopped, paused or in error. That stop is the sweep's durable kind (`stopClaimedAt`, handed back
-	 * if its gateway goes), begun here at once. Each step may be done again, by any gateway (the loss pass finds one left).
-	 */
-	async function finishRecreate(sandbox: StoredSandbox): Promise<void> {
-		const marker = sandbox.recreating;
-		if (marker === undefined || sandbox.state === "starting") return;
-		await emit(
-			"sandbox.recreated",
-			sandbox.accountId,
-			{ sandbox, snapshotId: marker.snapshotId, data: { previousState: marker.previousState } },
-			marker.eventId,
-		);
-		const stopAgain = !RECREATED_RUNNING.includes(marker.previousState);
-		const finished = await store.sandboxes.update(sandbox.id, (current) => {
-			if (current.recreating?.eventId !== marker.eventId || current.state === "starting") return undefined;
-			const { recreating: _, ...rest } = current;
-			return stopAgain && rest.state === "running" && rest.stopFor === undefined
-				? { ...rest, stopFor: RECREATED_STOP_REASON }
-				: rest;
-		});
-		if (finished?.state !== "running" || finished.stopFor !== RECREATED_STOP_REASON) return;
-		// Queued behind whatever is at it now (`track`, never awaited here, so a caller inside one doesn't wait on itself).
-		const owed = (current: StoredSandbox) => current.stopFor === RECREATED_STOP_REASON;
-		const began = await beginStop(finished, false, RECREATED_STOP_REASON, undefined, owed, true).catch(() => undefined);
-		if (began !== undefined) keepGoing(began.work);
-	}
-
-	/**
 	 * `ComputeService.reportExit`: a running sandbox whose host ended its VM is in `error`, saying why, rather than left
 	 * `running` until something else touches it. Its run ends (`withState`), its ports go (an exposure ends with its next
 	 * boot), and the commands Kantel had running on that machine are ended. Its disk is kept on its host, so a start
@@ -2857,350 +1840,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
 		keepGoing(track([sandboxId], () => killCommandsOf(sandboxId, { listed: commands })));
-	}
-
-	/**
-	 * Records `error` for work that failed, only while the sandbox is still in `from`, the passing state that work set: a
-	 * stale step that lost to another call (a second stop, a delete) never writes `error` over the state that call left.
-	 */
-	async function fail(
-		sandboxId: string,
-		error: unknown,
-		from: SandboxState,
-		still?: (current: StoredSandbox) => boolean,
-		/** What else the move to `error` writes, from the sandbox as it is then. */
-		also?: (current: StoredSandbox) => Partial<StoredSandbox>,
-	): Promise<StoredSandbox | undefined> {
-		const reason = messageOf(error);
-		const placementReason = placementReasonOf(error);
-		const result = await transition(
-			sandboxId,
-			from,
-			(sandbox) =>
-				withState(sandbox, "error", {
-					...also?.(sandbox),
-					reason,
-					...(placementReason === undefined ? {} : { placementReason }),
-				}),
-			still,
-		).catch(() => undefined);
-		if (result === undefined || !("moved" in result)) return undefined;
-		const next = result.moved;
-		await emit("sandbox.error", next.accountId, {
-			sandbox: next,
-			data: { previousState: from, reason, ...(placementReason === undefined ? {} : { placementReason }) },
-		});
-		return next;
-	}
-
-	/**
-	 * Carries out the delete that `current`, just moved to `deleting`, is owed (`deleteOwed`): the backend destroy,
-	 * automatic-snapshot cleanup, and `deleting` → `deleted` transition. Its claim is renewed for as long as this gateway
-	 * is at it, waiting its turn included, so another takes it over only once this one has gone. A host that couldn't be
-	 * reached leaves it in `error` and owed still, for that host's next reconnect (`reportHostConnection`) or the sweep to
-	 * finish rather than leave a running VM stranded. Any other failure of a delete that is `asked` for afresh ends it, as
-	 * its caller is told. Taken over since, it leaves the sandbox to the gateway at it now, and hasn't failed.
-	 */
-	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
-		const ours = (latest: StoredSandbox) =>
-			latest.state === "deleting" && (latest.lifecycle ?? 0) === (current.lifecycle ?? 0);
-		const heartbeat = setInterval(() => {
-			patchSandbox(current.id, (latest) =>
-				ours(latest) && latest.deleteOwed !== undefined
-					? { ...latest, deleteOwed: { ...latest.deleteOwed, claimedAt: now() } }
-					: undefined,
-			).catch(() => undefined);
-		}, UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		await track([current.id], () => destroyClaimed(current, ours, asked)).finally(() => clearInterval(heartbeat));
-	}
-
-	/** `completeDelete`'s work, once it is its turn. */
-	async function destroyClaimed(
-		current: StoredSandbox,
-		ours: (latest: StoredSandbox) => boolean,
-		asked: boolean,
-	): Promise<void> {
-		const was = current.deleteOwed?.previousState;
-		const actor = current.deleteOwed?.actor;
-		try {
-			// A paused one's commands, kept in its memory, go with it, as its guest can't be asked.
-			await killCommandsOf(
-				current.id,
-				was === "paused"
-					? { note: pausedMemoryGone("deleted"), reconcile: false }
-					: // A lost one's host can't be asked.
-						was === "lost"
-						? { reconcile: false }
-						: {},
-			);
-			// With the host its record names: a backend whose placement of it went (its host deleted it, and the answer was
-			// lost) settles it by that host, rather than leave it in error with nothing to delete.
-			// A lost one is deleted on its host by its fence when the host is back (`markLostHosts`): one that host can't
-			// be asked about now is deleted all the same.
-			await backend
-				.destroy(current.id, current.hostId === undefined ? undefined : { hostId: current.hostId })
-				.catch((error: unknown) => {
-					if (was !== "lost") throw error;
-				});
-			for (const snapshot of await store.snapshots.list({ sandboxId: current.id })) {
-				if (snapshot.kind === "automatic") {
-					await forgetSnapshot(snapshot);
-					await releaseRef(snapshot);
-				} else {
-					// As it is now: forgetting an automatic one may have just passed its memory flag on to it.
-					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
-				}
-			}
-			const result = await transition(current.id, "deleting", (latest) =>
-				withState(latest, "deleted", {
-					ports: [],
-					latestSnapshotId: undefined,
-					latestSnapshotAt: undefined,
-					pausedSnapshotId: undefined,
-					// Kept only to make it again, which a deleted one never is, and often most of its record.
-					templateBoot: undefined,
-				}),
-			);
-			if (!("moved" in result)) return;
-			const deleted = result.moved;
-			await emit("sandbox.deleted", deleted.accountId, {
-				sandbox: deleted,
-				data: { previousState: was, ...(actor === undefined ? {} : { actor }) },
-			});
-		} catch (error) {
-			const unreached = error instanceof KantelError && error.code === "unavailable";
-			await fail(current.id, error, "deleting", ours, () => (asked && !unreached ? { deleteOwed: undefined } : {}));
-			const left = await store.sandboxes.get(current.id).catch(() => undefined);
-			if (left?.state === "deleted" || (left?.state === "deleting" && !ours(left))) return;
-			throw error;
-		}
-	}
-
-	/** Whether an owed delete in `error` or an abandoned `deleting` attempt is eligible to be claimed now. */
-	function owedDeleteEligible(sandbox: StoredSandbox, at: number): boolean {
-		if (
-			sandbox.deleteOwed === undefined ||
-			sandbox.moving !== undefined ||
-			sandbox.losing !== undefined ||
-			sandbox.lostEvent !== undefined
-		) {
-			return false;
-		}
-		if (sandbox.state === "error") return true;
-		if (sandbox.state === "deleting") {
-			const claimed = sandbox.deleteOwed.claimedAt;
-			return claimed === undefined || at - claimed >= STOP_LEASE_MS;
-		}
-		return false;
-	}
-
-	/**
-	 * Finishes an owed delete once its host is connected (`reportHostConnection`, `sweep`): one its host was away for, or
-	 * one whose gateway went while at it, the first try or a later one, once its claim has run out.
-	 */
-	async function finishOwedDelete(sandbox: StoredSandbox): Promise<void> {
-		const owed = sandbox.deleteOwed;
-		const at = now();
-		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox, at)) return;
-		if (
-			sandbox.hostId !== undefined &&
-			// A lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
-			owed.previousState !== "lost" &&
-			backend.hostConnected !== undefined &&
-			!(await backend.hostConnected(sandbox.hostId).catch(() => false))
-		) {
-			return;
-		}
-		const claimAt = now();
-		const began = await transition(
-			sandbox.id,
-			["error", "deleting"],
-			(latest) =>
-				withState(latest, "deleting", {
-					deleteOwed: { ...(latest.deleteOwed ?? owed), claimedAt: claimAt },
-				}),
-			(latest) => owedDeleteEligible(latest, claimAt),
-		);
-		if (!("moved" in began)) return;
-		await completeDelete(began.moved).catch(() => undefined);
-	}
-
-	/**
-	 * Puts a running (or paused) sandbox in `stopping` and stops or pauses it in the background; answers once it is
-	 * `stopping`, with the work (wrapped, so awaiting the answer doesn't await the work). The move is conditional on the
-	 * state `sandbox` was read in: when another call (on any gateway) moved it first, it is `conflict` and nothing is
-	 * stopped.
-	 */
-	async function beginStop(
-		sandbox: StoredSandbox,
-		keepMemory: boolean,
-		reason: string | undefined,
-		actor: Principal | undefined,
-		still?: (current: StoredSandbox) => boolean,
-		handBack = false,
-	): Promise<{ readonly work: Promise<void>; readonly stopping: StoredSandbox }> {
-		// The record as the move to stopping found it: what is stopped (its type and machine, for its snapshot) and what a
-		// handed-back stop puts back, never the caller's earlier read, which an upgrade may have changed since.
-		let was = sandbox;
-		// Never while it moves (a running sandbox's first copy being made, on any gateway): its move stops it, and it is
-		// stopped once it runs where it went.
-		const began = await transition(
-			sandbox.id,
-			sandbox.state,
-			(current) => {
-				was = current;
-				// Whatever it is for, it is claimed, and says what was asked: should this gateway go, the sweep makes it again.
-				return withState(current, "stopping", {
-					stopClaimedAt: now(),
-					stopAsked: { ...(reason === undefined ? {} : { reason }), ...(keepMemory ? { keepMemory } : {}) },
-				});
-			},
-			(current) => current.moving === undefined && (still?.(current) ?? true),
-		);
-		if (!("moved" in began)) {
-			if (began.lost.moving !== undefined) throw movingConflict();
-			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
-		}
-		// Whether this is still the stop that is being made: not one whose claim lapsed and was taken over, its sandbox
-		// perhaps started again since. Asked before each step that acts, and of each write, whoever began the stop: a
-		// gateway held up past its claim touches nothing of what is there now.
-		const ours = (current: StoredSandbox) =>
-			current.state === "stopping" && (current.lifecycle ?? 0) === (began.moved.lifecycle ?? 0);
-		// Its claim is kept while this gateway is at it: saving its disk may take longer than one lasts.
-		const heartbeat = setInterval(() => {
-			patchSandbox(sandbox.id, (current) => (ours(current) ? { ...current, stopClaimedAt: now() } : undefined)).catch(
-				() => undefined,
-			);
-		}, UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		const work = track([sandbox.id], async () => {
-			// How far it is: `before` its host is asked, while it is `asked`, and once it has `taken` the machine down.
-			let at: "before" | "asked" | "taken" = "before";
-			const stillOurs = async () => {
-				const current = await store.sandboxes.get(sandbox.id);
-				return current !== undefined && ours(current);
-			};
-			try {
-				// Listed before the check, so those ended below are the run's this stops, never a later one's.
-				const listed = await store.commands.list({ sandboxId: sandbox.id, state: "running" });
-				if (!(await stillOurs())) return;
-				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
-				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
-				// its memory, which a later boot may let go, can't be asked once it is paused. A paused sandbox's stop lets
-				// that memory go, and its commands with it: they are killed as they are, saying so, as its guest can't be asked.
-				if (keepMemory) await reconciledCommands(sandbox.id, listed);
-				else if (was.state === "paused") {
-					await killCommandsOf(sandbox.id, { listed, note: pausedMemoryGone("stopped"), reconcile: false });
-				} else await killCommandsOf(sandbox.id, { listed });
-				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
-				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
-				if (!(await stillOurs())) return;
-				at = "asked";
-				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
-				at = "taken";
-				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
-				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
-				const kept = keepMemory && taken.memory !== false;
-				// Best effort: its stop records its memory gone (below), so a later read or the sweep kills any not killed now.
-				if (keepMemory && !kept) {
-					await killCommandsOf(sandbox.id, { listed, note: PAUSE_STOPPED_COLD, reconcile: false }).catch(
-						() => undefined,
-					);
-				}
-				const stoppedAt = now();
-				const snapshot: StoredSnapshot = {
-					id: randomId("snap"),
-					accountId: sandbox.accountId,
-					kind: "automatic",
-					sandboxId: sandbox.id,
-					sandboxType: was.type,
-					state: "ready",
-					trigger: "stop",
-					memory: kept,
-					...recordedMachine(was),
-					sizeBytes: taken.sizeBytes,
-					createdAt: stoppedAt,
-					expiresAt: stoppedAt + AUTOMATIC_SNAPSHOT_TTL_MS,
-					ref: taken.ref,
-					...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
-					...(taken.base === undefined ? {} : { base: taken.base }),
-					...madeOnOf(taken),
-					...pooled(await poolOfTaken(was, taken.ref)),
-				};
-				await store.snapshots.put(snapshot);
-				await holdSnapshot(snapshot);
-				const finished = (current: StoredSandbox) =>
-					withState(current, kept ? "paused" : "stopped", {
-						// A pause its host turned into a cold stop: its memory, and the processes it kept, are gone, recorded
-						// with the stop, so that the rule kills any of its commands the kill above couldn't write.
-						...(keepMemory && !kept ? droppedMemory(current, PAUSE_STOPPED_COLD) : {}),
-						latestSnapshotId: snapshot.id,
-						latestSnapshotAt: snapshot.createdAt,
-						// Its ports are kept: their exposures outlast the stop (a request is told it is stopped), and its start or
-						// resume keeps them as they were, the same URL and token (`BootOptions.ports`).
-						pausedSnapshotId: kept ? snapshot.id : undefined,
-						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
-						reason,
-					});
-				const result = await transition(sandbox.id, "stopping", finished, ours);
-				if (!("moved" in result)) return;
-				const next = result.moved;
-				await emit(kept ? "sandbox.paused" : "sandbox.stopped", next.accountId, {
-					sandbox: next,
-					data: {
-						previousState: sandbox.state,
-						...(reason === undefined ? {} : { reason }),
-						...(actor === undefined ? {} : { actor: actorOf(actor) }),
-					},
-				});
-			} catch (error) {
-				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
-				// isn't.
-				const refused = error instanceof KantelError && error.code !== "unavailable";
-				const answered = at === "taken" || (at === "asked" && refused);
-				// A stop that is owed is the sweep's to make again, whoever began this one: it may have come to be owed since.
-				const owed = handBack || (await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined;
-				if (owed && !answered) {
-					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out
-					// (its host away, its connection lost or replaced on the way, a replica's view of it stale, no answer in
-					// time), so the machine may still be running there: it is running again as it was (its stop time and run
-					// unchanged), for a later sweep to stop. What the host refused outright (`conflict`, `not_found`, ...) is an
-					// error as before. It is decided by the failure, not by whether the host is connected by now, which a
-					// reconnection or a stale view could answer either way.
-					//
-					// One that wasn't running (paused, or in error) isn't said to be: it is left as it is, its claim on it, for
-					// the sweep to take up once that lapses, as it does the stop of a gateway that went.
-					if (was.state === "paused" || was.state === "error") return;
-					await transition(
-						sandbox.id,
-						"stopping",
-						(current) => ({
-							...current,
-							state: "running",
-							runs: was.runs,
-							stopsAt: was.stopsAt,
-							// The same machine: its guest agent's health (and why) as the stop found it.
-							reason: current.health === "unresponsive" ? current.reason : undefined,
-						}),
-						ours,
-					);
-					return;
-				}
-				// Of the record as this is written, too: one that is owed keeps its claim instead, for the sweep, even where it
-				// came to be owed only just now or that couldn't be read above.
-				await fail(
-					sandbox.id,
-					error,
-					"stopping",
-					(current) => ours(current) && (answered || current.stopFor === undefined),
-				);
-				throw error;
-			} finally {
-				clearInterval(heartbeat);
-			}
-		});
-		return { work, stopping: began.moved };
 	}
 
 	/** Stops a sandbox whose stop is due (`sandboxDue`), only while it still is: every gateway sweeps, and one stops it. */
@@ -3994,6 +2633,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					snapshot =
 						current.latestSnapshotId === undefined ? undefined : await store.snapshots.get(current.latestSnapshotId);
 					if (snapshot === undefined) throw new KantelError("conflict", "The sandbox has no snapshot to fork from");
+				} else if (current.moving !== undefined) {
+					// Forked live, its forks go on its host, which it is leaving, and copy a machine about to stop there.
+					throw movingConflict();
 				}
 				const ref = snapshot === undefined ? undefined : readyRef(snapshot);
 				// What they are: what the snapshot was taken of (an upgraded sandbox's snapshots from before are an isolate's),
@@ -4268,7 +2910,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const starting = began.moved;
 				await holdStart(principal, began.was, starting);
 				// Its lease is kept fresh from now, through its preparation, to its end.
-				const heartbeat = bootHeartbeat(starting);
+				const claim = claims.keep("booting", starting);
 				let provisioning: Provisioning | undefined;
 				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
@@ -4276,11 +2918,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
 					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
-					heartbeat.end();
+					claim.end();
 					throw error;
 				}
 				keepGoing(
-					heartbeat.over(() =>
+					claim.over(() =>
 						track([current.id], () =>
 							bootProvisioned(
 								current.id,
@@ -4411,7 +3053,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				await holdStart(principal, began.was, starting);
 				const stopped = current;
 				// Its lease is kept fresh from now, through its preparation, to its end.
-				const heartbeat = bootHeartbeat(starting);
+				const claim = claims.keep("booting", starting);
 				let provisioning: Provisioning | undefined;
 				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
@@ -4420,11 +3062,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
 					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
-					heartbeat.end();
+					claim.end();
 					throw error;
 				}
 				keepGoing(
-					heartbeat.over(() =>
+					claim.over(() =>
 						track([stopped.id], () =>
 							bootProvisioned(
 								stopped.id,
@@ -4469,7 +3111,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// settled yet (a host it used away) is refused as it is, still moving. That is in any state: a running sandbox's
 				// move leaves it running until it is stopped, and a stop or exit meanwhile leaves its move to be settled.
 				if (current.moving !== undefined) {
-					if (current.moving.heartbeatAt + UPGRADE_STALE_MS > now()) {
+					if (!claims.stale("moving", current)) {
 						throw new KantelError("conflict", "The sandbox is moving to another host; delete it once the move ends");
 					}
 					await settleStuckMove(current).catch(() => undefined);
@@ -4622,1383 +3264,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			: { id: user.id, name: personName({ userId: user.id, name: user.name, email: user.email }), email: user.email };
 	}
 
-	/**
-	 * `POST /sandboxes/{id}/upgrade`: an isolate made a microVM with the same ID, its files, settings and history.
-	 *
-	 * The record goes `starting` with its upgrade (`upgrading`: an operation ID its backend does at most once, and what
-	 * the record was), so its commands and file calls wait for it as they wait for a start (`requireRunning`), every
-	 * other lifecycle call queues behind it (`track`), and a gateway that dies meanwhile leaves it for the sweep to settle
-	 * (`settleStuckUpgrade`). Its isolate time ends there: every run it had is priced as an isolate's
-	 * (`RunPeriod.ratePerHour`). Its backend's microVM is published as a boot's is (`commitUpgrade`, through `boot`), its
-	 * egress reconciled first, so a grant revoked meanwhile is enforced before it runs. A failure the backend is sure of
-	 * puts the record back exactly as it was (its state, runs and stop times): the isolate is untouched. An outcome the
-	 * backend can't tell (`isUpgradeOutcomeUnknown`) is settled with it at once where it can say, else left `starting`
-	 * for the sweep, never guessed. A microVM is answered as it is. Answers the record once the upgrade ends, or with
-	 * `wait: false` as soon as it is `starting`.
-	 */
-	async function upgradeIsolate(
-		principal: Principal,
-		role: MemberRole,
-		sandboxId: string,
-		body: computeSchema.UpgradeSandboxBody,
-	): Promise<StoredSandbox> {
-		const current = await settledFor(principal, sandboxId);
-		if (current.type === "microvm") return current;
-		if (current.state !== "running" && current.state !== "stopped") {
-			throw new KantelError(
-				"conflict",
-				`The sandbox is ${current.state}: an isolate is upgraded while it is running or stopped`,
-			);
-		}
-		const upgrade = backend.upgrade;
-		if (upgrade === undefined) throw new KantelError("not_supported", UPGRADE_UNSUPPORTED);
-		// A microVM's snapshot to start from, as a create from it takes one.
-		const from = body.from === undefined ? undefined : await snapshotFrom(principal, current.accountId, body.from);
-		if (from !== undefined) requireMicrovmSnapshot(from);
-		if (
-			body.size !== undefined &&
-			body.resources !== undefined &&
-			(body.resources.vcpus !== undefined || body.resources.memoryMb !== undefined)
-		) {
-			throw new KantelError("invalid", "Give resources or a size, not both");
-		}
-		if (from !== undefined && body.resources?.diskGb !== undefined) {
-			throw new KantelError("invalid", "A sandbox made from a snapshot keeps the snapshot's disk; leave out diskGb");
-		}
-		const read = backend.capabilities();
-		const known = ensureHosts(read);
-		known.catch(() => undefined);
-		const capabilities = await read;
-		if (!capabilities.types.includes("microvm")) {
-			throw placementError("unavailable", "no_host_for_type", "No host runs microvm sandboxes");
-		}
-		// A snapshot's own size is its machine, whatever the hosts name now, as for a create from it.
-		if (
-			body.size !== undefined &&
-			body.size !== from?.size &&
-			!capabilities.sizes.some((size) => size.name === body.size)
-		) {
-			throw placementError(
-				"not_supported",
-				"no_host_offers_size",
-				`This deployment doesn't offer the size ${body.size}`,
-			);
-		}
-		// The hosts its microVM may go on, as a create of one would choose: its labels, pin and pool kept. From a snapshot,
-		// as a create from it: its host draining too, where only that host holds it.
-		const pool = await poolOfSandbox(current);
-		const hosts = requireHosts(
-			await known,
-			current.accountId,
-			"microvm",
-			{ ...current.hostLabels },
-			from !== undefined,
-			await mayShare(principal),
-			current.hostPin,
-			pool,
-		);
-		// From a snapshot, in the pool the sandbox is kept to, as a create naming that pool takes one (`poolOfSnapshot`).
-		if (from !== undefined) await poolOfSnapshot(from, await known, keptPool(pool, UPGRADE_IN_POOL));
-		// From a snapshot, the microVM goes only on the host that holds it: refused now, the isolate untouched, when that
-		// host isn't one the sandbox may use.
-		const into = from === undefined ? undefined : hostRef(from);
-		const holder = into === undefined ? undefined : refHost(into);
-		if (holder !== undefined && !hosts.includes(holder)) {
-			const named = (await known).find((host) => host.id === holder);
-			throw placementError(
-				"unavailable",
-				"host_unavailable",
-				`The snapshot is on a host this sandbox can't use now (${named !== undefined && mayKnowHost(principal, named, current.accountId) ? named.name : "not one you can name"}): it is offline, or outside the sandbox's host labels or pin`,
-			);
-		}
-		const eligible = capabilities.hosts.filter((host) => hosts.includes(host.id));
-		const diskAlone =
-			body.resources !== undefined && body.resources.vcpus === undefined && body.resources.memoryMb === undefined
-				? checkDisk("microvm", body.resources.diskGb)
-				: undefined;
-		const shape = shapeFor(
-			"microvm",
-			diskAlone === undefined ? body.resources : undefined,
-			eligible,
-			capabilities.sizes,
-			from === undefined,
-		);
-		const presets = eligible.flatMap((host) => host.sizes ?? capabilities.sizes);
-		const wanted: AskedMachine = {
-			...(body.size === undefined ? {} : { size: body.size }),
-			...(shape === undefined ? {} : { shape }),
-			...(diskAlone === undefined ? {} : { diskGb: diskAlone }),
-		};
-		// Its machine as a create from the snapshot decides it: one that holds memory restores it, so it is that machine.
-		const fromOn =
-			from === undefined
-				? undefined
-				: copiedOn(
-						capabilities.hosts.find((host) => host.id === holder),
-						capabilities.sizes,
-					);
-		const machine = sandboxMachine(
-			from === undefined ? undefined : { copies: from, on: fromOn },
-			from === undefined ? wanted : restoreAsked({ ...from, memory: await holdsMemory(from) }, wanted),
-			presets,
-		);
-		if (machine === undefined) {
-			throw placementError(
-				"not_supported",
-				"no_host_offers_size",
-				`No host this sandbox may use offers the size ${body.size ?? "default"}`,
-			);
-		}
-		if (from !== undefined) requireMinMemory(from, memoryOf(machine, fromOn?.presets ?? presets, from));
-		if (diskAlone !== undefined && machine.shape !== undefined)
-			requireMaker(eligible, capabilities.sizes, machine.shape);
-		// A stopped one comes back running, as a microVM: it counts against the account's sandboxes as a start does.
-		if (current.state === "stopped") await requireCapacity(current.accountId, 1);
-		// A stopped isolate's files, for a backend that keeps them in its stop's snapshot (the stub); a host keeps them.
-		const fromSnapshot = current.state === "stopped" ? await latestRef(current) : undefined;
-		const image = body.image ?? capabilities.defaultImage;
-		const operationId = randomId("upg");
-		const began = await transition(
-			current.id,
-			current.state,
-			(latest) => {
-				const at = now();
-				const isolateRate = rateOf(latest);
-				const egressRevision = later(latest.egressRevision);
-				return {
-					...latest,
-					state: "starting",
-					lifecycle: (latest.lifecycle ?? 0) + 1,
-					// Its egress is read afresh for the microVM: an update read before it is older, and loses.
-					egressRevision,
-					// Its time as an isolate ends now, and every run it had is priced as an isolate's, so none is billed at the
-					// microVM's rate once it is one.
-					runs: latest.runs.map((run) => ({ ...run, to: run.to ?? at, ratePerHour: run.ratePerHour ?? isolateRate })),
-					upgrading: {
-						operationId,
-						at,
-						heartbeatAt: at,
-						from: latest.state === "stopped" ? "stopped" : "running",
-						before: {
-							runs: latest.runs,
-							...(latest.stopsAt === undefined ? {} : { stopsAt: latest.stopsAt }),
-							...(latest.startedAt === undefined ? {} : { startedAt: latest.startedAt }),
-							...(latest.stoppedAt === undefined ? {} : { stoppedAt: latest.stoppedAt }),
-							...(latest.lastActiveAt === undefined ? {} : { lastActiveAt: latest.lastActiveAt }),
-							// Whether the isolate's host had its egress as it was (an update not yet delivered, it hadn't).
-							egressInSync:
-								latest.egressRevision === undefined ||
-								(latest.egressApplied ?? Number.NEGATIVE_INFINITY) >= latest.egressRevision,
-						},
-						...(machine.size === undefined ? {} : { size: machine.size }),
-						...(machine.shape === undefined ? {} : { shape: machine.shape }),
-						...(image === undefined ? {} : { image }),
-						...(from === undefined ? {} : { snapshotId: from.id }),
-						egressRevision,
-						...(latest.signingFloor === undefined ? {} : { signingVersion: latest.signingFloor }),
-					},
-				};
-			},
-			(latest) => latest.type === "isolate" && latest.lifecycle === current.lifecycle,
-		);
-		if (!("moved" in began)) {
-			if (began.lost.type === "microvm") return began.lost;
-			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the upgrade again`);
-		}
-		// Depending on its snapshot from the record on (`dependents`), as a create does (`adopt`): one deleted or expired
-		// meanwhile puts the isolate back, nothing sent.
-		if (
-			from !== undefined &&
-			!(await adopt(
-				from.id,
-				async () => undefined,
-				() => restoreUpgrade(sandboxId, operationId),
-			))
-		) {
-			throw deletedMeanwhile();
-		}
-		const starting = began.moved;
-		await holdAccount(principal, starting.accountId, () => restoreUpgrade(sandboxId, operationId));
-		const work = track([current.id], async (): Promise<StoredSandbox> => {
-			// Said every so often while this gateway is at it: a record gone quiet is a gateway gone, settled by the sweep.
-			const heartbeat = setInterval(() => {
-				patchSandbox(sandboxId, (latest) =>
-					latest.upgrading?.operationId === operationId
-						? { ...latest, upgrading: { ...latest.upgrading, heartbeatAt: now() } }
-						: undefined,
-				).catch(() => undefined);
-			}, UPGRADE_HEARTBEAT_MS);
-			(heartbeat as { unref?: () => void }).unref?.();
-			try {
-				let egress: Awaited<ReturnType<typeof egressFor>>;
-				try {
-					egress = await egressFor(starting.accountId, starting);
-				} catch (error) {
-					await restoreUpgrade(sandboxId, operationId);
-					throw error;
-				}
-				let placement: UpgradedPlacement;
-				try {
-					placement = await upgrade(
-						current.id,
-						{
-							sandboxId: current.id,
-							accountId: current.accountId,
-							type: "microvm",
-							subdomain: current.subdomain,
-							...(machine.size === undefined ? {} : { size: machine.size }),
-							...(machine.shape === undefined ? {} : { shape: machine.shape }),
-							image,
-							env: starting.env,
-							eligibleHosts: hosts,
-							// Its microVM in its pool: kept to it as its host admits it.
-							...pooled(current.poolId),
-							...(fromSnapshot === undefined ? {} : { fromSnapshot }),
-							...(into === undefined ? {} : { intoSnapshot: into }),
-							...backendEgressOf(egress),
-						},
-						operationId,
-					);
-				} catch (error) {
-					if (!isUpgradeOutcomeUnknown(error)) {
-						await restoreUpgrade(sandboxId, operationId);
-						throw error;
-					}
-					// Sent, and not answered: asked what became of it, never guessed. One that can't be told yet stays
-					// `starting`, for the sweep to settle once its host answers.
-					let outcome: UpgradeOutcome | undefined;
-					try {
-						outcome = await backend.settleUpgrade?.(sandboxId, operationId);
-					} catch {
-						throw new KantelError("unavailable", UPGRADE_OUTCOME_UNKNOWN);
-					}
-					if (outcome?.state !== "done") {
-						await restoreUpgrade(sandboxId, operationId);
-						throw new KantelError("unavailable", `The upgrade didn't happen: ${outcome?.reason ?? messageOf(error)}`);
-					}
-					placement = outcome.placement;
-				}
-				return (
-					(await commitUpgrade(
-						sandboxId,
-						operationId,
-						placement,
-						{ principal, role },
-						egress.signingVersion,
-						egress.signingState,
-					)) ?? (await mustGetSandbox(sandboxId))
-				);
-			} finally {
-				clearInterval(heartbeat);
-			}
-		});
-		if (body.wait === false) {
-			keepGoing(work);
-			return starting;
-		}
-		return work;
-	}
-
-	/**
-	 * Puts an upgrading record back as it was before upgrade `operationId` (its state, runs and stop times), once its
-	 * backend has said it didn't happen. Nothing happens to one no longer upgrading by that operation.
-	 *
-	 * A running isolate runs again only with its egress as it is now. A change made while it upgraded (a grant revoked, a
-	 * protected variable unbound) skipped it, as one skips any starting sandbox, so it is sent to the isolate while the
-	 * record is still `starting`, and again for each change made while that was sent, as a boot does (`boot`). Where its
-	 * host refuses it, or it can't be got there in `BOOT_RECONCILE_ROUNDS`, the isolate is stopped instead (`enforceStop`),
-	 * never run with what it had. Nothing changed meanwhile (its revision the one the upgrade read), it runs again at
-	 * once. A stopped one is put back stopped: its next start sends its egress.
-	 */
-	async function restoreUpgrade(sandboxId: string, operationId: string): Promise<void> {
-		const ours = (latest: StoredSandbox) => latest.upgrading?.operationId === operationId;
-		/** What it was before the upgrade, but its state. */
-		const before = (latest: StoredSandbox): Partial<StoredSandbox> => {
-			const upgrading = latest.upgrading;
-			if (upgrading === undefined) return {};
-			const { before } = upgrading;
-			return {
-				runs: before.runs,
-				stopsAt: before.stopsAt,
-				startedAt: before.startedAt,
-				stoppedAt: before.stoppedAt,
-				lastActiveAt: before.lastActiveAt,
-				upgrading: undefined,
-			};
-		};
-		try {
-			const read = await store.sandboxes.get(sandboxId);
-			const upgrading = read?.upgrading;
-			if (read === undefined || upgrading === undefined || !ours(read)) return;
-			const reconciles = upgrading.from === "running" && backend.updateEgress !== undefined;
-			// What the isolate's host has: the egress the upgrade read (the same as the isolate's before it), where its host
-			// had taken that; else none it can be said to have, so it is sent whatever changed.
-			let applied = upgrading.before.egressInSync === false ? undefined : upgrading.egressRevision;
-			let sent = false;
-			const restored = (latest: StoredSandbox): StoredSandbox => ({
-				...latest,
-				...before(latest),
-				state: latest.upgrading?.from ?? latest.state,
-				lifecycle: (latest.lifecycle ?? 0) + 1,
-				...(sent && applied !== undefined && (latest.egressApplied ?? Number.NEGATIVE_INFINITY) < applied
-					? { egressApplied: applied }
-					: {}),
-			});
-			const ready = (latest: StoredSandbox) =>
-				ours(latest) && (!reconciles || (applied !== undefined && latest.egressRevision === applied));
-			let result = await transition(sandboxId, "starting", restored, ready);
-			for (let round = 0; "lost" in result && result.lost.state === "starting" && ours(result.lost); round++) {
-				const lost = result.lost;
-				// Stopped, its isolate's time ending now, never running again with the egress it had.
-				const stop = (reason: string) =>
-					enforceStop(sandboxId, reason, false, lost, undefined, (latest) => {
-						const at = now();
-						const was = before(latest);
-						return {
-							...was,
-							runs: (was.runs ?? latest.runs).map((run) => (run.to === undefined ? { ...run, to: at } : run)),
-						};
-					});
-				if (round >= BOOT_RECONCILE_ROUNDS) {
-					if (await stop("Its egress couldn't be applied to it as its upgrade was undone")) return;
-				} else {
-					try {
-						await deliverEgress(lost);
-						applied = lost.egressRevision ?? applied;
-						sent = true;
-					} catch (error) {
-						// Refused for the egress it has still: stopped. One changed since is sent next round.
-						if (unenforceable(error) && (await stop(UNENFORCED))) return;
-						if (!unenforceable(error)) await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** round));
-					}
-				}
-				result = await transition(sandboxId, "starting", restored, ready);
-			}
-		} catch {
-			// Deleted meanwhile, or its store away: an upgrade still on the record is the sweep's to settle.
-		}
-	}
-
-	/**
-	 * Publishes upgrade `operationId`'s microVM as a boot publishes one (`boot`): its egress reconciled before it runs, a
-	 * delete meanwhile destroying it, then the record a microVM with its run begun; then `sandbox.upgraded`, its ports
-	 * exposed again (for a caller who may open them) and its environments set up where a microVM keeps them. `by` is who
-	 * asked; absent (the sweep), no ports, and only set-up that clones nothing.
-	 */
-	async function commitUpgrade(
-		sandboxId: string,
-		operationId: string,
-		placement: UpgradedPlacement,
-		by?: { readonly principal: Principal; readonly role: MemberRole },
-		signingVersion?: number,
-		signingState?: string,
-	): Promise<StoredSandbox | undefined> {
-		const latest = await store.sandboxes.get(sandboxId);
-		const upgrading = latest?.upgrading;
-		if (latest === undefined || upgrading?.operationId !== operationId) return latest;
-		const environments = await environmentsOf(latest);
-		const work = environments.flatMap(workFor);
-		const becomes = () => ({
-			type: "microvm" as const,
-			size: upgrading.size,
-			shape: upgrading.shape,
-			image: upgrading.image,
-			upgradedFrom: {
-				type: "isolate" as const,
-				at: upgrading.at,
-				...(upgrading.snapshotId === undefined ? {} : { snapshotId: upgrading.snapshotId }),
-			},
-			upgrading: undefined,
-			// The isolate's snapshots stay theirs, an isolate's: the microVM's own come with its first stop.
-			latestSnapshotId: undefined,
-			latestSnapshotAt: undefined,
-			ports: [],
-			// Its environments' files and repositories, where a microVM keeps them, once it runs.
-			...(work.length > 0 ? { pendingProvision: work } : {}),
-		});
-		const sentSigningVersion = signingVersion ?? upgrading.signingVersion;
-		const committed = await boot(
-			sandboxId,
-			async () => placement,
-			undefined,
-			{
-				egressRevision: upgrading.egressRevision,
-				...(sentSigningVersion === undefined ? {} : { signingVersion: sentSigningVersion }),
-				...(signingState === undefined ? {} : { signingState }),
-			},
-			becomes,
-		);
-		// Its host revoked after it replaced the isolate but before the microVM was published: the revocation put the record
-		// in error (strandOn) while it still said isolate, and boot found it no longer starting. The isolate is gone all the
-		// same, so the record says what replaced it, still in error (and not published: no ports, no set-up below).
-		if (committed === undefined) {
-			await store.sandboxes.update(sandboxId, (current) =>
-				current.state === "error" && current.upgrading?.operationId === operationId
-					? { ...current, ...becomes(), pendingProvision: undefined }
-					: undefined,
-			);
-		}
-		const upgraded = (sandbox: StoredSandbox) =>
-			emit("sandbox.upgraded", sandbox.accountId, {
-				sandbox,
-				data: {
-					...(by === undefined ? {} : { actor: actorOf(by.principal) }),
-					from: "isolate",
-					to: "microvm",
-					previousState: upgrading.from,
-					path: placement.path,
-					files: placement.files,
-					bytes: placement.bytes,
-					durationMs: Math.max(0, now() - upgrading.at),
-				},
-			});
-		if (committed === undefined) {
-			// Not published running (stopped because its egress couldn't be got there, or its host revoked): the microVM
-			// it became all the same, which its event says.
-			const ended = await store.sandboxes.get(sandboxId);
-			if (ended?.type === "microvm" && ended.upgradedFrom?.at === upgrading.at) await upgraded(ended);
-			return ended;
-		}
-		await upgraded(committed);
-		// Its isolate's exposed ports, on the microVM, where a caller who may open them asked.
-		if (by !== undefined && latest.ports.length > 0 && mayUse(by.principal, "access", by.role)) {
-			await copyPorts(committed, latest.ports, encodeGrantee(by.principal)).catch(() => undefined);
-		}
-		if (committed.pendingProvision !== undefined) {
-			const authorised = environments.filter(
-				(environment) => environment.repos.length === 0 || (by !== undefined && mayUse(by.principal, "exec", by.role)),
-			);
-			await provision(committed.id, authorised).catch(() => undefined);
-		}
-		return (await store.sandboxes.get(sandboxId)) ?? committed;
-	}
-
-	/**
-	 * A create (or fork) the sweep may settle: `starting`, never placed (`neverPlaced`), and no move, upgrade or stop of
-	 * its own under way, so a backend's word on its create is the only word there is to wait for.
-	 */
-	const unsettledCreate = (sandbox: StoredSandbox): boolean =>
-		sandbox.state === "starting" &&
-		neverPlaced(sandbox) &&
-		sandbox.moving === undefined &&
-		sandbox.upgrading === undefined &&
-		sandbox.stopFor === undefined;
-
-	/**
-	 * The sweep's settling of a create (or fork) whose answer was lost: its host's connection dropped before it answered
-	 * (`isCreateOutcomeUnknown`), or the gateway making it went (a stack object restarted, a replica gone), leaving it
-	 * `starting` with no host. Taken from what its host has reported since (`SandboxBackend.settleCreate`: its hello's
-	 * sandboxes once it reconnects, or an event), as a report of that machine, never by acting on the host:
-	 *
-	 * - running there, it runs, published as its boot would have (`boot`: its egress sent again, its guest's health as the
-	 *   host has it, its `sandbox.running` event, its pending set-up);
-	 * - made there and ended since, it is `error` on that host with the host's reason, as an exit its host reports is
-	 *   (`reportExit`): its machine is kept, for a start to boot again or a delete to end;
-	 * - not made, it is `error` saying so, never placed, and a start makes it again (`bootAgain`).
-	 *
-	 * One whose host hasn't said is left `starting`. A report under `CREATE_SETTLE_GRACE_MS` old is left to the gateway
-	 * that may still be finishing it.
-	 *
-	 * Everything is keyed on the attempt it read (`lifecycle`, which every move of its state moves on, and which its create
-	 * sent as `SandboxSpec.attempt`). Its evidence is the host's word on that attempt alone: its placement, stamped with
-	 * the attempt it was admitted for, and nothing from another attempt or with no stamp (`settleCreate` answers
-	 * `pending`). Each outcome is one conditional write over that attempt, and the only call to the host that can follow
-	 * (a stop for egress it can't take, `enforceStop`) is sent once a write so fenced has moved it to `stopping`. So any
-	 * number of gateways may settle the same attempt at once and one wins, and a late one, or one whose gateway went,
-	 * neither reads another attempt's word nor writes over another attempt.
-	 */
-	async function settleLostCreate(sandboxId: string): Promise<void> {
-		const settleCreate = backend.settleCreate;
-		if (settleCreate === undefined) return;
-		await track([sandboxId], async () => {
-			const read = await store.sandboxes.get(sandboxId);
-			if (read === undefined || !unsettledCreate(read)) return;
-			const lifecycle = read.lifecycle ?? 0;
-			// Never while a loss of its host has begun (`losing`), which settles it; one whose fence didn't land drops it.
-			const attempt = (current: StoredSandbox) =>
-				unsettledCreate(current) && (current.lifecycle ?? 0) === lifecycle && current.losing === undefined;
-			const outcome = await settleCreate.call(backend, sandboxId, lifecycle);
-			if (outcome.state === "pending" || outcome.reportedAt + CREATE_SETTLE_GRACE_MS > now()) return;
-			if (outcome.state === "running") {
-				// What egress the lost create sent isn't known: its boot sends what it has now before it runs.
-				const booted = await boot(
-					sandboxId,
-					async () => outcome.placement,
-					undefined,
-					{ egressRevision: undefined },
-					undefined,
-					attempt,
-				);
-				// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
-				if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
-				return;
-			}
-			if (outcome.state === "lost") {
-				// One being made again on another host (`recreating`) is lost again, saying why.
-				if (read.recreating !== undefined) {
-					await loseRecreation(sandboxId, attempt, notRecreated(`${NOT_RECREATED.failed} (${outcome.reason})`));
-					return;
-				}
-				await fail(sandboxId, new KantelError("unavailable", outcome.reason), "starting", attempt);
-				return;
-			}
-			const { placement, reason } = outcome;
-			const result = await transition(
-				sandboxId,
-				"starting",
-				(current) =>
-					withState(current, "error", {
-						reason,
-						ports: [],
-						hostId: placement.hostId,
-						...pooled(placement.poolId),
-						resources: placement.resources ?? current.resources,
-						...placedTemplate(current, placement),
-						capabilities: placement.capabilities,
-						...(placement.machineAt === undefined ? {} : { machineAt: placement.machineAt }),
-						...placedBase(placement),
-					}),
-				attempt,
-			);
-			if (!("moved" in result)) return;
-			await emit("sandbox.error", result.moved.accountId, {
-				sandbox: result.moved,
-				data: { previousState: "starting", reason },
-			});
-		});
-	}
-
-	/**
-	 * Whether the gateway at a move, upgrade or start, as just read, has gone quiet. A sweep asks again of the record it is
-	 * to claim, as the summary it chose it by may be from before its gateway renewed it (or before the last one ended and
-	 * this began). The claim is then written only over the very heartbeat judged here, so a renewal since wins.
-	 */
-	const goneQuiet = ({ heartbeatAt }: { readonly heartbeatAt: number }) => heartbeatAt + UPGRADE_STALE_MS <= now();
-
-	/** What the commands a paused sandbox's memory kept running say once a start of it, never seen through, lost that memory. */
-	const START_LOST_MEMORY =
-		"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
-
-	/**
-	 * An ordinary boot the sweep may settle (a start, resume, recovery or restart on the latest base): `starting`, placed
-	 * before (never a create, `unsettledCreate`), and no move, upgrade or stop of its own under way.
-	 */
-	const unsettledStart = (sandbox: StoredSandbox): boolean =>
-		sandbox.state === "starting" &&
-		!neverPlaced(sandbox) &&
-		sandbox.moving === undefined &&
-		sandbox.upgrading === undefined &&
-		sandbox.stopFor === undefined;
-
-	/**
-	 * An ordinary boot left `starting` with no lease (`booting`): one begun by a gateway from before leases were kept,
-	 * which may still be at it. Given one, said now, so it is settled only once it has gone as long quiet as a boot with
-	 * a lease would have (`settleStuckStart`).
-	 */
-	async function leaseStart(sandbox: StoredSandbox, at: number): Promise<StoredSandbox | undefined> {
-		const lifecycle = sandbox.lifecycle ?? 0;
-		return patchSandbox(sandbox.id, (latest) =>
-			unsettledStart(latest) && (latest.lifecycle ?? 0) === lifecycle && latest.booting === undefined
-				? { ...latest, booting: { heartbeatAt: at } }
-				: undefined,
-		);
-	}
-
-	/**
-	 * The sweep's settling of an ordinary boot whose gateway has gone quiet (`booting.heartbeatAt`): its publish failed,
-	 * its host's answer was lost (`isStartOutcomeUnknown`), or the gateway went, leaving it `starting`. Taken from what its
-	 * host has now (`SandboxBackend.settleStart`), never by acting on the host:
-	 *
-	 * - running there, it runs, published as its boot would have (`boot`: its egress sent again, a memory drop it was due
-	 *   recorded and its commands killed, its `sandbox.running` event, its pending set-up);
-	 * - stopped there, still holding the memory it was paused with, it is `paused` again, as it was before (its pause's
-	 *   time, snapshot, size and mounts), with the host's word on why;
-	 * - otherwise (failed there, stopped without that memory, or no longer there) it is `error` with the host's reason, and
-	 *   one started from paused that lost that memory has the drop recorded and the commands it ran killed, saying why.
-	 *
-	 * One whose host can't say yet (starting or stopping it, away, not answering) is left `starting`, quiet again, for a
-	 * later sweep.
-	 *
-	 * Taken on first, as a stuck upgrade is: its lease moved on from the quiet one this sweep read, and kept moving while
-	 * its host is asked, so another gateway's sweep leaves it. Each outcome is one write conditional on the boot it read
-	 * (its `lifecycle`) and on the lease being this sweep's still, so it never lands over a publish or stop that got there
-	 * first, a later boot, the original gateway coming back to it (whose heartbeat moves the lease on), or another
-	 * gateway's settling once this one's hold lapsed.
-	 */
-	async function settleStuckStart(sandbox: StoredSandbox): Promise<void> {
-		const settleStart = backend.settleStart;
-		const booting = sandbox.booting;
-		if (settleStart === undefined || booting === undefined || !goneQuiet(booting)) return;
-		const lifecycle = sandbox.lifecycle ?? 0;
-		const attempt = (current: StoredSandbox) =>
-			unsettledStart(current) && (current.lifecycle ?? 0) === lifecycle && current.booting !== undefined;
-		// The lease this gateway last wrote: moved on only from it, so a write by anyone else ends this one's hold.
-		let mine = booting.heartbeatAt;
-		const beat = async (to: number) => {
-			const from = mine;
-			const written = await patchSandbox(sandbox.id, (latest) =>
-				attempt(latest) && latest.booting?.heartbeatAt === from
-					? { ...latest, booting: { ...latest.booting, heartbeatAt: to } }
-					: undefined,
-			);
-			if (written !== undefined) mine = to;
-			return written !== undefined;
-		};
-		if (!(await beat(now()))) return;
-		const heartbeat = setInterval(() => beat(now()).catch(() => undefined), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		// Written only while the lease is the one this sweep holds: the heartbeat stops first, so it stays put.
-		const held = (current: StoredSandbox) => attempt(current) && current.booting?.heartbeatAt === mine;
-		let settled = false;
-		try {
-			await track([sandbox.id], async () => {
-				const outcome = await settleStart.call(backend, sandbox.id);
-				if (outcome.state === "pending") return;
-				settled = true;
-				clearInterval(heartbeat);
-				const read = await store.sandboxes.get(sandbox.id);
-				if (read === undefined || !held(read)) return;
-				if (outcome.state === "running") {
-					// Resumed: a kill made while it was paused reaches the command its memory kept, as its boot would have sent it.
-					if (read.memoryDropping === undefined) await sendPendingKills(sandbox.id).catch(() => undefined);
-					// What egress its boot sent isn't known: its boot sends what it has now before it runs.
-					const booted = await boot(
-						sandbox.id,
-						async () => outcome.placement,
-						undefined,
-						{ egressRevision: undefined },
-						undefined,
-						held,
-					);
-					// Its environments' files now it runs; their repositories wait for a start by someone who may clone them.
-					if (booted?.state === "running") await provision(booted.id, []).catch(() => undefined);
-					return;
-				}
-				const { reason } = outcome;
-				// Paused again only where its host has checked the memory it was paused with is there to resume.
-				if (outcome.hostState === "stopped" && outcome.memory === "held") {
-					const result = await transition(
-						sandbox.id,
-						"starting",
-						(current) => {
-							const paused = current.booting?.paused;
-							// Its ports as its stop kept them: its relay's exposures are kept for them too (`BootOptions.ports`).
-							const restored = withState(current, "paused", {
-								reason,
-								...(paused === undefined
-									? {}
-									: {
-											pausedSnapshotId: paused.pausedSnapshotId,
-											size: paused.size,
-											shape: paused.shape,
-											mounts: paused.mounts,
-											mountsAt: paused.mountsAt,
-										}),
-							});
-							// Paused when it was, not now: its machine has been as its pause left it since.
-							const stoppedAt = paused?.stoppedAt ?? current.stoppedAt;
-							return stoppedAt === undefined ? restored : { ...restored, stoppedAt };
-						},
-						held,
-					);
-					if (!("moved" in result)) return;
-					await emit("sandbox.paused", result.moved.accountId, {
-						sandbox: result.moved,
-						data: { previousState: "starting", reason },
-					});
-					return;
-				}
-				// Started from paused and its memory gone with it: the drop recorded with its `error`, as a boot's would be. A boot
-				// begun by an older gateway didn't say it was paused: commands still running say so, as only a pause keeps them.
-				const wasPaused =
-					read.memoryDropping !== undefined ||
-					read.booting?.paused !== undefined ||
-					(await store.commands.list({ sandboxId: sandbox.id, state: "running" })).length > 0;
-				// Only where its host says that memory is gone: one it can't check is neither promised nor written off, and a
-				// resume finds out.
-				const lostMemory = (current: StoredSandbox) =>
-					outcome.memory === "gone" &&
-					(wasPaused || current.memoryDropping !== undefined || current.booting?.paused !== undefined);
-				const failed = await fail(sandbox.id, new KantelError("unavailable", reason), "starting", held, (current) =>
-					lostMemory(current) ? droppedMemory(current, current.memoryDropping ?? START_LOST_MEMORY) : {},
-				);
-				if (
-					failed?.memoryDropped !== undefined &&
-					failed.memoryDropped.generation > (read.memoryDropped?.generation ?? 0)
-				) {
-					await killDroppedOf(failed).catch(() => undefined);
-				}
-			});
-		} finally {
-			clearInterval(heartbeat);
-			// Not settled (its host can't say yet): let go, quiet as it was, for the next sweep on any gateway.
-			if (!settled) await beat(booting.heartbeatAt).catch(() => undefined);
-		}
-	}
-
-	/**
-	 * The sweep's settling of an upgrade whose gateway has gone quiet (`upgrading.heartbeatAt`), or whose outcome its
-	 * backend couldn't tell: done, published; failed, put back. One its backend still can't tell is left for next time.
-	 *
-	 * Taken on in the store every gateway shares first: its heartbeat moved on from the quiet one this sweep read, as
-	 * its upgrading gateway's would be, and kept moving while this gateway settles it. So another gateway's sweep finds
-	 * it under way and leaves it, and only one settles it at a time; one already taken on, or settled, is left.
-	 */
-	async function settleStuckUpgrade(sandbox: StoredSandbox): Promise<void> {
-		const upgrading = sandbox.upgrading;
-		if (upgrading === undefined || !goneQuiet(upgrading)) return;
-		const { operationId } = upgrading;
-		// The heartbeat this gateway last wrote: moved on only from it, so a write by anyone else ends this one's hold.
-		let mine = upgrading.heartbeatAt;
-		const beat = async (to: number) => {
-			const from = mine;
-			const written = await patchSandbox(sandbox.id, (latest) =>
-				latest.upgrading?.operationId === operationId && latest.upgrading.heartbeatAt === from
-					? { ...latest, upgrading: { ...latest.upgrading, heartbeatAt: to } }
-					: undefined,
-			);
-			if (written !== undefined) mine = to;
-			return written !== undefined;
-		};
-		if (!(await beat(now()))) return;
-		const heartbeat = setInterval(() => beat(now()).catch(() => undefined), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		try {
-			await track([sandbox.id], async () => {
-				const outcome: UpgradeOutcome =
-					backend.settleUpgrade === undefined
-						? { state: "failed" }
-						: await backend.settleUpgrade(sandbox.id, operationId);
-				if (outcome.state === "done") await commitUpgrade(sandbox.id, operationId, outcome.placement);
-				else await restoreUpgrade(sandbox.id, operationId);
-			});
-		} catch (error) {
-			// Not settled (its backend can't tell yet): let go, quiet as it was, for the next sweep on any gateway.
-			clearInterval(heartbeat);
-			await beat(upgrading.heartbeatAt).catch(() => undefined);
-			throw error;
-		} finally {
-			clearInterval(heartbeat);
-		}
-	}
-
-	/**
-	 * Refuses a sandbox that can't move to another host as it is: not a microVM, moving or upgrading already, not
-	 * running, stopped or paused, kept to its host by its create, or not on a host yet.
-	 */
-	function requireMovable(current: StoredSandbox): void {
-		if (current.type !== "microvm") throw new KantelError("not_supported", "Only a microVM moves to another host");
-		if (current.moving !== undefined || current.upgrading !== undefined) {
-			throw new KantelError("conflict", "The sandbox is being moved or upgraded already");
-		}
-		if (current.state !== "stopped" && current.state !== "paused" && current.state !== "running") {
-			throw new KantelError(
-				"conflict",
-				`The sandbox is ${current.state}: only a running, stopped or paused sandbox moves to another host`,
-			);
-		}
-		if (current.hostPin !== undefined) {
-			throw new KantelError(
-				"conflict",
-				"The sandbox is kept to its host (its create named the host), so it doesn't move",
-			);
-		}
-		if (current.hostId === undefined)
-			throw new KantelError("conflict", "The sandbox isn't on a host yet; start it instead");
-	}
-
-	/**
-	 * The hosts a sandbox may move to, as a start would choose them: its labels and its pool kept (it never leaves its
-	 * pool), its own host among them, which its backend leaves out.
-	 */
-	async function moveHostsOf(principal: Principal, current: StoredSandbox): Promise<readonly string[]> {
-		return requireHosts(
-			await ensureHosts(),
-			current.accountId,
-			"microvm",
-			{ ...current.hostLabels },
-			true,
-			await mayShare(principal),
-			undefined,
-			await poolOfSandbox(current),
-		);
-	}
-
-	/**
-	 * A move's dry run (`GET /sandboxes/{id}/move`): each host it may move to now, whether a move there keeps its memory
-	 * (and why not) and the pause it takes. Refused as the move would be; nothing changes. None for a caller who may not
-	 * know its host, as its view leaves its host out.
-	 */
-	async function planMoveOf(
-		principal: Principal,
-		role: MemberRole,
-		sandboxId: string,
-	): Promise<computeSchema.SandboxMovePlan> {
-		const current = await settledFor(principal, sandboxId);
-		if (backend.move === undefined) throw new KantelError("not_supported", MOVE_UNSUPPORTED);
-		requireMovable(current);
-		requireSetupScope(principal, role, current);
-		const hosts = await moveHostsOf(principal, current);
-		const own = current.hostId;
-		const { gitSigning } = await egressFor(current.accountId, current);
-		const options = await backend.planMove?.(current.id, {
-			accountId: current.accountId,
-			eligibleHosts: hosts.filter((hostId) => hostId !== own),
-			...pooled(current.poolId),
-			...(current.state === "running" ? { running: true } : {}),
-			...(gitSigning === undefined ? {} : { gitSigning }),
-		});
-		// A backend that can't say answers none: the caller lists hosts as it would without a dry run.
-		if (options === undefined) return {};
-		if ((await sandboxView(current, principal)).hostId === undefined) return {};
-		// A stopped sandbox has no memory: it boots there, as any start does.
-		const memory = current.state !== "stopped";
-		return {
-			targets: options.map((option) => ({
-				hostId: option.hostId,
-				keepsMemory: memory && option.memory.kept,
-				...(memory && option.memory.reason !== undefined ? { restartReason: option.memory.reason } : {}),
-				...(memory && option.memory.kept && option.pauseMs !== undefined
-					? {
-							pauseMs: option.pauseMs,
-							...(option.memoryBytes === undefined ? {} : { memoryBytes: option.memoryBytes }),
-							...(option.bytesPerSecond === undefined
-								? {}
-								: { bytesPerSecond: Math.max(1, Math.round(option.bytesPerSecond)) }),
-							...(option.rateMeasured === undefined ? {} : { rateMeasured: option.rateMeasured }),
-						}
-					: {}),
-			})),
-		};
-	}
-
-	/**
-	 * `POST /sandboxes/{id}/move`: a microVM moved to another host in its pool, with its ID, settings and URLs, and
-	 * started there on its disk.
-	 *
-	 * The record goes `starting` with its move (`moving`: an operation ID its backend does at most once, and what the
-	 * record was), so its commands and file calls wait for it as for a start, every other lifecycle call queues behind it
-	 * (`track`), and a gateway that dies meanwhile leaves it for the sweep to settle (`settleStuckMove`). Its backend
-	 * copies it, starts it on the new host and only then places it there (`SandboxBackend.move`); it is published as a
-	 * boot's is (`commitMove`, through `boot`), its egress reconciled first. A failure the backend is sure of puts the
-	 * record back exactly as it was, stopped (or paused) where it was. An outcome the backend can't tell is settled with
-	 * it at once where it can say, else left for the sweep. A paused or running sandbox keeps its memory unless
-	 * `keepMemory` is `false`, where its new host's CPU and runtime match its own (its backend chooses one that does
-	 * first): its backend says which as it chooses the host (`onPlanned`), before anything is copied, and the record's
-	 * move says so (`keepMemory`, and `restartReason` where it restarts), its `moved` once it runs there. Answers once it
-	 * runs on its new host, or with `wait: false` as soon as it is moving.
-	 *
-	 * A running sandbox moves with a restart (docs/design/disk-store.md, "Moving a sandbox to another host"): it stays
-	 * `running` with its move while its first copy is made, so its commands and files work on, and goes `starting` only
-	 * as its backend stops it for its final copy (`onStopping`, conditional on its being running with this move still:
-	 * a stop, pause, exit or revocation that landed first ends the move, rolled back, and the record stays as that left
-	 * it). Rolled back before it is stopped, it runs on where it was; after, it is started there again (`restoreMove`).
-	 */
-	async function moveToHost(
-		principal: Principal,
-		role: MemberRole,
-		sandboxId: string,
-		body: computeSchema.MoveSandboxBody,
-		settled = false,
-		from?: string,
-	): Promise<StoredSandbox> {
-		const current = await settledFor(principal, sandboxId);
-		const move = backend.move;
-		if (move === undefined) throw new KantelError("not_supported", MOVE_UNSUPPORTED);
-		if (current.type !== "microvm") throw new KantelError("not_supported", "Only a microVM moves to another host");
-		if (current.moving !== undefined && current.moving.heartbeatAt + UPGRADE_STALE_MS <= now()) {
-			// A move gone quiet (its gateway gone), left on it in any state: settled first, once.
-			if (settled) {
-				throw new KantelError(
-					"unavailable",
-					"The sandbox's last move can't be settled yet (a host it used doesn't answer); try the move again once it has been",
-				);
-			}
-			await settleStuckMove(current).catch(() => undefined);
-			return moveToHost(principal, role, sandboxId, body, true, from);
-		}
-		// An evacuation's move, only off the host it evacuates: one moved elsewhere meanwhile (another call) is left there.
-		if (from !== undefined && current.hostId !== from) throw new KantelError("conflict", MOVED_ELSEWHERE);
-		requireMovable(current);
-		const running = current.state === "running";
-		// Its memory too, unless asked not to: a running or paused one's, where its new host matches its own.
-		const keepMemory = body.keepMemory !== false && current.state !== "stopped";
-		// Comes back running, on its new host: it counts against the account's sandboxes as a start does (a running one
-		// counts already).
-		if (!running) await requireCapacity(current.accountId, 1);
-		const hosts = await moveHostsOf(principal, current);
-		if (body.hostId !== undefined && !hosts.includes(body.hostId)) {
-			throw placementError(
-				"unavailable",
-				"host_unavailable",
-				"The host asked for isn't one this sandbox may use: an online host in its pool, within its host labels and pin",
-			);
-		}
-		if (body.hostId !== undefined && body.hostId === current.hostId) {
-			throw new KantelError("invalid", "The sandbox is on that host already");
-		}
-		requireSetupScope(principal, role, current);
-		await provisionedAgain(principal, role, current);
-		const operationId = randomId("mov");
-		const began = running
-			? // Running on while its first copy is made: only its move, and the egress revision its start on the new host
-				// sends (an update read before it is older, and loses).
-				await transition(
-					current.id,
-					"running",
-					(latest) => {
-						const egressRevision = later(latest.egressRevision);
-						return {
-							...latest,
-							egressRevision,
-							moving: {
-								operationId,
-								at: now(),
-								heartbeatAt: now(),
-								phase: "copying",
-								from: "running",
-								...(body.hostId === undefined ? {} : { to: body.hostId }),
-								before: {},
-								egressRevision,
-								...(latest.signingFloor === undefined ? {} : { signingVersion: latest.signingFloor }),
-								// A stop it owes already (its stop's `stopFor`, which the move's own stop clears): owed still once it ends.
-								...(latest.stopFor === undefined ? {} : { stopAfter: latest.stopFor }),
-							},
-						};
-					},
-					(latest) =>
-						latest.type === "microvm" &&
-						latest.lifecycle === current.lifecycle &&
-						latest.moving === undefined &&
-						latest.upgrading === undefined &&
-						(from === undefined || latest.hostId === from),
-				)
-			: await transition(
-					current.id,
-					current.state,
-					(latest) =>
-						withState(latest, "starting", {
-							ports: [],
-							pausedSnapshotId: undefined,
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							// Its egress is read afresh for its start on the new host: an update read before is older, and loses.
-							egressRevision: later(latest.egressRevision),
-							moving: {
-								operationId,
-								at: now(),
-								heartbeatAt: now(),
-								phase: "copying",
-								from: latest.state === "paused" ? "paused" : "stopped",
-								...(body.hostId === undefined ? {} : { to: body.hostId }),
-								before: {
-									...(latest.stoppedAt === undefined ? {} : { stoppedAt: latest.stoppedAt }),
-									...(latest.reason === undefined ? {} : { reason: latest.reason }),
-									...(latest.pausedSnapshotId === undefined ? {} : { pausedSnapshotId: latest.pausedSnapshotId }),
-									...(latest.mounts === undefined ? {} : { mounts: latest.mounts }),
-									...(latest.mountsAt === undefined ? {} : { mountsAt: latest.mountsAt }),
-								},
-								egressRevision: later(latest.egressRevision),
-								...(latest.signingFloor === undefined ? {} : { signingVersion: latest.signingFloor }),
-							},
-						}),
-					(latest) =>
-						latest.type === "microvm" &&
-						latest.lifecycle === current.lifecycle &&
-						(from === undefined || latest.hostId === from),
-				);
-		if (!("moved" in began))
-			throw new KantelError("conflict", `The sandbox is ${began.lost.state}; try the move again`);
-		const starting = began.moved;
-		// An evacuation's is the deployment's, whoever's account the sandbox is in.
-		if (from === undefined) {
-			await holdAccount(principal, starting.accountId, () => restoreMove(sandboxId, operationId));
-		}
-		const provisioning = await provisionedAgain(principal, role, starting, true);
-		const work = track([current.id], async (): Promise<StoredSandbox> => {
-			// Said every so often while this gateway is at it: a record gone quiet is a gateway gone, settled by the sweep.
-			const heartbeat = setInterval(() => {
-				patchSandbox(sandboxId, (latest) =>
-					latest.moving?.operationId === operationId
-						? { ...latest, moving: { ...latest.moving, heartbeatAt: now() } }
-						: undefined,
-				).catch(() => undefined);
-			}, UPGRADE_HEARTBEAT_MS);
-			(heartbeat as { unref?: () => void }).unref?.();
-			try {
-				let egress: Awaited<ReturnType<typeof egressFor>>;
-				try {
-					egress = await egressFor(starting.accountId, starting);
-				} catch (error) {
-					await restoreMove(sandboxId, operationId);
-					throw error;
-				}
-				let placement: Placement;
-				// Whether its memory goes too, as its backend chose with the host (`onPlanned`), and why not.
-				let keptMemory = false;
-				let restartReason: string | undefined;
-				// A running one's commands as its stop for a restart found them (`onStopping`), which that stop ends.
-				let stoppedWith: StoredCommand[] | undefined;
-				try {
-					placement = await move(
-						current.id,
-						{
-							accountId: current.accountId,
-							env: starting.env,
-							eligibleHosts: hosts.filter((hostId) => hostId !== current.hostId),
-							...(body.hostId === undefined ? {} : { to: body.hostId }),
-							...pooled(current.poolId),
-							...backendEgressOf(egress),
-							egressRevision: starting.egressRevision,
-							...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-							...(running
-								? {
-										running: true,
-										onStopping: async (hostId) => {
-											await stopForMove(sandboxId, operationId, hostId);
-											// To restart it: its commands brought up to date while its machine still runs, so one that ended
-											// keeps its end, and the rest, listed now it is `starting` (none starts until it runs on its new
-											// machine), end with its stop (`onFinalCopy`).
-											if (!keptMemory) {
-												stoppedWith = (await reconciledCommands(sandboxId).catch(() => [])).filter(
-													(command) => command.state === "running",
-												);
-											}
-										},
-									}
-								: {}),
-							onFinalCopy: (hostId) => {
-								patchSandbox(sandboxId, (latest) =>
-									latest.moving?.operationId === operationId
-										? { ...latest, moving: { ...latest.moving, phase: "final-copy", to: hostId } }
-										: undefined,
-								).catch(() => undefined);
-								// Its processes ended with its stop, its commands with them; kept in its memory, they carry on. Those its
-								// stop found, not asked of its backend again (brought up to date before its stop): the move may place it
-								// on its new machine meanwhile, and a command started there is never one of them.
-								if (!keptMemory && stoppedWith !== undefined) {
-									keepGoing(
-										killCommandsOf(sandboxId, {
-											listed: stoppedWith,
-											note: restartedByMove(restartReason),
-											reconcile: false,
-										}),
-									);
-								}
-							},
-							onStarting: (hostId) => {
-								patchSandbox(sandboxId, (latest) =>
-									latest.moving?.operationId === operationId
-										? { ...latest, moving: { ...latest.moving, phase: "starting", to: hostId } }
-										: undefined,
-								).catch(() => undefined);
-							},
-							...(keepMemory ? { keepMemory: true } : {}),
-							// Said before anything is copied: where it goes, and whether its memory goes too, or why it restarts.
-							// Must land: the record says so, and its commands are kept or ended by it. Its backend gives the move up,
-							// nothing sent, if it doesn't.
-							onPlanned: async (hostId, memory) => {
-								const written = await patchSandbox(sandboxId, (latest) =>
-									latest.moving?.operationId === operationId
-										? {
-												...latest,
-												moving: {
-													...latest.moving,
-													to: hostId,
-													keepMemory: memory.kept,
-													...(memory.reason === undefined ? {} : { restartReason: memory.reason }),
-												},
-											}
-										: undefined,
-								);
-								if (written === undefined) throw new KantelError("conflict", "The sandbox changed as its move began");
-								keptMemory = memory.kept;
-								restartReason = memory.reason;
-							},
-						},
-						operationId,
-					);
-				} catch (error) {
-					if (!isUpgradeOutcomeUnknown(error)) {
-						await restoreMove(sandboxId, operationId);
-						throw error;
-					}
-					// Sent, and not answered: asked what became of it, never guessed. One that can't be told yet stays moving, for
-					// the sweep to settle once its hosts answer.
-					let outcome: MoveOutcome | undefined;
-					try {
-						outcome = await backend.settleMove?.(sandboxId, operationId);
-					} catch {
-						throw new KantelError("unavailable", MOVE_OUTCOME_UNKNOWN);
-					}
-					if (outcome?.state !== "done") {
-						await restoreMove(sandboxId, operationId);
-						throw new KantelError("unavailable", `The move didn't happen: ${outcome?.reason ?? messageOf(error)}`);
-					}
-					placement = outcome.placement;
-				}
-				const committed = await commitMove(
-					sandboxId,
-					operationId,
-					placement,
-					egress.signingVersion,
-					egress.signingState,
-				);
-				if (committed?.state === "running" && provisioning !== undefined) {
-					await provision(committed.id, provisioning.environments).catch(() => undefined);
-				}
-				return committed ?? (await mustGetSandbox(sandboxId));
-			} finally {
-				clearInterval(heartbeat);
-			}
-		});
-		if (body.wait === false) {
-			keepGoing(work);
-			return starting;
-		}
-		return work;
-	}
-
-	/**
-	 * A running sandbox's move `operationId` as its backend stops it for its final copy: `starting` from here, as a boot
-	 * is (its commands and files wait, its ports' exposures end, its mounts to be made again on its new host), only while
-	 * it is running with this move still. Rejects otherwise (a stop, pause, exit or revocation landed first), and its
-	 * backend rolls the move back, never stopping it. Asked again for the same move once it is `starting`, it is done.
-	 */
-	async function stopForMove(sandboxId: string, operationId: string, hostId: string): Promise<void> {
-		const stopping = await transition(
-			sandboxId,
-			["running", "starting"],
-			(latest) =>
-				latest.state === "starting" || latest.moving === undefined
-					? latest
-					: withState(latest, "starting", {
-							ports: [],
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							moving: { ...latest.moving, phase: "stopping", to: hostId },
-						}),
-			(latest) =>
-				latest.moving?.operationId === operationId &&
-				latest.moving.from === "running" &&
-				// `starting` only as this move's own stop left it (its phase on from copying), never another's start.
-				(latest.state === "running" || latest.moving.phase !== "copying") &&
-				// Its source revoked meanwhile: not stopped for a move that can only roll back there.
-				!(latest.hostId !== undefined && latest.strandedOn?.includes(latest.hostId) === true),
-		);
-		if (!("moved" in stopping)) {
-			throw new KantelError("conflict", `The sandbox is ${stopping.lost.state} now, so its move was stopped`);
-		}
-	}
-
-	/**
-	 * Puts a moving record back as it was before move `operationId` (stopped or paused, with its stop's time, reason and
-	 * mounts), once its backend has said it didn't happen: it never left its host. Nothing happens to one no longer
-	 * moving by that operation. A running sandbox's is as its move left it: running still where it was never stopped
-	 * for it (or as a stop, pause or exit meanwhile left it), else started there again (`startAfterMove`).
-	 */
-	async function restoreMove(sandboxId: string, operationId: string): Promise<void> {
-		const read = await store.sandboxes.get(sandboxId);
-		if (read?.moving?.operationId !== operationId) return;
-		if (read.moving.from === "running") {
-			if (read.state === "starting") return startAfterMove(sandboxId, operationId);
-			// Its move cleared off it, as it is: a record moved to `starting` since is the stop's for this move, and started.
-			// Running still on a source revoked while it moved (`strandOn` kept it for this): `error`, as a revocation leaves it.
-			const cleared = await patchSandbox(sandboxId, (latest) => {
-				if (latest.moving?.operationId !== operationId || latest.state === "starting") return undefined;
-				const { moving: _done, ...rest } = latest;
-				return latest.state === "running" &&
-					latest.hostId !== undefined &&
-					latest.strandedOn?.includes(latest.hostId) === true
-					? withState(rest, "error", { reason: HOST_REVOKED_REASON, ports: [] })
-					: latest.state === "running"
-						? { ...rest, ...owedStop(latest) }
-						: rest;
-			}).catch(() => undefined);
-			if (cleared === undefined && (await store.sandboxes.get(sandboxId))?.moving?.operationId === operationId) {
-				return startAfterMove(sandboxId, operationId);
-			}
-			return;
-		}
-		await transition(
-			sandboxId,
-			"starting",
-			(latest) => {
-				const moving = latest.moving;
-				if (moving === undefined) return latest;
-				const { before } = moving;
-				// Back on a source revoked while it moved: that is its state, as a revocation would have left it.
-				if (latest.hostId !== undefined && latest.strandedOn?.includes(latest.hostId) === true) {
-					return {
-						...withState(latest, "error", { reason: HOST_REVOKED_REASON, ports: [] }),
-						mounts: before.mounts,
-						mountsAt: before.mountsAt,
-						moving: undefined,
-					};
-				}
-				return {
-					...latest,
-					state: moving.from,
-					lifecycle: (latest.lifecycle ?? 0) + 1,
-					stoppedAt: before.stoppedAt,
-					reason: before.reason,
-					pausedSnapshotId: before.pausedSnapshotId,
-					mounts: before.mounts,
-					mountsAt: before.mountsAt,
-					moving: undefined,
-				};
-			},
-			(latest) => latest.moving?.operationId === operationId,
-		).catch(() => undefined);
-	}
-
-	/**
-	 * Starts a running sandbox again where it was, once its move `operationId` was rolled back after it was stopped for
-	 * it: still `starting`, its egress read afresh, it boots as a start boots it there (`boot`), and is `error` if that
-	 * fails. Its move stays on it until that boot is published (cleared with it), so a gateway gone meanwhile leaves it
-	 * for the sweep, whose settling finds the move undone and starts it again here. Back on a source revoked meanwhile,
-	 * it is `error`, as a revocation leaves it.
-	 */
-	async function startAfterMove(sandboxId: string, operationId: string): Promise<void> {
-		const cleared = await transition(
-			sandboxId,
-			"starting",
-			(latest) => {
-				if (latest.hostId !== undefined && latest.strandedOn?.includes(latest.hostId) === true) {
-					const { moving: _done, ...rest } = latest;
-					return withState(rest, "error", { reason: HOST_REVOKED_REASON, ports: [] });
-				}
-				return { ...latest, egressRevision: later(latest.egressRevision) };
-			},
-			(latest) => latest.moving?.operationId === operationId,
-		).catch(() => undefined);
-		if (cleared === undefined || !("moved" in cleared) || cleared.moved.state !== "starting") return;
-		const again = cleared.moved;
-		const hostId = again.hostId;
-		// Stopped keeping its memory for a move that kept it (its record says so before anything is sent: `onPlanned`
-		// must land): resumed from that memory, its programs carrying on. Otherwise started on its disk.
-		const resumes = again.moving?.keepMemory === true;
-		const egress = await bootEgressFor(again.accountId, again);
-		await boot(
-			sandboxId,
-			async () => {
-				if (hostId === undefined) throw new KantelError("unavailable", "The sandbox has no host to start on again");
-				const placement = await (resumes ? backend.resume : backend.start).call(backend, sandboxId, {
-					...sizingOf(again),
-					env: again.env,
-					eligibleHosts: [hostId],
-					...egress.spec(),
-					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
-				});
-				// Resumed from its memory: a kill made while it was stopped for the move reaches its command now.
-				if (resumes) await sendPendingKills(sandboxId).catch(() => undefined);
-				return placement;
-			},
-			undefined,
-			{
-				egressRevision: again.egressRevision,
-				...egress.signing,
-			},
-			(latest) => ({ moving: undefined, ...owedStop(latest) }),
-		).catch(() => undefined);
-		// A boot that failed leaves it `error` with its move, which is undone: cleared, as the error leaves it.
-		await patchSandbox(sandboxId, (latest) =>
-			latest.moving?.operationId === operationId && latest.state === "error"
-				? { ...latest, moving: undefined }
-				: undefined,
-		).catch(() => undefined);
-	}
-
-	/**
-	 * Publishes move `operationId`'s sandbox, running on its new host, as a boot publishes one (`boot`): its egress
-	 * reconciled before it runs, a delete meanwhile destroying it. Its snapshots from before stay on its old host, its
-	 * history: none is what a later start or fork there takes, so its newest snapshot is let go.
-	 */
-	async function commitMove(
-		sandboxId: string,
-		operationId: string,
-		placement: Placement,
-		signingVersion?: number,
-		signingState?: string,
-	): Promise<StoredSandbox | undefined> {
-		const latest = await store.sandboxes.get(sandboxId);
-		const moving = latest?.moving;
-		if (latest === undefined || moving?.operationId !== operationId) return latest;
-		// Restarted there: the memory its commands ran in (a paused one's, a running one's its move stopped) is let go as
-		// it is published on its new host, in that write (`memoryDropped`): a command another gateway starts there once it
-		// runs is of the new generation, and the commands of the old one are killed, saying why, straight after (`boot`),
-		// and by any later read or sweep. Whichever gateway commits the move (its own, or the sweep's for one whose gateway went)
-		// does it, and nothing is put back.
-		const drops = moving.from !== "stopped" && moving.keepMemory !== true;
-		// Its memory kept: a kill made while it was stopped for the move (or paused before it) reaches its command, which
-		// runs on its new machine already, before it is published (whatever happens to its publishing).
-		if (moving.from !== "stopped" && moving.keepMemory === true)
-			await sendPendingKills(sandboxId).catch(() => undefined);
-		const sentSigningVersion = signingVersion ?? moving.signingVersion;
-		const committed = await boot(
-			sandboxId,
-			async () => placement,
-			undefined,
-			{
-				egressRevision: moving.egressRevision,
-				...(sentSigningVersion === undefined ? {} : { signingVersion: sentSigningVersion }),
-				...(signingState === undefined ? {} : { signingState }),
-			},
-			(latest) => ({
-				moving: undefined,
-				latestSnapshotId: undefined,
-				latestSnapshotAt: undefined,
-				pausedSnapshotId: undefined,
-				// What became of its memory, as its move said before it began.
-				moved: {
-					at: now(),
-					keptMemory: latest.moving?.keepMemory === true,
-					...(latest.moving?.restartReason === undefined ? {} : { restartReason: latest.moving.restartReason }),
-				},
-				...(drops ? droppedMemory(latest, restartedByMove(moving.restartReason)) : {}),
-				...owedStop(latest),
-			}),
-		);
-		return committed;
-	}
-
-	/**
-	 * The sweep's settling of a move whose gateway has gone quiet (`moving.heartbeatAt`), or whose outcome its backend
-	 * couldn't tell, as `settleStuckUpgrade` settles an upgrade: done, published; failed, put back; one its backend still
-	 * can't tell left for next time. Taken on by moving its heartbeat on from the quiet one read, so one gateway settles it.
-	 */
-	async function settleStuckMove(sandbox: StoredSandbox): Promise<void> {
-		const moving = sandbox.moving;
-		if (moving === undefined || !goneQuiet(moving)) return;
-		const { operationId } = moving;
-		let mine = moving.heartbeatAt;
-		const beat = async (to: number) => {
-			const from = mine;
-			const written = await patchSandbox(sandbox.id, (latest) =>
-				latest.moving?.operationId === operationId && latest.moving.heartbeatAt === from
-					? { ...latest, moving: { ...latest.moving, heartbeatAt: to } }
-					: undefined,
-			);
-			if (written !== undefined) mine = to;
-			return written !== undefined;
-		};
-		if (!(await beat(now()))) return;
-		const heartbeat = setInterval(() => beat(now()).catch(() => undefined), UPGRADE_HEARTBEAT_MS);
-		(heartbeat as { unref?: () => void }).unref?.();
-		try {
-			await track([sandbox.id], async () => {
-				const outcome: MoveOutcome =
-					backend.settleMove === undefined ? { state: "failed" } : await backend.settleMove(sandbox.id, operationId);
-				if (outcome.state === "done") await commitMove(sandbox.id, operationId, outcome.placement);
-				else await restoreMove(sandbox.id, operationId);
-			});
-		} catch (error) {
-			clearInterval(heartbeat);
-			await beat(moving.heartbeatAt).catch(() => undefined);
-			throw error;
-		} finally {
-			clearInterval(heartbeat);
-		}
-	}
-
 	/** Starts (fresh from the newest snapshot) or resumes (from memory when paused) a sandbox. */
 	async function restart(
 		principal: Principal,
@@ -6016,7 +3281,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const current = await settledFor(principal, sandbox.id);
 		// A move not yet settled may have a copy running on another host: settled first (one gone quiet here, else the
 		// sweep), never booted over; a running one's too, before it is answered as running.
-		if (current.moving !== undefined && !settled && current.moving.heartbeatAt + UPGRADE_STALE_MS <= now()) {
+		if (!settled && claims.stale("moving", current)) {
 			await settleStuckMove(current).catch(() => undefined);
 			return restart(principal, sandboxId, body, how, true);
 		}
@@ -6066,7 +3331,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const starting = began.moved;
 		await holdStart(principal, began.was, starting);
 		// Its lease is kept fresh from now, through its preparation, to its end.
-		const heartbeat = bootHeartbeat(starting);
+		const claim = claims.keep("booting", starting);
 		let provisioning: Provisioning | undefined;
 		let bootOptions: BootOptions;
 		let egress: Awaited<ReturnType<typeof bootEgressFor>>;
@@ -6084,10 +3349,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
 			};
 		} catch (error) {
-			heartbeat.end();
+			claim.end();
 			throw error;
 		}
-		const work = heartbeat.over(() =>
+		const work = claim.over(() =>
 			track([current.id], async () => {
 				// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
 				// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done.
@@ -6301,7 +3566,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					const due = dueOf(summary);
 					// One being made again on another host whose gateway went quiet (`recreating.heartbeatAt`) is settled as a create
 					// is, then, where that settles nothing, tried again (`retryStaleRecreate`).
-					if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id, at), "recreate");
+					if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id), "recreate");
 					else if (due.settleCreate <= at) keepGoing(settleLostCreate(summary.id), "settle-create");
 					// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
 					// in the background, as each may wait on its host. One with no lease (begun before leases were kept) gets one.

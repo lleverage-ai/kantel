@@ -1,6 +1,6 @@
 /**
  * Lost hosts: one away past the deadline is fenced, and each of its sandboxes counted as lost, in steps any gateway may
- * take up where another left off. Making a lost sandbox again on another host is the service's (`recreateLost`).
+ * take up where another left off. Making a lost sandbox again on another host is `recreations.ts`'s (`recreateLost`).
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
