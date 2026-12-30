@@ -24,6 +24,7 @@ import type { SandboxBackend } from "./backend.ts";
 import type { BaseImages } from "./base-status.ts";
 import type { LiveRelay } from "./live.ts";
 import { FILE_URL_PATH, type MountsOptions } from "./mounts.ts";
+import { createOutbound, type Outbound } from "./outbound.ts";
 import {
 	type ComputeLimits,
 	type ComputeService,
@@ -56,7 +57,12 @@ export interface ComputeApiOptions {
 	readonly backend: SandboxBackend;
 	/** Checks a bearer that isn't an API key; absent, only API keys sign in. */
 	readonly authenticatePerson?: AuthenticatePerson;
-	/** For webhook deliveries and telemetry exports. Default the global `fetch`. */
+	/**
+	 * The guard on webhook deliveries and telemetry exports, and on their URLs as they are saved (`outbound.ts`). A
+	 * gateway on Node or Bun gives `createNodeOutbound`'s, which judges the address it dials. Default one over `fetch`.
+	 */
+	readonly outbound?: Outbound;
+	/** What the default guard sends with. Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
 	readonly now?: () => number;
@@ -162,16 +168,13 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const store = fenceClosedAccounts(options.store ?? createMemoryStore());
 	const now = options.now ?? (() => Date.now());
 	const basePath = (options.basePath ?? "/v1").replace(/\/+$/, "");
-	const dispatcher = createWebhookDispatcher({
-		store,
-		now,
-		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-	});
+	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
+	const dispatcher = createWebhookDispatcher({ store, now, outbound });
 	let service: ComputeService | undefined;
 	const exporter = createTelemetryExporter({
 		store,
 		now,
-		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+		outbound,
 		collect: async () => (service === undefined ? [] : service.sampleUsage()),
 	});
 	const created = createComputeService({
@@ -179,6 +182,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		backend: options.backend,
 		dispatcher,
 		exporter,
+		outbound,
 		now,
 		apiBasePath: basePath,
 		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),

@@ -169,6 +169,7 @@ import {
 	sandboxNotRunning,
 	sandboxUnresponsive,
 } from "./not-running.ts";
+import type { Outbound } from "./outbound.ts";
 import { createPoolService, defaultPoolOf, type PoolRunners, poolOwnerOf } from "./pools.ts";
 import {
 	createEphemeralSealer,
@@ -363,6 +364,8 @@ export interface ComputeServiceOptions {
 	readonly backend: SandboxBackend;
 	readonly dispatcher: WebhookDispatcher;
 	readonly exporter: TelemetryExporter;
+	/** What webhooks' and telemetry exports' URLs are checked with as they are saved: the guard they are sent through. */
+	readonly outbound: Outbound;
 	readonly now: () => number;
 	/** The control plane's public URL, for host join commands. Default the request's origin. */
 	readonly publicUrl?: string;
@@ -1902,6 +1905,10 @@ function subdomainFor(name: string): string {
 	return `${slug === "" ? "sandbox" : slug}-${randomSlug(6)}`;
 }
 
+/**
+ * An egress proxy's upstream. The control plane never connects to it: hosts do, and each judges the address as it dials
+ * (its `egressAllowCIDRs`), so only its form is checked here. Webhooks' and exports' URLs go through `outbound.check`.
+ */
 function checkUrl(url: string, what: string): void {
 	let parsed: URL;
 	try {
@@ -2339,7 +2346,7 @@ const whole = (value: unknown): number =>
 
 /** The compute plane's handlers over a store and a backend. */
 export function createComputeService(options: ComputeServiceOptions): ComputeService {
-	const { backend, dispatcher, exporter, now } = options;
+	const { backend, dispatcher, exporter, outbound, now } = options;
 	// Every change of a sandbox's state is a write of its record, so the feed publishes from the store itself: whoever moved
 	// it (a call, the sweep's auto-stop, a host's report), the watchers hear of it (`live.ts`).
 	const live = createLiveFeed({
@@ -13885,7 +13892,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireScope(principal, "account:admin", role);
 			// Its signing secret is kept on the webhook as it is (deliveries are signed with it), so not sealed here either.
 			return once(principal, "createWebhook", { body, idempotencyKey }, async () => {
-				checkUrl(body.url, "The webhook's URL");
+				await outbound.check(body.url, "The webhook's URL");
 				const webhook: StoredWebhook = {
 					id: randomId("whk"),
 					accountId: account.id,
@@ -13906,16 +13913,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		updateWebhook: async (principal, { params, body }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
-			if (body.url !== undefined) checkUrl(body.url, "The webhook's URL");
-			const updated: StoredWebhook = {
-				...webhook,
-				name: body.name ?? webhook.name,
-				url: body.url ?? webhook.url,
-				events: body.events === undefined ? webhook.events : unique(body.events),
-				enabled: body.enabled ?? webhook.enabled,
-				consecutiveFailures: body.enabled === true ? 0 : webhook.consecutiveFailures,
-			};
-			await store.webhooks.put(updated);
+			if (body.url !== undefined) await outbound.check(body.url, "The webhook's URL");
+			// Onto the webhook as it is now: checking the URL waits on DNS, and its secret may be rotated meanwhile.
+			const updated = await store.webhooks.update(webhook.id, (current) => ({
+				...current,
+				name: body.name ?? current.name,
+				url: body.url ?? current.url,
+				events: body.events === undefined ? current.events : unique(body.events),
+				enabled: body.enabled ?? current.enabled,
+				consecutiveFailures: body.enabled === true ? 0 : current.consecutiveFailures,
+			}));
+			if (updated === undefined) throw notFound("webhook");
 			return webhookView(updated);
 		},
 
@@ -14231,7 +14239,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		putTelemetry: async (principal, { body }) => {
 			const { account, role } = await actingAccount(store, principal, body.account);
 			requireScope(principal, "account:admin", role);
-			checkUrl(body.endpoint, "The endpoint");
+			await outbound.check(body.endpoint, "The endpoint");
 			const existing = await store.telemetry.get(account.id);
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
 			const configured: StoredTelemetry = {

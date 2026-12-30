@@ -1,7 +1,10 @@
 // The compute plane on the self-hosted gateway, through its fetch handler: the super-admin's key drives a sandbox
 // through the SDK, makes a scoped key that works, and the gateway's own routes and keys are as they were.
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
+import { createMemoryStore } from "@kantel/compute";
 import { type CallContext, EMAIL_OTP_ISSUER, externalSubjectOf, type Role } from "@kantel/contracts";
 import { createMemoryRelayStore } from "@kantel/hosts/relay-store";
 import { createMemoryHostStore } from "@kantel/hosts/store";
@@ -260,6 +263,7 @@ describe("the compute plane on the gateway", () => {
 		for (const name of [
 			"KANTEL_SNAPSHOT_EXPIRY",
 			"KANTEL_HOST_LOST_AFTER_MINUTES",
+			"KANTEL_OUTBOUND_ALLOW",
 			"KANTEL_TEMPLATES",
 			"KANTEL_MOUNTS",
 			"KANTEL_ACCOUNT_HOSTS",
@@ -286,6 +290,61 @@ describe("the compute plane on the gateway", () => {
 		).toMatchObject({ hostLostAfterMs: 120_000, hosts: { publicUrl: "http://127.0.0.1:58090" } });
 		for (const bad of ["0", "5m", "soon"]) {
 			expect(() => computeConfig({ KANTEL_HOST_LOST_AFTER_MINUTES: bad })).toThrow(/KANTEL_HOST_LOST_AFTER_MINUTES/);
+		}
+	});
+
+	it("sends webhooks to its own network only where KANTEL_OUTBOUND_ALLOW says, and names those it doesn't at start", async () => {
+		expect(computeConfig({ KANTEL_OUTBOUND_ALLOW: " " })).toEqual({});
+		expect(() => computeConfig({ KANTEL_OUTBOUND_ALLOW: "http://collector" })).toThrow(/KANTEL_OUTBOUND_ALLOW/);
+
+		const received: string[] = [];
+		const receiver = createServer((request, response) => {
+			received.push(request.url ?? "");
+			response.writeHead(204).end();
+		});
+		await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+		cleanups.push(async () => void receiver.close());
+		const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/in`;
+
+		const store = createMemoryStore();
+		const components = createGatewayComponents();
+		cleanups.push(() => components.close());
+		const authenticator = createAuthenticator({ identity: components.identity, providers: [] });
+		const started = async (env: NodeJS.ProcessEnv) => {
+			const config = computeConfig(env);
+			const compute = await gatewayCompute({
+				authenticator,
+				store,
+				superAdminKey: "ksk_outboundtest",
+				...(config.outboundAllow === undefined ? {} : { outboundAllow: config.outboundAllow }),
+			});
+			cleanups.push(() => compute.close());
+			return createKantelClient({
+				baseUrl: "http://gateway.test/v1",
+				token: compute.superAdminKey,
+				fetch: async (input, init) =>
+					(await compute.api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+			});
+		};
+		const allowed = await started({ KANTEL_OUTBOUND_ALLOW: "127.0.0.0/8" });
+		const { webhook } = await allowed.createWebhook({ name: "hook", url, events: ["sandbox.created"] });
+		expect(await allowed.testWebhook(webhook.id)).toMatchObject({ state: "delivered", lastStatus: 204 });
+
+		// The same records under a gateway without the setting, as an install upgraded from before it has them.
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			const refusing = await started({});
+			await vi.waitFor(() =>
+				expect(warn.mock.calls.flat().join()).toMatch(new RegExp(`${webhook.id}.*127\\.0\\.0\\.1`)),
+			);
+			await expect(refusing.createWebhook({ name: "two", url, events: ["sandbox.created"] })).rejects.toMatchObject({
+				code: "invalid",
+			});
+			expect((await refusing.testWebhook(webhook.id)).lastError).toMatch(/^Not sent: /);
+			expect((await refusing.getWebhook(webhook.id)).enabled).toBe(true);
+			expect(received).toEqual(["/in"]);
+		} finally {
+			warn.mockRestore();
 		}
 	});
 
