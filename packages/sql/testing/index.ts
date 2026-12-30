@@ -32,8 +32,9 @@ export interface TestDatabaseKind {
 
 /**
  * The timeout for kinds whose fixture, not the code under test, can cost seconds per test on CI's shared 48-core host
- * at a load average of 50–70. PGlite's first `open` in a test file runs initdb in WASM (3–5 s there), and each `open`
- * after copies that data directory (about 0.5 s); each D1 `open` starts a workerd (about 0.5 s).
+ * at a load average of 50–70, and more when it is busier: a run's first PGlite `open` does initdb in WASM (3–5 s there),
+ * a test file's first loads the template that leaves (about 0.5 s), and its first D1 `open` starts a workerd (about
+ * 0.5 s).
  */
 const SLOW_FIXTURE_TIMEOUT_MS = 30_000;
 
