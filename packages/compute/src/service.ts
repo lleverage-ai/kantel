@@ -125,6 +125,7 @@ import {
 	shadowedOf,
 	signingVersionOf,
 } from "./environment-resolution.ts";
+import { createCommandFollows } from "./follow.ts";
 import { normaliseAllowedEmails, parseGitSigningKey } from "./git-signing.ts";
 import { createGithubApp, type GithubApp, importAppKey } from "./github-app.ts";
 import {
@@ -2453,6 +2454,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const timer = setTimeout(done, ms);
 			closed.signal.addEventListener("abort", done, { once: true });
 		});
+
+	/** The held follows of commands on this gateway (`followCommand`). */
+	const follows = createCommandFollows({
+		backend,
+		closed: closed.signal,
+		awaited: (commandId) => runningCommands.has(commandId),
+		fetched: (command, progress) => fetchedCommand(command, progress),
+		recorded: recordedOutput,
+		now,
+	});
 
 	/** A timestamp after `previous`, for a field that must move on with every write whatever the gateways' clocks say. */
 	const later = (previous: number | undefined) => Math.max(now(), (previous ?? 0) + 1);
@@ -7074,6 +7085,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			won = next !== undefined;
 			return next;
 		});
+		if (won) follows.wake(commandId);
 		return won ? written : undefined;
 	}
 
@@ -7093,18 +7105,24 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * A running command as its backend has it now: its output so far (what `attach` shows while it runs), and ended once
 	 * the backend says so. One no gateway here is waiting for (the one that started it closed, or is another replica) is
 	 * lost once the backend no longer knows it; one a gateway here follows is left to that gateway to end.
+	 *
+	 * `progress`, a held follow's (`follow.ts`), is given its output so far, and says whether to record it: it looks more
+	 * often than the record needs writing, and has just read the command with its sandbox (`endedWithMemory`) itself.
 	 */
-	async function fetchedCommand(command: StoredCommand): Promise<StoredCommand> {
+	async function fetchedCommand(
+		command: StoredCommand,
+		progress?: (progress: CommandProgress) => boolean,
+	): Promise<StoredCommand> {
 		if (command.state !== "running") return command;
 		// Its memory let go by a boot since it started: killed, saying why, never asked for.
-		const gone = await endedWithMemory(command).catch(() => command);
+		const gone = progress === undefined ? await endedWithMemory(command).catch(() => command) : undefined;
 		if (gone !== undefined) return gone;
 		if (backend.commandResult === undefined) return command;
 		const followed = runningCommands.has(command.id);
 		// A foreground one a gateway here waits for is ended by that wait, and only its output so far is recorded; one none
 		// here does outlived its gateway (on a backend that runs commands on past their call) or is another replica's, and
 		// is asked for as a detached one is.
-		if (command.detached !== true && followed) return progressOf(command);
+		if (command.detached !== true && followed) return progressOf(command, progress);
 		let result: ExecResult | CommandProgress | undefined;
 		// Made up here (its backend no longer knows it), not its backend's answer.
 		let lost = false;
@@ -7132,7 +7150,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			};
 		}
 		if (result === undefined) return command;
-		if (isCommandProgress(result)) return (await recordProgress(command.id, result)) ?? command;
+		if (isCommandProgress(result)) {
+			if (progress?.(result) === false) return command;
+			return (await recordProgress(command.id, result)) ?? command;
+		}
 		// Checked again now it has been read: a boot may have let go of its memory meanwhile.
 		const may = await endable(command, !lost);
 		if (may === "hold" || may === "unknown") return command;
@@ -7156,9 +7177,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * its end is left to that wait (the backend's answer to it has the whole of its output). A backend that can't say
 	 * leaves it as it is.
 	 */
-	async function progressOf(command: StoredCommand): Promise<StoredCommand> {
+	async function progressOf(
+		command: StoredCommand,
+		progress?: (progress: CommandProgress) => boolean,
+	): Promise<StoredCommand> {
 		const result = await backend.commandResult?.(command.sandboxId, command.id).catch(() => undefined);
 		if (result === undefined || !isCommandProgress(result)) return command;
+		if (progress?.(result) === false) return command;
 		return (await recordProgress(command.id, result)) ?? command;
 	}
 
@@ -12393,6 +12418,30 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			}
 			return answer(recordedOutput(command, stream, range));
+		},
+
+		followCommand: async (principal, { params, query }, request) => {
+			const followed = await follows.follow({
+				caller: encodeGrantee(principal),
+				read: async () => {
+					const { sandbox } = await sandboxFor(principal, params.sandboxId, "exec");
+					const stored = await store.commands.get(params.commandId);
+					if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
+					const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;
+					// Followed, it is a use of its sandbox for as long as the call is held, written no more often than any.
+					if (command.state === "running") noteActivity(sandbox.id);
+					return { sandbox, command };
+				},
+				offsets: { stdout: query.stdoutOffset, stderr: query.stderrOffset },
+				waitMs: query.waitMs ?? computeSchema.FOLLOW_DEFAULT_WAIT_MS,
+				signal: request.signal,
+			});
+			const { stdout: _stdout, stderr: _stderr, truncated: _truncated, ...command } = commandView(followed.command);
+			return {
+				command,
+				...(followed.stdout === undefined ? {} : { stdout: followed.stdout }),
+				...(followed.stderr === undefined ? {} : { stderr: followed.stderr }),
+			};
 		},
 
 		killCommand: async (principal, { params }) => {

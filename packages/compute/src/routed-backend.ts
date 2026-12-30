@@ -341,12 +341,12 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			}
 			await backend.killCommand(id, commandId);
 		},
-		async commandResult(id, commandId) {
+		async commandResult(id, commandId, how) {
 			const backend = await on(id);
 			if (backend.commandResult === undefined) {
 				throw new KantelError("not_supported", "This sandbox's backend keeps no command results");
 			}
-			return backend.commandResult(id, commandId);
+			return backend.commandResult(id, commandId, how);
 		},
 		async commandOutput(id, commandId, stream, range) {
 			const backend = await on(id);
