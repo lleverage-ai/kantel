@@ -2420,6 +2420,29 @@ describe("sandboxes", () => {
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 	});
 
+	it("passes ?name= to store.sandboxes.list so name filtering happens in SQL", async () => {
+		const store = createMemoryStore();
+		const listFilters: unknown[] = [];
+		const watched: ComputeStore = {
+			...store,
+			sandboxes: {
+				...store.sandboxes,
+				list: (where, anyOf) => {
+					listFilters.push(where);
+					return store.sandboxes.list(where, anyOf);
+				},
+			},
+		};
+		const { tom } = setup(undefined, { store: watched });
+		const target = await tom.createSandbox({ name: "alpha", wait: true });
+		await tom.createSandbox({ name: "beta", wait: true });
+
+		listFilters.length = 0;
+		const listed = await tom.listSandboxes({ name: "alpha" });
+		expect(listed.items.map((item) => item.id)).toEqual([target.id]);
+		expect(listFilters).toContainEqual(expect.objectContaining({ accountId: target.accountId, name: "alpha" }));
+	});
+
 	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
 		let clock = Date.UTC(2026, 0, 1);
 		const stub = createStubBackend({ now: () => clock });

@@ -22,9 +22,12 @@ interface Row {
 	readonly id: string;
 	readonly accountId?: string;
 	readonly ownerUserId?: string;
+	readonly userId?: string;
 	readonly hostId?: string;
 	readonly objectId?: string;
 	readonly state?: string;
+	readonly stage?: string;
+	readonly name?: string;
 	readonly kind?: string;
 	readonly secretHash?: string;
 	readonly ref?: string;
@@ -51,6 +54,7 @@ function seed(count = 2_000): Record<string, Row[]> {
 			id: `sbx_${index}`,
 			accountId: index % 3 === 0 ? "acc_b" : "acc_a",
 			ownerUserId: `usr_${index % 5}`,
+			name: `box-${index}`,
 			hostId: `host_${index % 4}`,
 			state: index % 25 === 0 ? "running" : index % 25 === 1 ? "paused" : index % 77 === 0 ? "lost" : "deleted",
 		});
@@ -66,8 +70,33 @@ function seed(count = 2_000): Record<string, Row[]> {
 			ref: `host_${index % 4}/ref_${index % 100}`,
 			memory: index % 2 === 0,
 		})),
-		apiKeys: Array.from({ length: 50 }, (_, index) => ({ id: `key_${index}`, secretHash: `hash_${index}` })),
-		personalTokens: Array.from({ length: 50 }, (_, index) => ({ id: `pat_${index}`, secretHash: `pat_${index}` })),
+		apiKeys: Array.from({ length: 50 }, (_, index) => ({
+			id: `key_${index}`,
+			accountId: `acc_${index % 10}`,
+			secretHash: `hash_${index}`,
+		})),
+		personalTokens: Array.from({ length: 50 }, (_, index) => ({
+			id: `pat_${index}`,
+			userId: `usr_${index % 10}`,
+			secretHash: `pat_${index}`,
+		})),
+		members: Array.from({ length: 120 }, (_, index) => ({
+			id: `acc_${index % 20}:usr_${index % 30}`,
+			accountId: `acc_${index % 20}`,
+			userId: `usr_${index % 30}`,
+		})),
+		deletions: Array.from({ length: 60 }, (_, index) => ({
+			id: `usr_${index}`,
+			stage: index % 20 === 0 ? "running" : "done",
+		})),
+		evacuations: Array.from({ length: 60 }, (_, index) => ({
+			id: `evac_${index}`,
+			state: index % 20 === 0 ? "running" : "completed",
+		})),
+		githubRunners: Array.from({ length: 40 }, (_, index) => ({
+			id: `ghr_${index}`,
+			accountId: `acc_${index % 10}`,
+		})),
 		githubRunnerJobs: Array.from({ length: 300 }, (_, index) => ({
 			id: `ghr_${index % 3}:${index}`,
 			integrationId: `ghr_${index % 3}`,
@@ -136,6 +165,64 @@ const READS: readonly Read[] = [
 		anyOf: { state: LISTED },
 		index: "compute_api_records_sandboxes_by_account_state",
 		fields: 2,
+	},
+	{
+		name: "a named sandbox in an account, in a list's states (listSandboxes ?name=)",
+		kind: "sandboxes",
+		where: { accountId: "acc_a", name: "box-25" },
+		anyOf: { state: LISTED },
+		index: "compute_api_records_sandboxes_by_account_state",
+		fields: 2,
+	},
+	{
+		name: "a user's memberships (sign-in, GET /v1/accounts, console boot)",
+		kind: "members",
+		where: { userId: "usr_3" },
+		index: "compute_api_records_members_by_user",
+		fields: 1,
+	},
+	{
+		name: "an account's memberships (GET /v1/accounts/{id}/members, teardown)",
+		kind: "members",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_members_by_account",
+		fields: 1,
+	},
+	{
+		name: "running account deletions (carryOnDeletions, nextDeletionDue)",
+		kind: "deletions",
+		where: { stage: "running" },
+		index: "compute_api_records_deletions_by_stage",
+		fields: 1,
+	},
+	{
+		name: "active or interrupted host evacuations (sweep, nextSweepDue)",
+		kind: "evacuations",
+		where: {},
+		anyOf: { state: ["running", "stopped", "failed"] },
+		index: "compute_api_records_evacuations_by_state",
+		fields: 1,
+	},
+	{
+		name: "an account's API keys (GET /v1/keys, teardown)",
+		kind: "apiKeys",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_api_keys_by_account",
+		fields: 1,
+	},
+	{
+		name: "a user's personal tokens (GET /v1/tokens, account deletion)",
+		kind: "personalTokens",
+		where: { userId: "usr_3" },
+		index: "compute_api_records_personal_tokens_by_user",
+		fields: 1,
+	},
+	{
+		name: "an account's GitHub runner integrations (GET /v1/github-runners)",
+		kind: "githubRunners",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_github_runners_by_account",
+		fields: 1,
 	},
 	{
 		name: "an API key by its secret's hash (every call signed in with one)",
@@ -1733,6 +1820,10 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		await expectIndexed("listMicrovmsMissingPorts", captured[0]!, "compute_api_records_sandboxes_missing_ports");
 
 		captured.splice(0);
+		await tracedStore.listSandboxesForLossRecovery();
+		await expectIndexed("listSandboxesForLossRecovery", captured[0]!, "compute_api_records_sandboxes_loss_recovery");
+
+		captured.splice(0);
 		await tracedStore.pruneIdempotency(130, 5);
 		await expectIndexed("pruneIdempotency", captured[0]!, "compute_api_records_idempotency_created_at");
 	});
@@ -1787,9 +1878,20 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				await store.sandboxes.put(
 					makeSandbox(`sbx_${i}`, {
 						hostId: `host_${i % 3}`,
-						state: i < 12 ? "running" : "deleted",
+						state: i < 12 ? "running" : i === 12 ? "lost" : i === 13 ? "deleting" : "deleted",
 						...(i === 0 ? { oomKills: { count: 2, at: 1500 } } : {}),
 						...(i === 1 ? { capabilities: fullCapabilities(false) } : {}),
+						...(i === 2
+							? {
+									losing: { hostId: "host_2", eventId: "evt_l", previousState: "running", at: 1200 },
+								}
+							: {}),
+						...(i === 12 ? { lostEvent: { eventId: "evt_le", previousState: "running" } } : {}),
+						...(i === 13
+							? {
+									losing: { hostId: "host_1", eventId: "evt_del", previousState: "deleting", at: 1200 },
+								}
+							: {}),
 					}),
 				);
 			}
@@ -1831,8 +1933,14 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				);
 
 				captured.splice(0);
+				expect((await tracedStore.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
+				expect(await explain(captured[0]!)).toContain("compute_api_records_sandboxes_loss_recovery");
+
+				captured.splice(0);
 				expect(await tracedStore.pruneIdempotency(150, 3)).toBe(3);
 				expect(await explain(captured[0]!)).toContain("compute_api_records_idempotency_created_at");
+			} else {
+				expect((await store.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
 			}
 
 			// Atomic capacity insert: 8 concurrent attempts against a limit of 15 (12 already active) admit exactly 3.

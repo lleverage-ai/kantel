@@ -115,6 +115,12 @@ export const PLACED_SANDBOX_STATES = [
 	"error",
 ] as const satisfies readonly computeSchema.SandboxState[];
 
+/** The states in which a sandbox may hold unfinished loss or recreate recovery (`listSandboxesForLossRecovery`). */
+export const LOSS_RECOVERY_SANDBOX_STATES = [
+	...PLACED_SANDBOX_STATES,
+	"lost",
+] as const satisfies readonly computeSchema.SandboxState[];
+
 /** The states a sandbox counts against an account's concurrent sandboxes limit (`countActiveSandboxes`). */
 export const ACTIVE_SANDBOX_STATES = [
 	"starting",
@@ -1736,6 +1742,12 @@ export interface ComputeStore {
 	 */
 	listMicrovmsMissingPorts(): Promise<readonly string[]>;
 	/**
+	 * Sandboxes in `LOSS_RECOVERY_SANDBOX_STATES` holding unfinished loss or recreate recovery (`recreating`, `losing`,
+	 * or `lostEvent`), answered from a sparse partial index (zero rows in steady state) so `markLostHosts` never scans
+	 * every undeleted sandbox.
+	 */
+	listSandboxesForLossRecovery(): Promise<StoredSandbox[]>;
+	/**
 	 * Deletes up to `limit` expired idempotency records (`createdAt < before`) directly in the database without loading
 	 * them into memory; answers how many rows were removed.
 	 */
@@ -2696,6 +2708,19 @@ export function createMemoryStore(): ComputeStore {
 				}
 			}
 			return missing;
+		},
+		async listSandboxesForLossRecovery() {
+			const states = new Set<string>(LOSS_RECOVERY_SANDBOX_STATES);
+			const found: StoredSandbox[] = [];
+			for (const { record } of sandboxes.entries()) {
+				if (
+					states.has(record.state) &&
+					(record.recreating !== undefined || record.losing !== undefined || record.lostEvent !== undefined)
+				) {
+					found.push(structuredClone(record));
+				}
+			}
+			return found;
 		},
 		async pruneIdempotency(before, limit) {
 			const batch = Math.max(1, limit);
