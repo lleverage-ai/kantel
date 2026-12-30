@@ -262,8 +262,10 @@ export interface StoredGithubRunners {
 	readonly keyId: string;
 	/** Sealed at `sealedAt("githubRunners", id, "privateKey")`. Never answered. */
 	readonly privateKey: SealedValue;
-	/** Sealed at `sealedAt("githubRunners", id, "webhookSecret")`. Answered once, at its create. */
+	/** Sealed at `sealedAt("githubRunners", id, "webhookSecret")`. Answered once, as it is made. */
 	readonly webhookSecret: SealedValue;
+	/** When `webhookSecret` last replaced another; absent, it is the first. */
+	readonly webhookSecretAt?: number;
 	readonly installationId?: number;
 	readonly lastWebhookAt?: number;
 	readonly lastError?: { readonly at: number; readonly message: string };
@@ -490,7 +492,9 @@ export interface GithubRunners {
 	view(record: StoredGithubRunners, webhookUrl: string, status: boolean): Promise<computeSchema.GithubRunners>;
 	/** What GitHub says of the integration's App (`checkGithubApp`). */
 	check(record: StoredGithubRunners, webhookUrl: string): Promise<computeSchema.GithubRunnersCheck>;
-	/** A new webhook secret, and the record's sealed values for it and `privateKey`. */
+	/** A webhook secret, by default a new one, and the record's sealed value for it. */
+	sealSecret(id: string, secret?: string): Promise<{ readonly webhookSecret: SealedValue; readonly secret: string }>;
+	/** `sealSecret`, and the record's sealed value for `privateKey`. */
 	seal(
 		id: string,
 		privateKey: string,
@@ -780,6 +784,14 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		const app = options.github({ appId: record.appId, privateKey });
 		apps.set(record.id, { appId: record.appId, sealed, app });
 		return app;
+	}
+
+	async function sealSecret(
+		id: string,
+		secret = bytesToBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, ""),
+	) {
+		const webhookSecret = await options.sealer().seal(secret, sealedAt("githubRunners", id, "webhookSecret"));
+		return { webhookSecret, secret };
 	}
 
 	/** The integration's imported HMAC verification key, refreshed whenever its sealed ciphertext or sealer changes. */
@@ -2674,13 +2686,12 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			return checkGithubApp(await appOf(record), record, webhookUrl);
 		},
 
+		sealSecret,
+
 		async seal(id, privateKey, webhookSecret) {
-			const sealer = options.sealer();
-			const secret = webhookSecret ?? bytesToBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, "");
 			return {
-				privateKey: await sealer.seal(privateKey, sealedAt("githubRunners", id, "privateKey")),
-				webhookSecret: await sealer.seal(secret, sealedAt("githubRunners", id, "webhookSecret")),
-				secret,
+				privateKey: await options.sealer().seal(privateKey, sealedAt("githubRunners", id, "privateKey")),
+				...(await sealSecret(id, webhookSecret)),
 			};
 		},
 

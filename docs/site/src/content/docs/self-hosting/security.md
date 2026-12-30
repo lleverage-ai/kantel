@@ -15,18 +15,18 @@ A sandbox has no address anyone can reach. Its host dials out to the control pla
 
 | Threat | What stops it |
 | --- | --- |
-| Guessing or altering a URL | The secret half is 256 random bits. The gateway looks the ticket up by its ID and compares the secret's SHA-256 in constant time. A wrong or altered secret, another ticket's ID or a malformed ticket is refused with close code `4003` before any sandbox is touched |
+| Guessing or altering a URL | The secret half is 256 random bits. The gateway looks the ticket up by its ID and compares the secret's SHA-256 in constant time. A wrong or altered secret, another ticket's ID or a malformed ticket is refused (a WebSocket with close code `4003`, the desktop's page with `404`) before any sandbox is touched. A port's token is 256 random bits too, compared the same way |
 | Reading the database | It holds only the SHA-256 of each ticket's secret and each port's token, never the secret itself, so a copy of the database opens nothing |
-| A stale URL | A ticket may start a connection for 10 minutes by default and 60 at most. Hiding a port, stopping or deleting its sandbox, or exposing it again ends its token |
-| A view-only desktop link used to drive | The mode is in the ticket's row, not its URL. A view-only ticket opens Selkies as a viewer, and the gateway drops every message but the few a viewer needs. A desktop ticket opens only the desktop's route, never a raw tunnel to the port |
-| A sandbox's page attacking the console | Ports are served on their own domain, which can't be the console's or a parent of it. The token and its cookie are taken off before a request reaches the sandbox. The console's session is never a cookie, and a browser's write from any other origin is refused: see [the console and the ports domain](#the-console-and-the-ports-domain) |
+| A stale URL | A ticket may start a connection for 10 minutes by default and 60 at most. A port's token has no expiry: it ends when the port is hidden or exposed again, or its sandbox is deleted, moved to another host, restarted onto the latest image or ends in `error`. Stopping the sandbox doesn't end it. The port answers `503` while the sandbox is stopped, and opens with the same token once it starts again |
+| A view-only desktop link used to drive | The mode is in the ticket's row, not its URL. A view-only ticket opens Selkies as a viewer, and the gateway drops every message but the few a viewer needs. A ticket for the desktop, or for the browser's own stream, opens only that page and its stream, never a raw tunnel to the port |
+| A sandbox's page attacking the console | Ports are served on their own domain, which can't be the console's or a parent of it. The token and its cookie are taken off before a request reaches the sandbox. The console's session cookie is only half of its session and signs nobody in alone, and a browser's write from any other origin is refused: see [the console and the ports domain](#the-console-and-the-ports-domain) |
 | A sandbox's page attacking another sandbox's | Its requests to another sandbox's port don't carry that port's token cookie, and no page can plant or shadow it. See [the ports domain](#the-ports-domain) for what the Public Suffix List is still needed for |
 
 ## Revoking access ends open sessions
 
-Every URL records who it was given to: the API key, or the person and their sign-in. Every relayed session that is open (a desktop stream, a CDP or SSH connection, an exposed port's WebSocket) is checked again every 2 seconds, and every new connection and port request is checked before it starts (with an answer at most 1 second old). Access ends, and an open session is closed with code `4003` ("Access to this sandbox was revoked"), when:
+Every URL records who it was given to: the API key, the personal access token, or the person and their sign-in. Every relayed session that is open (a desktop stream, a CDP or SSH connection, an exposed port's WebSocket) is checked again every 2 seconds, and every new connection and port request is checked before it starts (with an answer at most 1 second old). Access ends, and an open session is closed with code `4003` ("Access to this sandbox was revoked"), when:
 
-- the API key is revoked or expires
+- the API key or personal access token is revoked or expires
 - the person signs out, or their sign-in ends
 - they are removed from the organisation, or can no longer see the sandbox
 - the sandbox is deleted
@@ -44,6 +44,7 @@ The gateway never answers a WebSocket upgrade with an HTTP error status, because
 | `4403` | An exposed port whose owner no longer has access (as HTTP `403`) |
 | `4404` | Nothing upgrades at this path, or an unsigned stream between gateways (as HTTP `404`) |
 | `4502` | The gateway couldn't check the request, so it refused it (as HTTP `502`) |
+| `4503` | An exposed port whose sandbox isn't running (as HTTP `503`) |
 
 A plain request to an exposed port still gets the HTTP status.
 
@@ -83,7 +84,7 @@ On Kantel's hosted service, a port's page (`*.kantel.run`) is cross-site to the 
 | --- | --- |
 | A page acting as the person with the console's session cookie, which the browser may send with its requests | The cookie is only half of the session ([The console's session](#the-consoles-session)). The other half is a key in the console page's own storage, which no other origin can read, sent in a header no other origin may send. A request with the key must also come from the console's own origin, reads included |
 | A cookie planted for the whole domain, as a session | It doesn't fit the page's key, so it signs nobody in and doesn't hide the real one |
-| A cookie planted to shadow another of the console's | Any cookie the console's origin sets for itself is a `__Host-` cookie over HTTPS: `Secure`, `Path=/` and no `Domain`. A browser won't let another name set one, and the console reads only the prefixed name. Over plain http on a laptop, where browsers refuse `__Host-`, it has no prefix |
+| A cookie planted to shadow another of the console's | Any cookie the console's origin sets for itself is a `__Host-` cookie over HTTPS: `Secure`, `Path=/` and no `Domain`. A browser won't let another name set one, and the console reads only the prefixed name. Its session is the exception: it is read under either name, as only the half that fits the page's key counts. Over plain http on a laptop, where browsers refuse `__Host-`, it has no prefix |
 | A page elsewhere, a port's included, making the console's browser change something | Every request that changes something (`POST`, `PUT`, `PATCH`, `DELETE`) and has no `Authorization` header must come from the console's own origin: `Origin` must be exactly the console's (the address the request came to, the same host over HTTPS, or `KANTEL_PUBLIC_URL`), and `Sec-Fetch-Site`, when the browser sends it, must be `same-origin`. One with a cookie and no `Origin` is refused too. Anything else gets `403`. This covers the API, the sign-in routes and approving a device on the console's device page (`/device`, once `/compute/device`). It matters most behind Cloudflare Access, whose cookie signs a browser in by itself |
 | A port's page reading the console's data | The gateway sends no CORS headers, so a page on another origin can't read an answer or send a bearer it doesn't have |
 

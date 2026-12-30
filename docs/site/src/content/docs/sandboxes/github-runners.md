@@ -77,6 +77,8 @@ Whoever makes the App must finish within the hour, as GitHub gives its details o
 
 `kantel runners show` prints the same in a terminal.
 
+If the App's webhook secret is lost or wrong, choose **New webhook secret** in the connection's menu. Kantel shows the new one once, with the webhook's URL: give the App both on GitHub, under **Webhook**. Kantel refuses the App's webhooks until then, and runners carry on with the jobs they have.
+
 ### Runner groups
 
 Runners join the organisation's **Default** runner group. To keep them to some repositories, make a group on GitHub (**Settings > Actions > Runner groups**), then choose it with **Runner group** in the connection's menu. Don't let a public repository use the group: anyone could open a pull request that runs on your hosts. The page warns when the group allows it.
@@ -108,7 +110,7 @@ curl -X POST https://<your-kantel>/v1/github-runners \
 EOF
 ```
 
-It answers the integration, with its `webhookUrl`, and the `webhookSecret`, which is shown once. Put both on the App's webhook settings. `GET /v1/github-runners/{id}/check` asks GitHub what is still missing, as the console's page does.
+It answers the integration, with its `webhookUrl`, and the `webhookSecret`, which is shown once. Put both on the App's webhook settings. `GET /v1/github-runners/{id}/check` asks GitHub what is still missing, as the console's page does. `POST /v1/github-runners/{id}/rotate` replaces the secret, and answers the new one once.
 
 Either way it needs an organisation admin (a key with `account:admin`). Kantel makes an API key of its own, named **GitHub runners: ci**, with the scopes runners need (`sandboxes:read`, `sandboxes:write`, `sandboxes:delete` and `exec`). The runners are that key's sandboxes, so they show in the console as made by it. Revoke the key and the integration makes no more runners, and ends the ones it has.
 

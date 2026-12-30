@@ -14953,6 +14953,30 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			return githubRunners.view(updated, await githubWebhookUrl(request, updated.id), true);
 		},
 
+		rotateGithubRunnersSecret: async (principal, { params, idempotencyKey }, request) => {
+			const record = await githubRunnersFor(principal, params.githubRunnersId);
+			return once(
+				principal,
+				"rotateGithubRunnersSecret",
+				{ params, idempotencyKey },
+				async () => {
+					const { webhookSecret, secret } = await githubRunners.sealSecret(record.id);
+					const t = now();
+					const updated = await store.githubRunners.update(record.id, (current) =>
+						current.retiringAt === undefined
+							? { ...current, webhookSecret, webhookSecretAt: t, updatedAt: t }
+							: undefined,
+					);
+					if (updated === undefined) throw new KantelError("not_found", "No such GitHub runner integration");
+					return {
+						githubRunners: await githubRunners.view(updated, await githubWebhookUrl(request, updated.id), true),
+						webhookSecret: secret,
+					};
+				},
+				{ secret: true },
+			);
+		},
+
 		deleteGithubRunners: async (principal, { params }) => {
 			const record = await githubRunnersFor(principal, params.githubRunnersId);
 			// Its key first, so nothing makes another runner; the runners it made are still ended with it. The

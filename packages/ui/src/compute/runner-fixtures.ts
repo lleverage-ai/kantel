@@ -6,6 +6,9 @@ import type { RunnerJob, RunnerKind, RunnersCheck, RunnersConnection, RunnersSou
 
 export type RunnerScenario = "working" | "not-installed" | "no-kinds" | "broken" | "long-names";
 
+const SECRET_PROBLEM = "Kantel refused GitHub's last webhook: the App's webhook secret isn't the one Kantel has.";
+const SAMPLE_SECRET = "sample-webhook-secret-not-a-real-one";
+
 const CHECKS: { readonly [scenario in RunnerScenario]: RunnersCheck } = {
 	working: { problems: [], runnerGroups: groups() },
 	"no-kinds": { problems: [], runnerGroups: groups() },
@@ -15,7 +18,8 @@ const CHECKS: { readonly [scenario in RunnerScenario]: RunnersCheck } = {
 		installUrl: "https://github.com/apps/kantel-runners-octo-org/installations/new",
 	},
 	broken: {
-		problems: ["Kantel refused GitHub's last webhook: the App's webhook secret isn't the one Kantel has."],
+		problems: [SECRET_PROBLEM],
+		secretProblem: SECRET_PROBLEM,
 		runnerGroups: groups(),
 	},
 };
@@ -121,6 +125,8 @@ export function createRunnerFixtures(options: {
 	const { scenario, gate, now } = options;
 	const start = now();
 	const connections = new Map<string, RunnersConnection>();
+	/** Those given a new webhook secret, whose last refused webhook says nothing of now. */
+	const replaced = new Set<string>();
 	const connection = (id: string, owner: string, kinds: readonly RunnerKind[]): RunnersConnection => ({
 		id,
 		accountId: options.accountId,
@@ -157,12 +163,19 @@ export function createRunnerFixtures(options: {
 	return {
 		list: (accountId) => gate(() => [...connections.values()].filter((each) => each.accountId === accountId)),
 		jobs: (id) => gate(() => (id === "ghr_sample" ? sampleJobs(scenario, start) : [])),
-		check: (id) => gate(() => (id === "ghr_sample" ? CHECKS[scenario] : CHECKS["not-installed"])),
+		check: (id) =>
+			gate(() =>
+				id !== "ghr_sample" ? CHECKS["not-installed"] : replaced.has(id) ? CHECKS.working : CHECKS[scenario],
+			),
 		makeApp: () => gate(() => Promise.reject(new Error("The sample data can't make a GitHub App."))),
 		finishApp: () => gate(() => connect("octo-org")),
-		connect: (input) =>
-			gate(() => ({ connection: connect(input.owner), webhookSecret: "sample-webhook-secret-not-a-real-one" })),
+		connect: (input) => gate(() => ({ connection: connect(input.owner), webhookSecret: SAMPLE_SECRET })),
 		update: (id, changes) => gate(() => change(id, (current) => ({ ...current, ...changes }))),
+		newSecret: (id) =>
+			gate(() => {
+				replaced.add(id);
+				return SAMPLE_SECRET;
+			}),
 		disconnect: (id) =>
 			gate(() => {
 				connections.delete(id);

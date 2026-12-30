@@ -22,7 +22,7 @@ export const RUNNER_EVENT = "workflow_job";
 
 export async function checkGithubApp(
 	app: GithubApp,
-	record: Pick<StoredGithubRunners, "owner" | "scope" | "runnerGroupId" | "createdAt">,
+	record: Pick<StoredGithubRunners, "owner" | "scope" | "runnerGroupId" | "createdAt" | "webhookSecretAt">,
 	webhookUrl: string,
 ): Promise<computeSchema.GithubRunnersCheck> {
 	let registration: AppRegistration;
@@ -34,9 +34,16 @@ export async function checkGithubApp(
 		return { problems: [`GitHub refuses the App's ID and private key. ${error.message}.`] };
 	}
 	const problems: string[] = [];
+	const found: { problems: string[]; secretProblem?: string } = { problems };
+	/** A problem that a new webhook secret, answered with the URL it goes with, puts right. */
+	const needsSecret = (problem: string) => {
+		problems.push(problem);
+		found.secretProblem = problem;
+	};
 	const { hook } = registration;
-	if (hook === undefined) problems.push("The App has no webhook. Give it this page's webhook URL and secret.");
-	else if (hook.url !== webhookUrl) problems.push(`The App sends its webhooks to ${hook.url}, not to Kantel.`);
+	if (hook === undefined) {
+		needsSecret("The App has no webhook. Make a new webhook secret, and give the App that and its URL.");
+	} else if (hook.url !== webhookUrl) problems.push(`The App sends its webhooks to ${hook.url}, not to Kantel.`);
 	else if (hook.contentType !== "json") problems.push("The App's webhook must send application/json.");
 	if (!registration.events.includes(RUNNER_EVENT)) {
 		problems.push("The App isn't subscribed to the Workflow job event.");
@@ -49,25 +56,25 @@ export async function checkGithubApp(
 
 	const installationId = await app.findInstallation(record.owner);
 	if (installationId === undefined) {
-		return { problems, installUrl: `${registration.url}/installations/new` };
+		return { ...found, installUrl: `${registration.url}/installations/new` };
 	}
-	// Deliveries from before Kantel had the App (its first ping comes as it is made) say nothing of now.
-	const last = await app.lastDelivery(record.createdAt);
-	if (last !== undefined && (last.statusCode < 200 || last.statusCode >= 300)) {
+	// Deliveries from before Kantel had the App (its first ping comes as it is made), or its secret, say nothing of now.
+	const last = await app.lastDelivery(record.webhookSecretAt ?? record.createdAt);
+	if (last?.statusCode === 401) {
+		needsSecret("Kantel refused GitHub's last webhook: the App's webhook secret isn't the one Kantel has.");
+	} else if (last !== undefined && (last.statusCode < 200 || last.statusCode >= 300)) {
 		problems.push(
-			last.statusCode === 401
-				? "Kantel refused GitHub's last webhook: the App's webhook secret isn't the one Kantel has."
-				: `GitHub's last webhook to Kantel failed: ${last.statusCode === 0 ? last.status : `${last.statusCode} ${last.status}`}.`,
+			`GitHub's last webhook to Kantel failed: ${last.statusCode === 0 ? last.status : `${last.statusCode} ${last.status}`}.`,
 		);
 	}
-	if (record.scope !== "organization") return { problems };
+	if (record.scope !== "organization") return found;
 
 	const runnerGroups = await app.runnerGroups(installationId, record.owner).catch((error: unknown) => {
 		// Without the permission (said above) GitHub refuses the list.
 		if (isKantelError(error) && error.code === "invalid") return undefined;
 		throw error;
 	});
-	if (runnerGroups === undefined) return { problems };
+	if (runnerGroups === undefined) return found;
 	const group = runnerGroups.find((each) => each.id === record.runnerGroupId);
 	if (group === undefined) {
 		problems.push(`${record.owner} has no runner group ${record.runnerGroupId}. Choose another.`);
@@ -76,5 +83,5 @@ export async function checkGithubApp(
 			`Public repositories may use the runner group ${group.name}, so anyone who opens a pull request there could run code on your hosts.`,
 		);
 	}
-	return { problems, runnerGroups };
+	return { ...found, runnerGroups };
 }

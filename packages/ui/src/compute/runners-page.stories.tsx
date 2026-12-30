@@ -53,11 +53,18 @@ export const Connect: Story = () => <Scenario options={{ empty: true }} initialD
 /** Connecting an App made by hand: its ID and key. */
 export const ConnectByHand: Story = () => <Scenario options={{ empty: true }} initialDialog="by-hand" />;
 
+/** Replacing the webhook secret: Replace shows the new one, once. */
+export const NewSecret: Story = () => <Scenario options={{ runners: "broken" }} initialDialog="secret" />;
+
 /** Add runner. Try `kantel-8vcpu` to see the label refused. */
 export const AddRunner: Story = () => <Scenario initialDialog="kind" />;
 
 /** Labels, jobs and reasons as long as they may be. */
 export const LongNames: Story = () => <Scenario options={{ runners: "long-names" }} />;
+
+/** The webhook's secret is wrong, on a phone. */
+export const MobileBroken: Story = () => <Scenario options={{ runners: "broken" }} narrow />;
+MobileBroken.meta = { width: 420 };
 
 /** On a phone. */
 export const Mobile: Story = () => <Scenario narrow />;

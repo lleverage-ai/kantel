@@ -26,6 +26,17 @@ async function testPem(): Promise<string> {
 const WEBHOOK_SECRET = "github-made-this-secret";
 const KIND = { template: "ci", resources: { vcpus: 2, memoryMb: 4096 } };
 
+/** GitHub's ping, signed with `secret`. */
+async function signedPing(secret: string): Promise<RequestInit> {
+	const body = "{}";
+	const bytes = new TextEncoder();
+	const algorithm = { name: "HMAC", hash: "SHA-256" };
+	const key = await crypto.subtle.importKey("raw", bytes.encode(secret), algorithm, false, ["sign"]);
+	const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(body)));
+	const signature = `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+	return { method: "POST", headers: { "x-github-event": "ping", "x-hub-signature-256": signature }, body };
+}
+
 async function setUp() {
 	const pem = await testPem();
 	/** What GitHub answers a path (its query left out); `undefined` is a 404, a number that status. */
@@ -113,18 +124,7 @@ describe("making a GitHub App from a manifest", () => {
 		expect(integration).toMatchObject({ appId: 77, owner: "octo-org", scope: "organization", runnerGroupId: 1 });
 		expect(integration.webhookUrl).toBe(JSON.parse(form.manifest).hook_attributes.url);
 
-		const body = "{}";
-		const key = await crypto.subtle.importKey(
-			"raw",
-			new TextEncoder().encode(WEBHOOK_SECRET),
-			{ name: "HMAC", hash: "SHA-256" },
-			false,
-			["sign"],
-		);
-		const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
-		const signature = `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-		const headers = { "x-github-event": "ping", "x-hub-signature-256": signature };
-		const ping = await api.fetch(new Request(integration.webhookUrl, { method: "POST", headers, body }));
+		const ping = await api.fetch(new Request(integration.webhookUrl, await signedPing(WEBHOOK_SECRET)));
 		expect(ping?.status).toBe(200);
 		expect((await tom.getGithubRunners(integration.id)).lastWebhookAt).toBeDefined();
 
@@ -231,6 +231,34 @@ describe("checking an integration with GitHub", () => {
 		const { check, github } = await healthy();
 		Object.assign(github, answers);
 		expect((await check()).problems).toEqual(expect.arrayContaining([expect.stringContaining(problem)]));
+	});
+
+	it("takes a new webhook secret in place of a wrong one, and forgets what the old one was refused for", async () => {
+		const { api, tom, client, check, github, integration } = await healthy();
+		const refused = (at: number) => {
+			github["GET /app/hook/deliveries"] = [
+				{ delivered_at: new Date(at).toISOString(), status_code: 401, status: "Unauthorized" },
+			];
+		};
+		const ping = async (secret: string) =>
+			(await api.fetch(new Request(integration.webhookUrl, await signedPing(secret))))?.status;
+		refused(Date.now());
+		const wrong = await check();
+		expect(wrong.problems).toEqual([wrong.secretProblem]);
+		expect(wrong.secretProblem).toContain("secret isn't the one Kantel has");
+
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+		const reader = client((await tom.createApiKey({ name: "reader", scopes: ["account:read"] })).secret);
+		await expect(reader.rotateGithubRunnersSecret(integration.id)).rejects.toMatchObject({ code: "forbidden" });
+		expect(await ping(WEBHOOK_SECRET)).toBe(200);
+
+		const { githubRunners, webhookSecret } = await tom.rotateGithubRunnersSecret(integration.id);
+		expect(githubRunners).toMatchObject({ id: integration.id, webhookUrl: integration.webhookUrl, enabled: true });
+		expect([await ping(WEBHOOK_SECRET), await ping(webhookSecret)]).toEqual([401, 200]);
+		expect((await check()).problems).toEqual([]);
+		// One refused since is about the new secret.
+		refused(Date.now() + 1_000);
+		expect((await check()).secretProblem).toContain("secret isn't the one Kantel has");
 	});
 
 	it("leaves out a delivery from before the App was connected, and fails when GitHub is away", async () => {
