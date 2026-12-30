@@ -1,0 +1,64 @@
+import { useState } from "react";
+import type { Story, StoryDefault } from "../workbench/ladle.ts";
+import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
+import type { RunnersSource } from "./runners.ts";
+import { RunnersPage, type RunnersPageProps } from "./runners-page.tsx";
+
+export default { title: "Compute/Runners page" } satisfies StoryDefault;
+
+// Each story keeps its own source, so Add runner, Edit, Pause and Disconnect change what it lists.
+function Scenario({
+	options,
+	...props
+}: { options?: ComputeFixtureOptions } & Pick<RunnersPageProps, "initialDialog" | "narrow">) {
+	const [source] = useState(
+		() => createComputeFixtures({ templates: true, runners: "working", ...options }).runners as RunnersSource,
+	);
+	return (
+		<RunnersPage
+			source={source}
+			account={LLEVERAGE}
+			now={FIXTURE_NOW}
+			sandboxHref={(id) => `/sandboxes/${id}`}
+			templatesHref="/templates"
+			{...props}
+		/>
+	);
+}
+
+/** Three kinds, one with jobs waiting for room; jobs waiting, running, ended and ignored. */
+export const Default: Story = () => <Scenario />;
+
+/** The App was made and isn't installed: nothing has come from GitHub, and what to do about it. */
+export const NotInstalled: Story = () => <Scenario options={{ runners: "not-installed" }} />;
+
+/** Connected and installed, with no runners yet. */
+export const NoRunners: Story = () => <Scenario options={{ runners: "no-kinds" }} />;
+
+/** The webhook's secret is wrong, runners failed lately and a job has waited hours with runners paused. */
+export const Broken: Story = () => <Scenario options={{ runners: "broken" }} />;
+
+/** No GitHub connected. */
+export const Empty: Story = () => <Scenario options={{ empty: true }} />;
+
+/** While it loads. */
+export const Loading: Story = () => <Scenario options={{ hang: true }} />;
+
+/** When Kantel can't be reached. */
+export const Failed: Story = () => <Scenario options={{ fail: true }} />;
+
+/** Connect GitHub: whose App, then GitHub makes it. */
+export const Connect: Story = () => <Scenario options={{ empty: true }} initialDialog="connect" />;
+
+/** Connecting an App made by hand: its ID and key. */
+export const ConnectByHand: Story = () => <Scenario options={{ empty: true }} initialDialog="by-hand" />;
+
+/** Add runner. Try `kantel-8vcpu` to see the label refused. */
+export const AddRunner: Story = () => <Scenario initialDialog="kind" />;
+
+/** Labels, jobs and reasons as long as they may be. */
+export const LongNames: Story = () => <Scenario options={{ runners: "long-names" }} />;
+
+/** On a phone. */
+export const Mobile: Story = () => <Scenario narrow />;
+Mobile.meta = { width: 420 };

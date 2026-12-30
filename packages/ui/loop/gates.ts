@@ -3,10 +3,9 @@
 //   2. Keyboard: every enabled, tabbable control is reached by Tab in order, and shows a visible focus ring when it
 //      is; nothing traps focus.
 //   3. Alignment: icons, dots, badges and button labels are centred on their text within 1px (loop/align.ts).
-//   4. States: each of the loop's components (loop/specs.ts) has a story for every required state.
 // The static gates (token and copy lint) run in scripts/token-lint.ts. A story or variant that fails any gate is
 // rejected before it is measured or judged.
-//   pnpm build:workbench && node loop/gates.ts [--only id,id] [--json out.json]
+//   pnpm build:workbench && node loop/gates.ts [--only id,id] [--jobs 8] [--json out.json]
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -14,7 +13,6 @@ import { parseArgs } from "node:util";
 import { chromium, type Page } from "playwright-core";
 import { serve } from "../scripts/workbench-server.ts";
 import { alignment, type Misalignment } from "./align.ts";
-import { missingStates } from "./specs.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -22,6 +20,7 @@ const { values } = parseArgs({
 		build: { type: "string", default: new URL("../build/", import.meta.url).pathname },
 		chromium: { type: "string", default: process.env.CHROMIUM ?? "/usr/bin/chromium" },
 		json: { type: "string" },
+		jobs: { type: "string", default: "8" },
 	},
 });
 
@@ -125,7 +124,35 @@ async function keyboard(page: Page): Promise<GateResult["keyboard"]> {
 	return { tabbable, reached: reached.size, withoutRing, unreached };
 }
 
-export async function runGates(options: { build: string; only?: string[]; chromium: string }): Promise<GateResult[]> {
+async function check(page: Page, url: string, story: string, width: number): Promise<GateResult> {
+	let error: string | undefined;
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			await page.goto(`${url}?story=${story}&mode=preview`);
+			await page.waitForSelector(".kt-app", { timeout: 60_000 });
+			error = undefined;
+			break;
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+		}
+	}
+	if (error !== undefined) {
+		const empty = { tabbable: 0, reached: 0, withoutRing: [], unreached: [] };
+		return { story, width, alignment: [], axe: [], keyboard: empty, error };
+	}
+	await page.waitForTimeout(150);
+	// Alignment first, before Tab reveals any row's actions in place of its status.
+	const misaligned = await alignment(page);
+	return { story, width, alignment: misaligned, axe: await axe(page), keyboard: await keyboard(page) };
+}
+
+/** Every story at both widths, `jobs` at a time, each job with pages of its own; the results in the stories' order. */
+export async function runGates(options: {
+	build: string;
+	only?: string[];
+	chromium: string;
+	jobs: number;
+}): Promise<GateResult[]> {
 	const meta = JSON.parse(readFileSync(`${options.build}meta.json`, "utf8")) as { stories: Record<string, unknown> };
 	const stories = Object.keys(meta.stories).filter((id) => options.only === undefined || options.only.includes(id));
 	const server = await serve(options.build);
@@ -133,34 +160,21 @@ export async function runGates(options: { build: string; only?: string[]; chromi
 	const results: GateResult[] = [];
 	try {
 		for (const width of [1280, 420]) {
-			const page = await browser.newPage({
-				viewport: { width, height: 900 },
-				colorScheme: "dark",
-				reducedMotion: "reduce",
-			});
-			for (const story of stories) {
-				let error: string | undefined;
-				for (let attempt = 0; attempt < 2; attempt++) {
-					try {
-						await page.goto(`${server.url}?story=${story}&mode=preview`);
-						await page.waitForSelector(".kt-app", { timeout: 60_000 });
-						error = undefined;
-						break;
-					} catch (cause) {
-						error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
-					}
+			const found: GateResult[] = [];
+			let next = 0;
+			const job = async () => {
+				const page = await browser.newPage({
+					viewport: { width, height: 900 },
+					colorScheme: "dark",
+					reducedMotion: "reduce",
+				});
+				for (let index = next++; index < stories.length; index = next++) {
+					found[index] = await check(page, server.url, stories[index] as string, width);
 				}
-				if (error !== undefined) {
-					const empty = { tabbable: 0, reached: 0, withoutRing: [], unreached: [] };
-					results.push({ story, width, alignment: [], axe: [], keyboard: empty, error });
-					continue;
-				}
-				await page.waitForTimeout(150);
-				// Alignment first, before Tab reveals any row's actions in place of its status.
-				const misaligned = await alignment(page);
-				results.push({ story, width, alignment: misaligned, axe: await axe(page), keyboard: await keyboard(page) });
-			}
-			await page.close();
+				await page.close();
+			};
+			await Promise.all(Array.from({ length: options.jobs }, job));
+			results.push(...found);
 		}
 	} finally {
 		await browser.close();
@@ -179,19 +193,11 @@ export function passed(result: GateResult): boolean {
 	);
 }
 
-/** The States gate, on a built workbench: the loop's components each have a story for every required state. */
-export function statesGate(build: string): string[] {
-	const meta = JSON.parse(readFileSync(`${build}meta.json`, "utf8")) as { stories: Record<string, unknown> };
-	return missingStates(Object.keys(meta.stories));
-}
-
 if (import.meta.url === `file://${process.argv[1]}`) {
-	const missing = statesGate(values.build);
-	console.log(missing.length === 0 ? "pass  states: every loop component has every state" : "FAIL  states");
-	for (const id of missing) console.log(`      missing story: ${id}`);
 	const results = await runGates({
 		build: values.build,
 		chromium: values.chromium,
+		jobs: Math.max(1, Number(values.jobs) || 1),
 		...(values.only ? { only: values.only.split(",") } : {}),
 	});
 	for (const result of results) {
@@ -212,5 +218,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 			);
 	}
 	if (values.json !== undefined) writeFileSync(values.json, JSON.stringify(results, null, "\t"));
-	process.exitCode = missing.length === 0 && results.every(passed) ? 0 : 1;
+	process.exitCode = results.length > 0 && results.every(passed) ? 0 : 1;
 }

@@ -90,6 +90,10 @@ type Program struct {
 	Hint func(*api.Error) string
 	// Complete answers the candidates for an argument, such as sandbox IDs, from Kantel; nil offers none.
 	Complete func(c *Context, arg Arg) []Candidate
+	// Prepare, when set, readies a command's arguments before it runs, such as a sandbox's name made its ID.
+	Prepare func(c *Context) error
+	// Instead are words people try that aren't commands, with the command to suggest: `shell` for `ssh`.
+	Instead map[string]string
 	// Before, when set, runs just before a command's Run, once its flags are parsed (c.Command, c.Parsed and c.JSON
 	// are set), and After once the command has finished and any failure has been reported, with its exit code. After
 	// runs only for a command that ran: not for help, --version, __complete or a usage mistake. They are for work around
@@ -428,8 +432,12 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 			}
 		}
 		var near []string
-		for _, w := range Nearest(r.word, p.firstWords(), 3) {
-			near = append(near, p.Name+" "+w)
+		if instead, ok := p.Instead[r.word]; ok {
+			near = append(near, p.Name+" "+instead)
+		} else {
+			for _, w := range Nearest(r.word, p.firstWords(), 3) {
+				near = append(near, p.Name+" "+w)
+			}
 		}
 		return 0, UsageHint(`there is no command "`+r.word+`".`+DidYouMean(near), p.helpHint())
 	case "group":
@@ -453,7 +461,7 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	code, err := p.execute(c, r.command, r.argv)
 	var usage *Error
 	if errors.As(err, &usage) && usage.Exit == ExitUsage {
-		return p.report(c, err, p.Name+" "+p.synopsis(r.command)+" [flags]"), nil
+		return p.report(c, err, p.usageLine(r.command)), nil
 	}
 	return code, err
 }
@@ -461,6 +469,10 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) {
 	parsed, err := Parse(argv, append(append([]Flag{}, p.GlobalFlags...), cmd.Flags...))
 	if err != nil {
+		var mistake *Error
+		if cmd.Rest != "" && errors.As(err, &mistake) && strings.HasPrefix(mistake.Message, "unknown flag") {
+			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --."
+		}
 		return 0, err
 	}
 	c.Command, c.Parsed = cmd, parsed
@@ -496,6 +508,11 @@ func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) 
 		p.Before(c)
 	}
 	c.began = true
+	if p.Prepare != nil {
+		if err := p.Prepare(c); err != nil {
+			return 0, err
+		}
+	}
 	if err := cmd.Run(c); err != nil {
 		var exit ExitCode
 		if errors.As(err, &exit) {

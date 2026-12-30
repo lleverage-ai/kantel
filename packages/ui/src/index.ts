@@ -113,6 +113,7 @@ export {
 	sandboxActions,
 	sshWithoutCliCommand,
 } from "./compute/compute-model.ts";
+export { GITHUB_RETURN_PARAMS, type GithubReturn, githubReturnOf, type RunnersSource } from "./compute/runners.ts";
 // Identity: who is signed in, and Kantel's own email-code sign-in. SignInScreen itself is exported from
 // `@kantel/ui/sign-in` so a signed-in app loads it only when someone actually needs to sign in.
 export type { SignInScreenProps } from "./identity/sign-in.tsx";
@@ -140,6 +141,7 @@ export {
 	CheckboxField,
 	CopyButton,
 	Disclosure,
+	FileField,
 	SegmentedControl,
 	type SegmentOption,
 	SelectField,

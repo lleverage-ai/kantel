@@ -54,7 +54,7 @@ with the library's rules from a test (see `apps/console/src/ui/tokens.test.ts`),
 pnpm --filter @kantel/ui dev               # Ladle on http://localhost:61000
 pnpm --filter @kantel/ui build:workbench   # static build in packages/ui/build
 node packages/ui/scripts/shoot.ts           # screenshots of every story at 1280px and 420px
-node packages/ui/loop/gates.ts              # axe, keyboard, alignment and state gates on every story
+node packages/ui/loop/gates.ts              # axe, keyboard and alignment gates on every story
 ```
 
 Both scripts read the static build, so run `build:workbench` first. They drive a headless Chromium (`/usr/bin/chromium`,
@@ -85,6 +85,7 @@ centred on their text within 1px, and a story for every required state; `--only`
 | `PageHeader`, `FormLayout`, `FormSection`, `FormField`, `FormGrid`, `FormActions` | Config pages and their forms: the page title and actions, sections, labelled fields with help, equal tracks for short fields, and the buttons | Filters above a list |
 | `TextField` | A labelled single-line input | |
 | `TextAreaField` | A labelled multi-line input, such as a webhook's description | |
+| `FileField` | A labelled file to choose, such as a private key | Dropping files on a page |
 | `PageTabs` | A page's own views, each a link with its address (Egress's Log, Rules, Settings) | The app's pages (use `Sidebar` or `TabBar`); filters with no address (use `SegmentedControl`) |
 | `SideScroll` | Content wider than its column that scrolls sideways, such as a table with more columns than fit: its cut-off edges fade and its scrollbar is inside its frame, pinned to the window's bottom while that is out of view; with `fill`, a list page's table that scrolls down under its header, with its header row stuck and its own scrollbars inside its frame | A compute page's table (use `TableFrame`, which has one); tabs (`PageTabs` scrolls its own row) |
 | `SegmentedControl` | Two to five exclusive views or filters | More options (use a menu); a page's views with their own address (use `PageTabs`) |
@@ -102,7 +103,7 @@ centred on their text within 1px, and a story for every required state; `--only`
 | Icons | 16px line icons in currentColor | Decoration |
 
 The compute console (`ComputeConsole` and its pages: sandboxes, snapshots, keys, the egress proxy, webhooks,
-OpenTelemetry, the organisation, billing, hosts, sticky disks, base images and the device page) is in `src/compute/`. A sandbox or
+OpenTelemetry, the organisation, billing, hosts, sticky disks, GitHub runners, base images and the device page) is in `src/compute/`. A sandbox or
 saved snapshot on an outdated base image shows `BaseOutdatedBadge` (`src/compute/base-outdated.tsx`) wherever it's
 listed. An opened host shows its memory with `HostMemoryUsage` (`src/compute/host-memory.tsx`), what takes its disk with
 `HostDiskUsage` (`src/compute/host-disk.tsx`), its mesh peers with `HostPeers` (`src/compute/host-peers.tsx`), and its

@@ -20,7 +20,7 @@ var (
 	viewTTLFlag  = cli.Flag{Name: "ttl", Type: cli.String, Value: "<minutes>", Description: "How long the URL can be opened for (default 10, at most 60)"}
 	printURLFlag = cli.Flag{Name: "print", Type: cli.Bool, Description: "Print the URL without opening it"}
 	publicFlag   = cli.Flag{Name: "public", Type: cli.Bool, Description: "Anyone with the URL may open it, with no token"}
-	idPortArgs   = []cli.Arg{{Name: "id"}, {Name: "port"}}
+	idPortArgs   = []cli.Arg{{Name: "sandbox"}, {Name: "port"}}
 )
 
 // openIfPerson opens url in the browser when a person is at a terminal, and hasn't asked for the URL only.
@@ -62,8 +62,8 @@ func access() cli.Section {
 			Name: "host", Summary: "Give a port in a sandbox an HTTPS URL, and print it", Args: idPortArgs,
 			Flags: []cli.Flag{publicFlag},
 			Details: "The URL carries a token unless --public: anyone holding the whole URL can open it. Asking again for the\n" +
-				"same port gives the same URL. Start the server first, with kantel exec <id> --detach -- <command>.\n" +
-				"kantel port list shows a sandbox's ports, and kantel port hide <id> <port> stops one working.",
+				"same port gives the same URL. Start the server first, with kantel exec <sandbox> --detach -- <command>.\n" +
+				"kantel port list shows a sandbox's ports, and kantel port hide <sandbox> <port> stops one working.",
 			Examples: []cli.Example{
 				{What: "A private HTTPS URL for port 3000 (it carries a token)", Line: "kantel host sbx_4kq9x2mt 3000"},
 				{What: "One anyone may open", Line: "kantel host sbx_4kq9x2mt 8080 --public"},
@@ -75,7 +75,7 @@ func access() cli.Section {
 			Flags: []cli.Flag{publicFlag}, Run: exposePort,
 		},
 		{
-			Name: "port list", Summary: "A sandbox's exposed ports", Args: IDArg,
+			Name: "port list", Summary: "A sandbox's exposed ports", Args: SandboxArg,
 			Run: func(c *cli.Context) error {
 				client, err := Client(c)
 				if err != nil {
@@ -138,7 +138,7 @@ func access() cli.Section {
 			},
 		},
 		{
-			Name: "desktop", Summary: "Open a microVM's desktop in your browser, and print its URL", Args: IDArg,
+			Name: "desktop", Summary: "Open a microVM's desktop in your browser, and print its URL", Args: SandboxArg,
 			Flags:   []cli.Flag{viewOnlyFlag, viewTTLFlag, printURLFlag},
 			Details: "The URL carries a short-lived token: treat it as a secret.",
 			Run: func(c *cli.Context) error {
@@ -163,7 +163,7 @@ func access() cli.Section {
 		{
 			Name:    "browser",
 			Summary: "Start a microVM's Chromium: open its live view, and print that URL and its CDP URL",
-			Args:    IDArg,
+			Args:    SandboxArg,
 			Flags:   []cli.Flag{viewOnlyFlag, viewTTLFlag, printURLFlag},
 			Details: "Drive it with Playwright: chromium.connectOverCDP(<cdp URL>). Both URLs carry short-lived tokens.",
 			Run: func(c *cli.Context) error {
@@ -194,7 +194,7 @@ func sshCommand() *cli.Command {
 	return &cli.Command{
 		Name:         "ssh",
 		Summary:      "A shell in a sandbox: SSH into a microVM, a pseudo-shell in an isolate; or run one command",
-		Args:         IDArg,
+		Args:         SandboxArg,
 		Rest:         "command…",
 		RestOptional: true,
 		Flags: []cli.Flag{
@@ -205,7 +205,7 @@ func sshCommand() *cli.Command {
 			{Name: "ttl", Type: cli.String, Value: "<minutes>", Description: "How long a connection can be started (default 10, at most 60)"},
 		},
 		Details: "Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --,\n" +
-			"a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh <id> -- uname -a.\n" +
+			"a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh <sandbox> -- uname -a.\n" +
 			"--print (or --json) prints the ssh command with its key and options, for scp, rsync or an ssh config entry.\n" +
 			"An isolate has no SSH: there it is a pseudo-shell over the commands API, each line one command, keeping\n" +
 			"the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade),\n" +

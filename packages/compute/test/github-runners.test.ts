@@ -203,6 +203,15 @@ function fakeGithub() {
 		failRedelivery,
 		lookups,
 		app: () => ({
+			async registration() {
+				return { url: "https://github.com/apps/ci", permissions: {}, events: [] };
+			},
+			async lastDelivery() {
+				return undefined;
+			},
+			async runnerGroups() {
+				return [];
+			},
 			async findInstallation(owner: string) {
 				await lookups.wait;
 				return installations.get(owner);
@@ -292,6 +301,8 @@ async function setUp(
 		}
 	};
 	const wakes: number[] = [];
+	/** The JSON lines the brokers logged. */
+	const lines: object[] = [];
 	/** What the brokers are told of a host whose sandbox went, or that came back. */
 	const hosts = new Map<string, HostRoom>([["host_one", { labels: {}, counted: true }]]);
 	const broker = (gatewayId: string) =>
@@ -310,6 +321,9 @@ async function setUp(
 			},
 			background: (work) => {
 				pending.add(work);
+			},
+			logLine: (line) => {
+				lines.push(JSON.parse(line));
 			},
 		});
 	const runners = broker("gw_one");
@@ -386,6 +400,7 @@ async function setUp(
 		jobPayload,
 		settled,
 		wakes,
+		lines,
 		hosts,
 	};
 }
@@ -403,6 +418,51 @@ describe("GitHub runners", () => {
 		const response = await deliver("workflow_job", { action: "queued" }, "not the secret");
 		expect(response.status).toBe(401);
 		expect(sandboxes.sandboxes.size).toBe(0);
+	});
+
+	it("takes any signed event as word that the webhook works, before a job is queued", async () => {
+		const { deliver, store, clock } = await setUp();
+		await deliver("ping", {}, "not the secret");
+		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBeUndefined();
+		expect((await deliver("ping", {})).status).toBe(200);
+		expect((await store.githubRunners.get("ghr_one"))?.lastWebhookAt).toBe(clock.now);
+	});
+
+	it("says why a job waits: runners off, every runner in use, or one starting", async () => {
+		const { job, status, store, sandboxes, runners } = await setUp({ pool: { maxRunners: 1 } });
+		await job("queued", 1);
+		expect(await status()).toMatchObject({ queued: 1, starting: 1, waitingFor: "All 1 of its runners are in use" });
+		await store.githubRunners.update("ghr_one", (current) => ({ ...current, pools: [POOL] }));
+		expect(await status()).toMatchObject({ waitingFor: "A runner is starting" });
+		await store.githubRunners.update("ghr_one", (current) => ({ ...current, enabled: false }));
+		expect(await status()).toMatchObject({ waitingFor: "Runners are paused" });
+		sandboxes.boot();
+		await runners.tick();
+		await job("in_progress", 1, { runner_name: [...sandboxes.sandboxes.keys()][0], runner_id: 1 });
+		expect((await status())?.waitingFor).toBeUndefined();
+	});
+
+	it("says a job waits for good once the integration's key is revoked", async () => {
+		const { job, status, key } = await setUp({ room: 0 });
+		await job("queued", 1);
+		key.revoked = true;
+		expect(await status()).toMatchObject({ queued: 1, waitingFor: expect.stringContaining("was revoked") });
+	});
+
+	it("logs how long the oldest job has waited, once a minute while any waits", async () => {
+		const { job, runners, clock, lines } = await setUp({ room: 0 });
+		await runners.tick();
+		expect(lines).toEqual([]);
+		await job("queued", 1);
+		await job("queued", 2);
+		const first = { event: "github_runners.queue", integration: "ghr_one", queued: 1, waitedMs: 0 };
+		expect(lines).toEqual([first]);
+		clock.now += 30_000;
+		await runners.tick();
+		expect(lines).toHaveLength(1);
+		clock.now += 30_000;
+		await runners.tick();
+		expect(lines).toEqual([first, { ...first, queued: 2, waitedMs: 60_000 }]);
 	});
 
 	it("runs a job on a runner of its own, from queued to its runner's deletion", async () => {

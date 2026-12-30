@@ -3,6 +3,9 @@ import {
 	Button,
 	ComputeConsole,
 	type ComputeSource,
+	GITHUB_RETURN_PARAMS,
+	type GithubReturn,
+	githubReturnOf,
 	type HostingMode,
 	isChunkLoadError,
 	Notice,
@@ -358,6 +361,16 @@ export function ComputeApp({
 		setJoinCode(undefined);
 	};
 
+	// GitHub's return to Runners, once it has made an App: its code is taken out of the address and held only here, as
+	// whoever has it could get the App's private key.
+	const [githubReturn, setGithubReturn] = useState<GithubReturn>();
+	useEffect(() => {
+		if (pathname !== `${COMPUTE_BASE}/runners`) return;
+		const back = githubReturnOf(search);
+		if (back !== undefined) setGithubReturn(back);
+		navigate(pathname, { replace: true, drop: GITHUB_RETURN_PARAMS });
+	}, [pathname, search]);
+
 	// One source for the tab's life: what a person does on one page (a new sandbox, a revoked key) shows on the next.
 	const [sourced, setSourced] = useState<ComputeSourceResult>();
 	// Manual retry counter: clicking Try again clears the error, resets exponential backoff and retries immediately.
@@ -462,6 +475,7 @@ export function ComputeApp({
 			{...(onSignOut === undefined ? {} : { onSignOut })}
 			{...(onThemeChoose === undefined ? {} : { onThemeChoose })}
 			{...(joinCode === undefined ? {} : { joinCode, onJoinCodeDone: joinCodeDone })}
+			{...(githubReturn === undefined ? {} : { githubReturn, onGithubReturnDone: () => setGithubReturn(undefined) })}
 			{...(tabQuery === "" ? {} : { tabQuery })}
 		/>
 	);

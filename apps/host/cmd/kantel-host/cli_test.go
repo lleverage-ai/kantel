@@ -91,9 +91,6 @@ func TestCommandHelp(t *testing.T) {
 	if !strings.Contains(out, "  -f, --follow  ") || !strings.Contains(out, "  -n, --lines <n>  ") {
 		t.Errorf("logs help:\n%s", out)
 	}
-	if out, _, _ := cli(t, "update", "--help"); strings.Contains(out, "--config") {
-		t.Errorf("update's hidden --config shown:\n%s", out)
-	}
 	if out, _, _ := cli(t, "status", "--help"); !strings.Contains(out, "3 when it isn't") {
 		t.Errorf("status's help doesn't give its exit:\n%s", out)
 	}

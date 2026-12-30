@@ -21,6 +21,7 @@ export type ChunkModules = {
 	readonly billing: typeof import("./billing-page.tsx");
 	readonly mounts: typeof import("./mounts-page.tsx");
 	readonly disks: typeof import("./sticky-disks-page.tsx");
+	readonly runners: typeof import("./runners-page.tsx");
 	readonly hosts: typeof import("./hosts-page.tsx");
 	readonly install: typeof import("./install-page.tsx");
 	readonly images: typeof import("./images-page.tsx");
@@ -48,6 +49,7 @@ const DEFAULT_LOADERS: ChunkLoaders = {
 	billing: () => import("./billing-page.tsx"),
 	mounts: () => import("./mounts-page.tsx"),
 	disks: () => import("./sticky-disks-page.tsx"),
+	runners: () => import("./runners-page.tsx"),
 	hosts: () => import("./hosts-page.tsx"),
 	install: () => import("./install-page.tsx"),
 	images: () => import("./images-page.tsx"),

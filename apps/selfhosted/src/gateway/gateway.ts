@@ -5,7 +5,7 @@
 //   /healthz                    liveness, no credentials
 //   /readyz                     readiness, no credentials: 200 once the database answers within READY_TIMEOUT_MS, else 503
 //   /auth/otp/start, /verify    email one-time PIN sign-in (@kantel/identity/otp/http), no credentials, limited per
-//   /auth/session/end           client address; it issues Kantel sessions (`kts_…`), which every API below accepts
+//   /auth/session/cookie, /end  client address; it issues Kantel sessions (`kts_…`), which every API below accepts
 //   /auth/oauth/<provider>/...  sign-in with GitHub and Google (@kantel/identity/oauth), for each provider whose OAuth
 //   /auth/oauth/session         client is set (with KANTEL_PUBLIC_URL); the same limit and the same sessions. Invite-only
 //                               as email codes are: a verified email matches an invited person. Off, they are 404
@@ -26,7 +26,8 @@
 // Every route but an exposed port's refuses a browser's write that doesn't come from the console (403,
 // @kantel/identity/csrf): a request that changes something and has no Authorization header must name the console's
 // origin in Origin (this host over http or https, or KANTEL_PUBLIC_URL), with Sec-Fetch-Site: same-origin when sent. An
-// API key or a Kantel session sent as a bearer passes unchanged. Kantel sessions are never read from a cookie.
+// API key or a Kantel session sent as a bearer passes unchanged. The console's own session comes as a cookie and its
+// key, which become that bearer there (@kantel/identity/console-session): no route reads a session from a cookie.
 import { createAuditQueryHandler } from "@kantel/audit/http";
 import {
 	createRequestTimingLogger,
@@ -36,20 +37,14 @@ import {
 	timeOptionalRequest,
 	timeRequest,
 } from "@kantel/compute";
-import {
-	type Authenticator,
-	OTP_START_PATH,
-	OTP_VERIFY_PATH,
-	SESSION_END_PATH,
-	type SignInMethod,
-} from "@kantel/contracts";
+import { type Authenticator, SESSION_COOKIE_PATH, SESSION_END_PATH, type SignInMethod } from "@kantel/contracts";
 import { createAuthenticator, withAuthentication } from "@kantel/identity/authenticator";
-import { crossSiteRefusal } from "@kantel/identity/csrf";
+import { admitConsole } from "@kantel/identity/console-session";
 import { createIdentityHandler, isIdentityPath } from "@kantel/identity/http";
 import { type InviteMailer, isInviteMailer } from "@kantel/identity/invites";
 import { createOAuthSignIn, isOAuthPath, type OAuthClients, type OAuthSignInOptions } from "@kantel/identity/oauth";
 import { createEmailOtp, kantelSessionProvider, type OtpMailer } from "@kantel/identity/otp";
-import { createOtpHandler } from "@kantel/identity/otp/http";
+import { createOtpHandler, SIGN_IN_PATHS } from "@kantel/identity/otp/http";
 import { type AddressLimitOptions, createAddressLimit } from "./address-limit.ts";
 import type { GatewayComponents } from "./components.ts";
 import type { MailDescription } from "./mail.ts";
@@ -127,8 +122,6 @@ const notFound = () => json({ error: { code: "not_found", message: "No such rout
 
 const AUDIT_PREFIX = "/v1/audit/";
 
-const SIGN_IN_PATHS: ReadonlySet<string> = new Set([OTP_START_PATH, OTP_VERIFY_PATH, SESSION_END_PATH]);
-
 /** The mailer behind session ending alone, where email codes are off: never asked to send, as their start is 503. */
 const NO_MAILER: OtpMailer = {
 	send: async () => {
@@ -179,8 +172,9 @@ export function createGateway(options: GatewayOptions): Gateway {
 					onFailure: (provider, reason) => console.warn(`[gateway] sign-in with ${provider} failed: ${reason}`),
 				});
 
-	// Ending a session (signing out) is every sign-in's: with GitHub or Google on and no mailer, it is still served.
-	const sessionEnd = signIn ?? (oauth === undefined ? undefined : otpHandler(NO_MAILER));
+	// Keeping a session in a cookie and ending it are every sign-in's: with GitHub or Google on and no mailer, they are
+	// still served.
+	const sessionRoutes = signIn ?? (oauth === undefined ? undefined : otpHandler(NO_MAILER));
 
 	const audit = createAuditQueryHandler({ store: components.audit, authenticator });
 
@@ -244,27 +238,29 @@ export function createGateway(options: GatewayOptions): Gateway {
 		timeRequest(method, route, run, onRequest);
 
 	return {
-		async fetch(request, client = {}) {
-			const path = new URL(request.url).pathname;
+		async fetch(received, client = {}) {
+			const path = new URL(received.url).pathname;
 			try {
 				if (options.computePorts !== undefined) {
-					const answer = await options.computePorts(request, client);
+					const answer = await options.computePorts(received, client);
 					if (answer !== undefined) return answer;
 				}
 				if (path === "/healthz") return json({ ok: true });
 				if (path === "/readyz") return await readiness();
 				// The request URL here is always http:, so the same host over https (TLS ended in front) is the console too.
-				const crossSite = crossSiteRefusal(request, { origins: consoleOrigins, httpsTwin: true });
-				if (crossSite !== undefined) return crossSite;
+				const request = admitConsole(received, { origins: consoleOrigins, httpsTwin: true });
+				if (request instanceof Response) return request;
 				if (SIGN_IN_PATHS.has(path)) {
 					return await timed(request.method, gatewayRouteTemplate(path), async () => {
-						const handler = path === SESSION_END_PATH ? sessionEnd : signIn;
+						const handler = path === SESSION_COOKIE_PATH || path === SESSION_END_PATH ? sessionRoutes : signIn;
 						if (handler === undefined) {
 							return json(
 								{ error: { code: "unavailable", message: "Sign-in by email is not set up on this deployment" } },
 								503,
 							);
 						}
+						// Trading a session for its cookie takes a live session: an office doing it at once uses up nobody's sign-ins.
+						if (path === SESSION_COOKIE_PATH) return await handler(request);
 						const retryAfter = signInLimit.take(client.address ?? "unknown");
 						if (retryAfter !== undefined) {
 							const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);

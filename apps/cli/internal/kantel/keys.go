@@ -149,7 +149,7 @@ func keys() cli.Section {
 				keyPreset,
 				keyScope,
 				{Name: "expires-days", Type: cli.String, Value: "<n>", Description: "It stops working after this many days"},
-				{Name: "sandbox", Type: cli.String, Multiple: true, Value: "<id>", Description: "Limit it to this sandbox"},
+				{Name: "sandbox", Type: cli.String, Multiple: true, Value: "<sandbox>", Description: "Limit it to this sandbox"},
 			},
 			Details: "Scopes: " + strings.Join(Scopes, ", ") + ".\nA coding agent's key: kantel key create agent --preset agent",
 			Examples: []cli.Example{

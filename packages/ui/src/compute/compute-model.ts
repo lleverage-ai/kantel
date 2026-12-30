@@ -6,6 +6,7 @@
 
 import { DAY, duration, HOUR, MINUTE } from "../primitives/format.ts";
 import type { Status } from "../tokens/tokens.ts";
+import type { RunnersSource } from "./runners.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Where the console runs
@@ -46,6 +47,10 @@ export interface ComputeAccount {
 	 */
 	readonly snapshotCopies?: boolean;
 }
+
+/** Whether the viewer may manage the account's settings: their own, or an organisation's as an owner or admin. */
+export const managesAccount = (account: Pick<ComputeAccount, "kind" | "role">): boolean =>
+	account.kind === "personal" || account.role === "owner" || account.role === "admin";
 
 /** The person signed in. */
 export interface ComputeViewer {
@@ -2413,6 +2418,8 @@ export interface ComputeSource {
 	readonly mounts?: MountsSource;
 	/** Sticky disks (experimental). Absent, the deployment hasn't turned them on. */
 	readonly stickyDisks?: StickyDisksSource;
+	/** GitHub Actions runners (experimental). Absent, the deployment doesn't offer them. */
+	readonly runners?: RunnersSource;
 	/** Only when hosted. */
 	readonly billing?: BillingSource;
 	/** Approving a command line's sign-in, at `/device`. Absent where nothing can sign in that way. */

@@ -12,7 +12,7 @@ import { PageHeader } from "../primitives/form-layout.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
-import type { ComputeAccount, DeviceLogin, DeviceLoginsSource } from "./compute-model.ts";
+import { type ComputeAccount, type DeviceLogin, type DeviceLoginsSource, managesAccount } from "./compute-model.ts";
 import { computePage, messageOf } from "./parts.tsx";
 
 export interface DeviceLoginPageProps {
@@ -36,9 +36,6 @@ export function tidyCode(typed: string): string {
 	const letters = typed.toUpperCase().replace(/[^A-Z]/g, "");
 	return letters.length === 8 ? `${letters.slice(0, 4)}-${letters.slice(4)}` : typed.trim().toUpperCase();
 }
-
-const canApprove = (account: ComputeAccount): boolean =>
-	account.kind === "personal" || account.role === "owner" || account.role === "admin";
 
 export function DeviceLoginPage({ source, account, code, now: fixedNow }: DeviceLoginPageProps) {
 	const [typed, setTyped] = useState(code ?? "");
@@ -175,7 +172,7 @@ function Decision({
 	const minutes = Math.max(1, Math.round((login.expiresAt - now) / 60_000));
 	const personal = login.personal === true;
 	// A personal token acts with the approver's own role, so any member may approve one.
-	const allowed = personal || canApprove(account);
+	const allowed = personal || managesAccount(account);
 	return (
 		<section className="flex max-w-card flex-col gap-4" aria-label="The sign-in">
 			<dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2">

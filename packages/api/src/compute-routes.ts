@@ -77,11 +77,15 @@ import {
 	FilePathQuery,
 	FileUrl,
 	FileUrlBody,
+	FinishGithubAppBody,
 	FollowCommandQuery,
 	ForkedSandboxes,
 	ForkSandboxBody,
+	GithubAppForm,
 	GithubRunnerJobList,
+	GithubRunnerKindPath,
 	GithubRunners,
+	GithubRunnersCheck,
 	GithubRunnersList,
 	GithubRunnersPath,
 	GithubRunnersWithSecret,
@@ -126,6 +130,7 @@ import {
 	PublishTemplateBaseBody,
 	PutEgressGrantsBody,
 	PutEnvironmentReposBody,
+	PutGithubRunnerKindBody,
 	PutProxySettingsBody,
 	PutTelemetryBody,
 	ReadCommandOutputQuery,
@@ -163,6 +168,7 @@ import {
 	SshAccess,
 	SshAccessBody,
 	StartDeviceLoginBody,
+	StartGithubAppBody,
 	StickyDisk,
 	StickyDiskList,
 	StickyDiskPath,
@@ -2427,13 +2433,99 @@ export const listGithubRunnerJobs = defineRoute({
 	errors: [...readErrors, "not_supported"],
 });
 
+export const startGithubApp = defineRoute({
+	operationId: "startGithubApp",
+	method: "POST",
+	path: "/github-runners/app",
+	tag: "github-runners",
+	summary: "Start making a GitHub App for runners",
+	description: describe(
+		"Answers the form that makes the App on GitHub, with its webhook, permissions and events filled in (GitHub's App",
+		"manifest flow). GitHub then sends the browser to the console's Runners page with a `code` and the `state`, for",
+		"`finishGithubApp` within the hour. Nothing is kept until then.",
+		GITHUB_RUNNERS_OFF,
+		scope("account:admin"),
+	),
+	body: StartGithubAppBody,
+	answer: { status: 200, description: "The form.", schema: GithubAppForm },
+	errors: ["invalid", "forbidden", "not_found", "not_supported"],
+});
+
+export const finishGithubApp = defineRoute({
+	operationId: "finishGithubApp",
+	method: "POST",
+	path: "/github-runners/app/finish",
+	tag: "github-runners",
+	summary: "Connect the GitHub App just made",
+	description: describe(
+		"Trades GitHub's `code` for the App's private key and webhook secret, which go from GitHub to Kantel, are kept",
+		"sealed and are never answered. Only for the person who started it. The App still has to be installed",
+		"(`checkGithubRunners` says where).",
+		GITHUB_RUNNERS_OFF,
+		scope("account:admin"),
+	),
+	body: FinishGithubAppBody,
+	answer: { status: 201, description: "The integration.", schema: GithubRunners },
+	errors: ["invalid", "forbidden", "not_found", "not_supported"],
+});
+
+export const checkGithubRunners = defineRoute({
+	operationId: "checkGithubRunners",
+	method: "GET",
+	path: "/github-runners/{githubRunnersId}/check",
+	tag: "github-runners",
+	summary: "Check a GitHub runner integration with GitHub",
+	description: describe(
+		"Asks GitHub whether the App is installed, sends its webhooks here, may register runners and had its last webhook",
+		"taken.",
+		scope("account:admin"),
+	),
+	params: GithubRunnersPath,
+	answer: { status: 200, description: "What GitHub says.", schema: GithubRunnersCheck },
+	errors: [...readErrors, "not_supported"],
+});
+
+export const putGithubRunnerKind = defineRoute({
+	operationId: "putGithubRunnerKind",
+	method: "PUT",
+	path: "/github-runners/{githubRunnersId}/kinds/{label}",
+	tag: "github-runners",
+	summary: "Add or change one runner kind",
+	description: describe(
+		"Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already",
+		"made finish as they were made.",
+		scope("account:admin"),
+	),
+	params: GithubRunnerKindPath,
+	body: PutGithubRunnerKindBody,
+	answer: { status: 200, description: "The integration.", schema: GithubRunners },
+	errors: [...changeErrors, "not_supported"],
+});
+
+export const deleteGithubRunnerKind = defineRoute({
+	operationId: "deleteGithubRunnerKind",
+	method: "DELETE",
+	path: "/github-runners/{githubRunnersId}/kinds/{label}",
+	tag: "github-runners",
+	summary: "Remove one runner kind",
+	description: describe("Its runners finish the jobs they have; its queued jobs get none.", scope("account:admin")),
+	params: GithubRunnerKindPath,
+	answer: { status: 204, description: "Removed." },
+	errors: [...readErrors, "not_supported"],
+});
+
 export const githubRunnerRoutes = {
 	listGithubRunners,
 	createGithubRunners,
+	startGithubApp,
+	finishGithubApp,
 	getGithubRunners,
 	updateGithubRunners,
 	deleteGithubRunners,
 	listGithubRunnerJobs,
+	checkGithubRunners,
+	putGithubRunnerKind,
+	deleteGithubRunnerKind,
 } as const;
 
 export const webhookRoutes = {

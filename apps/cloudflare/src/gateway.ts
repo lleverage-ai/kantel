@@ -7,7 +7,7 @@
  * | `/v1/whoami`, `/v1/sandboxes`, `/v1/snapshots` and the rest of the compute API | the compute plane (`src/compute.ts`, `@kantel/compute`) |
  * | `/v1/me`, `/v1/projects`, `/v1/keys`, members and invites | who is signed in, their projects and keys (`@kantel/identity/http`) |
  * | `/v1/audit/…` | the audit query API (`@kantel/audit/http`) |
- * | `/auth/otp/start`, `/auth/otp/verify`, `/auth/session/end`, on the public origin only | email-code sign-in (`@kantel/identity/otp/http`), with open sign-up (`src/sign-up.ts`) |
+ * | `/auth/otp/start`, `/auth/otp/verify`, `/auth/session/cookie`, `/auth/session/end`, on the public origin only | email-code sign-in (`@kantel/identity/otp/http`), with open sign-up (`src/sign-up.ts`) |
  * | `/auth/oauth/<provider>/start`, `/callback` and `/auth/oauth/session`, on the public origin only, for a provider whose client is set | sign-in with GitHub and Google (`@kantel/identity/oauth`), with the same open sign-up; 404 everywhere else |
  * | every other `/v1/…` | 404 |
  *
@@ -24,14 +24,15 @@
  * Access's token gets it as its bearer too (`withAccessBearer`). The console's static assets never reach here.
  *
  * On the public origin (KANTEL_PUBLIC_URL, such as app.kantel.dev, with no Access in front) people sign in with an
- * email code instead, and send the Kantel session (`kts_…`) as their bearer. A 401 there names `email_otp`, so the
+ * email code instead, and send the Kantel session (`kts_…`) as their bearer, or, from the console, as a cookie and its
+ * key, which `admitConsole` turns into that bearer (`@kantel/identity/console-session`). A 401 there names `email_otp`, so the
  * console shows its own sign-in form (with `github` and `google` too, for each provider whose OAuth client is set);
  * anywhere else it names Access, as before. Each code sent counts against the daily mail cap: once it is reached, a
  * start is refused (503) until the next UTC day. Every sign-in route, the providers' included, shares one per-address
  * limit.
  *
  * Before any of that, a browser's write that doesn't come from the console is refused (403, `@kantel/identity/csrf`):
- * a request that changes something and has no `Authorization` header must say it is from the origin it was sent to
+ * a request that changes something (or carries the console's session key) and has no `Authorization` header must say it is from the origin it was sent to
  * (`Origin`, and `Sec-Fetch-Site: same-origin` when sent), so Access's cookie can't sign in a page elsewhere, a sandbox's
  * port under the same site included. An API key or a Kantel session sent as a bearer passes unchanged.
  */
@@ -43,10 +44,11 @@ import {
 	timeOptionalRequest,
 	timeRequest,
 } from "@kantel/compute";
-import { OTP_START_PATH, OTP_VERIFY_PATH, SESSION_END_PATH, type SignInMethod } from "@kantel/contracts";
-import { crossSiteRefusal } from "@kantel/identity/csrf";
+import { OTP_START_PATH, SESSION_COOKIE_PATH, type SignInMethod } from "@kantel/contracts";
+import { admitConsole } from "@kantel/identity/console-session";
 import { createIdentityHandler, isIdentityPath } from "@kantel/identity/http";
 import { isOAuthPath } from "@kantel/identity/oauth";
+import { SIGN_IN_PATHS } from "@kantel/identity/otp/http";
 import { type AddressLimitOptions, createAddressLimit } from "./address-limit.ts";
 import { withAccessBearer } from "./compute.ts";
 import type { Stack } from "./stack.ts";
@@ -62,9 +64,6 @@ const NO_STORE = { "cache-control": "no-store" };
 
 const notFound = () =>
 	Response.json({ error: { code: "not_found", message: "No such route" } }, { status: 404, headers: NO_STORE });
-
-/** The email-code sign-in routes. */
-export const SIGN_IN_PATHS: ReadonlySet<string> = new Set([OTP_START_PATH, OTP_VERIFY_PATH, SESSION_END_PATH]);
 
 /** 30 sign-in requests per client address per 15 minutes, as self-hosted: room for a few people mistyping codes. */
 export const SIGN_IN_LIMIT: AddressLimitOptions = { requests: 30, windowMilliseconds: 15 * 60 * 1000 };
@@ -112,11 +111,11 @@ export function createGateway(stack: Stack, options: GatewayOptions = {}): Gatew
 		timeRequest(method, route, run, onRequest);
 
 	return {
-		async fetch(incoming) {
+		async fetch(received) {
 			// The console and its API share an origin, on the Access hostname and the public one alike. A host's own
 			// requests (no `Origin`, no cookie) pass: they authenticate with what they carry.
-			const crossSite = crossSiteRefusal(incoming);
-			if (crossSite !== undefined) return crossSite;
+			const incoming = admitConsole(received);
+			if (incoming instanceof Response) return incoming;
 			const url = new URL(incoming.url);
 			const path = url.pathname;
 			// A host has no sign-in: its join token or credential is its own (the stack object takes its WebSocket).
@@ -172,9 +171,11 @@ export function createGateway(stack: Stack, options: GatewayOptions = {}): Gatew
 
 	/** A sign-in route: limited per client address, and a start only while today's mail cap lasts. */
 	async function signIn(request: Request, email: NonNullable<Stack["emailSignIn"]>): Promise<Response> {
-		const tooMany = limited(request);
+		const path = new URL(request.url).pathname;
+		// Trading a session for its cookie takes a live session: an office doing it at once uses up nobody's sign-ins.
+		const tooMany = path === SESSION_COOKIE_PATH ? undefined : limited(request);
 		if (tooMany !== undefined) return tooMany;
-		if (new URL(request.url).pathname === OTP_START_PATH && request.method === "POST" && !(await email.budget.take())) {
+		if (path === OTP_START_PATH && request.method === "POST" && !(await email.budget.take())) {
 			console.warn("kantel: today's sign-in mail cap is reached; refusing a sign-in start");
 			return Response.json(
 				{

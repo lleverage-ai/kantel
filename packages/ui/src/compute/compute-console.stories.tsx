@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLoad } from "../primitives/load.ts";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { ComputeConsole, type ComputePage, computePath } from "./compute-console.tsx";
 import type { HostingMode } from "./compute-model.ts";
@@ -67,6 +68,11 @@ export const Billing: Story = () => <Scenario page="billing" hosting="hosted" />
 export const Mounts: Story = () => <Scenario page="mounts" />;
 /** Mounts off: no Mounts in Settings, and its address opens Sandboxes. */
 export const MountsOff: Story = () => <Scenario page="mounts" options={{ noMounts: true }} />;
+/** Settings' Runners, where the deployment offers GitHub runners. */
+export const Runners: Story = () => <Scenario page="runners" options={{ runners: "working", templates: true }} />;
+export const RunnersEmpty: Story = () => (
+	<Scenario page="runners" account="acc_tom" options={{ runners: "working", templates: true }} />
+);
 export const Hosts: Story = () => <Scenario page="hosts" />;
 /** Admin's Install: the public URL, a default install's loopback until one is set here. */
 export const Install: Story = () => <Scenario page="install" />;
@@ -105,9 +111,34 @@ Mobile.meta = { width: 390 };
 /** Settings on a phone: its pages in a row over the page. */
 export const MobileSettings: Story = () => <Scenario page="keys" narrow />;
 MobileSettings.meta = { width: 390 };
+/** Runners on a phone. */
+export const MobileRunners: Story = () => (
+	<Scenario page="runners" options={{ runners: "working", templates: true }} narrow />
+);
+MobileRunners.meta = { width: 420 };
 /** Egress on a phone: the log as two-line rows over the tab bar. */
 export const MobileEgress: Story = () => <Scenario page="egress" narrow />;
 MobileEgress.meta = { width: 390 };
 /** Admin on a phone: a way back to the console, and no tab bar. */
 export const MobileAdmin: Story = () => <Scenario page="hosts" narrow />;
 MobileAdmin.meta = { width: 390 };
+
+/** A read that answers once and never again, as every page's do while Kantel is away. */
+function AnsweredOnce() {
+	const answered = useRef(false);
+	const { state, reload } = useLoad(async () => {
+		if (answered.current) throw new TypeError("Failed to fetch");
+		answered.current = true;
+	}, []);
+	useEffect(() => {
+		if (state.status === "ready" && state.stale !== true) reload();
+	}, [state, reload]);
+	return null;
+}
+/** Kantel stopped answering: the list stays, under a notice that it may be out of date. */
+export const OutOfDate: Story = () => (
+	<>
+		<AnsweredOnce />
+		<Scenario />
+	</>
+);

@@ -104,6 +104,10 @@ type Config struct {
 	BundleDrives int `json:"bundleDrives,omitempty"`
 	// AutoUpdate lets the control plane move the host to the version it wants (default true).
 	AutoUpdate *bool `json:"autoUpdate,omitempty"`
+	// AllowUnverifiedUpdates installs an update without checking that Kantel's release workflow built it, for a
+	// deployment that serves its hosts binaries it built itself (default false). Only the host's operator can set it:
+	// the control plane, which says where an update is, can't.
+	AllowUnverifiedUpdates bool `json:"allowUnverifiedUpdates,omitempty"`
 	// TemplateRegistry is the operator's registry templates' Kantel base images are pulled from, by digest, such as
 	// ghcr.io/lleverage-ai (no default). Unset, the host makes templates only from SandboxImage, and refuses a template
 	// whose base is pinned to a digest.

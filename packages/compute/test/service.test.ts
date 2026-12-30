@@ -459,6 +459,18 @@ describe("sandboxes", () => {
 		expect(kills).toEqual([held.id]);
 	});
 
+	it("lists the sandboxes of exactly one name, stopped ones too", async () => {
+		const { tom: client } = setup();
+		const [web, again] = [
+			await client.createSandbox({ name: "web", wait: true }),
+			await client.createSandbox({ name: "web" }),
+		];
+		await client.createSandbox({ name: "web-2" });
+		await client.stopSandbox(web.id, { wait: true });
+		const { items } = await client.listSandboxes({ name: "web", all: true });
+		expect(items.map((item) => item.id).sort()).toEqual([web.id, again.id].sort());
+	});
+
 	it("lists a running microVM's busiest processes from its backend, and says when they can't be listed", async () => {
 		const stub = createStubBackend();
 		const asked: { id: string; limit: number }[] = [];

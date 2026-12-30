@@ -365,6 +365,7 @@ Which optional deployment features are turned on, so a console or client doesn't
 | `stickyDisks` | boolean | no | Whether sticky disks (`/v1/sticky-disks`) are on. |
 | `templates` | boolean | no | Whether templates (`/v1/templates`) are on. |
 | `images` | boolean | no | Whether base image patching (`/v1/admin/hosts/images`) is on. |
+| `githubRunners` | boolean | no | Whether GitHub Actions runners (`/v1/github-runners`) are on. |
 
 ### CallerPersonalToken
 
@@ -1040,6 +1041,13 @@ A short-lived URL for one file of one sandbox, streamed to or from the sandbox's
 | `path` | string | yes | An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`. (at most 4096 characters) |
 | `ttlSeconds` | integer | no | How long the URL may be used: default 900 (15 minutes), at most 3600. (minimum 1, maximum 3600) |
 
+### FinishGithubAppBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | string | yes | The `code` GitHub sent the browser back with. |
+| `state` | string | yes | The `state` it sent back with it. (at most 4096 characters) |
+
 ### ForkedSandboxes
 
 | Field | Type | Required | Description |
@@ -1057,6 +1065,21 @@ A short-lived URL for one file of one sandbox, streamed to or from the sandbox's
 | `visibility` | [SandboxVisibility](/api/reference/types/#sandboxvisibility) | no |  |
 | `labels` | Record&lt;string, string&gt; | no |  |
 | `wait` | boolean | no |  |
+
+### GithubAppForm
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `url` | string | yes | GitHub's page to post the form to, from the person's browser. |
+| `manifest` | string | yes | The form's one field, `manifest`: the App to make, as JSON. |
+
+### GithubRunnerGroup
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | integer | yes |  |
+| `name` | string | yes |  |
+| `publicRepositories` | boolean | yes | Whether public repositories may use it. |
 
 ### GithubRunnerJob
 
@@ -1122,6 +1145,7 @@ Runners of one shape, picked by a `runs-on` label: a runner kind, as the integra
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `label` | string | yes |  |
+| `poolId` | string | no | The pool whose hosts its runners are made on. |
 | `queued` | integer | yes | Jobs waiting for a runner. |
 | `starting` | integer | yes | Runners being made or booting. |
 | `idle` | integer | yes | Runners up and waiting for GitHub to give them a job. |
@@ -1157,11 +1181,19 @@ A GitHub App whose `workflow_job` webhooks Kantel answers with ephemeral runners
 | `enabled` | boolean | yes |  |
 | `webhookUrl` | string | yes | Where the GitHub App sends its webhooks: subscribe it to `workflow_job`, with the webhook secret this answered. |
 | `installationId` | integer | no | The App's installation, as the first webhook from it named it. |
-| `lastWebhookAt` | integer | no | Epoch milliseconds, UTC. |
+| `lastWebhookAt` | integer | no | When a webhook with the right signature last came, to the minute. |
 | `lastError` | [GithubRunnersError](/api/reference/types/#githubrunnerserror) | no |  |
 | `status` | [GithubRunnerPoolStatus](/api/reference/types/#githubrunnerpoolstatus)[] | no | Each pool's queue and runners, on a get. |
 | `createdAt` | integer | yes | Epoch milliseconds, UTC. |
 | `updatedAt` | integer | yes | Epoch milliseconds, UTC. |
+
+### GithubRunnersCheck
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `problems` | string[] | yes | What keeps jobs from getting runners as GitHub has it, each a sentence. Empty: nothing found. |
+| `installUrl` | string | no | Where to install the App: it isn't on `owner` yet, so nothing runs. |
+| `runnerGroups` | [GithubRunnerGroup](/api/reference/types/#githubrunnergroup)[] | no | The organization's runner groups, once the App is installed there. |
 
 ### GithubRunnersError
 
@@ -1788,6 +1820,21 @@ The settings as you last read them: `GET /proxy`'s answer will do. Given, the wr
 | `repos` | [EnvironmentRepo](/api/reference/types/#environmentrepo)[] | yes |  (at most 20 items) |
 | `expected` | [EnvironmentRepo](/api/reference/types/#environmentrepo)[] | no | The list as you last read it. Given, the write is refused with `conflict` if the list has changed since, so an edit made from an older read can't undo someone else's: read it again and redo the edit. Left out, the list is replaced whatever it holds. (at most 20 items) |
 
+### PutGithubRunnerKindBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `pool` | string | no | The account's pool to make its runners on, by ID or name. Absent: the pool it is in; for a new kind, the pool its sticky disks are in, else the one pool whose hosts `hostLabels` select, else the default pool. |
+| `template` | string | yes | The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path. |
+| `resources` | [GithubRunnerResources](/api/reference/types/#githubrunnerresources) | yes |  |
+| `hostLabels` | Record&lt;string, string&gt; | no | Run only on hosts with each of these labels, among the hosts of the pool the kind is in. A new kind goes in the pool whose hosts they select. |
+| `environments` | string[] | no | Environments each runner starts with, IDs or names in the account, such as one holding a cache token. (at most 10 items) |
+| `maxRunners` | integer | no | The most runners the pool has at once, starting or running. Default 20. (minimum 1, maximum 500) |
+| `timeoutMinutes` | integer | no | How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360. (minimum 5, maximum 4320) |
+| `stickyDisks` | [GithubRunnerStickyDisk](/api/reference/types/#githubrunnerstickydisk)[] | no | Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`). (at most 2 items) |
+| `runnerCommand` | string | no | The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig "$KANTEL_RUNNER_JITCONFIG"`. (at most 4096 characters) |
+| `repositories` | string[] | no | Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels. (at most 500 items) |
+
 ### PutProxySettingsBody
 
 | Field | Type | Required | Description |
@@ -1852,6 +1899,7 @@ A bucket mount as the sandbox shows it after a refresh.
 | `stdin` | string | no |  |
 | `timeoutMs` | integer | no | Default 30 000; at most 600 000 (10 minutes). A detached command has no limit unless this gives one. (minimum 1, maximum 600000) |
 | `detached` | boolean | no | Start it and answer at once; it runs with no time limit unless `timeoutMs` gives one. Read it back by its ID. |
+| `waitMs` | integer | no | For a detached command: hold the answer up to this long for its end, so a short one's output comes with it. One still running then is answered `running`, to follow by its ID. (minimum 0, maximum 5000) |
 
 ### Sandbox
 
@@ -2516,6 +2564,13 @@ One of: `"creating"` or `"ready"` or `"failed"` or `"deleting"`.
 | --- | --- | --- | --- |
 | `clientName` | string | no | What is signing in, shown to the person who approves it and given to its key: `kantel on build-01`. (at most 100 characters) |
 | `personal` | boolean | no | Ask for a personal access token, which acts in every account its approver belongs to, rather than an API key in one account. Default false, for a device from before personal tokens. |
+
+### StartGithubAppBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
+| `owner` | string | no | The GitHub organization to make the App on, whose runners join its default runner group. Absent: the person's own GitHub account, with runners on each job's repository. |
 
 ### StickyDisk
 

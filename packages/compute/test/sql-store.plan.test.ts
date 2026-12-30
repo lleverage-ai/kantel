@@ -334,7 +334,7 @@ function recording(driver: SqlDriver) {
 	const wrapped: SqlDriver = {
 		dialect: driver.dialect,
 		query(sql, params = []) {
-			if (sql.startsWith("SELECT data FROM compute_api_records WHERE")) last = { sql, params };
+			if (sql.startsWith("SELECT seq, data FROM compute_api_records WHERE")) last = { sql, params };
 			return driver.query(sql, params);
 		},
 		batch: (statements) => driver.batch(statements),
@@ -1368,7 +1368,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			query(sql, params = []) {
-				if (sql.startsWith("SELECT data FROM compute_api_records WHERE")) lastQuery = { sql, params };
+				if (sql.startsWith("SELECT seq, data FROM compute_api_records WHERE")) lastQuery = { sql, params };
 				return database.driver.query(sql, params);
 			},
 			batch: (statements) => database.driver.batch(statements),

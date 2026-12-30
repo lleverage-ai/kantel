@@ -417,8 +417,26 @@ func register(cfg agent.Config, token string) (string, string, error) {
 	return out.HostID, out.Credential, nil
 }
 
-// selfUpdater replaces the binary and exits; systemd starts the new one, which adopts the running VMs.
-func selfUpdater(log *slog.Logger) agent.Updater {
+// binaryUpdater replaces the kantel-host at dst with one Kantel's release workflow built.
+type binaryUpdater struct {
+	dst string
+	// verify refuses a binary (at path, whose SHA-256 is sum) that isn't one; nil checks nothing, as the operator chose.
+	verify func(ctx context.Context, path, sum string) error
+}
+
+func newBinaryUpdater(cfg agent.Config, unverified bool) binaryUpdater {
+	u := binaryUpdater{dst: binPath}
+	if !unverified {
+		// Kantel's own copy, kept at the pinned version: never the one an operator named for images (cfg.Cosign), which
+		// fetching would replace.
+		u.verify = newProvenance(filepath.Join(cfg.Root, "bin", "cosign")).verify
+	}
+	return u
+}
+
+// selfUpdater replaces the binary and exits; systemd starts the new one, which adopts the running VMs. The control
+// plane names the URL and maybe the digest, so neither says anything about who built the binary: updater checks that.
+func selfUpdater(updater binaryUpdater, log *slog.Logger) agent.Updater {
 	return func(ctx context.Context, p proto.UpdateParams) error {
 		u := strings.NewReplacer("{version}", p.Version, "{os}", runtime.GOOS, "{arch}", archName()).Replace(p.URL)
 		want := p.SHA256
@@ -430,7 +448,7 @@ func selfUpdater(log *slog.Logger) agent.Updater {
 			}
 			want = sum
 		}
-		if err := downloadBinary(ctx, u, want); err != nil {
+		if err := updater.install(ctx, u, want, p.Version); err != nil {
 			return err
 		}
 		log.Info("updated; restarting", "version", p.Version)
@@ -489,7 +507,9 @@ func parseSums(text string) map[string]string {
 	return sums
 }
 
-func downloadBinary(ctx context.Context, u, want string) error {
+// install puts the binary at u in place, once it has checked its digest (want, unless empty), who built it, and that
+// it runs and is version (unless empty): a genuine binary of another release isn't what was asked for.
+func (b binaryUpdater) install(ctx context.Context, u, want, version string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
@@ -514,28 +534,37 @@ func downloadBinary(ctx context.Context, u, want string) error {
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(raw)
-	if want != "" && hex.EncodeToString(sum[:]) != want {
+	digest := sha256.Sum256(raw)
+	sum := hex.EncodeToString(digest[:])
+	if want != "" && sum != want {
 		return errors.New("the update's digest doesn't match")
 	}
-	tmp := binPath + ".new"
+	tmp := b.dst + ".new"
+	defer os.Remove(tmp) // Gone already once it is in place.
 	if err := os.WriteFile(tmp, raw, 0o755); err != nil {
 		return err
 	}
-	if out, err := exec.Command(tmp, "version").Output(); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("the new binary doesn't run: %v", err)
-	} else {
-		fmt.Fprintf(os.Stderr, "new binary: %s", out)
+	if b.verify != nil {
+		if err := b.verify(ctx, tmp, sum); err != nil {
+			return fmt.Errorf("not installing %s: %w", u, err)
+		}
 	}
-	return os.Rename(tmp, binPath)
+	out, err := exec.Command(tmp, "version").Output()
+	if err != nil {
+		return fmt.Errorf("the new binary doesn't run: %v", err)
+	}
+	fmt.Fprintf(os.Stderr, "new binary: %s", out)
+	if got := strings.TrimSpace(string(out)); version != "" && got != strings.TrimPrefix(version, "v") {
+		return fmt.Errorf("not installing %s: it is kantel-host %s, not %s", u, got, version)
+	}
+	return os.Rename(tmp, b.dst)
 }
 
 func updateCmd(args []string) error {
 	fs := newFlags("update")
-	_ = fs.String("config", defaultConfigPath, "Unused: kept so older scripts still parse")
-	fs.hide("config")
+	configPath := fs.String("config", defaultConfigPath, "The settings `file`")
 	from := fs.String("url", "", "The binary's `URL` (default: Kantel's GitHub Release for --version, checked against its SHA256SUMS)")
+	unverified := fs.Bool("unverified", false, "Install it without checking that Kantel's release workflow built it")
 	ver := fs.String("version", "latest", "The `release`, such as 0.2.0, or latest")
 	if err := fs.parse(args); err != nil {
 		return err
@@ -546,9 +575,16 @@ func updateCmd(args []string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("update needs root")
 	}
+	cfg, err := agent.LoadConfig(*configPath)
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
-	u, want := *from, ""
+	u, want, wantVersion := *from, "", ""
 	if u == "" {
+		if *ver != "latest" {
+			wantVersion = *ver
+		}
 		base := releaseBase(*ver)
 		asset := "kantel-host-linux-" + archName()
 		sum, err := releaseSum(ctx, base, asset)
@@ -557,7 +593,7 @@ func updateCmd(args []string) error {
 		}
 		u, want = base+"/"+asset, sum
 	}
-	if err := downloadBinary(ctx, u, want); err != nil {
+	if err := newBinaryUpdater(cfg, *unverified || cfg.AllowUnverifiedUpdates).install(ctx, u, want, wantVersion); err != nil {
 		return err
 	}
 	if out, err := runOutput("systemctl", "restart", "kantel-host"); err != nil {

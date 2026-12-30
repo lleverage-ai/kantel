@@ -20,6 +20,7 @@ Every command of `kantel` as `kantel help <command>` shows it. [Command line](/t
 - **API keys and personal tokens:** [`key list`](#kantel-key-list), [`key create`](#kantel-key-create), [`key rotate`](#kantel-key-rotate), [`key revoke`](#kantel-key-revoke), [`token list`](#kantel-token-list), [`token create`](#kantel-token-create), [`token revoke`](#kantel-token-revoke)
 - **Accounts and organisations:** [`org list`](#kantel-org-list), [`org use`](#kantel-org-use), [`org show`](#kantel-org-show), [`org create`](#kantel-org-create), [`org join`](#kantel-org-join), [`org set`](#kantel-org-set), [`org usage`](#kantel-org-usage), [`org leave`](#kantel-org-leave), [`org delete`](#kantel-org-delete), [`member list`](#kantel-member-list), [`member role`](#kantel-member-role), [`member rm`](#kantel-member-rm), [`invite list`](#kantel-invite-list), [`invite create`](#kantel-invite-create), [`invite revoke`](#kantel-invite-revoke)
 - **Webhooks, events and telemetry:** [`webhook list`](#kantel-webhook-list), [`webhook create`](#kantel-webhook-create), [`webhook rm`](#kantel-webhook-rm), [`webhook test`](#kantel-webhook-test), [`events`](#kantel-events), [`telemetry get`](#kantel-telemetry-get), [`telemetry set`](#kantel-telemetry-set), [`telemetry rm`](#kantel-telemetry-rm)
+- **GitHub Actions runners (experimental):** [`runners list`](#kantel-runners-list), [`runners show`](#kantel-runners-show)
 - **Your own hosts (experimental):** [`hosts add`](#kantel-hosts-add), [`hosts list`](#kantel-hosts-list), [`hosts info`](#kantel-hosts-info), [`hosts drain`](#kantel-hosts-drain), [`hosts move`](#kantel-hosts-move), [`hosts rm`](#kantel-hosts-rm), [`pools list`](#kantel-pools-list), [`pools add`](#kantel-pools-add), [`pools rename`](#kantel-pools-rename), [`pools default`](#kantel-pools-default), [`pools sync`](#kantel-pools-sync), [`pools placement`](#kantel-pools-placement), [`pools vcpus`](#kantel-pools-vcpus), [`pools rm`](#kantel-pools-rm)
 - **Coding agents:** [`init`](#kantel-init), [`mcp`](#kantel-mcp), [`agents`](#kantel-agents), [`agent setup`](#kantel-agent-setup)
 - **Help:** [`help`](#kantel-help), [`version`](#kantel-version), [`completion`](#kantel-completion), [`update`](#kantel-update)
@@ -111,6 +112,8 @@ kantel new [flags]
 ```
 
 Also: `kantel create`, `kantel sandbox create`, `kantel sandbox new`.
+
+It makes an isolate unless you give --type microvm (or --from a microVM's snapshot). An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager. A microVM is a whole Linux machine, which starts in seconds. kantel upgrade turns the first into the second.
 
 --auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and run that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
 
@@ -214,7 +217,7 @@ kantel list --label team=web --json
 Show a sandbox.
 
 ```sh
-kantel info <id> [flags]
+kantel info <sandbox> [flags]
 ```
 
 Also: `kantel get`, `kantel sandbox get`, `kantel sandbox info`.
@@ -224,8 +227,10 @@ Also: `kantel get`, `kantel sandbox get`, `kantel sandbox info`.
 Boot a stopped sandbox fresh from its newest snapshot.
 
 ```sh
-kantel start <id> [flags]
+kantel start <sandbox> [flags]
 ```
+
+Also: `kantel sandbox start`.
 
 | Flag | What it does |
 | --- | --- |
@@ -237,7 +242,7 @@ kantel start <id> [flags]
 Stop a sandbox, keeping its disk; it then costs nothing to run.
 
 ```sh
-kantel stop <id> [flags]
+kantel stop <sandbox> [flags]
 ```
 
 Also: `kantel sandbox stop`.
@@ -260,7 +265,7 @@ kantel stop sbx_4kq9x2mt --pause
 Carry on a paused or stopped sandbox, with the same ID.
 
 ```sh
-kantel resume <id> [flags]
+kantel resume <sandbox> [flags]
 ```
 
 Also: `kantel sandbox resume`.
@@ -275,16 +280,20 @@ Also: `kantel sandbox resume`.
 Restart the machine of a sandbox that is stuck or in error.
 
 ```sh
-kantel recover <id> [flags]
+kantel recover <sandbox> [flags]
 ```
+
+Also: `kantel sandbox recover`.
 
 ### kantel upgrade
 
 Turn an isolate into a microVM, with the same ID, files and settings.
 
 ```sh
-kantel upgrade <id> [flags]
+kantel upgrade <sandbox> [flags]
 ```
+
+Also: `kantel sandbox upgrade`.
 
 Upgrade when a command says it needs a microVM, or before work an isolate can't do: git, npm or pip packages, a build, a server, Docker. The sandbox keeps its ID, name, labels, env, environments, grants and protected variables. Its /workspace files are in the microVM at /home/user/workspace, and /workspace links there, so its paths still work. A stopped isolate comes back as a running microVM. If the microVM can't be made, the isolate is left as it was. Commands sent meanwhile wait for it.
 
@@ -317,8 +326,10 @@ kantel upgrade sbx_4kq9x2mt --from monorepo-ci
 Move a sandbox to another host in its pool, and start it there.
 
 ```sh
-kantel move <id> [flags]
+kantel move <sandbox> [flags]
 ```
+
+Also: `kantel sandbox move`.
 
 Its disk and its sticky disks' copies (their uncommitted writes too) are copied to the new host, it starts there, and only then is it placed there and its copy on the old host deleted. It keeps its ID, name, settings and URLs, and never leaves its pool. If it can't be moved, it is left where it was.
 
@@ -351,7 +362,7 @@ kantel move sbx_4kq9x2mt --drop-memory
 Copy a sandbox into new ones.
 
 ```sh
-kantel fork <id> [flags]
+kantel fork <sandbox> [flags]
 ```
 
 Also: `kantel sandbox fork`.
@@ -373,7 +384,7 @@ kantel fork sbx_4kq9x2mt --count 3
 Delete a sandbox for good (needs --yes).
 
 ```sh
-kantel delete <id> [flags]
+kantel delete <sandbox> [flags]
 ```
 
 Also: `kantel rm`, `kantel sandbox delete`, `kantel sandbox rm`.
@@ -394,12 +405,12 @@ kantel delete sbx_4kq9x2mt --yes
 Move a sandbox's auto-stop to this many minutes from now, or change its idle stop.
 
 ```sh
-kantel extend <id> [minutes] [flags]
+kantel extend <sandbox> [minutes] [flags]
 ```
 
 Also: `kantel sandbox extend`.
 
-kantel extend &lt;id&gt; 120 moves its stop to two hours from now. kantel extend &lt;id&gt; --idle-stop 30 stops it once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.
+kantel extend &lt;sandbox&gt; 120 moves its stop to two hours from now. kantel extend &lt;sandbox&gt; --idle-stop 30 stops it once it goes 30 minutes unused, counting from now; --idle-stop never turns that off. Both may be given.
 
 | Flag | What it does |
 | --- | --- |
@@ -410,7 +421,7 @@ kantel extend &lt;id&gt; 120 moves its stop to two hours from now. kantel extend
 A sandbox's running time, CPU and cost over the last day, and its peak memory and CPU.
 
 ```sh
-kantel usage <id> [flags]
+kantel usage <sandbox> [flags]
 ```
 
 Also: `kantel sandbox usage`.
@@ -424,10 +435,10 @@ The peaks are its highest single readings since it was made, kept after the read
 Run a command in a sandbox, with its output and exit code.
 
 ```sh
-kantel exec <id> [command…] -- <command…> [flags]
+kantel exec <sandbox> [flags] -- <command…>
 ```
 
-One word is a shell command line: kantel exec &lt;id&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;id&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. A server or a long job: --detach, then kantel attach &lt;id&gt; &lt;command&gt;.
+One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out). Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. A server or a long job: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;.
 
 | Flag | What it does |
 | --- | --- |
@@ -438,7 +449,7 @@ One word is a shell command line: kantel exec &lt;id&gt; 'make &amp;&amp; make t
 | `--attach <command>` | Follow a detached command's output to its end |
 | `--status <command>` | Show a command: its state and output so far |
 | `--kill <command>` | Stop a detached command |
-| `--stdin` | Send this terminal's stdin to the command |
+| `--stdin` | Give the command our stdin, read to its end first |
 
 ```sh
 # Run a shell command line
@@ -459,7 +470,7 @@ kantel exec sbx_4kq9x2mt --timeout 0 -- make -j8
 Follow a detached command's output until it ends, and exit with its code.
 
 ```sh
-kantel attach <id> <command> [flags]
+kantel attach <sandbox> <command> [flags]
 ```
 
 Ctrl-C stops following; the command carries on. Its output from the start is printed first.
@@ -469,7 +480,7 @@ Ctrl-C stops following; the command carries on. Its output from the start is pri
 A sandbox's commands, newest first, running ones included.
 
 ```sh
-kantel ps <id> [flags]
+kantel ps <sandbox> [flags]
 ```
 
 | Flag | What it does |
@@ -481,7 +492,7 @@ kantel ps <id> [flags]
 Stop a running command, and everything it started.
 
 ```sh
-kantel kill <id> <command> [flags]
+kantel kill <sandbox> <command> [flags]
 ```
 
 ### kantel files ls
@@ -489,7 +500,7 @@ kantel kill <id> <command> [flags]
 List a directory in a sandbox.
 
 ```sh
-kantel files ls <id> [path] [flags]
+kantel files ls <sandbox> [path] [flags]
 ```
 
 | Flag | What it does |
@@ -501,7 +512,7 @@ kantel files ls <id> [path] [flags]
 Print a file from a sandbox.
 
 ```sh
-kantel files cat <id> <path> [flags]
+kantel files cat <sandbox> <path> [flags]
 ```
 
 ### kantel files put
@@ -509,7 +520,7 @@ kantel files cat <id> <path> [flags]
 Copy a local file (up to 1 MiB) into a sandbox.
 
 ```sh
-kantel files put <id> <local> <remote> [flags]
+kantel files put <sandbox> <local> <remote> [flags]
 ```
 
 A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode.
@@ -519,7 +530,7 @@ A local path of - reads stdin. A binary file is sent as base64; an executable ke
 Copy a file out of a sandbox.
 
 ```sh
-kantel files get <id> <remote> [local] [flags]
+kantel files get <sandbox> <remote> [local] [flags]
 ```
 
 The local path defaults to the file's name here; - writes it to stdout.
@@ -537,12 +548,12 @@ kantel files get sbx_4kq9x2mt /home/user/app/report.json
 Delete a file, or a directory and everything in it.
 
 ```sh
-kantel files rm <id> <path> [flags]
+kantel files rm <sandbox> <path> [flags]
 ```
 
 ### kantel scp
 
-Copy files to or from a sandbox: &lt;id&gt;:&lt;path&gt; names a path in it.
+Copy files to or from a sandbox: &lt;sandbox&gt;:&lt;path&gt; names a path in it.
 
 ```sh
 kantel scp <from> <to> [flags]
@@ -573,7 +584,7 @@ kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist
 Copy a local directory into a sandbox (in git, the files git would commit).
 
 ```sh
-kantel push <id> [dir] [flags]
+kantel push <sandbox> [dir] [flags]
 ```
 
 In a git repository it sends the files git tracks and the new ones .gitignore doesn't leave out, so node_modules, build output and .git stay here. Elsewhere it sends everything but .git. Into a microVM it goes as one gzipped tar that the microVM's tar extracts; into an isolate, file by file. Files already there are replaced; files you deleted here stay there. Executable bits are kept. It leaves out, at any depth, .ssh, .gnupg, .aws, .azure, .kube, .netrc, .pypirc and .docker/config.json, and, unless git tracks them, .claude, .codex, .cursor, .npmrc and .env files (not .env.example), naming each on stderr; --no-default-excludes sends them. Links to outside the directory stay here. It refuses your home directory, or a directory holding it or Kantel's config, without --allow-home, and a directory inside one it leaves out, such as ~/.ssh, without --no-default-excludes.
@@ -597,7 +608,7 @@ kantel push sbx_4kq9x2mt ./web --to /srv/web
 Bring a git checkout in a microVM to this working tree, sending only a patch (--git).
 
 ```sh
-kantel sync <id> [dir] [flags]
+kantel sync <sandbox> [dir] [flags]
 ```
 
 For a sandbox that already has a clone of this repository, such as one made from a snapshot with its dependencies installed: only the difference from the clone's base commit goes over, where kantel push sends every file. The base is --base, else the checkout's .kantel-base-sha, else the git.base label on the snapshot the sandbox was made from, else the checkout's HEAD; your repository must have it too. Here, in a copy of your index (yours isn't touched), it stages your tracked changes and the new files .gitignore doesn't leave out, and diffs that tree against the base, binary files and all. There, it runs git clean -fd, which keeps ignored files such as node_modules, and git reset --hard &lt;base&gt;, applies the patch with git apply --index and checks that git write-tree names the same tree on both sides. Anything else in the checkout (commits, changes, new files) is lost. A changed or new file push would leave out (credentials; untracked .claude, .codex, .cursor, .npmrc and .env files) stays at the base's version, named on stderr; --no-default-excludes sends it. It refuses a repository as push refuses a directory (in Kantel's config, in .ssh and the like, or your home without --allow-home), and never sends Kantel's config. The whole repository goes, whichever of its directories you name. Submodules' and Git LFS files' contents don't.
@@ -622,10 +633,10 @@ kantel sync sbx_4kq9x2mt --git
 Give a port in a sandbox an HTTPS URL, and print it.
 
 ```sh
-kantel host <id> <port> [flags]
+kantel host <sandbox> <port> [flags]
 ```
 
-The URL carries a token unless --public: anyone holding the whole URL can open it. Asking again for the same port gives the same URL. Start the server first, with kantel exec &lt;id&gt; --detach -- &lt;command&gt;. kantel port list shows a sandbox's ports, and kantel port hide &lt;id&gt; &lt;port&gt; stops one working.
+The URL carries a token unless --public: anyone holding the whole URL can open it. Asking again for the same port gives the same URL. Start the server first, with kantel exec &lt;sandbox&gt; --detach -- &lt;command&gt;. kantel port list shows a sandbox's ports, and kantel port hide &lt;sandbox&gt; &lt;port&gt; stops one working.
 
 | Flag | What it does |
 | --- | --- |
@@ -644,7 +655,7 @@ kantel host sbx_4kq9x2mt 8080 --public
 A sandbox's exposed ports.
 
 ```sh
-kantel port list <id> [flags]
+kantel port list <sandbox> [flags]
 ```
 
 ### kantel port hide
@@ -652,7 +663,7 @@ kantel port list <id> [flags]
 Stop a port's URL working.
 
 ```sh
-kantel port hide <id> <port> [flags]
+kantel port hide <sandbox> <port> [flags]
 ```
 
 ### kantel ssh
@@ -660,10 +671,10 @@ kantel port hide <id> <port> [flags]
 A shell in a sandbox: SSH into a microVM, a pseudo-shell in an isolate; or run one command.
 
 ```sh
-kantel ssh <id> [-- <command…>] [flags]
+kantel ssh <sandbox> [-- <command…>] [flags]
 ```
 
-Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --, a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh &lt;id&gt; -- uname -a. --print (or --json) prints the ssh command with its key and options, for scp, rsync or an ssh config entry. An isolate has no SSH: there it is a pseudo-shell over the commands API, each line one command, keeping the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade), or you're asked whether to upgrade, and then it switches to SSH on the microVM. Lines piped in run in order.
+Connects in this terminal, through the control plane's relay when the sandbox is on its own hosts. After --, a command runs there instead of a shell, and kantel exits with its exit code: kantel ssh &lt;sandbox&gt; -- uname -a. --print (or --json) prints the ssh command with its key and options, for scp, rsync or an ssh config entry. An isolate has no SSH: there it is a pseudo-shell over the commands API, each line one command, keeping the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade), or you're asked whether to upgrade, and then it switches to SSH on the microVM. Lines piped in run in order.
 
 | Flag | What it does |
 | --- | --- |
@@ -690,7 +701,7 @@ printf 'cd app\nnode test.js\n' | kantel ssh sbx_4kq9x2mt
 Open a microVM's desktop in your browser, and print its URL.
 
 ```sh
-kantel desktop <id> [flags]
+kantel desktop <sandbox> [flags]
 ```
 
 The URL carries a short-lived token: treat it as a secret.
@@ -706,7 +717,7 @@ The URL carries a short-lived token: treat it as a secret.
 Start a microVM's Chromium: open its live view, and print that URL and its CDP URL.
 
 ```sh
-kantel browser <id> [flags]
+kantel browser <sandbox> [flags]
 ```
 
 Drive it with Playwright: chromium.connectOverCDP(&lt;cdp URL&gt;). Both URLs carry short-lived tokens.
@@ -724,12 +735,12 @@ Drive it with Playwright: chromium.connectOverCDP(&lt;cdp URL&gt;). Both URLs ca
 Saved snapshots, or one sandbox's history.
 
 ```sh
-kantel snapshot list [sandboxId] [flags]
+kantel snapshot list [sandbox] [flags]
 ```
 
 | Flag | What it does |
 | --- | --- |
-| `--sandbox <id>` | Only this sandbox's snapshots |
+| `--sandbox <sandbox>` | Only this sandbox's snapshots |
 | `--saved` | Only saved snapshots |
 | `--cursor <cursor>` | The next page, from a list's More |
 
@@ -748,7 +759,7 @@ Give a snapshot's ID, or a saved snapshot's name.
 Add a snapshot of a sandbox's disk to its history now.
 
 ```sh
-kantel snapshot take <id> [flags]
+kantel snapshot take <sandbox> [flags]
 ```
 
 | Flag | What it does |
@@ -762,10 +773,10 @@ kantel snapshot take <id> [flags]
 Keep a sandbox's state under a name, to start new sandboxes from.
 
 ```sh
-kantel snapshot save <sandboxId> <name> [flags]
+kantel snapshot save <sandbox> <name> [flags]
 ```
 
---min-memory makes Kantel refuse a sandbox made from it with less memory, before it starts one that would run out part of the way through: kantel snapshot save &lt;id&gt; monorepo-checks --min-memory 16, then kantel new --from monorepo-checks --vcpus 8 --memory 16.
+--min-memory makes Kantel refuse a sandbox made from it with less memory, before it starts one that would run out part of the way through: kantel snapshot save &lt;sandbox&gt; monorepo-checks --min-memory 16, then kantel new --from monorepo-checks --vcpus 8 --memory 16.
 
 | Flag | What it does |
 | --- | --- |
@@ -1122,7 +1133,7 @@ Scopes: sandboxes:read, sandboxes:write, sandboxes:delete, exec, files, access, 
 | `--preset <agent\|ci\|read-only\|admin>` | A named set of scopes |
 | `--scope <scope>` | A scope; repeat for more |
 | `--expires-days <n>` | It stops working after this many days |
-| `--sandbox <id>` | Limit it to this sandbox (repeatable) |
+| `--sandbox <sandbox>` | Limit it to this sandbox (repeatable) |
 
 ```sh
 # A key for a coding agent: it makes and drives sandboxes, but can't delete them
@@ -1404,7 +1415,7 @@ kantel events [flags]
 
 | Flag | What it does |
 | --- | --- |
-| `--sandbox <id>` | Only this sandbox's |
+| `--sandbox <sandbox>` | Only this sandbox's |
 | `--type <type>` | Only this type of event |
 | `--cursor <cursor>` | The next page, from a list's More |
 
@@ -1435,6 +1446,34 @@ Stop sending OpenTelemetry.
 
 ```sh
 kantel telemetry rm [flags]
+```
+
+## GitHub Actions runners (experimental)
+
+### kantel runners list
+
+The GitHub organisations the account runs jobs for.
+
+```sh
+kantel runners list [flags]
+```
+
+### kantel runners show
+
+Its queue, its runners and why jobs wait.
+
+```sh
+kantel runners show [github] [flags]
+```
+
+Give a connection's ID or its GitHub organisation; with only one, neither. Problems are what GitHub says keeps jobs from getting runners. --json has the connection, the problems and its jobs, newest first.
+
+```sh
+# The only connection
+kantel runners show
+
+# One of several, by its organisation
+kantel runners show octo-org
 ```
 
 ## Your own hosts (experimental)

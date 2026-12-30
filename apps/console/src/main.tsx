@@ -24,6 +24,7 @@ import {
 	memoryChoice,
 	memoryTokens,
 	storageChoice,
+	storageKeys,
 	storageTokens,
 } from "./api/identity.ts";
 import {
@@ -134,7 +135,7 @@ const source =
 
 const identity = createConsoleIdentity({
 	...(hasStorage()
-		? { tokens: storageTokens(localStorage), choice: storageChoice(localStorage) }
+		? { tokens: storageTokens(localStorage), keys: storageKeys(localStorage), choice: storageChoice(localStorage) }
 		: { tokens: memoryTokens(), choice: memoryChoice() }),
 	// Back from GitHub or Google: the session to pick up, or why it failed.
 	...(source === "recorded" ? {} : { landing: browserLanding() }),

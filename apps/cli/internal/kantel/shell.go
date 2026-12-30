@@ -322,6 +322,7 @@ func isolateShell(c *cli.Context, client *api.Client, sandbox *api.Sandbox, remo
 		limit := int64(execDefaultSeconds)
 		started, err := client.RunCommand(c.Ctx, sandboxID, api.RunCommandBody{
 			Command: CommandLine(remote), TimeoutMs: api.Ptr(limit * 1000), Detached: api.Ptr(true),
+			WaitMs: api.Ptr(execHold.Milliseconds()),
 		})
 		if err != nil {
 			return err
@@ -422,6 +423,7 @@ func (s *shellSession) runLine(line string) shellRun {
 	limit := int64(shellLimitSeconds)
 	started, err := s.client.RunCommand(s.c.Ctx, s.sandbox.ID, api.RunCommandBody{
 		Command: shellScript(line, s.marker, s.state), TimeoutMs: api.Ptr(limit * 1000), Detached: api.Ptr(true),
+		WaitMs: api.Ptr(execHold.Milliseconds()),
 	})
 	if err != nil {
 		// Said, with how to resume a sandbox that stopped; the session goes on.

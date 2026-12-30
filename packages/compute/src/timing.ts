@@ -220,6 +220,7 @@ const STATIC_GATEWAY_ROUTES: ReadonlyMap<string, string> = new Map([
 	["/v1/audit/event", "/v1/audit/event"],
 	["/auth/otp/start", "/auth/otp/start"],
 	["/auth/otp/verify", "/auth/otp/verify"],
+	["/auth/session/cookie", "/auth/session/cookie"],
 	["/auth/session/end", "/auth/session/end"],
 	["/auth/oauth/session", "/auth/oauth/session"],
 ]);

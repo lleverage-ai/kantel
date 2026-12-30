@@ -15,7 +15,7 @@
  *   browser goes back to the console with `?signed_in=<provider>`; on any failure, with `?sign_in_error=<why>`.
  * - `POST /auth/oauth/session` (same origin, no body; the gateway's cross-site check refuses another page's) hands the
  *   console that session as `OtpVerifyResponse` and clears the cookie, or answers 401. The console keeps it as it does
- *   an email code's: a bearer in its localStorage. So no gateway reads a session from a cookie.
+ *   an email code's (`console-session.ts`).
  *
  * Nothing is kept on the server between start and callback, so it works across replicas and Worker isolates alike.
  * A provider is on only with its client ID and secret both set (`oauthClientsFromEnv`); `providers` names the ones

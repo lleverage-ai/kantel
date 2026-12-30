@@ -68,7 +68,9 @@ import {
 	type RoleBinding,
 	readHeader,
 	roleSatisfies,
+	SESSION_COOKIE_PATH,
 	SESSION_END_PATH,
+	type SessionCookieResponse,
 	SIGN_IN_METHODS,
 	type SignInMethod,
 	systemClock,
@@ -865,8 +867,13 @@ export interface IdentityClient {
 	startOtp(email: string, signal?: AbortSignal): Promise<void>;
 	/** Signs in with a code and starts a Kantel session. */
 	verifyOtp(email: string, code: string, signal?: AbortSignal): Promise<OtpVerifyResponse>;
-	/** Ends a Kantel session. */
-	endSession(token: string, signal?: AbortSignal): Promise<void>;
+	/** Ends the Kantel session the client's headers carry. */
+	endSession(signal?: AbortSignal): Promise<void>;
+	/**
+	 * Trades the Kantel session the client's bearer names for a cookie no script can read and the key that goes with it.
+	 * Only on the console's own origin. Rejects when the gateway has no such route.
+	 */
+	tradeSession(signal?: AbortSignal): Promise<SessionCookieResponse>;
 	/**
 	 * Picks up the session a sign-in with GitHub or Google left in its short-lived cookie (`POST OAUTH_SESSION_PATH`),
 	 * once. Rejects `unauthenticated` when there is none. Only on the console's own origin: the cookie is its.
@@ -956,10 +963,10 @@ export function createIdentityClient(options: IdentityClientOptions): IdentityCl
 	const getJson = async <T>(path: string, signal?: AbortSignal): Promise<T> =>
 		(await (await call(path, { method: "GET", signal })).json()) as T;
 
-	const post = (path: string, body: unknown, signal?: AbortSignal, headers: Record<string, string> = {}) =>
+	const post = (path: string, body: unknown, signal?: AbortSignal) =>
 		call(path, {
 			method: "POST",
-			headers: { "content-type": "application/json", ...headers },
+			headers: { "content-type": "application/json" },
 			body: JSON.stringify(body),
 			signal,
 		});
@@ -1018,8 +1025,16 @@ export function createIdentityClient(options: IdentityClientOptions): IdentityCl
 			return (await (await post(OTP_VERIFY_PATH, { email, code }, signal)).json()) as OtpVerifyResponse;
 		},
 
-		async endSession(token, signal) {
-			await post(SESSION_END_PATH, {}, signal, { authorization: `Bearer ${token}` });
+		async endSession(signal) {
+			await post(SESSION_END_PATH, {}, signal);
+		},
+
+		async tradeSession(signal) {
+			const traded = (await (await post(SESSION_COOKIE_PATH, {}, signal)).json()) as Partial<SessionCookieResponse>;
+			if (typeof traded.key !== "string" || typeof traded.expiresAt !== "number") {
+				throw new KantelError("unavailable", "Kantel gave no session key");
+			}
+			return { key: traded.key, expiresAt: traded.expiresAt };
 		},
 
 		async oauthSession(signal) {

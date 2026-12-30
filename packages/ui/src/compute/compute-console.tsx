@@ -39,11 +39,13 @@ import {
 	EGRESS_TABS,
 	type EgressTab,
 	type HostsSource,
+	managesAccount,
 	messageOf,
 	SANDBOX_VIEWS,
 	type SandboxKind,
 	type SandboxView,
 } from "./compute-model.ts";
+import { OutOfDate } from "./out-of-date.tsx";
 import {
 	type ChunkModules,
 	type ComputeChunkKey,
@@ -51,6 +53,7 @@ import {
 	computeChunks,
 	scheduleIdlePreload,
 } from "./page-chunks.ts";
+import type { GithubReturn } from "./runners.ts";
 import { SettingsFrame, type SettingsNavItem } from "./settings-nav.tsx";
 import type { FilesAt } from "./snapshot-files.tsx";
 import type { SnapshotsPage as SnapshotsPageComponent, SnapshotsView } from "./snapshots-page.tsx";
@@ -79,6 +82,7 @@ export type ComputePage =
 	| "hosts"
 	| "mounts"
 	| "disks"
+	| "runners"
 	| "install"
 	| "images"
 	| "device";
@@ -98,6 +102,7 @@ export const COMPUTE_PAGES: readonly ComputePage[] = [
 	"hosts",
 	"mounts",
 	"disks",
+	"runners",
 	"install",
 	"images",
 	"device",
@@ -293,6 +298,10 @@ export interface ComputeConsoleProps {
 	 * `hosting=hosted`): a screen's page opens in one, and a tab opened without its opener has none of this tab's session.
 	 */
 	readonly tabQuery?: string;
+	/** What GitHub sent the browser back to Runners with, once it had made an App there: the page connects it. */
+	readonly githubReturn?: GithubReturn;
+	/** `githubReturn` has been used, or couldn't be: the app forgets it. */
+	readonly onGithubReturnDone?: () => void;
 	/** An invite's code from its email's link: the console opens Join with it. */
 	readonly joinCode?: string;
 	/** The Join `joinCode` opened is done with, joined or closed: the app forgets the code. */
@@ -325,6 +334,7 @@ const SETTINGS_PAGES: ReadonlySet<ComputePage> = new Set([
 	"telemetry",
 	"mounts",
 	"disks",
+	"runners",
 	"billing",
 ]);
 
@@ -344,6 +354,8 @@ export function ComputeConsole({
 	signedInAs,
 	onThemeChoose,
 	tabQuery,
+	githubReturn,
+	onGithubReturnDone,
 	joinCode,
 	onJoinCodeDone,
 }: ComputeConsoleProps) {
@@ -443,6 +455,8 @@ export function ComputeConsole({
 	const mountsShown = source?.mounts !== undefined;
 	// Sticky disks, where the deployment has turned them on (experimental).
 	const disksShown = source?.stickyDisks !== undefined;
+	// GitHub runners, where the deployment offers them, for who may manage the account they'd run in.
+	const runnersShown = source?.runners !== undefined && account !== undefined && managesAccount(account);
 	// A page this person can't open goes to Sandboxes rather than showing nothing. Device sign-in has no sidebar item:
 	// a terminal running `kantel login` opens it.
 	// Install, the deployment's public URL, is a super-admin's, where the API can set it.
@@ -455,6 +469,7 @@ export function ComputeConsole({
 			(route.page === "billing" && !billingShown) ||
 			(route.page === "mounts" && !mountsShown) ||
 			(route.page === "disks" && !disksShown) ||
+			(route.page === "runners" && account !== undefined && !runnersShown) ||
 			(route.page === "device" && source.devices === undefined) ||
 			(route.page === "templates" && source.templates === undefined))
 			? "sandboxes"
@@ -593,6 +608,7 @@ export function ComputeConsole({
 		{ id: "telemetry", label: "OpenTelemetry" },
 		...(mountsShown ? [{ id: "mounts", label: "Mounts" }] : []),
 		...(disksShown ? [{ id: "disks", label: "Disks" }] : []),
+		...(runnersShown ? [{ id: "runners", label: "Runners" }] : []),
 		...(ownHostsShown ? [{ id: "hosts", label: "Hosts" }] : []),
 		...(billingShown ? [{ id: "billing", label: "Plan and billing" }] : []),
 	].map((item) => ({ ...item, href: computePath(item.id as ComputePage, base), selected: page === item.id }));
@@ -857,6 +873,7 @@ export function ComputeConsole({
 						{source.hosting === "hosted" ? "Hosted demo on sample data." : "Sample data."} Nothing here is real.
 					</p>
 				) : null}
+				{failed === undefined && chunkFailed === undefined ? <OutOfDate narrow={narrow} /> : null}
 				{failed !== undefined || chunkFailed !== undefined ? (
 					<div className={`flex min-h-full flex-col ${narrow ? "p-gutter-narrow" : "p-gutter"}`}>
 						<ConsoleUnavailable
@@ -925,6 +942,13 @@ export function ComputeConsole({
 									accounts.reload();
 								}}
 								tabQuery={tabQuery}
+								{...(githubReturn === undefined ? {} : { githubReturn })}
+								onGithubReturnDone={(accountId) => {
+									onGithubReturnDone?.();
+									// Begun in another account, which another tab had moved this one's choice off: back to it.
+									const begun = list?.find((each) => each.id === accountId);
+									if (begun !== undefined && begun.id !== account.id) switchTo(begun);
+								}}
 							/>
 						</SettingsFrameFor>
 					</div>
@@ -999,6 +1023,8 @@ function PageFor({
 	onLeft,
 	onOpenAccount,
 	tabQuery,
+	githubReturn,
+	onGithubReturnDone,
 }: {
 	page: ComputePage;
 	route: ComputeRoute;
@@ -1041,6 +1067,9 @@ function PageFor({
 	 */
 	onOpenAccount?: (accountId: string) => void;
 	tabQuery: string | undefined;
+	githubReturn?: GithubReturn;
+	/** Runners has connected it, in this account, or couldn't. */
+	onGithubReturnDone?: (accountId?: string) => void;
 }): ReactNode {
 	const timing = now === undefined ? {} : { now };
 	const screenQuery = screenSearch(search, tabQuery);
@@ -1278,6 +1307,22 @@ function PageFor({
 			const { StickyDisksPage } = chunkModule as ChunkModules["disks"];
 			return (
 				<StickyDisksPage key={account.id} source={source.stickyDisks} account={account} narrow={narrow} {...timing} />
+			);
+		}
+		case "runners": {
+			if (source.runners === undefined) return null;
+			const { RunnersPage } = chunkModule as ChunkModules["runners"];
+			return (
+				<RunnersPage
+					source={source.runners}
+					account={account}
+					sandboxHref={(id) => sandboxPath(base, id)}
+					templatesHref={computePath("templates", base)}
+					narrow={narrow}
+					{...(githubReturn === undefined ? {} : { back: githubReturn })}
+					{...(onGithubReturnDone === undefined ? {} : { onBackDone: onGithubReturnDone })}
+					{...timing}
+				/>
 			);
 		}
 		case "hosts": {

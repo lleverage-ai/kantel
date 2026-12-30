@@ -446,6 +446,21 @@ func (q *ListGithubRunnersQuery) values() url.Values {
 	return v
 }
 
+// ListHostUsageQuery is ListHostUsage's query.
+type ListHostUsageQuery struct {
+	// Each host to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100.
+	Since map[string]int64
+}
+
+func (q *ListHostUsageQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "since", q.Since)
+	return v
+}
+
 // ListSandboxProcessesQuery is ListSandboxProcesses's query.
 type ListSandboxProcessesQuery struct {
 	// How many to list: default 10, at most 50.
@@ -461,6 +476,21 @@ func (q *ListSandboxProcessesQuery) values() url.Values {
 	return v
 }
 
+// ListSandboxUsageQuery is ListSandboxUsage's query.
+type ListSandboxUsageQuery struct {
+	// Each sandbox to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100.
+	Since map[string]int64
+}
+
+func (q *ListSandboxUsageQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "since", q.Since)
+	return v
+}
+
 // ListSandboxesQuery is ListSandboxes's query.
 type ListSandboxesQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
@@ -473,6 +503,8 @@ type ListSandboxesQuery struct {
 	Label map[string]string
 	// Only those on this host, a host's ID or name: one of the account's own hosts, or for a super-admin any host.
 	Host *string
+	// Only those with exactly this name: names needn't be unique.
+	Name *string
 	// Only the caller's own: the ones they made, in the console or with any of their API keys.
 	Mine *bool
 	// At most this many; default 50.
@@ -491,6 +523,7 @@ func (q *ListSandboxesQuery) values() url.Values {
 	setQuery(v, "all", q.All)
 	setQuery(v, "label", q.Label)
 	setQuery(v, "host", q.Host)
+	setQuery(v, "name", q.Name)
 	setQuery(v, "mine", q.Mine)
 	setQuery(v, "limit", q.Limit)
 	setQuery(v, "cursor", q.Cursor)
@@ -1310,6 +1343,24 @@ func (c *Client) CreateGithubRunners(ctx context.Context, body CreateGithubRunne
 	return &out, nil
 }
 
+// StartGithubApp POST /github-runners/app: Start making a GitHub App for runners. Answers the form that makes the App on GitHub, with its webhook, permissions and events filled in (GitHub's App manifest flow). GitHub then sends the browser to the console's Runners page with a `code` and the `state`, for `finishGithubApp` within the hour. Nothing is kept until then. `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`.
+func (c *Client) StartGithubApp(ctx context.Context, body StartGithubAppBody, opts ...CallOption) (*GithubAppForm, error) {
+	var out GithubAppForm
+	if err := c.Do(ctx, Call{Method: "POST", Path: "/github-runners/app", Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FinishGithubApp POST /github-runners/app/finish: Connect the GitHub App just made. Trades GitHub's `code` for the App's private key and webhook secret, which go from GitHub to Kantel, are kept sealed and are never answered. Only for the person who started it. The App still has to be installed (`checkGithubRunners` says where). `not_supported` while GitHub runners are off (`KANTEL_GITHUB_RUNNERS=experimental`). A key needs `account:admin`.
+func (c *Client) FinishGithubApp(ctx context.Context, body FinishGithubAppBody, opts ...CallOption) (*GithubRunners, error) {
+	var out GithubRunners
+	if err := c.Do(ctx, Call{Method: "POST", Path: "/github-runners/app/finish", Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DeleteGithubRunners DELETE /github-runners/{githubRunnersId}: Disconnect a GitHub App. Deletes its runners' sandboxes, whatever they are running, and revokes its API key. Jobs still queued on GitHub wait there for another runner. A key needs `account:admin`.
 func (c *Client) DeleteGithubRunners(ctx context.Context, githubRunnersID string, opts ...CallOption) error {
 	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/github-runners/%s", url.PathEscape(githubRunnersID)), Query: nil}, opts...)
@@ -1333,10 +1384,42 @@ func (c *Client) UpdateGithubRunners(ctx context.Context, githubRunnersID string
 	return &out, nil
 }
 
+// CheckGithubRunners GET /github-runners/{githubRunnersId}/check: Check a GitHub runner integration with GitHub. Asks GitHub whether the App is installed, sends its webhooks here, may register runners and had its last webhook taken. A key needs `account:admin`.
+func (c *Client) CheckGithubRunners(ctx context.Context, githubRunnersID string, opts ...CallOption) (*GithubRunnersCheck, error) {
+	var out GithubRunnersCheck
+	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/github-runners/%s/check", url.PathEscape(githubRunnersID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListGithubRunnerJobs GET /github-runners/{githubRunnersId}/jobs: List a GitHub runner integration's jobs. The jobs it knows of (those its webhook told it of, and those it found queued on GitHub when it compared queues), newest first, and why any still waits. A key needs `account:admin`.
 func (c *Client) ListGithubRunnerJobs(ctx context.Context, githubRunnersID string, opts ...CallOption) (*GithubRunnerJobList, error) {
 	var out GithubRunnerJobList
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/github-runners/%s/jobs", url.PathEscape(githubRunnersID)), Query: nil, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteGithubRunnerKind DELETE /github-runners/{githubRunnersId}/kinds/{label}: Remove one runner kind. Its runners finish the jobs they have; its queued jobs get none. A key needs `account:admin`.
+func (c *Client) DeleteGithubRunnerKind(ctx context.Context, githubRunnersID string, label string, opts ...CallOption) error {
+	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/github-runners/%s/kinds/%s", url.PathEscape(githubRunnersID), url.PathEscape(label)), Query: nil}, opts...)
+}
+
+// PutGithubRunnerKind PUT /github-runners/{githubRunnersId}/kinds/{label}: Add or change one runner kind. Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already made finish as they were made. A key needs `account:admin`.
+func (c *Client) PutGithubRunnerKind(ctx context.Context, githubRunnersID string, label string, body PutGithubRunnerKindBody, opts ...CallOption) (*GithubRunners, error) {
+	var out GithubRunners
+	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/github-runners/%s/kinds/%s", url.PathEscape(githubRunnersID), url.PathEscape(label)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListHostUsage GET /host-usage: Get several hosts' usage. `getAccountHostUsage` for each host named, in one call; for a super-admin (scope `hosts:admin`), any host. One the caller may not see is left out. A key needs `account:read`.
+func (c *Client) ListHostUsage(ctx context.Context, query *ListHostUsageQuery, opts ...CallOption) (*HostUsageList, error) {
+	var out HostUsageList
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/host-usage", Query: query.values(), Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1513,6 +1596,15 @@ func (c *Client) PutProxySettings(ctx context.Context, body PutProxySettingsBody
 func (c *Client) GetSandboxShapes(ctx context.Context, query *GetSandboxShapesQuery, opts ...CallOption) (*SandboxShapes, error) {
 	var out SandboxShapes
 	if err := c.Do(ctx, Call{Method: "GET", Path: "/sandbox-shapes", Query: query.values(), Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListSandboxUsage GET /sandbox-usage: Get several sandboxes' readings. The `series` of `getSandboxUsage` for each sandbox named, in one call: for live graphs of a list. One the caller may not see, or that is gone, is left out. A key needs `sandboxes:read`.
+func (c *Client) ListSandboxUsage(ctx context.Context, query *ListSandboxUsageQuery, opts ...CallOption) (*SandboxReadingsList, error) {
+	var out SandboxReadingsList
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/sandbox-usage", Query: query.values(), Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil
