@@ -3,6 +3,7 @@ import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type InviteMail, inviteForSomeoneElse, inviteLink } from "../src/accounts.ts";
 import { type PersonIdentity, personalAccountIdOf } from "../src/auth.ts";
 import {
 	type BackendCapabilities,
@@ -21,7 +22,7 @@ import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
 import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
-import { type InviteMail, inviteForSomeoneElse, inviteLink, NEVER_MADE, PLACEHOLDER_RATES } from "../src/service.ts";
+import { NEVER_MADE, PLACEHOLDER_RATES } from "../src/service.ts";
 import { checkShape, microvmShapes, shapeFor } from "../src/shapes.ts";
 import {
 	attributeSnapshotBytes,
