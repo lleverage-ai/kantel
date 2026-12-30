@@ -7,6 +7,7 @@
  */
 import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
+import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
 import type { HostCapacity, HostFacts, SandboxTier } from "./protocol.ts";
 import { hostReleasesSchema } from "./releases.ts";
 
@@ -488,68 +489,17 @@ export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 	];
 }
 
-function pgErrorCode(error: unknown, codes: readonly string[]): boolean {
-	if (typeof error !== "object" || error === null) return false;
-	const { code, cause } = error as { code?: unknown; cause?: unknown };
-	return (
-		(typeof code === "string" && codes.includes(code)) ||
-		(cause !== undefined && cause !== error && pgErrorCode(cause, codes))
-	);
-}
-
 /**
- * Creates the registry's tables and indexes if they are missing. On Postgres tables are created in one advisory-locked
- * batch, then any missing indexes are built `CONCURRENTLY` outside a transaction so an existing `compute_placements`
- * table is never write-locked (falling back to non-concurrent DDL if already inside a transaction block).
+ * Creates the registry's tables and indexes if they are missing. On Postgres the tables are made in one batch under a
+ * lock, then the indexes without locking out writes, one gateway at a time (`migratePostgresIndexes`, which says what it
+ * asks of `driver`).
  */
 export async function migrateHosts(driver: SqlDriver): Promise<void> {
-	const statements = hostsSchema(driver.dialect).map((text) => ({ sql: text }));
-	if (driver.dialect !== "postgres") {
-		await driver.batch(statements);
-		return;
-	}
-	const indexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
-	const base = statements.filter(({ sql }) => indexOf(sql) === undefined);
-	await driver.batch([{ sql: "SELECT pg_advisory_xact_lock(7316102024)" }, ...base]);
-	const existing = new Map<string, boolean>(
-		(
-			await driver.query<{ name: string; valid: boolean }>(
-				`SELECT c.relname AS name, i.indisvalid AS valid
-				FROM pg_index i
-				JOIN pg_class c ON c.oid = i.indexrelid
-				JOIN pg_class t ON t.oid = i.indrelid
-				JOIN pg_namespace n ON n.oid = c.relnamespace
-				WHERE t.relname IN ('compute_placements', 'compute_hosts', 'compute_host_join_tokens')
-					AND n.nspname = current_schema()`,
-			)
-		).map(({ name, valid }) => [name, valid === true]),
-	);
-	const runConcurrent = async (concurrentSql: string, fallbackSql: string) => {
-		try {
-			await driver.query(concurrentSql);
-		} catch (error) {
-			if (pgErrorCode(error, ["25001"])) {
-				await driver.query(fallbackSql);
-				return;
-			}
-			if (pgErrorCode(error, ["42P07", "23505"])) return;
-			throw error;
-		}
-	};
-	for (const statement of statements) {
-		const name = indexOf(statement.sql);
-		if (name === undefined) continue;
-		const valid = existing.get(name);
-		if (valid === true) continue;
-		if (valid === false) {
-			await runConcurrent(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`, `DROP INDEX IF EXISTS ${name}`);
-		}
-		const concurrentSql = statement.sql.replace(
-			/^CREATE (UNIQUE )?INDEX IF NOT EXISTS /,
-			(_, unique: string | undefined) => `CREATE ${unique ?? ""}INDEX CONCURRENTLY IF NOT EXISTS `,
-		);
-		await runConcurrent(concurrentSql, statement.sql);
-	}
+	const statements = hostsSchema(driver.dialect);
+	if (driver.dialect !== "postgres") return driver.batch(statements.map((sql) => ({ sql })));
+	const tables = statements.filter((sql) => !isIndexStatement(sql));
+	await driver.batch([{ sql: "SELECT pg_advisory_xact_lock(7316102024)" }, ...tables.map((sql) => ({ sql }))]);
+	await migratePostgresIndexes(driver, ["compute_placements"], statements.filter(isIndexStatement));
 }
 
 const parse = <T>(row: Record<string, unknown>): T => JSON.parse(String(row.data)) as T;
