@@ -1075,6 +1075,7 @@ function HostPhoneRow({
 						{source.usage !== undefined && live.status !== "off" ? (
 							<Sparkline
 								{...lineOf(seriesOf(live), (point) => point.cpu, ROW_SPAN_MS)}
+								tone="cpu"
 								loading={live.status === "loading"}
 								label={`${host.name}'s CPU over the last 2 minutes`}
 							/>

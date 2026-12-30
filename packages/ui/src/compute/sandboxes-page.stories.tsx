@@ -32,6 +32,7 @@ function Scenario({
 	ticked,
 	like,
 	from,
+	savedRead = "ready",
 	change,
 }: {
 	/** The sandboxes ticked at first, by ID. */
@@ -40,6 +41,8 @@ function Scenario({
 	like?: string;
 	/** The saved snapshot New sandbox starts from, by ID. */
 	from?: string;
+	/** The saved snapshots' read: `loading` never answers, `fails-once` answers when it's tried again. */
+	savedRead?: "ready" | "loading" | "fails-once";
 	/** Changes the sample's list as it is read: more rows, longer names, another failure. */
 	change?: (sandboxes: readonly Sandbox[]) => readonly Sandbox[];
 	/** The pool New sandbox starts with picked, by ID. */
@@ -62,6 +65,7 @@ function Scenario({
 	shapes?: SandboxShapes;
 }) {
 	const [source] = useState(() => createComputeFixtures({ hosting, ...options }));
+	const { templates } = source;
 	const [sandboxes] = useState(() => {
 		const listed =
 			change === undefined
@@ -75,10 +79,21 @@ function Scenario({
 		const hang = () => new Promise<never>(() => {});
 		return usage === "none" ? rest : { ...rest, usageSeries: hang, usageHistory: hang, processes: hang };
 	});
+	const [snapshots] = useState(() => {
+		let reads = 0;
+		return {
+			...source.snapshots,
+			saved: (id: string) => {
+				if (savedRead === "loading") return new Promise<never>(() => {});
+				if (savedRead === "fails-once" && reads++ === 0) return Promise.reject(new Error("Kantel isn't answering"));
+				return source.snapshots.saved(id);
+			},
+		};
+	});
 	return (
 		<SandboxesPage
 			source={sandboxes}
-			snapshots={source.snapshots}
+			snapshots={snapshots}
 			account={personal ? PERSONAL : LLEVERAGE}
 			viewerId={VIEWER.id}
 			hosting={hosting}
@@ -92,6 +107,7 @@ function Scenario({
 			{...(ticked === undefined ? {} : { initialTicked: ticked })}
 			{...(like === undefined ? {} : { like })}
 			{...(from === undefined ? {} : { from })}
+			{...(templates === undefined ? {} : { templates: (id: string) => templates.list(id) })}
 			{...(noHosts ? { addHostHref: "#add-host" } : {})}
 		/>
 	);
@@ -253,7 +269,17 @@ export const Create: Story = () => <Scenario creating />;
 export const CreateLike: Story = () => <Scenario like="sbx_7f3k2m9qa1" />;
 
 /** A saved snapshot's Start: New sandbox with it picked, in the type it was saved from. */
-export const CreateFromSnapshot: Story = () => <Scenario creating from="snap_python_tools" />;
+export const CreateFromSnapshot: Story = () => <Scenario creating from="ssn_py_tools" />;
+
+/** The same while the snapshot is being read: what may be made from it isn't known, so Create waits. */
+export const CreateFromSnapshotLoading: Story = () => (
+	<Scenario creating from="ssn_dev_stack_warm" savedRead="loading" />
+);
+
+/** The same when the snapshot can't be read: Create waits, and Try again reads it. */
+export const CreateFromSnapshotFailed: Story = () => (
+	<Scenario creating from="ssn_dev_stack_warm" savedRead="fails-once" />
+);
 
 /** New sandbox in an account with one pool: no Pool picker, and the sandbox goes in it. */
 export const CreateOnePool: Story = () => <Scenario creating options={{ pools: "one" }} />;
@@ -299,6 +325,29 @@ export const CreateNoDisk: Story = () => <Scenario creating shapes={{ ...DEFAULT
 /** New sandbox where the hosts make only their named sizes: a Size list, each size with its own disk. */
 export const CreatePresetsOnly: Story = () => (
 	<Scenario creating shapes={{ ...DEFAULT_SANDBOX_SHAPES, microvm: { ...noDisk, custom: false } }} />
+);
+
+/**
+ * New like this on a sandbox made from a template with a size of its own (api-server's, for the sample): the new one has
+ * the template and that size, not the template's.
+ */
+export const CreateLikeSizedTemplate: Story = () => (
+	<Scenario
+		like="sbx_7f3k2m9qa1"
+		options={{ templates: true }}
+		change={(sandboxes) =>
+			sandboxes.map((box) =>
+				box.id === "sbx_7f3k2m9qa1"
+					? { ...box, template: { id: "tpl_ci", name: "ci-tools", version: 1, start: "snapshot" } }
+					: box,
+			)
+		}
+	/>
+);
+
+/** New like this where the hosts make only their named sizes: the size is copied, and its disk is left to the host. */
+export const CreateLikePresetsOnly: Story = () => (
+	<Scenario like="sbx_7f3k2m9qa1" shapes={{ ...DEFAULT_SANDBOX_SHAPES, microvm: { ...noDisk, custom: false } }} />
 );
 
 /** New sandbox on a phone. */
