@@ -11,12 +11,12 @@ const row =
 
 /**
  * A tab: a link the height of a control, its words muted until it is the view shown, which is in full-strength text
- * with a bar under it over the row's hairline.
+ * with a bar under it over the row's hairline. Its weight never changes, so choosing one moves nothing.
  */
 const tab =
-	"kt-page-tab kt-focusable relative flex h-control-lg flex-none items-center gap-1.5 border-b-2 text-sm whitespace-nowrap no-underline focus-visible:-outline-offset-(--kt-ring)!";
+	"kt-page-tab kt-focusable relative flex h-control-lg flex-none items-center gap-1.5 border-b-2 text-sm font-medium whitespace-nowrap no-underline focus-visible:-outline-offset-(--kt-ring)!";
 const tabState = {
-	selected: "border-fg font-medium text-fg",
+	selected: "border-fg text-fg",
 	idle: "border-transparent text-muted hover:text-fg",
 };
 

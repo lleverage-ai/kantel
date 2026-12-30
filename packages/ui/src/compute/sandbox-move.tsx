@@ -42,7 +42,7 @@ export function moveProgressText(phase: string, hostName: string | undefined): s
 
 const row =
 	"flex min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2 last:border-b-0";
-const radio = "kt-focusable m-0 size-3.5 flex-none cursor-pointer accent-accent";
+const radio = "kt-focusable m-0 size-3.5 flex-none cursor-pointer accent-fg";
 
 /** One host to choose: its name, cut short with the whole in its tooltip, and what moving there does. */
 function TargetRow({

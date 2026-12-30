@@ -273,7 +273,7 @@
 	.m-dot {
 		width: var(--kt-dot);
 		height: var(--kt-dot);
-		border-radius: var(--kt-radius-full);
+		border-radius: var(--kt-radius-mark);
 		background: currentColor;
 		flex: none;
 	}

@@ -3,15 +3,15 @@ import { type ReactNode, useId } from "react";
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md).
 
 /**
- * The track: a pill two thumbs long, the accent colour when on. Busy keeps it focusable (aria-disabled, not disabled,
+ * The track: two square thumbs long, an edge when off and filled in the text's colour when on. Busy keeps it focusable (aria-disabled, not disabled,
  * so focus isn't lost while a change saves). On a coarse pointer an invisible ring makes it a touch target.
  */
 const track =
-	"kt-switch kt-focusable group/switch relative inline-flex h-4 w-7 flex-none cursor-pointer items-center rounded-full border border-border-strong bg-active p-0 transition-colors aria-checked:border-transparent aria-checked:bg-accent disabled:cursor-default disabled:opacity-50 aria-busy:cursor-progress pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']";
+	"kt-switch kt-focusable group/switch relative inline-flex h-4 w-7 flex-none cursor-pointer items-center rounded-mark border border-border-strong bg-raised p-0 transition-colors aria-checked:border-fg aria-checked:bg-fg disabled:cursor-default disabled:opacity-50 aria-busy:cursor-progress pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']";
 
 /** The thumb slides across when on, and breathes while a change saves: transform and opacity only. */
 const thumb =
-	"kt-switch-thumb pointer-events-none block size-3 translate-x-0.5 rounded-full bg-muted transition-transform group-aria-checked/switch:translate-x-3 group-aria-checked/switch:bg-accent-fg group-aria-busy/switch:animate-[kt-pulse_var(--kt-duration-pulse)_var(--kt-ease-breathe)_infinite]";
+	"kt-switch-thumb pointer-events-none block size-2.5 translate-x-0.5 rounded-mark bg-border-strong transition-transform group-aria-checked/switch:translate-x-3.5 group-aria-checked/switch:bg-canvas group-aria-busy/switch:animate-[kt-pulse_var(--kt-duration-pulse)_var(--kt-ease-breathe)_infinite]";
 
 export interface SwitchProps {
 	/** What it turns on and off, in a few words: "Enable slack_search". */

@@ -108,6 +108,7 @@
 	--color-primary-fg: var(--kt-primary-fg);
 
 	--color-destructive: var(--kt-destructive);
+	--color-destructive-hover: var(--kt-destructive-hover);
 	--color-warning: var(--kt-warning);
 	--color-success: var(--kt-success);
 	--color-success-hover: var(--kt-success-hover);
@@ -143,12 +144,11 @@
 	--color-drop-fill: var(--kt-drop-fill);
 	--color-drop-line: var(--kt-drop-line);
 
-	/* Type: `font-sans`, `font-display`, `font-mono` (tokens.css); `text-xs` to `text-lg`,
-	   `text-code`, `text-title` and the document sizes; `font-regular`, `font-medium`, `font-strong`; `leading-tight`,
-	   `leading-normal`, `leading-prose`. A size sets only the font-size: line height is its own utility, as in the CSS
-	   it replaces. */
+	/* Type: `font-sans`, `font-mono` (tokens.css); `text-xs` to `text-lg`, `text-code`, `text-title` and the document
+	   sizes; `font-regular`, `font-medium`, `font-strong`; `leading-tight`, `leading-normal`, `leading-prose`. A size sets
+	   only the font-size, and from 20px up its letter spacing: line height is its own utility, as in the CSS it
+	   replaces. The small mono capitals are `label-caps`, below. */
 	--font-sans: var(--kt-font-sans);
-	--font-display: var(--kt-font-display);
 	--font-mono: var(--kt-font-mono);
 	/* Preflight's fonts for the page and for code, kbd, samp and pre, which it sets on the elements themselves. */
 	--default-font-family: var(--kt-font-sans);
@@ -159,10 +159,13 @@
 	--text-md: var(--kt-text-md);
 	--text-lg: var(--kt-text-lg);
 	--text-xl: var(--kt-text-xl);
+	--text-xl--letter-spacing: var(--kt-tracking-heading);
 	--text-heading: var(--kt-text-heading);
+	--text-heading--letter-spacing: var(--kt-tracking-heading);
 	--text-code: var(--kt-text-code);
 	--text-display: var(--kt-text-display);
 	--text-title: var(--kt-text-title);
+	--text-title--letter-spacing: var(--kt-tracking-heading);
 	--text-doc: var(--kt-doc-text);
 	--text-doc-h1: var(--kt-doc-h1);
 	--text-doc-h2: var(--kt-doc-h2);
@@ -176,13 +179,14 @@
 	--leading-normal: var(--kt-leading);
 	--leading-prose: var(--kt-leading-prose);
 
-	/* Radius: `rounded-panel` (14px), `rounded-control` (10px), `rounded-sm`, `rounded-xs`, `rounded-bubble`,
-	   `rounded-dialog`, `rounded-full`. */
+	/* Radius, all square but the last: `rounded-panel`, `rounded-control`, `rounded-sm`, `rounded-xs`, `rounded-mark` (dots,
+	   bars, switches), `rounded-bubble`, `rounded-dialog`; `rounded-full` for people, radio buttons and spinners. */
 	--radius-panel: var(--kt-radius);
 	--radius-dialog: var(--kt-radius-dialog);
 	--radius-control: var(--kt-radius-control);
 	--radius-sm: var(--kt-radius-sm);
 	--radius-xs: var(--kt-radius-xs);
+	--radius-mark: var(--kt-radius-mark);
 	--radius-bubble: var(--kt-radius-bubble);
 	--radius-full: var(--kt-radius-full);
 
@@ -223,4 +227,16 @@
 	--ease-breathe: var(--kt-ease-breathe);
 	--default-transition-duration: var(--kt-duration);
 	--default-transition-timing-function: var(--kt-ease);
+}
+
+/* The small mono capitals over a table's column, a menu, or a group of links or facts: the one place the library sets
+   capitals or opens up letters (the copy lint refuses both anywhere else). The words stay in sentence case in the
+   source, so a screen reader, a copied cell and a phone card's label read them as written. Not for a value, an ID or
+   anything whose case means something: capitals would misquote it. */
+@utility label-caps {
+	font-family: var(--kt-font-mono);
+	font-size: var(--kt-text-label);
+	font-weight: var(--kt-weight-regular);
+	letter-spacing: var(--kt-tracking-label);
+	text-transform: uppercase;
 }

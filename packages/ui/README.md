@@ -3,8 +3,8 @@
 Kantel's component library. Every Kantel screen (the compute console's sandboxes, snapshots, keys, hosts and the
 rest, and sign-in) is built from these components and tokens, so the platform looks and behaves as one thing.
 
-It follows T3 Code's interface closely, in look and in flow: dark neutral surfaces, compact type, quiet tool rows,
-a stateful composer, status colours from T3's sidebar. See [docs/principles.md](docs/principles.md) for the
+Its look follows the Lleverage design system: white or Midnight, square corners, hairlines instead of shadows, small
+mono capitals over tables and groups. Its layout, density and flow are after T3 Code's. See [docs/principles.md](docs/principles.md) for the
 direction and what was borrowed from where.
 
 ## Use it
@@ -42,7 +42,8 @@ with the library's rules from a test (see `apps/console/src/ui/tokens.test.ts`),
    duration. `pnpm --filter @kantel/ui test` fails on a raw value.
 3. Space follows [docs/spacing.md](docs/spacing.md): one 4px scale (`--kt-step-*`, numbered as Tailwind's), within
    a block 2, between blocks 6, between turns 8.
-4. Copy is plain sentence case. No uppercase tracked labels, no middle-dot meta strings, no arrows on buttons.
+4. Copy is plain sentence case, with no middle-dot meta strings and no arrows on buttons. Capitals come only from
+   `label-caps`, on a table's column headings and the label over a menu, list or group.
 5. Every component has a story for each state it can be in: loading, empty, streaming, error, long content and
    mobile (420px), where they apply.
 6. A component that costs render time, bytes or a timer has to say what it does for the person in its docs.

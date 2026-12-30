@@ -12,8 +12,8 @@ import { devGateway } from "./scripts/dev-gateway.ts";
 // The default theme's font files (@kantel/ui's src/tokens/fonts.css), which the dev server serves from their packages,
 // outside this app. A build copies them into its assets.
 const fromUi = createRequire(new URL("../../packages/ui/package.json", import.meta.url));
-const fonts = ["@fontsource-variable/public-sans", "@fontsource/abhaya-libre", "@fontsource-variable/roboto-mono"].map(
-	(name) => dirname(fromUi.resolve(`${name}/package.json`)),
+const fonts = ["@fontsource-variable/public-sans", "@fontsource/fragment-mono"].map((name) =>
+	dirname(fromUi.resolve(`${name}/package.json`)),
 );
 
 /**

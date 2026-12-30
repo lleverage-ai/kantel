@@ -203,7 +203,7 @@ function KeysSkeleton() {
 }
 
 /** The table: no frame round it, a hairline under the head and under every row. */
-const head = "h-control-md border-b border-border px-2 py-0 text-sm font-medium whitespace-nowrap text-muted";
+const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
 
 /** The live keys, then the revoked ones folded under a toggle. */
@@ -241,7 +241,7 @@ function KeyList({
 		// One card, as on a wide screen: the live keys, then the revoked ones' fold as the card's last row, and the revoked
 		// keys under it when it's open.
 		return (
-			<ul className="kt-key-rows m-0 flex list-none flex-col rounded-panel border border-border bg-raised p-0">
+			<ul className="kt-card-marks kt-key-rows m-0 flex list-none flex-col rounded-panel border border-border bg-raised p-0">
 				{live.map((key) => (
 					<KeyPhoneRow key={key.id} apiKey={key} now={now} onRevoke={onRevoke} />
 				))}

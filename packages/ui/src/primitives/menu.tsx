@@ -49,10 +49,10 @@ const labelClass = "kt-menu-item-label min-w-0 flex-1 overflow-hidden text-ellip
 const endClass = "ml-auto flex-none pl-3 text-sm text-faint";
 
 /** The chosen option's tick, in an icon-wide slot at the row's end. */
-const checkClass = `kt-menu-item-check ml-auto w-icon-md justify-center text-accent-text ${onLabelLine}`;
+const checkClass = `kt-menu-item-check ml-auto w-icon-md justify-center text-fg ${onLabelLine}`;
 
 /** A line between groups. */
-const separatorClass = "kt-menu-separator mx-2 my-1 h-(--kt-hairline) border-0 bg-border-strong";
+const separatorClass = "kt-menu-separator mx-2 my-1 h-(--kt-hairline) border-0 bg-border";
 
 /** One of a `choices` entry's options. */
 export type MenuChoice = { readonly value: string; readonly label: string };

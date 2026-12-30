@@ -5,7 +5,7 @@ import { CloseIcon } from "./lucide.tsx";
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md).
 
 /**
- * A modal dialog: the browser's top layer, a dimmed page behind (its ::backdrop), a raised card no wider than a short
+ * A modal dialog: the browser's top layer, the page faded behind it (its ::backdrop), a card in a firm line no wider than a short
  * sentence needs.
  *
  * The top layer draws it above the page, but it still inherits text styles from wherever it sits in the DOM, often a

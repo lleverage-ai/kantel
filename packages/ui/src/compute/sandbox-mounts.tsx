@@ -43,7 +43,7 @@ export function SandboxMounts({ mounts }: { mounts: readonly SandboxMount[] }) {
 		<section id="mounts" className="flex min-w-0 scroll-mt-4 flex-col gap-3" aria-labelledby="sandbox-mounts">
 			<SectionHeading id="sandbox-mounts" title="Mounts" />
 			<p className="m-0 text-sm text-muted">Read-only: the sandbox can read these files but not change them.</p>
-			<ul className="m-0 flex min-w-0 flex-col rounded-panel border border-border bg-raised p-0 text-sm">
+			<ul className="kt-card-marks m-0 flex min-w-0 flex-col rounded-panel border border-border bg-raised p-0 text-sm">
 				{mounts.map((mount) => (
 					<li
 						key={mount.path}

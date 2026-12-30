@@ -5,6 +5,13 @@
 
 .kt-icon {
 	flex: none;
+	/* Square ends and corners, after the brand's own icons: lucide draws round ones. CSS outweighs the svg's attributes. */
+	stroke-linecap: square;
+	stroke-linejoin: miter;
+}
+
+.kt-icon rect {
+	rx: 0;
 }
 
 .kt-icon-sm {

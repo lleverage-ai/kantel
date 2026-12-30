@@ -64,16 +64,18 @@ modifiers such as `bg-accent/50`.
 | `--kt-diff-add`, `-diff-del` | `text-diff-add`, `text-diff-del` |
 | `--kt-glass`, `-glass-outline`, `-thumb-scrim`, `-on-solid`, `-drop-fill`, `-drop-line` | `bg-glass`, `border-glass-outline`, `bg-thumb-scrim`, `text-on-solid`, `bg-drop-fill`, `border-drop-line` |
 | `--kt-font-sans`, `-font-mono` | `font-sans`, `font-mono` |
+| `--kt-text-label`, `-tracking-label` | `label-caps`, a utility of its own (`@utility` in tailwind.css): 11px Fragment Mono in capitals, for a table's column headings and the label over a menu, list or group. Give it a colour (`label-caps text-muted`) and no size, weight or font. The lint fails on `uppercase` and `tracking-*` anywhere else |
 | `--kt-text-xs` … `-text-lg`, `-text-xl`, `-text-heading`, `-text-code`, `-text-display` | `text-xs`, `text-sm`, `text-md`, `text-lg`, `text-xl`, `text-heading`, `text-code`, `text-display` |
 | `--kt-doc-text`, `-doc-h1` … `-doc-h3` | `text-doc`, `text-doc-h1`, `text-doc-h2`, `text-doc-h3` |
 | `--kt-weight-regular`, `-medium`, `-strong` | `font-regular`, `font-medium`, `font-strong` |
 | `--kt-leading-tight`, `-leading`, `-leading-prose` | `leading-tight`, `leading-normal`, `leading-prose` (and Tailwind's `leading-none`) |
-| `--kt-radius`, `-radius-control`, `-sm`, `-xs`, `-bubble`, `-full` | `rounded-panel`, `rounded-control`, `rounded-sm`, `rounded-xs`, `rounded-bubble`, `rounded-full` |
+| `--kt-radius`, `-radius-control`, `-sm`, `-xs`, `-mark`, `-bubble` | `rounded-panel`, `rounded-control`, `rounded-sm`, `rounded-xs`, `rounded-mark` (dots, bars, switches), `rounded-bubble`. All 0: say the role anyway, so corners stay one file's choice |
+| `--kt-radius-full` | `rounded-full`: people, radio buttons and spinners only |
 | `--kt-shadow-float`, `-shadow-composer` | `shadow-float`, `shadow-composer` |
 | `--kt-logo-edge`, `-logo-dark-mark`, `-logo-light-mark` | `drop-shadow-logo`, `filter-(--kt-logo-dark-mark)`, `filter-(--kt-logo-light-mark)` (a service's logo, drawn with no tile: provider-logo.tsx) |
 | `--kt-control-xs` … `-control-lg`, `-icon-sm`, `-icon-md`, `-icon-lg`, `-dot`, `-thumb` | `size-control-sm`, `h-control-md`, `size-icon-sm`, `size-dot`, `size-thumb` (any sizing or spacing utility) |
 | `--kt-content-width`, `-card-width`, `-sidebar-width`, `-rail-width`, `-popover-width`, `-menu-width`, `-palette-width`, `-share-width`, `-doc-width` | `max-w-content`, `max-w-card`, `w-sidebar`, `w-rail`, `w-popover`, `w-menu`, `w-palette`, `w-share`, `max-w-doc` |
-| `--kt-nav-width`, `-topbar-height`, `-tabbar-height` | `w-(--kt-nav-width)`, `h-(--kt-topbar-height)`, `h-(--kt-tabbar-height)`: the compute console's sidebar, and a phone's top bar and tab bar |
+| `--kt-nav-width`, `-page-header-height`, `-topbar-height`, `-tabbar-height` | `w-(--kt-nav-width)`, `min-h-(--kt-page-header-height)`, `h-(--kt-topbar-height)`, `h-(--kt-tabbar-height)`: the compute console's sidebar, a page's header, and a phone's top bar and tab bar |
 | `--kt-ease`, `-ease-breathe` | `ease-standard`, `ease-breathe`; `transition-*` default to `--kt-duration` and `--kt-ease` |
 | `--kt-step-0` … `-step-12` | Tailwind's steps, by the same number: `--kt-step-2` is `p-2`, `--kt-step-1_5` is `gap-1.5` |
 | `--kt-gap-within`, `-gap-between`, `-gap-turn`, `-pad-card`, `-pad-panel`, `-gutter`, `-gutter-narrow` | `gap-within`, `mt-between`, `pt-turn`, `p-pad-card`, `p-pad-panel`, `px-gutter`, `px-gutter-narrow` (any spacing utility; [spacing.md](spacing.md)) |
@@ -90,6 +92,8 @@ value allowed: the token lint (`pnpm --filter @kantel/ui test`) fails on a raw o
 
 Keep a rule in CSS, with a comment saying why, for:
 
+- a card's corner crosses (`.kt-card-marks` in base.css: eight gradients on one pseudo-element) and the square checkbox,
+  drawn once for every `input[type="checkbox"]` in the base layer;
 - keyframes and the animations that use them (`kt-pulse`, `kt-spin` and `kt-shimmer` are in base.css);
 - complex selectors: rendered Markdown and other HTML the component doesn't write element by element, state on
   another element (`.kt-sidebar[data-collapsed] .kt-signed-in-as`), long `:has()` chains;

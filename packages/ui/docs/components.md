@@ -26,16 +26,17 @@ component should use one of them:
 ### Button and IconButton
 
 **For** actions. Variants: `primary` (one per surface: Approve, Send, New session), `secondary` (the alternatives:
-Decline, Copy link), `ghost` (inside dense rows and toolbars), `danger` (stopping or refusing something), `danger-quiet` (a destructive action that isn't the page's point, such as Leave: a red outline with no fill, whose confirming dialog has the solid `danger`). Sizes `xs`
-24px, `sm` 28px (default), `md` 32px, `lg` 36px; under a coarse pointer every button is at least 36px.
+Decline, Copy link), `ghost` (inside dense rows and toolbars), `danger` (stopping or refusing something), `danger-quiet` (a destructive action that isn't the page's point, such as Leave: a red outline with no fill, whose confirming dialog has the solid `danger`). There is one size, 32px: `sm` (default) and `md` are the same. `xs`,
+24px, is only for an action set into a line of text or a row (a notice's Dismiss, a row's Copy), and `lg`, 36px, is the
+touch size; under a coarse pointer every button is at least 36px. A secondary button is an edge with no fill: the edge
+takes the words' colour under the pointer, and it fills only while what it opened is open (`aria-expanded`).
 `busy` swaps the icon for a spinner and blocks clicks without changing the width.
 
 **Not for** navigation to another page: use a link. Never put an arrow in the label or beside it.
 
 `IconButton` requires `label`, which becomes the accessible name and the tooltip.
 
-The primary variant is drawn in the `primary` tokens, not the accent: navy with white text in the light theme,
-orange with dark text in the dark one.
+The primary variant is drawn in the `primary` tokens, not the accent: orange with Midnight words in both themes.
 
 **Cost:** none beyond the element.
 
@@ -56,8 +57,9 @@ in full-strength text with its icon in the accent, and `aria-current="page"`. It
 
 ### StatusLabel and StatusDot
 
-**For** the state of a session, a task or a schedule: `working` (sky), `waiting` on an answer (indigo), `approval`
-(amber), `done` (emerald), `error` (red), `idle`. The label says it in words; the dot is the colour alone, for
+**For** the state of a session, a task or a schedule: `working` (blue), `waiting` on an answer (plum), `approval`
+(amber), `done` (green), `error` (red), `idle`. The label says it in words; the dot is the colour and a shape (a square
+for working and done, a diamond for the two that wait on a person, a triangle for failed, a hollow square for idle), for
 rows where the words are elsewhere or space is short (give it a `label` then).
 
 **Not for** tags on a value (use `Badge`) or for success messages.
@@ -87,8 +89,8 @@ is a form control.
 **Cost:** memoised on its props: a list re-renders only the rows whose props changed. Pass stable `leading`,
 `trailing` and `actions` elements (memoise them or derive them from the item) to keep that true.
 
-A selected row's title is in full-strength text and medium weight, even on a `quiet` row, so the row you're on reads
-as more than a fill.
+A selected row's title is in full-strength text, even on a `quiet` row, so the row you're on reads as more than a fill.
+Its weight stays as it was, here and in every other component, so selecting moves nothing.
 
 ### Sidebar
 
@@ -98,7 +100,7 @@ as more than a fill.
 `SidebarProject` rows (chevron, folder, name, an optional action) whose children nest on a guide line under its
 chevron. In the foot, `SignedInAs`. Every name truncates on one line.
 
-Active state: the page shown (`selected`) is filled, in full-strength text and medium weight, with
+Active state: the page shown (`selected`) is filled, in full-strength text at the same weight, with
 `aria-current="page"`; the project you're in (`current`) is in full-strength text without a fill, so only one row in
 the sidebar is ever filled. `collapsed` makes it a rail `--kt-rail-width` wide: icons, a project's first letter in a
 small square, and the avatar, each keeping its name for screen readers and as a tooltip; a project's children and
@@ -130,7 +132,9 @@ Modelled on T3 Code's `WorkspaceBreadcrumb` and its chat header's project / pare
 ### Panel, FieldList and Field
 
 **For** framed content: a card's body, a settings group, a grant's terms. `header` and `footer` are separated by
-hairlines; `tone` is `approval` or `error` for a panel that needs attention. `FieldList` and `Field` lay out label
+hairlines; `tone` is `approval` or `error` for a panel that needs attention. It has the brand's small cross on each
+corner, which reach 3px past its edge: a panel doesn't clip its overflow, and neither should what holds it. Another
+framed card takes the same with the `kt-card-marks` class; a table doesn't. `FieldList` and `Field` lay out label
 and value pairs with an optional `extra` (a badge, a copy button).
 
 **Not for** the page frame itself, or for nesting panels in panels.
@@ -138,7 +142,7 @@ and value pairs with an optional `extra` (a badge, a copy button).
 ### Notice
 
 **For** one or two lines in the flow: "This command may have partly run", "Reconnecting". `info`, `warning`,
-`error`; an optional small action.
+`error`, each on its own tint; an optional small action.
 
 **Not for** anything the person must decide (use a card) or a whole empty screen (use `EmptyState`).
 
@@ -263,7 +267,8 @@ not on every scroll.
 
 ### SegmentedControl
 
-**For** two to five exclusive views or filters: Unified or Split, All, Working or Done. A radio group: Tab reaches
+**For** two to five exclusive views or filters: Unified or Split, All, Working or Done. Joined boxes a control tall; the
+chosen one's edge and words are in the text's colour. A radio group: Tab reaches
 the selected option, arrow keys move. An option may be `disabled` (shown, not chosen, such as one that is coming);
 arrow keys pass over it. Its `value` may be `undefined` while a page is still working out which view to open on: no
 option is lit until then, rather than lighting one and moving off it (the Connections page's tabs). An option's
@@ -275,7 +280,7 @@ Block in a connection's policy grid. The label still says it; the colour only re
 ### CheckboxField
 
 **For** one on/off choice that takes effect with the form or decision it sits in: "Let agents write" beside a
-Grant button. The browser's own checkbox in the accent colour, its label beside it (clicking the label toggles it)
+Grant button. The browser's own checkbox, drawn square in the text's colour (base.css), its label beside it (clicking the label toggles it)
 and an optional hint, read as its description.
 
 **Not for** a setting that applies the moment it changes (use a `Switch`), or a choice of one from several (use a

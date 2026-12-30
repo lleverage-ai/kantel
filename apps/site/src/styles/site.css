@@ -18,6 +18,8 @@
 @import "@fontsource/abhaya-libre/latin-600.css";
 @import "@fontsource/abhaya-libre/latin-800.css";
 @import "@fontsource-variable/roboto-mono/wght.css";
+/* The mocked console's code and labels, as the console's own (--kt-font-mono); the page's are Roboto Mono. */
+@import "@fontsource/fragment-mono/latin-400.css";
 
 /* Colour, in the brand's roles, for both themes. The values live on :root and :root[data-theme="dark"] below and
    @theme inline maps each to a utility by reference, so switching data-theme restyles every utility at once. The role
@@ -81,7 +83,7 @@
 }
 
 /* The themes. Light is paper with midnight text; dark is the console's dark theme (below), as the docs
-   (docs.css) are, in the console's greys. Which one shows is data-theme on <html>: the device's preference until the person picks one with the
+   (docs.css) are, on its Midnight. Which one shows is data-theme on <html>: the device's preference until the person picks one with the
    header's toggle, set before first paint by the script in Base.astro. tokens.css gives :root the console's dark
    scheme, so the light theme sets its own. */
 :root {
@@ -98,8 +100,8 @@
 	--site-orange-warm: #ff9626;
 	/* The console's light primary (@kantel/ui's light.css). Copied, not referenced: the page never sets
 	   data-kt-theme, so the --kt-* properties here are always dark's. */
-	--site-primary: hsl(23 89.4% 52%);
-	--site-primary-hover: hsl(23 89.4% 46%);
+	--site-primary: hsl(24.5 84.1% 53.1%);
+	--site-primary-hover: hsl(25 85.4% 59.8%);
 	--site-on-primary: hsl(210 33.3% 11.8%);
 	/* The plate is the console's dark panel in light too, by reference (the --kt-* properties are dark's). */
 	--site-plate: var(--kt-panel);
@@ -112,10 +114,10 @@
 	--site-glass-edge: color-mix(in srgb, var(--site-midnight) 10%, transparent);
 	--site-glass-highlight: rgb(255 255 255 / 0.75);
 	--site-glass-shadow: rgb(20 30 40 / 0.18);
-	/* A scrollbar's thumb and its hover: the console's light --kt-border-strong and --kt-text-disabled (light.css),
+	/* A scrollbar's thumb and its hover: the console's light --kt-text-disabled and --kt-text-muted (light.css),
 	   copied for the same reason as the primary. */
-	--site-scrollbar: hsl(60 6% 78%);
-	--site-scrollbar-hover: hsl(60 1.8% 56.1%);
+	--site-scrollbar: hsl(210 9.2% 53.3%);
+	--site-scrollbar-hover: hsl(208.7 11.9% 37.8%);
 
 	/* The hero fills most of the first screen under the 4rem header, leaving room for the three steps' heading to show
 	   below it. From the small viewport height so a phone's address bar coming and going never resizes it, and within
@@ -125,9 +127,8 @@
 }
 
 :root[data-theme="dark"] {
-	/* The console's dark theme (@kantel/ui's dark.css, on :root here since the page never sets data-kt-theme): its
-	   near-neutral greys rather than the brand's blue midnight, so the site and the product look like one thing. By
-	   reference, so it follows the console when that palette changes. The orange stays the brand's. */
+	/* The console's dark theme (@kantel/ui's dark.css, on :root here since the page never sets data-kt-theme): the
+	   brand's Midnight, so the site and the product look like one thing. By reference, so it follows the console when that palette changes. The orange stays the brand's. */
 	color-scheme: dark;
 	--site-paper: var(--kt-canvas);
 	--site-card: var(--kt-panel);
@@ -141,12 +142,12 @@
 	--site-primary-hover: var(--kt-primary-hover);
 	--site-on-primary: var(--kt-primary-fg);
 	/* A step under the canvas, which the console has no token for, so the plate reads as a terminal on the page. */
-	--site-plate: hsl(220 6% 7.5%);
+	--site-plate: hsl(210 33.3% 7.5%);
 	--site-glass-highlight: rgb(255 255 255 / 0.06);
 	--site-glass-shadow: rgb(0 0 0 / 0.55);
 	--site-plate-line: var(--kt-border);
-	--site-scrollbar: var(--kt-border-strong);
-	--site-scrollbar-hover: var(--kt-text-disabled);
+	--site-scrollbar: var(--kt-text-disabled);
+	--site-scrollbar-hover: var(--kt-text-muted);
 }
 
 /* `dark:` utilities follow the page's theme, not the device's. */
