@@ -503,6 +503,8 @@ type ListSandboxesQuery struct {
 	Label map[string]string
 	// Only those on this host, a host's ID or name: one of the account's own hosts, or for a super-admin any host.
 	Host *string
+	// Only those with exactly this name: names needn't be unique.
+	Name *string
 	// Only the caller's own: the ones they made, in the console or with any of their API keys.
 	Mine *bool
 	// At most this many; default 50.
@@ -521,6 +523,7 @@ func (q *ListSandboxesQuery) values() url.Values {
 	setQuery(v, "all", q.All)
 	setQuery(v, "label", q.Label)
 	setQuery(v, "host", q.Host)
+	setQuery(v, "name", q.Name)
 	setQuery(v, "mine", q.Mine)
 	setQuery(v, "limit", q.Limit)
 	setQuery(v, "cursor", q.Cursor)

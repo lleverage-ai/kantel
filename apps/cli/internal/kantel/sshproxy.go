@@ -149,7 +149,7 @@ func pipeTunnel(ctx context.Context, url string, stdin io.Reader, stdout, stderr
 			}
 			// Most often Kantel restarting (a deploy closes every tunnel), which ends the SSH session and what it started.
 			return fail("the tunnel closed: " + reason + ". A command that must outlive the connection " +
-				"is safer as kantel exec <id> --detach -- <command>, then kantel attach <id> <command>")
+				"is safer as kantel exec <sandbox> --detach -- <command>, then kantel attach <sandbox> <command>")
 		}
 		if _, err := stdout.Write(data); err != nil {
 			// ssh has gone: nothing is left to read what the sandbox sends.

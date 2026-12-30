@@ -11915,6 +11915,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			for (const sandbox of await store.sandboxes.list({ accountId: account.id, ...owned }, { state: states })) {
 				if (sandbox.state === "deleted") continue;
 				if (onHost !== undefined && sandbox.hostId !== onHost) continue;
+				if (query.name !== undefined && sandbox.name !== query.name) continue;
 				const wanted =
 					query.state !== undefined
 						? publicState(sandbox) === query.state

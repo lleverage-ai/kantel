@@ -75,6 +75,8 @@ The page shows the last webhook GitHub sent, what GitHub says is wrong with the 
 
 Whoever makes the App must finish within the hour, as GitHub gives its details once and only for so long. If that fails, delete the App on GitHub and start again.
 
+`kantel runners show` prints the same in a terminal.
+
 ### Runner groups
 
 Runners join the organisation's **Default** runner group. To keep them to some repositories, make a group on GitHub (**Settings > Actions > Runner groups**), then choose it with **Runner group** in the connection's menu. Don't let a public repository use the group: anyone could open a pull request that runs on your hosts. The page warns when the group allows it.
