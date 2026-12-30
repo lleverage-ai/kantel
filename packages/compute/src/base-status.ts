@@ -8,9 +8,8 @@
  * never patched underneath; this only says how far behind it is.
  */
 import type { computeSchema } from "@kantel/api";
-import type { SharedSnapshotBytes } from "./backend.ts";
+import type { Placement, SharedSnapshotBytes } from "./backend.ts";
 import { type BaseImageIndex, freshness, parseIndex } from "./base-images.ts";
-import type { BaseReports } from "./service.ts";
 import type { SnapshotSizeReport } from "./snapshot-bytes.ts";
 
 /** The index's entry for the microVM host images (kernel and root file systems), which hosts report by version. */
@@ -211,4 +210,17 @@ export function hostSnapshotLinks(
 					recordBases: (hostId: string, reports: BaseReports) => service.recordBases(hostId, reports),
 				}),
 	};
+}
+
+/** A boot's base for the sandbox's record: the base and when it was put on it (0: not said); nothing when not said. */
+export function placedBase(placement: Placement): { base?: string; baseAt?: number } {
+	return placement.base === undefined ? {} : { base: placement.base, baseAt: placement.baseAt ?? 0 };
+}
+
+/** What a host says its sandboxes and snapshots are on (`ComputeService.recordBases`). */
+export interface BaseReports {
+	/** `baseAt`: when the host put it on `base` (`HostSandbox.baseAt`), which orders reports; absent from older hosts. */
+	readonly sandboxes?: readonly { readonly sandboxId: string; readonly base: string; readonly baseAt?: number }[];
+	/** By the snapshot's ref, `<hostId>/<snapshot ID on the host>`. */
+	readonly snapshots?: readonly { readonly ref: string; readonly base: string }[];
 }
