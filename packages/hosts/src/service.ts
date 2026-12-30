@@ -34,7 +34,8 @@ import {
 	type PortSink,
 	type PortStream,
 } from "./hub.ts";
-import { hashSecret, secret, shortId } from "./ids.ts";
+import { shortId } from "./ids.ts";
+import { createJoining, type Joining, labelsOf } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { runsMesh } from "./mesh.ts";
 import { createMoves, type Moves, moveLiveVersion } from "./moves.ts";
@@ -44,7 +45,6 @@ import {
 	HOST_CLOSE_REVOKED,
 	type HostDiskLimits,
 	type HostDiskUsage,
-	type HostFacts,
 	type HostHello,
 	type HostIsolateRuntime,
 	type HostMemoryReport,
@@ -68,9 +68,6 @@ import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } fro
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
 import { createUpgrades, type Upgrades } from "./upgrades.ts";
 import { createWelcomes, type Welcomes } from "./welcomes.ts";
-
-export const JOIN_TOKEN_PREFIX = "kth_";
-export const HOST_CREDENTIAL_PREFIX = "khc_";
 
 /** A host as the operator sees it (the API contract's `Host`). */
 export interface HostView {
@@ -137,41 +134,6 @@ export interface HostView {
 	readonly drainedAt?: number;
 }
 
-export interface JoinTokenView {
-	readonly id: string;
-	/** Shown once. */
-	readonly token: string;
-	readonly command: string;
-	readonly expiresAt: number;
-}
-
-/** Join tokens kept elsewhere, such as by the compute API, which mints them (`createHostJoinToken`). */
-export interface ExternalJoinTokens {
-	/**
-	 * Whether an account still takes hosts. Asked once a host joined with an account's token is stored: one whose account
-	 * closed meanwhile (its person deleted their account) is revoked before its credential is handed back.
-	 */
-	accountOpen?(accountId: string): Promise<boolean>;
-	/**
-	 * Spends the token with this SHA-256 hex once: its name and labels, the account an account's join token joins the
-	 * host to, and the pool; or undefined if unknown, used or expired.
-	 */
-	spendJoinToken(
-		hash: string,
-		hostId: string,
-		now: number,
-	): Promise<
-		| {
-				readonly id: string;
-				readonly name?: string;
-				readonly labels: { readonly [key: string]: string };
-				readonly accountId?: string;
-				readonly poolId?: string;
-		  }
-		| undefined
-	>;
-}
-
 export interface HostsServiceOptions {
 	readonly store: HostStore;
 	readonly clock?: Clock;
@@ -226,11 +188,10 @@ export interface HostsServiceOptions {
 }
 
 export interface HostsService
-	extends Pick<Holdings, "stickyDelete" | "stickyReports" | "diskFetch" | "objectFetch">,
+	extends Joining,
+		Pick<Holdings, "stickyDelete" | "stickyReports" | "diskFetch" | "objectFetch">,
 		Pick<Welcomes, "grantKeysChanged" | "poolChanged"> {
 	readonly hub: ReliableHub;
-	/** Registration spends join tokens from here from now on, not the registry's own. */
-	useJoinTokens(tokens: ExternalJoinTokens): void;
 	/**
 	 * Hosts' `secrets.fetch` and egress reports go to the compute plane from now on: it is made after this service, over
 	 * a backend made from it. Before, a fetch is answered `unavailable` and a report is dropped.
@@ -241,20 +202,6 @@ export interface HostsService
 	 * as `shared`. The caller has checked that the replica holds the host.
 	 */
 	recordSharedUsage(hostId: string, usage: unknown): Promise<void>;
-	createJoinToken(input: {
-		readonly name?: string;
-		readonly labels?: { readonly [key: string]: string };
-		readonly expiresInMinutes?: number;
-	}): Promise<JoinTokenView>;
-	/** Trades a join token for a host ID and its credential (shown once). */
-	register(input: {
-		readonly token: string;
-		readonly name?: string;
-		readonly labels?: { readonly [key: string]: string };
-		readonly facts?: HostFacts;
-	}): Promise<{ readonly hostId: string; readonly credential: string }>;
-	/** The host a credential is for, unless it is unknown or revoked. */
-	authenticate(credential: string): Promise<HostRecord | undefined>;
 	/**
 	 * A bundle's tar, for a host (`GET /v1/hosts/bundles/{digest}`): `undefined` unless the sandbox is on `hostId` and
 	 * mounts it; `unavailable` before the compute plane is linked.
@@ -327,25 +274,8 @@ export interface HostsService
 	close(): void;
 }
 
-const DEFAULT_JOIN_COMMAND =
-	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
-const LABEL_KEY = /^[a-z0-9][a-z0-9._/-]{0,62}$/i;
 /** How long a host has to fetch and check a new kantel-host before an update is given up on: 5 minutes. */
 const UPDATE_TIMEOUT_MS = 5 * 60 * 1000;
-function labelsOf(value: unknown): { [key: string]: string } {
-	if (value === undefined) return {};
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		throw new KantelError("invalid", "Labels are an object of strings");
-	}
-	const out: { [key: string]: string } = {};
-	for (const [key, label] of Object.entries(value)) {
-		if (!LABEL_KEY.test(key) || typeof label !== "string" || label.length > 200) {
-			throw new KantelError("invalid", `Label ${key} is not a valid label`);
-		}
-		out[key] = label;
-	}
-	return out;
-}
 
 export function createHostsService(options: HostsServiceOptions): HostsService {
 	const clock = options.clock ?? systemClock;
@@ -380,7 +310,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 * so a gateway still at it is never taken for gone.
 	 */
 	const settleLeaseMs = 2 * (options.callTimeoutMs ?? 120_000) + 60_000;
-	let joinTokens: ExternalJoinTokens = store;
 	/** The compute plane, once linked (`useCompute`): it is made after this service, so each use reads it afresh. */
 	const compute: { link?: HostComputeLink } = {};
 	// Room given out on hosts that their reports don't count yet (`host-room.ts`).
@@ -798,6 +727,14 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		log,
 		report,
 	});
+	// Join tokens and the credentials hosts trade them for (`joining.ts`).
+	const joining = createJoining({
+		store,
+		publicUrl: options.publicUrl,
+		joinCommand: options.joinCommand,
+		clock,
+		log,
+	});
 
 	return {
 		hub,
@@ -805,34 +742,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		objectFetch: holdings.objectFetch,
 		diskFetch: holdings.diskFetch,
 		stickyReports: holdings.stickyReports,
-		async createJoinToken(input) {
-			const minutes = input.expiresInMinutes ?? 60;
-			if (!Number.isInteger(minutes) || minutes < 5 || minutes > 10_080) {
-				throw new KantelError("invalid", "expiresInMinutes is between 5 and 10080");
-			}
-			if (input.name !== undefined && (typeof input.name !== "string" || input.name.length > 100)) {
-				throw new KantelError("invalid", "A host's name is at most 100 characters");
-			}
-			const token = secret(JOIN_TOKEN_PREFIX);
-			const now = clock.now();
-			const record = {
-				id: shortId("hjt"),
-				hash: await hashSecret(token),
-				...(input.name === undefined ? {} : { name: input.name }),
-				labels: labelsOf(input.labels),
-				createdAt: now,
-				expiresAt: now + minutes * 60_000,
-			};
-			await store.insertJoinToken(record);
-			const url = options.publicUrl.replace(/\/+$/, "");
-			const command = (options.joinCommand ?? DEFAULT_JOIN_COMMAND)
-				.replaceAll("{url}", url)
-				.replaceAll("{token}", token);
-			return { id: record.id, token, command, expiresAt: record.expiresAt };
-		},
-		useJoinTokens(tokens) {
-			joinTokens = tokens;
-		},
+		createJoinToken: joining.createJoinToken,
+		useJoinTokens: joining.useJoinTokens,
 		useCompute(link) {
 			compute.link = link;
 		},
@@ -842,53 +753,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			if (!parsed.ok) throw new KantelError("invalid", `The usage tick isn't valid: ${parsed.reason}`);
 			await compute.link.recordUsage(hostId, parsed.value, { shared: true });
 		},
-		async register(input) {
-			if (typeof input.token !== "string" || !input.token.startsWith(JOIN_TOKEN_PREFIX)) {
-				throw new KantelError("forbidden", "That isn't a host join token");
-			}
-			const reported = input.facts === undefined ? undefined : parseHostFacts(input.facts);
-			if (reported?.ok === false) throw new KantelError("invalid", `facts aren't valid: ${reported.reason}`);
-			const facts = reported?.value;
-			const hostId = shortId("host");
-			const now = clock.now();
-			const token = await joinTokens.spendJoinToken(await hashSecret(input.token), hostId, now);
-			if (token === undefined) throw new KantelError("forbidden", "The join token is unknown, used or expired");
-			const credential = secret(HOST_CREDENTIAL_PREFIX);
-			const name =
-				token.name ?? (typeof input.name === "string" && input.name.length > 0 ? input.name.slice(0, 100) : hostId);
-			await store.insertHost({
-				id: hostId,
-				name,
-				labels: { ...labelsOf(input.labels), ...token.labels },
-				credentialHash: await hashSecret(credential),
-				revoked: false,
-				draining: false,
-				...(token.accountId === undefined ? {} : { accountId: token.accountId }),
-				...(token.poolId === undefined ? {} : { poolId: token.poolId }),
-				joinedAt: now,
-				...(facts === undefined ? {} : { facts }),
-			});
-			if (
-				token.accountId !== undefined &&
-				joinTokens.accountOpen !== undefined &&
-				!(await joinTokens.accountOpen(token.accountId))
-			) {
-				await store.updateHost(hostId, (host) => ({ ...host, revoked: true }));
-				throw new KantelError("forbidden", "The account this token joins is being deleted");
-			}
-			const into = token.accountId === undefined ? "" : ` into account ${token.accountId}`;
-			log(`[hosts] host ${hostId} (${name}) joined with token ${token.id}${into}`);
-			return { hostId, credential };
-		},
+		register: joining.register,
 		async bundle(hostId, sandboxId, digest) {
 			if (compute.link?.bundle === undefined) throw new KantelError("unavailable", "This gateway keeps no bundles");
 			return compute.link.bundle(hostId, sandboxId, digest);
 		},
-		async authenticate(credential) {
-			if (!credential.startsWith(HOST_CREDENTIAL_PREFIX)) return undefined;
-			const host = await store.hostByCredential(await hashSecret(credential));
-			return host === undefined || host.revoked ? undefined : host;
-		},
+		authenticate: joining.authenticate,
 		async list(listOptions) {
 			const allocations = listOptions?.allocations !== false;
 			return Promise.all((await store.listHosts()).map((host) => view(host, allocations)));

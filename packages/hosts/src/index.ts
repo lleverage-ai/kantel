@@ -18,6 +18,7 @@ export { MAX_SHARED_GROUPS, SNAPSHOT_SIZES_REFRESH_MS } from "./host-snapshots.t
 export * from "./http.ts";
 export * from "./hub.ts";
 export { hashSecret } from "./ids.ts";
+export { type ExternalJoinTokens, HOST_CREDENTIAL_PREFIX, JOIN_TOKEN_PREFIX, type JoinTokenView } from "./joining.ts";
 export { type HandoffMountStatus, type MountHandoff, mountHandoff } from "./mount-handoff.ts";
 export {
 	MOVE_COPY_CEILING_MS,
