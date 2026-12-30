@@ -637,15 +637,21 @@ func TestSyncSaysWhenThePatchDoesntApplyOrTheTreesDiffer(t *testing.T) {
 func TestSendingThePatchStopsAfterAFailedPart(t *testing.T) {
 	var mu sync.Mutex
 	started, settled := 0, 0
+	// The first part fails once six are under way, and the others land after it has.
+	six, failed := make(chan struct{}), make(chan struct{})
 	f := newFake(t, routes{"PUT /v1/sandboxes/sbx_1/files": func(c call) any {
 		mu.Lock()
-		started++
+		if started++; started == 6 {
+			close(six)
+		}
 		mu.Unlock()
 		first := strings.HasSuffix(bodyOf(c).Path, "-000000")
 		if first {
-			time.Sleep(5 * time.Millisecond)
+			<-six
+			defer close(failed)
 		} else {
-			time.Sleep(300 * time.Millisecond)
+			<-failed
+			time.Sleep(50 * time.Millisecond)
 		}
 		mu.Lock()
 		settled++
