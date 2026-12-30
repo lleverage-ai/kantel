@@ -373,3 +373,63 @@ test("the bootstrap file is private even when it replaces a readable one", async
 	expect((await stat(path)).mode & 0o777).toBe(0o600);
 	expect(await readFile(path, "utf8")).toBe('{"apiKey":"ktk_secret"}');
 });
+
+test("cluster HTTP host routes stay reachable through computeHosts while unhandled host paths fall through to compute", async () => {
+	const parts = createGatewayComponents();
+	const timings: { method: string; route: string; status: number }[] = [];
+	const hostSeen: string[] = [];
+	const computeSeen: string[] = [];
+	const gateway = createGateway({
+		components: parts,
+		onRequest: (timing) => timings.push({ method: timing.method, route: timing.route, status: timing.status }),
+		computeHosts: async (request) => {
+			const path = new URL(request.url).pathname;
+			hostSeen.push(path);
+			if (path.startsWith("/v1/hosts/cluster/")) return new Response(null, { status: 204 });
+			return undefined;
+		},
+		compute: {
+			async fetch(request) {
+				computeSeen.push(new URL(request.url).pathname);
+				return new Response("{}", { status: 201, headers: { "content-type": "application/json" } });
+			},
+		},
+	});
+	try {
+		for (const op of ["call", "rewelcome", "remesh", "disconnect", "usage"]) {
+			const response = await gateway.fetch(
+				new Request(`http://gateway/v1/hosts/cluster/${op}`, {
+					method: "POST",
+					headers: { authorization: "Bearer cluster-sig" },
+				}),
+			);
+			expect(response.status).toBe(204);
+		}
+		const fellThrough = await gateway.fetch(
+			new Request("http://gateway/v1/hosts/join-tokens", {
+				method: "POST",
+				headers: { authorization: "Bearer user-key" },
+			}),
+		);
+		expect(fellThrough.status).toBe(201);
+		expect(hostSeen).toEqual([
+			"/v1/hosts/cluster/call",
+			"/v1/hosts/cluster/rewelcome",
+			"/v1/hosts/cluster/remesh",
+			"/v1/hosts/cluster/disconnect",
+			"/v1/hosts/cluster/usage",
+			"/v1/hosts/join-tokens",
+		]);
+		expect(computeSeen).toEqual(["/v1/hosts/join-tokens"]);
+		expect(timings).toEqual([
+			{ method: "POST", route: "/v1/hosts/cluster/call", status: 204 },
+			{ method: "POST", route: "/v1/hosts/cluster/rewelcome", status: 204 },
+			{ method: "POST", route: "/v1/hosts/cluster/remesh", status: 204 },
+			{ method: "POST", route: "/v1/hosts/cluster/disconnect", status: 204 },
+			{ method: "POST", route: "/v1/hosts/cluster/usage", status: 204 },
+		]);
+	} finally {
+		await gateway.close();
+		await parts.close();
+	}
+});

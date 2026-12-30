@@ -14,7 +14,7 @@ import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
 import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot } from "./compute-model.ts";
-import { messageOf, table, tableFrame } from "./parts.tsx";
+import { CodeWell, messageOf, table, tableFrame } from "./parts.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
 
@@ -188,9 +188,9 @@ export function SandboxLogs({
 								) : null}
 							</span>
 							{entry.kind === "command" && entry.command.output !== undefined && open.has(entry.id) ? (
-								<pre className="kt-selectable m-0 mt-1 overflow-x-auto rounded-panel border border-border bg-code-surface px-3 py-2 font-mono text-code leading-normal text-fg">
+								<CodeWell label="Its output" className="mt-1">
 									{entry.command.output}
-								</pre>
+								</CodeWell>
 							) : null}
 						</li>
 					))}

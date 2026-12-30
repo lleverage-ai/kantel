@@ -17,7 +17,7 @@
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
 import type { computeSchema } from "@kantel/api";
-import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
+import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	type Collection,
@@ -25,6 +25,7 @@ import {
 	type DiskHolderWrites,
 	type EgressWrites,
 	type EventWrites,
+	type ExpiryWrites,
 	eventOutboxOf,
 	type MemberWritten,
 	matches,
@@ -33,6 +34,7 @@ import {
 	type SandboxRuns,
 	type StickyDiskWrites,
 	type StoredDeletion,
+	type StoredDeparture,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
@@ -1060,6 +1062,75 @@ function sqlEgressWrites(
 	};
 }
 
+/** How many records one batch of `ExpiryWrites` looks at, and about how many bytes of them it removes at most. */
+const EXPIRY_BATCH = 25;
+const EXPIRY_BATCH_BYTES = 4 * 1024 * 1024;
+
+/** `ExpiryWrites` on SQLite. Each batch is stored before it answers (`flush`), so batches never pile up unwritten. */
+function sqliteExpiryWrites(driver: SqlDriver): ExpiryWrites {
+	const text = (name: string) => `json_extract(data, '$.${name}')`;
+	const oldestSql = (kind: string) => `SELECT seq, id, octet_length(data) AS bytes, ${text("createdAt")} < ? AS old,
+			${kind === "deliveries" ? `${text("state")} <> 'pending'` : "1"} AS ended
+		FROM compute_api_records WHERE kind = '${kind}' AND seq > ? ORDER BY seq LIMIT ${EXPIRY_BATCH}`;
+	// Read from the index alone (`compute_api_records_by_sandbox`), not from the commands, which hold their output.
+	const nextSandboxSql = `SELECT ${text("sandboxId")} AS id FROM compute_api_records
+		WHERE kind = 'commands' AND ${text("sandboxId")} > ? ORDER BY ${text("sandboxId")} LIMIT 1`;
+	const goneSql = `SELECT 1 WHERE NOT EXISTS (
+			SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?
+				AND (${text("state")} <> 'deleted' OR COALESCE(json_extract(data, '$.runs[#-1].to'), ${text("createdAt")}) >= ?)
+		)`;
+	const commandsSql = `SELECT id, octet_length(data) AS bytes FROM compute_api_records
+		WHERE kind = 'commands' AND ${text("sandboxId")} = ? ORDER BY seq LIMIT ${EXPIRY_BATCH}`;
+
+	/** `rows` up to `EXPIRY_BATCH_BYTES`, one at least. */
+	const fitting = (rows: readonly SqlRow[]): readonly SqlRow[] => {
+		let bytes = 0;
+		const over = rows.findIndex((row, index) => {
+			bytes += Number(row.bytes);
+			return index > 0 && bytes > EXPIRY_BATCH_BYTES;
+		});
+		return over === -1 ? rows : rows.slice(0, over);
+	};
+	const remove = async (kind: string, ids: readonly string[]): Promise<void> => {
+		if (ids.length === 0) return;
+		await driver.query(`DELETE FROM compute_api_records WHERE kind = ? AND id IN (${ids.map(() => "?").join(", ")})`, [
+			kind,
+			...ids,
+		]);
+		await driver.flush?.();
+	};
+
+	return {
+		async pruneOldest(kind, afterSeq, before) {
+			const rows = await driver.query(oldestSql(kind), [before, afterSeq]);
+			const newer = rows.findIndex((row) => Number(row.old) !== 1);
+			const old = newer === -1 ? rows : rows.slice(0, newer);
+			const batch = fitting(old);
+			const ended = batch.filter((row) => Number(row.ended) === 1).map((row) => String(row.id));
+			await remove(kind, ended);
+			const last = batch.at(-1);
+			const more = batch.length < old.length || (newer === -1 && rows.length === EXPIRY_BATCH);
+			return { removed: ended.length, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
+		},
+		async pruneCommandsOfDeleted(afterSandboxId, before) {
+			const [found] = await driver.query(nextSandboxSql, [afterSandboxId]);
+			if (found === undefined) return { removed: 0 };
+			const sandboxId = String(found.id);
+			const gone = (await driver.query(goneSql, [sandboxId, before])).length > 0;
+			if (!gone) return { removed: 0, next: sandboxId };
+			const rows = await driver.query(commandsSql, [sandboxId]);
+			const batch = fitting(rows);
+			await remove(
+				"commands",
+				batch.map((row) => String(row.id)),
+			);
+			// The same sandbox again while it has more.
+			const more = rows.length === EXPIRY_BATCH || batch.length < rows.length;
+			return { removed: batch.length, next: more ? afterSandboxId : sandboxId };
+		},
+	};
+}
+
 /** A `ComputeStore` in SQL. Run `migrateComputeStore` first. */
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
@@ -1221,6 +1292,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		environments: sqlCollection(driver, "environments"),
 		egress,
 		egressWrites: sqlEgressWrites(driver, egress, sandboxes),
+		...(postgres ? {} : { expiry: sqliteExpiryWrites(driver) }),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls: sqlCollection(driver, "fileUrls"),
@@ -1360,6 +1432,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			}
 		},
 		deletions: sqlCollection(driver, "deletions"),
+		departures: sqlCollection(driver, "departures"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
 		ownerWrites: sqlOwnerWrites(driver),
@@ -1416,6 +1489,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
  * each also takes a turn, moving one record's version on from the one read just before. Of two at once the second waits
  * for that record, finds its version gone and writes nothing, and is made again seeing what the first did. One record
  * serves the deployment, as these writes are rare and an account's deletion is about every organisation its person owns.
+ *
+ * A removal's statement writes its departure too, which has the membership's ID: on SQLite, which has no `WITH` that
+ * writes, the membership's row becomes the departure's (`OR REPLACE`: over an earlier one's).
  */
 function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 	const postgres = driver.dialect === "postgres";
@@ -1432,10 +1508,16 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 			)
 	)`;
 	const theRecord = "kind = 'members' AND id = ? AND version = ? AND data = ?";
-	const mayGo = `(${field("compute_api_records", "role")} <> 'owner' OR ${ownedStill("compute_api_records")})`;
+	/** Whether `member` may go, or stop being an owner: another owner stays, or they are leaving with their account anyway. */
+	const mayGo = (member: string) => `(
+		${field(member, "role")} <> 'owner' OR ${ownedStill(member)}
+		OR EXISTS (
+			SELECT 1 FROM compute_api_records leaving
+			WHERE leaving.kind = 'deletions' AND leaving.id = ${field(member, "userId")}
+		)
+	)`;
 	const updateAny = `UPDATE compute_api_records SET data = ?, version = version + 1 WHERE ${theRecord}`;
-	const updateGuarded = `${updateAny} AND ${mayGo}`;
-	const removeGuarded = `DELETE FROM compute_api_records WHERE ${theRecord} AND ${mayGo}`;
+	const updateGuarded = `${updateAny} AND ${mayGo("compute_api_records")}`;
 	// The personal account is told by its ID, and a closing one by its text: an account's name may hold what Postgres
 	// can't cast to `jsonb` (`list`), and a string field's quotes are escaped, so none can look like the field.
 	const lastOwned = `SELECT ${field("mine", "accountId")} AS account FROM compute_api_records mine
@@ -1447,11 +1529,12 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 					AND account.data NOT LIKE '%"closedAt":%'
 			)
 			AND NOT ${ownedStill("mine")}`;
-	const seq = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'deletions')";
+	const nextSeq = (kind: string) =>
+		postgres
+			? "nextval('compute_api_records_seq')"
+			: `(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = '${kind}')`;
 	const insertDeletion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT 'deletions', CAST(? AS TEXT), ${seq}, 1, CAST(? AS TEXT)
+		SELECT 'deletions', CAST(? AS TEXT), ${nextSeq("deletions")}, 1, CAST(? AS TEXT)
 		WHERE NOT EXISTS (${lastOwned})`;
 	const turnVersion = async (): Promise<number> => {
 		for (let attempt = 0; attempt < 2; attempt++) {
@@ -1465,8 +1548,12 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 		}
 		throw new Error("The record owners' writes take turns on couldn't be made");
 	};
-	/** Runs `sql`, a write ending in its `WHERE`, then `end`; whether it was made. On Postgres, only on its turn. */
-	const write = async (sql: string, params: readonly SqlValue[], end = ""): Promise<boolean> => {
+	const onTurn = "EXISTS (SELECT 1 FROM turn)";
+	/**
+	 * Runs `sql`, a write ending in its `WHERE`, then `end`; whether it was made. On Postgres, only on its turn, and
+	 * after `first`: more of its `WITH`, whose parameters come first.
+	 */
+	const write = async (sql: string, params: readonly SqlValue[], end = "", first = ""): Promise<boolean> => {
 		if (!postgres) return (await driver.query(`${sql} ${end} RETURNING id`, params)).length > 0;
 		// Read first, so the statement below, on that same turn, sees everything written on the turns before.
 		const version = await turnVersion();
@@ -1474,10 +1561,29 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 			`WITH turn AS (
 				UPDATE compute_api_records SET version = version + 1
 				WHERE kind = '${OWNER_TURNS}' AND id = 'all' AND version = ? RETURNING id
-			) ${sql} AND EXISTS (SELECT 1 FROM turn) ${end} RETURNING id`,
+			)${first} ${sql} AND ${onTurn} ${end} RETURNING id`,
 			[version, ...params],
 		);
 		return rows.length > 0;
+	};
+	/** Removes the membership read as `record`, if it may go, and writes its departure, in one statement. */
+	const depart = (departure: StoredDeparture, record: readonly SqlValue[]): Promise<boolean> => {
+		const data = JSON.stringify(departure);
+		const guard = `WHERE ${theRecord} AND ${mayGo("compute_api_records")}`;
+		return postgres
+			? write(
+					`INSERT INTO compute_api_records (kind, id, seq, version, data)
+						SELECT 'departures', CAST(? AS TEXT), ${nextSeq("departures")}, 1, CAST(? AS TEXT)
+						WHERE EXISTS (SELECT 1 FROM gone)`,
+					[...record, departure.id, data],
+					"ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1",
+					`, gone AS (DELETE FROM compute_api_records ${guard} AND ${onTurn} RETURNING id)`,
+				)
+			: write(
+					`UPDATE OR REPLACE compute_api_records
+						SET kind = 'departures', seq = ${nextSeq("departures")}, version = 1, data = ? ${guard}`,
+					[data, ...record],
+				);
 	};
 	const readMember = async (id: string) => {
 		const [row] = await driver.query(SELECT_VERSIONED, ["members", id]);
@@ -1485,51 +1591,49 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 			? undefined
 			: { member: parse<StoredMember>(row), version: sqlNumber(row.version), data: String(row.data) };
 	};
-	const hasOtherOwner = async (id: string) =>
+	const canGo = async (id: string) =>
 		(
 			await driver.query(
-				`SELECT 1 AS yes FROM compute_api_records mine WHERE mine.kind = 'members' AND mine.id = ? AND ${ownedStill("mine")}`,
+				`SELECT 1 AS yes FROM compute_api_records mine WHERE mine.kind = 'members' AND mine.id = ? AND ${mayGo("mine")}`,
 				[id],
 			)
 		).length > 0;
-	/** Makes one change to the membership `id`: `attempt` makes it and answers what it wrote, or undefined to refuse. */
+	/**
+	 * Makes one change to the membership `id`: `next` answers what it becomes, or undefined to refuse. With `departure`
+	 * it is removed instead, and that written.
+	 */
 	async function change(
 		id: string,
-		next: (current: StoredMember) => { readonly member: StoredMember; readonly gone: boolean } | undefined,
+		next: (current: StoredMember) => StoredMember | undefined,
+		departure?: StoredDeparture,
 	): Promise<MemberWritten> {
 		for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
 			const read = await readMember(id);
 			if (read === undefined) return { kept: "missing" };
-			const wanted = next(read.member);
-			if (wanted === undefined) return { kept: "refused" };
-			const data = JSON.stringify(wanted.member);
+			const member = next(read.member);
+			if (member === undefined) return { kept: "refused" };
+			const data = JSON.stringify(member);
 			const record = [id, read.version, read.data];
 			// Only a write that may take an owner away needs the check, and a turn.
-			const keepsOwner = !wanted.gone && wanted.member.role === "owner";
+			const keepsOwner = departure === undefined && member.role === "owner";
 			const made = keepsOwner
 				? (await driver.query(`${updateAny} RETURNING id`, [data, ...record])).length > 0
-				: wanted.gone
-					? await write(removeGuarded, record)
+				: departure !== undefined
+					? await depart(departure, record)
 					: await write(updateGuarded, [data, ...record]);
-			if (made) return { member: wanted.member };
-			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and there
-			// is still no other owner; else it is made again from what is there now.
+			if (made) return { member };
+			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and the
+			// check still says no; else it is made again from what is there now.
 			const after = await readMember(id);
 			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
-			if (!keepsOwner && untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) {
-				return { kept: "last_owner" };
-			}
+			if (!keepsOwner && untouched && !(await canGo(id))) return { kept: "last_owner" };
 		}
 		throw new Error(`The membership ${id} kept changing while it was written; gave up after ${UPDATE_ATTEMPTS} tries`);
 	}
 	return {
-		update: (id, to) =>
-			change(id, (current) => {
-				const member = to(current);
-				return member === undefined ? undefined : { member, gone: false };
-			}),
-		remove: (id, should) =>
-			change(id, (current) => (should?.(current) === false ? undefined : { member: current, gone: true })),
+		update: (id, to) => change(id, to),
+		remove: (departure, should) =>
+			change(departure.id, (current) => (should?.(current) === false ? undefined : current), departure),
 		async recordDeletion(deletion: StoredDeletion) {
 			const asked: SqlValue[] = [deletion.id, deletion.personalAccountId];
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {

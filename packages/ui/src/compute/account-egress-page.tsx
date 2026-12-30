@@ -58,7 +58,7 @@ const POLICIES: readonly { value: EgressPolicy; label: string }[] = [
 
 /** What turning the proxy off loses, said where it is turned off and while it is off. */
 const OFF_TEXT =
-	"Sandboxes go straight out: the policy, the rules for every sandbox and the upstream proxy stop applying. An environment's or a sandbox's own rules, and its protected variables, still do.";
+	"The policy, the rules here and the upstream proxy stop applying. An environment's or a sandbox's own rules still do.";
 
 export interface AccountEgressPageProps {
 	readonly source: EgressOverviewSources;
@@ -559,10 +559,7 @@ export function SettingsView({
 				}}
 			>
 				<FormLayout>
-					<FormSection
-						title="Upstream proxy"
-						description="Send every request on through a proxy of your own, such as a gateway that adds credentials."
-					>
+					<FormSection title="Upstream proxy" description="Send every request on through a proxy of your own.">
 						<TextField
 							label="URL"
 							extra={<span className="text-sm text-faint">optional</span>}
@@ -673,7 +670,7 @@ export function SettingsView({
 			) : (
 				<SwitchSection
 					title="The proxy is off"
-					description="Turn it on to apply the policy, the rules for every sandbox and the upstream proxy again."
+					description="Turn it on for the policy, the rules here and the upstream proxy to apply again."
 					action={
 						<Button size="sm" busy={busy === "enabled"} disabled={busy !== undefined} onClick={onTurnOn}>
 							Turn on

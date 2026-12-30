@@ -36,6 +36,13 @@
  * port under the same site included. An API key or a Kantel session sent as a bearer passes unchanged.
  */
 import { createAuditQueryHandler } from "@kantel/audit/http";
+import {
+	gatewayHostRouteTemplate,
+	gatewayRouteTemplate,
+	type RequestTiming,
+	timeOptionalRequest,
+	timeRequest,
+} from "@kantel/compute";
 import { OTP_START_PATH, OTP_VERIFY_PATH, SESSION_END_PATH, type SignInMethod } from "@kantel/contracts";
 import { crossSiteRefusal } from "@kantel/identity/csrf";
 import { createIdentityHandler, isIdentityPath } from "@kantel/identity/http";
@@ -65,6 +72,8 @@ export const SIGN_IN_LIMIT: AddressLimitOptions = { requests: 30, windowMillisec
 export interface GatewayOptions {
 	/** The per-address sign-in limit. Default `SIGN_IN_LIMIT`. */
 	readonly signInLimit?: AddressLimitOptions;
+	/** Per-request handler timing sink for non-compute API routes. Default `stack.onRequest`. */
+	readonly onRequest?: (timing: RequestTiming) => void;
 }
 
 export function createGateway(stack: Stack, options: GatewayOptions = {}): Gateway {
@@ -98,6 +107,9 @@ export function createGateway(stack: Stack, options: GatewayOptions = {}): Gatew
 					},
 				});
 	const signInLimit = createAddressLimit(options.signInLimit ?? SIGN_IN_LIMIT);
+	const onRequest = options.onRequest ?? stack.onRequest;
+	const timed = (method: string, route: string, run: () => Promise<Response>): Promise<Response> =>
+		timeRequest(method, route, run, onRequest);
 
 	return {
 		async fetch(incoming) {
@@ -105,28 +117,45 @@ export function createGateway(stack: Stack, options: GatewayOptions = {}): Gatew
 			// requests (no `Origin`, no cookie) pass: they authenticate with what they carry.
 			const crossSite = crossSiteRefusal(incoming);
 			if (crossSite !== undefined) return crossSite;
-			// A host has no sign-in: its join token or credential is its own (the stack object takes its WebSocket).
-			const forHosts = await stack.compute.hosts?.fetch(incoming);
-			if (forHosts !== undefined) return forHosts;
 			const url = new URL(incoming.url);
 			const path = url.pathname;
+			// A host has no sign-in: its join token or credential is its own (the stack object takes its WebSocket).
+			if (stack.compute.hosts !== undefined && path.startsWith("/v1/hosts/")) {
+				const hosts = stack.compute.hosts;
+				const forHosts = await timeOptionalRequest(
+					incoming.method,
+					gatewayHostRouteTemplate(path) ?? "/v1/hosts/*",
+					() => hosts.fetch(incoming),
+					onRequest,
+				);
+				if (forHosts !== undefined) return forHosts;
+			}
 			const onPublic = publicHost !== undefined && url.host === publicHost;
 			if (SIGN_IN_PATHS.has(path)) {
-				if (email === undefined || !onPublic) return notFound();
-				return signIn(incoming, email);
+				return timed(incoming.method, gatewayRouteTemplate(path), async () => {
+					if (email === undefined || !onPublic) return notFound();
+					return signIn(incoming, email);
+				});
 			}
 			// GitHub and Google: only on the public origin, and only a provider that is on; never behind Access.
 			if (isOAuthPath(path)) {
-				const oauth = email?.oauth;
-				if (oauth === undefined || !onPublic || !oauth.handles(path)) return notFound();
-				return limited(incoming) ?? oauth.fetch(incoming);
+				return timed(incoming.method, gatewayRouteTemplate(path), async () => {
+					const oauth = email?.oauth;
+					if (oauth === undefined || !onPublic || !oauth.handles(path)) return notFound();
+					return limited(incoming) ?? oauth.fetch(incoming);
+				});
 			}
 			const request = withAccessBearer(incoming);
 			const computed = await stack.compute.fetch(request);
 			if (computed !== undefined) return computed;
-			if (path.startsWith(AUDIT_PREFIX)) return audit(request);
-			if (isIdentityPath(path)) return (onPublic && publicIdentity !== undefined ? publicIdentity : identity)(request);
-			return notFound();
+			if (path.startsWith(AUDIT_PREFIX)) {
+				return timed(incoming.method, gatewayRouteTemplate(path), () => audit(request));
+			}
+			if (isIdentityPath(path)) {
+				const handler = onPublic && publicIdentity !== undefined ? publicIdentity : identity;
+				return timed(incoming.method, gatewayRouteTemplate(path), () => handler(request));
+			}
+			return timed(incoming.method, gatewayRouteTemplate(path), async () => notFound());
 		},
 	};
 

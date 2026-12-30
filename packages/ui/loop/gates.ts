@@ -65,7 +65,10 @@ async function axe(page: Page): Promise<GateResult["axe"]> {
 async function keyboard(page: Page): Promise<GateResult["keyboard"]> {
 	const tabbable = await page.evaluate(() => {
 		const selector = "a[href], button, input, textarea, select, [tabindex]";
-		const nodes = [...document.querySelectorAll<HTMLElement>(`.kt-app ${selector}`)].filter((element) => {
+		// An open modal dialog makes everything behind it inert, so it is all there is to reach.
+		const modal = [...document.querySelectorAll<HTMLElement>("dialog:modal")].at(-1);
+		const scope = modal ?? document.querySelector<HTMLElement>(".kt-app") ?? document.body;
+		const nodes = [...scope.querySelectorAll<HTMLElement>(selector)].filter((element) => {
 			if (element.tabIndex < 0 || (element as HTMLButtonElement).disabled) return false;
 			const style = getComputedStyle(element);
 			const box = element.getBoundingClientRect();

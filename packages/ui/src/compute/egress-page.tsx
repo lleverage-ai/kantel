@@ -136,7 +136,7 @@ export function EgressPage({
 			{embedded ? null : (
 				<PageHeader
 					title={`Egress from ${egress.sandboxName}`}
-					lede="Every request and connection the sandbox made through its host's egress proxy, what was decided and which protected variables were swapped in. Values never appear here."
+					lede="What it connected to and what was decided. Secret values never appear."
 					actions={
 						envs.length === 0 ? null : (
 							<span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-muted">
@@ -290,8 +290,7 @@ export function EgressPage({
 				) : (
 					<>
 						<p className="m-0 text-sm text-muted">
-							What this sandbox sees instead of each value. The placeholder is its own: it's no use in another sandbox,
-							and sent to any other host the request is refused.
+							What this sandbox sees instead of each value. It works nowhere else.
 						</p>
 						<TableFrame className="kt-focusable" role="region" tabIndex={0} aria-label="Protected variables table">
 							<table className={table}>
@@ -342,7 +341,7 @@ export function EgressPage({
 			<GrantsSection
 				id="egress-grants-title"
 				title="Grants"
-				description="This sandbox's own allow and deny rules, on top of its environments' and the account's proxy settings. They apply to its next request. Deny wins."
+				description="On top of its environments' rules and the account's. Deny wins."
 				grants={egress.grants}
 				inherited={egress.environmentGrants}
 				{...(inheritedFrom === undefined ? {} : { inheritedFrom })}

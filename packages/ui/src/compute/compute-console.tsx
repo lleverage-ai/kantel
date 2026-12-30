@@ -307,6 +307,13 @@ const MAIN = "flex min-h-0 min-w-0 flex-col overflow-y-auto bg-canvas";
 const MAIN_WIDE = "border-l border-border";
 
 /** The pages under Settings: your profile and the account's own settings, each at the address it had before. */
+/** What `?new` starts New sandbox from: a saved snapshot (`&from`), or a sandbox to be like (`&like`), by ID. */
+function newFrom(search: string): { from?: string; like?: string } {
+	const params = new URLSearchParams(search);
+	const [from, like] = [params.get("from"), params.get("like")];
+	return { ...(from === null ? {} : { from }), ...(like === null ? {} : { like }) };
+}
+
 const SETTINGS_PAGES: ReadonlySet<ComputePage> = new Set([
 	"profile",
 	"organisation",
@@ -1026,6 +1033,7 @@ function PageFor({
 						view={route.sandboxView ?? "overview"}
 						href={(view) => sandboxViewPath(base, route.sandboxId ?? "", view, screenQuery)}
 						sandboxesHref={computePath("sandboxes", base)}
+						newLikeHref={`${computePath("sandboxes", base)}?new&like=${encodeURIComponent(route.sandboxId)}`}
 						environmentHref={(id) => computePath("environments", base, id)}
 						environments={(accountId) => source.environments.list(accountId)}
 						{...(source.templates === undefined
@@ -1060,6 +1068,7 @@ function PageFor({
 									: { template: new URLSearchParams(search).get("template") as string }),
 							})}
 					creating={new URLSearchParams(search).has("new")}
+					{...newFrom(search)}
 					narrow={narrow}
 					{...(noHosts ? { [ownHosts ? "ownHostHref" : "addHostHref"]: `${computePath("hosts", base)}?add` } : {})}
 					{...(noHosts && !ownHosts && hosts !== undefined && FirstRunComponent !== undefined
@@ -1354,7 +1363,7 @@ function SnapshotsRoute({
 				if (snapshot !== "") navigate(hrefOf(next));
 			}}
 			viewHref={hrefOf}
-			onStartFrom={() => navigate(`${computePath("sandboxes", base)}?new`)}
+			onStartFrom={({ id }) => navigate(`${computePath("sandboxes", base)}?new&from=${encodeURIComponent(id)}`)}
 			{...timing}
 		/>
 	);

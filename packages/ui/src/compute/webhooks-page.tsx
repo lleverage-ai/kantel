@@ -18,6 +18,7 @@ import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge, StatusLabel } from "../primitives/status.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
+import { Tooltip } from "../primitives/tooltip.tsx";
 import {
 	type ComputeAccount,
 	type CreatedWebhook,
@@ -27,7 +28,7 @@ import {
 	type WebhookEvent,
 	type WebhooksSource,
 } from "./compute-model.ts";
-import { cellMono, cellSub, computePage, messageOf, TableFrame, table, tableFrame, td, th } from "./parts.tsx";
+import { cellMono, cellSub, computePage, messageOf, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 
 export interface WebhooksPageProps {
@@ -327,7 +328,7 @@ function WebhookRow({
 
 	return (
 		<tr data-webhook={webhook.id} className={open ? "bg-hover" : undefined} data-row={open ? "open" : undefined}>
-			<td className={td}>
+			<td className={tdName}>
 				<button
 					type="button"
 					className="kt-focusable -ml-1 flex min-w-0 max-w-full cursor-pointer items-start gap-1 rounded-sm border-0 bg-transparent p-1 text-left"
@@ -346,17 +347,29 @@ function WebhookRow({
 				</button>
 			</td>
 			<td className={td}>
-				<span className="flex max-w-(--kt-popover-width) flex-wrap gap-1">
-					{all ? (
-						<Badge>All events</Badge>
-					) : (
-						webhook.events.map((event) => (
-							<span key={event} title={eventLabel(event)}>
-								<Badge>{event}</Badge>
+				{all ? (
+					<Badge>All events</Badge>
+				) : (
+					// The first, and how many more: all of them, in words, in the tooltip, and in Edit.
+					<Tooltip
+						content={
+							<span className="flex flex-col">
+								{webhook.events.map((event) => (
+									<span key={event}>{eventLabel(event)}</span>
+								))}
 							</span>
-						))
-					)}
-				</span>
+						}
+					>
+						<span className="inline-flex items-center gap-1">
+							{webhook.events.slice(0, 1).map((event) => (
+								<Badge key={event}>{event}</Badge>
+							))}
+							{webhook.events.length > 1 ? (
+								<span className="text-sm text-muted">and {webhook.events.length - 1} more</span>
+							) : null}
+						</span>
+					</Tooltip>
+				)}
 			</td>
 			<td className={td}>
 				{last === undefined ? (

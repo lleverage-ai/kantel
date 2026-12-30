@@ -125,10 +125,7 @@ export function PersonalTokensSection({
 					New token
 				</Button>
 			</div>
-			<p className="m-0 text-sm text-muted">
-				They act as you, with your role in each of your accounts. kantel login makes one when you approve it. For an
-				agent or CI in one account, an API key is usually better: it acts only there, with only its scopes.
-			</p>
+			<p className="m-0 text-sm text-muted">They act as you in every account. For an agent or CI, use an API key.</p>
 			{state.status === "error" && tokens === undefined ? (
 				<Notice
 					level="error"

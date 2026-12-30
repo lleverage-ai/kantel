@@ -36,6 +36,7 @@ import type {
 } from "./compute-model.ts";
 import { startingSnapshot, startsNewSandboxes } from "./compute-model.ts";
 import {
+	CodeWell,
 	cellMono,
 	cellSub,
 	computePage,
@@ -45,6 +46,7 @@ import {
 	table,
 	tableFrame,
 	td,
+	tdName,
 	th,
 } from "./parts.tsx";
 import {
@@ -307,7 +309,7 @@ export function TemplatesPage({
 		<div className={computePage}>
 			<PageHeader
 				title={<span className="inline-flex items-center gap-2">Templates {experimental}</span>}
-				lede="How a sandbox's machine is made: Kantel's base image or a custom one, its vCPUs and memory, variables, a setup script that installs what it needs and where it may connect, versioned. Kantel builds each version once and snapshots it, so sandboxes made from it start in about a second."
+				lede="Machines set up once, so sandboxes made from them start in about a second."
 				actions={addButton}
 			/>
 			{state.status === "error" ? (
@@ -325,8 +327,7 @@ export function TemplatesPage({
 				<ListSkeleton />
 			) : state.value.length === 0 ? (
 				<EmptyState title="No templates yet" action={addButton}>
-					A template gives sandboxes your tools from the start, such as Python with your packages installed, built once
-					and restored in a second.
+					Give sandboxes your tools from the start, such as Python with your packages installed.
 				</EmptyState>
 			) : (
 				<TableFrame>
@@ -358,7 +359,7 @@ export function TemplatesPage({
 								const behind = behindText(template);
 								return (
 									<tr key={template.id} data-template={template.id} className="hover:bg-hover">
-										<td className={td}>
+										<td className={tdName}>
 											<a
 												className="block max-w-(--kt-card-width) truncate font-medium text-fg underline decoration-border-strong underline-offset-2"
 												href={templateHref(template.id)}
@@ -371,7 +372,10 @@ export function TemplatesPage({
 											)}
 										</td>
 										<td className={td}>
-											<span className="block max-w-(--kt-card-width) truncate font-mono text-code">
+											<span
+												className="block max-w-56 truncate font-mono text-code"
+												title={template.spec.image.kind === "image" ? template.spec.image.ref : baseText(template.spec)}
+											>
 												{template.spec.image.kind === "image" ? template.spec.image.ref : baseText(template.spec)}
 											</span>
 											{behind === undefined ? (
@@ -491,11 +495,9 @@ export function TemplatePage({
 				{back}
 				<PageHeader
 					title={`Edit ${edited.name}`}
-					lede={`Saving a change to the definition makes v${edited.version + 1}. It builds in the background; until it's ready, ${
-						draft.imageKind !== "kantel-base"
-							? "new sandboxes can't start from it: a Dockerfile or image is built before anything boots it."
-							: "new sandboxes boot the image fresh and run its setup."
-					}`}
+					lede={`Saving makes v${edited.version + 1} and builds it. Until it's ready, new sandboxes ${
+						draft.imageKind !== "kantel-base" ? "can't start from it" : "take longer to start"
+					}.`}
 					actions={experimental}
 				/>
 				<TemplateEditor
@@ -725,9 +727,7 @@ export function TemplatePage({
 			<section className="flex flex-col gap-3" aria-labelledby="template-snapshots">
 				<SectionHeading id="template-snapshots" title="Snapshot cache" />
 				<p className="m-0 max-w-content text-sm text-muted">
-					A snapshot is rebuilt when the version, the base's digest, a custom image's built digest, the host's kernel or
-					Firecracker, or the size changes. Kantel throws these away at will; your sandboxes' own snapshots are kept
-					apart and never touched.
+					Rebuilt when the version, size, base image or host changes.
 				</p>
 				{live.length === 0 ? (
 					<Panel>
@@ -766,9 +766,7 @@ function Script({ title, code }: { title: string; code: string }) {
 	return (
 		<div className="flex flex-col gap-1">
 			<span className="text-xs text-faint">{title}</span>
-			<pre className="kt-selectable m-0 overflow-x-auto rounded-panel border border-border bg-code-surface px-3 py-2 font-mono text-code leading-normal text-fg">
-				{code}
-			</pre>
+			<CodeWell label={title}>{code}</CodeWell>
 		</div>
 	);
 }
@@ -1088,7 +1086,7 @@ function TemplateEditor({
 					</FormSection>
 					<FormSection
 						title="Image"
-						description="What its machines boot: one of Kantel's base images as this deployment publishes it, a Dockerfile built on it, or an image reference. Follow a channel and the template rebuilds whenever it publishes a patched digest; pin a digest from its history only when you must hold it still. A Dockerfile or image is built in an isolated microVM that reaches only the hosts under Network and the registries the host's operator allows, never the host's network."
+						description="What its machines boot. Following a channel rebuilds it with each patched release."
 					>
 						<SegmentedControl
 							label="Source"
@@ -1203,7 +1201,7 @@ function TemplateEditor({
 					</FormSection>
 					<FormSection
 						title="Size"
-						description="Its sandboxes' vCPUs and memory unless New sandbox picks another size. Only this size starts from the snapshot; another boots fresh."
+						description="Only this size starts from the snapshot. Another boots fresh, which takes longer."
 					>
 						<FormGrid columns={2}>
 							<SelectField
@@ -1222,7 +1220,7 @@ function TemplateEditor({
 					</FormSection>
 					<FormSection
 						title="Setup"
-						description="Run once as root inside the machine when the snapshot is built, with the variables below, then snapshotted."
+						description="Runs once as root when the snapshot is built, with the variables below."
 					>
 						<FormField
 							id={variablesId}
@@ -1309,7 +1307,7 @@ function TemplateEditor({
 					</FormSection>
 					<FormSection
 						title="Network"
-						description="Hosts its sandboxes, its setup script and its image's build may reach on top of the account's proxy settings."
+						description="Hosts it may reach, building and running, on top of the account's proxy settings."
 					>
 						<TextField
 							label="Allowed hosts"

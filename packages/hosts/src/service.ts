@@ -31,6 +31,7 @@ import {
 	DEFAULT_CALL_TIMEOUT_MS,
 	type FileOpenParams,
 	HostCallError,
+	type HostLinkClose,
 	type OpenedFile,
 	type PortSink,
 	type PortStream,
@@ -885,6 +886,12 @@ export interface HostsServiceOptions {
 	/** What an upgrade moves between hosts at most (default `UPGRADE_MOVE_LIMITS`). */
 	readonly upgradeMoveLimits?: { readonly files: number; readonly bytes: number };
 	readonly log?: (message: string) => void;
+	/** Called when a host RPC settles, with its duration in ms and method name, for per-request host wait attribution. */
+	readonly onHostCall?: (durationMs: number, method: string) => void;
+	/** Called once each time a host WebSocket link closes (`HostHubOptions.onLinkClose`). */
+	readonly onLinkClose?: (event: HostLinkClose) => void;
+	/** When the hosting process or Durable Object started, for link-close `uptimeMs` (`HostHubOptions.startedAt`). */
+	readonly startedAt?: number;
 	/**
 	 * With several gateway replicas: records the hosts connected here, and sends calls for hosts connected to another
 	 * replica there (`cluster.ts`).
@@ -2253,6 +2260,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
 		...(options.heartbeatDeadlineMs === undefined ? {} : { heartbeatDeadlineMs: options.heartbeatDeadlineMs }),
+		...(options.onLinkClose === undefined ? {} : { onLinkClose: options.onLinkClose }),
+		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
+		...(options.clock === undefined ? {} : { now: () => clock.now() }),
 	});
 	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
 	const returning = createReliableHub(cluster === undefined ? local : cluster.route(local), {
@@ -2262,7 +2272,29 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		closing: closing.signal,
 		...(options.reconnectWaitMs === undefined ? {} : { waitMs: options.reconnectWaitMs }),
 	});
-	const { hub } = returning;
+	// Timed here, so a request's time on its host includes any wait for that host to be back.
+	const onHostCall = options.onHostCall;
+	const hub: ReliableHub =
+		onHostCall === undefined
+			? returning.hub
+			: {
+					...returning.hub,
+					call<T = unknown>(
+						hostId: string,
+						method: string,
+						params: unknown,
+						callOptions?: HostCallOptions,
+					): Promise<T> {
+						const started = performance.now();
+						return returning.hub.call<T>(hostId, method, params, callOptions).finally(() => {
+							try {
+								onHostCall(performance.now() - started, method);
+							} catch {
+								// Timing hook errors must never alter a host call's outcome.
+							}
+						});
+					},
+				};
 	// A host another replica gained or lost: this one's answer for it changed only now, perhaps after a console here read
 	// its sandboxes on the word of the replica that held it, so it's said again from here.
 	cluster?.onRemoteChange((hostId) => compute?.hostConnection?.(hostId, hub.connected(hostId)));

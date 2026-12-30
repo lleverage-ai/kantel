@@ -145,6 +145,8 @@ export function watchSandboxes(
 	sandboxes: Collection<StoredSandbox>,
 	publish: (change: SandboxChange) => void,
 	now: () => number,
+	/** Told of the same changes, with the whole record as it was written and as it was before (absent for a new one). */
+	onRecord: (record: StoredSandbox, before: StoredSandbox | undefined) => void = () => {},
 ): Collection<StoredSandbox> {
 	const changed = (record: StoredSandbox, before: StoredSandbox | undefined) => {
 		if (
@@ -167,6 +169,7 @@ export function watchSandboxes(
 			...(before === undefined ? {} : { previousState: before.state }),
 			at: now(),
 		});
+		onRecord(record, before);
 	};
 	const gone = (before: StoredSandbox) =>
 		publish({

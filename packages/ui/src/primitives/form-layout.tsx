@@ -15,7 +15,7 @@ function withClass(base: string, className: string | undefined): string {
  * and the lede under both across the page.
  */
 const pageHeader =
-	"kt-page-header grid min-h-(--kt-page-header-height) min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 border-b border-border pb-3";
+	"kt-page-header flex min-h-(--kt-page-header-height) min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-border pb-3";
 
 /** A control that sizes itself (a segmented control) keeps its own width straight in a form or a section. */
 const ownWidth = "[&>.kt-segmented]:max-w-full [&>.kt-segmented]:self-start";
@@ -51,7 +51,8 @@ const actionsRow = "flex min-w-0 flex-wrap items-center gap-2";
 
 /**
  * The header every config page opens with: its title, a line on what the page is for and the page's own actions
- * (New key, Export) on the right. The title and the actions keep one row on a phone too; the lede goes under them.
+ * (New key, Export) on the right. The title and the actions keep one row on a phone too, unless the actions would
+ * leave the title too little room to read, when they go under it; the lede goes under them.
  */
 export function PageHeader({
 	title,
@@ -74,20 +75,18 @@ export function PageHeader({
 		<header className={withClass(pageHeader, className)}>
 			<Title
 				id={titleId}
-				className="kt-page-header-title col-start-1 row-start-1 m-0 min-w-0 text-heading font-strong leading-tight text-fg [overflow-wrap:anywhere]"
+				className="kt-page-header-title m-0 min-w-0 flex-1 basis-32 text-heading font-strong leading-tight text-fg [overflow-wrap:anywhere]"
 			>
 				{title}
 			</Title>
 			{/* The actions keep the title's row, on the column's right edge: a button, a select or a status, never
 			    stretched. Several wrap among themselves, right-aligned. */}
 			{actions === undefined ? null : (
-				<div className="kt-page-header-actions col-start-2 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-2">
-					{actions}
-				</div>
+				<div className="kt-page-header-actions flex min-w-0 flex-wrap items-center justify-end gap-2">{actions}</div>
 			)}
 			{lede === undefined ? null : (
-				<p className="kt-page-header-lede col-span-2 row-start-2 m-0 max-w-content text-sm leading-normal text-muted">
-					{lede}
+				<p className="kt-page-header-lede m-0 basis-full text-sm leading-normal text-muted">
+					<span className="block max-w-content">{lede}</span>
 				</p>
 			)}
 		</header>

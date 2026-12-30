@@ -195,13 +195,20 @@ export function SandboxPorts({
 										</td>
 										<td className="col-start-3 row-start-1 p-0 text-right">
 											<span className="inline-flex items-center gap-0.5">
-												{/* The copy slot is kept on every row, so the menus line up. */}
+												{/* Sharing it is one press: its link to copy, or for a private one a new link, which is shown once. */}
 												{link === undefined ? (
-													<span className="inline-block size-control-xs" aria-hidden="true" />
+													<Button
+														size="xs"
+														variant="ghost"
+														icon={<NewLinkIcon size="sm" />}
+														busy={pending}
+														onClick={() => change(port, false)}
+													>
+														New link
+													</Button>
 												) : (
 													<CopyButton
 														text={link}
-														iconOnly
 														size="xs"
 														variant="ghost"
 														label={port.public ? "Copy URL" : "Copy link"}

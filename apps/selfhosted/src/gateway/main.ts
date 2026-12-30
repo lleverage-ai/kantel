@@ -64,7 +64,7 @@ import "@kantel/contracts/legacy-env";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { secretsKeyMissing } from "@kantel/compute";
+import { createRequestTimingLogger, secretsKeyMissing } from "@kantel/compute";
 import { systemContext } from "@kantel/contracts";
 import { createAuthenticator } from "@kantel/identity/authenticator";
 import { oauthClientsFromEnv } from "@kantel/identity/oauth";
@@ -232,9 +232,11 @@ export async function serveGateway(cfg = gatewayConfig()) {
 	}
 	// One mailer for sign-in codes and both kinds of invite: the deployment's organisation's and a compute organisation's.
 	const mailer = cfg.mail === undefined ? undefined : createMailer(cfg.mail);
+	const onRequest = createRequestTimingLogger();
 	const compute = await gatewayCompute({
 		authenticator,
 		identity: components.identity,
+		onRequest,
 		sessionLive: async (session) => (await sessions.find(session, Date.now())) !== undefined,
 		// Someone who deletes their account is signed out, then forgotten by sign-in.
 		deletePerson: async (userId) => {
@@ -278,6 +280,7 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		components,
 		authenticator,
 		compute: compute.api,
+		onRequest,
 		...(compute.hostRoutes === undefined ? {} : { computeHosts: compute.hostRoutes }),
 		...(compute.portRoutes === undefined ? {} : { computePorts: compute.portRoutes }),
 		consoleDir: cfg.consoleDir,

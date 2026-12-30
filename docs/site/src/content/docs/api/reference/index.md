@@ -41,7 +41,7 @@ curl -s "$KANTEL_URL/v1/sandboxes/$SANDBOX/commands" -H "authorization: Bearer $
   -H "idempotency-key: $(uuidgen)" -H "content-type: application/json" -d '{"command":"make deploy"}'
 ```
 
-Keys belong to the key or person that sent them, one set per route. A retry with the same key gets one of these:
+Keys belong to the key or person that sent them, one set per route, and are kept for at least 24 hours. A retry with the same key gets one of these:
 
 - **The first call's answer**, when it finished. Nothing is done again.
 - **`409` `conflict` with `details.idempotencyKey: "in_progress"`**, while the first call is still working on another gateway. Retry shortly with the same key.

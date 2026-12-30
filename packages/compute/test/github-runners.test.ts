@@ -1,16 +1,17 @@
 import { createKantelClient } from "@kantel/api/sdk";
-import { KantelError } from "@kantel/contracts";
+import { KantelError, placementError } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyPrincipal } from "../src/auth.ts";
 import type { SandboxBackend } from "../src/backend.ts";
 import { type FailedDelivery, importAppKey, type QueuedJob } from "../src/github-app.ts";
 import {
-	CAPACITY_BACKOFF_MS,
 	createGithubRunners,
 	END_RETRY_FIRST_MS,
 	END_RETRY_MAX_MS,
 	endRetryDelay,
+	FAILED_RETRY_FIRST_MS,
+	type HostRoom,
 	IDLE_GRACE_MS,
 	IDLE_TICK_MS,
 	JOB_CHECK_EVERY_MS,
@@ -28,6 +29,7 @@ import {
 	type StoredGithubRunners,
 } from "../src/github-runners.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { HOST_REPORT_MS, ROOM_PROBE_MS } from "../src/runner-room.ts";
 import { createEphemeralSealer } from "../src/secrets.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
@@ -78,19 +80,31 @@ function fakeSandboxes(room: { value: number }) {
 	const execs: { sandboxId: string; command: string }[] = [];
 	const commits: { sandboxId: string; disk: string }[] = [];
 	/** What an exec answers, when set: a `beforeCommit` that takes as long as a test wants. */
-	const hooks: { onExec?: () => Promise<number> } = {};
+	const hooks: {
+		onExec?: () => Promise<number>;
+		/** Why a create is refused as it is asked for, when it is. */
+		refuse?: (template: string) => Error | undefined;
+		/** Runs once a create has answered: placement, which goes on after it. */
+		onCreated?: (sandboxId: string, template: string) => void;
+	} = {};
+	/** The template of every sandbox made, in order. */
+	const created: string[] = [];
 	let next = 0;
 	const failing = (call: "get" | "delete" | "run") => {
 		if (fail.has(call)) throw new KantelError("unavailable", `${call} failed`);
 	};
 	const api: RunnerSandboxes = {
 		async create(_principal, body) {
+			const refusal = hooks.refuse?.(body.template ?? "");
+			if (refusal !== undefined) throw refusal;
 			if (room.value <= 0) {
 				throw new KantelError("exhausted", "No host can take a microVM (full)", { reason: "insufficient_capacity" });
 			}
 			room.value--;
 			const id = `sbx_${++next}`;
 			sandboxes.set(id, { state: "starting", createdAt: 0, labels: body.labels ?? {} });
+			created.push(body.template ?? "");
+			hooks.onCreated?.(id, body.template ?? "");
 			return { id, state: "starting" };
 		},
 		async get(_principal, sandboxId) {
@@ -135,6 +149,7 @@ function fakeSandboxes(room: { value: number }) {
 		execs,
 		commits,
 		hooks,
+		created,
 		/** Every starting sandbox is running now. */
 		boot() {
 			for (const sandbox of sandboxes.values()) if (sandbox.state === "starting") sandbox.state = "running";
@@ -277,6 +292,8 @@ async function setUp(
 		}
 	};
 	const wakes: number[] = [];
+	/** What the brokers are told of a host whose sandbox went, or that came back. */
+	const hosts = new Map<string, HostRoom>([["host_one", { labels: {}, counted: true }]]);
 	const broker = (gatewayId: string) =>
 		createGithubRunners({
 			store: watched,
@@ -287,6 +304,7 @@ async function setUp(
 			cleanupPrincipalOf: async (keyId) => (keyId === PRINCIPAL.keyId ? PRINCIPAL : undefined),
 			github: () => github.app(),
 			gatewayId,
+			roomAt: async (sign) => hosts.get(sign.hostId),
 			wakeAt: (at) => {
 				wakes.push(at);
 			},
@@ -368,6 +386,7 @@ async function setUp(
 		jobPayload,
 		settled,
 		wakes,
+		hosts,
 	};
 }
 
@@ -429,19 +448,19 @@ describe("GitHub runners", () => {
 		await runners.tick();
 		expect(sandboxes.sandboxes.size).toBe(1);
 		// Once the wait is over, one runner probes for room, then the rest follow.
-		clock.now += CAPACITY_BACKOFF_MS;
+		clock.now += ROOM_PROBE_MS;
 		await runners.tick();
 		expect(sandboxes.sandboxes.size).toBe(2);
 		room.value = 5;
-		clock.now += CAPACITY_BACKOFF_MS;
+		clock.now += ROOM_PROBE_MS;
 		await runners.tick();
 		await runners.tick();
 		expect(sandboxes.sandboxes.size).toBe(3);
 		expect(await status()).toMatchObject({ queued: 3, starting: 3 });
 	});
 
-	it("tries again as soon as one of its runners goes, without waiting out the backoff", async () => {
-		const { job, sandboxes, runners } = await setUp({ room: 1 });
+	it("makes one runner as soon as one of its own goes, without waiting for a look for room", async () => {
+		const { job, sandboxes, runners, clock, settled } = await setUp({ room: 1 });
 		await job("queued", 1);
 		await job("queued", 2);
 		expect(sandboxes.sandboxes.size).toBe(1);
@@ -449,11 +468,13 @@ describe("GitHub runners", () => {
 		sandboxes.boot();
 		await runners.tick();
 		await job("in_progress", 1, { runner_name: first });
+		clock.now += 5 * 60_000;
 		await job("completed", 1, { runner_name: first });
-		// The completed job's runner freed the room, and the same delivery's pass used it.
+		runners.freed({ hostId: "host_one" });
+		await settled();
+		// The completed job's runner gave back the room, and the next one has it.
 		expect([...sandboxes.sandboxes.keys()]).toHaveLength(1);
 		expect(sandboxes.sandboxes.has(first ?? "")).toBe(false);
-		await runners.tick();
 		expect(sandboxes.sandboxes.size).toBe(1);
 	});
 
@@ -856,7 +877,7 @@ describe("GitHub runners", () => {
 
 	it("replaces an idle runner that can't take a job: its sandbox stopped, or its runner's command ended", async () => {
 		for (const kill of ["sandbox", "command"] as const) {
-			const { job, sandboxes, runners } = await setUp();
+			const { job, sandboxes, runners, clock } = await setUp();
 			await job("queued", 1);
 			sandboxes.boot();
 			await runners.tick();
@@ -867,8 +888,310 @@ describe("GitHub runners", () => {
 			} else sandboxes.ended.add("cmd_1");
 			await runners.tick();
 			expect(sandboxes.sandboxes.has(first)).toBe(false);
+			// A command that ends with no job may end again: its replacement waits a little.
+			if (kill === "command") {
+				expect(sandboxes.sandboxes.size).toBe(0);
+				clock.now += FAILED_RETRY_FIRST_MS;
+				await runners.tick();
+			}
 			expect(sandboxes.sandboxes.size).toBe(1);
 		}
+	});
+
+	describe("while hosts are full", () => {
+		const GOOD: RunnerPool = { ...POOL, label: "good", template: "good" };
+		const LARGE: RunnerPool = { ...POOL, label: "large", template: "good", resources: { vcpus: 32, memoryMb: 65_536 } };
+		const full = () =>
+			new KantelError("exhausted", "No host can take a microVM (full)", { reason: "insufficient_capacity" });
+		const labels = (label: string) => ({ labels: [label] });
+		/** Placement that refuses after the create has answered, as hosts' does, while `fits` says there is no room. */
+		const placing = (made: Awaited<ReturnType<typeof setUp>>, fits: (sandboxId: string) => boolean) => {
+			made.sandboxes.hooks.onCreated = (id) =>
+				queueMicrotask(() => {
+					const sandbox = made.sandboxes.sandboxes.get(id);
+					if (sandbox === undefined) return;
+					const placed = fits(id);
+					sandbox.state = placed ? "running" : "error";
+					if (!placed) sandbox.placementReason = "insufficient_capacity";
+					made.runners.moved("ghr_one", PRINCIPAL.keyId, id, !placed);
+				});
+		};
+
+		/** GitHub says these are queued still, when it is asked. */
+		const stillQueued = (made: Awaited<ReturnType<typeof setUp>>, ...ids: number[]) => {
+			for (const id of ids) made.github.jobs.set(id, { status: "queued" });
+		};
+
+		it("makes a runner or two for a burst of jobs that find no room, then none until a sign of it", async () => {
+			const made = await setUp({ pools: [GOOD, { ...GOOD, label: "same" }] });
+			const { job, runners, sandboxes, clock, settled, store } = made;
+			placing(made, () => false);
+			stillQueued(made, ...Array.from({ length: 40 }, (_, at) => at + 1));
+			// All of them known to one pass, so nothing but a refusal keeps it from making a runner for each.
+			await job("in_progress", 99, labels("good"));
+			for (let id = 1; id <= 40; id++) {
+				await store.githubRunnerJobs.insert({
+					id: `ghr_one:${id}`,
+					integrationId: "ghr_one",
+					accountId: "acc_org",
+					jobId: id,
+					runId: 900,
+					repository: "octo-org/app",
+					name: `job ${id}`,
+					labels: [id % 2 === 0 ? "good" : "same"],
+					pool: id % 2 === 0 ? "good" : "same",
+					state: "queued",
+					queuedAt: clock.now,
+					updatedAt: clock.now,
+				});
+			}
+			await runners.tick();
+			await settled();
+			const burst = sandboxes.created.length;
+			expect(burst).toBeLessThanOrEqual(3);
+			// An hour of passes with nothing to say there is room: a look now and then, never one per job or kind.
+			for (const end = clock.now + 3_600_000; clock.now < end; clock.now += 5_000) {
+				await runners.tick();
+				await settled();
+			}
+			expect(sandboxes.created.length - burst).toBeLessThanOrEqual(16);
+			// One sandbox gone is one runner made, whichever of the kinds it is for.
+			const before = sandboxes.created.length;
+			clock.now += HOST_REPORT_MS;
+			runners.freed({ hostId: "host_one" });
+			await settled();
+			expect(sandboxes.created.length - before).toBe(1);
+		});
+
+		it("gives a newer job that fits its runner, though ten older ones fit nowhere", async () => {
+			const made = await setUp({ pools: [LARGE, GOOD] });
+			const { job, runners, sandboxes, clock, settled, store } = made;
+			let room = 0;
+			placing(made, (id) => {
+				const label = (sandboxes.sandboxes.get(id)?.labels as Record<string, string> | undefined)?.[
+					"kantel.dev/github-runner-pool"
+				];
+				return label === "good" && room-- > 0;
+			});
+			stillQueued(made, ...Array.from({ length: 12 }, (_, at) => at + 1));
+			for (let id = 1; id <= 10; id++) await job("queued", id, labels("large"));
+			clock.now += 1_000;
+			const kinds = async () => (await store.githubRunnerMachines.list()).map((machine) => machine.pool);
+			// Not known to be refused itself, it is tried at once.
+			room = 1;
+			await job("queued", 11, labels("good"));
+			expect(await kinds()).toEqual(["good"]);
+			// Refused once too, a sign of room is still its turn after the older ones'.
+			await job("queued", 12, labels("good"));
+			for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, 2 * ROOM_PROBE_MS]) {
+				clock.now += wait;
+				await runners.tick();
+				await settled();
+			}
+			expect(await kinds()).toEqual(["good"]);
+			// Too soon for the next look, so only the sign says to try.
+			clock.now += 1.5 * ROOM_PROBE_MS;
+			room = 1;
+			runners.freed({ hostId: "host_one" });
+			await settled();
+			expect(await kinds()).toEqual(["good", "good"]);
+		});
+
+		it("makes no second runner where one being ended is given a job as room is told of", async () => {
+			const made = await setUp({ pools: [{ ...GOOD, maxRunners: 1 }] });
+			const { job, runners, sandboxes, clock, github, store, afterListing, signed, jobPayload } = made;
+			placing(made, () => true);
+			await job("queued", 1, labels("good"));
+			// Another runner takes its job, so its own is ended for want of one. GitHub doesn't let go of it yet.
+			await job("in_progress", 1, { ...labels("good"), runner_name: "elsewhere" });
+			github.state.failRemove = true;
+			clock.now += IDLE_GRACE_MS + 1;
+			await runners.tick();
+			expect(await store.githubRunnerMachines.list()).toEqual([expect.objectContaining({ state: "ending" })]);
+			// A pass has listed it so when a webhook says it was given a job after all, which keeps it, and its place.
+			const taken = await signed(
+				"workflow_job",
+				jobPayload("in_progress", 2, { ...labels("good"), runner_name: "sbx_1" }),
+			);
+			afterListing.hook = async () => {
+				afterListing.hook = undefined;
+				await runners.receive("ghr_one", taken);
+			};
+			runners.freed({ hostId: "host_one", many: true });
+			await job("queued", 3, labels("good"));
+			expect(sandboxes.created).toHaveLength(1);
+			expect(await store.githubRunnerMachines.list()).toEqual([
+				expect.objectContaining({ id: "sbx_1", state: "busy" }),
+			]);
+		});
+
+		it("keeps a sign of room that comes, on another gateway, before a refusal is recorded", async () => {
+			for (const many of [true, false]) {
+				const { job, broker, sandboxes, clock, settled, store } = await setUp({ pools: [GOOD] });
+				const other = broker("gw_two");
+				await other.tick();
+				await job("queued", 1, labels("good"));
+				// Placement refuses it, and a host comes (or a sandbox goes) before any pass has looked.
+				const sandbox = sandboxes.sandboxes.get("sbx_1");
+				if (sandbox === undefined) throw new Error("no sandbox");
+				sandbox.state = "error";
+				sandbox.placementReason = "insufficient_capacity";
+				clock.now += 10;
+				other.freed({ hostId: "host_one", ...(many ? { many } : {}) });
+				await settled();
+				clock.now += 10;
+				await other.tick();
+				expect(sandboxes.created).toHaveLength(2);
+				expect(await store.githubRunnerMachines.list()).toEqual([
+					expect.objectContaining({ id: "sbx_2", state: "booting" }),
+				]);
+			}
+		});
+
+		it("has a kind that fails for a reason of its own wait on its own, longer each time, whatever room comes", async () => {
+			const broken: RunnerPool = { ...POOL, label: "broken", template: "broken" };
+			const made = await setUp({ pools: [broken, GOOD] });
+			const { job, runners, sandboxes, clock, settled } = made;
+			stillQueued(made, 1, 2, 3);
+			let tries = 0;
+			sandboxes.hooks.refuse = (template) => {
+				if (template !== "broken") return undefined;
+				tries++;
+				return new KantelError("not_found", "No sticky disk named cache");
+			};
+			await job("queued", 1, labels("broken"));
+			// The newer job of a kind on the same hosts isn't held up.
+			await job("queued", 2, labels("good"));
+			expect(sandboxes.created).toEqual(["good"]);
+			for (const end = clock.now + 3_600_000; clock.now < end; clock.now += 5_000) {
+				runners.freed({ hostId: "host_one", many: true });
+				await runners.tick();
+				await settled();
+			}
+			expect(tries).toBeLessThanOrEqual(12);
+			expect(tries).toBeGreaterThanOrEqual(8);
+			sandboxes.hooks.refuse = () => full();
+			await job("queued", 3, labels("good"));
+			// Nor does want of room on their hosts reset its wait.
+			expect(tries).toBeLessThanOrEqual(12);
+		});
+
+		it("waits longer each time a kind's registration fails, and a sign of room changes nothing", async () => {
+			const made = await setUp({ pools: [GOOD] });
+			const { job, runners, sandboxes, clock, settled, github, status } = made;
+			placing(made, () => true);
+			github.state.onRegister = async () => {
+				throw new KantelError("unavailable", "GitHub answered 403");
+			};
+			stillQueued(made, 1);
+			await job("queued", 1, labels("good"));
+			await settled();
+			expect(sandboxes.created).toHaveLength(1);
+			for (const end = clock.now + 3_600_000; clock.now < end; clock.now += 5_000) {
+				runners.freed({ hostId: "host_one", many: true });
+				await runners.tick();
+				await settled();
+			}
+			expect(sandboxes.created.length).toBeLessThanOrEqual(12);
+			expect(await status()).toMatchObject({ waitingFor: expect.stringContaining("403") });
+			// Once GitHub takes it, its next try is a runner that stays.
+			github.state.onRegister = undefined;
+			clock.now += 10 * 60_000;
+			await runners.tick();
+			await settled();
+			expect(await status()).toMatchObject({ idle: 1 });
+		});
+
+		it("takes as a sign only what a kind's hosts have, or for an account at its limit any sandbox of its own", async () => {
+			const pool = { ...GOOD, poolId: "pool_one", hostLabels: { site: "local" } };
+			const made = await setUp({ pools: [pool] });
+			const { job, runners, sandboxes, clock, settled, hosts } = made;
+			stillQueued(made, 1);
+			hosts.set("host_local", { labels: { site: "local" }, counted: true });
+			let tries = 0;
+			let reason: "insufficient_capacity" | "account_limit" = "insufficient_capacity";
+			sandboxes.hooks.refuse = () => {
+				tries++;
+				return new KantelError("exhausted", "No room", { reason });
+			};
+			await job("queued", 1, labels("good"));
+			// Past its first looks for room, so that only a sign has it tried.
+			const looks = async () => {
+				for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, 2 * ROOM_PROBE_MS, HOST_REPORT_MS]) {
+					clock.now += wait;
+					await runners.tick();
+					await settled();
+				}
+			};
+			const triedOn = async (sign: Parameters<typeof runners.freed>[0]) => {
+				const before = tries;
+				runners.freed(sign);
+				await settled();
+				return tries - before;
+			};
+			await looks();
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_one", accountId: "acc_org" })).toBe(0);
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(0);
+			reason = "account_limit";
+			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(1);
+			await looks();
+			// Nothing else takes a sandbox off what it runs, though the kind's own hosts have room.
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_other" })).toBe(0);
+			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", accountId: "acc_other" })).toBe(0);
+			expect(await triedOn({ hostId: "host_local", poolId: "pool_one", many: true })).toBe(0);
+			expect(await triedOn({ hostId: "host_one", poolId: "pool_two", accountId: "acc_org" })).toBe(1);
+		});
+
+		it("records a sign that comes as the one before it finishes being recorded", async () => {
+			// However many turns after the first one's write the second comes, up to well past its pass starting.
+			for (let turns = 0; turns <= 12; turns++) {
+				const made = await setUp({ pools: [GOOD] });
+				const { job, runners, sandboxes, clock, settled, store } = made;
+				stillQueued(made, 1);
+				sandboxes.hooks.refuse = full;
+				/** The signs recorded so far: each begins a round. */
+				const rounds = async () => {
+					const record = await store.githubRunners.get("ghr_one");
+					return Object.values(record?.backoff ?? {})[0]?.room?.round ?? 0;
+				};
+				await job("queued", 1, labels("good"));
+				for (const wait of [HOST_REPORT_MS, ROOM_PROBE_MS, HOST_REPORT_MS]) {
+					clock.now += wait;
+					await runners.tick();
+					await settled();
+				}
+				const before = await rounds();
+				const update = store.githubRunners.update.bind(store.githubRunners);
+				vi.spyOn(store.githubRunners, "update").mockImplementationOnce(async (id, change, known) => {
+					const written = await update(id, change, known);
+					let left = turns;
+					const second = () => (left-- > 0 ? queueMicrotask(second) : runners.freed({ hostId: "host_one" }));
+					second();
+					return written;
+				});
+				runners.freed({ hostId: "host_one" });
+				await settled();
+				expect((await rounds()) - before, `${turns} turns after`).toBe(2);
+			}
+		});
+
+		it("costs a sign of room next to nothing while nothing waits, and nothing where no kind's hosts are", async () => {
+			const { runners, store, settled, job } = await setUp({ pools: [{ ...GOOD, poolId: "pool_one" }] });
+			await runners.tick();
+			const list = vi.spyOn(store.githubRunners, "list");
+			const get = vi.spyOn(store.githubRunners, "get");
+			const update = vi.spyOn(store.githubRunners, "update");
+			for (let at = 0; at < 50; at++) runners.freed({ hostId: "host_one", poolId: "pool_two", many: true });
+			await settled();
+			expect(get).not.toHaveBeenCalled();
+			for (let at = 0; at < 50; at++) runners.freed({ hostId: "host_one", poolId: "pool_one" });
+			await settled();
+			// Those that come together share a read.
+			expect(get.mock.calls.length).toBeLessThanOrEqual(2);
+			expect(list).not.toHaveBeenCalled();
+			expect(update).not.toHaveBeenCalled();
+			expect((await job("queued", 1, labels("good"))).status).toBe(200);
+		});
 	});
 
 	it("keeps a runner GitHub gave a job while it was being ended for want of one", async () => {
@@ -2039,6 +2362,79 @@ describe("GitHub runners through the API", () => {
 		}
 	});
 
+	it("still deletes the runners of an integration whose maker has left the organisation, and makes no more", async () => {
+		const people: { readonly [bearer: string]: { userId: string; name: string } } = {
+			"Bearer tom-token": { userId: "usr_tom", name: "Tom" },
+			"Bearer ann-token": { userId: "usr_ann", name: "Ann" },
+		};
+		const api = createComputeApi({
+			backend: createStubBackend(),
+			templates: true,
+			githubRunners: { app: fakeGithub().app },
+			authenticatePerson: async (request) => people[request.headers.get("authorization") ?? ""],
+		});
+		opened.push(api);
+		const client = (token: string) =>
+			createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token,
+				fetch: (input, init) =>
+					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+		const [tom, ann] = [client("tom-token"), client("ann-token")];
+		const org = await tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "admin" })).code ?? "" });
+		await tom.createTemplate({ name: "ci", spec: { setup: "true" }, account: org.id });
+		const { githubRunners, webhookSecret } = await ann.createGithubRunners({
+			account: org.id,
+			name: "ci",
+			appId: 1,
+			privateKey: await pem(),
+			owner: "octo-org",
+			runnerGroupId: 7,
+			pools: [{ ...POOL, resources: { vcpus: 2, memoryMb: 4096 } }],
+		});
+		const key = await crypto.subtle.importKey(
+			"raw",
+			new TextEncoder().encode(webhookSecret),
+			{ name: "HMAC", hash: "SHA-256" },
+			false,
+			["sign"],
+		);
+		const queue = async (id: number) => {
+			const body = JSON.stringify({
+				action: "queued",
+				installation: { id: 42 },
+				repository: { full_name: "octo-org/app" },
+				workflow_job: { id, run_id: 2, name: "checks", labels: ["kantel-8vcpu"] },
+			});
+			const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+			await api.fetch(
+				new Request(githubRunners.webhookUrl, {
+					method: "POST",
+					headers: {
+						"x-github-event": "workflow_job",
+						"x-hub-signature-256": `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`,
+					},
+					body,
+				}),
+			);
+			await api.service.idle();
+		};
+		const live = async () =>
+			(await tom.listSandboxes({ account: org.id, all: true })).items.filter(
+				(sandbox) => sandbox.labels[RUNNER_LABEL] === githubRunners.id,
+			);
+		await queue(1);
+		expect(await live()).toHaveLength(1);
+		await tom.removeMember(org.id, "usr_ann");
+		await queue(2);
+		expect((await live()).length).toBeLessThanOrEqual(1);
+		await tom.deleteGithubRunners(githubRunners.id);
+		await api.service.idle();
+		expect(await live()).toEqual([]);
+	});
+
 	it("lets an integration's key commit once a pool commits, granted only by a caller who may grant it", async () => {
 		const api = createComputeApi({
 			backend: createStubBackend(),
@@ -2127,8 +2523,14 @@ describe.each([
 		const github = fakeGithub();
 		const stub = createStubBackend();
 		const account: { id?: string } = {};
+		/** Whether its hosts are full now, how far on the clock is, and the pool a third host has joined. */
+		const hosts: { full: boolean; ahead: number; joined?: string } = { full: false, ahead: 0 };
 		const backend: SandboxBackend = {
 			...stub,
+			async create(spec) {
+				if (hosts.full) throw placementError("exhausted", "insufficient_capacity", "No host can take it (full)");
+				return stub.create(spec);
+			},
 			async capabilities() {
 				const base = await stub.capabilities();
 				const [own] = base.hosts;
@@ -2147,6 +2549,9 @@ describe.each([
 							tiers: ["isolate"],
 							labels: { site: "local" },
 						},
+						...(hosts.joined === undefined
+							? []
+							: [{ ...own, id: "host_joined", name: "joined", accountId: account.id, poolId: hosts.joined }]),
 					],
 				};
 			},
@@ -2159,6 +2564,7 @@ describe.each([
 			accountHosts: true,
 			// A persistent store seals the App's key only with a secrets key.
 			secretsKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))),
+			now: () => Date.now() + hosts.ahead,
 			githubRunners: { app: github.app },
 			authenticatePerson: async (request) =>
 				request.headers.get("authorization") === "Bearer tom-token"
@@ -2191,7 +2597,7 @@ describe.each([
 		if (defaultPool === undefined) throw new Error("No default pool");
 		await tom.createTemplate({ name: "ci", spec: { setup: "true" } });
 		await tom.createStickyDisk({ name: "ci-cache", sizeGb: 10 });
-		return { store, made, meanwhile, github, api, tom, ann, root, ci, defaultPool };
+		return { store, made, meanwhile, github, api, tom, ann, root, ci, defaultPool, hosts };
 	}
 
 	/** Delivers a signed `workflow_job` to the integration's webhook. */
@@ -2283,6 +2689,72 @@ describe.each([
 		await api.service.idle();
 	});
 
+	it.each(["a sandbox there stops", "its host takes sandboxes again"])(
+		"makes a runner on full hosts once %s, registered as it runs, with no pass in between",
+		async (sign) => {
+			const { github, api, tom, hosts } = await setUpPools();
+			const { githubRunners, webhookSecret } = await tom.createGithubRunners({
+				name: "ci",
+				appId: 1,
+				privateKey: await testPem(),
+				owner: "octo-org",
+				runnerGroupId: 7,
+			});
+			await tom.updateAccountPool("ci", { runners: [{ integration: githubRunners.id, ...BIG }], vcpusPerCpu: 8 });
+			const other = await tom.createSandbox({ type: "microvm", pool: "ci" });
+			await api.service.idle();
+			hosts.full = true;
+			await deliver(api, githubRunners.webhookUrl, webhookSecret, {
+				action: "queued",
+				installation: { id: 42 },
+				repository: { full_name: "octo-org/app" },
+				workflow_job: { id: 1, run_id: 900, name: "job 1", labels: [BIG.label] },
+			});
+			await api.service.idle();
+			expect((await tom.getGithubRunners(githubRunners.id)).status).toEqual([
+				expect.objectContaining({ queued: 1, starting: 0, waitingFor: expect.stringContaining("full") }),
+			]);
+			expect(github.registered).toEqual([]);
+			hosts.full = false;
+			hosts.ahead += HOST_REPORT_MS;
+			if (sign.startsWith("a sandbox")) await tom.stopSandbox(other.id);
+			else {
+				await tom.updateAccountHost(STUB_HOST_ID, { draining: true });
+				await tom.updateAccountHost(STUB_HOST_ID, { draining: false });
+			}
+			await api.service.idle();
+			expect(github.registered).toHaveLength(1);
+		},
+	);
+
+	it("tells a kind waiting for room of a host that has only just joined its pool", async () => {
+		const { store, github, api, tom, ci, hosts } = await setUpPools();
+		const { githubRunners, webhookSecret } = await tom.createGithubRunners({
+			name: "ci",
+			appId: 1,
+			privateKey: await testPem(),
+			owner: "octo-org",
+			runnerGroupId: 7,
+		});
+		await tom.updateAccountPool("ci", { runners: [{ integration: githubRunners.id, ...BIG }] });
+		hosts.full = true;
+		await deliver(api, githubRunners.webhookUrl, webhookSecret, {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/app" },
+			workflow_job: { id: 1, run_id: 900, name: "job 1", labels: [BIG.label] },
+		});
+		await api.service.idle();
+		expect(github.registered).toEqual([]);
+		hosts.full = false;
+		hosts.joined = ci.id;
+		expect(await store.hosts.get("host_joined")).toBeUndefined();
+		await api.service.reportHostConnection("host_joined", true);
+		await api.service.idle();
+		expect((await store.hosts.get("host_joined"))?.poolId).toBe(ci.id);
+		expect(github.registered).toHaveLength(1);
+	});
+
 	it("makes a kind's runners only on its pool's hosts, and commits its sticky disk in that pool", async () => {
 		const { store, github, api, tom, ci, defaultPool } = await setUpPools();
 		const { githubRunners, webhookSecret } = await tom.createGithubRunners({
@@ -2305,8 +2777,9 @@ describe.each([
 				repository: { full_name: "octo-org/app" },
 				workflow_job: { id, run_id: 900, name: `job ${id}`, labels: [label], ...extra },
 			});
-		expect(await job("queued", 1, "kantel-8vcpu")).toBe(200);
 		expect(await job("queued", 2, "kantel-2vcpu")).toBe(200);
+		await api.service.idle();
+		expect(await job("queued", 1, "kantel-8vcpu")).toBe(200);
 		await api.service.idle();
 		const runners = (await tom.listSandboxes()).items.filter((sandbox) => sandbox.labels?.[RUNNER_LABEL] !== undefined);
 		const [runner] = runners;
@@ -2322,7 +2795,6 @@ describe.each([
 		// Its job, a scheduled run of main, succeeds on it: its copy of the disk is committed, in `ci`.
 		// Registered once its sandbox runs (the stub's runs at once); its command, which the stub can't run, has ended by
 		// the next pass, so GitHub gives it its job before then.
-		if (github.registered.length === 0) await api.service.tickGithubRunners();
 		expect(github.registered.map((each) => each.name)).toEqual([runner?.id]);
 		github.runs.set(900, { event: "schedule", headBranch: "main", headRepository: "octo-org/app" });
 		const sandboxId = runner?.id ?? "";

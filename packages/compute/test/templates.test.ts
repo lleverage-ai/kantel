@@ -1067,6 +1067,15 @@ describe("a template sandbox whose create failed", () => {
 		await api.service.idle();
 		expect(created).toHaveLength(made);
 		expect((await tom.getSandbox(started)).state).toBe("running");
+
+		// Deleted, it is never made again, so its record doesn't keep how.
+		expect((await api.store.sandboxes.get(started))?.templateBoot).toMatchObject({ setup: SETUP });
+		await tom.deleteSandbox(started);
+		await api.service.idle();
+		const deleted = await api.store.sandboxes.get(started);
+		expect(deleted?.state).toBe("deleted");
+		expect(deleted?.templateBoot).toBeUndefined();
+		expect(deleted?.template).toMatchObject({ id: template.id, version: 1 });
 	});
 
 	it("is made again by a restart on latest only for a caller that may run its setup, refused before anything moves", async () => {

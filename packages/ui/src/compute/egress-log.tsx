@@ -429,7 +429,7 @@ function WideEntry({
 				<tr id={detailId} data-egress-detail={entry.id}>
 					{/* Under the request: the when (and sandbox) columns stay empty, so the reason reads as the row's. */}
 					<td className={td} colSpan={sandboxColumn ? 2 : 1} />
-					<td className={`${td} whitespace-normal`} colSpan={5}>
+					<td className={`${td} whitespace-normal!`} colSpan={5}>
 						<Detail entry={entry} fixes={fixes} />
 					</td>
 				</tr>

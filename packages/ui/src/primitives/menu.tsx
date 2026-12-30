@@ -55,7 +55,12 @@ const checkClass = `kt-menu-item-check ml-auto w-icon-md justify-center text-fg 
 const separatorClass = "kt-menu-separator mx-2 my-1 h-(--kt-hairline) border-0 bg-border";
 
 /** One of a `choices` entry's options. */
-export type MenuChoice = { readonly value: string; readonly label: string };
+export type MenuChoice = {
+	readonly value: string;
+	readonly label: string;
+	/** A few muted words at its end, before the tick: how many it would leave. */
+	readonly detail?: string;
+};
 
 /**
  * What a menu holds: actions, lines between groups of them, and settings whose options open to the side (Claude's
@@ -453,6 +458,9 @@ export function Menu({
 							onPointerMove={(event) => event.currentTarget.focus({ preventScroll: true })}
 						>
 							<span className={labelClass}>{choice.label}</span>
+							{choice.detail === undefined ? null : (
+								<span className={`kt-menu-item-detail ${endClass}`}>{choice.detail}</span>
+							)}
 							<span className={checkClass}>{choice.value === subEntry.value ? <MenuCheckIcon /> : null}</span>
 						</button>
 					))}

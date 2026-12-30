@@ -132,9 +132,7 @@ export function SandboxEnvironments({
 			) : (
 				<>
 					{listed.length > 1 ? (
-						<p className="m-0 text-sm text-muted">
-							In order: where two set the same variable, file or repository, the later one wins. Grants add up.
-						</p>
+						<p className="m-0 text-sm text-muted">Where two set the same thing, the later one wins.</p>
 					) : null}
 					<ol className="kt-card-marks m-0 flex min-w-0 flex-col rounded-panel border border-border bg-raised p-0 text-sm">
 						{listed.map((env, at) => (

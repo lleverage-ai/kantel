@@ -305,6 +305,29 @@ export function presetOf(shapes: SandboxShapes, shape: SandboxShape): ShapePrese
 	return shapes.microvm.presets.find((preset) => preset.vcpus === shape.vcpus && preset.memoryMb === shape.memoryMb);
 }
 
+/**
+ * `shape` as these hosts can make it: without its disk where they take none, or not that one. Undefined where they can't
+ * make its vCPUs and memory.
+ */
+export function shapeOffered(shapes: SandboxShapes, kind: SandboxKind, shape: SandboxShape): SandboxShape | undefined {
+	if (shapeCreatable(shapes, kind, shape)) return shape;
+	const { diskGb: _, ...withoutDisk } = shape;
+	return shapeCreatable(shapes, kind, withoutDisk) ? withoutDisk : undefined;
+}
+
+/** The disk a host gives a microVM that asks for none: its preset's, else the smallest preset's with its memory. */
+export function diskGiven(shapes: SandboxShapes, shape: SandboxShape): number | undefined {
+	const bySize = [...shapes.microvm.presets].sort((a, b) => a.memoryMb - b.memoryMb || a.diskGb - b.diskGb);
+	return (presetOf(shapes, shape) ?? bySize.find((preset) => preset.memoryMb >= shape.memoryMb) ?? bySize.at(-1))
+		?.diskGb;
+}
+
+/** Whether `shape` is another machine than the one a template of `spec` makes by itself. */
+export const unlikeTemplate = (shapes: SandboxShapes, shape: SandboxShape, spec: SandboxShape): boolean =>
+	shape.vcpus !== spec.vcpus ||
+	shape.memoryMb !== spec.memoryMb ||
+	(shape.diskGb !== undefined && shape.diskGb !== diskGiven(shapes, spec));
+
 /** Whether New sandbox offers any vCPUs and memory, or only the presets (no host makes custom shapes; maybe none). */
 export const customShapes = (shapes: SandboxShapes): boolean => shapes.microvm.custom !== false;
 
@@ -2462,8 +2485,7 @@ export function sandboxesPollMs(
 
 /** What the sandbox's page says of a sandbox whose host isn't connected. */
 export const HOST_UNREACHABLE_NOTICE =
-	"Its host isn't connected to Kantel, so the sandbox can't be reached and its real state can't be confirmed. " +
-	"It shows what it was last known to be until the host reconnects.";
+	"Its host isn't connected, so it can't be reached. This is what it was last known to be.";
 
 /**
  * Whether a sandbox shows "Host unreachable" in place of its state: one with a machine that may be up (starting,
