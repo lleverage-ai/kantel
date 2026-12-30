@@ -16,6 +16,15 @@ export * from "./http.ts";
 export * from "./hub.ts";
 export { hashSecret } from "./ids.ts";
 export { type HandoffMountStatus, type MountHandoff, mountHandoff } from "./mount-handoff.ts";
+export {
+	MOVE_COPY_CEILING_MS,
+	MOVE_COPY_STALL_MS,
+	MOVE_RECONNECT_WAIT_MS,
+	type MovePlanHost,
+	type MovePlanInput,
+	type MoveSandboxInput,
+	moveLiveVersion,
+} from "./moves.ts";
 export type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
 export * from "./protocol.ts";
 export * from "./relay-access.ts";
