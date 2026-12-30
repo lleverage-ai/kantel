@@ -77,6 +77,7 @@ import {
 } from "@kantel/contracts";
 import { BROWSER_PORT, createHostBackend, SSH_PORT } from "@kantel/hosts/backend";
 import { createDesktopRoutes, HOSTS_DESKTOP_PATH } from "@kantel/hosts/desktop";
+import { createFairBudget } from "@kantel/hosts/fair-budget";
 import {
 	createHostsApi,
 	DEFAULT_HOST_IMAGES,
@@ -199,15 +200,15 @@ export interface StackHosts {
 
 /** The most of one message from a sandbox a relay holds while it arrives. */
 export const RELAY_MESSAGE_LIMIT = 16 * 1024 * 1024;
-/** The most every relay together holds of messages from sandboxes still arriving. */
+/** The most every relay together holds of messages from sandboxes still arriving, shared fairly between accounts. */
 export const RELAY_BUDGET = 32 * 1024 * 1024;
 /** How long a sandbox's server has to answer a relayed WebSocket's handshake. */
 export const RELAY_HANDSHAKE_MS = 15_000;
 
 /**
  * Bounds on relayed WebSockets in the one stack object (which also holds every account's API and host connection):
- * a message from a sandbox past `messageBytes`, or one that would take every relay together past `budgetBytes`, closes
- * its socket (1009) before more of it is held.
+ * a message from a sandbox past `messageBytes`, or one there is no room for in `budgetBytes`, which every relay shares,
+ * or in its account's part of them, closes its socket (1009) before more of it is held.
  */
 export interface RelayLimits {
 	readonly messageBytes?: number;
@@ -218,6 +219,8 @@ export interface RelayLimits {
 /** A WebSocket to pass through to a sandbox's port. */
 export interface SocketTarget {
 	readonly sandboxId: string;
+	/** The sandbox's account, for its part of `RELAY_BUDGET`. */
+	readonly accountId: string;
 	readonly port: number;
 	/** Path and query on the port. */
 	readonly path: string;
@@ -596,6 +599,21 @@ function membersOf(
 	};
 }
 
+/** Which account a sandbox is, which never changes: kept, as every request to an exposed port asks. */
+function accountsOf(sandboxes: ComputeStore["sandboxes"]): (sandboxId: string) => Promise<string> {
+	const known = new Map<string, string>();
+	return async (sandboxId) => {
+		const kept = known.get(sandboxId);
+		if (kept !== undefined) return kept;
+		// One with no record any more counts on its own.
+		const accountId = (await sandboxes.get(sandboxId))?.accountId;
+		if (accountId === undefined) return sandboxId;
+		if (known.size >= 1000) known.clear();
+		known.set(sandboxId, accountId);
+		return accountId;
+	};
+}
+
 /** The compute API over the stub backend, its records in `sql` (or memory), signed in with `authenticator`. */
 export async function createStackCompute(options: StackComputeOptions): Promise<StackCompute> {
 	const sql = options.sql === undefined ? undefined : instrumentSqlDriver(options.sql);
@@ -608,6 +626,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 	const now = options.now ?? Date.now;
 	const portsDomain = options.portsDomain ?? HOSTED_PORTS_DOMAIN;
 	const stub = revivingStub(createStubBackend({ sandboxDomain: portsDomain }), store.sandboxes);
+	const accountOf = accountsOf(store.sandboxes);
 	const own =
 		options.accountHosts === undefined
 			? undefined
@@ -621,6 +640,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 					},
 					sql,
 					now,
+					accountOf,
 				);
 	const deploymentOrganisation = options.adminOrganisationId;
 	// The deployment's admins, whichever organisation a call names: a person in their own space too isn't a super-admin
@@ -791,7 +811,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		binding: `${records}, stub backend${own === undefined ? "" : " and account hosts"} (experimental)`,
 		...(own === undefined ? {} : { hosts: own.hosts }),
 		isPortName: (hostname) => isPortName(hostname, portsDomain),
-		servePort: createPortServing(own?.hosts.ports, options.portLimits),
+		servePort: createPortServing(own?.hosts.ports, accountOf, options.portLimits),
 		async fetch(request) {
 			const answer = await api.fetch(request);
 			if (answer !== undefined) timers.touch();
@@ -832,6 +852,7 @@ async function accountHostsSide(
 	},
 	sql: SqlDriver | undefined,
 	now: () => number,
+	accountOf: (sandboxId: string) => Promise<string>,
 ): Promise<{
 	service: HostsService;
 	backend: SandboxBackend;
@@ -903,7 +924,7 @@ async function accountHostsSide(
 	const refused = (code: number, reason: string): SocketRefusal => ({ refused: { code, reason } });
 	const relayLimits = config.relayLimits ?? {};
 	/** What every relay holds together of messages from sandboxes still arriving (`openPortWebSocket`'s budget). */
-	const relayBudget = { limit: relayLimits.budgetBytes ?? RELAY_BUDGET, held: 0 };
+	const relayBudget = createFairBudget(relayLimits.budgetBytes ?? RELAY_BUDGET);
 	/** Holds a session in the relay's access while it is open; the answer lets go of it. */
 	const held = (
 		session: Pick<SocketTarget, "sandboxId" | "kind" | "grantee" | "exposure">,
@@ -986,6 +1007,7 @@ async function accountHostsSide(
 					if (!port.ok) return refused(refusalCode(port.status), port.reason);
 					return {
 						sandboxId: port.sandboxId,
+						accountId: await accountOf(port.sandboxId),
 						port: port.port,
 						path: port.path,
 						host: port.host,
@@ -1003,6 +1025,7 @@ async function accountHostsSide(
 					}
 					return {
 						sandboxId: target.sandboxId,
+						accountId: await accountOf(target.sandboxId),
 						port: target.port,
 						path: target.path,
 						...(target.accept === undefined ? {} : { accept: target.accept }),
@@ -1023,6 +1046,7 @@ async function accountHostsSide(
 				}
 				return {
 					sandboxId: grant.sandboxId,
+					accountId: await accountOf(grant.sandboxId),
 					port: grant.port,
 					// A tunnel's path takes the request's query.
 					path: `${tunnel[2]}${url.search}`,
@@ -1092,7 +1116,7 @@ async function accountHostsSide(
 						protocols,
 						...(target.headers === undefined ? {} : { headers: target.headers }),
 						maxMessageBytes: relayLimits.messageBytes ?? RELAY_MESSAGE_LIMIT,
-						budget: relayBudget,
+						budget: relayBudget.share(target.accountId),
 					},
 				);
 				const opened = inner;
