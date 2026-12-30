@@ -122,7 +122,6 @@ export function createStorageReporter(
 		dueAt,
 		report() {
 			if (now() < dueAt()) return dueAt();
-			// Before it is made, so that one the object doesn't survive isn't made again at once.
 			const next = setDue(now() + STORAGE_REPORT_EVERY_MS);
 			try {
 				const report = storageReport(storage.sql);
