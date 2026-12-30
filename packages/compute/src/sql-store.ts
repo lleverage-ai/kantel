@@ -28,6 +28,7 @@ import {
 	matches,
 	type PersonWrites,
 	type StickyDiskWrites,
+	type StoredDelivery,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
@@ -169,6 +170,10 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC) WHERE kind = 'githubRunnerJobs'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
+					// Pending webhook deliveries ordered by due time (so a drain skips retries due hours later), and finished
+					// deliveries ordered by creation time (so pruning expired history touches only rows past retention).
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (kind, COALESCE(json_extract(data, '$.nextAttemptAt'), 0), seq) WHERE kind = 'deliveries' AND json_extract(data, '$.state') = 'pending'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_finished_created ON compute_api_records (kind, json_extract(data, '$.createdAt')) WHERE kind = 'deliveries' AND json_extract(data, '$.state') IN ('delivered', 'failed')",
 				]),
 	];
 }
@@ -979,9 +984,40 @@ function sqlEgressWrites(
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
 	const sandboxes = sqlCollection<StoredSandbox>(driver, "sandboxes");
+	const deliveries = sqlCollection<StoredDelivery>(driver, "deliveries");
 	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
+	const listDueDeliveriesSql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND (data::jsonb ->> 'state') = 'pending'
+				AND COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) <= ?
+			ORDER BY COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
+			LIMIT ?`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND json_extract(data, '$.state') = 'pending'
+				AND COALESCE(json_extract(data, '$.nextAttemptAt'), 0) <= ?
+			ORDER BY COALESCE(json_extract(data, '$.nextAttemptAt'), 0) ASC, seq ASC
+			LIMIT ?`;
+	const pruneFinishedDeliveriesSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries'
+					AND (data::jsonb ->> 'state') IN ('delivered', 'failed')
+					AND (data::jsonb ->> 'createdAt')::double precision < ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries'
+					AND json_extract(data, '$.state') IN ('delivered', 'failed')
+					AND json_extract(data, '$.createdAt') < ?
+				LIMIT ?
+			) RETURNING id`;
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -1050,7 +1086,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		apiKeys: sqlCollection(driver, "apiKeys"),
 		personalTokens: sqlCollection(driver, "personalTokens"),
 		webhooks: sqlCollection(driver, WEBHOOKS),
-		deliveries: sqlCollection(driver, "deliveries"),
+		deliveries,
 		telemetry: sqlCollection(driver, "telemetry"),
 		proxies: sqlCollection(driver, "proxies"),
 		hosts: sqlCollection(driver, "hosts"),
@@ -1149,6 +1185,37 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
+		async listDueDeliveries(at, limit) {
+			const take = Math.max(1, limit);
+			try {
+				const rows = await driver.query(listDueDeliveriesSql, [at, take]);
+				return rows.map((row) => parse<StoredDelivery>(row));
+			} catch (error) {
+				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning pending deliveries in JS.
+				if (!postgres) throw error;
+				return (await deliveries.list({ state: "pending" }))
+					.filter((delivery) => (delivery.nextAttemptAt ?? 0) <= at)
+					.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0))
+					.slice(0, take);
+			}
+		},
+		async pruneFinishedDeliveries(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const expired = (await deliveries.list(undefined, { state: ["delivered", "failed"] }))
+					.filter((delivery) => delivery.createdAt < before)
+					.slice(0, batch);
+				let removed = 0;
+				for (const delivery of expired) {
+					if (await deliveries.delete(delivery.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
 	};
 }
 

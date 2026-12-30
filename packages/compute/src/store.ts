@@ -641,6 +641,11 @@ export type StoredDelivery = computeSchema.WebhookDelivery & {
 	/** The JSON body, sent the same on every attempt. */
 	readonly body: string;
 	readonly history: readonly DeliveryAttempt[];
+	/**
+	 * The claim currently sending this delivery, cleared when its attempt finishes: a slow attempt whose claim lapsed
+	 * checks this before writing so it never overwrites a newer claim or completion.
+	 */
+	readonly claimId?: string;
 };
 
 /** An account's telemetry export; its ID is the account's. */
@@ -1317,6 +1322,16 @@ export interface ComputeStore {
 	readonly diskHolderWrites: DiskHolderWrites;
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
+	/**
+	 * Up to `limit` pending webhook deliveries due by `at` (`nextAttemptAt <= at`, or absent), oldest due first,
+	 * without loading pending deliveries due later into memory.
+	 */
+	listDueDeliveries?(at: number, limit: number): Promise<StoredDelivery[]>;
+	/**
+	 * Deletes up to `limit` finished (`delivered` or `failed`) webhook deliveries with `createdAt < before` directly in
+	 * the database without loading them into memory; answers how many rows were removed.
+	 */
+	pruneFinishedDeliveries?(before: number, limit: number): Promise<number>;
 }
 
 /**

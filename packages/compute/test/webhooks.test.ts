@@ -6,6 +6,9 @@ import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts"
 import { type ComputeStore, createMemoryStore, type StoredWebhook } from "../src/store.ts";
 import {
 	createWebhookDispatcher,
+	DELIVERY_CLAIM_GRACE_MS,
+	DELIVERY_RETENTION_MS,
+	DELIVERY_TIMEOUT_MS,
 	DISABLE_AFTER_FAILURES,
 	deliveryId,
 	newWebhookSecret,
@@ -215,6 +218,331 @@ describe("the dispatcher", () => {
 		expect(webhook?.enabled).toBe(false);
 		expect(webhook?.consecutiveFailures).toBe(DISABLE_AFTER_FAILURES);
 		expect(await dispatcher.enqueue({ ...event, id: "evt_after" })).toEqual([]);
+	});
+
+	it("claims each delivery at its own time and fences completion with a claim ID when a slow attempt lapses", async () => {
+		const store = createMemoryStore();
+		const clock = { now: NOW };
+		const webhook: StoredWebhook = {
+			id: "whk_1",
+			accountId: "acc_1",
+			name: "hook",
+			url: "https://hooks.example/in",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: NOW,
+			secret: newWebhookSecret(),
+			consecutiveFailures: 0,
+		};
+		await store.webhooks.put(webhook);
+
+		// 1. Per-delivery claim time: advancing the clock mid-drain stamps the next delivery's claim from the current clock.
+		let observedSecondClaim: number | undefined;
+		let callCount = 0;
+		const sequential = createWebhookDispatcher({
+			store,
+			maxConcurrency: 1,
+			now: () => clock.now,
+			fetch: async () => {
+				callCount++;
+				if (callCount === 1) {
+					// Advance past the first claim's lease before the second delivery is claimed.
+					clock.now += DELIVERY_TIMEOUT_MS + DELIVERY_CLAIM_GRACE_MS + 10_000;
+				} else {
+					const second = await store.deliveries.get(await deliveryId("evt_2", "whk_1"));
+					observedSecondClaim = second?.nextAttemptAt;
+				}
+				return new Response("", { status: 200 });
+			},
+		});
+		await sequential.enqueue({ ...event, id: "evt_1" });
+		await sequential.enqueue({ ...event, id: "evt_2" });
+		await sequential.drain();
+		expect(observedSecondClaim).toBe(clock.now + DELIVERY_TIMEOUT_MS + DELIVERY_CLAIM_GRACE_MS);
+
+		// 2. Claim-ID fencing: a stalled attempt whose lease lapsed cannot overwrite a newer attempt's completion.
+		let releaseStale!: (response: Response) => void;
+		const staleAttempt = createWebhookDispatcher({
+			store,
+			now: () => clock.now,
+			fetch: () =>
+				new Promise<Response>((resolve) => {
+					releaseStale = resolve;
+				}),
+		});
+		const [fenced] = await staleAttempt.enqueue({ ...event, id: "evt_fenced" });
+		const staleDrain = staleAttempt.drain();
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const claimedByA = await store.deliveries.get(fenced!.id);
+		expect(claimedByA?.claimId).toBeDefined();
+
+		// Lease expires; a second dispatcher claims with a fresh claimId and delivers 200.
+		clock.now += DELIVERY_TIMEOUT_MS + DELIVERY_CLAIM_GRACE_MS + 1;
+		const freshAttempt = createWebhookDispatcher({
+			store,
+			now: () => clock.now,
+			fetch: async () => new Response("", { status: 200 }),
+		});
+		await freshAttempt.drain();
+		const afterB = await store.deliveries.get(fenced!.id);
+		expect(afterB).toMatchObject({ state: "delivered", attempts: 1, lastStatus: 200 });
+		expect(afterB?.claimId).toBeUndefined();
+
+		// Now the stalled first attempt comes back with 500: fencing must reject its write and leave webhook healthy.
+		releaseStale(new Response("", { status: 500 }));
+		await staleDrain;
+		const afterStale = await store.deliveries.get(fenced!.id);
+		expect(afterStale).toMatchObject({ state: "delivered", attempts: 1, lastStatus: 200 });
+		expect((await store.webhooks.get("whk_1"))?.lastDelivery?.ok).toBe(true);
+	});
+
+	it("bounds concurrency per endpoint and overall, and lets fast accounts finish while a slow endpoint hangs", async () => {
+		const store = createMemoryStore();
+		const clock = { now: NOW };
+		const secret = newWebhookSecret();
+		await store.webhooks.put({
+			id: "whk_slow",
+			accountId: "acc_slow",
+			name: "slow",
+			url: "https://slow.example/hook",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: NOW,
+			secret,
+			consecutiveFailures: 0,
+		});
+		await store.webhooks.put({
+			id: "whk_fast",
+			accountId: "acc_fast",
+			name: "fast",
+			url: "https://fast.example/hook",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: NOW,
+			secret,
+			consecutiveFailures: 0,
+		});
+		for (let i = 0; i < 6; i++) {
+			await store.deliveries.put({
+				id: `dlv_slow_${i}`,
+				webhookId: "whk_slow",
+				accountId: "acc_slow",
+				eventId: `evt_slow_${i}`,
+				eventType: "sandbox.running",
+				state: "pending",
+				attempts: 0,
+				nextAttemptAt: NOW - 100 + i,
+				createdAt: NOW - 100 + i,
+				body: "{}",
+				history: [],
+			});
+			await store.deliveries.put({
+				id: `dlv_fast_${i}`,
+				webhookId: "whk_fast",
+				accountId: "acc_fast",
+				eventId: `evt_fast_${i}`,
+				eventType: "sandbox.running",
+				state: "pending",
+				attempts: 0,
+				nextAttemptAt: NOW - 50 + i,
+				createdAt: NOW - 50 + i,
+				body: "{}",
+				history: [],
+			});
+		}
+
+		let totalInFlight = 0;
+		let peakTotal = 0;
+		const endpointInFlight = new Map<string, number>();
+		const peakByEndpoint = new Map<string, number>();
+		let fastCompleted = 0;
+		const releaseSlow: (() => void)[] = [];
+		let allFastDone!: () => void;
+		const fastDonePromise = new Promise<void>((resolve) => {
+			allFastDone = resolve;
+		});
+
+		const dispatcher = createWebhookDispatcher({
+			store,
+			maxConcurrency: 4,
+			maxPerEndpoint: 2,
+			now: () => clock.now,
+			fetch: async (input) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+				totalInFlight++;
+				peakTotal = Math.max(peakTotal, totalInFlight);
+				const ep = (endpointInFlight.get(url) ?? 0) + 1;
+				endpointInFlight.set(url, ep);
+				peakByEndpoint.set(url, Math.max(peakByEndpoint.get(url) ?? 0, ep));
+				try {
+					if (url.includes("slow.example")) {
+						await new Promise<void>((resolve) => {
+							releaseSlow.push(resolve);
+						});
+					} else {
+						await new Promise((resolve) => setTimeout(resolve, 2));
+						fastCompleted++;
+						if (fastCompleted === 6) allFastDone();
+					}
+					return new Response("", { status: 200 });
+				} finally {
+					totalInFlight--;
+					endpointInFlight.set(url, (endpointInFlight.get(url) ?? 1) - 1);
+				}
+			},
+		});
+
+		const draining = dispatcher.drain();
+		// All 6 fast deliveries finish while slow is still parked on its first 2 slots!
+		await fastDonePromise;
+		expect(fastCompleted).toBe(6);
+		expect(releaseSlow).toHaveLength(2);
+		// Release slow deliveries as they arrive until all 6 finish.
+		while (releaseSlow.length > 0 || (await store.deliveries.list({ state: "pending" })).length > 0) {
+			while (releaseSlow.length > 0) releaseSlow.shift()?.();
+			await new Promise((resolve) => setTimeout(resolve, 2));
+		}
+		await draining;
+		expect(peakTotal).toBeLessThanOrEqual(4);
+		expect(peakByEndpoint.get("https://slow.example/hook")).toBeLessThanOrEqual(2);
+		expect(peakByEndpoint.get("https://fast.example/hook")).toBeLessThanOrEqual(2);
+	});
+
+	it("does not overlap or stack drains when drain() or start() fires while a drain is running", async () => {
+		const store = createMemoryStore();
+		const clock = { now: NOW };
+		await store.webhooks.put({
+			id: "whk_1",
+			accountId: "acc_1",
+			name: "hook",
+			url: "https://hooks.example/in",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: NOW,
+			secret: newWebhookSecret(),
+			consecutiveFailures: 0,
+		});
+		let listCalls = 0;
+		const countedStore: ComputeStore = {
+			...store,
+			deliveries: {
+				...store.deliveries,
+				list: (where, anyOf) => {
+					if (where?.state === "pending") listCalls++;
+					return store.deliveries.list(where, anyOf);
+				},
+			},
+		};
+		let releaseFetch!: () => void;
+		const dispatcher = createWebhookDispatcher({
+			store: countedStore,
+			now: () => clock.now,
+			fetch: async () => {
+				await new Promise<void>((resolve) => {
+					releaseFetch = resolve;
+				});
+				return new Response("", { status: 200 });
+			},
+		});
+		await dispatcher.enqueue(event);
+		dispatcher.start(5);
+		const first = dispatcher.drain();
+		const second = dispatcher.drain();
+		expect(second).toBe(first);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(listCalls).toBe(1);
+		dispatcher.stop();
+		releaseFetch();
+		await first;
+		// After the drain completes, no queued backlog drains run on their own.
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(listCalls).toBe(1);
+	});
+
+	it("reads only due deliveries and prunes expired finished deliveries in small batches across stores", {
+		timeout: 60_000,
+	}, async () => {
+		for (const kind of testDatabaseKinds()) {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const sql = createSqlComputeStore(database.driver);
+			const fullPendingReads: unknown[] = [];
+			const watched: ComputeStore = {
+				...sql,
+				deliveries: {
+					...sql.deliveries,
+					list: (where, anyOf) => {
+						fullPendingReads.push({ where, anyOf });
+						return sql.deliveries.list(where, anyOf);
+					},
+				},
+			};
+			const clock = { now: NOW };
+			await watched.webhooks.put({
+				id: "whk_1",
+				accountId: "acc_1",
+				name: "hook",
+				url: "https://hooks.example/in",
+				events: ["sandbox.running"],
+				enabled: true,
+				createdAt: NOW - 40 * 86_400_000,
+				secret: newWebhookSecret(),
+				consecutiveFailures: 0,
+			});
+			// Pending due hours later, pending due now, 3 expired finished, 1 recent finished, 1 old pending.
+			const make = (
+				id: string,
+				state: "pending" | "delivered" | "failed",
+				createdAt: number,
+				nextAttemptAt?: number,
+			) => ({
+				id,
+				webhookId: "whk_1",
+				accountId: "acc_1",
+				eventId: `evt_${id}`,
+				eventType: "sandbox.running" as const,
+				state,
+				attempts: 0,
+				createdAt,
+				...(nextAttemptAt === undefined ? {} : { nextAttemptAt }),
+				body: "{}",
+				history: [],
+			});
+			await watched.deliveries.put(make("dlv_future", "pending", NOW, NOW + 6 * 3_600_000));
+			await watched.deliveries.put(make("dlv_due", "pending", NOW, NOW));
+			await watched.deliveries.put(
+				make("dlv_old_pending", "pending", NOW - DELIVERY_RETENTION_MS - 10_000, NOW + 3_600_000),
+			);
+			await watched.deliveries.put(make("dlv_old_1", "delivered", NOW - DELIVERY_RETENTION_MS - 3_000));
+			await watched.deliveries.put(make("dlv_old_2", "failed", NOW - DELIVERY_RETENTION_MS - 2_000));
+			await watched.deliveries.put(make("dlv_old_3", "delivered", NOW - DELIVERY_RETENTION_MS - 1_000));
+			await watched.deliveries.put(make("dlv_recent", "delivered", NOW - 1_000));
+
+			const sentIds: string[] = [];
+			const dispatcher = createWebhookDispatcher({
+				store: watched,
+				now: () => clock.now,
+				pruneBatchSize: 2,
+				fetch: async (_input, init) => {
+					sentIds.push(new Headers(init?.headers).get("webhook-id") ?? "");
+					return new Response("", { status: 200 });
+				},
+			});
+
+			fullPendingReads.splice(0);
+			await dispatcher.drain();
+			expect(fullPendingReads).toEqual([]);
+			expect(sentIds).toEqual(["evt_dlv_due"]);
+			// First drain pruned exactly 2 expired finished rows (small batch), leaving 1 expired finished row for the next.
+			const afterFirst = (await sql.deliveries.list()).map((d) => d.id);
+			expect(afterFirst.filter((id) => id.startsWith("dlv_old_") && id !== "dlv_old_pending")).toHaveLength(1);
+
+			// Second drain finishes the remaining expired finished row immediately without waiting for the idle interval.
+			await dispatcher.drain();
+			const afterSecond = (await sql.deliveries.list()).map((d) => d.id).sort();
+			expect(afterSecond).toEqual(["dlv_due", "dlv_future", "dlv_old_pending", "dlv_recent"]);
+		}
 	});
 });
 
