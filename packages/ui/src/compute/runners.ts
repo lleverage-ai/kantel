@@ -185,7 +185,7 @@ export function jobState(
 		const reason = kind === undefined ? `No runner is labelled ${job.kind ?? job.labels.join(", ")}` : kind.waitingFor;
 		return {
 			status: stuck ? "approval" : "waiting",
-			text: "Waiting",
+			text: stuck ? "Still waiting" : "Waiting",
 			...why(reason),
 			when: waitText(job.queuedAt, now),
 		};

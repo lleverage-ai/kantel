@@ -450,7 +450,12 @@ export function SandboxesPage({
 	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
 	const dialog = useRef({ open: newOpen, like });
 	dialog.current = { open: newOpen, like };
-	const create = async (input: CreateSandboxInput, refused?: (why: string) => void) => {
+	const create = async (
+		input: CreateSandboxInput,
+		refused?: (why: string) => void,
+		/** The whole of it, where it takes a read to know: the row shows meanwhile. */
+		whole: () => Promise<CreateSandboxInput> = async () => input,
+	) => {
 		setNewOpen(false);
 		// The new row is at the top, so show it whatever was filtered.
 		setFilters(NO_FILTERS);
@@ -480,7 +485,7 @@ export function SandboxesPage({
 		};
 		change(placeholder, pendingId);
 		try {
-			const made = await source.create(input);
+			const made = await source.create(await whole());
 			setLocal((current) => {
 				const next = new Map(current);
 				next.delete(pendingId);
@@ -511,7 +516,9 @@ export function SandboxesPage({
 			<SplitButton
 				label="New"
 				icon={<PlusIcon size="sm" />}
-				onClick={() => void quickSandbox(source, account.id).then((input) => create(input))}
+				onClick={() =>
+					void create({ accountId: account.id, kind: "microvm" }, undefined, () => quickSandbox(source, account.id))
+				}
 				hint="Stops after an hour"
 				moreLabel="New sandbox with options"
 				onMore={() => openNew()}

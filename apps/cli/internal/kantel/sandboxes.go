@@ -44,12 +44,12 @@ func sizeOf(c *cli.Context) (*api.SandboxSizeName, error) {
 
 var memoryGB = regexp.MustCompile(`^\d+(\.\d+)?$`)
 
-// hostedPort is --host's port[:public].
+// hostedPort is --port's port[:public].
 func hostedPort(value string) (api.ExposePortBody, error) {
 	port, public, _ := strings.Cut(value, ":")
 	n, err := strconv.ParseInt(port, 10, 64)
 	if err != nil || n < 1 || n > 65535 || (public != "" && public != "public") {
-		return api.ExposePortBody{}, cli.Usage(`--host takes a port, or port:public, not "` + value + `"`)
+		return api.ExposePortBody{}, cli.Usage(`--port takes a port, or port:public, not "` + value + `" (--on names the host to run it on)`)
 	}
 	body := api.ExposePortBody{Port: n}
 	if public == "public" {
@@ -345,7 +345,9 @@ func newCommand() *cli.Command {
 			{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "A label; repeat for more"},
 			{Name: "env", Type: cli.String, Short: "e", Multiple: true, Value: "<K=V|env>",
 				Description: "K=V: a variable every command sees (not a secret); or an environment to start from. Repeat it for more"},
-			{Name: "host", Type: cli.String, Multiple: true, Value: "<port[:public]>", Description: "Give this port an HTTPS URL once it runs; repeat it"},
+			{Name: "port", Type: cli.String, Multiple: true, Value: "<port[:public]>", Description: "Give this port an HTTPS URL once it runs; repeat it"},
+			// What --port was called, before a machine was a host too.
+			{Name: "host", Type: cli.String, Multiple: true, Hidden: true, Value: "<port[:public]>", Description: "As --port"},
 			{Name: "on", Type: cli.String, Value: "<host>", Description: "Run it on this host, its name or ID (kantel hosts list shows them)"},
 			{Name: "pool", Type: cli.String, Value: "<pool>", Description: "Run it in this pool, its name or ID (kantel pools list shows them); default the account's default pool"},
 			{Name: "host-label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "Run it only on a host with this label; repeat for more"},
@@ -400,7 +402,7 @@ func newCommand() *cli.Command {
 
 func runNew(c *cli.Context) error {
 	var hosts []api.ExposePortBody
-	for _, h := range c.List("host") {
+	for _, h := range append(c.List("port"), c.List("host")...) {
 		body, err := hostedPort(h)
 		if err != nil {
 			return err
@@ -458,7 +460,7 @@ func runNew(c *cli.Context) error {
 		body.Resources = &api.SandboxShapeInput{VCPUs: vcpus, MemoryMb: memoryMb, DiskGb: disk}
 	}
 	if len(hosts) > 0 && c.Bool("no-wait") {
-		return cli.Usage("--host needs the sandbox running")
+		return cli.Usage("--port needs the sandbox running")
 	}
 	into := StrPtr(c, "auto-upgrade-from")
 	if c.Bool("auto-upgrade") || into != nil {
