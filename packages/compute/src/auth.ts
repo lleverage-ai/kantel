@@ -527,6 +527,13 @@ export function defaultAccountOf(principal: Principal): string {
 	return principal.personalAccountId;
 }
 
+/**
+ * Whether an account is an organisation whose deletion has closed it: gone to everyone from then, though what it had is
+ * still being cleared. (A person whose account is being deleted can't sign in at all.)
+ */
+export const beingDeleted = (account: StoredAccount): boolean =>
+	account.kind === "organisation" && account.closedAt !== undefined;
+
 /** An account the caller acts in, and their role there. */
 export interface Acting {
 	readonly account: StoredAccount;
@@ -550,7 +557,7 @@ export async function actingAccount(
 	if (refusal !== undefined) throw new KantelError("forbidden", refusal);
 	// Two reads that don't depend on each other: one round trip.
 	const [role, account] = await Promise.all([roleIn(store, principal, accountId), store.accounts.get(accountId)]);
-	if (role === undefined || account === undefined) {
+	if (role === undefined || account === undefined || beingDeleted(account)) {
 		throw new KantelError("forbidden", "You are not a member of that account");
 	}
 	return { account, role };
@@ -562,7 +569,9 @@ export async function actingAccount(
  */
 export async function accountById(store: ComputeStore, principal: Principal, accountId: string): Promise<Acting> {
 	const [role, account] = await Promise.all([roleIn(store, principal, accountId), store.accounts.get(accountId)]);
-	if (role === undefined || account === undefined) throw new KantelError("not_found", "No such account");
+	if (role === undefined || account === undefined || beingDeleted(account)) {
+		throw new KantelError("not_found", "No such account");
+	}
 	return { account, role };
 }
 

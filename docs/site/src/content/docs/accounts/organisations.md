@@ -159,7 +159,9 @@ In the console it is **Allow personal access tokens** under **Settings**, **Gene
 
 ## Delete an organisation
 
-Its owner can delete an organisation (`DELETE /v1/accounts/{accountId}`, `deleteOrganisation`), signed in, once it has no sandboxes and no saved snapshots left; until then it answers `409` with `conflict`. A personal account can't be deleted this way: delete your account instead.
+Its owner can delete an organisation (`DELETE /v1/accounts/{accountId}`, `deleteOrganisation`), signed in, once it has no sandboxes, saved snapshots or bundles left; until then it answers `409` with `conflict`. A personal account can't be deleted this way: delete your account instead.
+
+The organisation is gone to everyone as soon as the call answers: its API keys stop working and nobody can act in it. Its hosts are revoked, and its environments, templates, sticky disks, webhooks and their deliveries, GitHub runners, bucket sources, pools, settings and events are deleted. Kantel carries that on in the background until it has all gone, a final pass a few minutes later included. An organisation's host that is away is given up to a day to come back and delete its template caches before it is revoked.
 
 ## Delete your account
 

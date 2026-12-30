@@ -1104,6 +1104,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			}
 		},
 		deletions: sqlCollection(driver, "deletions"),
+		organisationDeletions: sqlCollection(driver, "organisationDeletions"),
 		evacuations: sqlCollection(driver, "evacuations"),
 		personWrites: sqlPersonWrites(driver),
 		templates: sqlCollection(driver, TEMPLATES),

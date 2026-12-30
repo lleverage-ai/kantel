@@ -38,6 +38,7 @@ import {
 	type Acting,
 	accountById,
 	actingAccount,
+	beingDeleted,
 	decodeGrantee,
 	defaultAccountOf,
 	encodeGrantee,
@@ -180,7 +181,9 @@ import {
 } from "./secrets.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
 import {
+	type Collection,
 	type ComputeStore,
+	type DeletionJob,
 	diskHolderId,
 	type OOMPending,
 	OPERATOR_POOLS,
@@ -205,6 +208,7 @@ import {
 	type StoredIdempotency,
 	type StoredInvite,
 	type StoredJoinToken,
+	type StoredOrganisationDeletion,
 	type StoredPeak,
 	type StoredPersonalToken,
 	type StoredPool,
@@ -689,8 +693,8 @@ export interface ComputeService {
 	 */
 	tickGithubRunners(): Promise<number | undefined>;
 	/**
-	 * Carries on every account deletion whose pass is due, waiting for each, and answers when the next is due (undefined
-	 * with none): for a deployment that wakes for them (`wakeAt`).
+	 * Carries on every deletion, a person's account or an organisation, whose pass is due, waiting for each, and answers
+	 * when the next is due (undefined with none): for a deployment that wakes for them (`wakeAt`).
 	 */
 	carryOnDeletions(): Promise<number | undefined>;
 	/**
@@ -993,6 +997,12 @@ const DELETION_LEASE_MS = 5 * 60_000;
 /** A failed pass is tried again after this, doubling to at most `DELETION_RETRY_MAX_MS`. */
 const DELETION_RETRY_MS = 30_000;
 const DELETION_RETRY_MAX_MS = 15 * 60_000;
+/** Keeps a deletion's pass its gateway's as it goes on; throws once another gateway has taken it over. */
+type HoldDeletion = () => Promise<void>;
+/** How long deleting an organisation holds its call for the first pass; one that takes longer goes on after the answer. */
+const DELETION_ANSWER_MS = 10_000;
+/** How many of an account's records of a kind that grows without end (its events, say) its deletion reads at a time. */
+const DELETION_PAGE = 500;
 
 /** The console's page where a person approves a device sign-in. */
 export const DEFAULT_DEVICE_LOGIN_URL = "{url}/device";
@@ -9296,7 +9306,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * left, so a pass that fails partway is finished by the next, and the last pass clears whatever writes already under
 	 * way when the account closed stored since the first.
 	 */
-	async function deletionPass(job: StoredDeletion): Promise<void> {
+	async function deletionPass(job: StoredDeletion, hold: HoldDeletion): Promise<void> {
 		const userId = job.id;
 		const principal: PersonPrincipal = {
 			kind: "person",
@@ -9322,7 +9332,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		for (const token of await store.joinTokens.list({ createdBy: userId })) {
 			if (token.usedAt === undefined) await store.joinTokens.delete(token.id);
 		}
-		for (const accountId of personal) await clearPersonalAccount(accountId, job.startedAt);
+		for (const accountId of personal) await clearAccount(accountId, job, hold);
 		// They leave each organisation as `removeMember` has a member leave: their private sandboxes stay, stopped.
 		for (const member of memberships) {
 			if (personal.has(member.accountId)) continue;
@@ -9344,16 +9354,41 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (token.revokedAt === undefined) await store.personalTokens.put({ ...token, revokedAt: now() });
 		}
 		// And the answers kept for their retries (`once`), theirs, their keys' and their tokens': some hold what they made.
-		const callers = [
+		await forgetAnswers([
 			`user:${userId}:`,
 			...keys.map((key) => `key:${key.id}:`),
 			...tokens.map((token) => `pat:${token.id}:`),
-		];
+		]);
+		// Signed out and forgotten by sign-in: on every pass, so a session made as the first ran goes in the last.
+		await options.deletePerson?.(userId);
+	}
+
+	/** Forgets the answers kept for callers' retries (`once`), by the start of their IDs. */
+	async function forgetAnswers(callers: readonly string[]): Promise<void> {
+		if (callers.length === 0) return;
 		for (const kept of await store.idempotency.list()) {
 			if (callers.some((caller) => kept.id.startsWith(caller))) await store.idempotency.delete(kept.id);
 		}
-		// Signed out and forgotten by sign-in: on every pass, so a session made as the first ran goes in the last.
-		await options.deletePerson?.(userId);
+	}
+
+	/**
+	 * One pass of an organisation's deletion (`StoredOrganisationDeletion`), made again as a person's is. Closed first, so
+	 * nothing new is stored in it; then everyone out, and its keys with them, so nobody acts in it while the rest goes.
+	 */
+	async function organisationPass(job: StoredOrganisationDeletion, hold: HoldDeletion): Promise<void> {
+		const accountId = job.id;
+		await closeAccount(accountId);
+		for (const invite of await store.invites.list({ accountId })) await store.invites.delete(invite.id);
+		for (const member of await store.members.list({ accountId })) await store.members.delete(member.id);
+		const keys = await store.apiKeys.list({ accountId });
+		for (const key of keys) {
+			if (key.revokedAt !== undefined) continue;
+			await store.apiKeys.update(key.id, (current) =>
+				current.revokedAt === undefined ? { ...current, revokedAt: now() } : undefined,
+			);
+		}
+		await clearAccount(accountId, job, hold);
+		await forgetAnswers(keys.map((key) => `key:${key.id}:`));
 	}
 
 	/** Retires a person's user record (`StoredUser.retiredAt`), making a retired one should theirs be missing. */
@@ -9384,17 +9419,58 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		throw new KantelError("unavailable", "The person kept changing while they were retired; the deletion tries again");
 	}
 
-	/**
-	 * A personal account of a person being deleted, cleared and removed: closed for good first (`accountOpen`), then
-	 * everything it holds. Every step finds only what is left, so it can be made again.
-	 */
-	async function clearPersonalAccount(accountId: string, startedAt: number): Promise<void> {
+	/** Closes an account for good (`accountOpen`). */
+	async function closeAccount(accountId: string): Promise<void> {
 		await store.accounts.update(accountId, (account) =>
 			account.closedAt === undefined ? { ...account, closedAt: now() } : undefined,
 		);
+	}
+
+	/**
+	 * Does `forget` to each of an account's records of a kind, a page at a time where the store can, so an account's whole
+	 * history is never in memory at once.
+	 */
+	async function forgetEach<T extends { readonly id: string; readonly accountId: string }>(
+		collection: Collection<T>,
+		accountId: string,
+		hold: HoldDeletion,
+		forget: (record: T) => Promise<unknown> = (record) => collection.delete(record.id),
+	): Promise<void> {
+		const where = { accountId } as Partial<T>;
+		if (collection.listNewest === undefined) {
+			for (const record of await collection.list(where)) {
+				await forget(record);
+				await hold();
+			}
+			return;
+		}
+		// Older each time, whatever a page holds: what is stored newer meanwhile is the next pass's.
+		let beforeSeq: number | undefined;
+		do {
+			const page = await collection.listNewest(where, {
+				limit: DELETION_PAGE,
+				...(beforeSeq === undefined ? {} : { beforeSeq }),
+			});
+			for (const record of page.items) {
+				await forget(record);
+				await hold();
+			}
+			beforeSeq = page.nextBeforeSeq;
+		} while (beforeSeq !== undefined);
+	}
+
+	/**
+	 * An account being deleted (a person's own, or an organisation), cleared and removed: closed for good first
+	 * (`accountOpen`), then everything it holds. Every step finds only what is left, so it can be made again. The last
+	 * pass then checks that nothing is left (`stillOwned`), and is made again while something is.
+	 */
+	async function clearAccount(accountId: string, job: DeletionJob, hold: HoldDeletion): Promise<void> {
+		const { startedAt } = job;
+		await closeAccount(accountId);
 		for (const token of await store.joinTokens.list({ accountId })) await store.joinTokens.delete(token.id);
 		// Sandboxes (their machines destroyed), saved snapshots, bundles (bytes and all).
-		for (const sandbox of await store.sandboxes.list({ accountId })) await forgetSandbox(sandbox);
+		await forgetEach(store.sandboxes, accountId, hold, forgetSandbox);
+		for (const url of await store.fileUrls.list({ accountId })) await store.fileUrls.delete(url.id);
 		for (const snapshot of await store.snapshots.list({ accountId })) {
 			await forgetSnapshot(snapshot);
 			await releaseRef(snapshot);
@@ -9420,10 +9496,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 		// Its hosts: a revoke that can't be made fails the pass, to be made again.
 		for (const host of own) await revokeStoredHost(host);
+		await hold();
 		for (const source of await store.bucketSources.list({ accountId })) await store.bucketSources.delete(source.id);
 		for (const invite of await store.invites.list({ accountId })) await store.invites.delete(invite.id);
 		for (const webhook of await store.webhooks.list({ accountId })) await store.webhooks.delete(webhook.id);
-		for (const delivery of await store.deliveries.list({ accountId })) await store.deliveries.delete(delivery.id);
+		await forgetEach(store.deliveries, accountId, hold);
 		// Its GitHub runners' and sticky disks' records: their sandboxes went with the account's.
 		await forgetGithubRunners(accountId);
 		await forgetStickyDisks(accountId);
@@ -9431,14 +9508,61 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await store.environments.delete(environment.id);
 		}
 		for (const pending of await store.eventOutbox.list({ accountId })) await store.eventOutbox.delete(pending.id);
-		for (const event of await store.events.list({ accountId })) await store.events.delete(event.id);
-		for (const entry of await store.egress.list({ accountId })) await store.egress.delete(entry.id);
+		await forgetEach(store.events, accountId, hold);
+		await forgetEach(store.egress, accountId, hold);
 		await store.telemetry.delete(accountId);
 		await store.proxies.delete(accountId);
 		for (const pool of await store.pools.list({ owner: accountId })) await store.pools.delete(pool.id);
+		if (job.clearedAt !== undefined) {
+			const left = await stillOwned(accountId);
+			if (left.length > 0) throw new KantelError("unavailable", `Still there: ${left.join(", ")}`);
+		}
 		// The account before its memberships: should what follows fail, a membership left names it, for the next pass.
 		await store.accounts.delete(accountId);
 		for (const member of await store.members.list({ accountId })) await store.members.delete(member.id);
+	}
+
+	/**
+	 * The kinds of record a cleared account still has any of. Not those something else sees to the end, which outlive the
+	 * account on purpose: a revoked host's or key's record, a deleted sticky disk's tombstone (`sweepStickyDisks`), and a
+	 * template snapshot whose bytes are still being deleted (`reconcileAll`).
+	 */
+	async function stillOwned(accountId: string): Promise<string[]> {
+		const owned = async <T extends { readonly id: string; readonly accountId?: string }>(
+			collection: Collection<T>,
+			counts: (record: T) => boolean = () => true,
+		) => (await collection.list({ accountId } as Partial<T>)).some(counts);
+		const kinds: Record<string, Promise<boolean>> = {
+			sandboxes: owned(store.sandboxes),
+			snapshots: owned(store.snapshots),
+			bundles: owned(store.bundles),
+			hosts: owned(store.hosts, (host) => host.state !== "revoked"),
+			"join tokens": owned(store.joinTokens),
+			"bucket sources": owned(store.bucketSources),
+			"file URLs": owned(store.fileUrls),
+			invites: owned(store.invites),
+			webhooks: owned(store.webhooks),
+			deliveries: owned(store.deliveries),
+			"API keys": owned(store.apiKeys, (key) => key.revokedAt === undefined),
+			environments: owned(store.environments),
+			templates: owned(store.templates),
+			"template snapshots": owned(
+				store.templateSnapshots,
+				(entry) => entry.state !== "deleting" && entry.state !== "discarded",
+			),
+			"GitHub runners": owned(store.githubRunners),
+			"runner jobs": owned(store.githubRunnerJobs),
+			runners: owned(store.githubRunnerMachines),
+			"sticky disks": owned(store.stickyDisks, (disk) => disk.deletedAt === undefined),
+			events: owned(store.events),
+			"events to deliver": owned(store.eventOutbox),
+			egress: owned(store.egress),
+			telemetry: store.telemetry.get(accountId).then((found) => found !== undefined),
+			"proxy settings": store.proxies.get(accountId).then((found) => found !== undefined),
+			pools: store.pools.list({ owner: accountId }).then((found) => found.length > 0),
+		};
+		const answers = await Promise.all(Object.values(kinds));
+		return Object.keys(kinds).filter((_kind, at) => answers[at] === true);
 	}
 
 	/**
@@ -9446,9 +9570,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * holds it, when that pass's lease runs out (should it die, the next takes over then).
 	 */
 	async function nextDeletionDue(): Promise<number | undefined> {
-		const due = (await store.deletions.list({ stage: "running" })).map((deletion) =>
-			Math.max(deletion.dueAt, deletion.lease?.until ?? 0),
-		);
+		const running: DeletionJob[] = (
+			await Promise.all([store.deletions.list({ stage: "running" }), store.organisationDeletions.list()])
+		).flat();
+		const due = running.map((deletion) => Math.max(deletion.dueAt, deletion.lease?.until ?? 0));
 		return due.length === 0 ? undefined : Math.min(...due);
 	}
 
@@ -9463,47 +9588,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (at !== undefined) await wake(at);
 	}
 
-	async function carryOnDeletion(userId: string): Promise<void> {
-		const token = randomSlug(12);
-		// Only a running deletion whose pass is due now, as stored now: a caller holding an older copy can't bring its last
-		// pass forward, nor take one another gateway is carrying on.
-		const job = await store.deletions.update(userId, (current) =>
-			current.stage !== "running" ||
-			current.dueAt > now() ||
-			(current.lease !== undefined && current.lease.until > now())
-				? undefined
-				: { ...current, lease: { token, until: now() + DELETION_LEASE_MS } },
-		);
-		if (job === undefined) return;
-		const mine = (current: StoredDeletion) => current.lease?.token === token;
-		// A wake for when this lease runs out, before any work: should this pass die, the next takes over then.
-		await wake(job.lease?.until ?? now() + DELETION_LEASE_MS);
-		const released = ({ lease: _lease, ...current }: StoredDeletion) => current;
-		try {
-			await deletionPass(job);
-		} catch (error) {
-			const attempts = job.attempts + 1;
-			await store.deletions.update(userId, (current) =>
-				mine(current)
-					? {
-							...released(current),
-							attempts,
-							lastError: messageOf(error),
-							dueAt: now() + Math.min(DELETION_RETRY_MS * 2 ** (attempts - 1), DELETION_RETRY_MAX_MS),
-						}
-					: undefined,
-			);
-			await wakeForDeletions();
-			throw error;
-		}
-		if (job.clearedAt === undefined) {
-			await store.deletions.update(userId, (current) => {
-				if (!mine(current)) return undefined;
-				const { lastError: _error, ...rest } = released(current);
-				return { ...rest, clearedAt: now(), dueAt: now() + DELETION_LAST_PASS_MS, attempts: 0 };
-			});
-			await wakeForDeletions();
-		} else {
+	/** Makes the pass of a person's account deletion that is due. */
+	const carryOnDeletion = (userId: string): Promise<void> =>
+		carryOn(store.deletions, userId, deletionPass, async (mine) => {
 			// Done: kept as the user ID alone, for good, so it is never let in or made afresh again.
 			await store.deletions.update(userId, (current) =>
 				mine(current)
@@ -9519,7 +9606,77 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						}
 					: undefined,
 			);
+		});
+
+	/** Makes the pass of an organisation's deletion that is due. */
+	const carryOnOrganisationDeletion = (accountId: string): Promise<void> =>
+		carryOn(store.organisationDeletions, accountId, organisationPass, async (mine) => {
+			await store.organisationDeletions.deleteIf(accountId, mine);
+		});
+
+	/**
+	 * Makes a deletion's pass, if one is due and no other gateway has it: its first, which clears everything, then, once
+	 * writes already under way have landed, its last, after which `finish` ends it. One that fails is made again later.
+	 */
+	async function carryOn<T extends StoredDeletion | StoredOrganisationDeletion>(
+		jobs: Collection<T>,
+		id: string,
+		pass: (job: T, hold: HoldDeletion) => Promise<void>,
+		finish: (mine: (current: T) => boolean) => Promise<void>,
+	): Promise<void> {
+		const token = randomSlug(12);
+		// Only a running deletion whose pass is due now, as stored now: a caller holding an older copy can't bring its last
+		// pass forward, nor take one another gateway is carrying on.
+		const job = await jobs.update(id, (current) =>
+			current.stage !== "running" ||
+			current.dueAt > now() ||
+			(current.lease !== undefined && current.lease.until > now())
+				? undefined
+				: { ...current, lease: { token, until: now() + DELETION_LEASE_MS } },
+		);
+		if (job === undefined) return;
+		const mine = (current: T) => current.lease?.token === token;
+		// A wake for when this lease runs out, before any work: should this pass die, the next takes over then.
+		let until = job.lease?.until ?? now() + DELETION_LEASE_MS;
+		await wake(until);
+		// A long pass keeps its lease, renewed once half of it has gone; one that has lost it stops at its next step, for
+		// the gateway that took it over.
+		const hold: HoldDeletion = async () => {
+			if (until - now() > DELETION_LEASE_MS / 2) return;
+			const next = now() + DELETION_LEASE_MS;
+			const held = await jobs.update(id, (current) =>
+				mine(current) ? { ...current, lease: { token, until: next } } : undefined,
+			);
+			if (held === undefined) throw new KantelError("unavailable", "Another gateway has taken the deletion over");
+			until = next;
+			await wake(until);
+		};
+		const released = ({ lease: _lease, ...current }: T) => current as T;
+		try {
+			await pass(job, hold);
+		} catch (error) {
+			const attempts = job.attempts + 1;
+			await jobs.update(id, (current) =>
+				mine(current)
+					? {
+							...released(current),
+							attempts,
+							lastError: messageOf(error),
+							dueAt: now() + Math.min(DELETION_RETRY_MS * 2 ** (attempts - 1), DELETION_RETRY_MAX_MS),
+						}
+					: undefined,
+			);
+			await wakeForDeletions();
+			throw error;
 		}
+		if (job.clearedAt === undefined) {
+			await jobs.update(id, (current) => {
+				if (!mine(current)) return undefined;
+				const { lastError: _error, ...rest } = released(current);
+				return { ...rest, clearedAt: now(), dueAt: now() + DELETION_LAST_PASS_MS, attempts: 0 } as T;
+			});
+			await wakeForDeletions();
+		} else await finish(mine);
 	}
 
 	/**
@@ -10473,7 +10630,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		for (const member of await store.members.list({ userId: principal.userId })) {
 			const account = await store.accounts.get(member.accountId);
 			// A personal token lists only the accounts it may act in.
-			if (account === undefined || (await tokenRefusal(store, principal, account.id)) !== undefined) continue;
+			if (account === undefined || beingDeleted(account)) continue;
+			if ((await tokenRefusal(store, principal, account.id)) !== undefined) continue;
 			accounts.push(accountView(personalNamed(account, personName(principal)), member.role));
 		}
 		return accounts.sort((a, b) =>
@@ -10796,7 +10954,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				throw new KantelError("forbidden", inviteForSomeoneElse(invite.email, person.email));
 			}
 			const account = await store.accounts.get(invite.accountId);
-			if (account === undefined) throw notFound("organisation");
+			if (account === undefined || beingDeleted(account)) throw notFound("organisation");
 			// An organisation that blocks personal tokens isn't joined with one: membership is changed at the console.
 			const refusal = await tokenRefusal(store, principal, account.id);
 			if (refusal !== undefined) throw new KantelError("forbidden", refusal);
@@ -10857,27 +11015,35 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			if (account.kind === "personal") throw new KantelError("invalid", "A personal account can't be deleted here");
 			if (role !== "owner") throw new KantelError("forbidden", "Only an owner deletes an organisation");
 			requireScope(principal, "account:admin", role);
-			const sandboxes = await undeleted({ accountId: account.id });
-			const saved = await store.snapshots.list({ accountId: account.id, kind: "saved" });
-			if (sandboxes.length > 0 || saved.length > 0) {
-				throw new KantelError("conflict", "Delete the organisation's sandboxes and saved snapshots first");
+			// What only its people may let go, checked before anything changes: a refusal leaves everything as it was.
+			if (
+				(await undeleted({ accountId: account.id })).length > 0 ||
+				(await store.snapshots.list({ accountId: account.id, kind: "saved" })).length > 0 ||
+				(await store.bundles.list({ accountId: account.id })).length > 0
+			) {
+				throw new KantelError("conflict", "Delete the organisation's sandboxes, saved snapshots and bundles first");
 			}
-			// Its templates first, with their versions and cache: nothing is built for it once it has gone.
-			await templates.retireAccount(account.id);
-			for (const member of await store.members.list({ accountId: account.id })) await store.members.delete(member.id);
-			for (const invite of await store.invites.list({ accountId: account.id })) await store.invites.delete(invite.id);
-			for (const key of await store.apiKeys.list({ accountId: account.id })) {
-				if (key.revokedAt === undefined) await store.apiKeys.put({ ...key, revokedAt: now() });
-			}
-			for (const webhook of await store.webhooks.list({ accountId: account.id })) {
-				await store.webhooks.delete(webhook.id);
-			}
-			await forgetGithubRunners(account.id);
-			await forgetStickyDisks(account.id);
-			await store.telemetry.delete(account.id);
-			await store.proxies.delete(account.id);
-			for (const pool of await store.pools.list({ owner: account.id })) await store.pools.delete(pool.id);
-			await store.accounts.delete(account.id);
+			// Written down, with a wake for it, before the organisation closes: from here it is carried on to the end, by this
+			// call and then by the sweep, whatever becomes of this gateway.
+			await wake(now() + DELETION_LEASE_MS);
+			await store.organisationDeletions.insert({
+				id: account.id,
+				stage: "running",
+				startedAt: now(),
+				dueAt: now(),
+				attempts: 0,
+			});
+			// Closed before the answer, and so gone to everyone, however long the rest takes.
+			await closeAccount(account.id);
+			const first = carryOnOrganisationDeletion(account.id).catch(() => undefined);
+			keepGoing(first);
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, DELETION_ANSWER_MS);
+				void first.finally(() => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
 			return undefined;
 		},
 
@@ -16579,6 +16745,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			for (const deletion of await store.deletions.list({ stage: "running" })) {
 				if (deletion.dueAt <= now()) await carryOnDeletion(deletion.id).catch(() => undefined);
 			}
+			for (const deletion of await store.organisationDeletions.list()) {
+				if (deletion.dueAt <= now()) await carryOnOrganisationDeletion(deletion.id).catch(() => undefined);
+			}
 			return nextDeletionDue();
 		},
 
@@ -16618,6 +16787,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// Account deletions whose next pass is due: carried on in the background, one gateway each.
 			for (const deletion of await store.deletions.list({ stage: "running" })) {
 				if (deletion.dueAt <= at) keepGoing(carryOnDeletion(deletion.id));
+			}
+			for (const deletion of await store.organisationDeletions.list()) {
+				if (deletion.dueAt <= at) keepGoing(carryOnOrganisationDeletion(deletion.id));
 			}
 			// Evacuations no gateway holds (the one carrying it on gone, its lease run out): carried on here.
 			for (const evacuation of await store.evacuations.list({ state: "running" })) {
