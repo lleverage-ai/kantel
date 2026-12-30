@@ -3,7 +3,7 @@ import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import type { CommandProgress, ExecResult } from "../src/backend.ts";
+import type { CommandProgress, ExecResult, SandboxBackend } from "../src/backend.ts";
 import {
 	appendWithBudget,
 	fitCommandRecord,
@@ -362,5 +362,155 @@ describe("command output byte sizing", () => {
 		// Exact same keys: old gateways read new records and new gateways read old records unchanged.
 		expect(Object.keys(fitted).sort()).toEqual(Object.keys(legacy).sort());
 		expect(fitted).toEqual(legacy);
+	});
+
+	it("reports accurate truncation and limit metadata from readCommandOutput for combined, escaped and omitted caps", async () => {
+		const db = await nodeSqliteDatabase.open();
+		cleanups.push(() => db.close());
+		await migrateComputeStore(db.driver);
+		const limited = enforcingRowLimit(db.driver, 2_000_000);
+		const store = createSqlComputeStore(limited.driver);
+		const base = createStubBackend();
+		let nextResult: ExecResult = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+		const api = createComputeApi({
+			backend: {
+				...base,
+				commandOutput: undefined,
+				async exec(): Promise<ExecResult> {
+					return nextResult;
+				},
+			},
+			store,
+			now: () => NOW,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test", superAdmin: true }),
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tok",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+		const box = await tom.createSandbox({ wait: true });
+
+		// 1. Both ASCII streams oversized -> combined budget trims each to ~900 KB; both must report truncated: true.
+		nextResult = { exitCode: 0, stdout: "a".repeat(1_048_576), stderr: "b".repeat(1_048_576), timedOut: false };
+		const both = await tom.runCommand(box.id, { command: "both-full" });
+		const bothOut = await tom.readCommandOutput(box.id, both.id, { stream: "stdout", offset: 0, length: 64 });
+		const bothErr = await tom.readCommandOutput(box.id, both.id, { stream: "stderr", offset: 0, length: 64 });
+		expect(bothOut.truncated).toBe(true);
+		expect(bothOut.limit).toBe(bothOut.size);
+		expect(bothErr.truncated).toBe(true);
+		expect(bothErr.limit).toBe(bothErr.size);
+
+		// 2. JSON-escaped stdout capped well below 1 MiB raw UTF-8 + small uncut stderr.
+		nextResult = { exitCode: 0, stdout: "\u001b".repeat(300_000), stderr: "tiny\n", timedOut: false };
+		const esc = await tom.runCommand(box.id, { command: "esc-stdout" });
+		const escOut = await tom.readCommandOutput(box.id, esc.id, { stream: "stdout", offset: 0, length: 64 });
+		const escErr = await tom.readCommandOutput(box.id, esc.id, { stream: "stderr", offset: 0, length: 64 });
+		expect(escOut.truncated).toBe(true);
+		expect(escOut.limit).toBe(escOut.size);
+		expect(escErr.truncated).toBe(false);
+		expect(escErr.content).toBe("tiny\n");
+	});
+
+	it("preserves kill reasons through combined-budget fitting and keeps synthetic end diagnostics past consumed offsets", async () => {
+		const db = await nodeSqliteDatabase.open();
+		cleanups.push(() => db.close());
+		await migrateComputeStore(db.driver);
+		const limited = enforcingRowLimit(db.driver, 2_000_000);
+		const store = createSqlComputeStore(limited.driver);
+		let clock = NOW;
+		let lost = false;
+		const fullErr = "e".repeat(MAX_OUTPUT_BYTES);
+		const halfOut = "o".repeat(900_000);
+		const halfErr = "r".repeat(900_000);
+		let progressMode: "full-err" | "both-900k" = "full-err";
+		const releases: (() => void)[] = [];
+
+		const backendFor = (): SandboxBackend => ({
+			...createStubBackend(),
+			commandOutput: undefined,
+			async exec(_sandboxId, opts) {
+				return new Promise<ExecResult>((resolve) => {
+					releases.push(() => resolve({ exitCode: 0, stdout: "", stderr: "", timedOut: false }));
+					opts.signal?.addEventListener("abort", () =>
+						resolve({ exitCode: 137, stdout: "", stderr: "", timedOut: false }),
+					);
+				});
+			},
+			async commandResult() {
+				if (lost) throw new KantelError("not_found", "gone");
+				if (progressMode === "full-err") {
+					return { running: true, stdout: "", stderr: fullErr, truncated: true };
+				}
+				return { running: true, stdout: halfOut, stderr: halfErr, truncated: true };
+			},
+		});
+
+		const api = createComputeApi({
+			backend: backendFor(),
+			store,
+			now: () => clock,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test", superAdmin: true }),
+		});
+		const readerApi = createComputeApi({
+			backend: backendFor(),
+			store,
+			now: () => clock,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.test", superAdmin: true }),
+		});
+		opened.push(api, readerApi);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tok",
+			fetch: async (input, init) =>
+				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+		const reader = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tok",
+			fetch: async (input, init) =>
+				(await readerApi.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+		});
+
+		// Case 1: incremental reader consumes full 1 MiB stderr while running, then command loses its result ->
+		// synthetic reason is appended past the consumed offset (not replacing it), so the next read receives it.
+		const box = await tom.createSandbox({ type: "microvm", wait: true });
+		const cmd = await tom.runCommand(box.id, { command: "tail-lost", detached: true });
+		await reader.getCommand(box.id, cmd.id);
+		const runningPart = await reader.readCommandOutput(box.id, cmd.id, {
+			stream: "stderr",
+			offset: MAX_OUTPUT_BYTES - 10,
+			length: 64,
+		});
+		expect(runningPart.size).toBe(MAX_OUTPUT_BYTES);
+		const consumedOffset = runningPart.offset + utf8.encode(runningPart.content).byteLength;
+		expect(consumedOffset).toBe(MAX_OUTPUT_BYTES);
+
+		clock += 120_000;
+		lost = true;
+		await reader.getCommand(box.id, cmd.id);
+		const afterLost = await reader.readCommandOutput(box.id, cmd.id, {
+			stream: "stderr",
+			offset: consumedOffset,
+			length: 4096,
+		});
+		expect(afterLost.ended).toBe(true);
+		expect(afterLost.content).toContain("Kantel lost this command's result");
+		expect(limited.maxBytesWritten()).toBeLessThanOrEqual(2_000_000);
+
+		// Case 2: paused sandbox stopped with 900 KB already on both streams -> kill reason survives combined fitting.
+		lost = false;
+		progressMode = "both-900k";
+		const cmd2 = await tom.runCommand(box.id, { command: "paused-kill", detached: true });
+		await reader.getCommand(box.id, cmd2.id);
+		await tom.stopSandbox(box.id, { keepMemory: true, wait: true });
+		await tom.stopSandbox(box.id, { wait: true });
+		const killed = await tom.getCommand(box.id, cmd2.id);
+		expect(killed.state).toBe("killed");
+		expect(killed.stderr).toContain("let go of the memory it was paused with");
+		expect(limited.maxBytesWritten()).toBeLessThanOrEqual(2_000_000);
+		for (const release of releases) release();
 	});
 });

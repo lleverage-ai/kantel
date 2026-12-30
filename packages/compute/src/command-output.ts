@@ -17,8 +17,16 @@ import type { StoredCommand } from "./store.ts";
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
 /** Combined cap for `stdout` + `stderr` in JSON-encoded UTF-8 bytes, well below D1's 2 MB and DO SQLite's 8 MB caps. */
 export const MAX_COMMAND_OUTPUT_BYTES = 1_800_000;
+/**
+ * Extra headroom above `MAX_OUTPUT_BYTES` and `MAX_COMMAND_OUTPUT_BYTES` reserved for synthetic final diagnostics
+ * (kill/lost-result notes) so they append strictly past already-consumed stream offsets without trimming recorded output.
+ */
+export const DIAGNOSTIC_HEADROOM_BYTES = 16_384;
 /** Target ceiling for the whole `JSON.stringify(StoredCommand)` UTF-8 payload in bytes (below D1's 2,000,000 B cap). */
 export const MAX_COMMAND_ROW_BYTES = 1_900_000;
+/** Fallback stderr text recorded when a store with a tighter row limit rejects even a fitted command end. */
+export const OMITTED_OUTPUT_NOTE =
+	"kantel: command output omitted because the record exceeded the store's row size limit\n";
 
 const utf8Encoder = new TextEncoder();
 
@@ -161,16 +169,20 @@ export function fitCommandStreams(
 	preserveStderrSuffix?: string,
 ): { readonly stdout: string; readonly stderr: string; readonly truncated: boolean } {
 	const budget = Math.max(0, totalBudget);
-	const streamCap = Math.min(perStreamBytes, budget);
-	const out = truncateJsonBytes(stdout, streamCap);
-	const err =
-		preserveStderrSuffix !== undefined && preserveStderrSuffix !== "" && stderr.endsWith(preserveStderrSuffix)
-			? (() => {
-					const rawPrefix = stderr.slice(0, stderr.length - preserveStderrSuffix.length);
-					const prefix = rawPrefix.endsWith("\n") ? rawPrefix.slice(0, -1) : rawPrefix;
-					return appendWithBudget(prefix, preserveStderrSuffix, streamCap);
-				})()
-			: truncateJsonBytes(stderr, streamCap);
+	const hasSuffix =
+		preserveStderrSuffix !== undefined && preserveStderrSuffix !== "" && stderr.endsWith(preserveStderrSuffix);
+	const outCap = Math.min(perStreamBytes, budget);
+	// Reserve headroom above the normal per-stream cap for a synthetic diagnostic suffix so it stays past offsets
+	// already consumed by incremental readers.
+	const errCap = Math.min(hasSuffix ? perStreamBytes + DIAGNOSTIC_HEADROOM_BYTES : perStreamBytes, budget);
+	const out = truncateJsonBytes(stdout, outCap);
+	const err = hasSuffix
+		? (() => {
+				const rawPrefix = stderr.slice(0, stderr.length - preserveStderrSuffix.length);
+				const prefix = rawPrefix.endsWith("\n") ? rawPrefix.slice(0, -1) : rawPrefix;
+				return appendWithBudget(prefix, preserveStderrSuffix, errCap);
+			})()
+		: truncateJsonBytes(stderr, errCap);
 	if (out.bytes + err.bytes <= budget) {
 		return { stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated };
 	}
@@ -179,19 +191,19 @@ export function fitCommandStreams(
 	let errLimit: number;
 	if (out.bytes <= half) {
 		outLimit = out.bytes;
-		errLimit = Math.min(streamCap, budget - outLimit);
+		errLimit = Math.min(errCap, budget - outLimit);
 	} else if (err.bytes <= half) {
 		errLimit = err.bytes;
-		outLimit = Math.min(streamCap, budget - errLimit);
+		outLimit = Math.min(outCap, budget - errLimit);
 	} else {
-		outLimit = Math.min(streamCap, half);
-		errLimit = Math.min(streamCap, budget - outLimit);
+		outLimit = Math.min(outCap, half);
+		errLimit = Math.min(errCap, budget - outLimit);
 	}
 	const fittedOut = out.bytes <= outLimit ? out : truncateJsonBytes(out.text, outLimit);
 	const fittedErr =
 		err.bytes <= errLimit
 			? err
-			: preserveStderrSuffix !== undefined && preserveStderrSuffix !== "" && err.text.endsWith(preserveStderrSuffix)
+			: hasSuffix && err.text.endsWith(preserveStderrSuffix)
 				? (() => {
 						const rawPrefix = err.text.slice(0, err.text.length - preserveStderrSuffix.length);
 						const prefix = rawPrefix.endsWith("\n") ? rawPrefix.slice(0, -1) : rawPrefix;
@@ -207,7 +219,8 @@ export function fitCommandStreams(
 
 /**
  * Ensures `JSON.stringify(record)` fits within `maxRowBytes` UTF-8 bytes by trimming `stdout` and `stderr` cleanly on
- * whole code-point boundaries (preserving `preserveStderrSuffix` if given).
+ * whole code-point boundaries (preserving `preserveStderrSuffix` if given, using `DIAGNOSTIC_HEADROOM_BYTES` so normal
+ * diagnostic notes append past recorded output rather than trimming already-consumed prefixes).
  */
 export function fitCommandRecord(
 	record: StoredCommand,
@@ -216,7 +229,11 @@ export function fitCommandRecord(
 ): StoredCommand {
 	// Measure overhead once without stringifying potentially multi-MiB output streams.
 	const overhead = utf8Encoder.encode(JSON.stringify({ ...record, stdout: "", stderr: "" })).byteLength;
-	const outputBudget = Math.max(0, Math.min(MAX_COMMAND_OUTPUT_BYTES, maxRowBytes - overhead));
+	const outputCap =
+		preserveStderrSuffix !== undefined && preserveStderrSuffix !== ""
+			? MAX_COMMAND_OUTPUT_BYTES + DIAGNOSTIC_HEADROOM_BYTES
+			: MAX_COMMAND_OUTPUT_BYTES;
+	const outputBudget = Math.max(0, Math.min(outputCap, maxRowBytes - overhead));
 	const fitted = fitCommandStreams(record.stdout, record.stderr, outputBudget, MAX_OUTPUT_BYTES, preserveStderrSuffix);
 	if (fitted.stdout === record.stdout && fitted.stderr === record.stderr && (!fitted.truncated || record.truncated)) {
 		return record;
@@ -226,6 +243,36 @@ export function fitCommandRecord(
 		stdout: fitted.stdout,
 		stderr: fitted.stderr,
 		truncated: record.truncated || fitted.truncated,
+	};
+}
+
+/**
+ * Truncation metadata for a record-backed `readCommandOutput` stream, accounting for legacy character caps, per-stream
+ * JSON-byte caps (multibyte/escaped output), the combined two-stream budget, and fallback output omission while leaving
+ * a small uncut companion stream marked `truncated: false`.
+ */
+export function recordedStreamMeta(
+	command: StoredCommand,
+	stream: "stdout" | "stderr",
+	utf8ByteLength: number,
+): { readonly truncated: boolean; readonly limit: number } {
+	if (!command.truncated) return { truncated: false, limit: MAX_OUTPUT_BYTES };
+	if (command.stdout === "" && command.stderr === OMITTED_OUTPUT_NOTE) {
+		return { truncated: true, limit: utf8ByteLength };
+	}
+	const text = command[stream];
+	const other = command[stream === "stdout" ? "stderr" : "stdout"];
+	const textJsonBytes = jsonStringBytes(text);
+	const perStreamCut =
+		text.length >= MAX_OUTPUT_BYTES || utf8ByteLength > MAX_OUTPUT_BYTES - 4 || textJsonBytes > MAX_OUTPUT_BYTES - 6;
+	const combinedCut =
+		!perStreamCut &&
+		textJsonBytes >= Math.floor(MAX_COMMAND_OUTPUT_BYTES / 2) - 6 &&
+		textJsonBytes + jsonStringBytes(other) > MAX_COMMAND_OUTPUT_BYTES - 12;
+	const truncated = perStreamCut || combinedCut;
+	return {
+		truncated,
+		limit: truncated ? Math.min(MAX_OUTPUT_BYTES, utf8ByteLength) : MAX_OUTPUT_BYTES,
 	};
 }
 

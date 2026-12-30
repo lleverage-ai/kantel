@@ -104,10 +104,13 @@ import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus, HOST_BASE_IMAGE, hostImageChannel } from "./base-status.ts";
 import {
 	appendWithBudget,
+	DIAGNOSTIC_HEADROOM_BYTES,
 	fitCommandRecord,
 	isRowTooBigError,
 	MAX_COMMAND_ROW_BYTES,
 	MAX_OUTPUT_BYTES,
+	OMITTED_OUTPUT_NOTE,
+	recordedStreamMeta,
 	truncateJsonBytes,
 } from "./command-output.ts";
 import {
@@ -1975,14 +1978,15 @@ function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", ran
 	const text = command[stream];
 	const bytes = new TextEncoder().encode(text);
 	const offset = Math.min(range.offset, bytes.byteLength);
+	const meta = recordedStreamMeta(command, stream, bytes.byteLength);
 	return {
 		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
 		offset,
 		size: bytes.byteLength,
 		ended: command.state !== "running",
-		// A record cut at its cap: this stream filled it (within a character), the other may not have.
-		truncated: command.truncated && (text.length >= MAX_OUTPUT_CHARS || bytes.byteLength > MAX_OUTPUT_CHARS - 4),
-		limit: MAX_OUTPUT_CHARS,
+		// Accounts for legacy character caps, per-stream JSON-byte caps, combined two-stream budgets and fallback omission.
+		truncated: meta.truncated,
+		limit: meta.limit,
 	};
 }
 
@@ -1994,13 +1998,13 @@ const truncate = (text: string): { text: string; truncated: boolean } => {
 /**
  * A command's stream at its end, from what was recorded while it ran and its end's. A real end's starts with what was
  * recorded (its backend keeps the start of each stream), and is kept to the cap. Any other is an end Kantel made up,
- * such as its result lost, which says why: the reason follows what was recorded, trimming the recorded prefix if
- * needed so the reason is never cut off and the row still fits in SQLite.
+ * such as its result lost, which says why: the reason follows what was recorded using `DIAGNOSTIC_HEADROOM_BYTES` so
+ * incremental readers that already consumed the recorded prefix still see it, while keeping the row within SQLite's cap.
  */
 function endStream(recorded: string, final: string): { text: string; truncated: boolean; suffix?: string } {
 	if (final.startsWith(recorded)) return truncate(final);
 	if (final === "") return { text: recorded, truncated: false };
-	const appended = appendWithBudget(recorded, final, MAX_OUTPUT_BYTES);
+	const appended = appendWithBudget(recorded, final, MAX_OUTPUT_BYTES + DIAGNOSTIC_HEADROOM_BYTES);
 	return { text: appended.text, truncated: appended.truncated, suffix: final };
 }
 
@@ -7101,7 +7105,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				return {
 					...next,
 					stdout: "",
-					stderr: "kantel: command output omitted because the record exceeded the store's row size limit\n",
+					stderr: OMITTED_OUTPUT_NOTE,
 					truncated: true,
 				};
 			});
@@ -7316,7 +7320,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const appended =
 				note === undefined || latest.stderr.includes(note)
 					? { text: latest.stderr, truncated: false }
-					: appendWithBudget(latest.stderr, note, MAX_OUTPUT_BYTES);
+					: appendWithBudget(latest.stderr, note, MAX_OUTPUT_BYTES + DIAGNOSTIC_HEADROOM_BYTES);
 			const truncated = latest.truncated || appended.truncated;
 			const next: StoredCommand = !final
 				? { ...latest, stderr: appended.text, truncated, killPending: true }
@@ -7382,16 +7386,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const at = now();
 			// Only in the memory it was listed in: one moved on to a later memory since (`runCommandOnce`, sent after its
 			// sandbox's next boot) runs there, and isn't this kill's.
-			const killed = await settleCommand(command.id, (latest) =>
-				(latest.memoryGeneration ?? 0) !== (command.memoryGeneration ?? 0)
-					? undefined
-					: {
-							...latest,
-							state: "killed",
-							endedAt: at,
-							durationMs: at - latest.startedAt,
-							...(note === undefined ? {} : noted(latest, note)),
-						},
+			const killed = await settleCommand(
+				command.id,
+				(latest) =>
+					(latest.memoryGeneration ?? 0) !== (command.memoryGeneration ?? 0)
+						? undefined
+						: {
+								...latest,
+								state: "killed",
+								endedAt: at,
+								durationMs: at - latest.startedAt,
+								...(note === undefined ? {} : noted(latest, note)),
+							},
+				note === undefined ? undefined : () => note,
 			);
 			if (killed === undefined) continue;
 			runningCommands.get(command.id)?.abort();
@@ -7399,9 +7406,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 	}
 
-	/** A command's stderr with `note` added, cut to what a command keeps. */
+	/** A command's stderr with `note` added, using diagnostic headroom so it appends past already-consumed offsets. */
 	const noted = (command: StoredCommand, note: string): Pick<StoredCommand, "stderr" | "truncated"> => {
-		const stderr = appendWithBudget(command.stderr, note, MAX_OUTPUT_BYTES);
+		const stderr = appendWithBudget(command.stderr, note, MAX_OUTPUT_BYTES + DIAGNOSTIC_HEADROOM_BYTES);
 		return { stderr: stderr.text, truncated: command.truncated || stderr.truncated };
 	};
 
@@ -7533,10 +7540,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const dropped = (sandbox ?? (await store.sandboxes.get(command.sandboxId)))?.memoryDropped;
 		if (dropped === undefined || (command.memoryGeneration ?? 0) >= dropped.generation) return undefined;
 		const at = now();
-		const killed = await settleCommand(command.id, (latest) =>
-			(latest.memoryGeneration ?? 0) < dropped.generation
-				? { ...latest, state: "killed", endedAt: at, durationMs: at - latest.startedAt, ...noted(latest, dropped.why) }
-				: undefined,
+		const killed = await settleCommand(
+			command.id,
+			(latest) =>
+				(latest.memoryGeneration ?? 0) < dropped.generation
+					? {
+							...latest,
+							state: "killed",
+							endedAt: at,
+							durationMs: at - latest.startedAt,
+							...noted(latest, dropped.why),
+						}
+					: undefined,
+			() => dropped.why,
 		);
 		if (killed !== undefined) {
 			runningCommands.get(command.id)?.abort();
