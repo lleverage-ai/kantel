@@ -10,7 +10,8 @@
 import type { computeSchema } from "@kantel/api";
 import type { SharedSnapshotBytes } from "./backend.ts";
 import { type BaseImageIndex, freshness, parseIndex } from "./base-images.ts";
-import type { BaseReports, SnapshotSizeReport } from "./service.ts";
+import type { BaseReports } from "./service.ts";
+import type { SnapshotSizeReport } from "./snapshot-bytes.ts";
 
 /** The index's entry for the microVM host images (kernel and root file systems), which hosts report by version. */
 export const HOST_BASE_IMAGE = "host";
