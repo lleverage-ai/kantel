@@ -1895,20 +1895,20 @@ function checkUrl(url: string, what: string): void {
 }
 
 /**
- * The saved header values a change of settings goes on with when it gives none: only to the origin they were given for,
- * as they are credentials for it. A new origin is refused until they are given again (or `{}`, for none). The error names
- * the headers, never a value.
+ * Refuses a change of settings that gives no header values where it would take the saved ones to another origin than
+ * they were given for, as they are credentials for it: they are to be given again (or `{}`, for none). It goes by the
+ * headers' names, however their values are kept, and names them in the error, never a value.
  */
-function keptHeaders(
-	saved: { readonly url: string; readonly headers: { readonly [name: string]: string } } | undefined,
-	url: string,
+function requireSameOrigin(
+	saved: { readonly url: string; readonly headerNames: readonly string[] } | undefined,
+	next: { readonly url: string; readonly headers?: object | undefined },
 	what: string,
-): { readonly [name: string]: string } {
-	if (saved === undefined || Object.keys(saved.headers).length === 0) return {};
-	if (URL.canParse(saved.url) && new URL(saved.url).origin === new URL(url).origin) return saved.headers;
+): void {
+	if (saved === undefined || saved.headerNames.length === 0 || next.headers !== undefined) return;
+	if (URL.canParse(saved.url) && new URL(saved.url).origin === new URL(next.url).origin) return;
 	throw new KantelError(
 		"invalid",
-		`${what} is at a different address, and its saved header values are for the old one only: enter ${Object.keys(saved.headers).join(", ")} again for the new address, or remove the headers`,
+		`${what} is at a different address, and its saved header values are for the old one only: enter ${saved.headerNames.join(", ")} again for the new address, or remove the headers`,
 	);
 }
 
@@ -13150,13 +13150,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				let upstreamHeaders: StoredProxy["upstreamHeaders"];
 				if (body.upstream !== undefined && body.upstream !== null) {
 					upstreamHeaders =
-						body.upstream.headers === undefined
-							? keptHeaders(
-									existing?.upstream && { url: existing.upstream.url, headers: existing.upstreamHeaders ?? {} },
-									body.upstream.url,
-									"The upstream",
-								)
-							: { ...body.upstream.headers };
+						body.upstream.headers === undefined ? (existing?.upstreamHeaders ?? {}) : { ...body.upstream.headers };
 					upstream = { url: body.upstream.url, headerNames: Object.keys(upstreamHeaders) };
 				}
 				return {
@@ -13173,11 +13167,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				};
 			};
 			let settings: StoredProxy;
+			const checked = (existing: StoredProxy | undefined): StoredProxy => {
+				if (body.upstream) requireSameOrigin(existing?.upstream, body.upstream, "The upstream");
+				return replacing(existing);
+			};
 			if (body.expected === undefined) {
-				settings = replacing(await store.proxies.get(account.id));
+				settings = checked(await store.proxies.get(account.id));
 				await store.proxies.put(settings);
 			} else {
-				settings = await replaceProxyAsRead(account, proxyKey(body.expected), replacing);
+				settings = await replaceProxyAsRead(account, proxyKey(body.expected), checked);
 			}
 			// Running sandboxes take them now where the backend can; the rest when they next boot. Each with its own
 			// protected hosts and grants.
@@ -14121,20 +14119,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			requireScope(principal, "account:admin", role);
 			checkUrl(body.endpoint, "The endpoint");
 			const existing = await store.telemetry.get(account.id);
+			const given = existing && { url: existing.endpoint, headerNames: existing.headerNames };
+			requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
 			const configured: StoredTelemetry = {
 				id: account.id,
 				accountId: account.id,
 				endpoint: body.endpoint,
 				headerNames: [],
-				headers:
-					body.headers === undefined
-						? keptHeaders(
-								existing && { url: existing.endpoint, headers: existing.headers },
-								body.endpoint,
-								"The endpoint",
-							)
-						: { ...body.headers },
+				headers: body.headers === undefined ? (existing?.headers ?? {}) : { ...body.headers },
 				signals: unique(signals),
 				updatedAt: now(),
 			};
