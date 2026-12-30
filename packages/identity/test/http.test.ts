@@ -161,7 +161,7 @@ describe("GET /v1/me", () => {
 		const { signIn, clientWith } = await world();
 		const { client, session } = await signIn("ada@kantel.test");
 		await client.me();
-		await clientWith().endSession(session.token);
+		await clientWith({ authorization: `Bearer ${session.token}` }).endSession();
 		expect(authenticationFailureOf(await refusal(client.me()))).toBe("invalid");
 	});
 });

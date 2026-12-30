@@ -35,7 +35,7 @@ from email one-time PIN sign-in:
 
 | Path | What |
 |---|---|
-| `/auth/otp/start`, `/auth/otp/verify`, `/auth/session/end` | Email one-time PIN sign-in (`@kantel/identity/otp/http`), no credentials |
+| `/auth/otp/start`, `/auth/otp/verify`, `/auth/session/cookie`, `/auth/session/end` | Email one-time PIN sign-in (`@kantel/identity/otp/http`), no credentials |
 | `/v1/sandboxes`, `/v1/snapshots`, `/v1/api-keys`, `/v1/webhooks`, `/v1/admin/hosts`, `/v1/whoami`, … | The compute plane's API (`@kantel/compute`; `packages/api` documents it) |
 | `/v1/hosts/...` | The hosts' endpoint: joining, the hosts' WebSocket and their images |
 | `/v1/me`, `/v1/projects`, `/v1/organisations`, `/v1/members`, `/v1/invites`, `/v1/keys` | Identity: organisations, projects, members, invites and operator keys |

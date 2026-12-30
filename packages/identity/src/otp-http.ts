@@ -1,10 +1,11 @@
 /**
- * Email one-time PIN sign-in over HTTP: `POST /auth/otp/start`, `POST /auth/otp/verify` and `POST /auth/session/end`
- * (the paths and bodies are in `packages/contracts/src/identity.ts`). A Fetch-style handler, so it mounts in any
- * Node, Bun or Worker router. It authenticates nothing itself: start and verify are what a person calls before they
- * have credentials.
+ * Email one-time PIN sign-in over HTTP: `POST /auth/otp/start`, `POST /auth/otp/verify`, `POST /auth/session/cookie`
+ * and `POST /auth/session/end` (the paths and bodies are in `packages/contracts/src/identity.ts`). A Fetch-style
+ * handler, so it mounts in any Node, Bun or Worker router. It authenticates nothing itself: start and verify are what a
+ * person calls before they have credentials.
  */
 import {
+	authenticationError,
 	authenticationFailureOf,
 	type IdentityErrorResponse,
 	isKantelError,
@@ -13,10 +14,21 @@ import {
 	OTP_VERIFY_PATH,
 	type OtpStartResponse,
 	type OtpVerifyResponse,
+	SESSION_COOKIE_PATH,
 	SESSION_END_PATH,
+	type SessionCookieResponse,
 } from "@kantel/contracts";
 import { bearerToken } from "./authenticator.ts";
+import { clearSessionCookies, setSessionCookie, splitSession } from "./console-session.ts";
 import type { EmailOtp } from "./otp.ts";
+
+/** The routes `createOtpHandler` serves. */
+export const SIGN_IN_PATHS: ReadonlySet<string> = new Set([
+	OTP_START_PATH,
+	OTP_VERIFY_PATH,
+	SESSION_COOKIE_PATH,
+	SESSION_END_PATH,
+]);
 
 /** Bodies bigger than this are refused before they are parsed. */
 const MAX_BODY_BYTES = 4096;
@@ -88,7 +100,7 @@ export interface OtpHandlerOptions {
 }
 
 /**
- * Serves the three routes; any other path is 404, any other method 405. Start is always 202 with the same body for
+ * Serves the four routes; any other path is 404, any other method 405. Start is always 202 with the same body for
  * a well-formed email. Verify is 200 with the session, or 401 with one body for every failure. Session end is 204
  * once a session bearer is given. Malformed bodies are 400; an unavailable store or directory is 503; anything else
  * is 500 with no detail. No response echoes a code or a token it was given.
@@ -97,9 +109,7 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 	const { otp } = options;
 	return async (request) => {
 		const path = new URL(request.url).pathname;
-		if (path !== OTP_START_PATH && path !== OTP_VERIFY_PATH && path !== SESSION_END_PATH) {
-			return errorResponse(404, "not_found", "No such route");
-		}
+		if (!SIGN_IN_PATHS.has(path)) return errorResponse(404, "not_found", "No such route");
 		if (request.method !== "POST") return errorResponse(405, "invalid", "Use POST", { allow: "POST" });
 		try {
 			if (path === OTP_START_PATH) {
@@ -125,12 +135,33 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 					"www-authenticate": `Bearer realm="kantel"`,
 				});
 			}
+			if (path === SESSION_COOKIE_PATH) return await trade(request, token);
 			await otp.endSession(token);
-			return new Response(null, { status: 204, headers: NO_STORE });
+			const ended = new Response(null, { status: 204, headers: NO_STORE });
+			for (const cookie of clearSessionCookies()) ended.headers.append("set-cookie", cookie);
+			return ended;
 		} catch (error) {
 			return failed(error, path === OTP_VERIFY_PATH ? "The code is not valid" : "The credentials are not valid");
 		}
 	};
+
+	/** The session behind `token` as a cookie and its key (`console-session.ts`), for as long as it has left. */
+	async function trade(request: Request, token: string): Promise<Response> {
+		// The page's own scheme, whatever proxies are between: a browser keeps no `Secure` cookie over plain http.
+		const origin = request.headers.get("origin");
+		if (origin === null) throw new KantelError("invalid", "Only the console's own page may ask for the cookie");
+		const session = await otp.findSession(token);
+		if (session === undefined) throw authenticationError("invalid", "The credentials are not valid");
+		const halves = await splitSession(token);
+		if (halves === undefined) throw new KantelError("invalid", "This session can't be kept in a cookie");
+		const body: SessionCookieResponse = { key: halves.key, expiresAt: session.expiresAt };
+		return json(200, body, {
+			"set-cookie": setSessionCookie(halves.cookie, {
+				secure: origin.startsWith("https:"),
+				maxAgeSeconds: (session.expiresAt - Date.now()) / 1000,
+			}),
+		});
+	}
 }
 
 function failed(error: unknown, unauthenticatedMessage: string): Response {

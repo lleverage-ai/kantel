@@ -81,14 +81,32 @@ On Kantel's hosted service, a port's page (`*.kantel.run`) is cross-site to the 
 
 | Threat | What stops it |
 | --- | --- |
-| A cookie planted for the whole domain, as a session | Kantel's session (`kts_…`) is never a cookie. The console keeps it in the page's own storage, which no other origin can read, and sends it as a bearer in `Authorization`. Neither gateway reads a session from any cookie, whatever its name, so a planted one signs nobody in |
-| A cookie planted to shadow one of the console's | Any cookie the console's origin sets for itself is a `__Host-` cookie over HTTPS: `Secure`, `Path=/` and no `Domain`. A browser won't let another name set one, and the console reads only the prefixed name. Over plain http on a laptop, where browsers refuse `__Host-`, it has no prefix |
+| A page acting as the person with the console's session cookie, which the browser may send with its requests | The cookie is only half of the session ([The console's session](#the-consoles-session)). The other half is a key in the console page's own storage, which no other origin can read, sent in a header no other origin may send. A request with the key must also come from the console's own origin, reads included |
+| A cookie planted for the whole domain, as a session | It doesn't fit the page's key, so it signs nobody in and doesn't hide the real one |
+| A cookie planted to shadow another of the console's | Any cookie the console's origin sets for itself is a `__Host-` cookie over HTTPS: `Secure`, `Path=/` and no `Domain`. A browser won't let another name set one, and the console reads only the prefixed name. Over plain http on a laptop, where browsers refuse `__Host-`, it has no prefix |
 | A page elsewhere, a port's included, making the console's browser change something | Every request that changes something (`POST`, `PUT`, `PATCH`, `DELETE`) and has no `Authorization` header must come from the console's own origin: `Origin` must be exactly the console's (the address the request came to, the same host over HTTPS, or `KANTEL_PUBLIC_URL`), and `Sec-Fetch-Site`, when the browser sends it, must be `same-origin`. One with a cookie and no `Origin` is refused too. Anything else gets `403`. This covers the API, the sign-in routes and approving a device on the console's device page (`/device`, once `/compute/device`). It matters most behind Cloudflare Access, whose cookie signs a browser in by itself |
 | A port's page reading the console's data | The gateway sends no CORS headers, so a page on another origin can't read an answer or send a bearer it doesn't have |
 
-An API key or a session sent as a bearer (the CLI, the SDK, MCP, the console signed in with an email code) is something no other page can attach, so those requests pass as before, with or without an `Origin`. So does a request with neither a cookie nor an `Origin`, such as `kantel login` starting a device sign-in: it carries no one's credential.
+An API key or a session sent as a bearer (the CLI, the SDK, MCP) is judged by that alone, whatever cookies come with it. It is something no other page can attach, so those requests pass as before, with or without an `Origin`. So does a request with neither a cookie nor an `Origin`, such as `kantel login` starting a device sign-in: it carries no one's credential.
 
 On your own install, the simplest choice is a ports domain that is a registrable domain of its own, such as `kantel-ports.example`, not a sibling of the console's name, as the hosted service does with `kantel.run`. Don't put Cloudflare Access in front of a console on the same registrable domain as its ports: a port's page could plant its own Access cookie there. Keep port names one level under the ports domain's zone, as Kantel names them, so one wildcard certificate covers them: Cloudflare's free Universal SSL covers only the first level under a zone.
+
+### The console's session
+
+When someone signs in to the console with an email code, GitHub or Google, their session is kept in two halves, and neither signs anyone in alone:
+
+- An `HttpOnly` cookie, `__Host-kantel_session` over HTTPS and `kantel_session` over plain http: `SameSite=Strict`, on the console's host name only. A script in the console's page can't read it, so one that shouldn't be there can't take the session away and use it elsewhere.
+- A key in the page's own storage, which the console sends in the `Kantel-Session-Key` header.
+
+Browsers send a cookie to every port of a host name, so a server on another port of the console's host is sent the cookie half. A sandbox's port forwarded to `localhost` beside a console on `localhost` is one. The key is what makes that harmless.
+
+A script running in the console's page can still act as the person while the page is open: this keeps the session from being carried off, not the page from being used. WebSockets (terminals, SSH, desktops, a host's connection) never use the cookie: each has a ticket in its URL or the host's own credential.
+
+Over plain http on your own network everything works the same, with less protection. The cookie has no `Secure` flag and no `__Host-` prefix, a browser sends no `Sec-Fetch-Site`, and anyone who can watch the traffic sees both halves and can use the session, as they could see the bearer before. Serve the console over HTTPS wherever others share the network.
+
+The console goes on sending its session as a bearer, kept in the page's storage as before, where the cookie can't be used: with an older gateway, in a browser that keeps no cookies, and behind a proxy that changes `Host` while `KANTEL_PUBLIC_URL` isn't set. To get the cookie there, set `KANTEL_PUBLIC_URL` to the console's address.
+
+Two Kantel consoles on one host name with different ports share the cookie's name, so signing in to one signs you out of the other. Give each its own name.
 
 ## Several gateways
 

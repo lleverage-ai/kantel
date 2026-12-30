@@ -5,27 +5,29 @@
  * the same site as the hosted console (`app.kantel.dev`). A self-hosted install can still put its ports domain under
  * its console's registrable domain, and while that domain isn't on the Public Suffix List a sandbox's page there is the
  * same site as the console, so a browser sends the console's cookies with the page's requests whatever their SameSite
- * says. Kantel's own sessions are bearers the console sends in `Authorization`, which no other page can add, but a
- * cookie can still sign a request in: Cloudflare Access's, on a deployment behind it. So every gateway refuses a
- * browser's state-changing request that doesn't come from the console itself, same site or cross-site.
+ * says. A cookie can sign a request in: half of the console's session (`console-session.ts`), and Cloudflare Access's,
+ * on a deployment behind it. So every gateway refuses a browser's state-changing request that doesn't come from the
+ * console itself, same site or cross-site.
  *
- * `crossSiteRefusal` looks only at requests that change something (any method but GET, HEAD and OPTIONS) and carry no
- * `Authorization` header: an API key or a Kantel session sent as a bearer (the CLI, the SDK, MCP, and the console on
- * its own sign-in) is something a page elsewhere can't attach, so those pass unchanged. For the rest:
+ * `crossSiteRefusal` looks at requests that change something (any method but GET, HEAD and OPTIONS) or carry the
+ * console's session key (`SESSION_KEY_HEADER`, reads included), and that have no `Authorization` header: an API key or
+ * a Kantel session sent as a bearer (the CLI, the SDK, MCP) is something a page elsewhere can't attach, so those pass
+ * unchanged. All but one: trading a bearer for the session cookie (`SESSION_COOKIE_PATH`) is held to the same rules, so
+ * a console whose later writes would be refused here is never given the cookie, and stays on its bearer. For the rest:
  *
  * 1. `Sec-Fetch-Site`, when the browser sends it, must be `same-origin`. `same-site` (a port's page) and `cross-site`
  *    are refused, as is `none`, which no page of the console sends with a write.
  * 2. `Origin`, when sent, must be exactly one of the console's origins: the request's own (the console and its API are
  *    one origin on both gateways), and any the gateway names (`KANTEL_PUBLIC_URL`). `null` is refused.
- * 3. With no `Origin`, a request that carries a cookie is refused: a browser sends `Origin` with every write, so a
+ * 3. With no `Origin`, a write that carries a cookie is refused: a browser sends `Origin` with every write, so a
  *    cookie without one is not the console. A request with neither (a script, `kantel login`'s device start, a host)
  *    can't carry anyone's ambient credential and passes; it still has to authenticate on its own.
  *
- * The bearer is the synchroniser token: the console proves it is the console by sending a secret no other origin can
- * read, which is why no separate CSRF cookie is needed. WebSocket upgrades are not checked here: every one the
- * gateways accept is authorised by a ticket in its URL or a host's bearer, never by a cookie.
+ * The bearer, or the session key, is the synchroniser token: the console proves it is the console by sending a secret
+ * no other origin can read, which is why no separate CSRF cookie is needed. WebSocket upgrades are not checked here:
+ * every one the gateways accept is authorised by a ticket in its URL or a host's bearer, never by a cookie.
  */
-import type { IdentityErrorResponse } from "@kantel/contracts";
+import { type IdentityErrorResponse, SESSION_COOKIE_PATH, SESSION_KEY_HEADER } from "@kantel/contracts";
 
 /** Methods that change nothing, so no cross-site check applies. */
 const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -52,13 +54,16 @@ export type CrossSiteReason = "fetch-site" | "origin" | "no-origin";
 
 /** Why `request` is a cross-site write the console didn't make, or undefined when it may go on. */
 export function crossSiteReason(request: Request, options: CrossSiteOptions = {}): CrossSiteReason | undefined {
-	if (SAFE_METHODS.has(request.method.toUpperCase())) return undefined;
-	if ((request.headers.get("authorization") ?? "").trim() !== "") return undefined;
+	const read = SAFE_METHODS.has(request.method.toUpperCase());
+	if (read && !request.headers.has(SESSION_KEY_HEADER)) return undefined;
+	const bearer = (request.headers.get("authorization") ?? "").trim() !== "";
+	if (bearer && new URL(request.url).pathname !== SESSION_COOKIE_PATH) return undefined;
 	const site = request.headers.get("sec-fetch-site");
 	if (site !== null && site.trim().toLowerCase() !== "same-origin") return "fetch-site";
 	const origin = request.headers.get("origin");
 	if (origin !== null) return allowedOrigins(request, options).has(origin.trim()) ? undefined : "origin";
-	return (request.headers.get("cookie") ?? "").trim() === "" ? undefined : "no-origin";
+	// A browser leaves `Origin` off a page's reads of its own origin.
+	return read || (request.headers.get("cookie") ?? "").trim() === "" ? undefined : "no-origin";
 }
 
 /** A 403 for a cross-site write, or undefined when `request` may go on. */

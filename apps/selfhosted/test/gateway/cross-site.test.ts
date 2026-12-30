@@ -1,13 +1,15 @@
 // Cross-site writes and cookies on the self-hosted gateway (TASK-4842), over a real socket. A sandbox's exposed port
 // lives under KANTEL_COMPUTE_PORTS_DOMAIN; on a domain that isn't on the Public Suffix List, its page can be the same
-// site as the console, so SameSite stops nothing. These show what does: a cookie is never a Kantel session, whatever its
-// name, and a write that carries no bearer must come from the console's own origin. Bearer calls (the CLI, the SDK, MCP)
+// site as the console, so SameSite stops nothing. These show what does: a cookie alone is never a Kantel session,
+// whatever its name, the console's session needs the key only its own page has beside its cookie, and a write that carries no bearer must come from the console's own origin. Bearer calls (the CLI, the SDK, MCP)
 // pass unchanged, and the console's own sign-in, device approval and sandbox actions still work.
 
+import { SESSION_COOKIE_PATH, SESSION_KEY_HEADER } from "@kantel/contracts";
 import { createAuthenticator } from "@kantel/identity/authenticator";
 import { CROSS_SITE_REFUSED } from "@kantel/identity/csrf";
 import { kantelSessionProvider, MemoryOtpMailer } from "@kantel/identity/otp";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import WebSocket from "ws";
 import { bootstrap, createGatewayComponents } from "../../src/gateway/components.ts";
 import { type GatewayCompute, gatewayCompute } from "../../src/gateway/compute.ts";
 import { createGateway } from "../../src/gateway/gateway.ts";
@@ -52,6 +54,8 @@ type CallOptions = {
 	origin?: string;
 	site?: string;
 	cookie?: string;
+	/** The console's half of its session. */
+	key?: string;
 };
 
 async function call(method: string, path: string, options: CallOptions = {}) {
@@ -59,6 +63,7 @@ async function call(method: string, path: string, options: CallOptions = {}) {
 	if (options.body !== undefined) headers["content-type"] = "application/json";
 	if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
 	if (options.cookie !== undefined) headers.cookie = options.cookie;
+	if (options.key !== undefined) headers[SESSION_KEY_HEADER] = options.key;
 	if (options.origin !== undefined) headers.origin = options.origin;
 	if (options.site !== undefined) headers["sec-fetch-site"] = options.site;
 	const response = await fetch(`${server.url}${path}`, {
@@ -98,7 +103,117 @@ async function sandboxNames(token = compute.superAdminKey): Promise<(string | un
 	return (listed.body.items as { name?: string }[]).map((sandbox) => sandbox.name);
 }
 
-describe("cookies are never a Kantel session", () => {
+/** Trades `token` for the cookie, as the console on `origin` does. */
+async function trade(token: string, origin = fromConsole().origin) {
+	const response = await fetch(`${server.url}${SESSION_COOKIE_PATH}`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}`, ...(origin === undefined ? {} : { origin }) },
+	});
+	const setCookie = response.headers.get("set-cookie") ?? "";
+	const { key } = (await response.json()) as { key?: string };
+	return { status: response.status, setCookie, cookie: setCookie.split(";")[0] ?? "", key: key ?? "" };
+}
+
+describe("the console's session: a cookie no script reads, and the page's key", () => {
+	test("signs the console in for reads and writes, and neither half does alone", async () => {
+		const { status, cookie, key } = await trade(adminToken);
+		expect(status).toBe(200);
+		expect(`${cookie} ${key}`).not.toContain(adminToken.slice(4));
+		for (const path of ["/v1/me", "/v1/whoami", "/v1/deployment", "/v1/sandboxes"]) {
+			// A browser sends no Origin with a page's own reads, and no Sec-Fetch-Site over plain http.
+			expect((await call("GET", path, { cookie, key })).status, path).toBe(200);
+			expect((await call("GET", path, { cookie })).status, path).toBe(401);
+			expect((await call("GET", path, { key })).status, path).toBe(401);
+		}
+		const write = { body: { name: "by-cookie" }, ...fromConsole() };
+		expect((await call("POST", "/v1/sandboxes", { cookie, ...write })).status).toBe(401);
+		expect((await call("POST", "/v1/sandboxes", { cookie, key, ...write })).status).toBe(201);
+		expect(await sandboxNames(adminToken)).toContain("by-cookie");
+	});
+
+	test("does nothing for a sandbox's page, even one that knew the key", async () => {
+		const { cookie, key } = await trade(adminToken);
+		for (const from of [
+			{ origin: PORT_PAGE, site: "same-site" },
+			{ origin: PORT_PAGE },
+			{ site: "same-site" },
+			{ origin: ELSEWHERE, site: "cross-site" },
+		]) {
+			refused(await call("GET", "/v1/me", { cookie, key, ...from }));
+			refused(await call("POST", "/v1/sandboxes", { cookie, key, body: { name: "planted" }, ...from }));
+			refused(await call("POST", "/v1/sandboxes", { cookie, body: { name: "planted" }, ...from }));
+			// What such a page can really send for a read: the cookie, never the header.
+			const read = await call("GET", "/v1/sandboxes", { cookie, ...from });
+			expect(read.status).toBe(401);
+		}
+		expect(await sandboxNames(adminToken)).not.toContain("planted");
+		// The header needs a preflight, and nothing allows it.
+		const preflight = await fetch(`${server.url}/v1/me`, {
+			method: "OPTIONS",
+			headers: {
+				origin: PORT_PAGE,
+				"access-control-request-method": "GET",
+				"access-control-request-headers": SESSION_KEY_HEADER,
+			},
+		});
+		expect([...preflight.headers.keys()].filter((name) => name.startsWith("access-control-"))).toEqual([]);
+	});
+
+	test("opens no WebSocket: an upgrade is a ticket's or a host's, whatever cookie it brings", async () => {
+		const { cookie, key } = await trade(adminToken);
+		for (const path of ["/v1/hosts/connect", "/v1/hosts/tunnel/not-a-ticket", "/v1/sandboxes", "/v1/me"]) {
+			const outcome = await new Promise<string>((resolve) => {
+				const socket = new WebSocket(`${server.url.replace("http", "ws").replace(/\/$/, "")}${path}`, {
+					headers: { cookie, [SESSION_KEY_HEADER]: key, ...headersOf(fromConsole()) },
+				});
+				socket.on("close", (code) => resolve(`closed ${code}`));
+				socket.on("error", () => resolve("refused"));
+				socket.on("message", () => resolve("served"));
+			});
+			expect(outcome, path).toMatch(/^(refused|closed 4\d{3})$/);
+		}
+	});
+
+	test("is HttpOnly on this host name alone, and Secure where the page is on https", async () => {
+		const plain = await trade(adminToken);
+		expect(plain.setCookie).toMatch(/^kantel_session=[\w-]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+		const secure = await trade(adminToken, PUBLIC);
+		expect(secure.setCookie).toMatch(
+			/^__Host-kantel_session=[\w-]+; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=Strict$/,
+		);
+		expect((await call("GET", "/v1/me", { cookie: secure.cookie, key: secure.key })).status).toBe(200);
+	});
+
+	test("is given only to the console's own page, for a live session", async () => {
+		expect((await trade(adminToken, PORT_PAGE)).status).toBe(403);
+		expect((await trade(adminToken, "https://behind-a-proxy.example")).status).toBe(403);
+		expect((await trade(`kts_${"a".repeat(43)}`)).status).toBe(401);
+		expect((await call("POST", SESSION_COOKIE_PATH, { token: adminToken })).status).toBe(400);
+	});
+
+	test("is judged by the Authorization header alone when there is one", async () => {
+		const { cookie, key } = await trade(adminToken);
+		expect((await call("GET", "/v1/me", { cookie, key, token: "ksk_not-a-key" })).status).toBe(401);
+	});
+
+	test("ends on sign-out, in the browser and on the server", async () => {
+		const token = await signIn();
+		const { cookie, key } = await trade(token);
+		const ended = await fetch(`${server.url}/auth/session/end`, {
+			method: "POST",
+			headers: { cookie, [SESSION_KEY_HEADER]: key, ...headersOf(fromConsole()) },
+		});
+		expect(ended.status).toBe(204);
+		expect(ended.headers.getSetCookie().map((each) => each.replace(/;.*Max-Age=0;.*/, " gone"))).toEqual([
+			"__Host-kantel_session= gone",
+			"kantel_session= gone",
+		]);
+		expect((await call("GET", "/v1/me", { cookie, key })).status).toBe(401);
+		expect((await call("GET", "/v1/me", { token })).status).toBe(401);
+	});
+});
+
+describe("a cookie alone is never a Kantel session", () => {
 	test("a valid session under any cookie name, the old one and a __Host- one included, signs nobody in", async () => {
 		const token = adminToken;
 		expect((await call("GET", "/v1/me", { token })).status).toBe(200);

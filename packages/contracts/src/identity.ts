@@ -540,11 +540,19 @@ export interface IdentityDirectory {
  *
  * `POST SESSION_END_PATH` with the session as bearer ends it (204), whatever state it was in.
  *
+ * `POST SESSION_COOKIE_PATH` with the session as bearer, from the console's own page, trades it for a cookie no script
+ * can read: 200 with `SessionCookieResponse`, whose `key` the console sends in `SESSION_KEY_HEADER` from then on, in
+ * place of the bearer. The cookie or the key alone is worth nothing. 401 when the session is over. An older gateway
+ * has no such route, and the console then keeps sending the bearer.
+ *
  * Failures answer `IdentityErrorResponse`: 400 `invalid` (a malformed body), 401 `unauthenticated`, 503 `unavailable`.
  */
 export const OTP_START_PATH = "/auth/otp/start";
 export const OTP_VERIFY_PATH = "/auth/otp/verify";
 export const SESSION_END_PATH = "/auth/session/end";
+export const SESSION_COOKIE_PATH = "/auth/session/cookie";
+/** The console's half of its session, beside the cookie's (`SESSION_COOKIE_PATH`). */
+export const SESSION_KEY_HEADER = "Kantel-Session-Key";
 
 export interface OtpStartRequest {
 	readonly email: string;
@@ -568,6 +576,13 @@ export interface OtpVerifyResponse {
 	readonly user: User;
 	/** The organisations the user may act in; name one with `ORGANISATION_HEADER` when there is more than one. */
 	readonly organisationIds: readonly OrganisationId[];
+}
+
+export interface SessionCookieResponse {
+	/** Send it as `SESSION_KEY_HEADER`. */
+	readonly key: string;
+	/** When the session ends, in milliseconds since the epoch. */
+	readonly expiresAt: Timestamp;
 }
 
 export interface IdentityErrorResponse {
