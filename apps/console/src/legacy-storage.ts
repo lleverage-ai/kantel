@@ -2,7 +2,8 @@
  * The console's browser storage keys were `harbour.*` before the rename and are `kantel.*` now: the
  * signed-in session, the sidebar, the sessions view, recent repositories, the preview's width and the debug switches.
  * `moveLegacyKeys` copies each `harbour.*` value this browser still has to its `kantel.*` key, unless that key is
- * already set, so nobody is signed out or loses a setting. The old keys stay, so a rollback finds them too.
+ * already set, so nobody is signed out or loses a setting. The old keys stay, so a rollback finds them too,
+ * but for the session's, which goes when the session does (`storageTokens`).
  *
  * Not the theme (`harbour.theme`): `@kantel/ui`'s theme controller reads it and migrates it to light, dark or system.
  */

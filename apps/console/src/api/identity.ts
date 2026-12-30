@@ -59,8 +59,14 @@ export type ConsoleActor = {
 };
 
 const SESSION_KEY = "kantel.console.session";
+/** Its name before the rename. */
+const LEGACY_SESSION_KEY = "harbour.console.session";
 /** A name of its own, so that an older console in another tab, or after a rollback, neither reads nor removes it. */
 const COOKIE_KEY = "kantel.console.session-key";
+/** Held by the tab that is changing this browser's session. */
+const SESSION_LOCK = "kantel.console.session";
+/** How long to wait for another tab to have changed it: longer than its few calls take, unless one is stuck. */
+const TURN_WAIT_MS = 10_000;
 const ORGANISATION_KEY = "kantel.console.organisation";
 
 /** Where the organisation a person chose to act in is kept between page loads. */
@@ -103,12 +109,18 @@ export interface TokenStore {
 type Stored = { readonly token: string; readonly expiresAt: number };
 
 /** The session token in `storage` (the page's localStorage), dropped once it has expired. */
-export const storageTokens = (storage: Storage, now?: () => number): TokenStore => stored(storage, SESSION_KEY, now);
+export const storageTokens = (storage: Storage, now?: () => number): TokenStore =>
+	stored(storage, SESSION_KEY, now, LEGACY_SESSION_KEY);
 
 /** The session cookie's key in `storage`, dropped once the session has expired. */
 export const storageKeys = (storage: Storage, now?: () => number): TokenStore => stored(storage, COOKIE_KEY, now);
 
-function stored(storage: Storage, name: string, now: () => number = Date.now): TokenStore {
+/** `older`, another name it may be kept under, goes when it does: each page load copies it back (legacy-storage.ts). */
+function stored(storage: Storage, name: string, now: () => number = Date.now, older?: string): TokenStore {
+	const clear = () => {
+		storage.removeItem(name);
+		if (older !== undefined) storage.removeItem(older);
+	};
 	return {
 		get() {
 			const raw = storage.getItem(name);
@@ -121,15 +133,13 @@ function stored(storage: Storage, name: string, now: () => number = Date.now): T
 			} catch {
 				// Not ours, or from an older console: start again.
 			}
-			storage.removeItem(name);
+			clear();
 			return undefined;
 		},
 		set(token, expiresAt) {
 			storage.setItem(name, JSON.stringify({ token, expiresAt } satisfies Stored));
 		},
-		clear() {
-			storage.removeItem(name);
-		},
+		clear,
 	};
 }
 
@@ -205,6 +215,8 @@ export type ConsoleIdentityOptions = {
 	 * it (tests, recorded data) nothing is read.
 	 */
 	readonly landing?: LandingPage;
+	/** The browser's locks, which its tabs share. Default its own; a page over plain http has none. */
+	readonly locks?: Pick<LockManager, "request">;
 };
 
 /** What the console should show first. */
@@ -260,6 +272,7 @@ export interface ConsoleIdentity {
 
 export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleIdentity {
 	const { tokens, keys } = options;
+	const locks = options.locks ?? globalThis.navigator?.locks;
 	const choice = options.choice ?? memoryChoice();
 	// Set once a session whose cookie should still work was refused: it was ended elsewhere, or an older gateway answered
 	// (one of several, midway through an upgrade). This page then signs in with a bearer, which every gateway takes.
@@ -271,6 +284,7 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 		const key = cookieRefused ? undefined : keys.get();
 		return key === undefined ? {} : { [SESSION_KEY_HEADER]: key };
 	};
+	const isCurrent = (signed: Record<string, string>) => JSON.stringify(signed) === JSON.stringify(credential());
 	/** `signed`, what signs a call in, with the organisation chosen. */
 	const inChosen = (signed: Record<string, string>): Record<string, string> => {
 		const chosen = choice.get();
@@ -286,11 +300,37 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 	const client = clientWith(headers);
 
 	/**
+	 * Runs `change`, which changes this browser's session, once no other tab is changing it: a slow answer about the last
+	 * session, and the cookie it sets or clears, then never lands on top of a newer sign-in. Without locks, or with
+	 * another tab stuck, it runs all the same: each change still leaves alone a token or key it didn't read itself.
+	 */
+	async function inTurn<T>(change: () => Promise<T>): Promise<T> {
+		if (locks === undefined) return change();
+		let begun = false;
+		try {
+			return await locks.request(SESSION_LOCK, { signal: AbortSignal.timeout(TURN_WAIT_MS) }, () => {
+				begun = true;
+				return change();
+			});
+		} catch (error) {
+			if (begun) throw error;
+			return change();
+		}
+	}
+	/** Keeps the session someone has just signed in with. */
+	const keep = (session: { readonly token: string; readonly expiresAt: number }) =>
+		inTurn(async () => tokens.set(session.token, session.expiresAt));
+
+	/**
 	 * Trades the token for the cookie and its key, and forgets it once the key has signed a call in. Answers as that call
 	 * did, who is signed in or that they have an organisation to choose, so `boot` needn't ask again. Whatever else goes
 	 * wrong, the token stays and still works, and nothing is answered.
 	 */
 	async function moveToCookie(signal?: AbortSignal): Promise<MeResponse | undefined> {
+		return tokens.get() === undefined ? undefined : inTurn(() => trade(signal));
+	}
+	async function trade(signal?: AbortSignal): Promise<MeResponse | undefined> {
+		// Another tab may have traded it meanwhile, or signed out, or someone else in.
 		const token = tokens.get();
 		if (token === undefined) return undefined;
 		// Whoever signed in last is who this browser is: never fall back to someone else's session.
@@ -303,6 +343,7 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 				// Signed in, with an organisation still to choose.
 				if (authenticationFailureOf(error) !== "organisation") throw error;
 			});
+			if (tokens.get() !== token) return undefined;
 			keys.set(key, expiresAt);
 			tokens.clear();
 			// Not awaited here: that refusal is the caller's to read.
@@ -313,8 +354,9 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 		}
 	}
 
-	/** The session was refused, or is over. */
-	const drop = () => {
+	/** The session `refused` signs in (`credential`) was refused, or is over. One signed in to since is left alone. */
+	const drop = (refused: Record<string, string>) => {
+		if (!isCurrent(refused)) return;
 		if (tokens.get() === undefined && keys.get() !== undefined) cookieRefused = true;
 		tokens.clear();
 		choice.clear();
@@ -323,13 +365,12 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 	const signInApi: SignInApi = {
 		start: (email) => client.startOtp(email),
 		async verify(email, code) {
-			const session = await client.verifyOtp(email, code);
-			tokens.set(session.token, session.expiresAt);
+			await keep(await client.verifyOtp(email, code));
 		},
 	};
 
 	// The sign-in the last boot found. Signing out, forgetting the session or booting again ends it.
-	let current: { ended: boolean } | undefined;
+	let current: { ended: boolean; readonly signed: Record<string, string> } | undefined;
 
 	// What the page came back from a provider with: read once, on the first boot.
 	let landing = options.landing === undefined ? undefined : takeProviderLanding(options.landing);
@@ -345,8 +386,7 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 	 */
 	async function pickUp(provider: OAuthProvider, signal?: AbortSignal): Promise<ProviderSignInProblem | undefined> {
 		try {
-			const session = await client.oauthSession(signal);
-			tokens.set(session.token, session.expiresAt);
+			await keep(await client.oauthSession(signal));
 			choice.clear();
 			return undefined;
 		} catch (error) {
@@ -373,8 +413,11 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 						? landed.problem
 						: undefined;
 			let me: MeResponse;
+			let asked = credential();
 			try {
-				me = (await moveToCookie(signal)) ?? (await client.me(signal));
+				const moved = await moveToCookie(signal);
+				asked = credential();
+				me = moved ?? (await client.me(signal));
 			} catch (error) {
 				const failure = authenticationFailureOf(error);
 				if (failure === "organisation") {
@@ -385,7 +428,9 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 					return { kind: "choose-organisation", organisations: items, choose: (id) => choice.set(id) };
 				}
 				if (failure !== "invalid") throw error;
-				drop();
+				// Signed in again meanwhile, in another tab: that is who this browser is now.
+				if (!isCurrent(asked) && Object.keys(credential()).length > 0) return identity.boot(signal);
+				drop(asked);
 				const methods = signInMethodsOf(error) ?? [];
 				const providers = providerLinks(methods);
 				const emailCode = methods.includes("email_otp");
@@ -406,7 +451,7 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 				stubbed: false,
 				...(ownSession ? { signOut: () => identity.signOut() } : {}),
 			};
-			const sign = { ended: false };
+			const sign = { ended: false, signed: credential() };
 			current = sign;
 			const signedIn = headers();
 			const own = clientWith(() => signedIn);
@@ -414,20 +459,23 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 				sign.ended ? Promise.reject(new Error("that sign-in has ended")) : own.setPreferences(change);
 			return { kind: "signed-in", me, actor, headers, setPreferences };
 		},
-		async signOut() {
-			const token = tokens.get();
-			// Whether or not a gateway has refused it: the session it is half of may be live all the same.
-			const key = keys.get();
-			if (token !== undefined) await clientWith(() => ({ authorization: `Bearer ${token}` })).endSession();
-			else if (key !== undefined) await clientWith(() => ({ [SESSION_KEY_HEADER]: key })).endSession();
-			end();
-			tokens.clear();
-			keys.clear();
-			choice.clear();
-		},
+		signOut: () =>
+			inTurn(async () => {
+				const token = tokens.get();
+				// Whether or not a gateway has refused it: the session it is half of may be live all the same.
+				const key = keys.get();
+				if (token !== undefined) await clientWith(() => ({ authorization: `Bearer ${token}` })).endSession();
+				else if (key !== undefined) await clientWith(() => ({ [SESSION_KEY_HEADER]: key })).endSession();
+				end();
+				if (tokens.get() !== token || keys.get() !== key) return;
+				tokens.clear();
+				keys.clear();
+				choice.clear();
+			}),
 		forget: () => {
+			const signed = current?.signed ?? credential();
 			end();
-			drop();
+			drop(signed);
 		},
 	};
 	return identity;
