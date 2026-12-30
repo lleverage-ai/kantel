@@ -129,7 +129,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		const { store, clock, gateway, org, api, client, ann } = await setup();
 		const issued = await ann.createApiKey({ name: "theirs", preset: "agent", account: org.id });
 		const stopped = gateway({
-			members: { ...store.members, delete: () => Promise.reject(new Error("the gateway stopped")) },
+			ownerWrites: { ...store.ownerWrites, remove: () => Promise.reject(new Error("the gateway stopped")) },
 		});
 		await expect(stopped.tom.removeMember(org.id, "usr_ann")).rejects.toThrow();
 		await sweepLater(clock, api);
