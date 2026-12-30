@@ -177,6 +177,19 @@ describe("how much of a command's output its record keeps", () => {
 		});
 	});
 
+	it("doesn't take a stream an older gateway kept whole for cut when the other is", async () => {
+		const older = "\u001b".repeat(700_000);
+		const { store, says, box, reader, detached, later } = await gateways();
+		const id = await detached();
+		await store.commands.update(id, (command) => ({ ...command, stderr: older }));
+		says.end = { exitCode: 0, stdout: "x".repeat(MiB + 1), stderr: older, timedOut: false };
+		later();
+		expect(await reader.getCommand(box.id, id)).toMatchObject({ state: "exited", truncated: true, stderr: older });
+		const read = (stream: "stdout" | "stderr") => reader.readCommandOutput(box.id, id, { stream });
+		expect(await read("stdout")).toMatchObject({ truncated: true });
+		expect(await read("stderr")).toMatchObject({ truncated: false });
+	});
+
 	it("writes nothing more of a running command's output once its cap is full", async () => {
 		const { says, box, reader, detached, writes } = await gateways();
 		const id = await detached();
