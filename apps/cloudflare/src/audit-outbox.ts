@@ -39,24 +39,38 @@ const MAX_RETRY_MS = 60_000;
 
 /** The part of a Durable Object's `ctx.storage.sql` the driver uses. */
 export interface ObjectSqlLike {
-	exec(query: string, ...bindings: SqlValue[]): { toArray(): unknown[] };
+	exec(query: string, ...bindings: SqlValue[]): { toArray(): unknown[]; readonly rowsRead?: number };
 }
 
 /**
  * A `SqlDriver` over the object's own SQLite: `exec` for a statement, and `transactionSync` for a batch, since Durable
- * Object SQL refuses `BEGIN`.
+ * Object SQL refuses `BEGIN`. When `onQuery` is given, every statement reports its count and rows read (native
+ * `cursor.rowsRead` on Cloudflare Durable Objects, else returned row count).
  */
-export function objectSqlDriver(sql: ObjectSqlLike, transactionSync: <T>(work: () => T) => T): SqlDriver {
+export function objectSqlDriver(
+	sql: ObjectSqlLike,
+	transactionSync: <T>(work: () => T) => T,
+	onQuery?: (statements: number, rowsRead: number) => void,
+): SqlDriver {
 	return {
 		dialect: "sqlite",
 		async query<Row extends SqlRow>(text: string, params: readonly SqlValue[] = []): Promise<Row[]> {
-			return sql.exec(text, ...params).toArray() as Row[];
+			const cursor = sql.exec(text, ...params);
+			const rows = cursor.toArray() as Row[];
+			onQuery?.(1, typeof cursor.rowsRead === "number" ? cursor.rowsRead : rows.length);
+			return rows;
 		},
 		async batch(statements: readonly SqlStatement[]): Promise<void> {
 			if (statements.length === 0) return;
+			let rowsRead = 0;
 			transactionSync(() => {
-				for (const statement of statements) sql.exec(statement.sql, ...(statement.params ?? [])).toArray();
+				for (const statement of statements) {
+					const cursor = sql.exec(statement.sql, ...(statement.params ?? []));
+					const rows = cursor.toArray();
+					rowsRead += typeof cursor.rowsRead === "number" ? cursor.rowsRead : rows.length;
+				}
 			});
+			onQuery?.(statements.length, rowsRead);
 		},
 	};
 }

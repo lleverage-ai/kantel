@@ -51,12 +51,16 @@ import {
 	type ComputeStore,
 	createComputeApi,
 	createMemoryStore,
+	createRequestTimingLogger,
 	createRoutedBackend,
 	hostSnapshotLinks,
 	type InviteMailing,
+	instrumentSqlDriver,
 	joinTokenSpender,
 	type PersonIdentity,
 	personName,
+	type RequestTiming,
+	recordHostWait,
 	type SandboxBackend,
 	type StoredSandbox,
 	secretsKeyMissing,
@@ -417,6 +421,10 @@ export interface StackComputeOptions {
 	readonly imagePatching?: { readonly indexUrl: string };
 	/** Emails an organisation's invites, with a link to join, where the deployment has mail. Absent, none. */
 	readonly invites?: InviteMailing;
+	/** Per-request handler timing sink. Default `createRequestTimingLogger()`. */
+	readonly onRequest?: (timing: RequestTiming) => void;
+	/** When the hosting object started, for host link-close uptime logging. */
+	readonly startedAt?: number;
 }
 
 /**
@@ -517,11 +525,12 @@ function membersOf(
 
 /** The compute API over the stub backend, its records in `sql` (or memory), signed in with `authenticator`. */
 export async function createStackCompute(options: StackComputeOptions): Promise<StackCompute> {
+	const sql = options.sql === undefined ? undefined : instrumentSqlDriver(options.sql);
 	let store: ComputeStore;
-	if (options.sql === undefined) store = createMemoryStore();
+	if (sql === undefined) store = createMemoryStore();
 	else {
-		await migrateComputeStore(options.sql);
-		store = createSqlComputeStore(options.sql);
+		await migrateComputeStore(sql);
+		store = createSqlComputeStore(sql);
 	}
 	const now = options.now ?? Date.now;
 	const portsDomain = options.portsDomain ?? HOSTED_PORTS_DOMAIN;
@@ -535,8 +544,9 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 						portsDomain,
 						...(options.relayLimits === undefined ? {} : { relayLimits: options.relayLimits }),
 						...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+						...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 					},
-					options.sql,
+					sql,
 					now,
 				);
 	const deploymentOrganisation = options.adminOrganisationId;
@@ -602,6 +612,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		...(options.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		onRequest: options.onRequest ?? createRequestTimingLogger(),
 	});
 	// The operator's advice goes to the log, never to a user: they are told only that the deployment doesn't support it.
 	if (options.secretsKey === undefined && store.persistent === true) {
@@ -709,6 +720,7 @@ async function accountHostsSide(
 		readonly releasesUrl?: string;
 		readonly releaseToken?: string;
 		readonly fetch?: typeof fetch;
+		readonly startedAt?: number;
 	},
 	sql: SqlDriver | undefined,
 	now: () => number,
@@ -746,6 +758,8 @@ async function accountHostsSide(
 		store: hostStore,
 		publicUrl: config.publicUrl,
 		...(releases === undefined ? {} : { releases }),
+		onHostCall: recordHostWait,
+		...(config.startedAt === undefined ? {} : { startedAt: config.startedAt }),
 	});
 	const relay = sql === undefined ? createMemoryRelayStore() : createSqlRelayStore(sql);
 	const tickets = sweptAsUsed(createTunnelTickets(relay, now), now);
