@@ -808,6 +808,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		for (;;) {
 			if (signal?.aborted) throw new DetachedWaitEnded();
 			let status: HostExecStatus | undefined;
+			const asked = Date.now();
 			try {
 				status = await callForCommand<HostExecStatus>(
 					sandboxId,
@@ -840,8 +841,9 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			}
 			backoff = EXEC_RETRY_MIN_MS;
 			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
-			// Still running: the host held the answer for its wait, so ask again after a moment.
-			await pause(EXEC_RETRY_MIN_MS, signal);
+			// Still running: the host held the answer for its wait, so it is asked again at once, or an end in between would
+			// be seen late; one that answered without holding is asked after a moment.
+			if (Date.now() - asked < EXEC_RETRY_MIN_MS) await pause(EXEC_RETRY_MIN_MS, signal);
 		}
 	}
 
@@ -1808,11 +1810,18 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			if (!(await controlsCommands(sandboxId))) throw new KantelError("not_supported", OLD_HOST_KILL);
 			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId });
 		},
-		async commandResult(sandboxId, commandId) {
+		async commandResult(sandboxId, commandId, how) {
 			if (!(await controlsCommands(sandboxId))) {
 				throw new KantelError("not_supported", "This sandbox's host keeps no command results");
 			}
-			const status = await callForCommand<HostExecStatus>(sandboxId, HostMethods.execGet, { commandId });
+			const waitMs = how?.waitMs;
+			const status = await callForCommand<HostExecStatus>(
+				sandboxId,
+				HostMethods.execGet,
+				{ commandId, ...(waitMs === undefined ? {} : { waitMs }) },
+				how?.signal,
+				waitMs === undefined ? undefined : waitMs + 15_000,
+			);
 			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
 			// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
 			if (status.stdout === undefined && status.stderr === undefined) return undefined;
@@ -1823,17 +1832,17 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				...(status.truncated === true ? { truncated: true } : {}),
 			} satisfies CommandProgress;
 		},
-		async commandOutput(sandboxId, commandId, stream, range) {
+		async commandOutput(sandboxId, commandId, stream, range, signal) {
 			const { hostId } = await tierOf(sandboxId);
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
 				throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
 			}
-			const answer = await callForCommand<HostExecOutput>(sandboxId, HostMethods.execOutput, {
-				commandId,
-				stream,
-				offset: range.offset,
-				length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ),
-			});
+			const answer = await callForCommand<HostExecOutput>(
+				sandboxId,
+				HostMethods.execOutput,
+				{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
+				signal,
+			);
 			return {
 				bytes: fromBase64(answer.data),
 				offset: answer.offset,

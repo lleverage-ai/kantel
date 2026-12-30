@@ -94,7 +94,7 @@ export async function bootstrapSuperAdmin(
 	return value;
 }
 
-async function toRequest(incoming: IncomingMessage, origin: string): Promise<Request | undefined> {
+async function toRequest(incoming: IncomingMessage, origin: string, signal: AbortSignal): Promise<Request | undefined> {
 	const chunks: Uint8Array[] = [];
 	let size = 0;
 	for await (const chunk of incoming) {
@@ -122,6 +122,7 @@ async function toRequest(incoming: IncomingMessage, origin: string): Promise<Req
 	return new Request(new URL(incoming.url ?? "/", origin), {
 		method,
 		headers,
+		signal,
 		...(body === undefined ? {} : { body }),
 	});
 }
@@ -171,9 +172,14 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 	);
 
 	server.on("request", (incoming: IncomingMessage, outgoing: ServerResponse) => {
+		// A client that goes ends its request, so a call held for it is let go.
+		const gone = new AbortController();
+		outgoing.on("close", () => {
+			if (!outgoing.writableFinished) gone.abort();
+		});
 		void (async () => {
 			try {
-				const request = await toRequest(incoming, url);
+				const request = await toRequest(incoming, url, gone.signal);
 				if (request === undefined) {
 					await send(outgoing, jsonResponse({ error: { code: "invalid", message: "The body is too large" } }, 413));
 					return;

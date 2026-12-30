@@ -2183,6 +2183,54 @@ export const CommandOutput = Type.Object(
 	},
 );
 
+/** The longest `followCommand` holds its answer, and how long it does unless asked: inside the 30 s to 100 s proxies give. */
+export const FOLLOW_MAX_WAIT_MS = 25_000;
+export const FOLLOW_DEFAULT_WAIT_MS = 20_000;
+
+export const FollowCommandQuery = Type.Object(
+	{
+		stdoutOffset: Type.Optional(
+			Type.Integer({
+				minimum: 0,
+				description:
+					"Answer with stdout from this byte, as soon as there is more of it. Absent, stdout isn't answered.",
+			}),
+		),
+		stderrOffset: Type.Optional(Type.Integer({ minimum: 0, description: "The same, for stderr." })),
+		waitMs: Type.Optional(
+			Type.Integer({
+				minimum: 0,
+				maximum: FOLLOW_MAX_WAIT_MS,
+				description:
+					"Hold the answer at most this many milliseconds: default 20000, at most 25000. 0 answers with what there is now.",
+			}),
+		),
+	},
+	{ title: "FollowCommandQuery" },
+);
+
+const { stdout: _stdout, stderr: _stderr, truncated: _truncated, ...commandStatus } = Command.properties;
+
+export const CommandStatus = Type.Object(commandStatus, {
+	title: "CommandStatus",
+	description: "A command without its output.",
+});
+
+export const CommandFollow = Type.Object(
+	{
+		command: CommandStatus,
+		stdout: Type.Optional(CommandOutput),
+		stderr: Type.Optional(CommandOutput),
+	},
+	{
+		title: "CommandFollow",
+		description:
+			"A command's state, with each stream asked for by its offset, in base64. While it runs, a stream is there only " +
+			"when there is more of it. Once it has ended, a stream that isn't there can't be read now: `readCommandOutput` " +
+			"says why.",
+	},
+);
+
 export const WriteFileBody = Type.Object(
 	{
 		path: Type.String({ minLength: 1 }),
@@ -5252,6 +5300,7 @@ export type WriteFilePartQuery = Static<typeof WriteFilePartQuery>;
 export type FilePart = Static<typeof FilePart>;
 export type CompleteFilePartsBody = Static<typeof CompleteFilePartsBody>;
 export type Command = Static<typeof Command>;
+export type CommandOutput = Static<typeof CommandOutput>;
 export type RunCommandBody = Static<typeof RunCommandBody>;
 export type FileEntry = Static<typeof FileEntry>;
 export type ExposedPort = Static<typeof ExposedPort>;
