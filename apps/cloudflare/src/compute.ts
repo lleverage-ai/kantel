@@ -38,9 +38,9 @@
  *   that makes nobody a super-admin. An identity
  *   `ktk_` key is not a compute caller; the compute API's own `ksk_` keys are.
  *
- * Its timers (webhook deliveries every second, the OpenTelemetry export every minute) run only while requests keep
- * coming (`IDLE_MS`), so they never keep the object awake on their own; each request's sweep and a delivery's next
- * attempt catch up when the next one comes.
+ * Its OpenTelemetry export (every minute) runs only while requests keep coming (`IDLE_MS`), so it never keeps the object
+ * awake on its own. A webhook is sent as its event is queued; whatever is owed later (a retry, a stop, a deletion's next
+ * pass) arms the object's alarm, which does it with no request coming (`ComputeService.runDuties`).
  *
  * Portable: no Cloudflare APIs, so the tests run it in Node over `node:sqlite`.
  */
@@ -127,8 +127,6 @@ export function withAccessBearer(request: Request): Request {
 	return new Request(request, { headers });
 }
 
-/** How often webhook deliveries that are due are sent, while requests come. */
-const WEBHOOK_INTERVAL_MS = 1000;
 /** How often telemetry is exported, while requests come. */
 const TELEMETRY_INTERVAL_MS = 60_000;
 /** How long after the last compute request the timers stop. */
@@ -152,8 +150,8 @@ export interface StackCompute {
 	 */
 	servePort(request: Request): Promise<Response>;
 	/**
-	 * Runs the compute sweep on the stack object's alarm (`stack-object.ts`), waits for the stops it started (not with
-	 * account hosts on, whose timers see to what follows), drains queued webhooks and answers when the next sweep pass is due (`nextSweepAt`), or undefined with none.
+	 * Does what is due on the stack object's alarm (`stack-object.ts`, `ComputeService.runDuties`), and answers when to wake
+	 * next, or undefined with nothing owed.
 	 */
 	alarm(): Promise<number | undefined>;
 	close(): Promise<void>;
@@ -379,7 +377,7 @@ export interface StackComputeOptions {
 	readonly sessionLive?: (session: string) => Promise<boolean>;
 	/** Removes a person from sign-in once they delete their account (`ComputeServiceOptions.deletePerson`). */
 	readonly deletePerson?: (userId: string) => Promise<void>;
-	/** Wakes the stack object for the next account deletion pass (`ComputeServiceOptions.wakeAt`): its alarm. */
+	/** Wakes the stack object for what falls due (`ComputeServiceOptions.wakeAt`): its alarm. */
 	readonly wakeAt?: (at: number) => Promise<void> | void;
 	/** Where the records are: the stack object's SQLite. Absent, in memory (tests). */
 	readonly sql?: SqlDriver;
@@ -583,7 +581,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		...(baseImages === undefined ? {} : { baseImages }),
 		...(options.invites === undefined ? {} : { invites: options.invites }),
 		...(options.templates === true ? { templates: true } : {}),
-		// The broker's passes run on the stack object's alarm (`tickGithubRunners`), and in each request's sweep.
+		// The broker's passes run on the stack object's alarm (`runDuties`), and in each sweep.
 		...(options.githubRunners === true
 			? { githubRunners: { log: (message: string) => console.log(`kantel: ${message}`) } }
 			: {}),
@@ -641,28 +639,14 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		(grantee, sandboxId) => api.service.stillAllowed(grantee, sandboxId),
 		(sandboxId) => api.service.portNotRunning(sandboxId),
 	);
-	// The dispatcher runs only while compute requests come (`whileBusy`), so the sweep sends what it queued itself: a
-	// stop's `sandbox.stopped`, on the tick after, and any delivery whose retry has come due.
-	const sweep = () => {
-		void api.service.sweep().catch(() => undefined);
-		void api.dispatcher.drain().catch(() => undefined);
-	};
+	// Events are sent as they are queued, and retries on the alarm: nothing polls for them.
+	api.dispatcher.start();
+	const sweep = () => void api.service.sweep().catch(() => undefined);
 	const sweepIntervalMs = options.hostSweepMs ?? HOST_SWEEP_MS;
-	const armNextSweep = () => {
-		if (options.wakeAt === undefined) return;
-		const wakeAt = options.wakeAt;
-		void api.service
-			.nextSweepAt()
-			.then((at) => (at === undefined ? undefined : wakeAt(at)))
-			.catch(() => undefined);
-	};
 	// With account hosts on, the sweep runs on its own interval so a sandbox used over SSH alone still stops on time;
-	// with them off, `whileBusy` runs the sweep only while requests come, and arms the alarm (`wakeAt`) on idle so an
-	// evicted or quiet object still wakes to stop sandboxes on time.
-	const timers = whileBusy(api, now, {
-		...(own === undefined ? { sweep, sweepIntervalMs } : {}),
-		...(options.wakeAt === undefined ? {} : { onIdle: armNextSweep }),
-	});
+	// with them off, `whileBusy` runs it only while requests come. Every write of what is owed arms the alarm (`wakeAt`),
+	// so an evicted or quiet object still wakes to stop sandboxes on time.
+	const timers = whileBusy(api, now, own === undefined ? { sweep, sweepIntervalMs } : {});
 	const sweeper = own === undefined ? undefined : setInterval(sweep, sweepIntervalMs);
 	/** Hosts that connected since the last pass over those that did, and that pass once it is due or under way. */
 	const returned = new Set<string>();
@@ -679,7 +663,6 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 				await api.service.sweepHost(id).catch(() => undefined);
 			}
 			afterConnect = undefined;
-			void api.dispatcher.drain().catch(() => undefined);
 		}, SWEEP_AFTER_CONNECT_MS);
 	};
 	const records = options.sql === undefined ? "memory" : "the stack object's SQLite";
@@ -694,14 +677,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			if (answer !== undefined) timers.touch();
 			return answer;
 		},
-		async alarm() {
-			// With account hosts on, a connected host keeps the object up and its timer sends what a stop queues, so the alarm
-			// waits for nothing a host does (a stop, a move's disk copied): alarms run one at a time, and a slow host would
-			// hold up the CI runners' passes and account deletions, which run on it too.
-			await api.service.sweep({ wait: own === undefined ? "stops" : "scan" });
-			await api.dispatcher.drain().catch(() => undefined);
-			return api.service.nextSweepAt();
-		},
+		alarm: () => api.service.runDuties(),
 		async close() {
 			timers.stop();
 			if (sweeper !== undefined) clearInterval(sweeper);
@@ -1173,21 +1149,18 @@ function hostImage(request: Request, path: string): Response {
 /**
  * Runs the API's timers from a request until `IDLE_MS` after the last one, then sends what telemetry is queued. A host's
  * usage tick (`touchUsage`) keeps the telemetry export's timer going too, as the metrics export is fed from the ticks.
- * When `sweep` is given (a hosted gateway with no account hosts), it sweeps on `sweepIntervalMs` while requests come and
- * calls `onIdle` when the timers stop so the object can arm its alarm (`wakeAt`) for any future auto-stop or lease.
+ * When `sweep` is given (a hosted gateway with no account hosts), it sweeps on `sweepIntervalMs` while requests come.
  */
 export function whileBusy(
-	api: Pick<ComputeApi, "dispatcher" | "exporter">,
+	api: Pick<ComputeApi, "exporter">,
 	now: () => number,
 	options: {
 		readonly sweep?: () => void;
 		readonly sweepIntervalMs?: number;
-		readonly onIdle?: () => void;
 	} = {},
 ): { touch(): void; touchUsage(): void; stop(): void } {
 	let lastRequest = Number.NEGATIVE_INFINITY;
 	let lastUsage = Number.NEGATIVE_INFINITY;
-	let dispatching = false;
 	let sweeper: ReturnType<typeof setInterval> | undefined;
 	let check: ReturnType<typeof setTimeout> | undefined;
 	const idle = (since: number) => now() - since >= IDLE_MS;
@@ -1201,18 +1174,11 @@ export function whileBusy(
 		if (check === undefined) return;
 		clearTimeout(check);
 		check = undefined;
-		dispatching = false;
-		api.dispatcher.stop();
 		api.exporter.stop();
 	};
 	const watch = () => {
 		check = setTimeout(() => {
-			if (dispatching && idle(lastRequest)) {
-				dispatching = false;
-				api.dispatcher.stop();
-				stopSweeper();
-				options.onIdle?.();
-			}
+			if (idle(lastRequest)) stopSweeper();
 			if (!idle(lastRequest) || !idle(lastUsage)) return watch();
 			stop();
 			api.exporter.flush().catch(() => undefined);
@@ -1225,12 +1191,8 @@ export function whileBusy(
 	return {
 		touch() {
 			lastRequest = now();
-			if (!dispatching) {
-				dispatching = true;
-				api.dispatcher.start(WEBHOOK_INTERVAL_MS);
-				if (options.sweep !== undefined && sweeper === undefined) {
-					sweeper = setInterval(options.sweep, options.sweepIntervalMs ?? HOST_SWEEP_MS);
-				}
+			if (options.sweep !== undefined && sweeper === undefined) {
+				sweeper = setInterval(options.sweep, options.sweepIntervalMs ?? HOST_SWEEP_MS);
 			}
 			running();
 		},

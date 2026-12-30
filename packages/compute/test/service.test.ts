@@ -62,6 +62,15 @@ const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 
 const opened: ComputeApi[] = [];
 
+/** A call no answer comes to until the test fails it. */
+function unanswered() {
+	let reject: (error: Error) => void = () => {};
+	const promise = new Promise<never>((_resolve, fail) => {
+		reject = fail;
+	});
+	return { promise, reject };
+}
+
 afterEach(async () => {
 	for (const api of opened.splice(0)) await api.close();
 });
@@ -82,6 +91,7 @@ function setup(
 		| "wakeAt"
 		| "now"
 		| "fetch"
+		| "githubRunners"
 	> = {},
 ) {
 	const api = createComputeApi({
@@ -2057,19 +2067,14 @@ describe("sandboxes", () => {
 		let releaseRead: (() => void) | undefined;
 		const gatedStore: ComputeStore = {
 			...store,
-			sandboxes: {
-				...store.sandboxes,
-				async list(where, anyOf) {
-					if (where !== undefined && Object.keys(where).length === 0 && anyOf?.state !== undefined) {
-						sweepReads += 1;
-						if (releaseRead === undefined) {
-							await new Promise<void>((resolve) => {
-								releaseRead = resolve;
-							});
-						}
-					}
-					return store.sandboxes.list(where, anyOf);
-				},
+			async listSandboxesForSweep() {
+				sweepReads += 1;
+				if (releaseRead === undefined) {
+					await new Promise<void>((resolve) => {
+						releaseRead = resolve;
+					});
+				}
+				return store.listSandboxesForSweep();
 			},
 		};
 		const api = createComputeApi({
@@ -2194,44 +2199,164 @@ describe("sandboxes", () => {
 		expect(wakes).toContain(clock + 60_000);
 		clock += 2 * 60_000;
 		wakes.splice(0);
-		await api.service.sweep({ wait: "stops" });
+		await api.service.sweep();
+		await api.service.idle();
 		expect(stops).toBe(1);
 		expect((await tom.getSandbox(box.id)).state).toBe("running");
 		// Handed back overdue: the alarm keeps the earliest time asked of it, so none may be now.
 		expect(wakes.length).toBeGreaterThan(0);
 		expect(Math.min(...wakes)).toBe(clock + 60_000);
-		expect(await api.service.nextSweepAt()).toBe(clock + 60_000);
+		await expect.poll(() => api.service.runDuties()).toBe(clock + 60_000);
 	});
 
-	it("has a waiting sweep wait for a stop an earlier sweep began", async () => {
+	it("wakes for a webhook's retry, and sends it with nothing else going on", async () => {
 		let clock = Date.UTC(2026, 0, 1);
-		const stub = createStubBackend();
-		let release = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
+		const store = createMemoryStore();
+		const answers = [500, 204];
+		const fetched = async () => new Response(null, { status: answers.shift() ?? 204 });
+		const { api, tom } = setup(undefined, { now: () => clock, store, fetch: fetched });
+		await tom.createWebhook({ name: "hook", url: "https://hooks.example.test/x", events: ["sandbox.running"] });
+		await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		// Nothing is owed but its retry, 5 s on.
+		expect(await api.service.runDuties()).toBe(clock + 5_000);
+		await api.close();
+		clock += 5_000;
+		const woken = setup(undefined, { now: () => clock, store, fetch: fetched });
+		expect(await woken.api.service.runDuties()).toBeUndefined();
+		expect(await store.deliveries.list()).toEqual([expect.objectContaining({ state: "delivered", attempts: 2 })]);
+	});
+
+	it("wakes for a create whose gateway went as it was made", async () => {
+		const clock = Date.UTC(2026, 0, 1);
+		const wakes: number[] = [];
+		const gone = unanswered();
 		const backend: SandboxBackend = {
-			...stub,
-			stop: async (...args) => {
-				await held;
-				return stub.stop(...args);
-			},
+			...createStubBackend(),
+			create: () => gone.promise,
+			settleCreate: async () => ({ state: "pending" }),
 		};
-		const { api, tom } = setup(backend, { now: () => clock });
-		const box = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
-		clock += 2 * 60_000;
-		// A timer's sweep doesn't wait for it.
-		await api.service.sweep();
-		expect((await tom.getSandbox(box.id)).state).toBe("stopping");
-		let done = false;
-		const waiting = api.service.sweep({ wait: "stops" }).then(() => {
-			done = true;
+		const { api, tom } = setup(backend, { now: () => clock, wakeAt: (at) => void wakes.push(at) });
+		void tom.createSandbox({ autoStopMinutes: null, wait: true }).catch(() => undefined);
+		await expect.poll(() => wakes).toContain(clock + 60_000);
+		expect(await api.service.runDuties()).toBe(clock + 60_000);
+		gone.reject(new Error("the gateway went"));
+	});
+
+	it.each([
+		{ how: "stopped", keepMemory: false, state: "stopped", reason: "A stop was asked for" },
+		{ how: "paused", keepMemory: true, state: "paused", reason: "A stop was asked for" },
+		{ how: "stopped for idling", idle: true, keepMemory: false, state: "stopped", reason: "idle-stop" },
+	])("makes a stop again whose gateway went before its host was asked: $how", async (each) => {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const stub = createStubBackend({ now: () => clock });
+		const wakes: number[] = [];
+		// The gateway goes as it asks: what it hears of it, long after, is nobody's.
+		const asked = unanswered();
+		const gone = setup(
+			{ ...stub, stop: () => asked.promise },
+			{
+				now: () => clock,
+				store,
+				wakeAt: (at) => void wakes.push(at),
+			},
+		);
+		const box = await gone.tom.createSandbox({
+			type: "microvm",
+			autoStopMinutes: null,
+			wait: true,
+			...(each.idle === true ? { idleStopMinutes: 1 } : {}),
 		});
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(done).toBe(false);
-		release();
-		await waiting;
-		expect((await tom.getSandbox(box.id)).state).toBe("stopped");
+		if (each.idle === true) {
+			clock += 10 * 60_000;
+			await gone.api.service.sweep();
+		} else await gone.tom.stopSandbox(box.id, { keepMemory: each.keepMemory });
+		expect((await store.sandboxes.get(box.id))?.state).toBe("stopping");
+		const lapses = clock + 5 * 60_000;
+		expect(wakes).toContain(lapses);
+
+		const next = setup(stub, { now: () => clock, store });
+		// Its gateway may still be at it until its claim lapses.
+		expect(await next.api.service.runDuties()).toBe(lapses);
+		expect((await store.sandboxes.get(box.id))?.state).toBe("stopping");
+		clock = lapses;
+		await next.api.service.runDuties();
+		await next.api.service.idle();
+		expect(await store.sandboxes.get(box.id)).toMatchObject({ state: each.state, reason: each.reason });
+		expect(await next.api.service.runDuties()).toBeUndefined();
+		asked.reject(new KantelError("not_found", "No such sandbox"));
+		await gone.api.service.idle();
+		expect((await store.sandboxes.get(box.id))?.state).toBe(each.state);
+	});
+
+	it("keeps a stop's claim while its gateway is at it, however long its host takes", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		try {
+			let clock = Date.UTC(2026, 0, 1);
+			const store = createMemoryStore();
+			const stub = createStubBackend();
+			let release = () => {};
+			const held = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const slow: SandboxBackend = { ...stub, stop: (...args) => held.then(() => stub.stop(...args)) };
+			const { api, tom } = setup(slow, { now: () => clock, store });
+			const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+			await tom.stopSandbox(box.id, {});
+			clock += 30 * 60_000;
+			await vi.advanceTimersByTimeAsync(20_000);
+			const other = setup(stub, { now: () => clock, store });
+			await other.api.service.sweep();
+			await other.api.service.idle();
+			expect((await store.sandboxes.get(box.id))?.state).toBe("stopping");
+			release();
+			await api.service.idle();
+			expect((await store.sandboxes.get(box.id))?.state).toBe("stopped");
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("gives a stop an older gateway left with no claim one, then makes it again", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const { api, tom } = setup(undefined, { now: () => clock, store });
+		const box = await tom.createSandbox({ autoStopMinutes: null, wait: true });
+		await store.sandboxes.update(box.id, (current) => ({ ...current, state: "stopping" }));
+		expect(await api.service.runDuties()).toBe(clock + 5 * 60_000);
+		clock += 5 * 60_000;
+		await api.service.runDuties();
+		await api.service.idle();
+		expect((await store.sandboxes.get(box.id))?.state).toBe("stopped");
+	});
+
+	it("makes one pass of the runner broker however many sweeps and wakes find it due", async () => {
+		const store = createMemoryStore();
+		let passes = 0;
+		const { list } = store.githubRunnerMachines;
+		Object.assign(store.githubRunnerMachines, {
+			list: (...args: Parameters<typeof list>) => {
+				passes++;
+				return list(...args);
+			},
+		});
+		await store.githubRunners.put({
+			id: "ghr_one",
+			accountId: "acc_1",
+			name: "runners",
+			keyId: "key_gone",
+			enabled: true,
+			pools: [],
+			createdAt: 0,
+			updatedAt: 0,
+		} as unknown as Parameters<typeof store.githubRunners.put>[0]);
+		const { api } = setup(undefined, { store, githubRunners: { log: () => undefined } });
+		const [next] = await Promise.all([api.service.runDuties(), api.service.sweep()]);
+		await api.service.idle();
+		expect(passes).toBe(1);
+		// Its next pass is a wake of its own.
+		expect(next).toBeGreaterThan(Date.now());
 	});
 
 	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
@@ -2286,15 +2411,15 @@ describe("sandboxes", () => {
 		if (storedDue === undefined) throw new Error("missing due sandbox");
 		await store.sandboxes.put({ ...storedDue, stopsAt: clock + 10_000 });
 
-		// One that waits for its scan alone is over while the settlement it started goes on.
-		await api.service.sweep({ wait: "scan" });
+		// A wake is over while the settlement it started goes on.
+		await api.service.runDuties();
 		await expect.poll(() => settleCalls).toBe(1);
 
 		// While `settleUpgrade` is still held open, advance past `due`'s auto-stop and run a second sweep.
 		clock += 15_000;
-		await api.service.sweep({ wait: "stops" });
+		await api.service.sweep();
 		expect(settleCalls).toBe(1);
-		expect((await store.sandboxes.get(due.id))?.state).toBe("stopped");
+		await expect.poll(async () => (await store.sandboxes.get(due.id))?.state).toBe("stopped");
 
 		// Now release the gated upgrade settlement, which completes cleanly in the background.
 		releaseSettle?.();
@@ -3503,7 +3628,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const after = await store.deletions.get("usr_ann");
 		expect(after).toMatchObject({ stage: "running", clearedAt: expect.any(Number) });
 		// A sweep, or a deletion call holding an older copy, straight after: the last pass waits its turn.
-		const next = await api.service.carryOnDeletions();
+		const next = await api.service.runDuties();
 		expect(next).toBe(after?.dueAt);
 		expect(await store.deletions.get("usr_ann")).toMatchObject({ stage: "running" });
 		await vi.waitFor(() => expect(wakes).toContain(after?.dueAt));
@@ -3685,7 +3810,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		// Each wake carries the deletion on (as the hosted alarm does), until it is done.
 		for (let round = 0; round < 5 && (await store.deletions.get("usr_ann"))?.stage === "running"; round++) {
 			await store.deletions.update("usr_ann", ({ lease: _lease, ...current }) => ({ ...current, dueAt: 0 }));
-			await api.service.carryOnDeletions();
+			await api.service.runDuties();
 		}
 		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 		expect(await store.accounts.get(personal)).toBeUndefined();
@@ -3745,7 +3870,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		// It comes back: the deletion's next pass deletes the bytes, then revokes it.
 		away = false;
 		await store.deletions.update("usr_ann", ({ lease: _lease, ...current }) => ({ ...current, dueAt: 0 }));
-		await api.service.carryOnDeletions();
+		await api.service.runDuties();
 		expect(order).toEqual(["deleted tsn_own", "revoked host_own"]);
 		expect(await store.templateSnapshots.get(entry.id)).toBeUndefined();
 	});
@@ -3783,7 +3908,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 			startedAt: Date.now() - 25 * 60 * 60_000,
 			dueAt: 0,
 		}));
-		await api.service.carryOnDeletions();
+		await api.service.runDuties();
 		expect(revoked).toContain("host_gone");
 	});
 
@@ -3908,25 +4033,13 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const personal = (await ann.getCaller()).accountId;
 		const sandbox = await ann.createSandbox({ wait: true });
 		// The first entry lands and the account closes; the second write fails.
-		if (store.egressWrites !== undefined) {
-			const append = store.egressWrites.append.bind(store.egressWrites);
-			store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
-				const first = entries[0];
-				if (first !== undefined) await append(sandboxId, [first], maxEntries);
-				await close(store, personal);
-				throw new Error("the database went away");
-			};
-		} else {
-			const put = store.egress.put.bind(store.egress);
-			let writes = 0;
-			store.egress.put = async (entry) => {
-				writes++;
-				if (writes === 2) throw new Error("the database went away");
-				const written = await put(entry);
-				await close(store, personal);
-				return written;
-			};
-		}
+		const append = store.egressWrites.append.bind(store.egressWrites);
+		store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
+			const first = entries[0];
+			if (first !== undefined) await append(sandboxId, [first], maxEntries);
+			await close(store, personal);
+			throw new Error("the database went away");
+		};
 		await expect(
 			api.service.recordEgress(STUB_HOST_ID, [report(sandbox.id, 1), report(sandbox.id, 2)]),
 		).rejects.toThrow("the database went away");

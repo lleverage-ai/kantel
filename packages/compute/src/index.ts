@@ -8,6 +8,7 @@ export * from "./backend.ts";
 export * from "./base-images.ts";
 export * from "./base-status.ts";
 export * from "./disk-holders.ts";
+export { ACTIVITY_WRITE_MS, IDLE_STOP_GRACE_MS, UPGRADE_STALE_MS } from "./due.ts";
 export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";

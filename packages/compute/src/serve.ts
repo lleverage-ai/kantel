@@ -42,8 +42,6 @@ export interface ComputeServerOptions {
 	readonly fetch?: typeof fetch;
 	/** Default the server's own URL. */
 	readonly publicUrl?: string;
-	/** How often the webhook dispatcher drains. Default 1000 ms. */
-	readonly webhookIntervalMs?: number;
 	/** How often telemetry is exported. Default 60 000 ms. */
 	readonly telemetryIntervalMs?: number;
 	/** Seals protected values and secret files: 32 bytes, base64. Default `KANTEL_SECRETS_KEY`, else one per process. */
@@ -198,7 +196,7 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 		})();
 	});
 
-	api.dispatcher.start(options.webhookIntervalMs ?? 1000);
+	api.dispatcher.start();
 	api.exporter.start(options.telemetryIntervalMs ?? 60_000);
 	const sweeper = setInterval(() => {
 		api.service.sweep().catch(() => undefined);

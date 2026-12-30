@@ -10,7 +10,8 @@
  *   for the oldest job; refused, its turn passes to a kind that might fit where it didn't. A host that
  *   came may have room for many, so there each runner that runs lets two more be made (`ran`).
  * - With no sign, one runner at a time looks for room, each held kind in its turn: after a minute, then twice as long
- *   each time it finds none, up to five minutes (`probeDelay`). So a sign that was missed costs at most that.
+ *   each time it finds none, up to five minutes (`probeDelay`). So a sign that was missed costs at most that. A sign goes
+ *   before a look, and one used as a look is due puts the look off: the room it told of is one runner's.
  *
  * Rounds are counted, not timed: a runner carries the turn it was made on, so a refusal that is only recorded after a
  * sign came, on whichever gateway, is known to be older than the sign and doesn't undo it.
@@ -109,7 +110,10 @@ export function hadTurn(room: StoredRoom, round: number, kind: RunnerPool, kinds
 const roundBefore = (room: StoredRoom, round: number, at: number): number =>
 	Math.min(round, ...room.signs.filter((sign) => sign.from >= at).map((sign) => sign.round - 1));
 
-/** The turn a runner of a kind may be made on now, the lowest `rank` first and then the oldest job; or when to look again. */
+/**
+ * The turn a runner of a kind may be made on now, the lowest `rank` first and then the oldest job; or when to look again.
+ * A look ranks after every sign, which are all at `now` or before.
+ */
 export function turnOf(
 	wait: StoredWait | undefined,
 	kind: RunnerPool,
@@ -129,7 +133,7 @@ export function turnOf(
 	// A look for room is one runner, so the held kinds take turns at it. Any room it finds, no sign told of.
 	if (wait.until <= now) {
 		const round = roundBefore(room, room.round, now + 1);
-		return { turn: { as: "probe", round, many: true }, rank: last };
+		return { turn: { as: "probe", round, many: true }, rank: now + last };
 	}
 	return { until: Math.min(wait.until, ...signs.map(({ from }) => from)) };
 }
@@ -138,13 +142,14 @@ export function turnOf(
 const probeDelay = (room: StoredRoom): number =>
 	Math.min(ROOM_PROBE_MAX_MS, ROOM_PROBE_MS * 2 ** Math.min(room.vain ?? 0, 8));
 
-/** A runner is being made on `turn`: its sign is used, or the next look put off. */
+/** A runner is being made on `turn`: its sign, if any, is used, and a look that is due put off. */
 export function spent(wait: StoredWait | undefined, turn: Turn, now: number): StoredWait | undefined {
 	if (wait === undefined || turn.as === "free") return wait;
 	const room = roomOf(wait);
-	if (turn.as === "probe") return { ...wait, until: now + probeDelay(room) };
+	const until = wait.until > now ? wait.until : now + probeDelay(room);
+	if (turn.as === "probe") return { ...wait, until };
 	const used = room.signs.findIndex((sign) => sign.round === turn.round && sign.from <= now);
-	return { ...wait, room: { ...room, signs: room.signs.filter((_sign, at) => at !== used) } };
+	return { ...wait, until, room: { ...room, signs: room.signs.filter((_sign, at) => at !== used) } };
 }
 
 /** A runner made on `turn` at `madeAt` was refused for want of room. */

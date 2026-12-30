@@ -1,0 +1,125 @@
+// What is owed and when, as one table: the sweep acts on what is due by now, and a sleeping deployment is woken for the
+// soonest of the rest, from the same times.
+import { describe, expect, it, vi } from "vitest";
+import {
+	ANY_TIME,
+	type Duty,
+	evacuationDue,
+	IDLE_STOP_GRACE_MS,
+	NEVER,
+	runDuties,
+	type SandboxDue,
+	STOP_LEASE_MS,
+	sandboxDue,
+	soonest,
+	UPGRADE_STALE_MS,
+} from "../src/due.ts";
+import type { SweepSandboxSummary } from "../src/store.ts";
+
+const T = 1_000_000;
+const PLACED = { hostId: "host_1" };
+const SETTLES = { create: true, start: true };
+
+const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<SandboxDue>])[] = [
+	["running with nothing asked of it", { state: "running" }, {}],
+	["running to an auto-stop", { state: "running", stopsAt: T }, { stop: T }],
+	["running and owed a stop", { state: "running", stopsAt: T, stopFor: "unenforced" }, { stop: ANY_TIME }],
+	[
+		"running to an idle stop, sooner than its auto-stop",
+		{ state: "running", stopsAt: 2 * T, startedAt: 1, lastActiveAt: T, idleStopMinutes: 1 },
+		{ stop: T + 60_000 + IDLE_STOP_GRACE_MS },
+	],
+	[
+		"running past its time as it moves",
+		{ state: "running", stopsAt: T, movingHeartbeatAt: T },
+		{ settleMove: T + UPGRADE_STALE_MS },
+	],
+	["a create", { state: "starting" }, { settleCreate: ANY_TIME }],
+	[
+		"made again on another host",
+		{ state: "starting", recreatingHeartbeatAt: T },
+		{ settleCreate: ANY_TIME, recreate: T + UPGRADE_STALE_MS },
+	],
+	["a boot", { ...PLACED, state: "starting", bootingHeartbeatAt: T }, { settleStart: T + UPGRADE_STALE_MS }],
+	["a boot with no lease", { ...PLACED, state: "starting" }, { lease: ANY_TIME }],
+	["a boot of one with a snapshot and no host", { state: "starting", latestSnapshotId: "snap_1" }, { lease: ANY_TIME }],
+	[
+		"a boot owed a stop",
+		{ ...PLACED, state: "starting", bootingHeartbeatAt: T, stopFor: "unenforced", stopsAt: T },
+		{ remakeStop: T + STOP_LEASE_MS },
+	],
+	["starting as it moves", { state: "starting", movingHeartbeatAt: T }, { settleMove: T + UPGRADE_STALE_MS }],
+	["upgrading", { state: "starting", upgradingHeartbeatAt: T }, { settleUpgrade: T + UPGRADE_STALE_MS }],
+	["stopping", { state: "stopping", stopClaimedAt: T }, { remakeStop: T + STOP_LEASE_MS }],
+	["stopping with no claim", { state: "stopping" }, { lease: ANY_TIME }],
+	["in error", { state: "error" }, {}],
+	["in error as it moved", { state: "error", movingHeartbeatAt: T }, { settleMove: T + UPGRADE_STALE_MS }],
+	["in error and owed a delete", { state: "error", deleteOwedAt: T }, { delete: ANY_TIME }],
+	["owed a delete its loss settles", { state: "error", deleteOwedAt: T, hasLosing: true }, {}],
+	[
+		"deleting, by a gateway that may have gone",
+		{ state: "deleting", deleteOwedAt: 1, deleteOwedClaimedAt: T },
+		{ delete: T + STOP_LEASE_MS },
+	],
+	["deleting for whoever asked", { state: "deleting" }, {}],
+	["stopped", { state: "stopped", stopsAt: T, stopFor: "unenforced" }, {}],
+];
+
+describe("sandboxDue", () => {
+	it.each(cases)("%s", (_name, fields, expected) => {
+		const sandbox: SweepSandboxSummary = { id: "sbx_1", type: "microvm", state: "running", ...fields };
+		const due = sandboxDue(sandbox, { seenAt: undefined, settles: SETTLES });
+		const owed = Object.fromEntries(Object.entries(due).filter(([, at]) => at !== NEVER));
+		expect(owed).toEqual(expected);
+		expect(soonest(due)).toBe(Math.min(NEVER, ...Object.values(expected)));
+	});
+
+	it("counts a use this gateway saw and hasn't stored, and leaves what its backend can't settle", () => {
+		const idle = { id: "sbx_1", type: "microvm", state: "running", startedAt: 1, idleStopMinutes: 1 } as const;
+		expect(sandboxDue(idle, { seenAt: T, settles: SETTLES }).stop).toBe(T + 60_000 + IDLE_STOP_GRACE_MS);
+		const none = { seenAt: undefined, settles: { create: false, start: false } };
+		expect(soonest(sandboxDue({ id: "sbx_1", type: "microvm", state: "starting" }, none))).toBe(NEVER);
+		expect(soonest(sandboxDue({ id: "sbx_1", type: "microvm", state: "starting", ...PLACED }, none))).toBe(NEVER);
+	});
+});
+
+it("has an evacuation due once its lease is over, and one that ended until its moves have", () => {
+	const moving = [{ sandboxId: "sbx_1", accountId: "acc_1", type: "microvm", state: "moving" }] as const;
+	expect(evacuationDue({ state: "running", sandboxes: [] })).toBe(ANY_TIME);
+	expect(evacuationDue({ state: "running", sandboxes: [], lease: { token: "t", until: T } })).toBe(T);
+	expect(evacuationDue({ state: "stopped", sandboxes: moving })).toBe(ANY_TIME);
+	expect(evacuationDue({ state: "stopped", sandboxes: [] })).toBe(NEVER);
+});
+
+describe("runDuties", () => {
+	const duty = (fields: Partial<Duty>): Duty => ({
+		name: "a duty",
+		run: async () => undefined,
+		dueAt: async () => NEVER,
+		againMs: 60_000,
+		...fields,
+	});
+
+	it("has a duty that never ends, or fails, hold up neither the others nor the next wake", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const ran: string[] = [];
+		const next = await runDuties(
+			[
+				duty({ run: () => new Promise(() => {}), dueAt: async () => T + 5_000 }),
+				duty({ run: () => Promise.reject(new Error("no store")), dueAt: () => Promise.reject(new Error("no store")) }),
+				duty({ run: async () => ran.push("last") }),
+			],
+			() => T,
+			20,
+		);
+		expect(ran).toEqual(["last"]);
+		expect(next).toBe(T + 5_000);
+		expect(said).toHaveBeenCalled();
+		said.mockRestore();
+	});
+
+	it("leaves what is still due its wait, and wakes for nothing where nothing is owed", async () => {
+		expect(await runDuties([duty({ dueAt: async () => ANY_TIME })], () => T)).toBe(T + 60_000);
+		expect(await runDuties([duty({})], () => T)).toBeUndefined();
+	});
+});
