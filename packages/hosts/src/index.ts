@@ -27,3 +27,4 @@ export * from "./service.ts";
 export * from "./snapshot-refs.ts";
 export * from "./store.ts";
 export * from "./tunnel.ts";
+export type { UpgradedSandbox, UpgradeSandboxInput } from "./upgrades.ts";
