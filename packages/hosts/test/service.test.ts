@@ -7,6 +7,7 @@ import { HostCallError } from "../src/hub.ts";
 import { HOST_CLOSE_REPLACED, HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import {
 	createHostsService,
+	HOST_HEARTBEAT_PERSIST_MS,
 	type HostsService,
 	IMAGES_REFRESH_MS,
 	kantelErrorFromHost,
@@ -195,6 +196,7 @@ describe("hosts service", () => {
 		expect(await service.get(b.hostId)).toMatchObject({ freeDiskGb: 120 });
 		expect((await service.get(a.hostId)).drainedAt).toBeUndefined();
 		await service.update(a.hostId, { draining: true });
+		await tick();
 		expect(hostA.sent.filter((message) => message.type === "welcome").at(-1)?.welcome).toMatchObject({
 			draining: true,
 			pools: {},
@@ -255,7 +257,8 @@ describe("hosts service", () => {
 	});
 
 	it("shows a host's memory as its latest heartbeat reports it, and drops a report that isn't one", async () => {
-		const { service, join, store } = await setup();
+		let now = Date.now();
+		const { service, join, store } = await setup({ now: () => now });
 		const a = await join("a");
 		const host = new FakeHost(service, a.hostId);
 		host.connect();
@@ -294,6 +297,8 @@ describe("hosts service", () => {
 			[admission, admission],
 			[{ ...admission, committableMiB: -5 }, undefined],
 		] as const) {
+			// Stored once a minute.
+			now += HOST_HEARTBEAT_PERSIST_MS;
 			host.send({
 				type: "heartbeat",
 				heartbeat: { capacity: { ...capacity, memory: { ...memory, admission: sent } } },
@@ -891,6 +896,7 @@ describe("hosts service", () => {
 		expect(welcomes().at(-1)?.welcome).toMatchObject({ pools: {} });
 		const drained = await service.update(a.hostId, { draining: true });
 		expect(drained).not.toHaveProperty("pools");
+		await tick();
 		expect(welcomes().at(-1)?.welcome).toMatchObject({ pools: {}, draining: true });
 	});
 

@@ -1,6 +1,6 @@
 // Unchanged 15 s host heartbeats keep fresh timestamps and capacity in memory rather than rewriting `compute_hosts` on
-// every tick, persisting immediately on any durable capacity change and at least every `HOST_HEARTBEAT_PERSIST_MS` (60 s)
-// so a restarted process still sees recently connected hosts as expected back.
+// every tick, and are written every `HOST_HEARTBEAT_PERSIST_MS` (60 s), so a restarted process still sees recently
+// connected hosts as expected back. Other replicas read the store, so with any, what they place by is written at once.
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 
 describe("heartbeat persistence", () => {
-	it("skips SQL reads and writes on unchanged 15 s heartbeats while serving fresh live state, and persists on capacity changes or every 60 s", async () => {
+	it("touches no SQL but every 60 s, whatever a heartbeat says, and answers from the newest one meanwhile", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateHosts(database.driver);
@@ -92,11 +92,37 @@ describe("heartbeat persistence", () => {
 		await expect.poll(() => service.hub.connected(registered.hostId)).toBe(true);
 		await new Promise((resolve) => setTimeout(resolve, 25));
 
-		// 15 s later, unchanged capacity (with load1 jitter): 0 SQL statements, 0 writes.
-		clock += 15_000;
-		reset();
-		conn.receive(JSON.stringify({ type: "heartbeat", heartbeat: { capacity: { ...baseCapacity, load1: 0.18 } } }));
-		await new Promise((resolve) => setTimeout(resolve, 25));
+		// As every host sends it: its memory read afresh, so no two are the same.
+		const reported = (freeMemoryMiB: number, running: number) => ({
+			...baseCapacity,
+			load1: clock % 7,
+			freeMemoryMiB,
+			running,
+			memory: {
+				mode: "reserved",
+				state: "ok",
+				totalMiB: 16_000,
+				reserveMiB: 1_000,
+				capacityMiB: 15_000,
+				reservedMiB: 0,
+				committedMiB: 0,
+				guestUsedMiB: clock % 1_000,
+				residentMiB: clock % 900,
+				availableMiB: 14_000,
+				swapUsedMiB: 0,
+				pressureSome: 0,
+				pressureFull: 0,
+				maxRatio: 1,
+				measuredAt: clock,
+			},
+		});
+		const beat = async (freeMemoryMiB: number, running = 0) => {
+			clock += 15_000;
+			reset();
+			conn.receive(JSON.stringify({ type: "heartbeat", heartbeat: { capacity: reported(freeMemoryMiB, running) } }));
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		};
+		await beat(11_000);
 		expect({ statements, writes, hostUpdates }).toEqual({ statements: 0, writes: 0, hostUpdates: 0 });
 
 		// Live reads on this process immediately reflect the fresher heartbeat timestamp.
@@ -106,32 +132,18 @@ describe("heartbeat persistence", () => {
 		// Meanwhile SQL still holds the hello timestamp until the 60 s checkpoint or a real capacity change.
 		expect((await store.getHost(registered.hostId))?.lastSeenAt).toBe(NOW);
 
-		// 30 s and 45 s later, still unchanged: still 0 SQL writes.
-		for (const step of [15_000, 15_000]) {
-			clock += step;
-			reset();
-			conn.receive(JSON.stringify({ type: "heartbeat", heartbeat: { capacity: { ...baseCapacity, load1: 0.22 } } }));
-			await new Promise((resolve) => setTimeout(resolve, 25));
+		// 30 s and 45 s later, with a sandbox placed: still none, and its page here is as it just said.
+		for (const freeMemory of [10_000, 9_000]) {
+			await beat(freeMemory, 1);
 			expect({ statements, writes, hostUpdates }).toEqual({ statements: 0, writes: 0, hostUpdates: 0 });
+			expect((await service.get(registered.hostId)).memory?.measuredAt).toBe(clock);
 		}
 
-		// At HOST_HEARTBEAT_PERSIST_MS (60 s): persists lastSeenAt to SQLite.
-		clock = NOW + HOST_HEARTBEAT_PERSIST_MS;
-		reset();
-		conn.receive(JSON.stringify({ type: "heartbeat", heartbeat: { capacity: baseCapacity } }));
+		// At HOST_HEARTBEAT_PERSIST_MS (60 s), what it says then is kept.
+		await beat(8_000, 1);
+		expect(clock).toBe(NOW + HOST_HEARTBEAT_PERSIST_MS);
 		await expect.poll(async () => (await store.getHost(registered.hostId))?.lastSeenAt).toBe(clock);
-		expect(hostUpdates).toBe(1);
-
-		// Durable capacity change (freeMemoryMiB / running) persists immediately even 15 s after the checkpoint.
-		clock += 15_000;
-		reset();
-		conn.receive(
-			JSON.stringify({
-				type: "heartbeat",
-				heartbeat: { capacity: { ...baseCapacity, freeMemoryMiB: 10_000, running: 1 } },
-			}),
-		);
-		await expect.poll(async () => (await store.getHost(registered.hostId))?.capacity?.freeMemoryMiB).toBe(10_000);
+		expect((await store.getHost(registered.hostId))?.capacity?.freeMemoryMiB).toBe(8_000);
 		expect(hostUpdates).toBe(1);
 
 		// Disconnect persists lastSeenAt immediately and drops in-memory state.

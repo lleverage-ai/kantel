@@ -1216,22 +1216,24 @@ export const GRANT_KEYS_REFRESH_MS = 60 * 1000;
 const FENCE_CHECK_MS = 60 * 1000;
 
 /**
- * How often an unchanged connected host's heartbeat persists `lastSeenAt` to the host store: half of
- * `SEEN_BEFORE_START_MS` (120 s) so a restarted process always sees recently-connected hosts as expected back while
- * unchanged 15 s heartbeats avoid rewriting `compute_hosts` on every tick. Any meaningful capacity change persists at
- * once.
+ * How often a connected host's heartbeats are written to the store: half of `SEEN_BEFORE_START_MS` (120 s), so a process
+ * that starts again still expects back the hosts connected before. In between, this process answers from the newest one
+ * it had (`liveHeartbeats`). Other replicas have only the store to go by, so with any, one that says something else of
+ * what they place by is written at once.
  */
 export const HOST_HEARTBEAT_PERSIST_MS = 60 * 1000;
 
-/**
- * Stable comparison key for whether a heartbeat's capacity changed enough to rewrite the host row immediately.
- * Excludes `load1` (a floating-point scheduler tie-breaker that wobbles on idle Linux hosts and is always served live
- * from `liveHeartbeats` on the owning process); every other field (memory, disk, running/stopped counts, builds,
- * holdings, fetches, sticky disks, mesh) persists immediately on change.
- */
-function heartbeatPersistKey(capacity: HostCapacity): string {
-	const { load1: _load1, ...durable } = capacity;
-	return JSON.stringify(durable);
+/** What other replicas place by, of a host's report: all of it but the readings that move with every one. */
+function placedBy({ load1: _load1, memory, mesh, ...capacity }: HostCapacity): string {
+	return JSON.stringify({
+		...capacity,
+		...(memory === undefined
+			? {}
+			: { memory: [memory.mode, memory.state, memory.capacityMiB, memory.reservedMiB, memory.admission] }),
+		...(mesh === undefined
+			? {}
+			: { mesh: [mesh.address, mesh.peers.map((peer) => [peer.hostId, peer.path, peer.fetchBytesPerSecond])] }),
+	});
 }
 
 /** How often a connected host's snapshot list is read again for their sizes (`HOST_FEATURES.snapshotSizes`). */
@@ -1356,7 +1358,25 @@ function kantelCodeError(error: HostCallError): KantelError {
 }
 
 export function createHostsService(options: HostsServiceOptions): HostsService {
-	const { store } = options;
+	/** The newest report of each host connected here that isn't stored yet, which every read of a host below has over what is. */
+	const liveHeartbeats = new Map<
+		string,
+		{ readonly capacity: HostCapacity; readonly capacityAt: number; readonly lastSeenAt: number }
+	>();
+	const newest = (host: HostRecord): HostRecord => {
+		const live = liveHeartbeats.get(host.id);
+		return live === undefined ? host : { ...host, ...live };
+	};
+	// Over the store itself, not a copy: what a caller changes on it later still holds.
+	const store: HostStore = Object.assign(Object.create(options.store) as HostStore, {
+		getHost: async (hostId: string) => {
+			const host = await options.store.getHost(hostId);
+			return host === undefined ? undefined : newest(host);
+		},
+		listHosts: async () => (await options.store.listHosts()).map(newest),
+	});
+	/** What was last stored of each of them, and when (`HOST_HEARTBEAT_PERSIST_MS`). */
+	const persistedHeartbeats = new Map<string, { readonly key: string; readonly lastSeenAt: number }>();
 	const clock = options.clock ?? systemClock;
 	const log = options.log ?? ((message: string) => console.error(message));
 	const upgradeTimeoutMs = options.upgradeTimeoutMs ?? DISK_COPY_TIMEOUT_MS;
@@ -1390,23 +1410,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	 * every hello and heartbeat. So no replica goes on seeing a host as full after the host has reported again.
 	 */
 	const reserved = new Map<string, { at: number; memoryMiB: number; diskGiB: number }[]>();
-	/** Latest heartbeat received on this process per connected host, overlaid on reads so unchanged ticks need no write. */
-	const liveHeartbeats = new Map<
-		string,
-		{ readonly capacity: HostCapacity; readonly capacityAt: number; readonly lastSeenAt: number }
-	>();
-	/** Last capacity key and `lastSeenAt` written to `store` for each connected host (`HOST_HEARTBEAT_PERSIST_MS`). */
-	const persistedHeartbeats = new Map<string, { readonly key: string; readonly lastSeenAt: number }>();
-	const withLiveHeartbeat = (host: HostRecord): HostRecord => {
-		const live = liveHeartbeats.get(host.id);
-		if (live === undefined || live.lastSeenAt <= (host.lastSeenAt ?? Number.NEGATIVE_INFINITY)) return host;
-		return {
-			...host,
-			capacity: live.capacity,
-			capacityAt: live.capacityAt,
-			lastSeenAt: live.lastSeenAt,
-		};
-	};
 	/**
 	 * The template builds this replica started on each host and no report of the host has named yet, by snapshot ID:
 	 * each holds its machine's memory and disk from before its call until a report names it (`HostCapacity.builds`, whose
@@ -1916,8 +1919,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			lastSeenAt: now,
 		}));
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
-		liveHeartbeats.set(hostId, { capacity: capacity.value, capacityAt: now, lastSeenAt: now });
-		persistedHeartbeats.set(hostId, { key: heartbeatPersistKey(capacity.value), lastSeenAt: now });
+		liveHeartbeats.delete(hostId);
+		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), lastSeenAt: now });
 		// Its place in its pool's mesh: its address given before its peers are told of it, and they are told when it is
 		// new to them, or its key, address or endpoints changed (a reinstall makes a new key; a move of network, new
 		// endpoints).
@@ -2113,29 +2116,22 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				fencesCheckedAt.set(hostId, receivedAt);
 				report(fenceConnected(hostId));
 			}
-			const key = heartbeatPersistKey(capacity);
-			liveHeartbeats.set(hostId, { capacity, capacityAt: receivedAt, lastSeenAt: receivedAt });
+			const key = placedBy(capacity);
+			const live = { capacity, capacityAt: receivedAt, lastSeenAt: receivedAt };
+			liveHeartbeats.set(hostId, live);
 			const persisted = persistedHeartbeats.get(hostId);
 			if (
 				persisted === undefined ||
-				persisted.key !== key ||
+				(cluster !== undefined && persisted.key !== key) ||
 				receivedAt - persisted.lastSeenAt >= HOST_HEARTBEAT_PERSIST_MS
 			) {
 				report(
 					(async () => {
-						const persistedAt = clock.now();
-						const updated = await store.updateHost(hostId, (host) => ({
-							...host,
-							capacity,
-							capacityAt: receivedAt,
-							lastSeenAt: persistedAt,
-						}));
-						if (updated !== undefined && liveHeartbeats.has(hostId)) {
-							const prior = persistedHeartbeats.get(hostId);
-							if (prior === undefined || persistedAt >= prior.lastSeenAt) {
-								persistedHeartbeats.set(hostId, { key, lastSeenAt: persistedAt });
-							}
-						}
+						await store.updateHost(hostId, (host) => ({ ...host, ...live, lastSeenAt: clock.now() }));
+						// Unless it went, or said more, as this was written.
+						if (liveHeartbeats.get(hostId) !== live) return;
+						liveHeartbeats.delete(hostId);
+						persistedHeartbeats.set(hostId, { key, lastSeenAt: receivedAt });
 					})(),
 				);
 			}
@@ -2338,10 +2334,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					},
 				};
 	const returning = createReliableHub(cluster === undefined ? local : cluster.route(clusteredLocal), {
-		host: async (hostId) => {
-			const host = await store.getHost(hostId);
-			return host === undefined ? undefined : withLiveHeartbeat(host);
-		},
+		host: (hostId) => store.getHost(hostId),
 		now: () => clock.now(),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
 		closing: closing.signal,
@@ -2385,8 +2378,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				? undefined
 				: { version: latest, pinned: false };
 
-	const view = async (rawHost: HostRecord, allocations = true): Promise<HostView> => {
-		const host = withLiveHeartbeat(rawHost);
+	const view = async (host: HostRecord, allocations = true): Promise<HostView> => {
 		const placements = allocations ? await store.placementsOn(host.id) : [];
 		const live = placements.filter((placement) => LIVE.has(placement.state));
 		const facts = storedFacts(host.facts);
@@ -2461,8 +2453,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	/** A stored host with its reports checked: one that isn't shaped as a report counts as none, so it can't break placement. */
-	const sane = (rawHost: HostRecord): HostRecord => {
-		const host = withLiveHeartbeat(rawHost);
+	const sane = (host: HostRecord): HostRecord => {
 		const { facts: _facts, capacity: _capacity, ...rest } = host;
 		const facts = storedFacts(host.facts);
 		const capacity = storedCapacity(host.capacity);
@@ -3912,8 +3903,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			await onHost(hostId, HostMethods.stickyDelete, { diskId, ...(version === undefined ? {} : { version }) });
 		},
 		async objectFetch(hostId, kind, objectId, version) {
-			const raw = await store.getHost(hostId);
-			const host = raw === undefined ? undefined : withLiveHeartbeat(raw);
+			const host = await store.getHost(hostId);
 			const capacity = storedCapacity(host?.capacity);
 			const held =
 				capacity?.holdings?.[kind]?.some(
@@ -3936,8 +3926,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		async stickyReports() {
 			// Only hosts connected here: one away (or on another replica) is left to whoever holds it now.
 			const reports: HostStickyReport[] = [];
-			for (const raw of await store.listHosts()) {
-				const host = withLiveHeartbeat(raw);
+			for (const host of await store.listHosts()) {
 				if (host.revoked || host.capacityAt === undefined || !hub.connected(host.id)) continue;
 				const capacity = storedCapacity(host.capacity);
 				if (capacity === undefined) continue;
