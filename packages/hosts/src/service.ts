@@ -2418,6 +2418,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		...(options.callTimeoutMs === undefined ? {} : { callTimeoutMs: options.callTimeoutMs }),
 		...(options.heartbeatDeadlineMs === undefined ? {} : { heartbeatDeadlineMs: options.heartbeatDeadlineMs }),
+		...(options.log === undefined ? {} : { log: options.log }),
 		...(options.onLinkClose === undefined ? {} : { onLinkClose: options.onLinkClose }),
 		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 		...(options.clock === undefined ? {} : { now: () => clock.now() }),

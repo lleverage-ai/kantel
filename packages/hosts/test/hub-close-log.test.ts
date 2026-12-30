@@ -5,7 +5,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostHub, type HostHub, type HostLinkClose } from "../src/hub.ts";
 import { HOST_CLOSE_REPLACED, HOST_CLOSE_SILENT, type HostMessage } from "../src/protocol.ts";
-import { facts } from "./fake-host.ts";
+import { createHostsService } from "../src/service.ts";
+import { createMemoryHostStore } from "../src/store.ts";
+import { FakeHost, facts } from "./fake-host.ts";
 
 const hubs: HostHub[] = [];
 
@@ -168,6 +170,22 @@ describe("host link close logging", () => {
 			callsInFlight: 0,
 			welcomed: true,
 		});
+	});
+
+	it("goes to the log its service was given", async () => {
+		const logs: string[] = [];
+		const service = createHostsService({
+			store: createMemoryHostStore(),
+			publicUrl: "https://kantel.example.com/",
+			log: (message) => logs.push(message),
+		});
+		const { token } = await service.createJoinToken({ name: "box" });
+		const { hostId } = await service.register({ token, facts: facts() });
+		const host = new FakeHost(service, hostId);
+		host.connect();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		service.close();
+		expect(logs.filter((line) => line.includes("host.link_close"))).toHaveLength(1);
 	});
 
 	it("attributes host RPC duration to the caller's AsyncLocalStorage context", async () => {
