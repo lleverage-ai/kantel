@@ -544,6 +544,325 @@ describe("the dispatcher", () => {
 			expect(afterSecond).toEqual(["dlv_due", "dlv_future", "dlv_old_pending", "dlv_recent"]);
 		}
 	});
+
+	it("re-reads mutable webhook settings at dispatch time and enforces per-endpoint cap on changed URLs", {
+		timeout: 60_000,
+	}, async () => {
+		for (const kind of testDatabaseKinds()) {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const store = createSqlComputeStore(database.driver);
+			const clock = { now: NOW };
+			const oldSecret = newWebhookSecret();
+			const rotatedSecret = newWebhookSecret();
+			const urlA = "https://a.example/hook";
+			const urlB = "https://b.example/hook";
+
+			// Part 1: disabling a webhook mid-drain suppresses queued attempts, while test() still sends.
+			await store.webhooks.put({
+				id: "whk_dis",
+				accountId: "acc_1",
+				name: "disable-mid-drain",
+				url: urlA,
+				events: ["sandbox.running"],
+				enabled: true,
+				createdAt: NOW,
+				secret: oldSecret,
+				consecutiveFailures: 0,
+			});
+			const makeDelivery = (id: string, webhookId: string, eventId: string, attempts = 0) => ({
+				id,
+				webhookId,
+				accountId: "acc_1",
+				eventId,
+				eventType: "sandbox.running" as const,
+				state: "pending" as const,
+				attempts,
+				nextAttemptAt: NOW,
+				createdAt: NOW,
+				body: JSON.stringify({ ...event, id: eventId }),
+				history: [],
+			});
+			await store.deliveries.put(makeDelivery("dlv_dis_1", "whk_dis", "evt_dis_1"));
+			await store.deliveries.put(makeDelivery("dlv_dis_2", "whk_dis", "evt_dis_2"));
+
+			let releaseFirst!: () => void;
+			let firstStarted!: () => void;
+			const firstInFlight = new Promise<void>((resolve) => {
+				firstStarted = resolve;
+			});
+			const sentDisabled: Sent[] = [];
+			const dispatcherA = createWebhookDispatcher({
+				store,
+				now: () => clock.now,
+				maxConcurrency: 3,
+				maxPerEndpoint: 1,
+				fetch: async (input, init) => {
+					const req = new Request(input, init);
+					sentDisabled.push({ url: req.url, headers: req.headers, body: await req.text() });
+					if (req.headers.get("webhook-id") === "evt_dis_1") {
+						firstStarted();
+						await new Promise<void>((resolve) => {
+							releaseFirst = resolve;
+						});
+					}
+					return new Response("", { status: 200 });
+				},
+			});
+
+			const drainA = dispatcherA.drain();
+			await firstInFlight;
+			await store.webhooks.update("whk_dis", (current) => ({ ...current, enabled: false }));
+			releaseFirst();
+			await drainA;
+
+			expect(sentDisabled.map((s) => s.headers.get("webhook-id"))).toEqual(["evt_dis_1"]);
+			const secondStored = await store.deliveries.get("dlv_dis_2");
+			expect(secondStored?.state).toBe("failed");
+			expect(secondStored?.lastError).toBe("The webhook is disabled");
+			// Explicit test() still sends to a disabled webhook.
+			const testResult = await dispatcherA.test("whk_dis");
+			expect(testResult.state).toBe("delivered");
+			expect(sentDisabled).toHaveLength(2);
+
+			// Part 2: changing URL and rotating secret mid-drain uses the new URL/secret and respects maxPerEndpoint on urlB.
+			await store.webhooks.put({
+				id: "whk_rot",
+				accountId: "acc_1",
+				name: "rotate-mid-drain",
+				url: urlA,
+				events: ["sandbox.running"],
+				enabled: true,
+				createdAt: NOW,
+				secret: oldSecret,
+				consecutiveFailures: 0,
+			});
+			await store.webhooks.put({
+				id: "whk_b",
+				accountId: "acc_2",
+				name: "endpoint-b",
+				url: urlB,
+				events: ["sandbox.running"],
+				enabled: true,
+				createdAt: NOW,
+				secret: oldSecret,
+				consecutiveFailures: 0,
+			});
+			await store.deliveries.put(makeDelivery("dlv_rot_1", "whk_rot", "evt_rot_1"));
+			await store.deliveries.put(makeDelivery("dlv_b_1", "whk_b", "evt_b_1"));
+			await store.deliveries.put(makeDelivery("dlv_rot_2", "whk_rot", "evt_rot_2"));
+
+			let releaseRot1!: () => void;
+			let releaseB1!: () => void;
+			let rot1Started!: () => void;
+			let b1Started!: () => void;
+			const bothStarted = Promise.all([
+				new Promise<void>((resolve) => {
+					rot1Started = resolve;
+				}),
+				new Promise<void>((resolve) => {
+					b1Started = resolve;
+				}),
+			]);
+			let inFlightB = 0;
+			let peakB = 0;
+			const sentRotated: Sent[] = [];
+			const dispatcherB = createWebhookDispatcher({
+				store,
+				now: () => clock.now,
+				maxConcurrency: 3,
+				maxPerEndpoint: 1,
+				fetch: async (input, init) => {
+					const req = new Request(input, init);
+					const id = req.headers.get("webhook-id") ?? "";
+					const body = await req.text();
+					sentRotated.push({ url: req.url, headers: req.headers, body });
+					if (req.url === urlB) {
+						inFlightB++;
+						peakB = Math.max(peakB, inFlightB);
+					}
+					try {
+						if (id === "evt_rot_1") {
+							rot1Started();
+							await new Promise<void>((resolve) => {
+								releaseRot1 = resolve;
+							});
+						} else if (id === "evt_b_1") {
+							b1Started();
+							await new Promise<void>((resolve) => {
+								releaseB1 = resolve;
+							});
+						}
+						return new Response("", { status: 200 });
+					} finally {
+						if (req.url === urlB) inFlightB--;
+					}
+				},
+			});
+
+			const drainB = dispatcherB.drain();
+			await bothStarted;
+			await store.webhooks.update("whk_rot", (current) => ({ ...current, url: urlB, secret: rotatedSecret }));
+			// Releasing urlA frees whk_rot's old endpoint, but urlB is still saturated by dlv_b_1.
+			releaseRot1();
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			expect(sentRotated.find((s) => s.headers.get("webhook-id") === "evt_rot_2")).toBeUndefined();
+			releaseB1();
+			await drainB;
+
+			expect(peakB).toBe(1);
+			const third = sentRotated.find((s) => s.headers.get("webhook-id") === "evt_rot_2");
+			expect(third?.url).toBe(urlB);
+			expect(
+				third !== undefined && (await verifyWebhook(rotatedSecret, third.headers, third.body, { now: clock.now })),
+			).toBe(true);
+			expect(
+				third !== undefined && (await verifyWebhook(oldSecret, third.headers, third.body, { now: clock.now })),
+			).toBe(false);
+		}
+	});
+
+	it("orders webhook bookkeeping atomically across concurrent completions and separate SQL dispatchers", {
+		timeout: 60_000,
+	}, async () => {
+		for (const kind of testDatabaseKinds()) {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const sql = createSqlComputeStore(database.driver);
+
+			const runCase = async (order: "success-then-failure" | "failure-then-success") => {
+				const webhookId = `whk_${order}`;
+				const initialSecret = newWebhookSecret();
+				const rotatedSecret = newWebhookSecret();
+				await sql.webhooks.put({
+					id: webhookId,
+					accountId: "acc_1",
+					name: order,
+					url: `https://hooks.example/${order}`,
+					events: ["sandbox.running"],
+					enabled: true,
+					createdAt: NOW,
+					secret: initialSecret,
+					consecutiveFailures: DISABLE_AFTER_FAILURES - 1,
+				});
+				const make = (id: string, eventId: string, attempts: number, claimId: string) => ({
+					id,
+					webhookId,
+					accountId: "acc_1",
+					eventId,
+					eventType: "sandbox.running" as const,
+					state: "pending" as const,
+					attempts,
+					nextAttemptAt: NOW + 30_000,
+					createdAt: NOW,
+					body: JSON.stringify({ ...event, id: eventId }),
+					history: [],
+					claimId,
+				});
+				const idSuccess = `dlv_ok_${order}`;
+				const idFail = `dlv_fail_${order}`;
+				await sql.deliveries.put(make(idSuccess, `evt_ok_${order}`, 0, `clm_ok_${order}`));
+				await sql.deliveries.put(make(idFail, `evt_fail_${order}`, RETRY_DELAYS_MS.length, `clm_fail_${order}`));
+
+				// Gate the two dispatchers' `completeDelivery` calls so we can deliberately force either commit order
+				// even when the earlier-finished HTTP attempt (t=1000) commits after the later one (t=1001).
+				let gateFirst!: () => void;
+				let gateSecond!: () => void;
+				let firstEntered!: () => void;
+				let secondEntered!: () => void;
+				const firstAtCommit = new Promise<void>((resolve) => {
+					firstEntered = resolve;
+				});
+				const secondAtCommit = new Promise<void>((resolve) => {
+					secondEntered = resolve;
+				});
+				const firstGate = new Promise<void>((resolve) => {
+					gateFirst = resolve;
+				});
+				const secondGate = new Promise<void>((resolve) => {
+					gateSecond = resolve;
+				});
+				const completeDelivery = sql.completeDelivery;
+				if (completeDelivery === undefined) throw new Error("SQL store must implement completeDelivery");
+				const delayedStore = (which: "first" | "second"): ComputeStore => ({
+					...sql,
+					completeDelivery: async (deliveryId, whId, apply) => {
+						if (which === "first") {
+							firstEntered();
+							await firstGate;
+						} else {
+							secondEntered();
+							await secondGate;
+						}
+						return completeDelivery(deliveryId, whId, apply);
+					},
+				});
+
+				// Two separate dispatchers sharing the same SQL database (as two gateway replicas would).
+				const successClock = NOW + 1_000;
+				const failureClock = NOW + 1_001;
+				const dispatcherOk = createWebhookDispatcher({
+					store: delayedStore("first"),
+					now: () => successClock,
+					fetch: async () => new Response("", { status: 200 }),
+				});
+				const dispatcherFail = createWebhookDispatcher({
+					store: delayedStore("second"),
+					now: () => failureClock,
+					fetch: async () => new Response("", { status: 500 }),
+				});
+
+				// Let dispatcherOk claim idSuccess and reach its commit gate before making idFail due for dispatcherFail.
+				await sql.deliveries.update(idSuccess, (d) => ({ ...d, nextAttemptAt: successClock, claimId: undefined }));
+				const okRun = dispatcherOk.drain();
+				await firstAtCommit;
+				await sql.deliveries.update(idFail, (d) => ({ ...d, nextAttemptAt: failureClock, claimId: undefined }));
+				const failRun = dispatcherFail.drain();
+				await secondAtCommit;
+
+				// Rotate the secret while both completions are waiting to commit; it must be preserved either way.
+				await sql.webhooks.update(webhookId, (current) => ({ ...current, secret: rotatedSecret }));
+
+				if (order === "success-then-failure") {
+					gateFirst();
+					await okRun;
+					gateSecond();
+					await failRun;
+					const hook = await sql.webhooks.get(webhookId);
+					const dlvOk = await sql.deliveries.get(idSuccess);
+					const dlvFail = await sql.deliveries.get(idFail);
+					expect(dlvOk?.state).toBe("delivered");
+					expect(dlvFail?.state).toBe("failed");
+					expect(hook?.enabled).toBe(true);
+					expect(hook?.consecutiveFailures).toBe(1);
+					expect(hook?.lastDelivery).toEqual({ at: failureClock, ok: false, status: 500 });
+					expect(hook?.secret).toBe(rotatedSecret);
+				} else {
+					// Failure (t=1001) commits first -> 5th failure disables webhook; success (t=1000) commits second ->
+					// resets streak to 0, keeps enabled: false, and keeps lastDelivery.at monotonic (1001, not 1000).
+					gateSecond();
+					await failRun;
+					gateFirst();
+					await okRun;
+					const hook = await sql.webhooks.get(webhookId);
+					const dlvOk = await sql.deliveries.get(idSuccess);
+					const dlvFail = await sql.deliveries.get(idFail);
+					expect(dlvFail?.state).toBe("failed");
+					expect(dlvOk?.state).toBe("delivered");
+					expect(hook?.enabled).toBe(false);
+					expect(hook?.consecutiveFailures).toBe(0);
+					expect(hook?.lastDelivery).toEqual({ at: failureClock, ok: true, status: 200 });
+					expect(dlvOk?.deliveredAt).toBe(failureClock);
+					expect(hook?.secret).toBe(rotatedSecret);
+				}
+			};
+
+			await runCase("success-then-failure");
+			await runCase("failure-then-success");
+		}
+	});
 });
 
 /** What the driver under a SQL store was asked: one `query` or `batch` is one request to the database. */

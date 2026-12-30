@@ -200,6 +200,25 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let activeDrain: Promise<void> | undefined;
 	let lastPrunedAt: number | undefined;
+	// Fallback serialisation per webhook when a custom store wrapper omits `completeDelivery`.
+	const bookkeepingLocks = new Map<string, Promise<void>>();
+
+	const withWebhookLock = async <T>(webhookId: string, run: () => Promise<T>): Promise<T> => {
+		const previous = bookkeepingLocks.get(webhookId) ?? Promise.resolve();
+		let release!: () => void;
+		const next = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const tail = previous.then(() => next);
+		bookkeepingLocks.set(webhookId, tail);
+		await previous;
+		try {
+			return await run();
+		} finally {
+			release();
+			if (bookkeepingLocks.get(webhookId) === tail) bookkeepingLocks.delete(webhookId);
+		}
+	};
 
 	const newDelivery = async (webhook: StoredWebhook, event: computeSchema.Event): Promise<StoredDelivery> => ({
 		id: await deliveryId(event.id, webhook.id),
@@ -216,17 +235,16 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	});
 
 	/**
-	 * One attempt of an already-claimed delivery; `force` sends to a disabled webhook too (a test). Every write is
-	 * fenced by `delivery.claimId` so an attempt whose claim lapsed while its HTTP request hung never overwrites a
-	 * later dispatcher's claim or completion, nor corrupts the webhook's consecutive failure count.
+	 * One attempt of an already-claimed delivery using the dispatch-time `webhook` snapshot; `force` sends to a
+	 * disabled webhook too (a test). Every write is fenced by `delivery.claimId` so an attempt whose claim lapsed while
+	 * its HTTP request hung never overwrites a later dispatcher's claim or completion, nor corrupts the webhook's
+	 * consecutive failure count. Delivery completion and webhook bookkeeping commit together in one consistent order.
 	 */
 	async function attempt(
 		delivery: StoredDelivery,
 		force: boolean,
-		cachedWebhook?: StoredWebhook | null,
+		webhook: StoredWebhook | undefined,
 	): Promise<StoredDelivery> {
-		const webhook =
-			cachedWebhook === undefined ? await store.webhooks.get(delivery.webhookId) : (cachedWebhook ?? undefined);
 		if (webhook === undefined) {
 			if (force) await store.deliveries.delete(delivery.id);
 			else await store.deliveries.deleteIf(delivery.id, (current) => current.claimId === delivery.claimId);
@@ -270,7 +288,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		}
 		const finishedAt = now();
 		const ok = error === undefined;
-		const finish = (current: StoredDelivery): StoredDelivery => {
+		const finishDelivery = (current: StoredDelivery, recordedAt: number): StoredDelivery => {
 			const { claimId: _cleared, ...rest } = current;
 			const attempts = current.attempts + 1;
 			const retryIn = RETRY_DELAYS_MS[attempts - 1];
@@ -281,40 +299,62 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 				attempts,
 				lastStatus: status,
 				lastError: error,
-				nextAttemptAt: state === "pending" && retryIn !== undefined ? finishedAt + retryIn : undefined,
-				deliveredAt: ok ? finishedAt : undefined,
+				nextAttemptAt: state === "pending" && retryIn !== undefined ? recordedAt + retryIn : undefined,
+				deliveredAt: ok ? recordedAt : undefined,
 				history: [
 					...current.history,
 					{
-						at: finishedAt,
+						at: recordedAt,
 						...(status === undefined ? {} : { status }),
 						...(error === undefined ? {} : { error }),
 					},
 				],
 			};
 		};
-		const updated = await store.deliveries.update(delivery.id, (current) => {
-			if (current.claimId !== delivery.claimId) return undefined;
-			if (!force && current.state !== "pending") return undefined;
-			return finish(current);
-		});
-		if (updated === undefined) return delivery;
-		// Only the bookkeeping is written, onto the webhook as it is now: a change or a secret rotation made while the
-		// request was out stays, and a stale attempt whose fenced write lost never alters these counters.
-		await store.webhooks.update(webhook.id, (current) => {
+		const finishWebhook = (current: StoredWebhook, nextDelivery: StoredDelivery, recordedAt: number): StoredWebhook => {
 			const failures = ok
 				? 0
-				: updated.state === "failed"
+				: nextDelivery.state === "failed"
 					? current.consecutiveFailures + 1
 					: current.consecutiveFailures;
 			return {
 				...current,
-				lastDelivery: { at: finishedAt, ok, ...(status === undefined ? {} : { status }) },
+				lastDelivery: { at: recordedAt, ok, ...(status === undefined ? {} : { status }) },
 				consecutiveFailures: failures,
 				enabled: current.enabled && failures < DISABLE_AFTER_FAILURES,
 			};
+		};
+		if (store.completeDelivery !== undefined) {
+			// Commit the delivery result and webhook bookkeeping atomically so concurrent completions — within one
+			// dispatcher or across separate dispatchers sharing a SQL store — apply in one total order, keep
+			// `lastDelivery.at` monotonic with the failure streak, and preserve concurrent configuration edits.
+			const updated = await store.completeDelivery(delivery.id, webhook.id, (currentDelivery, currentWebhook) => {
+				if (currentDelivery.claimId !== delivery.claimId) return undefined;
+				if (!force && currentDelivery.state !== "pending") return undefined;
+				const recordedAt = Math.max(finishedAt, currentWebhook?.lastDelivery?.at ?? finishedAt);
+				const nextDelivery = finishDelivery(currentDelivery, recordedAt);
+				return {
+					delivery: nextDelivery,
+					...(currentWebhook === undefined ? {} : { webhook: finishWebhook(currentWebhook, nextDelivery, recordedAt) }),
+				};
+			});
+			return updated ?? delivery;
+		}
+		return withWebhookLock(webhook.id, async () => {
+			const currentWebhook = await store.webhooks.get(webhook.id);
+			const recordedAt = Math.max(finishedAt, currentWebhook?.lastDelivery?.at ?? finishedAt);
+			const updated = await store.deliveries.update(delivery.id, (current) => {
+				if (current.claimId !== delivery.claimId) return undefined;
+				if (!force && current.state !== "pending") return undefined;
+				return finishDelivery(current, recordedAt);
+			});
+			if (updated === undefined) return delivery;
+			await store.webhooks.update(webhook.id, (current) => {
+				const at = Math.max(recordedAt, current.lastDelivery?.at ?? recordedAt);
+				return finishWebhook(current, updated, at);
+			});
+			return updated;
 		});
-		return updated;
 	}
 
 	/** When an outbox record is due to have its deliveries queued here: past its grace period, or its claim. */
@@ -363,8 +403,8 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		if (removed < pruneBatchSize) lastPrunedAt = at;
 	}
 
-	/** Claims one due delivery at the current clock with a fresh claim ID, then sends it. */
-	async function dispatchOne(delivery: StoredDelivery, webhook: StoredWebhook | null): Promise<void> {
+	/** Claims one due delivery at the current clock with a fresh claim ID, then sends it using the dispatch-time webhook. */
+	async function dispatchOne(delivery: StoredDelivery, webhook: StoredWebhook | undefined): Promise<void> {
 		try {
 			const claimAt = now();
 			const claimId = randomId("clm");
@@ -392,17 +432,28 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 						.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0))
 						.slice(0, batchSize);
 		if (due.length > 0) {
-			// Resolve each referenced webhook once per drain so concurrency is bounded per endpoint URL (falling back to
-			// webhookId if deleted) and one slow endpoint can never stall deliveries to other accounts.
-			const webhooks = new Map<string, StoredWebhook | null>();
+			// Initial endpoint URLs are only a scheduling hint so distinct endpoints can start together; every attempt
+			// re-reads the webhook right before claiming and sending so disables, URL edits and secret rotations made
+			// mid-drain take effect immediately and per-endpoint caps follow the live URL.
+			const endpointHints = new Map<string, string>();
 			for (const webhookId of new Set(due.map((delivery) => delivery.webhookId))) {
-				webhooks.set(webhookId, (await store.webhooks.get(webhookId)) ?? null);
+				const webhook = await store.webhooks.get(webhookId);
+				endpointHints.set(webhookId, webhook?.url ?? webhookId);
 			}
-			const endpointOf = (webhookId: string) => webhooks.get(webhookId)?.url ?? webhookId;
+			const endpointOf = (webhookId: string) => endpointHints.get(webhookId) ?? webhookId;
 			const remaining = [...due];
 			let inFlightTotal = 0;
 			const inFlightByEndpoint = new Map<string, number>();
 			const active = new Set<Promise<void>>();
+
+			const incEndpoint = (endpoint: string) => {
+				inFlightByEndpoint.set(endpoint, (inFlightByEndpoint.get(endpoint) ?? 0) + 1);
+			};
+			const decEndpoint = (endpoint: string) => {
+				const count = (inFlightByEndpoint.get(endpoint) ?? 1) - 1;
+				if (count <= 0) inFlightByEndpoint.delete(endpoint);
+				else inFlightByEndpoint.set(endpoint, count);
+			};
 
 			const schedule = () => {
 				while (inFlightTotal < maxConcurrency) {
@@ -412,14 +463,33 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 					if (index < 0) break;
 					const [delivery] = remaining.splice(index, 1);
 					if (delivery === undefined) break;
-					const endpoint = endpointOf(delivery.webhookId);
+					let endpoint = endpointOf(delivery.webhookId);
 					inFlightTotal++;
-					inFlightByEndpoint.set(endpoint, (inFlightByEndpoint.get(endpoint) ?? 0) + 1);
-					const task = dispatchOne(delivery, webhooks.get(delivery.webhookId) ?? null).finally(() => {
+					incEndpoint(endpoint);
+					const task = (async () => {
+						let webhook: StoredWebhook | undefined;
+						try {
+							webhook = await store.webhooks.get(delivery.webhookId);
+						} catch {
+							// Left for a later drain.
+							return;
+						}
+						const actualEndpoint = webhook?.url ?? delivery.webhookId;
+						endpointHints.set(delivery.webhookId, actualEndpoint);
+						if (actualEndpoint !== endpoint) {
+							// URL changed mid-drain: enforce per-endpoint concurrency against the URL actually used.
+							if ((inFlightByEndpoint.get(actualEndpoint) ?? 0) >= maxPerEndpoint) {
+								remaining.unshift(delivery);
+								return;
+							}
+							decEndpoint(endpoint);
+							endpoint = actualEndpoint;
+							incEndpoint(endpoint);
+						}
+						await dispatchOne(delivery, webhook);
+					})().finally(() => {
 						inFlightTotal--;
-						const count = (inFlightByEndpoint.get(endpoint) ?? 1) - 1;
-						if (count <= 0) inFlightByEndpoint.delete(endpoint);
-						else inFlightByEndpoint.set(endpoint, count);
+						decEndpoint(endpoint);
 						active.delete(task);
 						schedule();
 					});
