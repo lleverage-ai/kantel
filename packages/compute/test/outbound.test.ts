@@ -25,6 +25,7 @@ function guard(names: { readonly [host: string]: readonly string[] }, allow = ""
 			if (answer === undefined) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
 			return answer;
 		},
+		async reach() {},
 		async post(_url, address) {
 			dialled.push(address);
 			return 200;
@@ -158,6 +159,54 @@ describe("KANTEL_OUTBOUND_ALLOW", () => {
 		}
 		expect(parseOutboundAllow(undefined)).toEqual([]);
 		expect(parseOutboundAllow(" , ")).toEqual([]);
+	});
+});
+
+describe("a name with several addresses", () => {
+	/** A dialer whose tries to connect end as `reached` says, and whose POSTs end as `posted` does. */
+	const several = (reached: { readonly [address: string]: "opens" | "stalls" | "refuses" }, posted?: () => never) => {
+		const tried: string[] = [];
+		const sent: string[] = [];
+		const outbound = createOutbound({
+			dialer: {
+				resolve: async () => ["10.0.0.1", ...Object.keys(reached)],
+				async reach(_url, address, signal) {
+					tried.push(address);
+					if (reached[address] === "refuses") throw Object.assign(new Error("no"), { code: "ECONNREFUSED" });
+					if (reached[address] === "stalls") {
+						await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+					}
+				},
+				async post(_url, address) {
+					sent.push(address);
+					return posted?.() ?? 200;
+				},
+			},
+		});
+		return { tried, sent, post: () => outbound.post("https://hooks.example/", "The endpoint", REQUEST) };
+	};
+
+	it("sends to one that connects when another stalls or refuses, never to one that isn't permitted", async () => {
+		const stalled = several({ "1.1.1.1": "stalls", "1.0.0.1": "stalls", "2606:4700::1": "opens" });
+		expect((await stalled.post()).status).toBe(200);
+		expect(stalled.sent).toEqual(["2606:4700::1"]);
+		expect(stalled.tried).toEqual(["1.1.1.1", "2606:4700::1"]);
+		const refused = several({ "1.1.1.1": "refuses", "1.0.0.1": "opens" });
+		expect((await refused.post()).status).toBe(200);
+		expect(refused.sent).toEqual(["1.0.0.1"]);
+	});
+
+	it("sends nothing when none connects, within the time allowed, and never sends a failed POST again", async () => {
+		const stalled = several({ "1.1.1.1": "stalls", "1.0.0.1": "stalls" });
+		expect(await stalled.post()).toEqual({ ok: false, error: "The endpoint didn't answer within 1 seconds" });
+		expect(stalled.sent).toEqual([]);
+		const refused = several({ "1.1.1.1": "refuses", "1.0.0.1": "refuses" });
+		expect((await refused.post()).error).toBe("The endpoint refused the connection");
+		const failing = several({ "1.1.1.1": "opens", "1.0.0.1": "opens" }, () => {
+			throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+		});
+		expect((await failing.post()).ok).toBe(false);
+		expect(failing.sent).toEqual(["1.1.1.1"]);
 	});
 });
 

@@ -200,6 +200,12 @@ const groupBy = <T extends { readonly accountId: string }>(items: readonly T[]):
 	return groups;
 };
 
+function withoutTrailingSlashes(url: string): string {
+	let end = url.length;
+	while (end > 0 && url[end - 1] === "/") end -= 1;
+	return url.slice(0, end);
+}
+
 /** The exporter of every account's telemetry to its OTLP endpoint. */
 export function createTelemetryExporter(options: TelemetryExporterOptions): TelemetryExporter {
 	const { store } = options;
@@ -212,7 +218,7 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 
 	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
 		const { ok, status, error } = await outbound.post(
-			`${target.endpoint.replace(/\/+$/, "")}${path}`,
+			`${withoutTrailingSlashes(target.endpoint)}${path}`,
 			"The collector",
 			{
 				headers: { ...target.headers, "content-type": "application/json" },

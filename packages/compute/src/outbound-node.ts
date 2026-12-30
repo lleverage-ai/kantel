@@ -9,7 +9,8 @@
 import { lookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { createOutbound, type Outbound, type OutboundAllow, type OutboundDialer } from "./outbound.ts";
+import { connect } from "node:net";
+import { createOutbound, type Outbound, type OutboundAllow, type OutboundDialer, portOf } from "./outbound.ts";
 
 /** The most of an answer's status line and headers taken; its body is never read. */
 const MAX_ANSWER_HEADER_BYTES = 16 * 1024;
@@ -19,13 +20,31 @@ export const nodeDialer: OutboundDialer = {
 		return (await lookup(host, { all: true })).map((each) => each.address);
 	},
 
+	reach(url, address, signal) {
+		return new Promise<void>((resolve, reject) => {
+			const socket = connect({ host: address, port: portOf(url) });
+			const stop = () => socket.destroy(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+			socket.once("connect", () => {
+				resolve();
+				socket.destroy();
+			});
+			socket.on("error", reject);
+			socket.once("close", () => {
+				signal.removeEventListener("abort", stop);
+				reject(Object.assign(new Error("Closed"), { code: "ECONNRESET" }));
+			});
+			if (signal.aborted) stop();
+			else signal.addEventListener("abort", stop, { once: true });
+		});
+	},
+
 	post(url, address, headers, body, signal) {
 		return new Promise<number>((resolve, reject) => {
 			const secure = url.protocol === "https:";
 			const name = url.hostname.replace(/\.$/, "");
 			const request = (secure ? httpsRequest : httpRequest)({
 				host: address,
-				port: url.port === "" ? (secure ? 443 : 80) : Number(url.port),
+				port: portOf(url),
 				method: "POST",
 				path: `${url.pathname}${url.search}`,
 				// No pool: a kept connection would be found by its options, not by the check made for this request.

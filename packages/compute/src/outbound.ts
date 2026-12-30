@@ -25,6 +25,10 @@ export const OUTBOUND_ALLOW_SETTING = "KANTEL_OUTBOUND_ALLOW";
 /** How long saving a URL waits for its name to resolve before it is taken unresolved: each send checks it again. */
 const CHECK_RESOLVE_MS = 3_000;
 
+/** How long a try to connect has before the next address is tried beside it, and how many of a name's are tried. */
+const STAGGER_MS = 250;
+const MAX_TRIED = 6;
+
 /** An IP address's bytes: 4 of them, or 16. */
 type Address = readonly number[];
 interface Range {
@@ -44,7 +48,7 @@ export function parseAddress(text: string): Address | undefined {
 		const bytes = four.slice(1).map(Number);
 		return bytes.every((byte) => byte <= 255) ? bytes : undefined;
 	}
-	if (!/^[0-9a-f:.]*:[0-9a-f:.]*$/i.test(text)) return undefined;
+	if (!text.includes(":") || !/^[0-9a-f:.]+$/i.test(text)) return undefined;
 	let canonical: string;
 	try {
 		// The URL parser reads every spelling of an IPv6 address, and writes one.
@@ -201,6 +205,8 @@ export interface OutboundResult {
 export interface OutboundDialer {
 	/** Every address a name has now. */
 	resolve(host: string): Promise<readonly string[]>;
+	/** Resolves once a connection to `address` opens, and closes it: which of a name's addresses to use. */
+	reach(url: URL, address: string, signal: AbortSignal): Promise<void>;
 	/** Posts to `url` over a connection to `address`, following nothing, and answers its status. */
 	post(url: URL, address: string, headers: Headers, body: string, signal: AbortSignal): Promise<number>;
 }
@@ -241,20 +247,15 @@ const FRAMING = [
 	"upgrade",
 ];
 
-/** A connection that failed before anything was sent on it, so another address may be tried. */
-const NOT_CONNECTED: ReadonlySet<string> = new Set([
-	"ECONNREFUSED",
-	"EHOSTUNREACH",
-	"ENETUNREACH",
-	"EADDRNOTAVAIL",
-	"EAFNOSUPPORT",
-]);
-
 const codeOf = (error: unknown): string => {
 	const { code, cause } = (error ?? {}) as { readonly code?: unknown; readonly cause?: unknown };
 	if (typeof code === "string") return code;
 	return cause === undefined || cause === error ? "" : codeOf(cause);
 };
+
+/** The port a URL is sent to. */
+export const portOf = (url: URL): number =>
+	url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port);
 
 /** A failure to send, in words of ours: what its maker can act on, and nothing the target or the network said. */
 function failure(error: unknown, who: string, signal: AbortSignal, timeoutMs: number): string {
@@ -283,7 +284,6 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 	const notHttps = `must be HTTPS${unless}`;
 	const notPublic = `must be at a public address${unless}`;
 
-	const portOf = (url: URL): number => (url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port));
 	/** The URL's host: an address without its brackets, or a name without a trailing dot. */
 	const hostOf = (url: URL): string => url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 	const named = (host: string, port: number): boolean =>
@@ -337,8 +337,7 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 		if (parseAddress(host) !== undefined) return [host];
 		const addresses = await until(signal, using.resolve(host));
 		if (addresses.length === 0) throw Object.assign(new Error("No address"), { code: "ENOTFOUND" });
-		// IPv4 first: a gateway without IPv6 then finds out at once, not after a connection hangs.
-		return [...addresses].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")));
+		return addresses;
 	}
 
 	async function refusal(text: string): Promise<string | undefined> {
@@ -385,14 +384,9 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 					const addresses = await addressesOf(url, dialer, signal);
 					const permitted = addresses.filter((address) => permits(url, address));
 					if (permitted.length === 0) return refuse(whyNot(url, addresses));
-					for (const [index, address] of permitted.entries()) {
-						try {
-							status = await dialer.post(url, address, headers, request.body, signal);
-							break;
-						} catch (error) {
-							if (index === permitted.length - 1 || !NOT_CONNECTED.has(codeOf(error))) throw error;
-						}
-					}
+					// One address gets the POST, chosen before anything is sent, so none is ever sent twice.
+					const address = await firstReached(dialer, url, permitted, signal);
+					status = await dialer.post(url, address, headers, request.body, signal);
 				}
 				if (status !== undefined && status >= 200 && status <= 299) return { ok: true, status };
 				const moved = status !== undefined && status >= 300 && status <= 399 && status !== 304;
@@ -406,6 +400,65 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 			}
 		},
 	};
+}
+
+/**
+ * The first of a host's permitted addresses that takes a connection, each tried `STAGGER_MS` after the one before or as
+ * soon as that one fails, IPv4 and IPv6 in turn: one that never answers doesn't use up the time the others have. A host
+ * with one address isn't tried first, so it costs no connection more.
+ */
+async function firstReached(
+	dialer: OutboundDialer,
+	url: URL,
+	permitted: readonly string[],
+	signal: AbortSignal,
+): Promise<string> {
+	const [only] = permitted;
+	if (only !== undefined && permitted.length === 1) return only;
+	const four = permitted.filter((address) => !address.includes(":"));
+	const six = permitted.filter((address) => address.includes(":"));
+	const order = Array.from({ length: Math.max(four.length, six.length) }, (_, index) => [four[index], six[index]])
+		.flat()
+		.filter((address): address is string => address !== undefined)
+		.slice(0, MAX_TRIED);
+	// Ends the tries still open once one has won.
+	const settled = new AbortController();
+	try {
+		let previous: Promise<unknown> = Promise.resolve();
+		const tries = order.map((address, index) => {
+			const turn = index === 0 ? previous : Promise.race([previous, delay(index * STAGGER_MS, settled.signal)]);
+			const attempt = turn.then(() => {
+				settled.signal.throwIfAborted();
+				return dialer.reach(url, address, AbortSignal.any([signal, settled.signal]));
+			});
+			// The next one's turn comes when this fails; when it succeeds, there is no next.
+			previous = attempt.then(
+				() => new Promise<never>(() => undefined),
+				() => undefined,
+			);
+			return attempt.then(() => address);
+		});
+		return await Promise.any(tries);
+	} catch (error) {
+		throw error instanceof AggregateError ? error.errors[0] : error;
+	} finally {
+		settled.abort();
+	}
+}
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, ms);
+		signal.addEventListener(
+			"abort",
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			{ once: true },
+		);
+	});
 }
 
 /** `promise`, or a rejection once `signal` aborts: a name lookup can't be cancelled. */
