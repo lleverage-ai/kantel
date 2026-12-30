@@ -47,6 +47,7 @@ import {
 	type StoredTemplate,
 	type StoredTemplateVersion,
 	type StoredUsageClaim,
+	type StoredWebhook,
 	SWEEP_SANDBOX_STATES,
 	type SweepSandboxSummary,
 	stickyDiskNameId,
@@ -209,6 +210,10 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (kind, json_extract(data, '$.webhookId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'deliveries'",
+					// Pending webhook deliveries ordered by due time (so a drain skips retries due hours later), and finished
+					// deliveries ordered by creation time (so pruning expired history touches only rows past retention).
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (kind, COALESCE(json_extract(data, '$.nextAttemptAt'), 0), seq) WHERE kind = 'deliveries' AND json_extract(data, '$.state') = 'pending'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_finished_created ON compute_api_records (kind, json_extract(data, '$.createdAt')) WHERE kind = 'deliveries' AND json_extract(data, '$.state') IN ('delivered', 'failed')",
 				]),
 	];
 }
@@ -428,6 +433,7 @@ function upsertSql(dialect: SqlDriver["dialect"]): string {
 const EVENTS = "events";
 const EVENT_OUTBOX = "eventOutbox";
 const WEBHOOKS = "webhooks";
+const DELIVERIES = "deliveries";
 
 /** `text` as a `LIKE` pattern that matches it literally, with `!` as the escape character. */
 const likeLiteral = (text: string) => text.replace(/[!%_]/g, (char) => `!${char}`);
@@ -1174,6 +1180,36 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'idempotency' AND id GLOB ?
 			LIMIT ?
 		) RETURNING id`;
+	const listDueDeliveriesSql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND (data::jsonb ->> 'state') = 'pending'
+				AND COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) <= ?
+			ORDER BY COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
+			LIMIT ?`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND json_extract(data, '$.state') = 'pending'
+				AND COALESCE(json_extract(data, '$.nextAttemptAt'), 0) <= ?
+			ORDER BY COALESCE(json_extract(data, '$.nextAttemptAt'), 0) ASC, seq ASC
+			LIMIT ?`;
+	const pruneFinishedDeliveriesSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries'
+					AND (data::jsonb ->> 'state') IN ('delivered', 'failed')
+					AND (data::jsonb ->> 'createdAt')::double precision < ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries'
+					AND json_extract(data, '$.state') IN ('delivered', 'failed')
+					AND json_extract(data, '$.createdAt') < ?
+				LIMIT ?
+			) RETURNING id`;
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -1724,6 +1760,161 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 				if (last !== undefined) return { lastOwnerOf: String(last.account) };
 			}
 			throw new Error(`The deletion ${deletion.id} couldn't be recorded; gave up after ${UPDATE_ATTEMPTS} tries`);
+		},
+		async listDueDeliveries(at, limit) {
+			const take = Math.max(1, limit);
+			try {
+				const rows = await driver.query(listDueDeliveriesSql, [at, take]);
+				return rows.map((row) => parse<StoredDelivery>(row));
+			} catch (error) {
+				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning pending deliveries in JS.
+				if (!postgres) throw error;
+				return (await deliveries.list({ state: "pending" }))
+					.filter((delivery) => (delivery.nextAttemptAt ?? 0) <= at)
+					.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0))
+					.slice(0, take);
+			}
+		},
+		async pruneFinishedDeliveries(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const expired = (await deliveries.list(undefined, { state: ["delivered", "failed"] }))
+					.filter((delivery) => delivery.createdAt < before)
+					.slice(0, batch);
+				let removed = 0;
+				for (const delivery of expired) {
+					if (await deliveries.delete(delivery.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async completeDelivery(deliveryId, webhookId, apply) {
+			const completePg = `WITH locked AS (
+				SELECT kind, id, version, data
+				FROM compute_api_records
+				WHERE (kind = 'deliveries' AND id = ?) OR (kind = 'webhooks' AND id = ?)
+				ORDER BY kind, id
+				FOR UPDATE
+			),
+			ready AS (
+				SELECT 1
+				WHERE EXISTS (SELECT 1 FROM locked WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?)
+					AND EXISTS (SELECT 1 FROM locked WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?)
+			),
+			updated_delivery AS (
+				UPDATE compute_api_records
+				SET data = ?, version = version + 1
+				WHERE kind = 'deliveries' AND id = ? AND EXISTS (SELECT 1 FROM ready)
+				RETURNING id
+			),
+			updated_webhook AS (
+				UPDATE compute_api_records
+				SET data = ?, version = version + 1
+				WHERE kind = 'webhooks' AND id = ? AND EXISTS (SELECT 1 FROM ready)
+				RETURNING id
+			)
+			SELECT d.id FROM updated_delivery d WHERE EXISTS (SELECT 1 FROM updated_webhook)`;
+			const completeSqliteDelivery = `UPDATE compute_api_records
+				SET data = ?, version = version + 1
+				WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?
+					AND EXISTS (
+						SELECT 1 FROM compute_api_records
+						WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?
+					)`;
+			const completeSqliteWebhook = `UPDATE compute_api_records
+				SET data = ?, version = version + 1
+				WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?
+					AND EXISTS (
+						SELECT 1 FROM compute_api_records
+						WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?
+					)`;
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [[deliveryRow], [webhookRow]] = await Promise.all([
+					driver.query(SELECT_VERSIONED, [DELIVERIES, deliveryId]),
+					driver.query(SELECT_VERSIONED, [WEBHOOKS, webhookId]),
+				]);
+				if (deliveryRow === undefined) return undefined;
+				const currentDelivery = parse<StoredDelivery>(deliveryRow);
+				const currentWebhook = webhookRow === undefined ? undefined : parse<StoredWebhook>(webhookRow);
+				const next = apply(currentDelivery, currentWebhook);
+				if (next === undefined) return undefined;
+				const deliveryVersion = sqlNumber(deliveryRow.version);
+				const deliveryData = String(deliveryRow.data);
+				const nextDeliveryData = JSON.stringify(next.delivery);
+				if (webhookRow === undefined || next.webhook === undefined) {
+					const written = await driver.query(UPDATE_VERSIONED, [
+						nextDeliveryData,
+						DELIVERIES,
+						deliveryId,
+						deliveryVersion,
+						deliveryData,
+					]);
+					if (written.length > 0) return JSON.parse(nextDeliveryData) as StoredDelivery;
+					continue;
+				}
+				const webhookVersion = sqlNumber(webhookRow.version);
+				const webhookData = String(webhookRow.data);
+				const nextWebhookData = JSON.stringify(next.webhook);
+				if (postgres) {
+					const written = await driver.query(completePg, [
+						deliveryId,
+						webhookId,
+						deliveryId,
+						deliveryVersion,
+						deliveryData,
+						webhookId,
+						webhookVersion,
+						webhookData,
+						nextDeliveryData,
+						deliveryId,
+						nextWebhookData,
+						webhookId,
+					]);
+					if (written.length > 0) return JSON.parse(nextDeliveryData) as StoredDelivery;
+					continue;
+				}
+				await driver.batch([
+					{
+						sql: completeSqliteDelivery,
+						params: [
+							nextDeliveryData,
+							deliveryId,
+							deliveryVersion,
+							deliveryData,
+							webhookId,
+							webhookVersion,
+							webhookData,
+						],
+					},
+					{
+						sql: completeSqliteWebhook,
+						params: [
+							nextWebhookData,
+							webhookId,
+							webhookVersion,
+							webhookData,
+							deliveryId,
+							deliveryVersion + 1,
+							nextDeliveryData,
+						],
+					},
+				]);
+				const [after] = await driver.query(SELECT_VERSIONED, [DELIVERIES, deliveryId]);
+				if (
+					after !== undefined &&
+					sqlNumber(after.version) === deliveryVersion + 1 &&
+					String(after.data) === nextDeliveryData
+				) {
+					return JSON.parse(nextDeliveryData) as StoredDelivery;
+				}
+			}
+			throw new Error(
+				`The delivery ${deliveryId} or webhook ${webhookId} kept changing while completing; gave up after ${UPDATE_ATTEMPTS} tries`,
+			);
 		},
 	};
 }

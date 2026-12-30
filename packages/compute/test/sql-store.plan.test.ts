@@ -867,6 +867,71 @@ describe("hot compute store reads on SQLite (node:sqlite)", () => {
 		const idemPlan = await planOf(idemQuery!.sql, idemQuery!.params);
 		expect(idemPlan.join(" ")).toContain("USING COVERING INDEX sqlite_autoindex_compute_api_records_1");
 	});
+
+	it("reads due webhook deliveries and prunes old finished deliveries through their partial indexes", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		let lastDue: { sql: string; params: readonly SqlValue[] } | undefined;
+		let lastPrune: { sql: string; params: readonly SqlValue[] } | undefined;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("nextAttemptAt")) lastDue = { sql, params };
+				if (sql.startsWith("DELETE FROM compute_api_records") && sql.includes("deliveries")) {
+					lastPrune = { sql, params };
+				}
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+		const store = createSqlComputeStore(driver);
+		const make = (
+			id: string,
+			state: "pending" | "delivered" | "failed",
+			createdAt: number,
+			nextAttemptAt?: number,
+		) => ({
+			id,
+			webhookId: "whk_1",
+			accountId: "acc_a",
+			eventId: `evt_${id}`,
+			eventType: "sandbox.running" as const,
+			state,
+			attempts: 0,
+			createdAt,
+			...(nextAttemptAt === undefined ? {} : { nextAttemptAt }),
+			body: "{}",
+			history: [],
+		});
+		await store.deliveries.put(make("dlv_later", "pending", 1_000, 5_000));
+		await store.deliveries.put(make("dlv_due_2", "pending", 1_000, 2_000));
+		await store.deliveries.put(make("dlv_due_1", "pending", 1_000, 1_500));
+		await store.deliveries.put(make("dlv_old_ok", "delivered", 100));
+		await store.deliveries.put(make("dlv_old_fail", "failed", 200));
+		await store.deliveries.put(make("dlv_fresh_ok", "delivered", 900));
+
+		const due = await store.listDueDeliveries?.(2_000, 10);
+		expect(due?.map((d) => d.id)).toEqual(["dlv_due_1", "dlv_due_2"]);
+		const duePlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastDue?.sql}`, lastDue?.params)).map((row) =>
+			String(row.detail),
+		);
+		expect(duePlan[0]).toContain("USING INDEX compute_api_records_deliveries_pending_due");
+		expect(duePlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		const removed = await store.pruneFinishedDeliveries?.(500, 10);
+		expect(removed).toBe(2);
+		expect((await store.deliveries.list()).map((d) => d.id).sort()).toEqual([
+			"dlv_due_1",
+			"dlv_due_2",
+			"dlv_fresh_ok",
+			"dlv_later",
+		]);
+		const prunePlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastPrune?.sql}`, lastPrune?.params)).map(
+			(row) => String(row.detail),
+		);
+		expect(prunePlan.join(" ")).toContain("compute_api_records_deliveries_finished_created");
+	});
 });
 
 describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDatabase.testTimeoutMs }, () => {

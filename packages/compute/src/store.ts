@@ -761,6 +761,11 @@ export type StoredDelivery = computeSchema.WebhookDelivery & {
 	/** The JSON body, sent the same on every attempt. */
 	readonly body: string;
 	readonly history: readonly DeliveryAttempt[];
+	/**
+	 * The claim currently sending this delivery, cleared when its attempt finishes: a slow attempt whose claim lapsed
+	 * checks this before writing so it never overwrites a newer claim or completion.
+	 */
+	readonly claimId?: string;
 };
 
 /** An account's telemetry export; its ID is the account's. */
@@ -1535,6 +1540,29 @@ export interface ComputeStore {
 	 * the deployment's idempotency records into memory; answers how many rows were removed.
 	 */
 	deleteIdempotencyByPrefix?(prefix: string, limit: number): Promise<number>;
+	/**
+	 * Up to `limit` pending webhook deliveries due by `at` (`nextAttemptAt <= at`, or absent), oldest due first,
+	 * without loading pending deliveries due later into memory.
+	 */
+	listDueDeliveries?(at: number, limit: number): Promise<StoredDelivery[]>;
+	/**
+	 * Deletes up to `limit` finished (`delivered` or `failed`) webhook deliveries with `createdAt < before` directly in
+	 * the database without loading them into memory; answers how many rows were removed.
+	 */
+	pruneFinishedDeliveries?(before: number, limit: number): Promise<number>;
+	/**
+	 * Atomically commits a delivery's completion together with its webhook's bookkeeping (`lastDelivery`,
+	 * `consecutiveFailures`, `enabled`), retrying if either record changed meanwhile. Returns the updated delivery, or
+	 * `undefined` without writing either record when `apply` declines (for example, a stale `claimId`).
+	 */
+	completeDelivery?(
+		deliveryId: string,
+		webhookId: string,
+		apply: (
+			delivery: StoredDelivery,
+			webhook: StoredWebhook | undefined,
+		) => { readonly delivery: StoredDelivery; readonly webhook?: StoredWebhook } | undefined,
+	): Promise<StoredDelivery | undefined>;
 }
 
 /**
@@ -2033,6 +2061,7 @@ export function createMemoryStore(): ComputeStore {
 	const events = memoryTable<StoredEvent>();
 	const eventOutbox = memoryTable<StoredEventOutbox>();
 	const webhooks = memoryTable<StoredWebhook>();
+	const deliveries = memoryTable<StoredDelivery>();
 	// Read and written with no await between, so nothing else runs in the middle.
 	const active = (userId: string) => {
 		const user = users.records.get(userId);
@@ -2061,7 +2090,7 @@ export function createMemoryStore(): ComputeStore {
 		apiKeys: memoryCollection(),
 		personalTokens: memoryCollection(),
 		webhooks: webhooks.collection,
-		deliveries: memoryCollection(),
+		deliveries: deliveries.collection,
 		telemetry: memoryCollection(),
 		proxies: memoryCollection(),
 		hosts: memoryCollection(),
@@ -2099,6 +2128,21 @@ export function createMemoryStore(): ComputeStore {
 		diskHolders: diskHolders.collection,
 		diskReports: diskReports.collection,
 		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
+		async completeDelivery(deliveryId, webhookId, apply) {
+			const currentDelivery = deliveries.records.get(deliveryId);
+			if (currentDelivery === undefined) return undefined;
+			const currentWebhook = webhooks.records.get(webhookId);
+			const next = apply(
+				structuredClone(currentDelivery),
+				currentWebhook === undefined ? undefined : structuredClone(currentWebhook),
+			);
+			if (next === undefined) return undefined;
+			deliveries.records.set(deliveryId, structuredClone(next.delivery));
+			if (currentWebhook !== undefined && next.webhook !== undefined) {
+				webhooks.records.set(webhookId, structuredClone(next.webhook));
+			}
+			return structuredClone(next.delivery);
+		},
 	};
 }
 
@@ -2213,6 +2257,19 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		bucketSources: fenced(store.bucketSources, byAccount),
 		webhooks: fenced(store.webhooks, byAccount),
 		deliveries: fenced(store.deliveries, byAccount),
+		...(store.completeDelivery === undefined
+			? {}
+			: {
+					completeDelivery: async (deliveryId, webhookId, apply) => {
+						const updated = await store.completeDelivery?.(deliveryId, webhookId, apply);
+						if (updated !== undefined && !(await open(updated.accountId))) {
+							await store.deliveries.delete(updated.id).catch(() => false);
+							await store.webhooks.delete(webhookId).catch(() => false);
+							throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
+						}
+						return updated;
+					},
+				}),
 		joinTokens: fenced(store.joinTokens, byAccount),
 		pools: fenced(store.pools, (pool) => (pool.owner === OPERATOR_POOLS ? undefined : pool.owner)),
 		// Written on every sandbox's change, so checked behind the write: one read more, no round trip more for the caller.
