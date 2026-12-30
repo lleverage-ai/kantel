@@ -36,9 +36,13 @@ import {
 	type StoredCommand,
 	type StoredDeletion,
 	type StoredDelivery,
+	type StoredDeviceLogin,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
+	type StoredEvent,
+	type StoredEventOutbox,
+	type StoredFileUrl,
 	type StoredMember,
 	type StoredSandbox,
 	type StoredSnapshot,
@@ -214,6 +218,18 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					// deliveries ordered by creation time (so pruning expired history touches only rows past retention).
 					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (kind, COALESCE(json_extract(data, '$.nextAttemptAt'), 0), seq) WHERE kind = 'deliveries' AND json_extract(data, '$.state') = 'pending'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_finished_created ON compute_api_records (kind, json_extract(data, '$.createdAt')) WHERE kind = 'deliveries' AND json_extract(data, '$.state') IN ('delivered', 'failed')",
+					// Running/killed commands of one sandbox without scanning exited commands' outputs, saved/automatic
+					// snapshots of one sandbox, webhook/account history deletion, and expired file URL / device login sweeps.
+					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.state'), seq) WHERE kind = 'commands'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_kind_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'deliveries'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_event_outbox_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'eventOutbox'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'egress'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_file_urls_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'fileUrls'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_pending_expires ON compute_api_records (kind, json_extract(data, '$.state'), json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.state') = 'pending'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_user_code ON compute_api_records (kind, json_extract(data, '$.userCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.userCode') IS NOT NULL",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_personal_user_code ON compute_api_records (kind, json_extract(data, '$.personalUserCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.personalUserCode') IS NOT NULL",
 				]),
 	];
 }
@@ -1180,36 +1196,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'idempotency' AND id GLOB ?
 			LIMIT ?
 		) RETURNING id`;
-	const listDueDeliveriesSql = postgres
-		? `SELECT data FROM compute_api_records
-			WHERE kind = 'deliveries'
-				AND (data::jsonb ->> 'state') = 'pending'
-				AND COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) <= ?
-			ORDER BY COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
-			LIMIT ?`
-		: `SELECT data FROM compute_api_records
-			WHERE kind = 'deliveries'
-				AND json_extract(data, '$.state') = 'pending'
-				AND COALESCE(json_extract(data, '$.nextAttemptAt'), 0) <= ?
-			ORDER BY COALESCE(json_extract(data, '$.nextAttemptAt'), 0) ASC, seq ASC
-			LIMIT ?`;
-	const pruneFinishedDeliveriesSql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'deliveries' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries'
-					AND (data::jsonb ->> 'state') IN ('delivered', 'failed')
-					AND (data::jsonb ->> 'createdAt')::double precision < ?
-				LIMIT ?
-			) RETURNING id`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'deliveries' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries'
-					AND json_extract(data, '$.state') IN ('delivered', 'failed')
-					AND json_extract(data, '$.createdAt') < ?
-				LIMIT ?
-			) RETURNING id`;
 	const snapshotUsesSql = postgres
 		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
 				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
@@ -1275,6 +1261,121 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					AND json_extract(data, '$.updatedAt') < ?
 				LIMIT ?
 			) RETURNING id`;
+	const listDueDeliveriesSql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND (data::jsonb ->> 'state') = 'pending'
+				AND COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) <= ?
+			ORDER BY COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
+			LIMIT ?`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'deliveries'
+				AND json_extract(data, '$.state') = 'pending'
+				AND COALESCE(json_extract(data, '$.nextAttemptAt'), 0) <= ?
+			ORDER BY COALESCE(json_extract(data, '$.nextAttemptAt'), 0) ASC, seq ASC
+			LIMIT ?`;
+	const pruneFinishedDeliveriesSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries'
+					AND (data::jsonb ->> 'state') IN ('delivered', 'failed')
+					AND (data::jsonb ->> 'createdAt')::double precision < ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries'
+					AND json_extract(data, '$.state') IN ('delivered', 'failed')
+					AND json_extract(data, '$.createdAt') < ?
+				LIMIT ?
+			) RETURNING id`;
+	const events = sqlCollection<StoredEvent>(driver, EVENTS);
+	const eventOutbox = sqlCollection<StoredEventOutbox>(driver, EVENT_OUTBOX);
+	const fileUrls = sqlCollection<StoredFileUrl>(driver, "fileUrls");
+	const deviceLogins = sqlCollection<StoredDeviceLogin>(driver, "deviceLogins");
+	const deleteCommandsForSandboxSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'commands' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'commands' AND (data::jsonb ->> 'sandboxId') = ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'commands' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
+				LIMIT ?
+			) RETURNING id`;
+	const deleteDeliveriesForWebhookSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries' AND (data::jsonb ->> 'webhookId') = ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deliveries' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deliveries' AND json_extract(data, '$.webhookId') = ?
+				LIMIT ?
+			) RETURNING id`;
+	const deleteAccountHistorySqlFor = (kind: "deliveries" | "events" | "eventOutbox" | "egress") =>
+		postgres
+			? `DELETE FROM compute_api_records
+				WHERE kind = '${kind}' AND id IN (
+					SELECT id FROM compute_api_records
+					WHERE kind = '${kind}' AND (data::jsonb ->> 'accountId') = ?
+					LIMIT ?
+				) RETURNING id`
+			: `DELETE FROM compute_api_records
+				WHERE kind = '${kind}' AND id IN (
+					SELECT id FROM compute_api_records
+					WHERE kind = '${kind}' AND json_extract(data, '$.accountId') = ?
+					LIMIT ?
+				) RETURNING id`;
+	const deleteAccountHistorySql = {
+		deliveries: deleteAccountHistorySqlFor("deliveries"),
+		events: deleteAccountHistorySqlFor("events"),
+		eventOutbox: deleteAccountHistorySqlFor("eventOutbox"),
+		egress: deleteAccountHistorySqlFor("egress"),
+	} as const;
+	const pruneExpiredFileUrlsSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'fileUrls' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'fileUrls' AND (data::jsonb ->> 'expiresAt')::double precision <= ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'fileUrls' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'fileUrls' AND json_extract(data, '$.expiresAt') <= ?
+				LIMIT ?
+			) RETURNING id`;
+	const pruneExpiredDeviceLoginsSql = postgres
+		? `DELETE FROM compute_api_records
+			WHERE kind = 'deviceLogins' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deviceLogins' AND (data::jsonb ->> 'expiresAt')::double precision <= ?
+				LIMIT ?
+			) RETURNING id`
+		: `DELETE FROM compute_api_records
+			WHERE kind = 'deviceLogins' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = 'deviceLogins' AND json_extract(data, '$.expiresAt') <= ?
+				LIMIT ?
+			) RETURNING id`;
+	const countPendingDeviceLoginsSql = postgres
+		? `SELECT COUNT(*) AS count FROM compute_api_records
+			WHERE kind = 'deviceLogins'
+				AND (data::jsonb ->> 'state') = 'pending'
+				AND (data::jsonb ->> 'expiresAt')::double precision > ?`
+		: `SELECT COUNT(*) AS count FROM compute_api_records
+			WHERE kind = 'deviceLogins'
+				AND json_extract(data, '$.state') = 'pending'
+				AND json_extract(data, '$.expiresAt') > ?`;
 	return {
 		persistent: true,
 		users: sqlCollection(driver, "users"),
@@ -1293,17 +1394,17 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		hosts: sqlCollection(driver, "hosts"),
 		joinTokens: sqlCollection(driver, "joinTokens"),
 		pools: sqlCollection(driver, "pools"),
-		events: sqlCollection(driver, EVENTS),
-		eventOutbox: sqlCollection(driver, EVENT_OUTBOX),
+		events,
+		eventOutbox,
 		eventWrites: sqlEventWrites(driver),
 		idempotency: sqlCollection(driver, "idempotency"),
-		deviceLogins: sqlCollection(driver, "deviceLogins"),
+		deviceLogins,
 		environments: sqlCollection(driver, "environments"),
 		egress,
 		egressWrites: sqlEgressWrites(driver, egress, sandboxes),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
-		fileUrls: sqlCollection(driver, "fileUrls"),
+		fileUrls,
 		settings: sqlCollection(driver, "settings"),
 		usageClaims,
 		async listSandboxesForSweep() {
@@ -1621,146 +1722,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			const rows = await driver.query(deleteIdempotencyGlobSql, [`${globLiteral(prefix)}*`, batch]);
 			return rows.length;
 		},
-	};
-}
-
-/**
- * `OwnerWrites` in SQL: each write is one statement that carries its own check of who else owns the organisation, and
- * answers a row only when it was made, so one that was is never made again. SQLite (D1 too) has one writer at a time,
- * so that is enough. On Postgres two such statements at once would each still see the owner the other is removing: there
- * each also takes a turn, moving one record's version on from the one read just before. Of two at once the second waits
- * for that record, finds its version gone and writes nothing, and is made again seeing what the first did. One record
- * serves the deployment, as these writes are rare and an account's deletion is about every organisation its person owns.
- */
-function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
-	const postgres = driver.dialect === "postgres";
-	const field = (table: string, name: string) =>
-		postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
-	/** Whether the organisation of `member` (a table or alias) has another owner who isn't deleting their account. */
-	const ownedStill = (member: string) => `EXISTS (
-		SELECT 1 FROM compute_api_records other
-		WHERE other.kind = 'members' AND ${field("other", "accountId")} = ${field(member, "accountId")}
-			AND other.id <> ${member}.id AND ${field("other", "role")} = 'owner'
-			AND NOT EXISTS (
-				SELECT 1 FROM compute_api_records leaving
-				WHERE leaving.kind = 'deletions' AND leaving.id = ${field("other", "userId")}
-			)
-	)`;
-	const theRecord = "kind = 'members' AND id = ? AND version = ? AND data = ?";
-	const mayGo = `(${field("compute_api_records", "role")} <> 'owner' OR ${ownedStill("compute_api_records")})`;
-	const updateAny = `UPDATE compute_api_records SET data = ?, version = version + 1 WHERE ${theRecord}`;
-	const updateGuarded = `${updateAny} AND ${mayGo}`;
-	const removeGuarded = `DELETE FROM compute_api_records WHERE ${theRecord} AND ${mayGo}`;
-	// The personal account is told by its ID, and a closing one by its text: an account's name may hold what Postgres
-	// can't cast to `jsonb` (`list`), and a string field's quotes are escaped, so none can look like the field.
-	const lastOwned = `SELECT ${field("mine", "accountId")} AS account FROM compute_api_records mine
-		WHERE mine.kind = 'members' AND ${field("mine", "userId")} = ? AND ${field("mine", "role")} = 'owner'
-			AND ${field("mine", "accountId")} <> ?
-			AND EXISTS (
-				SELECT 1 FROM compute_api_records account
-				WHERE account.kind = 'accounts' AND account.id = ${field("mine", "accountId")}
-					AND account.data NOT LIKE '%"closedAt":%'
-			)
-			AND NOT ${ownedStill("mine")}`;
-	const seq = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'deletions')";
-	const insertDeletion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT 'deletions', CAST(? AS TEXT), ${seq}, 1, CAST(? AS TEXT)
-		WHERE NOT EXISTS (${lastOwned})`;
-	const turnVersion = async (): Promise<number> => {
-		for (let attempt = 0; attempt < 2; attempt++) {
-			const [row] = await driver.query(SELECT_VERSIONED, [OWNER_TURNS, "all"]);
-			if (row !== undefined) return sqlNumber(row.version);
-			await driver.query(
-				`INSERT INTO compute_api_records (kind, id, seq, version, data)
-					VALUES (?, 'all', nextval('compute_api_records_seq'), 1, '{"id":"all"}') ON CONFLICT (kind, id) DO NOTHING`,
-				[OWNER_TURNS],
-			);
-		}
-		throw new Error("The record owners' writes take turns on couldn't be made");
-	};
-	/** Runs `sql`, a write ending in its `WHERE`, then `end`; whether it was made. On Postgres, only on its turn. */
-	const write = async (sql: string, params: readonly SqlValue[], end = ""): Promise<boolean> => {
-		if (!postgres) return (await driver.query(`${sql} ${end} RETURNING id`, params)).length > 0;
-		// Read first, so the statement below, on that same turn, sees everything written on the turns before.
-		const version = await turnVersion();
-		const rows = await driver.query(
-			`WITH turn AS (
-				UPDATE compute_api_records SET version = version + 1
-				WHERE kind = '${OWNER_TURNS}' AND id = 'all' AND version = ? RETURNING id
-			) ${sql} AND EXISTS (SELECT 1 FROM turn) ${end} RETURNING id`,
-			[version, ...params],
-		);
-		return rows.length > 0;
-	};
-	const readMember = async (id: string) => {
-		const [row] = await driver.query(SELECT_VERSIONED, ["members", id]);
-		return row === undefined
-			? undefined
-			: { member: parse<StoredMember>(row), version: sqlNumber(row.version), data: String(row.data) };
-	};
-	const hasOtherOwner = async (id: string) =>
-		(
-			await driver.query(
-				`SELECT 1 AS yes FROM compute_api_records mine WHERE mine.kind = 'members' AND mine.id = ? AND ${ownedStill("mine")}`,
-				[id],
-			)
-		).length > 0;
-	/** Makes one change to the membership `id`: `attempt` makes it and answers what it wrote, or undefined to refuse. */
-	async function change(
-		id: string,
-		next: (current: StoredMember) => { readonly member: StoredMember; readonly gone: boolean } | undefined,
-	): Promise<MemberWritten> {
-		for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-			const read = await readMember(id);
-			if (read === undefined) return { kept: "missing" };
-			const wanted = next(read.member);
-			if (wanted === undefined) return { kept: "refused" };
-			const data = JSON.stringify(wanted.member);
-			const record = [id, read.version, read.data];
-			// Only a write that may take an owner away needs the check, and a turn.
-			const keepsOwner = !wanted.gone && wanted.member.role === "owner";
-			const made = keepsOwner
-				? (await driver.query(`${updateAny} RETURNING id`, [data, ...record])).length > 0
-				: wanted.gone
-					? await write(removeGuarded, record)
-					: await write(updateGuarded, [data, ...record]);
-			if (made) return { member: wanted.member };
-			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and there
-			// is still no other owner; else it is made again from what is there now.
-			const after = await readMember(id);
-			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
-			if (!keepsOwner && untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) {
-				return { kept: "last_owner" };
-			}
-		}
-		throw new Error(`The membership ${id} kept changing while it was written; gave up after ${UPDATE_ATTEMPTS} tries`);
-	}
-	return {
-		update: (id, to) =>
-			change(id, (current) => {
-				const member = to(current);
-				return member === undefined ? undefined : { member, gone: false };
-			}),
-		remove: (id, should) =>
-			change(id, (current) => (should?.(current) === false ? undefined : { member: current, gone: true })),
-		async recordDeletion(deletion: StoredDeletion) {
-			const asked: SqlValue[] = [deletion.id, deletion.personalAccountId];
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const made = await write(
-					insertDeletion,
-					[deletion.id, JSON.stringify(deletion), ...asked],
-					"ON CONFLICT (kind, id) DO NOTHING",
-				);
-				if (made) return undefined;
-				// Recorded already, or this person is a last owner; else another write came first, and it is made again.
-				if ((await driver.query(SELECT_DATA, ["deletions", deletion.id])).length > 0) return undefined;
-				const [last] = await driver.query(lastOwned, asked);
-				if (last !== undefined) return { lastOwnerOf: String(last.account) };
-			}
-			throw new Error(`The deletion ${deletion.id} couldn't be recorded; gave up after ${UPDATE_ATTEMPTS} tries`);
-		},
 		async listDueDeliveries(at, limit) {
 			const take = Math.max(1, limit);
 			try {
@@ -1915,6 +1876,238 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 			throw new Error(
 				`The delivery ${deliveryId} or webhook ${webhookId} kept changing while completing; gave up after ${UPDATE_ATTEMPTS} tries`,
 			);
+		},
+		async deleteCommandsForSandbox(sandboxId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const slice = (await commands.list({ sandboxId })).slice(0, batch);
+				let removed = 0;
+				for (const command of slice) {
+					if (await commands.delete(command.id)) removed++;
+				}
+				return removed;
+			}
+		},
+		async deleteDeliveriesForWebhook(webhookId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const slice = (await deliveries.list({ webhookId })).slice(0, batch);
+				let removed = 0;
+				for (const delivery of slice) {
+					if (await deliveries.delete(delivery.id)) removed++;
+				}
+				return removed;
+			}
+		},
+		async deleteAccountHistory(kind, accountId, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const collection =
+					kind === "deliveries"
+						? deliveries
+						: kind === "events"
+							? events
+							: kind === "eventOutbox"
+								? eventOutbox
+								: egress;
+				const slice = (await collection.list({ accountId })).slice(0, batch);
+				let removed = 0;
+				for (const record of slice) {
+					if (await collection.delete(record.id)) removed++;
+				}
+				return removed;
+			}
+		},
+		async pruneExpiredFileUrls(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const expired = (await fileUrls.list()).filter((grant) => grant.expiresAt <= before).slice(0, batch);
+				let removed = 0;
+				for (const grant of expired) {
+					if (await fileUrls.delete(grant.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async pruneExpiredDeviceLogins(before, limit) {
+			const batch = Math.max(1, limit);
+			try {
+				const rows = await driver.query(pruneExpiredDeviceLoginsSql, [before, batch]);
+				return rows.length;
+			} catch (error) {
+				if (!postgres) throw error;
+				const expired = (await deviceLogins.list()).filter((login) => login.expiresAt <= before).slice(0, batch);
+				let removed = 0;
+				for (const login of expired) {
+					if (await deviceLogins.delete(login.id).catch(() => false)) removed++;
+				}
+				return removed;
+			}
+		},
+		async countPendingDeviceLogins(at) {
+			try {
+				const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
+				return row === undefined ? 0 : sqlNumber(row.count);
+			} catch (error) {
+				if (!postgres) throw error;
+				return (await deviceLogins.list({ state: "pending" })).filter((login) => login.expiresAt > at).length;
+			}
+		},
+	};
+}
+
+/**
+ * `OwnerWrites` in SQL: each write is one statement that carries its own check of who else owns the organisation, and
+ * answers a row only when it was made, so one that was is never made again. SQLite (D1 too) has one writer at a time,
+ * so that is enough. On Postgres two such statements at once would each still see the owner the other is removing: there
+ * each also takes a turn, moving one record's version on from the one read just before. Of two at once the second waits
+ * for that record, finds its version gone and writes nothing, and is made again seeing what the first did. One record
+ * serves the deployment, as these writes are rare and an account's deletion is about every organisation its person owns.
+ */
+function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
+	const postgres = driver.dialect === "postgres";
+	const field = (table: string, name: string) =>
+		postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
+	/** Whether the organisation of `member` (a table or alias) has another owner who isn't deleting their account. */
+	const ownedStill = (member: string) => `EXISTS (
+		SELECT 1 FROM compute_api_records other
+		WHERE other.kind = 'members' AND ${field("other", "accountId")} = ${field(member, "accountId")}
+			AND other.id <> ${member}.id AND ${field("other", "role")} = 'owner'
+			AND NOT EXISTS (
+				SELECT 1 FROM compute_api_records leaving
+				WHERE leaving.kind = 'deletions' AND leaving.id = ${field("other", "userId")}
+			)
+	)`;
+	const theRecord = "kind = 'members' AND id = ? AND version = ? AND data = ?";
+	const mayGo = `(${field("compute_api_records", "role")} <> 'owner' OR ${ownedStill("compute_api_records")})`;
+	const updateAny = `UPDATE compute_api_records SET data = ?, version = version + 1 WHERE ${theRecord}`;
+	const updateGuarded = `${updateAny} AND ${mayGo}`;
+	const removeGuarded = `DELETE FROM compute_api_records WHERE ${theRecord} AND ${mayGo}`;
+	// The personal account is told by its ID, and a closing one by its text: an account's name may hold what Postgres
+	// can't cast to `jsonb` (`list`), and a string field's quotes are escaped, so none can look like the field.
+	const lastOwned = `SELECT ${field("mine", "accountId")} AS account FROM compute_api_records mine
+		WHERE mine.kind = 'members' AND ${field("mine", "userId")} = ? AND ${field("mine", "role")} = 'owner'
+			AND ${field("mine", "accountId")} <> ?
+			AND EXISTS (
+				SELECT 1 FROM compute_api_records account
+				WHERE account.kind = 'accounts' AND account.id = ${field("mine", "accountId")}
+					AND account.data NOT LIKE '%"closedAt":%'
+			)
+			AND NOT ${ownedStill("mine")}`;
+	const seq = postgres
+		? "nextval('compute_api_records_seq')"
+		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'deletions')";
+	const insertDeletion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
+		SELECT 'deletions', CAST(? AS TEXT), ${seq}, 1, CAST(? AS TEXT)
+		WHERE NOT EXISTS (${lastOwned})`;
+	const turnVersion = async (): Promise<number> => {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const [row] = await driver.query(SELECT_VERSIONED, [OWNER_TURNS, "all"]);
+			if (row !== undefined) return sqlNumber(row.version);
+			await driver.query(
+				`INSERT INTO compute_api_records (kind, id, seq, version, data)
+					VALUES (?, 'all', nextval('compute_api_records_seq'), 1, '{"id":"all"}') ON CONFLICT (kind, id) DO NOTHING`,
+				[OWNER_TURNS],
+			);
+		}
+		throw new Error("The record owners' writes take turns on couldn't be made");
+	};
+	/** Runs `sql`, a write ending in its `WHERE`, then `end`; whether it was made. On Postgres, only on its turn. */
+	const write = async (sql: string, params: readonly SqlValue[], end = ""): Promise<boolean> => {
+		if (!postgres) return (await driver.query(`${sql} ${end} RETURNING id`, params)).length > 0;
+		// Read first, so the statement below, on that same turn, sees everything written on the turns before.
+		const version = await turnVersion();
+		const rows = await driver.query(
+			`WITH turn AS (
+				UPDATE compute_api_records SET version = version + 1
+				WHERE kind = '${OWNER_TURNS}' AND id = 'all' AND version = ? RETURNING id
+			) ${sql} AND EXISTS (SELECT 1 FROM turn) ${end} RETURNING id`,
+			[version, ...params],
+		);
+		return rows.length > 0;
+	};
+	const readMember = async (id: string) => {
+		const [row] = await driver.query(SELECT_VERSIONED, ["members", id]);
+		return row === undefined
+			? undefined
+			: { member: parse<StoredMember>(row), version: sqlNumber(row.version), data: String(row.data) };
+	};
+	const hasOtherOwner = async (id: string) =>
+		(
+			await driver.query(
+				`SELECT 1 AS yes FROM compute_api_records mine WHERE mine.kind = 'members' AND mine.id = ? AND ${ownedStill("mine")}`,
+				[id],
+			)
+		).length > 0;
+	/** Makes one change to the membership `id`: `attempt` makes it and answers what it wrote, or undefined to refuse. */
+	async function change(
+		id: string,
+		next: (current: StoredMember) => { readonly member: StoredMember; readonly gone: boolean } | undefined,
+	): Promise<MemberWritten> {
+		for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+			const read = await readMember(id);
+			if (read === undefined) return { kept: "missing" };
+			const wanted = next(read.member);
+			if (wanted === undefined) return { kept: "refused" };
+			const data = JSON.stringify(wanted.member);
+			const record = [id, read.version, read.data];
+			// Only a write that may take an owner away needs the check, and a turn.
+			const keepsOwner = !wanted.gone && wanted.member.role === "owner";
+			const made = keepsOwner
+				? (await driver.query(`${updateAny} RETURNING id`, [data, ...record])).length > 0
+				: wanted.gone
+					? await write(removeGuarded, record)
+					: await write(updateGuarded, [data, ...record]);
+			if (made) return { member: wanted.member };
+			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and there
+			// is still no other owner; else it is made again from what is there now.
+			const after = await readMember(id);
+			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
+			if (!keepsOwner && untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) {
+				return { kept: "last_owner" };
+			}
+		}
+		throw new Error(`The membership ${id} kept changing while it was written; gave up after ${UPDATE_ATTEMPTS} tries`);
+	}
+	return {
+		update: (id, to) =>
+			change(id, (current) => {
+				const member = to(current);
+				return member === undefined ? undefined : { member, gone: false };
+			}),
+		remove: (id, should) =>
+			change(id, (current) => (should?.(current) === false ? undefined : { member: current, gone: true })),
+		async recordDeletion(deletion: StoredDeletion) {
+			const asked: SqlValue[] = [deletion.id, deletion.personalAccountId];
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const made = await write(
+					insertDeletion,
+					[deletion.id, JSON.stringify(deletion), ...asked],
+					"ON CONFLICT (kind, id) DO NOTHING",
+				);
+				if (made) return undefined;
+				// Recorded already, or this person is a last owner; else another write came first, and it is made again.
+				if ((await driver.query(SELECT_DATA, ["deletions", deletion.id])).length > 0) return undefined;
+				const [last] = await driver.query(lastOwned, asked);
+				if (last !== undefined) return { lastOwnerOf: String(last.account) };
+			}
+			throw new Error(`The deletion ${deletion.id} couldn't be recorded; gave up after ${UPDATE_ATTEMPTS} tries`);
 		},
 	};
 }
