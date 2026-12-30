@@ -195,7 +195,38 @@ describe("createChunkRegistry", () => {
 			vi.useRealTimers();
 		}
 
-		// 3. Demanded navigation joining an already-pending speculative preload -> MUST reload once.
+		// 3. Overlapping unrelated requests: hover `keys` (speculative) while `environments` (demanded) is pending.
+		// If ONLY the speculative `keys` request fails, neither the global listener nor `environments` may reload.
+		{
+			let rejectKeys!: (err: unknown) => void;
+			let resolveEnvironments!: (mod: unknown) => void;
+			const { loaders } = fakeLoaders({
+				keys: () =>
+					new Promise((_resolve, reject) => {
+						rejectKeys = reject;
+					}),
+				environments: () =>
+					new Promise((resolve) => {
+						resolveEnvironments = resolve;
+					}),
+			});
+			const registry = createChunkRegistry(loaders);
+			const { storage, reload } = makeReloadHarness();
+
+			const preloadingKeys = registry.preload("keys");
+			const loadingEnvs = registry.load("environments");
+			// Global vite:preloadError fires while speculative `keys` is in flight -> suppressed even though `environments` is pending.
+			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(false);
+			expect(reload).not.toHaveBeenCalled();
+
+			rejectKeys(new TypeError("Failed to fetch dynamically imported module"));
+			await preloadingKeys;
+			resolveEnvironments({ EnvironmentsPage: StubPage });
+			expect(await loadingEnvs).toEqual({ EnvironmentsPage: StubPage });
+			expect(reload).not.toHaveBeenCalled();
+		}
+
+		// 4. Demanded navigation joining an already-pending speculative preload -> rejection handler reloads once.
 		{
 			let rejectHosts!: (err: unknown) => void;
 			const { loaders } = fakeLoaders({
@@ -208,14 +239,36 @@ describe("createChunkRegistry", () => {
 			const { storage, reload } = makeReloadHarness();
 
 			const preloading = registry.preload("hosts");
-			const demanded = registry.load("hosts").catch(() => undefined);
-			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(true);
-			// Guarded within 60s window.
-			expect(handleVitePreloadError({ storage, reload, now: () => 2_000 })).toBe(false);
-			expect(reload).toHaveBeenCalledTimes(1);
-
+			const demanded = registry.load("hosts").catch((error: unknown) => {
+				if (isChunkLoadError(error)) reloadForNewBuild({ storage, reload, now: () => 1_000 });
+			});
+			// Global listener defers to the failing import's own handler while speculative work is active.
+			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(false);
 			rejectHosts(new TypeError("Failed to fetch dynamically imported module"));
 			await Promise.all([preloading, demanded]);
+			expect(reload).toHaveBeenCalledTimes(1);
+			// Guarded within 60s window.
+			expect(reloadForNewBuild({ storage, reload, now: () => 2_000 })).toBe(false);
+			expect(reload).toHaveBeenCalledTimes(1);
+		}
+
+		// 5. Demanded navigation with no speculative preload active -> global vite:preloadError reloads once.
+		{
+			let rejectSnapshots!: (err: unknown) => void;
+			const { loaders } = fakeLoaders({
+				snapshots: () =>
+					new Promise((_resolve, reject) => {
+						rejectSnapshots = reject;
+					}),
+			});
+			const registry = createChunkRegistry(loaders);
+			const { storage, reload } = makeReloadHarness();
+
+			const demanded = registry.load("snapshots").catch(() => undefined);
+			expect(handleVitePreloadError({ storage, reload, now: () => 1_000 })).toBe(true);
+			expect(reload).toHaveBeenCalledTimes(1);
+			rejectSnapshots(new TypeError("Failed to fetch dynamically imported module"));
+			await demanded;
 		}
 	});
 });

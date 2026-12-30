@@ -51,11 +51,15 @@ export function trackDemandedLoad<T>(promise: Promise<T>): Promise<T> {
 }
 
 /**
- * True when a `vite:preloadError` event should trigger `reloadForNewBuild`. Suppresses automatic reloads when only
- * speculative background preloads are in flight (preserving unsaved edits on the active page).
+ * True when a `vite:preloadError` event should trigger `reloadForNewBuild` directly from the global listener.
+ *
+ * Suppresses global reload whenever any speculative background preload is in flight — even if an unrelated demanded
+ * import is also pending — so a failing speculative chunk can never reload a healthy page or discard unsaved edits.
+ * Demanded imports (including ones that joined an already-pending speculative preload) invoke `reloadForNewBuild`
+ * from their own rejection handlers, tying recovery strictly to the specific import that actually failed.
  */
 export function shouldReloadOnPreloadError(): boolean {
-	return activeDemandedLoads > 0 || activeSpeculativeLoads === 0;
+	return activeSpeculativeLoads === 0;
 }
 
 /** Handles Vite's `vite:preloadError` event: reloads only when a demanded (or uninstrumented) import failed. */
