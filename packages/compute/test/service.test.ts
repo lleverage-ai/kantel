@@ -2148,6 +2148,102 @@ describe("sandboxes", () => {
 		releaseReports?.();
 		await api.service.idle();
 	});
+
+	it("refreshes getSandbox from the record persisted by catchUpUsage on the first read", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend({ now: () => clock });
+		const api = createComputeApi({
+			backend: stub,
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		const sandbox = await tom.createSandbox({ wait: true, autoStopMinutes: null });
+		// Advance past multiple 5-minute rollup buckets so catchUpUsage persists closed rollups and peaks through patchSandbox.
+		clock += 11 * 60_000;
+		const first = await tom.getSandbox(sandbox.id);
+		const second = await tom.getSandbox(sandbox.id);
+		expect(first.usage?.recentCpu.length ?? 0).toBeGreaterThanOrEqual(2);
+		expect(first.usage?.peakCpu).toBeDefined();
+		expect(first.usage).toEqual(second.usage);
+	});
+
+	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const stub = createStubBackend({ now: () => clock });
+		let settleCalls = 0;
+		let releaseSettle: (() => void) | undefined;
+		const backend: SandboxBackend = {
+			...stub,
+			async settleUpgrade() {
+				settleCalls += 1;
+				await new Promise<void>((resolve) => {
+					releaseSettle = resolve;
+				});
+				return { state: "failed" as const };
+			},
+		};
+		const store = createMemoryStore();
+		const api = createComputeApi({
+			store,
+			backend,
+			authenticatePerson: async (request) =>
+				request.headers.get("authorization") === "Bearer tom-token" ? PEOPLE["tom-token"] : undefined,
+			now: () => clock,
+		});
+		opened.push(api);
+		const tom = createKantelClient({
+			baseUrl: BASE_URL,
+			token: "tom-token",
+			fetch: (input, init) =>
+				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+		});
+		const upgrading = await tom.createSandbox({ wait: true, autoStopMinutes: null });
+		const due = await tom.createSandbox({ wait: true, autoStopMinutes: 1 });
+		const storedUpgrading = await store.sandboxes.get(upgrading.id);
+		if (storedUpgrading === undefined) throw new Error("missing upgrading sandbox");
+		await store.sandboxes.put({
+			...storedUpgrading,
+			state: "starting",
+			upgrading: {
+				operationId: "upg_gated",
+				at: clock,
+				heartbeatAt: clock,
+				from: "running",
+				before: { runs: storedUpgrading.runs },
+			},
+		});
+
+		// Advance past UPGRADE_STALE_MS (still before `due`'s 1-minute auto-stop if stale < 60 s, or adjust `due` stopsAt).
+		clock += 3 * 60_000;
+		const storedDue = await store.sandboxes.get(due.id);
+		if (storedDue === undefined) throw new Error("missing due sandbox");
+		await store.sandboxes.put({ ...storedDue, stopsAt: clock + 10_000 });
+
+		const firstSweep = api.service.sweep();
+		for (let i = 0; i < 100 && settleCalls === 0; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		expect(settleCalls).toBe(1);
+
+		// While `settleUpgrade` is still held open, advance past `due`'s auto-stop and run a second sweep.
+		clock += 15_000;
+		await api.service.sweep({ waitStops: true });
+		expect(settleCalls).toBe(1);
+		expect((await store.sandboxes.get(due.id))?.state).toBe("stopped");
+
+		// Now release the gated upgrade settlement and confirm the first sweep completes cleanly.
+		releaseSettle?.();
+		await firstSweep;
+		expect((await store.sandboxes.get(upgrading.id))?.upgrading).toBeUndefined();
+	});
 });
 
 describe("idle stop", () => {

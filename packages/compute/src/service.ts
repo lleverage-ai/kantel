@@ -2453,8 +2453,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const retireOwner = crypto.randomUUID();
 	/** Set by `close`: a claim sweep under way stops. */
 	let closing = false;
-	/** The sweep currently running on this service, so overlapping ticks coalesce rather than piling up. */
+	/** The sweep scan currently running on this service, so overlapping ticks coalesce rather than piling up. */
 	let sweeping: Promise<void> | undefined;
+	/** Sandboxes whose stuck move or upgrade settlement is currently in flight on this service. */
+	const settling = new Set<string>();
 	/** Aborted by `close`: a wait on a command's end here (`awaitedEnd`, `finish`'s retries) is let go. */
 	const closed = new AbortController();
 	/** Waits `ms`, or until `close`. */
@@ -10289,20 +10291,24 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * Brings in the ticks a backend makes itself (the stub's), since the last time: at most once per tick's interval,
 	 * on reads, so its graphs move with no timer running.
 	 */
-	async function catchUpUsage(): Promise<void> {
+	async function catchUpUsage(): Promise<boolean> {
 		const reportsOf = backend.usageReports;
-		if (reportsOf === undefined) return;
+		if (reportsOf === undefined) return false;
 		// One at a time: a caller while one is under way waits for it, so none reads (or settles) half a replay.
-		if (replaying !== undefined) return replaying;
+		if (replaying !== undefined) {
+			await replaying;
+			return true;
+		}
 		const until = now();
-		if (until - pulledUntil < USAGE_INTERVAL_MS) return;
+		if (until - pulledUntil < USAGE_INTERVAL_MS) return false;
 		const since = pulledUntil;
 		pulledUntil = until;
 		const run = replay(() => reportsOf(since, until)).finally(() => {
 			if (replaying === run) replaying = undefined;
 		});
 		replaying = run;
-		return run;
+		await run;
+		return true;
 	}
 
 	/** Takes the stub's past ticks in order, then settles what they left closed. */
@@ -11637,8 +11643,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 
 		getSandbox: async (principal, { params }) => {
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
-			if (backend.usageReports !== undefined && sandbox.state === "running") await catchUpUsage();
+			let { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
+			if (backend.usageReports !== undefined && sandbox.state === "running" && (await catchUpUsage())) {
+				sandbox = (await store.sandboxes.get(sandbox.id)) ?? sandbox;
+			}
 			const [view] = await withSnapshotTimes([await withMakerNamed(await sandboxView(sandbox, principal))]);
 			return view as Sandbox;
 		},
@@ -16693,9 +16701,21 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		async sweep(sweepOptions) {
 			if (closing) return;
 			const waitStops = sweepOptions?.waitStops === true;
+			const startedStops: Promise<unknown>[] = [];
+			const settlements: Promise<unknown>[] = [];
+			const startSettlement = (id: string, work: () => Promise<void>) => {
+				if (settling.has(id)) return;
+				settling.add(id);
+				const settled = work()
+					.catch(() => undefined)
+					.finally(() => {
+						settling.delete(id);
+					});
+				keepGoing(settled);
+				settlements.push(settled);
+			};
 			const run = async (): Promise<void> => {
 				const at = now();
-				const startedStops: Promise<unknown>[] = [];
 				keepGoing(sweepStickyDisks().catch(() => undefined));
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
 				keepGoing(markLostHosts(at));
@@ -16882,24 +16902,26 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							if (full !== undefined) keepGoing(settleStuckStart(full).catch(() => undefined));
 						}
 					}
-					// Moves likewise.
+					// Moves likewise: started outside the single-flight scan so a slow host RPC never stalls later ticks.
 					if (
 						summary.movingHeartbeatAt !== undefined &&
 						!pending.has(summary.id) &&
+						!settling.has(summary.id) &&
 						summary.movingHeartbeatAt + UPGRADE_STALE_MS <= at
 					) {
 						const full = await loadSandbox(summary.id);
-						if (full !== undefined) await settleStuckMove(full).catch(() => undefined);
+						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
 					}
 					if (
 						summary.upgradingHeartbeatAt === undefined ||
 						pending.has(summary.id) ||
+						settling.has(summary.id) ||
 						summary.upgradingHeartbeatAt + UPGRADE_STALE_MS > at
 					) {
 						continue;
 					}
 					const full = await loadSandbox(summary.id);
-					if (full !== undefined) await settleStuckUpgrade(full).catch(() => undefined);
+					if (full !== undefined) startSettlement(summary.id, () => settleStuckUpgrade(full));
 				}
 				// A running sandbox's move whose sandbox exited meanwhile (`error`, its move left on it) and whose gateway has gone
 				// quiet: settled as one starting is, its record left as the exit left it.
@@ -16907,10 +16929,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					if (
 						summary.movingHeartbeatAt !== undefined &&
 						!pending.has(summary.id) &&
+						!settling.has(summary.id) &&
 						summary.movingHeartbeatAt + UPGRADE_STALE_MS <= at
 					) {
 						const full = await loadSandbox(summary.id);
-						if (full !== undefined) await settleStuckMove(full).catch(() => undefined);
+						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
 					}
 					// A delete whose host was away is retried once the host is connected again (#967).
 					if (summary.deleteOwedAt !== undefined && !pending.has(summary.id)) {
@@ -16945,10 +16968,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					if (
 						summary.movingHeartbeatAt !== undefined &&
 						!pending.has(summary.id) &&
+						!settling.has(summary.id) &&
 						summary.movingHeartbeatAt + UPGRADE_STALE_MS <= at
 					) {
 						const full = await loadSandbox(summary.id);
-						if (full !== undefined) await settleStuckMove(full).catch(() => undefined);
+						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
 						continue;
 					}
 					// A boot let go of its memory lately: any of its commands still running from before are killed, saying why, in
@@ -17000,19 +17024,19 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				keepGoing(templates.reconcileAll());
 				expireSnapshots();
 				sweepDeletedEgress();
-				if (waitStops && startedStops.length > 0) await Promise.allSettled(startedStops);
 			};
 			if (sweeping !== undefined) {
 				await sweeping;
 				if (!waitStops || closing) return;
-				// If a non-waiting sweep was already in flight, settle stops by waiting for any background stop work or
-				// running one short follow-up pass if none is active.
+				// If a non-waiting sweep was already in flight, settle stops by running one short follow-up pass.
 			}
 			const pass = run().finally(() => {
 				if (sweeping === pass) sweeping = undefined;
 			});
 			sweeping = pass;
-			return pass;
+			await pass;
+			if (waitStops && startedStops.length > 0) await Promise.allSettled(startedStops);
+			if (!waitStops && settlements.length > 0) await Promise.allSettled(settlements);
 		},
 
 		async nextSweepAt() {
