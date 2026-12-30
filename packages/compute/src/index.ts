@@ -25,6 +25,13 @@ export * from "./grants.ts";
 export { DEFAULT_HOST_JOIN_COMMAND, HOST_NOT_REVOCABLE, publicOrigin } from "./host-admin.ts";
 export * from "./http.ts";
 export * from "./live.ts";
+export {
+	HOST_LOST_AFTER_SETTING,
+	HOST_LOST_REASON,
+	hostLostAfterSetting,
+	NOT_RECREATED,
+	notRecreated,
+} from "./lost-hosts.ts";
 export * from "./mounts.ts";
 export * from "./names.ts";
 export * from "./needs-microvm.ts";
