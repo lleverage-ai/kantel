@@ -23,9 +23,30 @@ import (
 )
 
 func TestConfinedVMs(t *testing.T) {
+	t.Run("root", func(t *testing.T) { testConfinedVMs(t, t.TempDir()) })
+	// A host whose state directory is a link, as to another disk.
+	t.Run("linked root", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "root")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		testConfinedVMs(t, link)
+	})
+}
+
+func testConfinedVMs(t *testing.T, dir string) {
 	images, firecracker := os.Getenv("KANTEL_VMTEST_IMAGES"), os.Getenv("KANTEL_VMTEST_FIRECRACKER")
 	if images == "" || firecracker == "" || os.Geteuid() != 0 {
 		t.Skip("needs root, KANTEL_VMTEST_IMAGES and KANTEL_VMTEST_FIRECRACKER")
+	}
+	// One only root may run, as an operator's own may be.
+	raw, err := os.ReadFile(firecracker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firecracker = filepath.Join(t.TempDir(), "firecracker")
+	if err := os.WriteFile(firecracker, raw, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	spool, err := os.MkdirTemp("/dev/shm", "kantel-vmtest-spool-")
 	if err != nil {
@@ -33,7 +54,7 @@ func TestConfinedVMs(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(spool) })
 	cfg := Config{
-		Root: t.TempDir(), Kernel: filepath.Join(images, "vmlinux-x86_64"), SandboxImage: filepath.Join(images, "sandbox-amd64.ext4"),
+		Root: dir, Kernel: filepath.Join(images, "vmlinux-x86_64"), SandboxImage: filepath.Join(images, "sandbox-amd64.ext4"),
 		Firecracker: firecracker, Tiers: []string{"microvm"}, Egress: "open", SpoolDir: spool, SpoolMaxMiB: 4096, MeshPort: -1,
 		RequireConfinedVMs: true, Sizes: []proto.Size{{Name: "default", VCPUs: 2, MemoryMiB: 1024, DiskGiB: 3}},
 	}
@@ -73,10 +94,14 @@ func TestConfinedVMs(t *testing.T) {
 			}
 		}
 		root := "/proc/" + pid + "/root"
-		if _, err := os.Stat(root + vmDir(id) + "/disk.ext4"); err != nil {
+		vm, err := filepath.EvalSymlinks(vmDir(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(root + vm + "/disk.ext4"); err != nil {
 			t.Errorf("%s: its own disk: %v", id, err)
 		}
-		others, _ := filepath.Glob(root + filepath.Join(cfg.Root, "microvm", "sandboxes", "*"))
+		others, _ := filepath.Glob(root + filepath.Join(filepath.Dir(filepath.Dir(vm)), "*"))
 		if len(others) != 1 {
 			t.Errorf("%s: sees sandboxes %v", id, others)
 		}
@@ -147,7 +172,7 @@ func TestConfinedVMs(t *testing.T) {
 			t.Errorf("left in %s: %v", dir, left)
 		}
 	}
-	_ = filepath.WalkDir(cfg.Root, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(cfg.Root+"/.", func(path string, d fs.DirEntry, err error) error {
 		if err == nil {
 			if info, err := d.Info(); err == nil && info.Sys().(*syscall.Stat_t).Uid != 0 {
 				t.Errorf("a VM's user owns %s", path)

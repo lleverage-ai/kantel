@@ -1,6 +1,7 @@
 package fc
 
 import (
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -75,6 +76,132 @@ func TestOnOwnThreadKeepsToItself(t *testing.T) {
 		go func() { set, _ := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0); done <- set }()
 		if <-done != 0 {
 			t.Fatal("a thread of the host's has no_new_privs set")
+		}
+	}
+}
+
+// inView builds the view cfg's Firecracker would have, and runs f in it, on a thread of its own.
+func inView(t *testing.T, spool string, cfg LaunchConfig, f func(v *view)) {
+	t.Helper()
+	if _, err := os.Stat("/dev/kvm"); err != nil || os.Getuid() != 0 {
+		t.Skip("needs root and /dev/kvm")
+	}
+	empty, err := emptyNamespace()
+	if err != nil {
+		t.Skipf("can't mount here: %v", err)
+	}
+	defer empty.Close()
+	c := &Confiner{spool: spool, empty: empty, used: map[uint32]bool{}}
+	if err := onOwnThread(func() error {
+		v, err := c.enter(cfg, vmmGroup+1)
+		if err == nil {
+			f(v)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func write(t *testing.T, path, text string, mode fs.FileMode) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func holds(t *testing.T, path, want string) {
+	t.Helper()
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		t.Errorf("%s holds %q (%v), want %q", path, got, err, want)
+	}
+}
+
+// A host whose state directory is a link to another disk: the VM's directory is given by the link, and so are the files
+// in it, whose own paths then need no link of their own.
+func TestAViewThroughALinkedRoot(t *testing.T) {
+	dir := t.TempDir()
+	vm := filepath.Join(dir, "disk", "vm")
+	write(t, filepath.Join(vm, "state"), "state", 0o600)
+	write(t, filepath.Join(vm, "mem"), "mem", 0o600)
+	write(t, filepath.Join(dir, "disk", "images", "root"), "root", 0o644)
+	binary := write(t, filepath.Join(dir, "firecracker"), "fc", 0o755)
+	root := filepath.Join(dir, "root")
+	if err := os.Symlink("disk", root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "images", "root"), filepath.Join(vm, RootfsFile)); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(root, "vm")
+	state, mem := filepath.Join(linked, "state"), filepath.Join(linked, "mem")
+	inView(t, "", LaunchConfig{Binary: binary, Dir: linked, Reads: []string{state, mem}}, func(v *view) {
+		holds(t, v.names[state], "state")
+		holds(t, v.names[mem], "mem")
+		holds(t, state, "state")
+		holds(t, filepath.Join(v.dir, RootfsFile), "root")
+	})
+}
+
+// The spool's worker puts a stopped VM's memory on the disk, and removes the file, whenever it is done: also between a
+// restore's Firecracker starting and its reading the memory.
+func TestAViewKeepsSpooledMemoryTheSpoolMoves(t *testing.T) {
+	dir := t.TempDir()
+	vm, spool := filepath.Join(dir, "vm"), filepath.Join(dir, "spool")
+	write(t, filepath.Join(vm, "state"), "state", 0o600)
+	spooled := write(t, filepath.Join(spool, "1.mem"), "memory", 0o600)
+	state, mem := filepath.Join(vm, "state"), filepath.Join(vm, "mem")
+	if err := os.Symlink(spooled, mem); err != nil {
+		t.Fatal(err)
+	}
+	binary := write(t, filepath.Join(dir, "firecracker"), "fc", 0o755)
+	entered, moved := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(moved)
+		<-entered
+		onDisk := write(t, mem+".spool", "memory", 0o600)
+		if err := os.Rename(onDisk, mem); err != nil {
+			t.Error(err)
+		}
+		if err := os.Remove(spooled); err != nil {
+			t.Error(err)
+		}
+	}()
+	inView(t, spool, LaunchConfig{Binary: binary, Dir: vm, Reads: []string{state, mem}}, func(v *view) {
+		close(entered)
+		<-moved
+		if _, err := os.Stat(spooled); err == nil {
+			t.Error("the spool's file is still there")
+		}
+		holds(t, v.names[mem], "memory")
+		holds(t, v.names[state], "state")
+		if want := Pinned + spooled; v.names[mem] != want {
+			t.Errorf("shown as %s, want %s, which a restarted host looks for", v.names[mem], want)
+		}
+	})
+}
+
+// Letting a VM run Firecracker takes nothing from anyone who could: the host starts it unconfined too.
+func TestAViewLeavesFirecrackerItsMode(t *testing.T) {
+	for _, mode := range []fs.FileMode{0o700, 0o750, 0o755, 0o500} {
+		dir := t.TempDir()
+		binary := write(t, filepath.Join(dir, "firecracker"), "fc", mode)
+		vm := filepath.Join(dir, "vm")
+		mem := write(t, filepath.Join(vm, "mem"), "mem", 0o700)
+		inView(t, "", LaunchConfig{Binary: binary, Dir: vm, Reads: []string{mem}}, func(*view) {})
+		info, err := os.Stat(binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got&mode != mode || got&0o055 == 0 {
+			t.Errorf("a firecracker of mode %o is left %o", mode, got)
+		}
+		if info, _ := os.Stat(mem); info.Mode().Perm() != 0o640 {
+			t.Errorf("a memory file is left %o", info.Mode().Perm())
 		}
 	}
 }
