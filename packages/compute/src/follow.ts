@@ -512,7 +512,13 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			count(byCaller, request.caller, 1);
 			const life = lifetimeOf(request);
 			try {
-				return await holding(request, first, watch, life);
+				const followed = await holding(request, first, watch, life);
+				// Whatever came of the wait is its caller's only if they may still see it, asked now that it has come. Over
+				// before that is known, the call says no more than it could as it began.
+				return await life.within(
+					request.read().then(() => followed),
+					{ command: first.command },
+				);
 			} finally {
 				life.end();
 				watch.followers--;

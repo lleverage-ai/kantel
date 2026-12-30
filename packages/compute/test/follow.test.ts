@@ -398,6 +398,27 @@ describe("following a command", () => {
 		expect((await held).error).toMatchObject({ status });
 	});
 
+	it.each(["output", "the command's end"] as const)(
+		"holds back %s that came after its caller's key was revoked, however soon after",
+		async (what) => {
+			const host = machine();
+			const { id, store, follow, client, clientFor } = await running(host);
+			const key = await client.createApiKey({ name: "ci", scopes: ["exec", "sandboxes:read"] });
+			const held = follow({ stdoutOffset: 0 }, clientFor(key.secret));
+			// Held once its host has been looked at for it: signing in takes real time, whatever the fake clock says.
+			while (host.looks.status === 0) await vi.advanceTimersByTimeAsync(10);
+			const [stored] = await store.apiKeys.list({});
+			await store.apiKeys.update(stored?.id as string, (current) => ({ ...current, revokedAt: Date.now() }));
+			host.write(id, "late\n");
+			if (what === "the command's end") host.end(id);
+			await vi.advanceTimersByTimeAsync(2_000);
+			const { error, ms } = await held;
+			expect(error).toMatchObject({ status: 401 });
+			// Not for the check made now and then.
+			expect(ms).toBeLessThan(5_000);
+		},
+	);
+
 	it("ends one its host no longer knows, for a follower that asked for no output", async () => {
 		const host = machine();
 		const { id, follow, store } = await running(host);
