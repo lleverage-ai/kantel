@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createStorageReporter,
 	FIRST_STORAGE_REPORT_MS,
@@ -74,40 +74,72 @@ describe("the stack object's storage report", () => {
 		});
 	});
 
-	it("logs a while after a start and then once a day, as a warning once nearly full, and never throws", () => {
-		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-		const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	describe("made once a day", () => {
 		let at = 0;
-		const reporter = (sql: Parameters<typeof storageReport>[0]) => {
-			at = 0;
-			return createStorageReporter(sql, () => at);
-		};
-		const roomy = reporter(objectSql(OBJECT_STORAGE_LIMIT / 2).sql);
-		expect(roomy()).toBe(FIRST_STORAGE_REPORT_MS);
-		expect(log).not.toHaveBeenCalled();
-		at = FIRST_STORAGE_REPORT_MS;
-		expect(roomy()).toBe(at + STORAGE_REPORT_EVERY_MS);
-		expect(roomy()).toBe(at + STORAGE_REPORT_EVERY_MS);
-		expect(log).toHaveBeenCalledTimes(1);
-		expect(log.mock.calls[0]?.[0]).toContain("50% full");
-		at += STORAGE_REPORT_EVERY_MS;
-		roomy();
-		expect(log).toHaveBeenCalledTimes(2);
-
-		const full = reporter(objectSql(OBJECT_STORAGE_LIMIT * 0.9).sql);
-		at = FIRST_STORAGE_REPORT_MS;
-		full();
-		expect(warn.mock.calls[0]?.[0]).toContain("90% full");
-
-		const broken = reporter({
-			databaseSize: 1,
-			exec: () => {
-				throw new Error("no such table");
-			},
+		const kvOf = (kept = new Map<string, unknown>()) => ({
+			get: (key: string) => kept.get(key),
+			put: (key: string, value: number) => void kept.set(key, value),
 		});
-		at = FIRST_STORAGE_REPORT_MS;
-		expect(broken()).toBe(at + STORAGE_REPORT_EVERY_MS);
-		expect(error).toHaveBeenCalledTimes(1);
+		const reporter = (sql: Parameters<typeof storageReport>[0], kv = kvOf()) =>
+			createStorageReporter({ sql, kv }, () => at);
+		beforeEach(() => {
+			at = 0;
+		});
+
+		it("logs a while after the first start and then once a day, as a warning once nearly full", () => {
+			const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+			const roomy = reporter(objectSql(OBJECT_STORAGE_LIMIT / 2).sql);
+			expect(roomy.dueAt()).toBe(FIRST_STORAGE_REPORT_MS);
+			expect(roomy.report()).toBe(FIRST_STORAGE_REPORT_MS);
+			expect(log).not.toHaveBeenCalled();
+			at = FIRST_STORAGE_REPORT_MS;
+			expect(roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(log).toHaveBeenCalledTimes(1);
+			expect(log.mock.calls[0]?.[0]).toContain("50% full");
+			at += STORAGE_REPORT_EVERY_MS;
+			roomy.report();
+			expect(log).toHaveBeenCalledTimes(2);
+
+			at = 0;
+			const full = reporter(objectSql(OBJECT_STORAGE_LIMIT * 0.9).sql);
+			full.dueAt();
+			at = FIRST_STORAGE_REPORT_MS;
+			full.report();
+			expect(warn.mock.calls[0]?.[0]).toContain("90% full");
+		});
+
+		it("makes it though the object was evicted before the first, and before each after it", () => {
+			const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+			const { sql } = objectSql(1);
+			const kv = kvOf();
+			expect(reporter(sql, kv).dueAt()).toBe(FIRST_STORAGE_REPORT_MS);
+			for (let made = 1; made <= 3; made += 1) {
+				// The alarm wakes a new object, whose start asks when the report is due and whose alarm then makes it.
+				const woken = reporter(sql, kv);
+				at = woken.dueAt();
+				expect(woken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+				expect(log).toHaveBeenCalledTimes(made);
+			}
+		});
+
+		it("never throws, and is made though its time can't be kept", () => {
+			const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+			const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+			const fail = () => {
+				throw new Error("database or disk is full");
+			};
+			const broken = reporter({ databaseSize: 1, exec: fail });
+			at = broken.dueAt();
+			expect(broken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(error).toHaveBeenCalledTimes(1);
+
+			const full = reporter(objectSql(1).sql, { ...kvOf(), put: fail });
+			at = full.dueAt();
+			expect(full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(log).toHaveBeenCalledTimes(1);
+		});
 	});
 });

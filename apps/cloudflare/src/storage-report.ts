@@ -12,7 +12,7 @@ export const OBJECT_STORAGE_LIMIT = 10 * 1024 ** 3;
 /** From this share of it on, the report is a warning. */
 const WARN_FROM = 0.7;
 export const STORAGE_REPORT_EVERY_MS = 24 * 3_600_000;
-/** How long after a start the first is made, once the calls that waited for the start are answered. */
+/** How long after the first start the first is made, once the calls that waited for the start are answered. */
 export const FIRST_STORAGE_REPORT_MS = 60_000;
 /** Each is one look-up by `rowid`: a few milliseconds for all of them. */
 const PROBES = 3_000;
@@ -82,25 +82,56 @@ export function storageReport(
 	};
 }
 
-/**
- * Logs the report when it is due (a while after a start, then once a day) and answers when the next one is, for the
- * object's alarm. It never throws.
- */
+/** Where the time of the next report is kept, among the object's own keys: one that is evicted meanwhile still makes it. */
+const DUE_KEY = "kantel:storage-report-due";
+
+export interface StorageReporter {
+	/** When the next report is due: a while after the first start, then a day after each. */
+	dueAt(): number;
+	/** Logs the report if it is due, and answers when the next one is. It never throws. */
+	report(): number;
+}
+
+/** The daily report, for the object's alarm. `kv` is its `storage.kv`. */
 export function createStorageReporter(
-	sql: ObjectSqlLike & { readonly databaseSize: number },
+	storage: {
+		readonly sql: ObjectSqlLike & { readonly databaseSize: number };
+		readonly kv: { get(key: string): unknown; put(key: string, value: number): void };
+	},
 	now: () => number = Date.now,
-): () => number {
-	let dueAt = now() + FIRST_STORAGE_REPORT_MS;
-	return () => {
-		if (now() < dueAt) return dueAt;
-		dueAt = now() + STORAGE_REPORT_EVERY_MS;
+): StorageReporter {
+	let due: number | undefined;
+	const setDue = (at: number): number => {
+		due = at;
 		try {
-			const report = storageReport(sql);
-			const say = report.percentFull >= WARN_FROM * 100 ? console.warn : console.log;
-			say(`kantel: the stack object's storage is ${report.percentFull}% full`, JSON.stringify(report));
+			storage.kv.put(DUE_KEY, at);
 		} catch (error) {
-			console.error("kantel: could not read how full the stack object's storage is", error);
+			// Full, most likely, which is what the report is to say: this process's own memory keeps the time.
+			console.error("kantel: could not keep when the storage report is next due", error);
 		}
-		return dueAt;
+		return at;
+	};
+	const dueAt = (): number => {
+		if (due !== undefined) return due;
+		const kept = storage.kv.get(DUE_KEY);
+		if (typeof kept !== "number") return setDue(now() + FIRST_STORAGE_REPORT_MS);
+		due = kept;
+		return kept;
+	};
+	return {
+		dueAt,
+		report() {
+			if (now() < dueAt()) return dueAt();
+			// Before it is made, so that one the object doesn't survive isn't made again at once.
+			const next = setDue(now() + STORAGE_REPORT_EVERY_MS);
+			try {
+				const report = storageReport(storage.sql);
+				const say = report.percentFull >= WARN_FROM * 100 ? console.warn : console.log;
+				say(`kantel: the stack object's storage is ${report.percentFull}% full`, JSON.stringify(report));
+			} catch (error) {
+				console.error("kantel: could not read how full the stack object's storage is", error);
+			}
+			return next;
+		},
 	};
 }

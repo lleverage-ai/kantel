@@ -74,15 +74,20 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 				JSON.stringify(stack.startedIn),
 			);
 			// Whatever else there is to wake for, or nothing.
-			await this.wakeAt(this.#reportStorage());
+			try {
+				await this.wakeAt(this.#storageReporter.dueAt());
+			} catch (error) {
+				// Its storage is full, say, and it can still answer reads.
+				console.error("kantel: could not arm the alarm for the storage report", error);
+			}
 			return { stack, gateway: createGateway(stack) };
 		},
 		reset: (reason) => this.ctx.abort(reason),
 		onStartError: (error) => console.error("kantel: the stack did not start; resetting the object", error),
 	});
 
-	/** Logs how full this object's storage is, once a day, and answers when it is due again (`storage-report.ts`). */
-	readonly #reportStorage = createStorageReporter(this.ctx.storage.sql);
+	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
+	readonly #storageReporter = createStorageReporter(this.ctx.storage);
 
 	/** How the stack is built beyond its config and storage; the dev entry point adds a mock Access issuer. */
 	protected stackOptions(): Omit<StackOptions, "config" | "storage"> {
@@ -165,7 +170,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 			console.error("kantel: the GitHub runner pass failed", error);
 			return Date.now() + 60_000;
 		});
-		const next = [swept, deletion, runners, this.#reportStorage()].filter((at): at is number => at !== undefined);
+		const next = [swept, deletion, runners, this.#storageReporter.report()].filter((at) => at !== undefined);
 		await this.wakeAt(Math.min(...next));
 	}
 
