@@ -51,6 +51,7 @@ import {
 	AccountHostsHeading,
 	DeletePoolDialog,
 	EmptyPool,
+	hostsConnected,
 	MoveHostDialog,
 	oneAtATime,
 	type PoolActions,
@@ -725,15 +726,16 @@ function HostsSkeleton() {
 	);
 }
 
-/** Hosts online, vCPU in use of the total, sandboxes running, and any out of date, in a line over the table. */
+/** Hosts connected and, where some of those are draining, how many take new sandboxes; vCPU in use of the total, sandboxes running, and any out of date, in a line over the table. */
 function HostsSummary({ hosts }: { hosts: readonly Host[] }) {
-	const online = hosts.filter((host) => host.state === "online").length;
+	const { connected, taking } = hostsConnected(hosts);
 	const behind = hosts.filter((host) => host.updateAvailable !== undefined && host.updating === undefined).length;
 	const vcpus = hosts.reduce((sum, host) => sum + host.vcpus, 0);
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
 	const sandboxes = hosts.reduce((sum, host) => sum + running(host), 0);
 	const stats = [
-		{ value: `${online} of ${hosts.length}`, label: "online" },
+		{ value: `${number(connected)} of ${number(hosts.length)}`, label: "connected" },
+		...(taking === connected ? [] : [{ value: number(taking), label: "taking new sandboxes" }]),
 		{ value: `${number(used)} of ${number(vcpus)}`, label: "vCPU in use" },
 		{ value: number(sandboxes), label: sandboxes === 1 ? "sandbox running" : "sandboxes running" },
 		...(behind === 0 ? [] : [{ value: number(behind), label: "out of date" }]),

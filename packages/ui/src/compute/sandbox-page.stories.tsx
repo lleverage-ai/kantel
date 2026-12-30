@@ -92,6 +92,9 @@ function Scenario({
  */
 export const Overview: Story = () => <Scenario />;
 
+/** Kantel slow to answer: press Stop, and it says Stopping at once and takes no second press. */
+export const AnsweringSlowly: Story = () => <Scenario options={{ slow: true }} />;
+
 /** Its CPU and memory while their first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;
 

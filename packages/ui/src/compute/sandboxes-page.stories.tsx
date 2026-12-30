@@ -114,6 +114,9 @@ export const CreateRefused: Story = () => (
 	<Scenario creating refuses="Every host is full. Stop a sandbox or add a host." />
 );
 
+/** Kantel slow to answer: a row's Resume or Stop shows in its state at once, and takes no second press. */
+export const AnsweringSlowly: Story = () => <Scenario options={{ slow: true }} />;
+
 /** Each running sandbox's usage while its first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;
 

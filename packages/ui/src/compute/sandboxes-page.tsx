@@ -4,17 +4,16 @@
 // its CPU, memory, disk and IO as one small chart, which opens its metrics, and its actions. What has no column at a
 // width (its ID and latest snapshot under 1440px, and more as the window narrows: `data-from`, table.css) is in the
 // name's tooltip, with its address, environments and host. A failed one says what went wrong under its row, whole, with
-// Recover beside it. The search and filters over it are sandbox-toolbar.tsx's; `/` goes to the search and `n` opens New
-// sandbox. Rows on a phone; each row opens the sandbox's page. Copy SSH command and Desktop (or Browser) show on a
-// running microVM's row under the pointer or in focus, Resume on a stopped one's, and ⋯ has Stop, New like this and the
-// sandbox menu's own. New makes a sandbox at once with the defaults (a medium microVM that stops after an hour); its
-// caret opens New sandbox to choose. Either way the new row shows at once, starting, at the top, and the page follows it
-// until it's running. Rows can be ticked (Select all is the table's head, or on a phone over the rows once one is) to
-// stop or delete several at once. Every call goes through the `SandboxesSource` the host binds; stories bind it to
-// fixtures.
+// Recover beside it. The search and filters over it are sandbox-toolbar.tsx's; `/` goes to the search, Enter in it to
+// what it found, and `n` opens New sandbox. Rows on a phone; each row opens the sandbox's page. Copy SSH command and
+// Desktop (or Browser) show on a running microVM's row under the pointer or in focus, Resume on a stopped one's, and ⋯
+// has Stop, New like this and the sandbox menu's own. New makes a sandbox at once with the defaults (a medium microVM
+// that stops after an hour); its caret opens New sandbox to choose. Either way the new row shows at once, starting, at
+// the top, and the page follows it until it's running. Rows can be ticked (Select all is the table's head, or on a
+// phone over the rows once one is) to stop or delete several at once. Every call goes through the `SandboxesSource` the
+// host binds; stories bind it to fixtures.
 
 import {
-	type ComponentType,
 	type KeyboardEvent,
 	type MouseEvent,
 	type ReactNode,
@@ -57,7 +56,6 @@ import { SideScroll } from "../primitives/side-scroll.tsx";
 import { SliderField } from "../primitives/slider.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { SplitButton } from "../primitives/split-button.tsx";
-import { isChunkLoadError, reloadForNewBuild, trackSpeculativeLoad } from "../primitives/stale-build.ts";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import { BaseOutdatedBadge } from "./base-outdated.tsx";
@@ -107,7 +105,8 @@ import {
 } from "./compute-model.ts";
 import { useFollowSandboxes } from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
-import { computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
+import { preloadMetrics, SandboxMetricsDialog } from "./metrics-dialog.tsx";
+import { ACTING_STATES, computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
 import { PoolPicker } from "./pool-picker.tsx";
 import {
 	AUTO_STOP_CHOICES,
@@ -129,99 +128,6 @@ import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-s
 import { SandboxToolbar } from "./sandbox-toolbar.tsx";
 import { buildPollMs, resourcesText, TEMPLATE_POLL_MS, templatePickHint } from "./template-summary.ts";
 import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
-
-type SandboxMetricsDialogComponent = ComponentType<{
-	readonly sandbox: Sandbox;
-	readonly source: SandboxesSource;
-	readonly onClose: () => void;
-}>;
-
-let cachedMetricsDialog: SandboxMetricsDialogComponent | undefined;
-let pendingMetricsDialog: Promise<SandboxMetricsDialogComponent> | undefined;
-
-function fetchMetricsDialog(): Promise<SandboxMetricsDialogComponent> {
-	if (cachedMetricsDialog !== undefined) return Promise.resolve(cachedMetricsDialog);
-	if (pendingMetricsDialog !== undefined) return pendingMetricsDialog;
-	const promise = import("./usage-metrics.tsx").then(
-		(mod) => {
-			cachedMetricsDialog = mod.SandboxMetricsDialog;
-			pendingMetricsDialog = undefined;
-			return mod.SandboxMetricsDialog;
-		},
-		(error: unknown) => {
-			pendingMetricsDialog = undefined;
-			throw error;
-		},
-	);
-	pendingMetricsDialog = promise;
-	return promise;
-}
-
-const preloadMetricsDialog = () => {
-	if (cachedMetricsDialog !== undefined) return;
-	if (pendingMetricsDialog !== undefined) return;
-	void trackSpeculativeLoad(fetchMetricsDialog()).catch(() => undefined);
-};
-
-function MetricsDialogHost({
-	sandbox,
-	source,
-	onClose,
-}: {
-	readonly sandbox: Sandbox;
-	readonly source: SandboxesSource;
-	readonly onClose: () => void;
-}) {
-	const [DialogComponent, setDialogComponent] = useState<SandboxMetricsDialogComponent | undefined>(
-		() => cachedMetricsDialog,
-	);
-	const [error, setError] = useState<unknown>();
-	const [attempt, setAttempt] = useState(0);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally initiates a fresh import on retry.
-	useEffect(() => {
-		if (cachedMetricsDialog !== undefined) {
-			setDialogComponent(() => cachedMetricsDialog);
-			setError(undefined);
-			return;
-		}
-		let live = true;
-		setError(undefined);
-		void fetchMetricsDialog().then(
-			(loaded) => {
-				if (live) setDialogComponent(() => loaded);
-			},
-			(caught: unknown) => {
-				if (isChunkLoadError(caught)) reloadForNewBuild();
-				if (live) setError(caught);
-			},
-		);
-		return () => {
-			live = false;
-		};
-	}, [attempt]);
-
-	if (DialogComponent !== undefined) {
-		return <DialogComponent sandbox={sandbox} source={source} onClose={onClose} />;
-	}
-	if (error !== undefined) {
-		return (
-			<Dialog open title={sandbox.name} onClose={onClose} width="card">
-				<Notice
-					level="error"
-					action={
-						<Button size="sm" onClick={() => setAttempt((count) => count + 1)}>
-							Try again
-						</Button>
-					}
-				>
-					{messageOf(error, "Couldn't open metrics. Try again in a moment.")}
-				</Notice>
-			</Dialog>
-		);
-	}
-	return null;
-}
 
 export { sandboxesShown } from "./sandbox-filters.ts";
 export { showsCpu };
@@ -510,6 +416,15 @@ export function SandboxesPage({
 			: undefined;
 	const metricsBox = metricsId === undefined ? undefined : sandboxes?.find((box) => box.id === metricsId);
 
+	// Enter in the search opens the one sandbox it found, or goes to the first of several, where Up and Down take over.
+	const page = useRef<HTMLDivElement>(null);
+	const toFound = () => {
+		const [first, second] =
+			page.current?.querySelectorAll<HTMLElement>("[data-sandbox] a[href]:not([tabindex='-1'])") ?? [];
+		if (second === undefined && !partial) first?.click();
+		else first?.focus();
+	};
+
 	// With no host anywhere, nothing could run a new sandbox: no New until one is added.
 	const newButton =
 		addHostHref === undefined ? (
@@ -527,7 +442,7 @@ export function SandboxesPage({
 		) : undefined;
 
 	return (
-		<div className={computePage}>
+		<div ref={page} className={computePage}>
 			{/* The title and New on one line, on a phone too, where PageHeader would put New under the title. */}
 			<header className="kt-page-header flex min-h-(--kt-page-header-height) min-w-0 items-center justify-between gap-4 border-b border-border pb-3">
 				<h1 className={`kt-page-header-title m-0 truncate font-strong leading-tight text-fg text-heading`}>
@@ -601,6 +516,7 @@ export function SandboxesPage({
 							narrow={narrow}
 							left={shown?.length ?? 0}
 							searchRef={searchRef}
+							onEnter={toFound}
 							selection={selection}
 							onChange={setFilters}
 						/>
@@ -653,7 +569,7 @@ export function SandboxesPage({
 				onCreate={(input, refused) => void create(input, refused)}
 			/>
 			{metricsBox === undefined ? null : (
-				<MetricsDialogHost sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
+				<SandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
 			)}
 		</div>
 	);
@@ -1021,7 +937,7 @@ function Created({ sandbox, creator, now }: { sandbox: Sandbox; creator: string 
 			<span className="relative z-1 inline-flex items-baseline gap-2">
 				<span className="min-w-8 text-muted tabular-nums">{compactAge(sandbox.createdAt, now)}</span>
 				{creator === undefined ? null : (
-					<span className={`max-w-24 truncate text-sm ${creator === "You" ? "text-fg" : "text-muted"}`}>{creator}</span>
+					<span className={`max-w-32 truncate text-sm ${creator === "You" ? "text-fg" : "text-muted"}`}>{creator}</span>
 				)}
 			</span>
 		</Tooltip>
@@ -1106,6 +1022,12 @@ function SandboxFacts({ sandbox, creator, now }: { sandbox: Sandbox; creator: st
 	);
 }
 
+/** A name as it's typed: "My box" is "my-box", which Kantel takes, rather than an error to correct. */
+const typedName = (text: string): string => text.toLowerCase().replaceAll(" ", "-");
+
+/** The longest name, in characters, with room for its ID beside it: a longer one has the ID's room too. */
+const NAME_BESIDE_ID = 22;
+
 /**
  * The name, a link to its page, truncated, with what the row leaves out in its tooltip, and its ID where there's room.
  * A pencil shows beside it under the pointer or in focus and turns it into a field: Enter or leaving it renames, Escape
@@ -1137,6 +1059,7 @@ function NameCell({
 	const link = useRef<HTMLSpanElement>(null);
 	const rename = calls.source.rename;
 	const pending = sandbox.id.startsWith("pending_");
+	const idShown = sandbox.name.length <= NAME_BESIDE_ID;
 	const edited = useRef(false);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only opening the field starts it from the name; a read while someone types doesn't.
 	useEffect(() => {
@@ -1179,7 +1102,7 @@ function NameCell({
 					disabled={busy}
 					spellCheck={false}
 					autoCapitalize="off"
-					onChange={(event) => setDraft(event.currentTarget.value.toLowerCase())}
+					onChange={(event) => setDraft(typedName(event.currentTarget.value))}
 					onKeyDown={(event) => {
 						if (event.key === "Enter") {
 							event.preventDefault();
@@ -1223,12 +1146,12 @@ function NameCell({
 							onClick={() => setEditing(true)}
 						/>
 					)}
-					<span data-below="wide">
+					<span {...(idShown ? { "data-below": "wide" } : {})}>
 						<CopyButton text={sandbox.id} label={`Copy ${sandbox.name}'s ID`} iconOnly size="xs" variant="ghost" />
 					</span>
 				</span>
 			)}
-			{pending ? null : (
+			{pending || !idShown ? null : (
 				<span className="relative z-1 ml-auto flex-none" data-from="wide">
 					<IdButton sandbox={sandbox} />
 				</span>
@@ -1266,7 +1189,7 @@ export function failureOf(
 function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void) {
 	const { source, save, onChange, asked, onNotice, onLike } = calls;
 	const row = useRef<HTMLElement | null>(null);
-	const [busy, setBusy] = useState<string>();
+	const [busy, setBusy] = useState<keyof typeof ACTING_STATES>();
 	const pending = sandbox.id.startsWith("pending_");
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
 	const windows = can.connect && sandbox.kind === "microvm";
@@ -1289,7 +1212,8 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 		regain.current = false;
 	}, [sandbox.state, sandbox.unresponsive]);
 
-	const act = async (what: string, call: () => Promise<Sandbox>) => {
+	const act = async (what: keyof typeof ACTING_STATES, call: () => Promise<Sandbox>) => {
+		if (busy !== undefined) return;
 		setBusy(what);
 		regain.current = true;
 		try {
@@ -1317,7 +1241,7 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 						id: "stop",
 						label: "Stop",
 						icon: <StopIcon size="sm" />,
-						disabled: !can.stop,
+						disabled: !can.stop || busy !== undefined,
 						onSelect: () => void act("stop", () => source.stop(sandbox.id)),
 					},
 					{ kind: "separator" as const, id: "sep-stop" },
@@ -1356,7 +1280,9 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls, onRename?: () => void)
 	const href =
 		pending || sandboxHref === undefined ? undefined : (view?: SandboxRowView) => sandboxHref(sandbox.id, view);
 	const onLink = follow(calls.navigate);
-	return { row, busy, pending, can, windows, screen, resume, recover, actions, href, onLink };
+	// While one of these is on its way its state says what it does, as the sandbox's page does.
+	const shown = busy === undefined ? sandbox : { state: ACTING_STATES[busy] };
+	return { row, shown, busy, pending, can, windows, screen, resume, recover, actions, href, onLink };
 }
 
 /**
@@ -1381,7 +1307,7 @@ function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
 				fallback={live.status === "off" ? sandbox.usage : []}
 				loading={live.status === "loading"}
 				running={running}
-				{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetricsDialog })}
+				{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetrics })}
 			/>
 		</span>
 	);
@@ -1451,7 +1377,7 @@ function SandboxRow({
 	onTick: (on: boolean) => void;
 }) {
 	const [editing, setEditing] = useState(false);
-	const { row, busy, pending, can, windows, screen, resume, recover, actions, href, onLink } = useRowActions(
+	const { row, shown, busy, pending, can, windows, screen, resume, recover, actions, href, onLink } = useRowActions(
 		sandbox,
 		calls,
 		() => setEditing(true),
@@ -1464,7 +1390,7 @@ function SandboxRow({
 	const stoppedBy = stoppedByText(sandbox);
 	const state = (
 		<span className="relative z-1 inline-flex items-center gap-2">
-			<SandboxStateLabel sandbox={sandbox} />
+			<SandboxStateLabel sandbox={shown} />
 			<BaseOutdatedBadge base={sandbox.base} now={now} compact />
 		</span>
 	);
@@ -1611,16 +1537,17 @@ function SandboxPhoneRow({
 	ticked: boolean;
 	onTick: (on: boolean) => void;
 }) {
-	const { row, busy, pending, href, actions, can, recover } = useRowActions(sandbox, calls);
+	const { row, shown, busy, pending, href, actions, can, recover } = useRowActions(sandbox, calls);
 	const stops = stopsInText(sandbox, now);
 	const failure = failureOf(sandbox);
 	const spec = sandboxSpec(sandbox);
 	const made = creator === "" ? undefined : creator;
 	const body = (
 		<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-			<div className="flex min-w-0 items-center gap-3">
-				<span className="min-w-0 truncate text-md font-medium text-fg">{sandbox.name}</span>
-				<SandboxStateLabel sandbox={sandbox} />
+			{/* A phone has no tooltip, so the name is whole: a long one takes a line, or two, with the state under it. */}
+			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+				<span className="min-w-0 wrap-anywhere text-md font-medium text-fg">{sandbox.name}</span>
+				<SandboxStateLabel sandbox={shown} />
 				<BaseOutdatedBadge base={sandbox.base} now={now} compact />
 			</div>
 			<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
@@ -2520,7 +2447,7 @@ export function NewSandboxDialog({
 				<TextField
 					label="Name"
 					value={name}
-					onChange={(event) => setName(event.currentTarget.value)}
+					onChange={(event) => setName(typedName(event.currentTarget.value))}
 					placeholder="Optional"
 					{...(valid ? {} : { error: "Use lowercase letters, digits and dashes, up to 40." })}
 				/>

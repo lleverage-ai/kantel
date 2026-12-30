@@ -1,23 +1,34 @@
-// A sandbox's metrics together: CPU, memory, disk and IO as one small chart in its row (the Sandboxes list's Usage
-// column), and, a click on that, its metrics dialog: the last hour, day or week, the four as they are now, the four on
-// one chart with a legend and a reading under the pointer, and its busiest processes. After boat.dev's sandboxes list
+// What fills a sandbox's metrics dialog (metrics-dialog.tsx), which a click on the small chart in its row opens: the
+// last hour, day or week, the four metrics as they are now, the four on one chart with a legend and a reading under the
+// pointer or picked with the arrow keys, and its busiest processes. After boat.dev's sandboxes list
 // (Tom, 5 Nov 2026). A metric the sandbox's host doesn't measure yet is never drawn as a zero: the row leaves its line
 // out and the dialog says it isn't measured.
 
-import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
-import { SegmentedControl } from "../primitives/controls.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
-import { ReconnectIcon, TelemetryIcon } from "../primitives/lucide.tsx";
-import { Skeleton } from "../primitives/spinner.tsx";
+import { ReconnectIcon } from "../primitives/lucide.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import type { Sandbox, SandboxesSource, SandboxProcess, UsagePoint, UsageRange, UsageSeries } from "./compute-model.ts";
 import { gbText } from "./live-usage.ts";
+import {
+	ChartShape,
+	chartPart,
+	listsProcesses,
+	metricsBody,
+	PROCESSES_SHOWN,
+	ProcessesHeading,
+	ProcessesShape,
+	processesPart,
+	processesRoom,
+	processRow,
+	Stat,
+	StatsShape,
+	statsGrid,
+} from "./metrics-dialog.tsx";
 import { messageOf } from "./parts.tsx";
 import {
-	breathe,
 	detailOf,
 	latestOf,
 	METRICS,
@@ -144,16 +155,28 @@ function nearest(series: UsageSeries | undefined, at: number, from: number, to: 
 	return best;
 }
 
+/** A reading in words, for a screen reader: "14:30, CPU 54%, Memory 25% (4.1 of 16 GB)". */
+function readingText(point: UsagePoint, series: UsageSeries, shown: readonly Metric[], when: string): string {
+	const metrics = shown.flatMap(({ key, label }) => {
+		const share = shareAt(key, point, series);
+		const detail = detailOf(key, point, series);
+		return share === undefined ? [] : [`${label} ${percentText(share)}${detail === undefined ? "" : ` (${detail})`}`];
+	});
+	return [when, ...metrics].join(", ");
+}
+
 /**
  * The four on one chart, 0 to 100% up its side and the range's times along its foot, a gridline at each quarter. The
- * pointer over it marks the nearest reading with its time and figures.
+ * pointer over it, a tap, or the arrow keys mark a reading with its time and figures.
+ *
+ * To a keyboard and a screen reader it is a slider along its readings: one Tab stop whose value is the reading picked.
+ * The reading is kept as it was when picked, so the chart's own updates don't change it, and it isn't said again.
  */
 export function MetricsChart({
 	series,
 	range,
 	to,
 	hidden,
-	loading = false,
 	label,
 }: {
 	series: UsageSeries | undefined;
@@ -161,23 +184,52 @@ export function MetricsChart({
 	/** The right-hand edge: now. */
 	to: number;
 	hidden: ReadonlySet<MetricKey>;
-	loading?: boolean;
 	label: string;
 }) {
 	const from = to - RANGES[range].spanMs;
 	const plot = useRef<HTMLDivElement>(null);
-	const [hover, setHover] = useState<UsagePoint>();
+	const [picked, setPicked] = useState<UsagePoint>();
 	const measured = measuredIn(series);
-	const shown = METRICS.filter(({ key }) => measured.has(key) && !hidden.has(key)).reverse();
+	const shown = METRICS.filter(({ key }) => measured.has(key) && !hidden.has(key));
+	// Drawn last first, so CPU is on top.
+	const drawn = [...shown].reverse();
 	const ticks = ticksOf(range, from, to);
 	const xOf = (at: number) => ((at - from) / (to - from)) * 100;
-	const onMove = (event: PointerEvent<HTMLDivElement>) => {
+	const pickAt = (event: MouseEvent<HTMLDivElement>) => {
 		const box = plot.current?.getBoundingClientRect();
 		if (box === undefined || box.width === 0) return;
 		const at = from + ((event.clientX - box.left) / box.width) * (to - from);
-		setHover(nearest(series, at, from, to));
+		setPicked(nearest(series, at, from, to));
 	};
-	const hoverX = hover === undefined ? undefined : xOf(hover.at);
+	const points = (series?.points ?? []).filter((point) => point.at >= from && point.at <= to);
+	// One picked so long ago that it has left the chart is let go.
+	const reading = picked !== undefined && picked.at >= from ? picked : undefined;
+	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		if (event.key === "Escape" && reading !== undefined) {
+			// Lets go of the reading; the next Escape closes the dialog.
+			event.preventDefault();
+			setPicked(undefined);
+			return;
+		}
+		const last = points.length - 1;
+		const before = reading === undefined ? points.length : points.filter((point) => point.at < reading.at).length;
+		// Page Up and Down cross the chart in ten presses: an hour has hundreds of readings.
+		const page = Math.max(1, Math.round(points.length / 10));
+		const next = {
+			ArrowLeft: before - 1,
+			ArrowRight: before + 1,
+			PageUp: before + page,
+			PageDown: before - page,
+			Home: 0,
+			End: last,
+		}[event.key];
+		if (next === undefined) return;
+		event.preventDefault();
+		setPicked(points[Math.min(last, Math.max(0, next))]);
+	};
+	const readingX = reading === undefined ? undefined : xOf(reading.at);
+	const when = (range === "1w" ? dayClock : clock).format;
 	return (
 		<div className="kt-metrics-chart grid min-w-0 grid-cols-[auto_1fr] gap-x-2 gap-y-1.5">
 			<div className="relative w-9 text-right text-xs text-faint tabular-nums" aria-hidden="true">
@@ -189,12 +241,30 @@ export function MetricsChart({
 			</div>
 			<div
 				ref={plot}
-				className={`relative h-52 min-w-0 ${loading ? breathe : ""}`}
-				role="img"
+				className="kt-focusable relative h-52 min-w-0"
 				aria-label={label}
-				{...(loading ? { "aria-busy": true } : {})}
-				onPointerMove={onMove}
-				onPointerLeave={() => setHover(undefined)}
+				role="slider"
+				tabIndex={points.length === 0 ? -1 : 0}
+				aria-valuemin={0}
+				aria-valuemax={to}
+				aria-valuenow={reading?.at ?? 0}
+				aria-valuetext={
+					reading !== undefined && series !== undefined
+						? readingText(reading, series, shown, when(reading.at))
+						: points.length === 0
+							? "No readings"
+							: "No reading picked. Left and Right move between readings."
+				}
+				onKeyDown={onKeyDown}
+				onBlur={() => setPicked(undefined)}
+				onPointerMove={(event) => {
+					if (event.pointerType !== "touch") pickAt(event);
+				}}
+				// A finger lifted leaves too: what it tapped stays until it taps elsewhere.
+				onPointerLeave={(event) => {
+					if (event.pointerType !== "touch") setPicked(undefined);
+				}}
+				onClick={pickAt}
 			>
 				<svg
 					className="absolute inset-0 block size-full overflow-visible"
@@ -217,7 +287,7 @@ export function MetricsChart({
 					))}
 					{series === undefined
 						? null
-						: shown.map(({ key, line }) => (
+						: drawn.map(({ key, line }) => (
 								<g key={key} className={line}>
 									{chartSegments(series, key, from, to).map((points) => (
 										<polyline
@@ -233,32 +303,32 @@ export function MetricsChart({
 								</g>
 							))}
 				</svg>
-				{hover === undefined || hoverX === undefined || series === undefined ? null : (
+				{reading === undefined || readingX === undefined || series === undefined ? null : (
 					<>
 						<span
 							className="pointer-events-none absolute inset-y-0 w-px bg-border-strong"
-							style={{ left: `${hoverX}%` }}
+							style={{ left: `${readingX}%` }}
 							aria-hidden="true"
 						/>
 						{shown.map(({ key, dot }) => {
-							const share = shareAt(key, hover, series);
+							const share = shareAt(key, reading, series);
 							return share === undefined ? null : (
 								<span
 									key={key}
 									className={`pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-mark border border-raised ${dot}`}
-									style={{ left: `${hoverX}%`, top: `${(1 - share) * 100}%` }}
+									style={{ left: `${readingX}%`, top: `${(1 - share) * 100}%` }}
 									aria-hidden="true"
 								/>
 							);
 						})}
 						<span
-							className={`kt-metrics-reading pointer-events-none absolute top-2 flex w-max flex-col gap-1 rounded-control border border-border-strong bg-raised px-2.5 py-1.5 text-xs shadow-float ${hoverX > 60 ? "-translate-x-full -ml-2" : "ml-2"}`}
-							style={{ left: `${hoverX}%` }}
+							className={`kt-metrics-reading pointer-events-none absolute top-2 flex w-max flex-col gap-1 rounded-control border border-border-strong bg-raised px-2.5 py-1.5 text-xs shadow-float ${readingX > 60 ? "-translate-x-full -ml-2" : "ml-2"}`}
+							style={{ left: `${readingX}%` }}
 						>
-							<span className="text-muted tabular-nums">{(range === "1w" ? dayClock : clock).format(hover.at)}</span>
+							<span className="text-muted tabular-nums">{when(reading.at)}</span>
 							<Readings
 								series={series}
-								point={hover}
+								point={reading}
 								hidden={new Set(METRICS.map(({ key }) => key).filter((key) => !shown.some((m) => m.key === key)))}
 							/>
 						</span>
@@ -284,8 +354,6 @@ export function MetricsChart({
 const historyPollMs = (range: UsageRange): number => (range === "1h" ? 10_000 : 60_000);
 /** How often it reads the processes again. */
 const PROCESSES_POLL_MS = 10_000;
-/** How many processes it lists. */
-const PROCESSES_SHOWN = 8;
 
 type Read<T> =
 	| { readonly status: "loading" }
@@ -344,49 +412,17 @@ function usePolled<T>(
 }
 
 /** A sandbox's history over a range, from its source: its own history read, else what the live read has. */
-const historyRead = (source: SandboxesSource, id: string, range: UsageRange, now: () => number) => {
+const historyRead = (source: SandboxesSource, id: string, range: UsageRange) => {
 	if (source.usageHistory !== undefined) {
 		const read = source.usageHistory;
 		return () => read(id, range);
 	}
 	if (source.usageSeries !== undefined) {
 		const read = source.usageSeries;
-		return () => read(id, now() - RANGES[range].spanMs);
+		return () => read(id, Date.now() - RANGES[range].spanMs);
 	}
 	return undefined;
 };
-
-/** One of the four figures over the chart: its name, its share now and what that is of. */
-function Stat({
-	metric,
-	value,
-	detail,
-	missing,
-}: {
-	metric: Metric;
-	value?: string;
-	detail?: ReactNode;
-	/** Why there's no figure: "Not measured on this host yet". */
-	missing?: string;
-}) {
-	return (
-		<div className="kt-metrics-stat flex min-w-0 flex-col gap-1 border-border pr-4 not-first:border-l not-first:pl-4 last:pr-0 max-sm:nth-3:border-l-0 max-sm:nth-3:pl-0">
-			<span className="flex items-center gap-1.5 text-sm text-muted">
-				<span
-					className={`inline-block size-dot rounded-mark ${missing === undefined ? metric.dot : "bg-status-idle"}`}
-					aria-hidden="true"
-				/>
-				{metric.label}
-			</span>
-			<span
-				className={`text-heading font-strong leading-tight tabular-nums ${missing === undefined ? "text-fg" : "text-faint"}`}
-			>
-				{value ?? "–"}
-			</span>
-			<span className="line-clamp-2 text-sm text-muted">{missing ?? detail}</span>
-		</div>
-	);
-}
 
 /** What the four say now, from the newest readings. */
 function Stats({
@@ -428,7 +464,7 @@ function Stats({
 	const when = running ? "" : ", when it last ran";
 	const [cpuMetric, memoryMetric, diskMetric, ioMetric] = METRICS as unknown as [Metric, Metric, Metric, Metric];
 	return (
-		<div className="grid grid-cols-4 gap-y-4 max-sm:grid-cols-2">
+		<div className={statsGrid}>
 			<Stat
 				metric={cpuMetric}
 				{...(cpu === undefined ? {} : { value: percentText(cpu.share) })}
@@ -503,10 +539,34 @@ const mbText = (bytes: number): string => {
 	return mb < 10 ? (Math.round(mb * 10) / 10).toString() : Math.round(mb).toLocaleString("en-GB");
 };
 
-/** The busiest processes: the command line, truncated with the whole of it on hover, its CPU and its memory. */
+/** A command line, cut short to its column: in full in its tooltip, and a press shows it in full in its place. */
+function Command({ process }: { process: SandboxProcess }) {
+	const [whole, setWhole] = useState(false);
+	return (
+		<Tooltip
+			className="w-full"
+			content={
+				<span className="flex flex-col gap-1">
+					<span className="font-mono text-code break-all">{process.command}</span>
+					<span className="text-muted">PID {process.pid}</span>
+				</span>
+			}
+		>
+			<button
+				type="button"
+				className={`kt-focusable w-full cursor-pointer border-0 bg-transparent p-0 text-left font-mono text-code text-fg ${whole ? "py-2 whitespace-normal break-all" : "truncate"}`}
+				aria-expanded={whole}
+				onClick={() => setWhole(!whole)}
+			>
+				{process.command}
+			</button>
+		</Tooltip>
+	);
+}
+
+/** The busiest processes: the command line, its CPU and its memory. */
 export function ProcessTable({ processes }: { processes: readonly SandboxProcess[] }) {
 	const head = "h-control-sm border-b border-border px-0 py-0 label-caps whitespace-nowrap text-muted";
-	const cell = "border-b border-border py-2 align-middle whitespace-nowrap";
 	return (
 		<table className="kt-processes w-full table-fixed border-collapse text-left text-sm">
 			<thead>
@@ -525,21 +585,11 @@ export function ProcessTable({ processes }: { processes: readonly SandboxProcess
 			<tbody>
 				{processes.slice(0, PROCESSES_SHOWN).map((process) => (
 					<tr key={process.pid}>
-						<td className={`${cell} min-w-0 pr-4`}>
-							<Tooltip
-								className="w-full"
-								content={
-									<span className="flex flex-col gap-1">
-										<span className="font-mono text-code break-all">{process.command}</span>
-										<span className="text-muted">PID {process.pid}</span>
-									</span>
-								}
-							>
-								<span className="block truncate font-mono text-code text-fg">{process.command}</span>
-							</Tooltip>
+						<td className={`${processRow} min-w-0 pr-4`}>
+							<Command process={process} />
 						</td>
-						<td className={`${cell} text-right tabular-nums`}>{process.cpuPercent.toFixed(1)}</td>
-						<td className={`${cell} text-right tabular-nums`}>{mbText(process.memoryBytes)}</td>
+						<td className={`${processRow} text-right tabular-nums`}>{process.cpuPercent.toFixed(1)}</td>
+						<td className={`${processRow} text-right tabular-nums`}>{mbText(process.memoryBytes)}</td>
 					</tr>
 				))}
 			</tbody>
@@ -582,6 +632,7 @@ export function ProcessesSection({
 }) {
 	const running = sandbox.state === "running";
 	const isolate = sandbox.kind === "isolate";
+	const lists = listsProcesses(sandbox);
 	const unlisted = !listed || (read.status !== "loading" && read.value === null);
 	let body: ReactNode;
 	if (!running) body = <p className="m-0 text-sm text-muted">It isn't running, so it has no processes.</p>;
@@ -592,14 +643,7 @@ export function ProcessesSection({
 			</p>
 		);
 	else if (unlisted) body = <p className="m-0 text-sm text-muted">This sandbox's host can't list its processes yet.</p>;
-	else if (read.status === "loading")
-		body = (
-			<div className="flex flex-col gap-3 py-1" aria-busy="true">
-				{[0, 1, 2, 3].map((row) => (
-					<Skeleton key={row} />
-				))}
-			</div>
-		);
+	else if (read.status === "loading") body = <ProcessesShape />;
 	else if (read.status === "error" && read.value === undefined)
 		body = (
 			<Notice
@@ -618,43 +662,40 @@ export function ProcessesSection({
 	else body = read.value === undefined || read.value === null ? null : <ProcessTable processes={read.value} />;
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby={`${sandbox.id}-processes`}>
-			<div className="flex min-h-control-xs items-center justify-between gap-2">
-				<h3 id={`${sandbox.id}-processes`} className="m-0 text-md font-strong text-fg">
-					Top processes (by CPU)
-				</h3>
-				{running && !unlisted && read.status !== "loading" ? (
-					<IconButton
-						size="xs"
-						variant="ghost"
-						label="Read the processes again"
-						icon={<ReconnectIcon size="sm" />}
-						onClick={read.reload}
-					/>
-				) : null}
-			</div>
-			{body}
+			<ProcessesHeading
+				id={`${sandbox.id}-processes`}
+				action={
+					running && !unlisted && read.status !== "loading" ? (
+						<IconButton
+							size="xs"
+							variant="ghost"
+							label="Read the processes again"
+							icon={<ReconnectIcon size="sm" />}
+							onClick={read.reload}
+						/>
+					) : undefined
+				}
+			/>
+			{lists && !unlisted ? <div className={processesRoom}>{body}</div> : body}
 		</section>
 	);
 }
 
-/** The dialog's body: the four figures, the chart with its legend, and the processes. Mounted only while it's open. */
-function MetricsBody({
+/** What fills the dialog: the four figures, the chart with its legend, and the processes. Mounted only while it's open. */
+export function MetricsBody({
 	sandbox,
 	source,
 	range,
-	now: fixedNow,
 }: {
 	sandbox: Sandbox;
 	source: SandboxesSource;
 	range: UsageRange;
-	now?: number;
 }) {
-	const clockNow = () => fixedNow ?? Date.now();
-	const load = historyRead(source, sandbox.id, range, clockNow);
+	const load = historyRead(source, sandbox.id, range);
 	const read = usePolled(load, `${sandbox.id}/${range}`, historyPollMs(range));
 	const [hidden, setHidden] = useState<ReadonlySet<MetricKey>>(new Set());
 	const series = read.status === "loading" ? undefined : read.value;
-	const to = fixedNow ?? Math.max(Date.now(), series?.points.at(-1)?.at ?? 0);
+	const to = Math.max(Date.now(), series?.points.at(-1)?.at ?? 0);
 	const measured = measuredIn(series);
 	const running = sandbox.state === "running";
 	const loading = read.status === "loading" && load !== undefined;
@@ -667,7 +708,7 @@ function MetricsBody({
 		});
 	const empty = series === undefined || series.points.every((point) => point.at < to - RANGES[range].spanMs);
 	return (
-		<div className="flex min-w-0 flex-col gap-6 pt-2 text-fg">
+		<div className={metricsBody}>
 			{load === undefined ? (
 				<Notice level="info">Kantel doesn't read this sandbox's metrics here.</Notice>
 			) : read.status === "error" && read.value === undefined ? (
@@ -682,96 +723,38 @@ function MetricsBody({
 					{messageOf(read.error, "Kantel couldn't read its metrics.")}
 				</Notice>
 			) : null}
-			{loading ? (
-				<div className="grid grid-cols-4 gap-4 max-sm:grid-cols-2" aria-busy="true">
-					{METRICS.map(({ key }) => (
-						<Skeleton key={key} lines={3} />
-					))}
-				</div>
-			) : (
-				<Stats series={series} running={running} range={range} kind={sandbox.kind} />
-			)}
-			<div className="flex min-w-0 flex-col gap-3 border-t border-border pt-5">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<Legend
-						measured={loading ? new Set(METRICS.map(({ key }) => key)) : measured}
-						hidden={hidden}
-						onToggle={toggle}
-					/>
-					<span className="text-sm text-muted">% used over {range}</span>
-				</div>
-				<div className="relative">
-					<MetricsChart
-						series={series}
-						range={range}
-						to={to}
-						hidden={hidden}
-						loading={loading}
-						label={`${sandbox.name}'s CPU, memory, disk and IO over ${RANGES[range].words}`}
-					/>
-					{!loading && empty && load !== undefined ? (
-						<span className="pointer-events-none absolute inset-0 flex items-center justify-center pb-6 pl-11 text-sm text-muted">
-							No readings in {RANGES[range].words}.
-						</span>
-					) : null}
-				</div>
+			{loading ? <StatsShape /> : <Stats series={series} running={running} range={range} kind={sandbox.kind} />}
+			<div className={chartPart}>
+				{loading ? (
+					<ChartShape />
+				) : (
+					<>
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<Legend measured={measured} hidden={hidden} onToggle={toggle} />
+							<span className="text-sm text-muted">% used over {range}</span>
+						</div>
+						<div className="relative">
+							<MetricsChart
+								// A reading picked over one range isn't one of the next's.
+								key={range}
+								series={series}
+								range={range}
+								to={to}
+								hidden={hidden}
+								label={`${sandbox.name}'s CPU, memory, disk and IO over ${RANGES[range].words}`}
+							/>
+							{empty && load !== undefined ? (
+								<span className="pointer-events-none absolute inset-0 flex items-center justify-center pb-6 pl-11 text-sm text-muted">
+									No readings in {RANGES[range].words}.
+								</span>
+							) : null}
+						</div>
+					</>
+				)}
 			</div>
-			<div className="border-t border-border pt-5">
+			<div className={processesPart}>
 				<Processes sandbox={sandbox} source={source} />
 			</div>
 		</div>
-	);
-}
-
-/**
- * "Metrics of api-server": a sandbox's CPU, memory, disk and IO over the last hour, day or week, as four figures and a
- * chart, and its busiest processes, read again every few seconds while it's open. The range is a choice in its heading.
- */
-export function SandboxMetricsDialog({
-	sandbox,
-	source,
-	onClose,
-	now,
-	defaultRange = "1h",
-}: {
-	/** The sandbox shown; none, closed. */
-	sandbox: Sandbox | undefined;
-	source: SandboxesSource;
-	onClose: () => void;
-	/** A fixed time, for stories. */
-	now?: number;
-	defaultRange?: UsageRange;
-}) {
-	const [range, setRange] = useState<UsageRange>(defaultRange);
-	// The last one shown stays in it while it closes.
-	const [shown, setShown] = useState(sandbox);
-	useEffect(() => {
-		if (sandbox !== undefined) setShown(sandbox);
-	}, [sandbox]);
-	const box = sandbox ?? shown;
-	return (
-		<Dialog
-			open={sandbox !== undefined}
-			width="wide"
-			title={box === undefined ? "Metrics" : `Metrics of ${box.name}`}
-			icon={<TelemetryIcon />}
-			toolbar={
-				<SegmentedControl
-					label="Range"
-					options={[
-						{ value: "1h", label: "1h" },
-						{ value: "24h", label: "24h" },
-						{ value: "1w", label: "1w" },
-					]}
-					value={range}
-					onChange={setRange}
-				/>
-			}
-			onClose={onClose}
-		>
-			{box === undefined ? null : (
-				<MetricsBody sandbox={box} source={source} range={range} {...(now === undefined ? {} : { now })} />
-			)}
-		</Dialog>
 	);
 }

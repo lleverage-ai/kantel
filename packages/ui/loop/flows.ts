@@ -1,0 +1,249 @@
+// What a person presses, types and tabs through, in the workbench's own stories: the gates' fourth part (gates.ts).
+// A component test here renders to a string, so where focus goes, what a second press does and what a near miss hits
+// are only true in a browser. Each flow has a page of its own and throws, saying what was wrong. Keep them to what
+// only a browser can tell; a function's answers belong in a unit test.
+
+import type { Browser, BrowserContextOptions, Page } from "playwright-core";
+
+type Flow = {
+	name: string;
+	story: string;
+	/** Default: 1280px wide, as the gates' stories are. */
+	page?: BrowserContextOptions;
+	/** Before the story loads. */
+	before?: (page: Page) => Promise<void>;
+	run: (page: Page) => Promise<void>;
+};
+
+export type FlowResult = { name: string; story: string; error?: string };
+
+const phone: BrowserContextOptions = { viewport: { width: 420, height: 900 }, hasTouch: true };
+
+function is(what: string, found: unknown, wanted: unknown): void {
+	if (found !== wanted) throw new Error(`${what}: ${JSON.stringify(found)}, not ${JSON.stringify(wanted)}`);
+}
+
+/** Waits for something to become true in the page, or says what never did. */
+async function until(page: Page, what: string, test: () => unknown): Promise<void> {
+	await page.waitForFunction(test, undefined, { timeout: 5_000 }).catch(() => {
+		throw new Error(`never happened: ${what}`);
+	});
+}
+
+/** What has focus: its element, and its accessible name. */
+const focused = (page: Page): Promise<string> =>
+	page.evaluate(() => {
+		const element = document.activeElement;
+		return `${element?.tagName.toLowerCase()} ${element?.getAttribute("aria-label") ?? element?.textContent}`;
+	});
+
+const FLOWS: readonly Flow[] = [
+	{
+		name: "moving between pages names the window and moves focus to the page",
+		story: "compute--console--sandboxes",
+		run: async (page) => {
+			await page.getByRole("link", { name: "Snapshots" }).click();
+			await until(page, "the title is Snapshots", () => document.title === "Snapshots – Kantel");
+			is("focus", await focused(page), "main Snapshots");
+			await page.getByRole("link", { name: "Sandboxes" }).click();
+			await page.getByRole("link", { name: "api-server", exact: true }).click();
+			await until(page, "the title is the sandbox's name", () => document.title === "api-server – Kantel");
+			is("focus", await focused(page), "main api-server");
+		},
+	},
+	{
+		name: "a sandbox is found, opened and made from the keyboard",
+		story: "compute--console--sandboxes",
+		run: async (page) => {
+			await page.getByRole("link", { name: "api-server", exact: true }).waitFor();
+			await page.keyboard.press("n");
+			const made = page.getByRole("dialog", { name: "New sandbox" });
+			await made.waitFor();
+			await page.keyboard.type("My box");
+			await page.keyboard.press("Enter");
+			await made.waitFor({ state: "hidden" });
+			await page.getByRole("link", { name: "my-box", exact: true }).waitFor();
+			await page.keyboard.press("/");
+			await page.keyboard.type("er");
+			await page.keyboard.press("Enter");
+			is("focus, with several found", await focused(page), "a my-box");
+			await page.keyboard.press("/");
+			await page.keyboard.press("ControlOrMeta+A");
+			await page.keyboard.type("api");
+			await page.keyboard.press("Enter");
+			await until(page, "the one found is open", () => document.title === "api-server – Kantel");
+		},
+	},
+	{
+		name: "Auto-stop is set from the keyboard, and gives focus back",
+		story: "compute--sandbox-page--overview",
+		run: async (page) => {
+			const trigger = page.getByRole("button", { name: "Actions for api-server" });
+			const dialog = page.getByRole("dialog", { name: "Auto-stop" });
+			const open = async () => {
+				await trigger.press("Enter");
+				await page.getByRole("menuitem", { name: "Auto-stop" }).press("Enter");
+				await dialog.waitFor();
+			};
+			await open();
+			await page.keyboard.press("Escape");
+			await dialog.waitFor({ state: "hidden" });
+			is("focus after Escape", await focused(page), "button Actions for api-server");
+			await open();
+			await dialog.getByLabel("Stop after").selectOption({ label: "8 hours" });
+			await dialog.getByRole("button", { name: "Save" }).press("Enter");
+			await dialog.waitFor({ state: "hidden" });
+			await page.getByText("Stops in 8h").waitFor();
+			is("focus after Save", await focused(page), "button Actions for api-server");
+		},
+	},
+	// In these two the first press is never answered, and a second that got through would be refused with a notice.
+	{
+		name: "Stop, pressed twice, is asked once and keeps focus",
+		story: "compute--sandbox-page--answering-slowly",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Stop" }).press("Enter");
+			await page.getByText("Stopping").waitFor();
+			await page.keyboard.press("Enter");
+			// Forced: Playwright won't press a busy button either.
+			await page.getByRole("button", { name: "Stop" }).click({ force: true });
+			is("busy", await page.getByRole("button", { name: "Stop" }).getAttribute("aria-busy"), "true");
+			is("notices", await page.getByText("Asked twice").count(), 0);
+			is("focus", await focused(page), "button Stop");
+		},
+	},
+	{
+		name: "Resume and Stop in the list, pressed twice, are asked once and say so at once",
+		story: "compute--sandboxes-page--answering-slowly",
+		run: async (page) => {
+			const stopped = page.locator("tr[data-sandbox]", { hasText: "render-farm" });
+			const resume = stopped.getByRole("button", { name: "Resume render-farm" });
+			await resume.press("Enter");
+			await stopped.getByText("Starting").waitFor();
+			await page.keyboard.press("Enter");
+			is("focus", await focused(page), "button Resume render-farm");
+			const running = page.locator("tr[data-sandbox]", { hasText: "api-server" });
+			await running.getByRole("button", { name: "Actions for api-server" }).click();
+			await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
+			await running.getByText("Stopping").waitFor();
+			await running.getByRole("button", { name: "Actions for api-server" }).click();
+			is("Stop again", await page.getByRole("menuitem", { name: "Stop", exact: true }).isDisabled(), true);
+			is("notices", await page.getByText("Asked twice").count(), 0);
+		},
+	},
+	{
+		name: "a near miss of a phone row's tick box ticks it",
+		story: "compute--sandboxes-page--mobile",
+		page: phone,
+		run: async (page) => {
+			const box = page.getByRole("checkbox", { name: "Select api-server" });
+			const at = await box.boundingBox();
+			if (at === null) throw new Error("no tick box");
+			const was = page.url();
+			// Between the box and the name, where the row's link would otherwise take it.
+			await page.touchscreen.tap(at.x + at.width + 10, at.y + at.height / 2);
+			is("ticked", await box.isChecked(), true);
+			await page.touchscreen.tap(at.x + at.width / 2, at.y - 12);
+			is("ticked after another", await box.isChecked(), false);
+			is("the address", page.url(), was);
+		},
+	},
+	{
+		name: "a chart's readings are read with the keyboard",
+		story: "compute--sandboxes-page--metrics",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const chart = page.getByRole("slider", { name: /^api-server's CPU, memory, disk and IO/ });
+			const says = async () => (await chart.getAttribute("aria-valuetext")) ?? "";
+			const now = async () => Number(await chart.getAttribute("aria-valuenow"));
+			const shown = page.locator(".kt-metrics-reading");
+			await chart.focus();
+			is("readings shown before a key", await shown.count(), 0);
+			await chart.press("ArrowLeft");
+			await shown.waitFor();
+			const newest = await now();
+			if (!/^\d\d:\d\d, CPU (<1|\d+)%, Memory \d+% \(.+ GB\), Disk/.test(await says())) throw new Error(await says());
+			await chart.press("ArrowLeft");
+			if ((await now()) >= newest) throw new Error("Left didn't go back a reading");
+			await chart.press("ArrowRight");
+			is("Right, back to the newest", await now(), newest);
+			await chart.press("Home");
+			if ((await now()) >= newest) throw new Error("Home didn't go to the oldest");
+			await chart.press("End");
+			is("End", await now(), newest);
+			// The chart reads again every 10 seconds: what's picked, and so what's said, stays.
+			const [said, edge] = [await says(), await chart.getAttribute("aria-valuemax")];
+			await page.clock.runFor(11_000);
+			if ((await chart.getAttribute("aria-valuemax")) === edge) throw new Error("the chart didn't read again");
+			is("what it says after reading again", await says(), said);
+			await chart.press("Escape");
+			is("readings shown after Escape", await shown.count(), 0);
+			is("the dialog after one Escape", await page.getByRole("dialog").count(), 1);
+			await chart.press("Escape");
+			await page.getByRole("dialog").waitFor({ state: "hidden" });
+		},
+	},
+	{
+		name: "a tap on a chart picks a reading, which stays",
+		story: "compute--sandboxes-page--metrics-mobile",
+		page: phone,
+		run: async (page) => {
+			const at = await page.getByRole("slider", { name: /^api-server's CPU/ }).boundingBox();
+			if (at === null) throw new Error("no chart");
+			await page.touchscreen.tap(at.x + at.width / 3, at.y + at.height / 2);
+			await page.locator(".kt-metrics-reading").waitFor();
+		},
+	},
+	{
+		name: "the metrics dialog opens at its size, before its code or its readings",
+		story: "compute--sandboxes-page--self-hosted",
+		page: { viewport: { width: 1280, height: 1200 } },
+		run: async (page) => {
+			let load = () => {};
+			const held = new Promise<void>((resolve) => {
+				load = resolve;
+			});
+			await page.route(/usage-metrics.*\.js/, async (route) => {
+				await held;
+				await route.continue();
+			});
+			await page.getByRole("button", { name: /^Metrics of api-server/ }).click();
+			const dialog = page.getByRole("dialog", { name: "Metrics of api-server" });
+			await dialog.waitFor();
+			const shape = await dialog.boundingBox();
+			is("charts before its code", await page.locator(".kt-metrics-chart").count(), 0);
+			load();
+			await page.locator(".kt-metrics-chart").waitFor();
+			await page.locator(".kt-processes").waitFor();
+			is("its place and size", JSON.stringify(await dialog.boundingBox()), JSON.stringify(shape));
+		},
+	},
+];
+
+/** Every flow at once, or those of the chosen stories. */
+export function runFlows(browser: Browser, url: string, only?: readonly string[]): Promise<FlowResult[]> {
+	return Promise.all(
+		FLOWS.filter(({ story }) => only === undefined || only.includes(story)).map(async (flow) => {
+			const { name, story } = flow;
+			const page = await browser.newPage({
+				viewport: { width: 1280, height: 900 },
+				colorScheme: "dark",
+				reducedMotion: "reduce",
+				...flow.page,
+			});
+			page.setDefaultTimeout(15_000);
+			try {
+				await flow.before?.(page);
+				await page.goto(`${url}?story=${story}&mode=preview`);
+				await page.waitForSelector(".kt-app", { timeout: 60_000 });
+				await flow.run(page);
+				return { name, story };
+			} catch (cause) {
+				const error = cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause);
+				return { name, story, error };
+			} finally {
+				await page.close();
+			}
+		}),
+	);
+}

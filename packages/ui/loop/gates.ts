@@ -3,6 +3,7 @@
 //   2. Keyboard: every enabled, tabbable control is reached by Tab in order, and shows a visible focus ring when it
 //      is; nothing traps focus.
 //   3. Alignment: icons, dots, badges and button labels are centred on their text within 1px (loop/align.ts).
+//   4. Flows: what a person presses, types and tabs through in a few of them does what it should (loop/flows.ts).
 // The static gates (token and copy lint) run in scripts/token-lint.ts. A story or variant that fails any gate is
 // rejected before it is measured or judged.
 //   pnpm build:workbench && node loop/gates.ts [--only id,id] [--jobs 8] [--json out.json]
@@ -13,6 +14,7 @@ import { parseArgs } from "node:util";
 import { chromium, type Page } from "playwright-core";
 import { serve } from "../scripts/workbench-server.ts";
 import { alignment, type Misalignment } from "./align.ts";
+import { type FlowResult, runFlows } from "./flows.ts";
 
 const { values } = parseArgs({
 	options: {
@@ -146,19 +148,23 @@ async function check(page: Page, url: string, story: string, width: number): Pro
 	return { story, width, alignment: misaligned, axe: await axe(page), keyboard: await keyboard(page) };
 }
 
-/** Every story at both widths, `jobs` at a time, each job with pages of its own; the results in the stories' order. */
+/**
+ * Every story at both widths, `jobs` at a time, each job with pages of its own, and the flows beside them; the results in
+ * the stories' order.
+ */
 export async function runGates(options: {
 	build: string;
 	only?: string[];
 	chromium: string;
 	jobs: number;
-}): Promise<GateResult[]> {
+}): Promise<{ results: GateResult[]; flows: FlowResult[] }> {
 	const meta = JSON.parse(readFileSync(`${options.build}meta.json`, "utf8")) as { stories: Record<string, unknown> };
 	const stories = Object.keys(meta.stories).filter((id) => options.only === undefined || options.only.includes(id));
 	const server = await serve(options.build);
 	const browser = await chromium.launch({ executablePath: options.chromium, args: ["--no-sandbox"] });
 	const results: GateResult[] = [];
 	try {
+		const flows = runFlows(browser, server.url, options.only);
 		for (const width of [1280, 420]) {
 			const found: GateResult[] = [];
 			let next = 0;
@@ -176,11 +182,11 @@ export async function runGates(options: {
 			await Promise.all(Array.from({ length: options.jobs }, job));
 			results.push(...found);
 		}
+		return { results, flows: await flows };
 	} finally {
 		await browser.close();
 		await server.close();
 	}
-	return results;
 }
 
 export function passed(result: GateResult): boolean {
@@ -194,7 +200,7 @@ export function passed(result: GateResult): boolean {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-	const results = await runGates({
+	const { results, flows } = await runGates({
 		build: values.build,
 		chromium: values.chromium,
 		jobs: Math.max(1, Number(values.jobs) || 1),
@@ -217,6 +223,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 					: `      off centre by ${pair.offset}px: ${pair.check}, ${pair.where}`,
 			);
 	}
-	if (values.json !== undefined) writeFileSync(values.json, JSON.stringify(results, null, "\t"));
-	process.exitCode = results.length > 0 && results.every(passed) ? 0 : 1;
+	for (const flow of flows) {
+		console.log(`${flow.error === undefined ? "pass" : "FAIL"}  ${flow.story}  ${flow.name}`);
+		if (flow.error !== undefined) console.log(`      ${flow.error}`);
+	}
+	if (values.json !== undefined) writeFileSync(values.json, JSON.stringify([...results, ...flows], null, "\t"));
+	const flowed = flows.every((flow) => flow.error === undefined);
+	process.exitCode = results.length > 0 && results.every(passed) && flowed ? 0 : 1;
 }

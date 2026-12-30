@@ -8,17 +8,17 @@
 // field by field. Where the UI has a field the API lacks, a neutral value stands in, with a comment saying so; where
 // the UI asks for something no route does, the call rejects with a sentence saying Kantel's API can't do it yet.
 // Timestamps need no conversion: both sides use epoch milliseconds, except the base image fields (a sandbox's and a
-// saved snapshot's `base`, and the admin images overview), whose times are ISO strings and are parsed here. Those and
-// Restart on latest base are newer than the generated SDK, so they are read and called as raw routes with local types
-// (`ApiSandboxBase` and the rest). The account goes in the query of a read and in the body of a write, as the
-// contract's `account` field says.
+// saved snapshot's `base`, and the admin images overview), whose times are ISO strings and are parsed here. The
+// account goes in the query of a read and in the body of a write, as the contract's `account` field says.
 
 import {
 	type Account,
+	type BaseImage as ApiBaseImage,
+	type BaseImageTemplate as ApiBaseImageTemplate,
+	type BaseImageVersion as ApiBaseImageVersion,
 	type DestinationBinding as ApiBinding,
 	type BucketSource as ApiBucketSource,
 	type Bundle as ApiBundle,
-	type ApiCall,
 	type EgressEntry as ApiEgressEntry,
 	type Environment as ApiEnvironment,
 	type EgressGrant as ApiGrant,
@@ -26,6 +26,7 @@ import {
 	type MountSource as ApiMountSource,
 	type PersonalToken as ApiPersonalToken,
 	type EnvironmentRepo as ApiRepo,
+	type SandboxBase as ApiSandboxBase,
 	type SandboxEgress as ApiSandboxEgress,
 	type SandboxEnvironments as ApiSandboxEnvironments,
 	type SandboxMount as ApiSandboxMount,
@@ -62,7 +63,6 @@ import {
 	type SandboxSizeName,
 	type SandboxState,
 	type Snapshot,
-	send,
 	type TelemetryExport,
 	type Webhook,
 	type WebhookDelivery,
@@ -158,65 +158,6 @@ type UiImagesOverview = Awaited<ReturnType<BaseImagesSource["overview"]>>;
 type UiBaseImage = UiImagesOverview["images"][number];
 type UiBaseImageVersion = UiBaseImage["versions"][number];
 type UiTemplateBase = UiImagesOverview["templates"][number];
-
-// The base image fields and the images overview, as the API sends them (times ISO), until the generated SDK has them.
-interface ApiSandboxBase {
-	readonly image: string;
-	readonly version?: string;
-	readonly outdated: boolean;
-	readonly latest?: { readonly version: string; readonly builtAt: string };
-	readonly behind?: { readonly days: number; readonly versions: number };
-	readonly security?: boolean;
-}
-
-interface ApiImageScan {
-	readonly scanner: string;
-	readonly scannedAt: string;
-	readonly counts: {
-		readonly critical: number;
-		readonly high: number;
-		readonly medium: number;
-		readonly low: number;
-		readonly unknown: number;
-	};
-	readonly fixable: { readonly critical: number; readonly high: number };
-	readonly findings: NonNullable<UiBaseImageVersion["scan"]>["findings"];
-}
-
-interface ApiBaseImageVersion {
-	readonly version: string;
-	readonly digest: string;
-	readonly builtAt: string;
-	readonly signed: boolean;
-	readonly reason?: UiBaseImageVersion["reason"];
-	readonly scan?: ApiImageScan;
-}
-
-interface ApiBaseImage {
-	readonly name: string;
-	readonly repository: string;
-	readonly channel: "stable";
-	readonly latest?: ApiBaseImageVersion;
-	readonly versions: readonly ApiBaseImageVersion[];
-}
-
-interface ApiTemplateBase {
-	readonly id: string;
-	readonly name: string;
-	readonly image: string;
-	readonly channel?: string;
-	readonly pinned?: string;
-	readonly base: ApiSandboxBase;
-	readonly rebuilding: boolean;
-}
-
-interface ApiImagesOverview {
-	readonly images: readonly ApiBaseImage[];
-	readonly templates: readonly ApiTemplateBase[];
-	readonly indexUrl: string;
-	readonly generatedAt?: string;
-	readonly error?: string;
-}
 type UiMounts = NonNullable<ComputeSource["mounts"]>;
 type UiBundle = Awaited<ReturnType<UiMounts["bundles"]>>[number];
 type UiBucketSource = Awaited<ReturnType<UiMounts["bucketSources"]>>[number];
@@ -255,8 +196,6 @@ interface Context {
 	 * Every host the console lists for a move, and every sandbox's own host, goes in.
 	 */
 	readonly hostNames: Map<string, string>;
-	/** One raw call with the client's options, for a route the generated SDK doesn't have yet. */
-	readonly call: <T>(call: ApiCall) => Promise<T>;
 	/**
 	 * Bucket sources' names and buckets by ID, as last read: a sandbox's bucket mount names only its source's ID, and the
 	 * UI shows the name and the bucket where it knows them. Every bucket source the console reads goes in.
@@ -530,11 +469,9 @@ function baseOf(base: ApiSandboxBase): UiSandboxBase {
 	};
 }
 
-/** A sandbox's or a snapshot's `base`, which the generated SDK's records don't have yet. */
-function baseFieldOf(record: object): { readonly base?: UiSandboxBase } {
-	const { base } = record as { readonly base?: ApiSandboxBase | null };
-	return base === undefined || base === null ? {} : { base: baseOf(base) };
-}
+/** A sandbox's or a snapshot's `base`, where the deployment patches images and knows it. */
+const baseFieldOf = ({ base }: { readonly base?: ApiSandboxBase }): { readonly base?: UiSandboxBase } =>
+	base === undefined ? {} : { base: baseOf(base) };
 
 /** What a mount's files come from; a bucket source's name and bucket where the console has read them. */
 function mountSourceOf(source: ApiMountSource, context: Context): UiSandboxMount["source"] {
@@ -851,14 +788,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 		// the live feed says, and the pages read it again while it is.
 		move: async (id, choice) =>
 			view(await api.moveSandbox(id, { hostId: choice.hostId, keepMemory: choice.keepMemory, wait: true })),
-		// Not in the generated SDK yet: the raw route, as `recoverSandbox` calls its own.
-		restartOnLatest: async (id) =>
-			view(
-				await context.call<Sandbox>({
-					method: "POST",
-					path: `/sandboxes/${encodeURIComponent(id)}/restart-on-latest`,
-				}),
-			),
+		restartOnLatest: async (id) => view(await api.restartSandboxOnLatest(id)),
 		remove: async (id) => {
 			await api.deleteSandbox(id);
 		},
@@ -2166,7 +2096,7 @@ function baseImageOf(image: ApiBaseImage): UiBaseImage {
 	};
 }
 
-function templateBaseOf(template: ApiTemplateBase): UiTemplateBase {
+function templateBaseOf(template: ApiBaseImageTemplate): UiTemplateBase {
 	return {
 		id: template.id,
 		name: template.name,
@@ -2179,10 +2109,10 @@ function templateBaseOf(template: ApiTemplateBase): UiTemplateBase {
 }
 
 /** The deployment's base images and templates (`/v1/admin/hosts/images`, super-admin, experimental). */
-function imagesSource({ call }: Context): BaseImagesSource {
+function imagesSource({ api }: Context): BaseImagesSource {
 	return {
 		overview: async () => {
-			const overview = await call<ApiImagesOverview>({ method: "GET", path: "/admin/hosts/images" });
+			const overview = await api.listBaseImages();
 			return {
 				images: overview.images.map(baseImageOf),
 				templates: overview.templates.map(templateBaseOf),
@@ -2370,9 +2300,9 @@ async function offersTemplates({ api }: Context): Promise<boolean> {
  * Whether the gateway has image patching on (KANTEL_IMAGE_PATCHING), so Admin > Images has something to show: off, its
  * overview answers `not_supported`. An index the gateway can't read still opens the page, which says so.
  */
-async function offersImages({ call }: Context): Promise<boolean> {
+async function offersImages({ api }: Context): Promise<boolean> {
 	try {
-		await call<ApiImagesOverview>({ method: "GET", path: "/admin/hosts/images" });
+		await api.listBaseImages();
 		return true;
 	} catch (caught) {
 		return !(caught instanceof KantelApiError && caught.code === "not_supported");
@@ -2726,7 +2656,6 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 			caller,
 			environmentNames: new Map(),
 			hostNames: new Map(),
-			call: <T>(call: ApiCall) => send<T>(clientOptions, call),
 			bucketSources: new Map(),
 			unnamed: new Set(),
 			live: liveSandboxes(api),
