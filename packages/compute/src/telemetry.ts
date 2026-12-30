@@ -211,20 +211,33 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	let usage: TelemetryUsageSample[] = [];
 	let timer: ReturnType<typeof setInterval> | undefined;
 
+	/** What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value. */
 	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
+		let headers: Headers;
+		try {
+			headers = new Headers({ ...target.headers, "content-type": "application/json" });
+		} catch {
+			return { ok: false, error: "Not sent: a header has a name or value HTTP doesn't allow, such as a line break" };
+		}
+		const signal = AbortSignal.timeout(timeoutMs);
 		try {
 			const response = await doFetch(`${target.endpoint.replace(/\/+$/, "")}${path}`, {
 				method: "POST",
-				headers: { ...target.headers, "content-type": "application/json" },
+				headers,
 				body: JSON.stringify(body),
-				signal: AbortSignal.timeout(timeoutMs),
+				signal,
 			});
 			await response.body?.cancel().catch(() => undefined);
 			return response.ok
 				? { ok: true, status: response.status }
 				: { ok: false, status: response.status, error: `The collector answered ${response.status}` };
-		} catch (error) {
-			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		} catch {
+			return {
+				ok: false,
+				error: signal.aborted
+					? `The collector didn't answer within ${timeoutMs / 1000} seconds`
+					: "The collector could not be reached",
+			};
 		}
 	}
 

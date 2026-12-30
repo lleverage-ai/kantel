@@ -4720,6 +4720,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	};
 
 	/**
+	 * `egressFor` a sandbox already stored `starting`, for its boot. A failure (the upstream's header values can't be
+	 * opened, say) is thrown by `spec`, called as it boots, so it ends in `error`, said so: thrown here, before its boot,
+	 * it would leave it `starting` with nothing to end it.
+	 */
+	const bootEgressFor = (accountId: string, subject: EgressSubject) =>
+		egressFor(accountId, subject).then(
+			(egress) => ({ spec: () => backendEgressOf(egress), signing: sentSigningOf(egress) }),
+			(error: unknown) => ({
+				spec: (): ReturnType<typeof backendEgressOf> => {
+					throw error;
+				},
+				signing: {},
+			}),
+		);
+
+	/**
 	 * Moves a sandbox's `egressRevision` on, after a change to what its egress is made of has been written: an egress
 	 * read after this has the change in it and a later revision than any read before, which its host then ignores.
 	 */
@@ -11485,7 +11501,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
 				// revision on (and its boot reconciles), which one read before couldn't promise. Read with the event's write.
 				const [egress] = await Promise.all([
-					egressFor(account.id, subject),
+					bootEgressFor(account.id, subject),
 					emit("sandbox.created", account.id, { sandbox, data: { actor: actorOf(principal) } }),
 				]);
 				const work = track([sandbox.id], async () => {
@@ -11510,14 +11526,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								fromSnapshot: from?.ref,
 								...(copies === undefined ? {} : { snapshotCopies: copies }),
 								...(start === undefined ? {} : { template: start.boot }),
-								...backendEgressOf(egress),
+								...egress.spec(),
 								...(sandboxMounts === undefined ? {} : { mounts: backendMounts(sandboxMounts) }),
 								...(await stickySpecOf(sandbox)),
 							}),
 						sandbox,
 						{
 							egressRevision,
-							...sentSigningOf(egress),
+							...egress.signing,
 						},
 					);
 					// Queued with the boot, so a call after the create (an exec, a stop) finds the files and repositories there.
@@ -11809,7 +11825,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				// Queued behind the source too, so it isn't stopped while its live disk is copied. The forks' egress is alike:
 				// their placeholders differ, but not the variables they stand for.
-				const egress = await egressFor(current.accountId, forks[0] ?? current);
+				const egress = await bootEgressFor(current.accountId, forks[0] ?? current);
 				// One target at a time, each placement recorded as it lands: a backend makes a batch's targets one by one, so
 				// a failure part-way leaves the earlier ones made, and they must keep their host (a start or recovery uses that
 				// machine) rather than be taken for never made (`neverPlaced`).
@@ -11833,7 +11849,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 											eligibleHosts: hosts,
 											// Its pool, which its source's host (or its snapshot's) admits it only while in.
 											...pooled(fork.poolId),
-											...backendEgressOf(egress),
+											...egress.spec(),
 											...(fork.mounts === undefined ? {} : { mounts: backendMounts(fork.mounts) }),
 										},
 									],
@@ -11844,7 +11860,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							undefined,
 							{
 								egressRevision,
-								...sentSigningOf(egress),
+								...egress.signing,
 							},
 						);
 						// An environment attached to its source while stopped: its files and repositories, which the copied disk
@@ -11923,11 +11939,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Its lease is kept fresh from now, through its preparation, to its end.
 				const heartbeat = bootHeartbeat(starting);
 				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof egressFor>>;
+				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
 					provisioning = await provisionedAgain(principal, role, starting, true);
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await egressFor(starting.accountId, starting);
+					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
 					heartbeat.end();
 					throw error;
@@ -11945,7 +11961,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 											env: starting.env,
 											eligibleHosts: hosts,
 											...sizingOf(starting),
-											...backendEgressOf(egress),
+											...egress.spec(),
 											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 										},
 										(options) => backend.recover(current.id, options),
@@ -11953,7 +11969,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								provisioning,
 								{
 									egressRevision: starting.egressRevision,
-									...sentSigningOf(egress),
+									...egress.signing,
 								},
 							),
 						),
@@ -12065,12 +12081,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Its lease is kept fresh from now, through its preparation, to its end.
 				const heartbeat = bootHeartbeat(starting);
 				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof egressFor>>;
+				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
 					// An environment attached while it was stopped: its files and repositories, once it runs.
 					provisioning = await provisionedAgain(principal, role, starting, true);
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await egressFor(starting.accountId, starting);
+					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
 					heartbeat.end();
 					throw error;
@@ -12089,7 +12105,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 											eligibleHosts: hosts,
 											// Its size and shape as recorded, as a start keeps them: only its base changes.
 											...sizingOf(stopped),
-											...backendEgressOf(egress),
+											...egress.spec(),
 											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 											rebase: true,
 											...(rebaseTo === undefined ? {} : { rebaseTo }),
@@ -12099,7 +12115,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								provisioning,
 								{
 									egressRevision: starting.egressRevision,
-									...sentSigningOf(egress),
+									...egress.signing,
 								},
 							),
 						),
@@ -16351,7 +16367,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Stopped keeping its memory for a move that kept it (its record says so before anything is sent: `onPlanned`
 		// must land): resumed from that memory, its programs carrying on. Otherwise started on its disk.
 		const resumes = again.moving?.keepMemory === true;
-		const egress = await egressFor(again.accountId, again);
+		const egress = await bootEgressFor(again.accountId, again);
 		await boot(
 			sandboxId,
 			async () => {
@@ -16360,7 +16376,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					...sizingOf(again),
 					env: again.env,
 					eligibleHosts: [hostId],
-					...backendEgressOf(egress),
+					...egress.spec(),
 					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
 				});
 				// Resumed from its memory: a kill made while it was stopped for the move reaches its command now.
@@ -16370,7 +16386,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			undefined,
 			{
 				egressRevision: again.egressRevision,
-				...sentSigningOf(egress),
+				...egress.signing,
 			},
 			(latest) => ({ moving: undefined, ...owedStop(latest) }),
 		).catch(() => undefined);
@@ -16534,17 +16550,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const heartbeat = bootHeartbeat(starting);
 		let provisioning: Provisioning | undefined;
 		let bootOptions: BootOptions;
-		let egress: EgressResolution;
+		let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 		try {
 			provisioning = await provisionedAgain(principal, role, starting, true);
 			// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-			egress = await egressFor(starting.accountId, starting);
+			egress = await bootEgressFor(starting.accountId, starting);
 			bootOptions = {
 				fromSnapshot,
 				...sizingOf(starting),
 				env: starting.env,
 				eligibleHosts: hosts,
-				...backendEgressOf(egress),
 				...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 				// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
 				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
@@ -16561,7 +16576,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				return bootProvisioned(
 					current.id,
 					async () => {
-						const placement = await bootAgain(starting, bootOptions, (options) =>
+						const placement = await bootAgain(starting, { ...bootOptions, ...egress.spec() }, (options) =>
 							how === "start" ? backend.start(current.id, options) : backend.resume(current.id, options),
 						);
 						// As soon as it runs, before it is published (whatever happens to its publishing).
@@ -16571,7 +16586,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					provisioning,
 					{
 						egressRevision: starting.egressRevision,
-						...sentSigningOf(egress),
+						...egress.signing,
 					},
 				);
 			}),

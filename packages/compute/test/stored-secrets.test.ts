@@ -41,16 +41,24 @@ interface Sent {
 	readonly body: string;
 }
 
-/** A gateway over `store`, with what it sends and what it gives a sandbox's host. */
-function gateway(store: ComputeStore, mode: SealMode | undefined, secretsKey: string | undefined = KEY) {
+/** A gateway over `store` and `stub`, with what it sends and what it gives a sandbox's host. */
+function gateway(
+	store: ComputeStore,
+	mode: SealMode | undefined,
+	secretsKey: string | undefined = KEY,
+	stub: SandboxBackend = createStubBackend(),
+) {
 	const sent: Sent[] = [];
 	const egress: (BackendEgress | undefined)[] = [];
-	const stub = createStubBackend();
 	const backend: SandboxBackend = {
 		...stub,
 		create: (input, ...rest) => {
 			egress.push(input.egress);
 			return stub.create(input, ...rest);
+		},
+		start: (id, options, ...rest) => {
+			egress.push(options?.egress);
+			return stub.start(id, options, ...rest);
 		},
 	};
 	const api: ComputeApi = createComputeApi({
@@ -216,14 +224,97 @@ describe("a value that can't be opened", () => {
 			lastError: expect.stringContaining("rotate it"),
 		});
 		expect(changed.sent).toEqual([]);
-		// Never sent on without the header the upstream decides by.
-		await expect(changed.client.createSandbox({ wait: true })).rejects.toThrow(/set them again/);
 		await expect(changed.client.putTelemetry({ endpoint: OTEL.endpoint })).rejects.toThrow(/set them again/);
 
 		await changed.client.putTelemetry(OTEL);
 		await changed.client.putProxySettings(PROXY);
 		const { secret } = await changed.client.rotateWebhookSecret(webhook.id);
 		await expectWorking(changed, webhook.id, secret);
+	});
+});
+
+describe("a sandbox whose upstream's header values can't be opened", () => {
+	/** An account with a stopped sandbox and its proxy's header values, then a gateway with another key. */
+	async function rekeyed() {
+		const { store } = await database();
+		const stub = createStubBackend();
+		const before = gateway(store, "on", KEY, stub);
+		const stopped = await before.client.createSandbox({ wait: true });
+		await before.client.stopSandbox(stopped.id, { wait: true });
+		await before.client.putProxySettings(PROXY);
+		return { store, stopped, ...gateway(store, "on", OTHER_KEY, stub) };
+	}
+	const unopened = { state: "error", reason: expect.stringContaining("set them again") };
+
+	it("ends in `error`, saying so, and never `starting` for good: a create, a fork's whole batch, a start", async () => {
+		const { store, client, api, egress, stopped } = await rekeyed();
+		const made = await client.createSandbox({ wait: true });
+		expect(made).toMatchObject(unopened);
+		const { items: forks } = await client.forkSandbox(stopped.id, { count: 2, wait: true });
+		expect(forks).toMatchObject([unopened, unopened]);
+		// The source is as it was.
+		expect((await client.getSandbox(stopped.id)).state).toBe("stopped");
+		// One never made, and one a backend has.
+		for (const id of [made.id, stopped.id]) {
+			await client.startSandbox(id, { wait: true });
+			await api.service.idle();
+			expect(await client.getSandbox(id)).toMatchObject(unopened);
+		}
+		// Nothing was sent on without the header the upstream decides by.
+		expect(egress).toEqual([]);
+		expect((await store.sandboxes.list()).filter((each) => each.state === "starting")).toEqual([]);
+
+		// Set again, each starts.
+		await client.putProxySettings(PROXY);
+		for (const { id } of [made, ...forks, stopped]) {
+			await client.startSandbox(id, { wait: true });
+			await api.service.idle();
+			expect((await client.getSandbox(id)).state, id).toBe("running");
+		}
+		expect(egress.map((each) => each?.upstream?.headers)).toEqual(Array(4).fill(PROXY.upstream.headers));
+	});
+
+	it("keeps a delete made while its create was failing", async () => {
+		const { store, client, api } = await rekeyed();
+		const { id } = await client.createSandbox({});
+		await client.deleteSandbox(id);
+		await api.service.idle();
+		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
+	});
+});
+
+describe("an export's header value that HTTP doesn't allow", () => {
+	it("is refused without repeating it, as it is saved and as an export is due", async () => {
+		const { store, dump } = await database();
+		// Node's own fetch, whose error for such a value quotes it, before it connects.
+		const api = createComputeApi({
+			store,
+			backend: createStubBackend(),
+			secretsKey: KEY,
+			sealStoredSecrets: "on",
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", email: "tom@example.com" }),
+			fetch: globalThis.fetch,
+		});
+		cleanups.push(() => api.close());
+		const client = createKantelClient({
+			baseUrl: "http://gateway.test/v1",
+			token: "tom",
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+		const headers = { authorization: `Bearer ${CANARY}\nrest` };
+		const saved = await client.putTelemetry({ endpoint: OTEL.endpoint, headers });
+		const refused = { ok: false, error: expect.stringContaining("header") };
+		expect(saved.test).toMatchObject(refused);
+		expect(JSON.stringify(saved)).not.toContain(CANARY);
+		expect(await dump()).not.toContain(CANARY);
+
+		const { accountId } = saved.telemetry;
+		await store.telemetry.update(accountId, ({ lastExport: _last, ...rest }) => rest);
+		await client.createSandbox({ wait: true });
+		await api.service.idle();
+		await api.exporter.flush();
+		expect((await client.getTelemetry()).lastExport).toMatchObject(refused);
+		expect(await dump()).not.toContain(CANARY);
 	});
 });
 
