@@ -35,15 +35,24 @@ describe("a Kantel that says when to come back", () => {
 	});
 
 	it("is asked again then, a call with a key under the same one", async () => {
+		const waits = new Set<number>();
 		for (const made of [read, create]) {
 			const { sent, call } = restarting(2);
 			const answer = call(made);
 			await vi.runAllTimersAsync();
 			expect(await answer).toEqual({ ok: true });
-			expect(sent.map(({ at }) => at - (sent[0]?.at ?? 0))).toEqual([0, 2_000, 4_000]);
+			expect(sent).toHaveLength(3);
+			// Never sooner than it says, and not all of its clients in the same second.
+			for (const [index, { at }] of sent.slice(1).entries()) {
+				const waited = at - (sent[index]?.at ?? 0);
+				expect(waited).toBeGreaterThanOrEqual(2_000);
+				expect(waited).toBeLessThanOrEqual(3_000);
+				waits.add(waited);
+			}
 			expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
 			expect(sent[0]?.key !== null).toBe(made === create);
 		}
+		expect(waits.size).toBeGreaterThan(1);
 	});
 
 	it("is asked no more than twice again, and only what is safe to ask again", async () => {

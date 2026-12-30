@@ -113,6 +113,34 @@ func TestAccountNameLookedUpOnlyWhereItActs(t *testing.T) {
 	contains(t, "list", there.Stderr, `you have no account called "Gone"`)
 }
 
+func TestListsEveryAccountAtOnceInTheirOrder(t *testing.T) {
+	// The personal account, listed first, answers only once the organisation has been asked.
+	asked := make(chan struct{})
+	r := run(t, []string{"list", "--every-account"}, opts{routes: accountRoutes(routes{
+		"GET /v1/sandboxes": func(c call) any {
+			account := c.Query["account"][0]
+			if account == "acc_org" {
+				close(asked)
+				return kantelError(403, "forbidden", "Not yours to list")
+			}
+			select {
+			case <-asked:
+			case <-time.After(5 * time.Second):
+				t.Error("the accounts are asked one after another")
+			}
+			if c.Query["cursor"] == nil {
+				return map[string]any{"items": []any{sandbox(map[string]any{"id": "sbx_a", "accountId": account})}, "nextCursor": "2"}
+			}
+			return map[string]any{"items": []any{sandbox(map[string]any{"id": "sbx_b", "accountId": account})}}
+		},
+	})})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "stderr", r.Stderr, "couldn't list Acme (acc_org)")
+	if a, b := strings.Index(r.Stdout, "sbx_a"), strings.Index(r.Stdout, "sbx_b"); a < 0 || b < a {
+		t.Errorf("stdout %q", r.Stdout)
+	}
+}
+
 func TestOrganisationSettingsMembersAndInvites(t *testing.T) {
 	env := func() cli.Env {
 		return cli.Env{"KANTEL_URL": "$FAKE", "KANTEL_API_KEY": "ksk_test", "KANTEL_ACCOUNT": "Acme"}

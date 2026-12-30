@@ -416,7 +416,7 @@ func TestNoticeChecksOnceADay(t *testing.T) {
 		filepath.Join(xdg, "kantel", "update-check.json"))
 }
 
-func TestNoticeWaitsBrieflyAtMostForTheCheck(t *testing.T) {
+func TestNoticeNeverWaitsForTheCheck(t *testing.T) {
 	withVersion(t, "0.4.2")
 	release := newRelease(t, "0.5.0")
 	release.hold = make(chan struct{})
@@ -425,7 +425,7 @@ func TestNoticeWaitsBrieflyAtMostForTheCheck(t *testing.T) {
 	u := startUpdateCheck(noticeContext(t, cli.Env{}, home))
 	start := time.Now()
 	eq(t, "nothing yet", u.notice(), "")
-	if took := time.Since(start); took > updateGrace+100*time.Millisecond {
+	if took := time.Since(start); took > 100*time.Millisecond {
 		t.Errorf("the notice waited %s", took)
 	}
 	// The attempt is saved before the check asks, so the commands after a quick one don't each start another.

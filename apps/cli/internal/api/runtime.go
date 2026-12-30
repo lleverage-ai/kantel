@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	random "math/rand/v2"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -48,6 +49,15 @@ const busyRetries = 2
 // longestRetryAfter is the longest such wait taken: past it the answer is the call's.
 const longestRetryAfter = 30 * time.Second
 
+// Spread is how long to wait for a Kantel that asked for d: never less, and at random up to half as much again (a second
+// at least), so the callers a restart turned away together don't all come back in the same second.
+func Spread(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return d + random.N(max(d/2, time.Second))
+}
+
 // Call is one request, as the generated methods describe it.
 type Call struct {
 	Method string
@@ -71,6 +81,7 @@ type callOptions struct {
 	idempotencyKey string
 	requestID      string
 	noRetry        bool
+	ownWait        bool
 }
 
 // CallOption changes one call.
@@ -88,6 +99,9 @@ func RequestID(id string) CallOption { return func(o *callOptions) { o.requestID
 // NoRetry sends the call once, whatever it is.
 func NoRetry() CallOption { return func(o *callOptions) { o.noRetry = true } }
 
+// OwnWait leaves waiting for a Kantel that says when to come back (Error.RetryAfter) to the caller.
+func OwnWait() CallOption { return func(o *callOptions) { o.ownWait = true } }
+
 // Error is an error Kantel answered with: its code (or unauthenticated), message and HTTP status, and its details.
 type Error struct {
 	Status  int
@@ -96,6 +110,8 @@ type Error struct {
 	Details map[string]any
 	// Reason is why a sandbox couldn't be placed (details.reason), such as no_host_offers_size.
 	Reason string
+	// RetryAfter is how long a Kantel that is restarting or busy (503) asked to be left alone; 0 when it didn't.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -283,14 +299,15 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 			}
 		} else if status >= 400 {
 			apiErr := errorOf(status, answer)
+			apiErr.RetryAfter = retryAfter
 			// Kantel's own answer is the call's outcome, even a 503, unless it says when to come back; a proxy's failure,
 			// which never said what Kantel did, is sent again.
 			if retryAfter > 0 && apiErr.Code == "unavailable" && kantelAnswered(answer) {
 				deadline, ends := ctx.Deadline()
-				if !comesBack || attempt >= busyRetries || retryAfter > longestRetryAfter || (ends && time.Until(deadline) <= retryAfter) {
+				wait = Spread(retryAfter)
+				if !comesBack || o.ownWait || attempt >= busyRetries || retryAfter > longestRetryAfter || (ends && time.Until(deadline) <= wait) {
 					return apiErr
 				}
-				wait = retryAfter
 			} else if !retry || !retriedStatuses[status] || kantelAnswered(answer) {
 				return apiErr
 			}

@@ -174,7 +174,8 @@ type followOptions struct {
 func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o followOptions) error {
 	again := "kantel attach " + sandboxID + " " + commandID
 	raw := o.raw
-	// ask is one look, asked again while Kantel is out of reach; an error that is final is answered as it is.
+	// ask is one look, asked again while Kantel is out of reach; an error that is final is answered as it is. A look
+	// waits for no busy Kantel itself (api.OwnWait): that would leave less of its time than Kantel is asked to hold it.
 	ask := func(once func(ctx context.Context, retry bool) error, final func(error) bool) error {
 		// An outage's time so far: from the start of its first failed look, each look's time and each wait's. (The
 		// waits are counted too, as asked for, since a test's sleep returns at once.)
@@ -221,11 +222,17 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 					c.Note("kantel: " + why + "; trying again")
 				}
 			}
+			// A Kantel that says when to come back isn't asked sooner.
+			var apiErr *api.Error
+			asked := time.Duration(0)
+			if errors.As(err, &apiErr) {
+				asked = apiErr.RetryAfter
+			}
 			left := followRetry - elapsed()
-			if left <= 0 {
+			if left <= 0 || asked > left {
 				return cli.Fail(why + "; " + commandID + " may still be running: " + again)
 			}
-			pause := min(backoff, left)
+			pause := max(min(backoff, left), api.Spread(asked))
 			if err := sleep(c, pause); err != nil {
 				return err
 			}
@@ -237,7 +244,7 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 		var command *api.Command
 		err := ask(func(ctx context.Context, _ bool) error {
 			var answer json.RawMessage
-			got, err := client.GetCommand(ctx, sandboxID, commandID, api.Raw(&answer))
+			got, err := client.GetCommand(ctx, sandboxID, commandID, api.Raw(&answer), api.OwnWait())
 			if err == nil {
 				command, raw = got, answer
 			}
@@ -282,7 +289,7 @@ func follow(c *cli.Context, client *api.Client, sandboxID, commandID string, o f
 				if !c.JSON {
 					query.StdoutOffset, query.StderrOffset = api.Ptr(int64(out.read)), api.Ptr(int64(errs.read))
 				}
-				got, err := client.FollowCommand(ctx, sandboxID, commandID, query)
+				got, err := client.FollowCommand(ctx, sandboxID, commandID, query, api.OwnWait())
 				if err != nil && wait == followHold && time.Since(from) > followShortHold {
 					cutOff++
 				}

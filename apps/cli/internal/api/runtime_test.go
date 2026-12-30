@@ -83,9 +83,26 @@ func TestACallComesBackWhenKantelSays(t *testing.T) {
 		if len(*keys) != 3 || (*keys)[0] != (*keys)[2] || ((*keys)[0] != "") != call.Idempotent {
 			t.Errorf("%s: keys %q", call.Path, *keys)
 		}
-		if len(*waits) != 2 || (*waits)[0] != 3*time.Second || (*waits)[1] != 3*time.Second {
+		// Never sooner than it says, and not all at once.
+		if len(*waits) != 2 || (*waits)[0] < 3*time.Second || (*waits)[1] < 3*time.Second || (*waits)[0] == (*waits)[1] {
 			t.Errorf("%s: waited %v", call.Path, *waits)
 		}
+		if longest := max((*waits)[0], (*waits)[1]); longest > 4500*time.Millisecond {
+			t.Errorf("%s: waited %v", call.Path, longest)
+		}
+	}
+}
+
+// A caller that waits for itself is told how long Kantel asked for, and the call isn't sent again.
+func TestACallerWaitsForItself(t *testing.T) {
+	c, keys, waits := restarting(t, 100, "20")
+	err := c.Do(context.Background(), Call{Method: "GET", Path: "/whoami"}, OwnWait())
+	var answered *Error
+	if !errors.As(err, &answered) || answered.RetryAfter != 20*time.Second {
+		t.Errorf("err %#v", err)
+	}
+	if len(*keys) != 1 || len(*waits) != 0 {
+		t.Errorf("sent %d times, waited %v", len(*keys), *waits)
 	}
 }
 
