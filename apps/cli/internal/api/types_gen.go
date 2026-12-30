@@ -1725,9 +1725,10 @@ type Host struct {
 	// The sandbox types it runs.
 	Tiers []SandboxType `json:"tiers"`
 	// True when it runs an older version than `latestVersion` (any other, when the deployment sets `KANTEL_HOST_VERSION`), so it can be updated. Absent otherwise.
-	UpdateAvailable *bool            `json:"updateAvailable,omitempty"`
-	Updating        *HostUpdate      `json:"updating,omitempty"`
-	Usage           *UsageSparklines `json:"usage,omitempty"`
+	UpdateAvailable *bool              `json:"updateAvailable,omitempty"`
+	UpdateFailed    *HostUpdateFailure `json:"updateFailed,omitempty"`
+	Updating        *HostUpdate        `json:"updating,omitempty"`
+	Usage           *UsageSparklines   `json:"usage,omitempty"`
 	// Its host agent's version.
 	Version *string `json:"version,omitempty"`
 }
@@ -1974,11 +1975,21 @@ const (
 	HostStateRevoked     HostState = "revoked"
 )
 
-// An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, or after 10 minutes, when it didn't take.
+// An update asked for in the last 10 minutes that the host hasn't connected on yet. Absent once it has, once it says it failed (`updateFailed`), or after 10 minutes, when it didn't take.
 type HostUpdate struct {
 	// Epoch milliseconds, UTC.
 	RequestedAt int64 `json:"requestedAt"`
 	// The version it's moving to.
+	Version string `json:"version"`
+}
+
+// How its last update failed. Absent when none has since its host agent started, while another is under way, and from a host agent from before it said.
+type HostUpdateFailure struct {
+	// Epoch milliseconds, UTC.
+	At int64 `json:"at"`
+	// Why it didn't, as the host says.
+	Reason string `json:"reason"`
+	// The version it was to move to.
 	Version string `json:"version"`
 }
 
