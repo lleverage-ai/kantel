@@ -8,6 +8,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./postgres": "./src/postgres.ts",
+		"./postgres-indexes": "./src/postgres-indexes.ts",
 		"./sqlite": "./src/sqlite.ts",
 		"./testing": "./testing/index.ts"
 	},

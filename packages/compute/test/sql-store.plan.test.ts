@@ -1,12 +1,9 @@
 /**
  * The control plane's hot reads each seek into `compute_api_records` by an index that narrows the rows to the ones they
- * want, rather than walking every record of their kind. On SQLite (the hosted stack object's), each read here was once
- * answered through `(kind, seq)`, which SQLite took to avoid sorting: it read and parsed every sandbox the deployment
- * ever made, deleted ones too, to answer an account's few live ones, and every API key to find one by its hash. Each
- * read here is the one a call site makes, with the same fields and states, and must name the index that serves it.
- *
- * SQLite only: Postgres has no index for most of these (it can't cast every such record to `jsonb`, `computeStoreSchema`)
- * and plans by its statistics. The answers are checked against the memory store's on both, beside the plans.
+ * want, rather than walking every record of their kind. On both SQLite (the hosted stack object's) and Postgres
+ * (self-hosted, tested via PGlite with `ANALYZE`), every hot read here is the one a call site makes, with the same
+ * fields and states, and must use the index that serves it rather than scanning the table or the whole kind.
+ * The answers are checked against the memory store's on both, beside the plans.
  */
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
@@ -26,11 +23,13 @@ interface Row {
 	readonly accountId?: string;
 	readonly ownerUserId?: string;
 	readonly hostId?: string;
+	readonly objectId?: string;
 	readonly state?: string;
 	readonly kind?: string;
 	readonly secretHash?: string;
 	readonly ref?: string;
 	readonly memory?: boolean;
+	readonly enabled?: boolean;
 	readonly sandboxId?: string;
 	readonly integrationId?: string;
 	readonly userCode?: string;
@@ -87,7 +86,16 @@ function seed(count = 2_000): Record<string, Row[]> {
 			sandboxId: `sbx_${index % 10}`,
 			state: index % 30 === 0 ? "running" : "exited",
 		})),
-		diskHolders: Array.from({ length: 100 }, (_, index) => ({ id: `hold_${index}`, hostId: `host_${index % 4}` })),
+		diskHolders: Array.from({ length: 100 }, (_, index) => ({
+			id: `hold_${index}`,
+			hostId: `host_${index % 4}`,
+			objectId: `obj_${index % 20}`,
+		})),
+		webhooks: Array.from({ length: 120 }, (_, index) => ({
+			id: `whk_${index}`,
+			accountId: `acc_${index % 20}`,
+			enabled: index % 3 !== 0,
+		})),
 		deviceLogins: Array.from({ length: 60 }, (_, index) => ({
 			id: `dev_${index}`,
 			...(index % 2 === 0
@@ -118,7 +126,7 @@ const READS: readonly Read[] = [
 		kind: "sandboxes",
 		where: { accountId: "acc_a" },
 		anyOf: { state: LISTED },
-		index: "compute_api_records_by_account_state",
+		index: "compute_api_records_sandboxes_by_account_state",
 		fields: 2,
 	},
 	{
@@ -126,21 +134,21 @@ const READS: readonly Read[] = [
 		kind: "sandboxes",
 		where: { accountId: "acc_a", ownerUserId: "usr_1" },
 		anyOf: { state: LISTED },
-		index: "compute_api_records_by_account_state",
+		index: "compute_api_records_sandboxes_by_account_state",
 		fields: 2,
 	},
 	{
 		name: "an API key by its secret's hash (every call signed in with one)",
 		kind: "apiKeys",
 		where: { secretHash: "hash_7" },
-		index: "compute_api_records_by_secret_hash",
+		index: "compute_api_records_api_keys_by_secret_hash",
 		fields: 1,
 	},
 	{
 		name: "a personal token by its secret's hash (every call signed in with one)",
 		kind: "personalTokens",
 		where: { secretHash: "pat_7" },
-		index: "compute_api_records_by_secret_hash",
+		index: "compute_api_records_personal_tokens_by_secret_hash",
 		fields: 1,
 	},
 	{
@@ -157,13 +165,6 @@ const READS: readonly Read[] = [
 		where: { integrationId: "ghr_1", state: "queued" },
 		index: "compute_api_records_runner_jobs_by_integration_state",
 		fields: 2,
-	},
-	{
-		name: "pending webhook deliveries (every webhook drain tick)",
-		kind: "deliveries",
-		where: { state: "pending" },
-		index: "compute_api_records_deliveries_by_state",
-		fields: 1,
 	},
 	{
 		name: "an integration's runners (every runner pass)",
@@ -308,7 +309,21 @@ const READS: readonly Read[] = [
 		name: "a host's disk holders (each capacity report)",
 		kind: "diskHolders",
 		where: { hostId: "host_2" },
-		index: "compute_api_records_by_host",
+		index: "compute_api_records_disk_holders_by_host",
+		fields: 1,
+	},
+	{
+		name: "an object's disk holders (template/sticky placement)",
+		kind: "diskHolders",
+		where: { objectId: "obj_3" },
+		index: "compute_api_records_disk_holders_by_object",
+		fields: 1,
+	},
+	{
+		name: "an account's enabled webhooks (webhook dispatch)",
+		kind: "webhooks",
+		where: { accountId: "acc_3", enabled: true },
+		index: "compute_api_records_webhooks_by_account",
 		fields: 1,
 	},
 ];
@@ -319,7 +334,7 @@ function recording(driver: SqlDriver) {
 	const wrapped: SqlDriver = {
 		dialect: driver.dialect,
 		query(sql, params = []) {
-			if (sql.startsWith("SELECT data FROM compute_api_records WHERE")) last = { sql, params };
+			if (sql.startsWith("SELECT seq, data FROM compute_api_records WHERE")) last = { sql, params };
 			return driver.query(sql, params);
 		},
 		batch: (statements) => driver.batch(statements),
@@ -499,7 +514,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		await store.sandboxRuns?.("acc_a", 1_000, { limit: 10 });
 		expect(reads).toHaveLength(2);
 		for (const [index, seek] of [
-			"compute_api_records_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
+			"compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
 			"compute_api_records_sandboxes_deleted_by_last_run (kind=? AND <expr>=? AND <expr>>?)",
 		].entries()) {
 			const read = reads[index];
@@ -529,7 +544,12 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		const store = createSqlComputeStore(driver);
 		const rawEvents = sqlCollection<Record<string, unknown> & { readonly id: string }>(driver, "events");
 		for (let i = 0; i < 10; i++) {
-			await rawEvents.put({ id: `evt_${i}`, accountId: "acc_a", createdAt: 1000 + i });
+			await rawEvents.put({
+				id: `evt_${i}`,
+				accountId: "acc_a",
+				sandboxId: i % 2 === 0 ? "sbx_1" : "sbx_2",
+				createdAt: 1000 + i,
+			});
 		}
 		const page1 = await store.events.listNewest?.({ accountId: "acc_a" }, { limit: 3 });
 		expect(page1?.items.map((e) => e.id)).toEqual(["evt_9", "evt_8", "evt_7"]);
@@ -544,6 +564,14 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		);
 		expect(selectPlan[0]).toContain("USING INDEX compute_api_records_events_by_account_seq");
 		expect(selectPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		const sbxEvents = await store.events.listNewest({ sandboxId: "sbx_1" }, { limit: 3 });
+		expect(sbxEvents.items.map((e) => e.id)).toEqual(["evt_8", "evt_6", "evt_4"]);
+		const sbxSelectPlan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${lastSelect?.sql}`, lastSelect?.params)
+		).map((row) => String(row.detail));
+		expect(sbxSelectPlan[0]).toContain("USING INDEX compute_api_records_events_by_sandbox_seq");
+		expect(sbxSelectPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
 		await store.usageClaims.put({ id: "c1", hostId: "h1", owner: "o1", keepUntil: 100 });
 		await store.usageClaims.put({ id: "c2", hostId: "h1", owner: "o1", keepUntil: 200 });
@@ -1174,30 +1202,537 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(await planOfLast()).toContain("compute_api_records_device_logins_expires_at");
 		expect((await store.deviceLogins.list()).map((d) => d.id).sort()).toEqual(["dl_done", "dl_pend"]);
 	});
+
+	it("checks webhook interest in eventWrites through webhooks_by_account instead of LIKE-scanning every webhook", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		let outboxStatement: { sql: string; params: readonly SqlValue[] } | undefined;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query: (sql, params) => database.driver.query(sql, params),
+			batch(statements) {
+				const found = statements.find((s) => s.sql.includes("WHERE EXISTS ("));
+				if (found !== undefined) outboxStatement = { sql: found.sql, params: found.params ?? [] };
+				return database.driver.batch(statements);
+			},
+		};
+		const store = createSqlComputeStore(driver);
+		for (let i = 0; i < 60; i++) {
+			await store.webhooks.put({
+				id: `whk_${i}`,
+				accountId: `acc_${i % 20}`,
+				name: `hook-${i}`,
+				url: `https://example.test/${i}`,
+				secret: "sec",
+				events: i === 2 ? ["sandbox.running"] : ["sandbox.created"],
+				enabled: i !== 3,
+				consecutiveFailures: 0,
+				createdAt: 1000 + i,
+			});
+		}
+		await store.eventWrites.put({
+			id: "evt_match",
+			type: "sandbox.running",
+			accountId: "acc_2",
+			sandboxId: "sbx_1",
+			createdAt: 2000,
+			data: { state: "running" },
+		});
+		await store.eventWrites.put({
+			id: "evt_miss",
+			type: "sandbox.running",
+			accountId: "acc_9",
+			sandboxId: "sbx_2",
+			createdAt: 2001,
+			data: { state: "running" },
+		});
+		expect((await store.eventOutbox.list()).map((r) => r.id)).toEqual(["evt_match"]);
+		expect(outboxStatement?.sql).not.toContain("LIKE");
+		const plan = (
+			await database.driver.query(`EXPLAIN QUERY PLAN ${outboxStatement!.sql}`, outboxStatement!.params)
+		).map((row) => String(row.detail));
+		expect(plan.join(" | ")).toContain("USING INDEX compute_api_records_webhooks_by_account");
+		expect(plan.join(" | ")).not.toContain("SCAN compute_api_records");
+	});
+
+	it("scopes legacy unscoped SQLite indexes and drops replaced/overlapping ones only after replacements exist", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		// Simulate an existing SQLite deployment with the 8 old unscoped/overlapping indexes.
+		await database.driver.batch([
+			{
+				sql: `CREATE TABLE compute_api_records (
+					kind TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
+					PRIMARY KEY (kind, id)
+				)`,
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_by_sandbox ON compute_api_records (kind, json_extract(data, '$.sandboxId'), seq)",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_by_secret_hash ON compute_api_records (kind, json_extract(data, '$.secretHash'))",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_by_host ON compute_api_records (kind, json_extract(data, '$.hostId'), seq)",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_by_account_state ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.state'), seq)",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_by_object ON compute_api_records (kind, json_extract(data, '$.objectId'), seq)",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_snapshots_by_account_kind ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), seq) WHERE kind = 'snapshots'",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_deliveries_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'deliveries'",
+			},
+			{
+				sql: "CREATE INDEX compute_api_records_runner_jobs_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerJobs'",
+			},
+		]);
+		const order: string[] = [];
+		const traced: SqlDriver = {
+			dialect: database.driver.dialect,
+			query: (sql, params) => database.driver.query(sql, params),
+			batch(statements) {
+				for (const stmt of statements) {
+					if (stmt.sql.startsWith("CREATE INDEX") || stmt.sql.startsWith("DROP INDEX")) order.push(stmt.sql);
+				}
+				return database.driver.batch(statements);
+			},
+		};
+		await migrateComputeStore(traced);
+		const firstDrop = order.findIndex((sql) => sql.startsWith("DROP INDEX"));
+		const lastCreate = order.findLastIndex((sql) => sql.startsWith("CREATE INDEX"));
+		expect(firstDrop).toBeGreaterThan(lastCreate);
+
+		const remaining = await database.driver.query<{ name: string; sql: string }>(
+			"SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+		);
+		const names = new Set(remaining.map((r) => r.name));
+		for (const obsolete of [
+			"compute_api_records_by_sandbox",
+			"compute_api_records_by_secret_hash",
+			"compute_api_records_by_host",
+			"compute_api_records_by_account_state",
+			"compute_api_records_by_object",
+			"compute_api_records_snapshots_by_account_kind",
+			"compute_api_records_deliveries_by_state",
+			"compute_api_records_runner_jobs_by_integration",
+		]) {
+			expect(names.has(obsolete), obsolete).toBe(false);
+		}
+		// Every secondary index beyond compute_api_records_order must be partial (`WHERE kind = '...'`).
+		for (const idx of remaining) {
+			if (idx.name === "compute_api_records_order") continue;
+			expect(idx.sql, idx.name).toMatch(/WHERE kind = '/);
+		}
+	});
 });
 
+/** Runs Postgres `EXPLAIN` and returns the full plan text. */
+async function pgExplain(driver: SqlDriver, sql: string, params: readonly SqlValue[] = []): Promise<string> {
+	const rows = await driver.query(`EXPLAIN ${sql}`, params);
+	return rows.map((row) => String(row["QUERY PLAN"] ?? Object.values(row)[0])).join("\n");
+}
+
 describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDatabase.testTimeoutMs }, () => {
-	it("answer as the memory store does, oldest first", async () => {
+	it("each seek by an index (no Seq Scan) and answer as the memory store does, oldest first", async () => {
 		const database = await pgliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
-		// Only the answers are checked here, not the plans, so it needs fewer sandboxes for them to be found among.
-		const records = seed(200);
+		// Seed enough records across kinds so Postgres's cost planner prefers index scans after ANALYZE.
+		const records = seed(600);
 		for (const [kind, rows] of Object.entries(records)) {
 			const collection = sqlCollection<Row>(database.driver, kind);
 			for (const row of rows) await collection.put(row);
 		}
+		await database.driver.query("ANALYZE compute_api_records");
+
+		let lastQuery: { sql: string; params: readonly SqlValue[] } | undefined;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.startsWith("SELECT seq, data FROM compute_api_records WHERE")) lastQuery = { sql, params };
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+
 		for (const read of READS) {
 			const memory = memoryCollection<Row>();
 			for (const row of records[read.kind] ?? []) await memory.put(row);
-			expect(await sqlCollection<Row>(database.driver, read.kind).list(read.where, read.anyOf), read.name).toEqual(
-				await memory.list(read.where, read.anyOf),
-			);
+			const answer = await sqlCollection<Row>(driver, read.kind).list(read.where, read.anyOf);
+			expect(answer, read.name).toEqual(await memory.list(read.where, read.anyOf));
+			expect(answer.length, read.name).toBeGreaterThan(0);
+			const plan = await pgExplain(database.driver, lastQuery!.sql, lastQuery!.params);
+			expect(plan, `${read.name}:\n${plan}`).not.toContain("Seq Scan on compute_api_records");
+			expect(plan, `${read.name}:\n${plan}`).toMatch(/Index (?:Only )?Scan|Bitmap Index Scan/);
+			expect(plan, `${read.name}:\n${plan}`).toContain("compute_api_records_");
 		}
+	});
+
+	it("runs sweep, snapshotUses, sandboxRuns, paging, pruning, counts and eventWrites through Postgres indexes without Seq Scan", async () => {
+		const database = await pgliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+
 		const store = createSqlComputeStore(database.driver);
-		const summary = await store.listSandboxesForSweep?.();
-		const expected = (await store.sandboxes.list({}, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
-		expect(summary?.map((item) => item.id)).toEqual(expected.map((item) => item.id));
+		const raw = (kind: string) =>
+			sqlCollection<Record<string, unknown> & { readonly id: string }>(database.driver, kind);
+
+		// Populate realistic background volume so Postgres's planner chooses index scans on every hot query.
+		for (let i = 0; i < 400; i++) {
+			await raw("sandboxes").put({
+				id: `sbx_${i}`,
+				accountId: `acc_${i % 15}`,
+				type: "microvm",
+				state: i < 15 ? "running" : "deleted",
+				runs: [{ from: 1000, to: 2000 + i }],
+				...(i < 5 ? { source: { snapshotId: "snap_hot" } } : {}),
+			});
+		}
+		for (let i = 0; i < 150; i++) {
+			await store.commands.put({
+				id: `cmd_${i}`,
+				sandboxId: `sbx_${i % 20}`,
+				accountId: `acc_${i % 15}`,
+				command: `echo ${i}`,
+				cwd: "/",
+				state: i % 15 === 0 ? "running" : "exited",
+				stdout: i === 0 ? "bin\u0000out" : "ok",
+				stderr: "",
+				truncated: false,
+				startedAt: 1000 + i,
+			});
+		}
+		for (let i = 0; i < 150; i++) {
+			await store.snapshots.put({
+				id: `snap_${i}`,
+				accountId: `acc_${i % 15}`,
+				kind: i % 3 === 0 ? "saved" : "automatic",
+				sandboxId: `sbx_${i % 20}`,
+				sandboxType: "isolate",
+				state: i % 20 === 0 ? "deleting" : "ready",
+				trigger: "manual",
+				memory: false,
+				sizeBytes: 100,
+				createdAt: 2000 + i,
+				takenAt: 2000 + i,
+				createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+			});
+		}
+		for (let i = 0; i < 150; i++) {
+			await store.deliveries.put({
+				id: `dlv_${i}`,
+				webhookId: `whk_${i % 20}`,
+				accountId: `acc_${i % 15}`,
+				eventId: `evt_${i}`,
+				eventType: "sandbox.running",
+				state: i < 10 ? "pending" : "delivered",
+				attempts: i < 10 ? 0 : 1,
+				createdAt: 1000 + i,
+				...(i < 10 ? { nextAttemptAt: 500 + i * 10 } : {}),
+				body: "{}",
+				history: [],
+			});
+		}
+		for (let i = 0; i < 120; i++) {
+			await store.webhooks.put({
+				id: `whk_${i}`,
+				accountId: `acc_${i % 30}`,
+				name: `hook-${i}`,
+				url: `https://example.test/${i}`,
+				secret: "sec",
+				events: i === 2 ? ["sandbox.running"] : ["sandbox.created"],
+				enabled: i % 3 !== 0,
+				consecutiveFailures: 0,
+				createdAt: 1000 + i,
+			});
+		}
+		for (let i = 0; i < 150; i++) {
+			await store.events.put({
+				id: `evt_${i}`,
+				type: "sandbox.running",
+				accountId: `acc_${i % 15}`,
+				sandboxId: `sbx_${i % 20}`,
+				createdAt: 1000 + i,
+				data: { state: "running" },
+			});
+			await store.eventOutbox.put({ id: `evt_${i}`, accountId: `acc_${i % 15}`, createdAt: 1000 + i });
+		}
+		for (let i = 0; i < 120; i++) {
+			await store.egress.put({
+				id: `egr_${i}`,
+				sandboxId: `sbx_${i % 20}`,
+				accountId: `acc_${i % 15}`,
+				at: 1000 + i,
+				method: "CONNECT",
+				host: "example.test",
+				port: 443,
+				decision: "allowed",
+				swapped: [],
+				inspected: false,
+				bytesUp: 0,
+				bytesDown: 0,
+			});
+		}
+		for (let i = 0; i < 120; i++) {
+			await store.githubRunnerJobs.put({
+				id: `ghr_${i % 10}:${i}`,
+				integrationId: `ghr_${i % 10}`,
+				accountId: "acc_1",
+				jobId: i,
+				runId: 1,
+				repository: "o/r",
+				name: `job-${i}`,
+				labels: ["self-hosted"],
+				state: i % 5 === 0 ? "queued" : "completed",
+				queuedAt: 1000 + i,
+				updatedAt: 1000 + i,
+			});
+		}
+		for (let i = 0; i < 80; i++) {
+			await store.usageClaims.put({ id: `clm_${i}`, hostId: "h1", owner: "o1", keepUntil: 100 + i * 10 });
+			await store.fileUrls.put({
+				id: `fu_${i}`,
+				sandboxId: "sbx_1",
+				accountId: "acc_1",
+				path: `/p/${i}`,
+				method: "GET",
+				createdAt: 100,
+				expiresAt: 100 + i * 10,
+				grantee: "user:u1",
+			});
+			await store.deviceLogins.put({
+				id: `dl_${i}`,
+				userCode: `AAAA-${String(i).padStart(4, "0")}`,
+				clientName: "cli",
+				state: i < 5 ? "pending" : "approved",
+				createdAt: 100,
+				expiresAt: 100 + i * 10,
+			});
+		}
+		await database.driver.query("ANALYZE compute_api_records");
+
+		const captured: { sql: string; params: readonly SqlValue[] }[] = [];
+		const traced: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				captured.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch(statements) {
+				for (const s of statements) captured.push({ sql: s.sql, params: s.params ?? [] });
+				return database.driver.batch(statements);
+			},
+		};
+		const tracedStore = createSqlComputeStore(traced);
+
+		const expectIndexed = async (
+			label: string,
+			query: { sql: string; params: readonly SqlValue[] },
+			indexPart: string,
+		) => {
+			const plan = await pgExplain(database.driver, query.sql, query.params);
+			expect(plan, `${label}:\n${plan}`).not.toContain("Seq Scan on compute_api_records");
+			expect(plan, `${label}:\n${plan}`).toContain(indexPart);
+		};
+
+		// 1. listSandboxesForSweep
+		captured.splice(0);
+		const sweep = await tracedStore.listSandboxesForSweep();
+		expect(sweep.length).toBe(15);
+		await expectIndexed("listSandboxesForSweep", captured[0]!, "compute_api_records_sandboxes_sweep");
+
+		// 2. snapshotUses
+		captured.splice(0);
+		const uses = await tracedStore.snapshotUses("acc_0");
+		expect(uses.get("snap_hot")).toBe(1);
+		await expectIndexed("snapshotUses", captured[0]!, "compute_api_records_sandboxes_by_snapshot_source");
+
+		// 3. sandboxRuns (undeleted + deleted page)
+		captured.splice(0);
+		await tracedStore.sandboxRuns("acc_1", 1000, { limit: 10 });
+		expect(captured).toHaveLength(2);
+		await expectIndexed("sandboxRuns undeleted", captured[0]!, "compute_api_records_sandboxes_by_account_");
+		await expectIndexed("sandboxRuns deleted", captured[1]!, "compute_api_records_sandboxes_deleted_by_last_run");
+
+		// 4. events.listNewest by account and by sandbox
+		captured.splice(0);
+		await tracedStore.events.listNewest({ accountId: "acc_1" }, { limit: 5 });
+		await expectIndexed("events by account", captured[0]!, "compute_api_records_events_by_account_seq");
+		captured.splice(0);
+		await tracedStore.events.listNewest({ sandboxId: "sbx_1" }, { limit: 5 });
+		await expectIndexed("events by sandbox", captured[0]!, "compute_api_records_events_by_sandbox_seq");
+
+		// 5. eventWrites.put (webhook interest check without LIKE or Seq Scan)
+		captured.splice(0);
+		await tracedStore.eventWrites.put({
+			id: "evt_new_pg",
+			type: "sandbox.running",
+			accountId: "acc_2",
+			sandboxId: "sbx_1",
+			createdAt: 5000,
+			data: { state: "running" },
+		});
+		expect(captured[0]!.sql).not.toContain("LIKE");
+		await expectIndexed("eventWrites.put", captured[0]!, "compute_api_records_webhooks_by_account");
+
+		// 6. listCommandsPage (including NUL-bearing cmd_0!)
+		captured.splice(0);
+		const cmdPage = await tracedStore.listCommandsPage("sbx_0", { offset: 0, limit: 3 });
+		expect(cmdPage.items.length).toBe(3);
+		await expectIndexed("listCommandsPage", captured[0]!, "compute_api_records_commands_by_sandbox_");
+
+		// 7. listSnapshotsPage (all 3 filter shapes + cursor)
+		for (const [where, index] of [
+			[{ accountId: "acc_1" }, "compute_api_records_snapshots_by_account_created"],
+			[{ accountId: "acc_1", kind: "saved" as const }, "compute_api_records_snapshots_by_account_kind_created"],
+			[{ accountId: "acc_1", sandboxId: "sbx_1" }, "compute_api_records_snapshots_by_sandbox_created"],
+		] as const) {
+			captured.splice(0);
+			const page = await tracedStore.listSnapshotsPage(where, { limit: 2 });
+			await expectIndexed(`listSnapshotsPage ${index}`, captured[0]!, index);
+			if (page.next !== undefined) {
+				captured.splice(0);
+				await tracedStore.listSnapshotsPage(where, { limit: 2, after: page.next });
+				await expectIndexed(`listSnapshotsPage cursor ${index}`, captured[0]!, index);
+			}
+		}
+
+		// 8. listDeliveriesPage, listDueDeliveries, pruneFinishedDeliveries
+		captured.splice(0);
+		await tracedStore.listDeliveriesPage("whk_1", 1000, { offset: 0, limit: 5 });
+		await expectIndexed("listDeliveriesPage", captured[0]!, "compute_api_records_deliveries_by_webhook_created");
+
+		captured.splice(0);
+		const due = await tracedStore.listDueDeliveries(520, 5);
+		expect(due.length).toBe(3);
+		await expectIndexed("listDueDeliveries", captured[0]!, "compute_api_records_deliveries_pending_due");
+
+		captured.splice(0);
+		await tracedStore.pruneFinishedDeliveries(1020, 5);
+		await expectIndexed("pruneFinishedDeliveries", captured[0]!, "compute_api_records_deliveries_finished_created");
+
+		// 9. listRecentGithubRunnerJobs, pruneGithubRunnerJobs, pruneUsageClaims
+		captured.splice(0);
+		await tracedStore.listRecentGithubRunnerJobs("ghr_1", 5);
+		await expectIndexed("listRecentGithubRunnerJobs", captured[0]!, "compute_api_records_runner_jobs_by_");
+
+		captured.splice(0);
+		await tracedStore.pruneGithubRunnerJobs("ghr_1", 1030, 5);
+		await expectIndexed("pruneGithubRunnerJobs", captured[0]!, "compute_api_records_runner_jobs_ended_updated_at");
+
+		captured.splice(0);
+		await tracedStore.pruneUsageClaims(130, 5);
+		await expectIndexed("pruneUsageClaims", captured[0]!, "compute_api_records_usage_claims_keep_until");
+
+		// 10. egressWrites.append trim
+		captured.splice(0);
+		await tracedStore.egressWrites.append(
+			"sbx_1",
+			[
+				{
+					id: "egr_new",
+					sandboxId: "sbx_1",
+					accountId: "acc_1",
+					at: 9999,
+					method: "CONNECT",
+					host: "example.test",
+					port: 443,
+					decision: "allowed",
+					swapped: [],
+					inspected: false,
+					bytesUp: 0,
+					bytesDown: 0,
+				},
+			],
+			5,
+		);
+		const trimStmt = captured.find((q) => q.sql.startsWith("DELETE FROM compute_api_records"));
+		await expectIndexed("egressWrites trim", trimStmt!, "compute_api_records_egress_by_sandbox_at");
+
+		// 11. deleteCommandsForSandbox, deleteDeliveriesForWebhook, deleteAccountHistory (all 4 kinds)
+		captured.splice(0);
+		await tracedStore.deleteCommandsForSandbox("sbx_2", 2);
+		await expectIndexed("deleteCommandsForSandbox", captured[0]!, "compute_api_records_commands_by_sandbox_");
+
+		captured.splice(0);
+		await tracedStore.deleteDeliveriesForWebhook("whk_2", 2);
+		await expectIndexed(
+			"deleteDeliveriesForWebhook",
+			captured[0]!,
+			"compute_api_records_deliveries_by_webhook_created",
+		);
+
+		for (const [kind, indexName] of [
+			["deliveries", "compute_api_records_deliveries_by_account"],
+			["events", "compute_api_records_events_by_account_seq"],
+			["eventOutbox", "compute_api_records_event_outbox_by_account"],
+			["egress", "compute_api_records_egress_by_account"],
+		] as const) {
+			captured.splice(0);
+			await tracedStore.deleteAccountHistory(kind, "acc_3", 2);
+			await expectIndexed(`deleteAccountHistory ${kind}`, captured[0]!, indexName);
+		}
+
+		// 12. fileUrls & deviceLogins
+		captured.splice(0);
+		await tracedStore.pruneExpiredFileUrls(130, 5);
+		await expectIndexed("pruneExpiredFileUrls", captured[0]!, "compute_api_records_file_urls_expires_at");
+
+		captured.splice(0);
+		await tracedStore.countPendingDeviceLogins(50);
+		await expectIndexed("countPendingDeviceLogins", captured[0]!, "compute_api_records_device_logins_pending_expires");
+
+		captured.splice(0);
+		await tracedStore.pruneExpiredDeviceLogins(130, 5);
+		await expectIndexed("pruneExpiredDeviceLogins", captured[0]!, "compute_api_records_device_logins_expires_at");
+	});
+
+	it("builds Postgres indexes CONCURRENTLY outside a transaction and indexes NUL/lone-surrogate rows cleanly", async () => {
+		const database = await pgliteDatabase.open();
+		cleanups.push(() => database.close());
+		const createCalls: string[] = [];
+		const traced: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.startsWith("CREATE ") && sql.includes("INDEX ")) createCalls.push(sql);
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+		await migrateComputeStore(traced);
+		expect(createCalls.length).toBeGreaterThan(30);
+		for (const sql of createCalls) {
+			expect(sql, sql).toContain("CONCURRENTLY");
+		}
+		// Running migrate again skips already-valid indexes.
+		createCalls.splice(0);
+		await migrateComputeStore(traced);
+		expect(createCalls).toEqual([]);
+
+		// Records with NUL bytes and lone surrogates write cleanly with all expression indexes present,
+		// are found via indexed SQL queries without fallback, and preserve raw JSON verbatim on readback.
+		const store = createSqlComputeStore(database.driver);
+		await store.commands.put({
+			id: "cmd_bin",
+			sandboxId: "sbx_bin",
+			accountId: "acc_bin",
+			command: "cat /bin/ls",
+			cwd: "/",
+			state: "exited",
+			stdout: "hello\u0000world\uD800end",
+			stderr: "",
+			truncated: false,
+			startedAt: 1000,
+		});
+		const listed = await store.commands.list({ sandboxId: "sbx_bin" });
+		expect(listed.map((c) => c.id)).toEqual(["cmd_bin"]);
+		expect(listed[0]?.stdout).toBe("hello\u0000world\uD800end");
 	});
 
 	it("keeps the indexes a migration built before it was cut short, and builds the rest the next time", async () => {
