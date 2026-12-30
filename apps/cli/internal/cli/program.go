@@ -70,6 +70,8 @@ type Program struct {
 	Sections    []Section
 	Groups      []Group
 	GlobalFlags []Flag
+	// Everyday are the commands the help opens with, by name, the rest a flag away (help --all). None: it lists all.
+	Everyday []string
 	// Aliases are other names for commands: `ls` for `list`, `sandbox create` for `new`.
 	Aliases map[string]string
 	// GroupAliases are other names for groups: `sb` for `sandbox`.

@@ -154,7 +154,7 @@ import {
 	reportMountStatuses,
 } from "./mounts-service.ts";
 import { personName } from "./names.ts";
-import { portNotRunningText, START_HOLD_MS, START_POLL_MS } from "./not-running.ts";
+import { portNotRunningText, START_HOLD_MS, START_POLL_MS, startDropsMemory } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
 import { createPoolService, pooled } from "./pools.ts";
 import { createRunnerIntegrations, type GithubRunnersSettings } from "./runner-integrations.ts";
@@ -5957,7 +5957,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	async function restart(
 		principal: Principal,
 		sandboxId: string,
-		body: { readonly size?: computeSchema.SandboxSizeName; readonly wait?: boolean },
+		body: {
+			readonly size?: computeSchema.SandboxSizeName;
+			readonly wait?: boolean;
+			/** `false`: a start refuses to let a paused one's memory go. */
+			readonly dropMemory?: boolean;
+		},
 		how: "start" | "resume",
 		settled = false,
 	): Promise<Sandbox> {
@@ -5975,6 +5980,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 		if (current.state !== "stopped" && current.state !== "paused" && current.state !== "error") {
 			throw new KantelError("conflict", `The sandbox is ${current.state}`);
+		}
+		// Refused on the state the boot below is claimed from (`transition`), so one paused since is refused there.
+		if (how === "start" && current.state === "paused" && body.dropMemory === false) {
+			throw startDropsMemory(current, apiBasePath);
 		}
 		if (current.type === "isolate" && body.size !== undefined)
 			throw new KantelError("invalid", "Isolates have no size");

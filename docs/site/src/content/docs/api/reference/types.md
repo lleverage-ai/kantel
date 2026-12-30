@@ -2585,6 +2585,14 @@ One of: `"creating"` or `"ready"` or `"failed"` or `"deleting"`.
 | `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
 | `owner` | string | no | The GitHub organization to make the App on, whose runners join its default runner group. Absent: the person's own GitHub account, with runners on each job's repository. |
 
+### StartSandboxBody
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
+| `wait` | boolean | no | Answer once it is `running` (or `error`). |
+| `dropMemory` | boolean | no | Whether a paused sandbox's memory may be let go. `false` refuses to start a paused one (`conflict`, with `details.code` `sandbox_paused`), which `resume` carries on instead; any other state starts as usual. Default `true`, as every start did before this field. |
+
 ### StickyDisk
 
 A named, versioned disk, attached to microVMs at a path. Each sandbox gets its own copy-on-write copy of the newest version its host has (an empty disk at first), writes what it likes, and its writes go when it does unless it is committed: a commit makes that sandbox's copy the disk's next version. For caches that jobs warm and reuse, such as a pnpm store, Docker's images or a git mirror. Experimental.

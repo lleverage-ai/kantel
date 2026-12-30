@@ -115,6 +115,14 @@ func memberIDOf(c *cli.Context, client *api.Client, accountID, ref string) (stri
 	return "", cli.Fail("no member has the email " + ref + ": kantel member list shows them")
 }
 
+// notUsed is the failure to act in an account just made or joined (--use), which is there all the same; nil for none.
+func notUsed(err error, accountID string) error {
+	if err == nil {
+		return nil
+	}
+	return &cli.Hinted{Err: err, Hint: "To act in it, try again with: kantel org use " + accountID}
+}
+
 // useAccount saves accountID as the account commands act in, as org use does.
 func useAccount(c *cli.Context, accountID string) error {
 	stored, err := cli.ReadStored(c.IO.ConfigDir)
@@ -333,19 +341,18 @@ func accounts() cli.Section {
 					return err
 				}
 				use := c.Bool("use")
+				var useErr error
 				if use {
-					if err := useAccount(c, account.ID); err != nil {
-						return err
-					}
+					useErr = useAccount(c, account.ID)
 				}
 				c.Emit(raw, account, func() string {
 					next := " Act in it with: kantel org use " + account.ID
-					if use {
+					if use && useErr == nil {
 						next = " Commands act in it from now on."
 					}
 					return "Created " + account.Name + " (" + account.ID + ")." + next
 				})
-				return nil
+				return notUsed(useErr, account.ID)
 			},
 		},
 		{
@@ -362,15 +369,14 @@ func accounts() cli.Section {
 				if err != nil {
 					return err
 				}
+				var useErr error
 				if c.Bool("use") {
-					if err := useAccount(c, account.ID); err != nil {
-						return err
-					}
+					useErr = useAccount(c, account.ID)
 				}
 				c.Emit(raw, account, func() string {
 					return fmt.Sprintf("Joined %s (%s) as %s.", account.Name, account.ID, account.Role)
 				})
-				return nil
+				return notUsed(useErr, account.ID)
 			},
 		},
 		{

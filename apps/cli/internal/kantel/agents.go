@@ -194,7 +194,7 @@ const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r
 	"- A URL for a port: `kantel host \"$id\" 3000` (private, with a token; `--public` for none).\n" +
 	"- When done: `kantel stop \"$id\"`. It keeps the disk, costs nothing stopped, and `kantel resume \"$id\"`\n" +
 	"  brings it back. Don't delete sandboxes: tell the user the IDs you made.\n" +
-	"- Always pass the sandbox ID. `kantel help` lists every command; `--json` prints Kantel's answer as JSON."
+	"- Always pass the sandbox ID. `kantel help --all` lists every command; `--json` prints Kantel's answer as JSON."
 
 // agentsBlock is the AGENTS.md (and CLAUDE.md) block: when to use a sandbox, and the installed kantel CLI.
 const agentsBlock = agentsStart + "\n" +
@@ -223,7 +223,7 @@ const skillMD = "---\n" +
 	"- SSH (microVMs): `kantel ssh \"$id\"` connects; `-- <command>` runs one there and `--print` prints the ssh command\n" +
 	"  instead. Prefer `exec` for commands.\n" +
 	"- Keep it running longer: `kantel extend \"$id\" 120` (minutes from now).\n" +
-	"- Every command and flag: `kantel help`, `kantel help <command>`.\n"
+	"- Every command and flag: `kantel help --all`, `kantel help <command>`.\n"
 
 // Where the skill goes, relative to a project (or the home, with --global).
 var (

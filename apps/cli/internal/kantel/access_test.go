@@ -49,7 +49,7 @@ func TestPortListAndHide(t *testing.T) {
 }
 
 func TestHelpHidesPortExposeAndHostListMoved(t *testing.T) {
-	r := run(t, []string{"help"}, opts{})
+	r := run(t, []string{"help", "--all"}, opts{})
 	if strings.Contains(r.Stdout, "port expose") || strings.Contains(r.Stdout, "ssh-proxy") {
 		t.Error("help shows a hidden command")
 	}

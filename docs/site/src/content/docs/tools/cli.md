@@ -326,7 +326,7 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 
 ## Commands
 
-`kantel help` lists every command, and `kantel help <command>` (or `--help` after one) shows its flags; the [command reference](/tools/cli-reference/) has them all. `ls` is short for `list` and `rm` for `delete`. The first CLI's spellings, such as `kantel sandbox create` and `kantel sandbox get`, still work.
+`kantel help` shows the everyday commands and the groups, `kantel help --all` lists every command, and `kantel help <command>` (or `--help` after one) shows its flags; the [command reference](/tools/cli-reference/) has them all. `ls` is short for `list` and `rm` for `delete`. The first CLI's spellings, such as `kantel sandbox create` and `kantel sandbox get`, still work.
 
 | Group | Commands |
 | --- | --- |

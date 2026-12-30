@@ -2,9 +2,11 @@ package kantel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -140,6 +142,48 @@ func poolID(c *cli.Context, client *api.Client, ref string) (string, error) {
 		}
 	}
 	return "", cli.Fail("no pool named " + ref + " in account " + *account + ": kantel pools list")
+}
+
+// hostID is a host's ID from its name or ID, among the account's own hosts and, for a super-admin, the deployment's: a
+// move takes an ID alone, where a create takes either.
+func hostID(c *cli.Context, client *api.Client, ref string) (string, error) {
+	if strings.HasPrefix(ref, "hst_") {
+		return ref, nil
+	}
+	account, err := AccountPtr(c)
+	if err != nil {
+		return "", err
+	}
+	var found []string
+	named := func(hosts *api.HostList, err error) error {
+		var refused *api.Error
+		if errors.As(err, &refused) && (refused.Code == "forbidden" || refused.Code == "not_supported") {
+			// Not theirs to list, or no account has hosts here.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, h := range hosts.Items {
+			if h.ID == ref || (h.Name == ref && !slices.Contains(found, h.ID)) {
+				found = append(found, h.ID)
+			}
+		}
+		return nil
+	}
+	if err := named(client.ListAccountHosts(c.Ctx, &api.ListAccountHostsQuery{Account: account})); err != nil {
+		return "", err
+	}
+	if err := named(client.ListHosts(c.Ctx)); err != nil {
+		return "", err
+	}
+	switch len(found) {
+	case 0:
+		return "", cli.Fail(`there is no host called "` + ref + `" that you can see: kantel hosts list shows your own`)
+	case 1:
+		return found[0], nil
+	}
+	return "", cli.Fail(fmt.Sprintf("%d hosts are called %s: give one's ID (%s)", len(found), ref, strings.Join(found, ", ")))
 }
 
 // poolTable is pools as a table.
