@@ -65,6 +65,9 @@ export function replicaUrl(env: NodeJS.ProcessEnv, port: number): string {
 /** What a replica asks another (`POST /…/{operation}`). */
 const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "disconnect", "usage"]);
 
+/** A relayed port that didn't open because its host's link was down or dropped: it may be opened again. */
+const PEER_HOST_GONE = 4010;
+
 const SIGNATURE_HEADERS = ["x-kantel-replica", "x-kantel-at", "x-kantel-nonce", "x-kantel-signature"] as const;
 
 const signedHeaders = (signed: { replica: string; at: string; nonce: string; signature: string }) => ({
@@ -229,6 +232,8 @@ export function createPeerTransport(options: {
 				socket.on("close", (code, reason) => {
 					const text = reason.toString();
 					if (!opened && code === 4004) reject(new HostCallError({ code: "not_found", message: text }));
+					else if (!opened && code === PEER_HOST_GONE)
+						reject(new HostCallError({ code: "unavailable", message: text }, { disconnected: true }));
 					else if (!opened && code === refusalCode(404))
 						fail(`Gateway replica ${peer.id} refused the port stream (${text || "not signed"})`);
 					else fail(text || `closed by gateway replica ${peer.id}`);
@@ -396,6 +401,8 @@ export async function createGatewayCluster(options: {
 				sockets.handleUpgrade(incoming, socket, head, (accepted) => {
 					let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
 					let done = false;
+					/** How the host ended it, before it was known to be open: a refusal says more, so it isn't closed by this. */
+					let ended: string | undefined;
 					accepted.on("message", (data) => {
 						const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
 						stream?.write(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
@@ -410,17 +417,26 @@ export async function createGatewayCluster(options: {
 						.openPort(hostId, sandboxId, port, {
 							data: (bytes) => accepted.send(bytes, { binary: true }),
 							// The host's reason: cut to fit and never thrown (`closeQuietly`).
-							end: (reason) => closeQuietly(accepted, 1000, reason),
+							end: (reason) => {
+								if (stream === undefined) ended = reason;
+								else closeQuietly(accepted, 1000, reason);
+							},
 						})
 						.then(
 							(opened) => {
 								stream = opened;
 								if (done) return opened.close();
 								accepted.send("open");
+								if (ended !== undefined) closeQuietly(accepted, 1000, ended);
 							},
 							(error: unknown) => {
 								const notFound = error instanceof HostCallError && error.code === "not_found";
-								closeQuietly(accepted, notFound ? 4004 : 1011, error instanceof Error ? error.message : "");
+								const gone = error instanceof HostCallError && error.disconnected;
+								closeQuietly(
+									accepted,
+									notFound ? 4004 : gone ? PEER_HOST_GONE : 1011,
+									error instanceof Error ? error.message : "",
+								);
 							},
 						)
 						.catch(() => closeQuietly(accepted, 1011, "The stream failed"));

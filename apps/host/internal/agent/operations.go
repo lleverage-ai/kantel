@@ -60,6 +60,8 @@ type operations struct {
 	// ended are the ended ones, oldest first, and kept the bytes of the answers they hold.
 	ended []*operation
 	kept  int
+	// gone is how many of ended, from the oldest, have had their answers let go.
+	gone int
 }
 
 // run names this run of kantel-host, for as long as the process lasts.
@@ -141,11 +143,9 @@ func (o *operations) end(op *operation, reply proto.Message) {
 // pruneLocked lets go of answers past operationKeep, or past operationKeepBytes together (oldest first, never the
 // newest), and forgets operations operationForget after they ended.
 func (o *operations) pruneLocked(now time.Time) {
-	for i, op := range o.ended {
-		if op.gone {
-			continue
-		}
-		if now.Sub(op.ended) <= operationKeep && (o.kept <= operationKeepBytes || i == len(o.ended)-1) {
+	for ; o.gone < len(o.ended); o.gone++ {
+		op := o.ended[o.gone]
+		if now.Sub(op.ended) <= operationKeep && (o.kept <= operationKeepBytes || o.gone == len(o.ended)-1) {
 			break
 		}
 		o.kept -= op.size()
@@ -159,6 +159,7 @@ func (o *operations) pruneLocked(now time.Time) {
 		forget++
 	}
 	o.ended = o.ended[forget:]
+	o.gone -= forget
 }
 
 // answer is op's reply once it has ended.

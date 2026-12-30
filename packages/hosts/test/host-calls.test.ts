@@ -5,9 +5,9 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { createComputeApi, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
-import { replayOf } from "../src/host-calls.ts";
-import { HostCallError } from "../src/hub.ts";
-import { HOST_FEATURES, HostMethods } from "../src/protocol.ts";
+import { createReliableHub, replayOf } from "../src/host-calls.ts";
+import { HostCallError, type HostHub } from "../src/hub.ts";
+import { encodeStreamFrame, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
@@ -306,6 +306,15 @@ describe("a file read as a stream when its host's link drops", () => {
 		expect(read.length).toBe(size);
 	});
 
+	it("fails when it is another size by then, though all of it came at once", async () => {
+		const { backend, host, id } = await reading();
+		const { body } = (await backend.readFileStream?.(id, "/a")) ?? {};
+		if (body === undefined) throw new Error("no stream");
+		host.files.set("/a", new TextEncoder().encode("short"));
+		host.drop();
+		await expect(text(body)).rejects.toThrow();
+	});
+
 	it("fails once some of it has, rather than join two reads that may differ", async () => {
 		const { backend, host, id } = await reading();
 		const { body } = (await backend.readFileStream?.(id, "/a")) ?? {};
@@ -318,6 +327,131 @@ describe("a file read as a stream when its host's link drops", () => {
 				while (!(await reader.read()).done);
 			})(),
 		).rejects.toMatchObject({ code: "unavailable" });
+	});
+});
+
+describe("a call's time limit", () => {
+	it("covers the wait for its host, and what it leaves is what a send has", async () => {
+		const { service, hostId, host } = await setup(NEW, 5_000);
+		host.connection.closed(1006, "gone");
+		const began = Date.now();
+		await expect(service.hub.call(hostId, HostMethods.stop, {}, { timeoutMs: 100 })).rejects.toBeInstanceOf(
+			HostCallError,
+		);
+		expect(Date.now() - began).toBeLessThan(1_000);
+		// Back too late: it is never sent.
+		host.connect();
+		await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
+		expect(doneOf(host, HostMethods.stop)).toBe(0);
+	});
+
+	it("is still unanswered when it ends before the host is back", async () => {
+		const { service, hostId, host } = await setup(NEW, 5_000);
+		host.returnsInMs = 400;
+		cutOnce(host, HostMethods.stop, "received");
+		await expect(service.hub.call(hostId, HostMethods.stop, {}, { timeoutMs: 100 })).rejects.toMatchObject({
+			unanswered: true,
+		});
+		await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
+		expect(host.calls.filter((call) => call.method === HostMethods.stop)).toHaveLength(1);
+	});
+
+	it("covers what an older host is asked of a create it had made", async () => {
+		const { service, hostId, host } = await setup(OLD, 5_000);
+		host.refuse = (method) => (method === HostMethods.create ? { code: "conflict", message: "exists" } : undefined);
+		host.hold = (method) => (method === HostMethods.get ? new Promise(() => undefined) : undefined);
+		cutOnce(host, HostMethods.create, "unsent");
+		const began = Date.now();
+		await expect(
+			service.hub.call(hostId, HostMethods.create, { sandboxId: "sbx-1" }, { timeoutMs: 300 }),
+		).rejects.toMatchObject({ unanswered: true, disconnected: true });
+		expect(Date.now() - began).toBeLessThan(2_000);
+	});
+});
+
+describe("what a create keeps when it can't be asked again", () => {
+	it("is its placement: a store that fails meanwhile says nothing of the create", async () => {
+		const { service, store, hostId, host } = await setup();
+		const cut = cutOnce(host, HostMethods.create, "received");
+		const update = store.updatePlacement.bind(store);
+		let failed = 0;
+		store.updatePlacement = async (id, change) => {
+			// Its host back, the create looks at its placement before it asks again.
+			if (!cut() || !service.hub.connected(hostId)) return update(id, change);
+			failed += 1;
+			throw new Error("no database");
+		};
+		await expect(service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-kept" })).rejects.toMatchObject({
+			code: "unavailable",
+		});
+		expect(failed).toBe(1);
+		expect(await store.getPlacement("sbx-kept")).toBeDefined();
+	});
+});
+
+describe("a host another replica holds, still said to be connected", () => {
+	it("is tried at a pace, not in a tight loop, and answers once it is back", async () => {
+		let sends = 0;
+		let back = false;
+		const gone = () => new HostCallError({ code: "unavailable", message: "not connected" }, { disconnected: true });
+		const stale = {
+			connected: () => true,
+			call: async () => {
+				sends += 1;
+				if (!back) throw gone();
+				return "answered";
+			},
+			openPort: async () => {
+				sends += 1;
+				if (!back) throw gone();
+				return { stream: 1, write: () => undefined, close: () => undefined };
+			},
+		} as unknown as HostHub;
+		const { hub } = createReliableHub(stale, {
+			host: async () => ({ revoked: false, lastSeenAt: Date.now() }),
+			now: () => Date.now(),
+			callTimeoutMs: 5_000,
+			closing: new AbortController().signal,
+			waitMs: 600,
+		});
+		setTimeout(() => {
+			back = true;
+		}, 300);
+		await expect(hub.call("host_1", HostMethods.stop, {})).resolves.toBe("answered");
+		expect(sends).toBeLessThan(8);
+		back = false;
+		sends = 0;
+		setTimeout(() => {
+			back = true;
+		}, 300);
+		await expect(
+			hub.openPort("host_1", "sbx", 80, { data: () => undefined, end: () => undefined }),
+		).resolves.toBeDefined();
+		expect(sends).toBeLessThan(8);
+		back = false;
+		await expect(hub.call("host_1", HostMethods.stop, {})).rejects.toMatchObject({ disconnected: true });
+	});
+});
+
+describe("a host that sends before its stream is open", () => {
+	it("is held to a file's window: past it the opening is refused, and nothing is kept", async () => {
+		const { root, service, host } = await setup();
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		host.hold = (method) => {
+			if (method !== HostMethods.fileOpen) return undefined;
+			const stream = Number(host.calls.at(-1)?.params.stream);
+			for (let n = 0; n < 16; n += 1) host.connection.receive(encodeStreamFrame(stream, new Uint8Array(1024 * 1024)));
+			return new Promise(() => undefined);
+		};
+		const taken: number[] = [];
+		await expect(
+			service.sandboxes.openFile(
+				id,
+				{ path: "/a", op: "read" },
+				{ data: (bytes) => taken.push(bytes.length), end: () => undefined },
+			),
+		).rejects.toMatchObject({ message: expect.stringMatching(/before the stream opened/) });
+		expect(taken).toEqual([]);
 	});
 });
 

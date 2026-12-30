@@ -270,3 +270,25 @@ func TestAnOperationsAnswerIsKeptAWhile(t *testing.T) {
 		t.Fatalf("%d bytes and %d operations kept", o.kept, len(o.byID))
 	}
 }
+
+// Letting answers go picks up where it left off, however many operations are remembered without theirs.
+func TestAnswersLetGoAreNotLookedAtAgain(t *testing.T) {
+	var o operations
+	for _, id := range []string{"op_1", "op_2", "op_3"} {
+		op, _, _ := o.ask(id, "", 0)
+		o.end(op, proto.Message{Result: json.RawMessage("{}")})
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ended[0].ended = time.Now().Add(-operationKeep - time.Second)
+	o.ended[1].ended = time.Now().Add(-operationKeep - time.Second)
+	o.pruneLocked(time.Now())
+	if o.gone != 2 || !o.ended[1].gone || o.ended[2].gone {
+		t.Fatalf("%d let go", o.gone)
+	}
+	o.ended[0].ended = time.Now().Add(-operationForget - time.Second)
+	o.pruneLocked(time.Now())
+	if o.gone != 1 || len(o.ended) != 2 || o.byID["op_1"] != nil {
+		t.Fatalf("%d let go of %d", o.gone, len(o.ended))
+	}
+}

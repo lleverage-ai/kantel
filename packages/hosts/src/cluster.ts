@@ -527,15 +527,15 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
 					return (await transport.call(peer, hostId, method, params, callOptions)) as T;
 				},
-				async openPort(hostId, sandboxId, port, sink) {
-					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink);
+				async openPort(hostId, sandboxId, port, sink, timeoutMs) {
+					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink, timeoutMs);
 					const peer = await ownerOf(hostId);
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
 					return transport.openPort(peer, hostId, sandboxId, port, sink);
 				},
 				// A file stream isn't relayed between replicas: its host must be connected to this one.
-				async openFile(hostId, params, sink) {
-					if (local.connected(hostId)) return local.openFile(hostId, params, sink);
+				async openFile(hostId, params, sink, timeoutMs) {
+					if (local.connected(hostId)) return local.openFile(hostId, params, sink, timeoutMs);
 					if ((await ownerOf(hostId)) === undefined) throw NOT_CONNECTED(hostId);
 					throw new HostCallError({
 						code: "unavailable",

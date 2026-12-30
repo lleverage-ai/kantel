@@ -1938,11 +1938,27 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			const readAgain = async (reason: string) => {
 				queue.chunks.length = 0;
 				received = 0;
+				// What comes of it reaches the reader only once its size is known to be the one the reader was told.
+				let early: ((to: PortSink) => void)[] | undefined = [];
+				const pass = (deliver: (to: PortSink) => void) => {
+					if (early === undefined) deliver(sink);
+					else early.push(deliver);
+				};
 				try {
-					const again = await hosts.sandboxes.openFile(sandboxId, { path, op: "read" }, sink);
-					handle = again.stream;
-					if (again.size === size && !cancelled) return;
-					handle.close();
+					const again = await hosts.sandboxes.openFile(
+						sandboxId,
+						{ path, op: "read" },
+						{ data: (bytes) => pass((to) => to.data(bytes)), end: (why) => pass((to) => to.end(why)) },
+					);
+					if (again.size === size && !cancelled) {
+						handle = again.stream;
+						const waiting = early;
+						early = undefined;
+						for (const deliver of waiting) deliver(sink);
+						return;
+					}
+					early = [];
+					again.stream.close();
 				} catch {
 					// The host isn't back: it ends as its link did.
 				}

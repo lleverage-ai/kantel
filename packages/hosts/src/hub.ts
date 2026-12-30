@@ -181,7 +181,8 @@ export const FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
 // again, and a send past its backpressure limit is queued and may be sent twice. Kept well under that limit (16 MiB),
 // so a write never reaches it.
 const DRAIN_POLL_MS = 10;
-const OPEN_TIMEOUT_MS = 20_000;
+/** How long opening a stream may take. */
+export const OPEN_TIMEOUT_MS = 20_000;
 
 export interface HostHubOptions {
 	/**
@@ -285,12 +286,12 @@ export interface HostHub {
 	connectedHosts(): string[];
 	call<T = unknown>(hostId: string, method: string, params: unknown, options?: CallOptions): Promise<T>;
 	/** Connects a stream to a port of a sandbox on the host. */
-	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
+	openPort(hostId: string, sandboxId: string, port: number, sink: PortSink, timeoutMs?: number): Promise<PortStream>;
 	/**
 	 * Opens a file of a sandbox on the host as a stream (`sandbox.files.open`): a read's bytes arrive at `sink.data`, and
 	 * either way the host's `stream.close` reason (`ok <size>` or `error <code>: <message>`) at `sink.end`.
 	 */
-	openFile(hostId: string, params: FileOpenParams, sink: PortSink): Promise<OpenedFile>;
+	openFile(hostId: string, params: FileOpenParams, sink: PortSink, timeoutMs?: number): Promise<OpenedFile>;
 	/** Sends a welcome again, such as with a drain or a desired version. */
 	rewelcome(hostId: string, welcome: HostWelcome): void;
 	/**
@@ -1065,18 +1066,18 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			return callOn<T>(connection, method, params, callOptions);
 		},
-		async openPort(hostId, sandboxId, port, sink) {
+		async openPort(hostId, sandboxId, port, sink, timeoutMs = OPEN_TIMEOUT_MS) {
 			const connection = current(hostId);
 			const stream = register(connection, sink);
 			try {
-				await this.call(hostId, HostMethods.portOpen, { sandboxId, port, stream }, { timeoutMs: OPEN_TIMEOUT_MS });
+				await this.call(hostId, HostMethods.portOpen, { sandboxId, port, stream }, { timeoutMs });
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;
 			}
 			return portStream(connection, stream);
 		},
-		async openFile(hostId, params, sink) {
+		async openFile(hostId, params, sink, timeoutMs = OPEN_TIMEOUT_MS) {
 			const connection = current(hostId);
 			// Registered before the call: a read's bytes may follow its answer before the caller has the stream.
 			const stream = register(connection, sink);
@@ -1085,7 +1086,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				// A read says its reader acks (`handle.ack`), so the host keeps within its window; one from an older Kantel,
 				// which doesn't, is sent as fast as the host can.
 				const call: HostFileOpen = { ...params, stream, ...(params.op === "read" ? { acks: true } : {}) };
-				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs: OPEN_TIMEOUT_MS });
+				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs });
 			} catch (error) {
 				connection.streams.delete(stream);
 				throw error;

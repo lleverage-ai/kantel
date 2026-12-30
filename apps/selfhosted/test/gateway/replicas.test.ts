@@ -62,6 +62,33 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 		expect(await echoThrough(a, fromB)).toBe("echo:again");
 	});
 
+	it("open a port again where its host's link drops as the other replica opens it", async () => {
+		const driver = await sharedDatabase(cleanups);
+		const a = await startReplica(driver, cleanups);
+		const b = await startReplica(driver, cleanups);
+		const { hostId, credential } = await joinHost(a);
+		const host = await connectHost(a, hostId, credential, cleanups);
+		await b.cluster.cluster.tick();
+		const { sandbox } = await b.relay.service.sandboxes.create({ tier: "microvm" });
+		let dropped = false;
+		host.socket.prependListener("message", (data, binary) => {
+			if (binary || dropped || !data.toString().includes('"port.open"')) return;
+			dropped = true;
+			host.socket.terminate();
+			setTimeout(() => void connectHost(a, hostId, credential, cleanups, host.sandboxes()), 100);
+		});
+		const heard: string[] = [];
+		const ends: string[] = [];
+		const port = await b.relay.service.sandboxes.openPort(sandbox.id, 80, {
+			data: (bytes) => heard.push(new TextDecoder().decode(bytes)),
+			end: (reason) => ends.push(reason),
+		});
+		expect(dropped).toBe(true);
+		port.write(new TextEncoder().encode("ping"));
+		await expect.poll(() => heard).toEqual(["echo:ping"]);
+		expect(ends).toEqual([]);
+	});
+
 	it("revoke a host from the replica it isn't connected to", async () => {
 		const driver = await sharedDatabase(cleanups);
 		const a = await startReplica(driver, cleanups);
