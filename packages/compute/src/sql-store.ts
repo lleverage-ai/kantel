@@ -1254,15 +1254,21 @@ function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 			if (wanted === undefined) return { kept: "refused" };
 			const data = JSON.stringify(wanted.member);
 			const record = [id, read.version, read.data];
-			const made = wanted.gone
-				? await write(removeGuarded, record)
-				: await write(wanted.member.role === "owner" ? updateAny : updateGuarded, [data, ...record]);
+			// Only a write that may take an owner away needs the check, and a turn.
+			const keepsOwner = !wanted.gone && wanted.member.role === "owner";
+			const made = keepsOwner
+				? (await driver.query(`${updateAny} RETURNING id`, [data, ...record])).length > 0
+				: wanted.gone
+					? await write(removeGuarded, record)
+					: await write(updateGuarded, [data, ...record]);
 			if (made) return { member: wanted.member };
 			// Not made: the check refused it, or another write came first. Refused if it is still exactly as read and there
 			// is still no other owner; else it is made again from what is there now.
 			const after = await readMember(id);
 			const untouched = after !== undefined && after.version === read.version && after.data === read.data;
-			if (untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) return { kept: "last_owner" };
+			if (!keepsOwner && untouched && read.member.role === "owner" && !(await hasOtherOwner(id))) {
+				return { kept: "last_owner" };
+			}
 		}
 		throw new Error(`The membership ${id} kept changing while it was written; gave up after ${UPDATE_ATTEMPTS} tries`);
 	}

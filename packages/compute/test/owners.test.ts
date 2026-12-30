@@ -221,4 +221,46 @@ describe.each(testDatabaseKinds())("a change of role in SQL, on $name", ({ open,
 			expect((await plain.members.get("acc_1:b"))?.role).toBe("member");
 		},
 	);
+
+	it(
+		"that keeps an owner one, or takes one another stays beside, isn't refused for a write elsewhere just before it",
+		testTimeoutMs === undefined ? {} : { timeout: testTimeoutMs },
+		async () => {
+			const database = await open();
+			closers.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const plain = createSqlComputeStore(database.driver);
+			for (const [accountId, userId] of [
+				["acc_1", "a"],
+				["acc_2", "a"],
+				["acc_2", "b"],
+				["acc_3", "a"],
+				["acc_3", "b"],
+			] as const) {
+				await plain.members.put({ id: `${accountId}:${userId}`, accountId, userId, role: "owner", joinedAt: 1 });
+			}
+			let before: (() => Promise<unknown>) | undefined;
+			const slow = createSqlComputeStore({
+				...database.driver,
+				batch: (statements) => database.driver.batch(statements),
+				query: async (text, params) => {
+					if (
+						before !== undefined &&
+						/(UPDATE|DELETE FROM) compute_api_records[\s\S]*kind = 'members' AND id/.test(text)
+					) {
+						const elsewhere = before;
+						before = undefined;
+						await elsewhere();
+					}
+					return database.driver.query(text, params) as never;
+				},
+			});
+			before = () => plain.ownerWrites.update("acc_2:b", (current) => ({ ...current, role: "member" }));
+			const kept = await slow.ownerWrites.update("acc_1:a", (current) => ({ ...current, role: "owner" }));
+			expect(kept).toMatchObject({ member: { role: "owner" } });
+			before = () => plain.ownerWrites.update("acc_2:b", (current) => ({ ...current, role: "admin" }));
+			expect(await slow.ownerWrites.remove("acc_3:a")).toMatchObject({ member: { id: "acc_3:a" } });
+			expect(before).toBeUndefined();
+		},
+	);
 });
