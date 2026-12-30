@@ -4,6 +4,7 @@
  * or the deployment for its shared hosts) has a default pool, made the first time it needs one, named `default`: where
  * a host joins, and a sandbox goes, naming no pool. The pools' routes, and what the rest of the service asks of them.
  */
+
 import type { accountHostRoutes, computeSchema, hostRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
@@ -363,4 +364,18 @@ export function createPoolService(options: PoolServiceOptions): PoolService {
 	};
 
 	return { handlers, poolsOf, poolIn, defaultPool };
+}
+
+/** A host's `poolId` field, where it has one. */
+export const pooled = (poolId: string | undefined) => (poolId === undefined ? {} : { poolId });
+
+/**
+ * The pools a sandbox may be placed in, before its labels choose among their hosts: of the account's own hosts, those in
+ * `own`, and of the shared hosts, those in `shared`; none of either where it is absent. `name`: the pool it named, which a
+ * refusal says.
+ */
+export interface PoolChoice {
+	readonly own?: string;
+	readonly shared?: string;
+	readonly name?: string;
 }

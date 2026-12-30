@@ -21,14 +21,12 @@ import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
 import {
 	AUTOMATIC_SNAPSHOT_TTL_MS,
 	attributeSnapshotBytes,
-	checkShape,
 	HOST_REVOKED_REASON,
 	hourlyRate,
 	type InviteMail,
 	inviteForSomeoneElse,
 	inviteLink,
 	isLoopbackUrl,
-	microvmShapes,
 	NEVER_MADE,
 	PLACEHOLDER_RATES,
 	publicOrigin,
@@ -37,8 +35,8 @@ import {
 	SHARED_HOSTS_REFUSED,
 	SHARED_KEY_REFUSED,
 	SNAPSHOT_EXPIRY_EVERY_MS,
-	shapeFor,
 } from "../src/service.ts";
+import { checkShape, microvmShapes, shapeFor } from "../src/shapes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
 	type AnyOf,

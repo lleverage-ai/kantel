@@ -21,6 +21,7 @@
  * and kept as a cache apart from the account's snapshots; a create naming one starts from its newest ready snapshot, or
  * boots fresh.
  */
+
 import { computeSchema, type PublicComputeRoutes, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
 import {
 	INVITE_EMAIL_MAX_LENGTH,
@@ -72,8 +73,6 @@ import {
 	type BackendGitSigning,
 	type BackendHost,
 	type BackendMountStatus,
-	type BackendShape,
-	type BackendSize,
 	type BackendStickyDisk,
 	type BackendStickyDiskStatus,
 	type BootOptions,
@@ -131,6 +130,32 @@ import {
 	wakeFor,
 } from "./due.ts";
 import {
+	checkUrl,
+	checkVariableName,
+	clonePath,
+	copyBinding,
+	copyGrant,
+	copyRepo,
+	fileAad,
+	gitCredentialArgs,
+	gitSigningAad,
+	grantsKey,
+	newPlaceholder,
+	nextSecretsVersion,
+	normaliseBinding,
+	normaliseGrants,
+	normaliseRepo,
+	proxyKey,
+	refuseReserved,
+	repoCredential,
+	reposKey,
+	requireUnchanged,
+	sandboxPath,
+	shellWord,
+	unsetProxy,
+	variableAad,
+} from "./environment-forms.ts";
+import {
 	composeEnv,
 	type EnvironmentResolution,
 	environmentFields,
@@ -163,10 +188,7 @@ import {
 	type AskedMachine,
 	copiedOn,
 	copiedResources,
-	diskLimitsOf,
 	grownDisk,
-	makesCustom,
-	makesShape,
 	memoryOf,
 	recordedMachine,
 	recordsMachine,
@@ -194,7 +216,7 @@ import {
 	sandboxUnresponsive,
 } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
-import { createPoolService, defaultPoolOf, type PoolRunners, poolOwnerOf } from "./pools.ts";
+import { createPoolService, defaultPoolOf, type PoolChoice, type PoolRunners, pooled, poolOwnerOf } from "./pools.ts";
 import {
 	applyRollupToSamples,
 	mergeSampleLists,
@@ -204,7 +226,9 @@ import {
 	viewSparklines,
 } from "./sandbox-samples.ts";
 import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
+import { checkDisk, checkShape, LEGACY_SIZES, microvmShapes, requireMaker, shapeFor, withoutDisk } from "./shapes.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
+import { hostRef, refHost, refId, reportsOwn, takenHere } from "./snapshot-refs.ts";
 import {
 	type Collection,
 	type ComputeStore,
@@ -263,7 +287,7 @@ import {
 	UniqueViolation,
 	usageClaimId,
 } from "./store.ts";
-import { openAnswer, type StoredSecrets, sealedAnswer } from "./stored-secrets.ts";
+import { openAnswer, requireSameOrigin, type StoredSecrets, sealedAnswer } from "./stored-secrets.ts";
 import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
 import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES, templateBootImage } from "./templates.ts";
 import {
@@ -279,8 +303,13 @@ import {
 import {
 	base64ToBytes,
 	bytesToBase64,
-	HOME,
+	clip,
+	DAY_MS,
+	HOUR_MS,
 	homeFor,
+	messageOf,
+	newestFirst,
+	notFound,
 	paginate,
 	parsePage,
 	randomId,
@@ -289,6 +318,7 @@ import {
 	randomUserCode,
 	resolvePath,
 	sha256Hex,
+	unique,
 } from "./util.ts";
 import { deliveryView, newWebhookSecret, type WebhookDispatcher } from "./webhooks.ts";
 
@@ -376,15 +406,6 @@ export function hourlyRate(
 			: resources.vcpus * rates.microvmPerVcpuHour + gb * rates.microvmPerGbHour;
 	return Math.round(rate * 1e6) / 1e6;
 }
-
-/** A microVM's memory may be this much per vCPU, at least and at most. */
-export const MEMORY_MB_PER_VCPU = { min: 512, max: 8192 } as const;
-/** A microVM's memory moves in steps of this. */
-const MICROVM_MEMORY_STEP_MB = 512;
-/** No host takes more vCPUs than this (Firecracker's limit). */
-const MAX_VCPUS = 32;
-/** No host takes a disk larger than this (`kantel-host`'s most for a custom shape). */
-const MAX_DISK_GB = 4096;
 
 /** Limits on every account, where the deployment sets any. */
 export interface ComputeLimits {
@@ -1158,7 +1179,6 @@ const SETTLE_EVERY_MS = 60_000;
 const MAX_CLOCK_SKEW_MS = 30_000;
 /** The most numbered ticks held for a host while they can't be taken: its own backlog's bound (kantel-host's). */
 export const MAX_HELD_USAGE = 120;
-const HOUR_MS = 3_600_000;
 /** The runs of a host's sampler whose taken ticks are kept (`takenSeq`): a restart or two, and a late tick of the last. */
 const MAX_RUNS_KEPT = 4;
 /** Expired usage claims removed at once, and the pause between batches (`sweepUsageClaims`). */
@@ -1472,199 +1492,6 @@ function article(type: string): string {
 	return /^[aeiou]/i.test(type) ? "an" : "a";
 }
 
-/** What a named size stood for before hosts reported theirs (`kantel-host`'s defaults), to price an old sandbox by. */
-const LEGACY_SIZES: { readonly [size: string]: { readonly vcpus: number; readonly memoryMb: number } } & {
-	readonly default: { readonly vcpus: number; readonly memoryMb: number };
-} = {
-	small: { vcpus: 1, memoryMb: 1024 },
-	default: { vcpus: 4, memoryMb: 2048 },
-	large: { vcpus: 4, memoryMb: 8192 },
-	xlarge: { vcpus: 16, memoryMb: 32768 },
-};
-
-/** `value` down to a multiple of `step`. */
-const floorTo = (value: number, step: number) => Math.floor(value / step) * step;
-
-/**
- * What a microVM may be on `hosts` (those the account may use that run microVMs): their presets, and, where a host
- * makes custom shapes, any vCPUs and memory it has. Undefined with no such host.
- *
- * A preset is a name and its whole shape: hosts that give one name different shapes each keep theirs. A disk may be
- * asked for apart from the vCPUs and memory where a host makes custom shapes: from the least its hosts give to the most
- * any gives, no more than the free disk it last reported, the default preset's by default. Without one, a custom
- * shape's disk is its host's to give, and the sandbox's resources say what it got.
- */
-export function microvmShapes(
-	hosts: readonly BackendHost[],
-	deploymentSizes: readonly BackendSize[],
-): computeSchema.SandboxShapes["microvm"] {
-	if (hosts.length === 0) return undefined;
-	const presets = new Map<string, computeSchema.ShapePreset>();
-	let maxVcpus = 1;
-	let maxMemory = MICROVM_MEMORY_STEP_MB;
-	let minDisk: number | undefined;
-	let maxDisk: number | undefined;
-	for (const host of hosts) {
-		const sizes = host.sizes ?? deploymentSizes;
-		for (const size of sizes) {
-			const key = `${size.name}/${size.vcpus}/${size.memoryMb}/${size.diskGb}`;
-			presets.set(key, { name: size.name, vcpus: size.vcpus, memoryMb: size.memoryMb, diskGb: size.diskGb });
-			maxVcpus = Math.max(maxVcpus, size.vcpus);
-			maxMemory = Math.max(maxMemory, size.memoryMb);
-		}
-		if (makesCustom(host)) {
-			maxVcpus = Math.max(maxVcpus, Math.min(MAX_VCPUS, host.capacity.vcpus));
-			maxMemory = Math.max(maxMemory, floorTo(host.capacity.memoryMb, MICROVM_MEMORY_STEP_MB));
-			const limits = diskLimitsOf(host, deploymentSizes);
-			// No more than it had free when it last reported (none free is none), else when it started, else its own limit: a
-			// create of more waits for room, so the slider doesn't offer it. A host without room for its least offers none.
-			const reported = host.freeDiskGb ?? (host.capacity.diskGb > 0 ? host.capacity.diskGb : undefined);
-			const free = reported === undefined ? limits.maxGb : Math.min(limits.maxGb, Math.max(0, reported));
-			if (free >= limits.minGb) {
-				minDisk = Math.min(minDisk ?? limits.minGb, limits.minGb);
-				maxDisk = Math.max(maxDisk ?? 0, free);
-			}
-		}
-	}
-	const list = [...presets.values()].sort(
-		(a, b) => a.vcpus - b.vcpus || a.memoryMb - b.memoryMb || a.diskGb - b.diskGb || a.name.localeCompare(b.name),
-	);
-	const preferred = list.find((preset) => preset.name === "default") ?? list[0];
-	const minMemory = Math.min(MEMORY_MB_PER_VCPU.min, ...list.map((preset) => preset.memoryMb));
-	const disk =
-		minDisk === undefined || maxDisk === undefined
-			? undefined
-			: {
-					min: minDisk,
-					max: Math.min(MAX_DISK_GB, maxDisk),
-					step: 1,
-					default: Math.min(Math.min(MAX_DISK_GB, maxDisk), Math.max(minDisk, preferred?.diskGb ?? minDisk)),
-				};
-	return {
-		vcpus: { min: 1, max: maxVcpus, step: 1, default: preferred?.vcpus ?? Math.min(2, maxVcpus) },
-		memoryMb: {
-			min: minMemory,
-			max: maxMemory,
-			step: MICROVM_MEMORY_STEP_MB,
-			default: preferred?.memoryMb ?? Math.min(2048, maxMemory),
-		},
-		memoryMbPerVcpu: { ...MEMORY_MB_PER_VCPU },
-		...(disk === undefined ? {} : { diskGb: disk }),
-		presets: list,
-		custom: hosts.some(makesCustom),
-	};
-}
-
-/**
- * Checks a create's `resources` for its type: an isolate's memory is 128 to 512 MB in steps of 64 and it has no vCPUs;
- * a microVM's is whole vCPUs (at most 32) and memory in steps of 512 MB that its vCPUs may hold, unless it is one of
- * the presets. Whether a host has room is placement's to say.
- */
-export function checkShape(
-	type: computeSchema.SandboxType,
-	shape: computeSchema.SandboxShapeInput,
-	presets: readonly { readonly vcpus: number; readonly memoryMb: number }[] = [],
-): { readonly vcpus: number; readonly memoryMb: number } {
-	const { memoryMb } = shape;
-	if (memoryMb === undefined) {
-		throw new KantelError("invalid", "resources need memoryMb, unless they give a microVM's diskGb alone");
-	}
-	if (type === "isolate") {
-		const range = computeSchema.ISOLATE_MEMORY_MB;
-		if (shape.diskGb !== undefined) {
-			throw new KantelError("invalid", "An isolate has no disk of its own: it shares its account's VM");
-		}
-		if (shape.vcpus !== undefined && shape.vcpus !== 0) {
-			throw new KantelError("invalid", "An isolate has no vCPUs of its own: it shares its account's VM's CPU");
-		}
-		if (memoryMb < range.min || memoryMb > range.max || memoryMb % range.step !== 0) {
-			throw new KantelError("invalid", "An isolate's memory is 128 to 512 MB in steps of 64");
-		}
-		return { vcpus: 0, memoryMb };
-	}
-	const vcpus = shape.vcpus;
-	if (vcpus === undefined) throw new KantelError("invalid", "A microVM's resources need vcpus as well as memoryMb");
-	if (vcpus < 1 || vcpus > MAX_VCPUS) throw new KantelError("invalid", `A microVM has 1 to ${MAX_VCPUS} vCPUs`);
-	if (presets.some((preset) => preset.vcpus === vcpus && preset.memoryMb === memoryMb)) return { vcpus, memoryMb };
-	if (memoryMb % MICROVM_MEMORY_STEP_MB !== 0) {
-		throw new KantelError("invalid", `A microVM's memory is in steps of ${MICROVM_MEMORY_STEP_MB} MB`);
-	}
-	if (memoryMb < vcpus * MEMORY_MB_PER_VCPU.min || memoryMb > vcpus * MEMORY_MB_PER_VCPU.max) {
-		throw new KantelError(
-			"invalid",
-			`A microVM's memory is ${MEMORY_MB_PER_VCPU.min} MB to ${MEMORY_MB_PER_VCPU.max / 1024} GB a vCPU`,
-		);
-	}
-	return { vcpus, memoryMb };
-}
-
-/**
- * A microVM's disk as a create asks for it (`resources.diskGb`), checked: a whole number of GB, at least 1 and at most
- * `MAX_DISK_GB`. Whether a host gives that much, and has it free, is `machineFor`'s and placement's to say.
- */
-export function checkDisk(type: computeSchema.SandboxType, diskGb: number | undefined): number | undefined {
-	if (diskGb === undefined) return undefined;
-	if (type === "isolate") {
-		throw new KantelError("invalid", "An isolate has no disk of its own: it shares its account's VM");
-	}
-	if (!Number.isInteger(diskGb) || diskGb < 1 || diskGb > MAX_DISK_GB) {
-		throw new KantelError("invalid", `A microVM's disk is 1 to ${MAX_DISK_GB} GB, in whole GB`);
-	}
-	return diskGb;
-}
-
-/** `resources` without its disk: its vCPUs and memory, or undefined where it names neither. */
-export function withoutDisk(
-	resources: computeSchema.SandboxShapeInput | undefined,
-): computeSchema.SandboxShapeInput | undefined {
-	if (resources === undefined || (resources.vcpus === undefined && resources.memoryMb === undefined)) return undefined;
-	return {
-		...(resources.vcpus === undefined ? {} : { vcpus: resources.vcpus }),
-		...(resources.memoryMb === undefined ? {} : { memoryMb: resources.memoryMb }),
-	};
-}
-
-/**
- * A create's shape, checked: what it asked for, against the hosts it may go to (`hosts`), however full they are now.
- * An isolate that asks for nothing gets the default 256 MB; a microVM, its deployment's default size (undefined), as
- * one that asks for a disk alone does (its disk is `checkDisk`'s). A microVM shape none of them can make is
- * `not_supported` before anything is stored, unless `checkHosts` is false (a create from a snapshot, which goes to the
- * snapshot's host and boots as it was).
- */
-export function shapeFor(
-	type: computeSchema.SandboxType,
-	resources: computeSchema.SandboxShapeInput | undefined,
-	hosts: readonly BackendHost[],
-	deploymentSizes: readonly BackendSize[],
-	checkHosts = true,
-): BackendShape | undefined {
-	if (resources === undefined) {
-		return type === "isolate" ? { vcpus: 0, memoryMb: computeSchema.ISOLATE_MEMORY_MB.default } : undefined;
-	}
-	const diskGb = checkDisk(type, resources.diskGb);
-	if (resources.vcpus === undefined && resources.memoryMb === undefined && diskGb !== undefined) return undefined;
-	const presets = hosts.flatMap((host) => host.sizes ?? deploymentSizes);
-	const checked = checkShape(type, resources, presets);
-	const shape: BackendShape = diskGb === undefined ? checked : { ...checked, diskGb };
-	if (type === "microvm" && checkHosts) requireMaker(hosts, deploymentSizes, shape);
-	return shape;
-}
-
-/** `not_supported` unless one of `hosts` can make a microVM of `shape` (`makesShape`), however full it is now. */
-export function requireMaker(
-	hosts: readonly BackendHost[],
-	deploymentSizes: readonly BackendSize[],
-	shape: BackendShape,
-): void {
-	if (hosts.some((host) => makesShape(host, deploymentSizes, shape))) return;
-	const disk = shape.diskGb === undefined ? "" : ` and a ${shape.diskGb} GB disk`;
-	throw placementError(
-		"not_supported",
-		"no_host_offers_size",
-		`No host this sandbox may use can make a microVM of ${shape.vcpus} vCPU and ${shape.memoryMb} MB${disk}; see getSandboxShapes`,
-	);
-}
-
 /** How long an update asked for is shown as under way before it's taken not to have happened: 10 minutes. */
 const HOST_UPDATE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -1697,42 +1524,6 @@ function hostVersions(host: BackendHost): Pick<StoredHost, "latestVersion" | "up
 function goneAlready(error: unknown): boolean {
 	return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "not_found";
 }
-
-/**
- * The host a snapshot's ref names, `<hostId>/<id>` as a host backend's are; undefined for one that names none (a saved
- * snapshot's ID alone, or another backend's).
- */
-function refHost(ref: string): string | undefined {
-	const slash = ref.indexOf("/");
-	return slash > 0 ? ref.slice(0, slash) : undefined;
-}
-
-/** A snapshot's ID on its hosts (a disk store object's, kind `snapshot`): a ref's second half, or one naming no host whole. */
-function refId(ref: string): string {
-	const slash = ref.indexOf("/");
-	return slash > 0 ? ref.slice(slash + 1) : ref;
-}
-
-/**
- * A snapshot's ref naming its host, for a call to that host (its files, a keep, a fork or upgrade from it, its delete):
- * its ref, or for one naming none, its copy on the host it was taken on (`StoredSnapshot.hostId`), `<hostId>/<ref>`.
- */
-function hostRef(snapshot: Pick<StoredSnapshot, "ref" | "hostId">): string | undefined {
-	const { ref, hostId } = snapshot;
-	if (ref === undefined || hostId === undefined || refHost(ref) !== undefined) return ref;
-	return `${hostId}/${ref}`;
-}
-
-/** Whether a ref `hostId` reports its snapshots by is one of its own: `<hostId>/<id>`, or one naming no host. */
-const reportsOwn = (hostId: string, ref: string): boolean => ref.startsWith(`${hostId}/`) || refHost(ref) === undefined;
-
-/**
- * Whether a record's bytes are those `hostId` took, which it reports by their ref: a ref naming that host, or one naming
- * none whose record says it was taken there (a copy elsewhere is reported by the same ref).
- */
-const takenHere = (hostId: string, snapshot: StoredSnapshot): snapshot is StoredSnapshot & { readonly ref: string } =>
-	snapshot.ref !== undefined &&
-	(refHost(snapshot.ref) === undefined ? snapshot.hostId === hostId : refHost(snapshot.ref) === hostId);
 
 /** A byte count for a message: in GiB to one decimal place, or MiB below 1 GiB. */
 function bytesText(bytes: number): string {
@@ -1828,7 +1619,6 @@ const STRANDABLE: readonly computeSchema.SandboxState[] = ["starting", "running"
  * minutes, as boat.dev's are. A connection opened in time stays open; the schema caps a request at an hour.
  */
 const ACCESS_TTL_MINUTES = 10;
-const DAY_MS = 24 * 3_600_000;
 
 /**
  * An isolate's until its host says what its runtime has (the placement's capabilities): no `node` or `python` yet,
@@ -1878,24 +1668,7 @@ const ADJECTIVES = ["brave", "calm", "eager", "fond", "gentle", "keen", "lucky",
 const ANIMALS = ["otter", "heron", "badger", "lynx", "marten", "puffin", "wren", "hare", "stoat", "newt", "plover"];
 const pick = (items: readonly string[]): string => items[Math.floor(Math.random() * items.length)] ?? "sandbox";
 const generatedName = () => `${pick(ADJECTIVES)}-${pick(ANIMALS)}`;
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-/** A host's `poolId` field, where it has one. */
-const pooled = (poolId: string | undefined) => (poolId === undefined ? {} : { poolId });
-
-/**
- * The pools a sandbox may be placed in, before its labels choose among their hosts: of the account's own hosts, those in
- * `own`, and of the shared hosts, those in `shared`; none of either where it is absent. `name`: the pool it named, which a
- * refusal says.
- */
-interface PoolChoice {
-	readonly own?: string;
-	readonly shared?: string;
-	readonly name?: string;
-}
-const notFound = (what: string) => new KantelError("not_found", `No such ${what}`);
 const round = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
-const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
 
 /**
  * The sandbox limit a key made or rotated by `principal` may carry: a limited key grants only sandboxes in its own list,
@@ -1912,8 +1685,6 @@ function grantableSandboxes(principal: Principal, wanted: readonly string[] | un
 	}
 	return [...wanted];
 }
-const newestFirst = <T extends { readonly createdAt: number }>(items: readonly T[]): T[] =>
-	[...items].sort((a, b) => b.createdAt - a.createdAt);
 
 /** The milliseconds of `runs` inside `[from, to)`. */
 function runningMs(runs: readonly RunPeriod[], from: number, to: number): number {
@@ -1933,40 +1704,6 @@ function subdomainFor(name: string): string {
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 40);
 	return `${slug === "" ? "sandbox" : slug}-${randomSlug(6)}`;
-}
-
-/**
- * An egress proxy's upstream. The control plane never connects to it: hosts do, and each judges the address as it dials
- * (its `egressAllowCIDRs`), so only its form is checked here. Webhooks' and exports' URLs go through `outbound.check`.
- */
-function checkUrl(url: string, what: string): void {
-	let parsed: URL;
-	try {
-		parsed = new URL(url);
-	} catch {
-		throw new KantelError("invalid", `${what} is not a URL`);
-	}
-	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-		throw new KantelError("invalid", `${what} must be an HTTPS (or, self-hosted, HTTP) URL`);
-	}
-}
-
-/**
- * Refuses a change of settings that gives no header values where it would take the saved ones to another origin than
- * they were given for, as they are credentials for it: they are to be given again (or `{}`, for none). It goes by the
- * headers' names, however their values are kept, and names them in the error, never a value.
- */
-function requireSameOrigin(
-	saved: { readonly url: string; readonly headerNames: readonly string[] } | undefined,
-	next: { readonly url: string; readonly headers?: object | undefined },
-	what: string,
-): void {
-	if (saved === undefined || saved.headerNames.length === 0 || next.headers !== undefined) return;
-	if (URL.canParse(saved.url) && new URL(saved.url).origin === new URL(next.url).origin) return;
-	throw new KantelError(
-		"invalid",
-		`${what} is at a different address, and its saved header values are for the old one only: enter ${saved.headerNames.join(", ")} again for the new address, or remove the headers`,
-	);
 }
 
 /**
@@ -2053,123 +1790,6 @@ function recordedOutput(command: StoredCommand, stream: "stdout" | "stderr", ran
 	};
 }
 
-// Environments: names, destinations and grants, checked and kept in one form.
-
-const RESERVED_VARIABLES = new Set(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]);
-
-/** Whether Kantel keeps a variable's name for itself: `KANTEL_*` and the proxy's, in any case. */
-export function isReservedVariable(name: string): boolean {
-	const upper = name.toUpperCase();
-	return upper.startsWith("KANTEL_") || RESERVED_VARIABLES.has(upper);
-}
-
-function refuseReserved(name: string): void {
-	if (isReservedVariable(name)) {
-		throw new KantelError(
-			"invalid",
-			`${name} is Kantel's own (KANTEL_*, HTTP_PROXY, HTTPS_PROXY and NO_PROXY are); choose another name`,
-		);
-	}
-}
-
-const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,254}$/;
-
-function checkVariableName(name: string): void {
-	if (!VARIABLE_NAME.test(name)) {
-		throw new KantelError("invalid", "A variable's name is letters, digits and underscores, not starting with a digit");
-	}
-	refuseReserved(name);
-}
-
-const HOST_LABEL = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
-const HOST_NAME = new RegExp(`^(\\*\\.)?(${HOST_LABEL}\\.)*${HOST_LABEL}$`);
-
-/** A host or a `*.` pattern, in lower case; `invalid` when it is neither. */
-function checkHost(host: string, what: string): string {
-	const lower = host.trim().toLowerCase();
-	if (lower.length > 253 || !HOST_NAME.test(lower)) {
-		throw new KantelError(
-			"invalid",
-			`${what} must be a host, such as api.github.com, or *.example.com for its subdomains`,
-		);
-	}
-	return lower;
-}
-
-function checkPaths(paths: readonly string[] | undefined, what: string): string[] {
-	const checked = unique(paths ?? []);
-	for (const path of checked) {
-		// Never a query: the proxy matches paths only, and a query could carry what shouldn't be kept.
-		if (!path.startsWith("/") || /[?#\s]/.test(path)) {
-			throw new KantelError("invalid", `${what} must start with / and have no query, fragment or spaces`);
-		}
-	}
-	return checked;
-}
-
-const methodsOf = (methods: readonly string[] | undefined): string[] =>
-	unique((methods ?? []).map((method) => method.toUpperCase()));
-
-/** A request body's binding (readonly) or a stored one. */
-type BindingInput = {
-	readonly host: string;
-	readonly pathPrefixes?: readonly string[];
-	readonly methods?: readonly string[];
-};
-
-function normaliseBinding(binding: BindingInput): computeSchema.DestinationBinding {
-	const pathPrefixes = checkPaths(binding.pathPrefixes, "A binding's path prefix");
-	const methods = methodsOf(binding.methods);
-	return {
-		host: checkHost(binding.host, "A binding's host"),
-		...(pathPrefixes.length === 0 ? {} : { pathPrefixes }),
-		...(methods.length === 0 ? {} : { methods }),
-	};
-}
-
-const copyBinding = (binding: computeSchema.DestinationBinding): computeSchema.DestinationBinding => ({
-	host: binding.host,
-	...(binding.pathPrefixes === undefined ? {} : { pathPrefixes: [...binding.pathPrefixes] }),
-	...(binding.methods === undefined ? {} : { methods: [...binding.methods] }),
-});
-
-const GRANT_ID = /^grt_[a-z0-9]{1,32}$/;
-
-/** Grants as given, checked: a well-formed ID is kept (so an edit keeps its grants'), anything else gets a new one. */
-function normaliseGrants(
-	inputs: readonly {
-		readonly id?: string;
-		readonly action: "allow" | "deny";
-		readonly host: string;
-		readonly methods?: readonly string[];
-		readonly paths?: readonly string[];
-	}[],
-): computeSchema.EgressGrant[] {
-	const ids = new Set<string>();
-	return inputs.map((input) => {
-		const id = input.id !== undefined && GRANT_ID.test(input.id) && !ids.has(input.id) ? input.id : randomId("grt", 8);
-		ids.add(id);
-		const methods = methodsOf(input.methods);
-		const paths = checkPaths(input.paths, "A grant's path");
-		return {
-			id,
-			action: input.action,
-			// `*` is every host, for a grant (never a binding: a value can't be allowed everywhere).
-			host: input.host.trim() === "*" ? "*" : checkHost(input.host, "A grant's host"),
-			...(methods.length === 0 ? {} : { methods }),
-			...(paths.length === 0 ? {} : { paths }),
-		};
-	});
-}
-
-const copyGrant = (grant: computeSchema.EgressGrant): computeSchema.EgressGrant => ({
-	id: grant.id,
-	action: grant.action,
-	host: grant.host,
-	...(grant.methods === undefined ? {} : { methods: [...grant.methods] }),
-	...(grant.paths === undefined ? {} : { paths: [...grant.paths] }),
-});
-
 /** A grant as the egress log names it, such as `deny DELETE api.github.com /repos/*`. */
 export function grantRule(grant: computeSchema.EgressGrant): string {
 	return [
@@ -2187,188 +1807,6 @@ const backendGrant = (grant: computeSchema.EgressGrant): BackendEgressGrant => (
 	...(grant.paths === undefined || grant.paths.length === 0 ? {} : { paths: [...grant.paths] }),
 	rule: grantRule(grant),
 });
-
-/** A path in the sandbox: absolute, or from its user's home (`~/` or relative). */
-const sandboxPath = (path: string): string => resolvePath(path.startsWith("~/") ? path.slice(2) : path);
-
-const REPO_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/;
-
-function normaliseRepo(repo: computeSchema.EnvironmentRepo): computeSchema.EnvironmentRepo {
-	let url: URL;
-	try {
-		url = new URL(repo.url);
-	} catch {
-		throw new KantelError("invalid", "A repository's URL is not a URL");
-	}
-	if (url.protocol !== "https:") throw new KantelError("invalid", "A repository's URL must be HTTPS");
-	if (url.username !== "" || url.password !== "") {
-		throw new KantelError(
-			"invalid",
-			"A repository's URL may not carry credentials; keep them in a protected variable bound to its host",
-		);
-	}
-	if (url.search !== "" || url.hash !== "") {
-		throw new KantelError("invalid", "A repository's URL has no query or fragment");
-	}
-	// Starting with a letter or digit, a ref is never taken for one of git's options.
-	if (repo.ref !== undefined && !REPO_REF.test(repo.ref)) {
-		throw new KantelError("invalid", "A repository's ref must be a branch or tag name");
-	}
-	const path = repo.path === undefined ? undefined : sandboxPath(repo.path);
-	if (path === "/") throw new KantelError("invalid", "A repository can't be cloned into /");
-	return {
-		url: url.toString(),
-		...(path === undefined ? {} : { path }),
-		...(repo.ref === undefined ? {} : { ref: repo.ref }),
-	};
-}
-
-const copyRepo = (repo: computeSchema.EnvironmentRepo): computeSchema.EnvironmentRepo => ({
-	url: repo.url,
-	...(repo.path === undefined ? {} : { path: repo.path }),
-	...(repo.ref === undefined ? {} : { ref: repo.ref }),
-});
-
-/** Repositories as text that is the same when they are: for a write's `expected`. */
-const reposKey = (repos: readonly computeSchema.EnvironmentRepo[]): string =>
-	JSON.stringify(repos.map((repo) => [repo.url, repo.path ?? "", repo.ref ?? ""]));
-
-/** Grants as text that is the same when they are: for a write's `expected`. */
-const grantsKey = (
-	grants: readonly {
-		readonly id?: string;
-		readonly action: string;
-		readonly host: string;
-		readonly methods?: readonly string[];
-		readonly paths?: readonly string[];
-	}[],
-): string =>
-	JSON.stringify(
-		grants.map((grant) => [
-			grant.id ?? "",
-			grant.action,
-			grant.host.trim().toLowerCase(),
-			[...(grant.methods ?? [])].map((method) => method.toUpperCase()),
-			[...(grant.paths ?? [])],
-		]),
-	);
-
-/** An account's proxy settings before any are written: off, everything allowed. */
-const unsetProxy = (account: StoredAccount): StoredProxy => ({
-	id: account.id,
-	accountId: account.id,
-	enabled: false,
-	defaultAction: "allow",
-	allow: [],
-	deny: [],
-	attribution: false,
-	updatedAt: account.createdAt,
-});
-
-/** Proxy settings as text that is the same when they are: for a write's `expected`. Header values aren't in it. */
-const proxyKey = (settings: {
-	readonly enabled: boolean;
-	readonly defaultAction: string;
-	readonly allow: readonly string[];
-	readonly deny: readonly string[];
-	readonly upstream?: { readonly url: string; readonly headerNames: readonly string[] };
-	readonly attribution: boolean;
-}): string =>
-	JSON.stringify([
-		settings.enabled,
-		settings.defaultAction,
-		settings.allow,
-		settings.deny,
-		settings.upstream === undefined ? null : [settings.upstream.url, [...settings.upstream.headerNames].sort()],
-		settings.attribution,
-	]);
-
-/** Refuses a write made from a read of `what` that is out of date: `expected` isn't what is there now. */
-function requireUnchanged(expected: string | undefined, now: string, what: string): void {
-	if (expected !== undefined && expected !== now) {
-		throw new KantelError("conflict", `${what} changed since you read them; read them again and redo the change`);
-	}
-}
-
-/** Where a repository is cloned: its path, or `~/<name>` after the URL's last segment. */
-function clonePath(repo: computeSchema.EnvironmentRepo): string {
-	if (repo.path !== undefined) return repo.path;
-	const last =
-		new URL(repo.url).pathname
-			.split("/")
-			.filter((part) => part !== "")
-			.pop() ?? "";
-	const name = last.replace(/\.git$/, "").replace(/[^A-Za-z0-9._-]/g, "-");
-	return `${HOME}/${name === "" || name.startsWith(".") ? "repo" : name}`;
-}
-
-/** One word for `sh`, quoted. */
-const shellWord = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
-
-/** Whether a binding's host pattern (`example.com`, `*.example.com`) covers a host. */
-function coversHost(pattern: string, host: string): boolean {
-	const want = host.toLowerCase();
-	const have = pattern.toLowerCase();
-	return have.startsWith("*.") ? want.endsWith(have.slice(1)) : want === have;
-}
-
-/**
- * The protected variable a repository's clone authenticates with: the environment's first one, which this sandbox has a
- * placeholder for, whose bindings between them let its value go with each request a smart-HTTP clone makes (`GET
- * <repo>/info/refs`, then `POST <repo>/git-upload-pack`), one binding or two. None: the clone is anonymous. The proxy
- * still judges every request itself; this only decides whether Git is given the placeholder.
- */
-export function repoCredential(
-	environment: Pick<StoredEnvironment, "variables">,
-	repo: computeSchema.EnvironmentRepo,
-	placeholders: { readonly [name: string]: string },
-): string | undefined {
-	const url = new URL(repo.url);
-	if (url.port !== "" && url.port !== "443") return undefined;
-	const base = url.pathname.replace(/\/+$/, "");
-	const requests = [
-		{ method: "GET", path: `${base}/info/refs` },
-		{ method: "POST", path: `${base}/git-upload-pack` },
-	];
-	const lets = (binding: computeSchema.DestinationBinding, request: { method: string; path: string }) =>
-		coversHost(binding.host, url.hostname) &&
-		(binding.pathPrefixes === undefined ||
-			binding.pathPrefixes.length === 0 ||
-			binding.pathPrefixes.some((prefix) => request.path.startsWith(prefix))) &&
-		(binding.methods === undefined ||
-			binding.methods.length === 0 ||
-			binding.methods.some((method) => method.toUpperCase() === request.method));
-	return environment.variables.find(
-		(variable) =>
-			variable.protected &&
-			placeholders[variable.name] !== undefined &&
-			requests.every((request) => variable.bindings.some((binding) => lets(binding, request))),
-	)?.name;
-}
-
-/**
- * `git -c …` arguments that give Git the variable's placeholder as its HTTPS password (user `x-access-token`, which
- * GitHub and most forges accept with a token), from the clone's environment: a helper, as Git reads no token from
- * the environment itself, and none of the guest's own helpers. The name is a checked variable name, so plain.
- */
-export function gitCredentialArgs(name: string): string[] {
-	const helper = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$${name}"; }; f`;
-	return ["-c", shellWord("credential.helper="), "-c", shellWord(`credential.helper=${helper}`)];
-}
-
-/** A protected variable's placeholder in one sandbox: `kph_` and 40 characters from the CSPRNG. */
-const newPlaceholder = (): string => randomSecret("kph_", 40);
-
-const variableAad = (environmentId: string, name: string) =>
-	sealedAt("environments", environmentId, `variables.${name}`);
-const fileAad = (environmentId: string, path: string) => sealedAt("environments", environmentId, `files.${path}`);
-const gitSigningAad = (environmentId: string, field: "privateKey" | "passphrase") =>
-	sealedAt("environments", environmentId, `gitSigning.${field}`);
-
-/** An environment's protected values' next version: it only moves on, and a time keeps it so across a deletion. */
-const nextSecretsVersion = (previous: number, at: number) => Math.max(previous + 1, at);
-
-const clip = (text: string, length: number) => (text.length > length ? text.slice(0, length) : text);
 const whole = (value: unknown): number =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 
