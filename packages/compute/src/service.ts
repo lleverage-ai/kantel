@@ -12345,7 +12345,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			} else {
 				const page = paginate(
 					newestFirst(
-						[...(await store.commands.list({ sandboxId: sandbox.id }))].reverse().map((command) => ({
+						(await store.commands.list({ sandboxId: sandbox.id })).map((command) => ({
 							...command,
 							createdAt: command.startedAt,
 						})),
@@ -12729,7 +12729,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								...(query.kind !== undefined ? { kind: query.kind } : {}),
 							});
 				if (query.sandboxId === undefined && query.kind === undefined) allForMemory = all;
-				for (const snapshot of [...all].reverse()) {
+				for (const snapshot of all) {
 					if (snapshot.accountId !== account.id) continue;
 					if (query.kind !== undefined && snapshot.kind !== query.kind) continue;
 					if (query.sandboxId !== undefined && snapshot.sandboxId !== query.sandboxId) continue;
@@ -14168,9 +14168,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					...(page.hasMore ? { nextCursor: btoa(String(offset + size)) } : {}),
 				};
 			}
-			const recent = [...(await store.deliveries.list({ webhookId: webhook.id }))]
-				.reverse()
-				.filter((delivery) => delivery.createdAt >= since);
+			const recent = (await store.deliveries.list({ webhookId: webhook.id })).filter(
+				(delivery) => delivery.createdAt >= since,
+			);
 			const page = paginate(newestFirst(recent), query.limit, query.cursor);
 			return { items: page.items.map(deliveryView), nextCursor: page.nextCursor };
 		},

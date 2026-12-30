@@ -146,7 +146,7 @@ describe("paged histories and prefix deletion", () => {
 
 				expect(wholeCommandLists).toEqual([]);
 				expect(answers[1]).toEqual(answers[0]);
-				expect(answers[1]?.pages).toEqual([["cmd_6", "cmd_5"], ["cmd_4", "cmd_3"], ["cmd_2", "cmd_1"], ["cmd_0"]]);
+				expect(answers[1]?.pages).toEqual([["cmd_6", "cmd_5"], ["cmd_4", "cmd_1"], ["cmd_2", "cmd_3"], ["cmd_0"]]);
 				// Offset cursors remain compatible with previous gateways (`btoa(String(offset))`).
 				expect(answers[1]?.cursors).toEqual([btoa("2"), btoa("4"), btoa("6"), undefined]);
 			},
@@ -308,15 +308,15 @@ describe("paged histories and prefix deletion", () => {
 				expect(answers[1]?.all).toEqual([
 					[
 						{ id: "snap_5", memory: false },
-						{ id: "snap_4", memory: true },
+						{ id: "snap_3", memory: false },
 					],
 					[
-						{ id: "snap_3", memory: false },
+						{ id: "snap_4", memory: true },
 						{ id: "snap_0", memory: true },
 					],
 				]);
 				expect(answers[1]?.saved).toEqual([["snap_5", "snap_3"]]);
-				expect(answers[1]?.bySandbox).toEqual([["snap_4", "snap_3"], ["snap_0"]]);
+				expect(answers[1]?.bySandbox).toEqual([["snap_3", "snap_4"], ["snap_0"]]);
 			},
 		);
 
@@ -383,8 +383,8 @@ describe("paged histories and prefix deletion", () => {
 			expect(wholeDeliveryLists).toEqual([]);
 			expect(answers[1]).toEqual(answers[0]);
 			expect(answers[1]).toEqual([
-				["dlv_4", "dlv_3"],
-				["dlv_2", "dlv_1"],
+				["dlv_4", "dlv_2"],
+				["dlv_3", "dlv_1"],
 			]);
 		});
 

@@ -175,11 +175,11 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
 					// Newest-first paged reads of commands (covering `id`, so `data` with stdout/stderr is read only for the page
 					// answered), snapshots and webhook deliveries, without loading their whole history into memory.
-					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.startedAt') DESC, seq DESC, id) WHERE kind = 'commands'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.createdAt') DESC, seq DESC) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), json_extract(data, '$.createdAt') DESC, seq DESC) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.createdAt') DESC, seq DESC) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (kind, json_extract(data, '$.webhookId'), json_extract(data, '$.createdAt') DESC, seq DESC) WHERE kind = 'deliveries'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.startedAt') DESC, seq ASC, id) WHERE kind = 'commands'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (kind, json_extract(data, '$.webhookId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'deliveries'",
 				]),
 	];
 }
@@ -1013,11 +1013,11 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const commandIdsSql = postgres
 		? `SELECT id FROM compute_api_records
 			WHERE kind = 'commands' AND (data::jsonb ->> 'sandboxId') = ?
-			ORDER BY (data::jsonb ->> 'startedAt')::double precision DESC, seq DESC
+			ORDER BY (data::jsonb ->> 'startedAt')::double precision DESC, seq ASC
 			LIMIT ? OFFSET ?`
 		: `SELECT id FROM compute_api_records
 			WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
-			ORDER BY json_extract(data, '$.startedAt') DESC, seq DESC
+			ORDER BY json_extract(data, '$.startedAt') DESC, seq ASC
 			LIMIT ? OFFSET ?`;
 	const snapshotCreated = postgres
 		? "(data::jsonb ->> 'createdAt')::double precision"
@@ -1033,13 +1033,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'deliveries'
 				AND (data::jsonb ->> 'webhookId') = ?
 				AND (data::jsonb ->> 'createdAt')::double precision >= ?
-			ORDER BY (data::jsonb ->> 'createdAt')::double precision DESC, seq DESC
+			ORDER BY (data::jsonb ->> 'createdAt')::double precision DESC, seq ASC
 			LIMIT ? OFFSET ?`
 		: `SELECT data FROM compute_api_records
 			WHERE kind = 'deliveries'
 				AND json_extract(data, '$.webhookId') = ?
 				AND json_extract(data, '$.createdAt') >= ?
-			ORDER BY json_extract(data, '$.createdAt') DESC, seq DESC
+			ORDER BY json_extract(data, '$.createdAt') DESC, seq ASC
 			LIMIT ? OFFSET ?`;
 	const deleteIdempotencyLikeSql = `DELETE FROM compute_api_records
 		WHERE kind = 'idempotency' AND id IN (
@@ -1254,7 +1254,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL (binary output); fall back to scanning in JS.
 				if (!postgres) throw error;
-				const sorted = [...(await commands.list({ sandboxId }))].reverse().sort((a, b) => b.startedAt - a.startedAt);
+				const sorted = [...(await commands.list({ sandboxId }))].sort((a, b) => b.startedAt - a.startedAt);
 				return {
 					items: sorted.slice(skip, skip + take),
 					hasMore: skip + take < sorted.length,
@@ -1278,13 +1278,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			}
 			clauses.push(snapshotNotDeleting);
 			if (after !== undefined) {
-				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq < ?)`);
+				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq > ?)`);
 				params.push(after.at, after.at, after.seq);
 			}
 			params.push(take);
 			const sql = `SELECT data, ${snapshotCreated} AS created_at, seq FROM compute_api_records
 				WHERE kind = 'snapshots' AND ${clauses.join(" AND ")}
-				ORDER BY ${snapshotCreated} DESC, seq DESC
+				ORDER BY ${snapshotCreated} DESC, seq ASC
 				LIMIT ?`;
 			try {
 				const rows = await driver.query(sql, params);
@@ -1307,7 +1307,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			} catch (error) {
 				if (!postgres) throw error;
 				const rows = await driver.query(
-					"SELECT seq, data FROM compute_api_records WHERE kind = 'snapshots' ORDER BY seq DESC",
+					"SELECT seq, data FROM compute_api_records WHERE kind = 'snapshots' ORDER BY seq ASC",
 					[],
 				);
 				const items = rows
@@ -1318,9 +1318,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 							(where.sandboxId === undefined || item.sandboxId === where.sandboxId) &&
 							(where.kind === undefined || item.kind === where.kind) &&
 							item.state !== "deleting" &&
-							(after === undefined || item.createdAt < after.at || (item.createdAt === after.at && seq < after.seq)),
+							(after === undefined || item.createdAt < after.at || (item.createdAt === after.at && seq > after.seq)),
 					)
-					.sort((a, b) => b.item.createdAt - a.item.createdAt || b.seq - a.seq)
+					.sort((a, b) => b.item.createdAt - a.item.createdAt || a.seq - b.seq)
 					.map(({ item }) => item);
 				return { items };
 			}
@@ -1336,8 +1336,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				};
 			} catch (error) {
 				if (!postgres) throw error;
-				const sorted = [...(await deliveries.list({ webhookId }))]
-					.reverse()
+				const sorted = (await deliveries.list({ webhookId }))
 					.filter((delivery) => delivery.createdAt >= since)
 					.sort((a, b) => b.createdAt - a.createdAt);
 				return {

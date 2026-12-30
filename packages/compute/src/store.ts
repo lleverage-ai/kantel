@@ -1324,17 +1324,18 @@ export interface ComputeStore {
 	/** A person's first records, only while they are active. */
 	readonly personWrites: PersonWrites;
 	/**
-	 * One page of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` descending), skipping
-	 * `offset` and returning at most `limit` commands plus whether more follow. SQL stores pick the page's IDs from a
-	 * covering index first and read `data` (which holds stdout and stderr) only for the commands answered.
+	 * One page of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
+	 * `newestFirst`), skipping `offset` and returning at most `limit` commands plus whether more follow. SQL stores
+	 * pick the page's IDs from a covering index first and read `data` (which holds stdout and stderr) only for the
+	 * commands answered.
 	 */
 	listCommandsPage?(
 		sandboxId: string,
 		options: { readonly offset: number; readonly limit: number },
 	): Promise<{ readonly items: StoredCommand[]; readonly hasMore: boolean }>;
 	/**
-	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq`
-	 * descending), strictly older than `after` when given. SQL stores walk an index on the narrowed key without
+	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` ascending
+	 * to match `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
 	 * reading the rest of the account's snapshot history.
 	 */
 	listSnapshotsPage?(
@@ -1343,7 +1344,8 @@ export interface ComputeStore {
 	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: NewestCursor }>;
 	/**
 	 * One page of `webhookId`'s deliveries with `createdAt >= since`, newest first (`createdAt` descending, then `seq`
-	 * descending), skipping `offset` and returning at most `limit` deliveries plus whether more follow.
+	 * ascending to match `newestFirst`), skipping `offset` and returning at most `limit` deliveries plus whether more
+	 * follow.
 	 */
 	listDeliveriesPage?(
 		webhookId: string,
