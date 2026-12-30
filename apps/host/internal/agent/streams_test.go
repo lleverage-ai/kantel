@@ -236,7 +236,7 @@ func TestTheConnectionsBudgetEndsTheStreamThatFillsIt(t *testing.T) {
 	s.mu.Lock()
 	s.queued += connectionQueueBytes - 1<<20 // the rest of the budget, as other streams would hold it
 	s.mu.Unlock()
-	time.Sleep(streamStall * 9 / 10)
+	time.Sleep(100 * time.Millisecond)
 	cp.frame(2, []byte("hello"))
 	buf := make([]byte, 5)
 	if _, err := io.ReadFull(healthy, buf); err != nil || string(buf) != "hello" {
@@ -312,7 +312,7 @@ func TestAStreamTakingALittleIsNotStalled(t *testing.T) {
 			if err != nil {
 				return all.Bytes()
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(streamStall * 9 / 10)
 		}
 		_, _ = io.CopyN(&all, r, int64(len(want)-all.Len()))
 		return all.Bytes()
