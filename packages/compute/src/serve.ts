@@ -3,7 +3,8 @@
  * `createComputeApi` over the stub backend with node:http, and `GET /healthz`. On start it makes a super-admin,
  * `admin@localhost`, with their personal account and an API key holding every scope (`hosts:admin` too), and prints
  * `KANTEL_URL=…` and `KANTEL_API_KEY=ksk_…`; `KANTEL_COMPUTE_BOOTSTRAP_KEY` fixes the key's secret, and
- * `KANTEL_SECRETS_KEY` the key protected values are sealed with (else one for the process). It runs the webhook
+ * `KANTEL_SECRETS_KEY` the key protected values are sealed with (else one for the process). Webhooks and exports go to
+ * public HTTPS endpoints, and to what `KANTEL_OUTBOUND_ALLOW` names (such as `localhost`). It runs the webhook
  * dispatcher, the telemetry exporter and the auto-stop sweep on timers. For local runs and tests, not production.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -13,6 +14,8 @@ import { computeSchema } from "@kantel/api";
 import { API_KEY_PREFIX, type AuthenticatePerson, ensurePerson, keyForSecret, newApiKeySecret } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { type ComputeApi, createComputeApi } from "./http.ts";
+import { OUTBOUND_ALLOW_SETTING, parseOutboundAllow } from "./outbound.ts";
+import { createNodeOutbound } from "./outbound-node.ts";
 import { parseSecretsKey } from "./secrets.ts";
 import { type ComputeStore, createMemoryStore, type StoredApiKey } from "./store.ts";
 import { createStubBackend } from "./stub-backend.ts";
@@ -35,7 +38,7 @@ export interface ComputeServerOptions {
 	/** The bootstrap key's secret, `ksk_…`. Default `KANTEL_COMPUTE_BOOTSTRAP_KEY`, else a new one. */
 	readonly bootstrapKey?: string;
 	readonly authenticatePerson?: AuthenticatePerson;
-	/** For webhook deliveries and telemetry exports. Default the global `fetch`. */
+	/** For webhook deliveries and telemetry exports. Default the guard that dials for itself (`outbound-node.ts`). */
 	readonly fetch?: typeof fetch;
 	/** Default the server's own URL. */
 	readonly publicUrl?: string;
@@ -142,6 +145,7 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 	const secretsKey = options.secretsKey ?? (fromEnv === undefined || fromEnv === "" ? undefined : fromEnv);
 	// Checked before listening, so a key that isn't one leaves no server behind.
 	if (secretsKey !== undefined) parseSecretsKey(secretsKey);
+	const allow = parseOutboundAllow(process.env[OUTBOUND_ALLOW_SETTING]);
 	const server = createServer();
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
@@ -157,7 +161,7 @@ export async function startComputeServer(options: ComputeServerOptions = {}): Pr
 		backend: options.backend ?? createStubBackend(),
 		publicUrl: options.publicUrl ?? url,
 		...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
-		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+		...(options.fetch === undefined ? { outbound: createNodeOutbound(allow) } : { fetch: options.fetch }),
 		...(secretsKey === undefined ? {} : { secretsKey }),
 	});
 	const apiKey = await bootstrapSuperAdmin(

@@ -27,6 +27,10 @@ gateway always serves it, and its console runs on it.
   dispatcher claims a delivery before sending it, so two gateways sharing a store send it once.
 - OpenTelemetry (`src/telemetry.ts`): lifecycle events as OTLP logs and usage as OTLP metrics, over OTLP/HTTP JSON
   to the account's endpoint.
+- Both go through the outbound guard (`src/outbound.ts`): HTTPS to public addresses only, no redirects followed, and
+  errors in the guard's own words. On Node and Bun (`createNodeOutbound`, `./outbound-node`) it connects to the address
+  it judged; on a Worker, which can't choose one, it judges the URL. A gateway passes it as `outbound`, with what its
+  deployment allows besides (`KANTEL_OUTBOUND_ALLOW`, `parseOutboundAllow`).
 - Costs come from `PLACEHOLDER_RATES` until a deployment sets its own prices.
 
 ## A local server

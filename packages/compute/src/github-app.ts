@@ -179,6 +179,41 @@ export async function appJwt(appId: number, key: SigningKey, nowMs: number): Pro
 	return `${unsigned}.${base64Url(new Uint8Array(signature))}`;
 }
 
+/** An imported HMAC key for verifying GitHub webhook signatures (`importWebhookKey`). */
+export type WebhookKey = SigningKey;
+
+const HEX = "0123456789abcdef";
+
+/** Imports a webhook signing secret once for `verifyGithubSignatureWithKey`. */
+export function importWebhookKey(secret: string): Promise<WebhookKey> {
+	return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+		"sign",
+	]);
+}
+
+/**
+ * Whether `signature` (`X-Hub-Signature-256`: `sha256=` and the hex HMAC-SHA256 of the body) is `body`'s under an
+ * imported `key`. Compared in constant time.
+ */
+export async function verifyGithubSignatureWithKey(
+	key: WebhookKey,
+	body: Uint8Array,
+	signature: string | null,
+): Promise<boolean> {
+	if (signature === null || !signature.startsWith("sha256=")) return false;
+	const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, body as Uint8Array<ArrayBuffer>));
+	let expected = "sha256=";
+	for (let index = 0; index < mac.length; index++) {
+		const byte = mac[index] ?? 0;
+		expected += `${HEX[byte >> 4] ?? ""}${HEX[byte & 0xf] ?? ""}`;
+	}
+	if (expected.length !== signature.length) return false;
+	let diff = 0;
+	for (let index = 0; index < expected.length; index++)
+		diff |= expected.charCodeAt(index) ^ signature.charCodeAt(index);
+	return diff === 0;
+}
+
 /**
  * Whether `signature` (`X-Hub-Signature-256`: `sha256=` and the hex HMAC-SHA256 of the body) is `body`'s under
  * `secret`. Compared in constant time.
@@ -189,20 +224,7 @@ export async function verifyGithubSignature(
 	signature: string | null,
 ): Promise<boolean> {
 	if (signature === null || !signature.startsWith("sha256=")) return false;
-	const key = await crypto.subtle.importKey(
-		"raw",
-		new TextEncoder().encode(secret),
-		{ name: "HMAC", hash: "SHA-256" },
-		false,
-		["sign"],
-	);
-	const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, body as Uint8Array<ArrayBuffer>));
-	const expected = `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-	if (expected.length !== signature.length) return false;
-	let diff = 0;
-	for (let index = 0; index < expected.length; index++)
-		diff |= expected.charCodeAt(index) ^ signature.charCodeAt(index);
-	return diff === 0;
+	return verifyGithubSignatureWithKey(await importWebhookKey(secret), body, signature);
 }
 
 /** A GitHub API failure, with GitHub's status and message, as `unavailable` (or `invalid` for a 4xx GitHub refused). */

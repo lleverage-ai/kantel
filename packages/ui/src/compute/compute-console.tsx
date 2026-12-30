@@ -1,5 +1,16 @@
 import type { ThemePreference } from "@kantel/contracts";
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import {
+	type FocusEvent,
+	type MouseEvent,
+	type PointerEvent,
+	type ReactNode,
+	type TouchEvent,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { KantelLockup, KantelMark } from "../brand/kantel.tsx";
 import { Button } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
@@ -18,33 +29,32 @@ import {
 } from "../primitives/lucide.tsx";
 import { Sidebar, SidebarBrand, SidebarItem, SidebarSection } from "../primitives/sidebar.tsx";
 import { Skeleton, skeletonClass } from "../primitives/spinner.tsx";
+import { isChunkLoadError, reloadForNewBuild } from "../primitives/stale-build.ts";
 import { TabBar } from "../primitives/tab-bar.tsx";
-import { AccountEgressPage, EGRESS_TABS, type EgressTab } from "./account-egress-page.tsx";
 import { AccountSwitcher, CreateOrganisationDialog, JoinOrganisationDialog } from "./account-switcher.tsx";
-import { ComputeApiKeysPage } from "./api-keys-page.tsx";
-import { BillingPage } from "./billing-page.tsx";
-import type { ComputeAccount, ComputeSource, ComputeViewer, HostsSource, SandboxKind } from "./compute-model.ts";
-import { DeviceLoginPage } from "./device-page.tsx";
-import { EgressPage } from "./egress-page.tsx";
-import { EnvironmentPage, EnvironmentsPage } from "./environments-page.tsx";
-import { FirstRun } from "./first-run.tsx";
-import { HostsPage } from "./hosts-page.tsx";
-import { ImagesPage } from "./images-page.tsx";
-import { InstallPage } from "./install-page.tsx";
-import { MountsPage } from "./mounts-page.tsx";
-import { OrganisationPage } from "./organisation-page.tsx";
-import { messageOf } from "./parts.tsx";
-import { ProfilePage } from "./profile-page.tsx";
-import { SANDBOX_VIEWS, SandboxPage, type SandboxView } from "./sandbox-page.tsx";
-import { SandboxesPage } from "./sandboxes-page.tsx";
+import {
+	type ComputeAccount,
+	type ComputeSource,
+	type ComputeViewer,
+	EGRESS_TABS,
+	type EgressTab,
+	type HostsSource,
+	messageOf,
+	SANDBOX_VIEWS,
+	type SandboxKind,
+	type SandboxView,
+} from "./compute-model.ts";
+import {
+	type ChunkModules,
+	type ComputeChunkKey,
+	chunkKeyForRoute,
+	computeChunks,
+	scheduleIdlePreload,
+} from "./page-chunks.ts";
 import { SettingsFrame, type SettingsNavItem } from "./settings-nav.tsx";
 import type { FilesAt } from "./snapshot-files.tsx";
-import { SnapshotsPage, type SnapshotsView } from "./snapshots-page.tsx";
-import { StickyDisksPage } from "./sticky-disks-page.tsx";
-import { TelemetryPage } from "./telemetry-page.tsx";
-import { TemplatePage, TemplatesPage } from "./templates-page.tsx";
+import type { SnapshotsPage as SnapshotsPageComponent, SnapshotsView } from "./snapshots-page.tsx";
 import { UserMenu } from "./user-menu.tsx";
-import { WebhooksPage } from "./webhooks-page.tsx";
 
 // The compute console: the shell around the compute plane's pages. On a wide screen, a sidebar with the account
 // switcher, the account's five pages (Sandboxes, Snapshots, Environments, Egress, Settings), Admin for a super-admin
@@ -129,6 +139,12 @@ export function parseComputePath(pathname: string, base = "/compute"): ComputeRo
 	// Egress is the account's, or one sandbox's.
 	if (page === "egress" && second !== undefined) return { page, sandboxId: decodeURIComponent(second) };
 	return parts.length === 1 ? { page } : undefined;
+}
+
+/** Preloads the page chunk for `pathname` under `base` (called at startup and on link hover, focus or touch). */
+export function preloadComputePath(pathname: string, base = "/compute"): void {
+	const route = parseComputePath(pathname, base) ?? { page: "sandboxes" as const };
+	computeChunks.preload(chunkKeyForRoute(route.page, route));
 }
 
 /**
@@ -362,6 +378,19 @@ export function ComputeConsole({
 		[base, navigate],
 	);
 
+	// Preload a page's chunk as soon as the pointer hovers, keyboard focuses or a finger touches any link under `base`.
+	const preloadLink = useCallback(
+		(event: PointerEvent<HTMLDivElement> | FocusEvent<HTMLDivElement> | TouchEvent<HTMLDivElement>) => {
+			const target = event.target as Element | null;
+			const anchor = target?.closest?.("a");
+			const href = anchor?.getAttribute("href");
+			if (anchor == null || href == null || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+			if (href !== base && !href.startsWith(`${base}/`) && !href.startsWith(`${base}?`)) return;
+			preloadComputePath(href.split(/[?#]/, 1)[0] ?? href, base);
+		},
+		[base],
+	);
+
 	const route = parseComputePath(pathname, base) ?? { page: "sandboxes" as const };
 	const me = viewer.state.status === "ready" ? viewer.state.value : undefined;
 	// A super-admin manages the deployment's hosts; anyone else, where the deployment allows it, their account's own.
@@ -408,6 +437,94 @@ export function ComputeConsole({
 		(route.page === "templates" && source.templates === undefined)
 			? "sandboxes"
 			: route.page;
+
+	// Code-split page loading: each page loads on demand, and the previous page stays on screen while the next one
+	// loads so navigating never flashes a spinner or shifts the layout.
+	const targetKey = chunkKeyForRoute(page, route);
+	const [, setChunkTick] = useState(0);
+	const [chunkAttempt, setChunkAttempt] = useState(0);
+	const [chunkError, setChunkError] = useState<{ readonly key: ComputeChunkKey; readonly error: unknown }>();
+	const targetModule = computeChunks.get(targetKey);
+
+	// The last rendered route whose chunk is loaded, kept on screen while navigating to an unloaded chunk.
+	const lastShownRef = useRef<{
+		readonly key: ComputeChunkKey;
+		readonly page: ComputePage;
+		readonly route: ComputeRoute;
+		readonly search: string;
+		readonly mod: ChunkModules[ComputeChunkKey];
+	}>(undefined);
+	if (targetModule !== undefined) {
+		lastShownRef.current = { key: targetKey, page, route, search, mod: targetModule };
+	}
+
+	const chunkFailed = chunkError?.key === targetKey && targetModule === undefined ? chunkError.error : undefined;
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: chunkAttempt intentionally re-runs chunk loading on manual retry.
+	useEffect(() => {
+		if (computeChunks.get(targetKey) !== undefined) {
+			setChunkError((prev) => (prev?.key === targetKey ? undefined : prev));
+			return;
+		}
+		let live = true;
+		setChunkError((prev) => (prev?.key === targetKey ? undefined : prev));
+		void computeChunks.load(targetKey).then(
+			() => {
+				if (live) setChunkTick((tick) => tick + 1);
+			},
+			(error: unknown) => {
+				if (isChunkLoadError(error)) reloadForNewBuild();
+				if (live) setChunkError({ key: targetKey, error });
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [targetKey, chunkAttempt]);
+
+	const needsFirstRun =
+		page === "sandboxes" && route.sandboxId === undefined && noHosts && superAdmin && hostsSource !== undefined;
+	const firstRunModule = needsFirstRun ? computeChunks.get("first-run") : undefined;
+	useEffect(() => {
+		if (!needsFirstRun || computeChunks.get("first-run") !== undefined) return;
+		let live = true;
+		void computeChunks.load("first-run").then(
+			() => {
+				if (live) setChunkTick((tick) => tick + 1);
+			},
+			(error: unknown) => {
+				if (isChunkLoadError(error)) reloadForNewBuild();
+			},
+		);
+		return () => {
+			live = false;
+		};
+	}, [needsFirstRun]);
+
+	// Once the initial page is ready, quietly preload the main pages when the browser is idle so clicking them is instant.
+	const hasTemplates = source.templates !== undefined;
+	const consoleReady = account !== undefined && me !== undefined && targetModule !== undefined;
+	useEffect(() => {
+		if (!consoleReady) return;
+		const mainKeys: ComputeChunkKey[] = [
+			"sandboxes",
+			"snapshots",
+			"environments",
+			"egress",
+			"organisation",
+			...(hasTemplates ? (["templates"] as const) : []),
+			...(superAdmin && hostsShown ? (["hosts"] as const) : []),
+		];
+		return scheduleIdlePreload(mainKeys.filter((key) => key !== targetKey));
+	}, [consoleReady, hasTemplates, superAdmin, hostsShown, targetKey]);
+
+	const shownPage =
+		targetModule !== undefined
+			? { key: targetKey, page, route, search, mod: targetModule }
+			: chunkFailed === undefined
+				? lastShownRef.current
+				: undefined;
+	const chunkTransitioning = targetModule === undefined && chunkFailed === undefined && shownPage !== undefined;
 
 	const failed =
 		viewer.state.status === "error" ? viewer.state : accounts.state.status === "error" ? accounts.state : undefined;
@@ -524,34 +641,45 @@ export function ComputeConsole({
 		(route.sandboxView === "desktop" || route.sandboxView === "watch" || route.sandboxView === "browser");
 	if (screenPage) {
 		return (
-			// biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks on the links inside; each link is focusable.
+			// biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks and preload hints on the links inside; each link is focusable.
 			// biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, so the keyboard takes the same path.
-			<div className="kt-screen-page h-dvh min-h-0 min-w-0 bg-canvas text-fg" onClick={onClick}>
-				{failed !== undefined ? (
+			<div
+				className="kt-screen-page h-dvh min-h-0 min-w-0 bg-canvas text-fg"
+				onClick={onClick}
+				onPointerOver={preloadLink}
+				onFocus={preloadLink}
+				onTouchStart={preloadLink}
+			>
+				{failed !== undefined || chunkFailed !== undefined ? (
 					<div className="grid h-full place-items-center p-gutter">
 						<ConsoleUnavailable
 							title={undefined}
-							message={messageOf(failed.error, "Try again in a moment.")}
+							message={messageOf(failed !== undefined ? failed.error : chunkFailed, "Try again in a moment.")}
 							onRetry={() => {
-								viewer.reload();
-								accounts.reload();
+								if (failed !== undefined) {
+									viewer.reload();
+									accounts.reload();
+								}
+								if (chunkFailed !== undefined) setChunkAttempt((attempt) => attempt + 1);
 							}}
 						/>
 					</div>
-				) : account === undefined || me === undefined ? (
+				) : account === undefined || me === undefined || shownPage === undefined ? (
 					<div className="p-gutter">
 						<Skeleton lines={3} />
 					</div>
 				) : (
 					<PageFor
-						page={page}
-						route={route}
+						page={shownPage.page}
+						route={shownPage.route}
+						chunkKey={shownPage.key}
+						chunkModule={shownPage.mod}
 						source={source}
 						account={account}
 						viewer={me}
 						now={now}
 						base={base}
-						search={search}
+						search={shownPage.search}
 						navigate={navigate}
 						noHosts={noHosts}
 						narrow={narrow}
@@ -573,10 +701,23 @@ export function ComputeConsole({
 		);
 	}
 
+	// Keep SettingsFrame matched to the page currently on screen so navigating to or from Settings never shifts layout
+	// while the next page's chunk is still loading.
+	const renderedPage = shownPage?.page ?? page;
+	const shownInAdmin =
+		adminShown && (renderedPage === "hosts" || renderedPage === "install" || renderedPage === "images");
+	const shownInSettings = SETTINGS_PAGES.has(renderedPage) || (ownHostsShown && renderedPage === "hosts");
+
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks on the links inside; each link is focusable.
+		// biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks and preload hints on the links inside; each link is focusable.
 		// biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, so the keyboard takes the same path.
-		<div className={`${SHELL} ${narrow ? SHELL_NARROW : SHELL_WIDE}`} onClick={onClick}>
+		<div
+			className={`${SHELL} ${narrow ? SHELL_NARROW : SHELL_WIDE}`}
+			onClick={onClick}
+			onPointerOver={preloadLink}
+			onFocus={preloadLink}
+			onTouchStart={preloadLink}
+		>
 			{narrow ? (
 				<header className="kt-console-top flex h-(--kt-topbar-height) min-w-0 items-center gap-2 border-b border-border bg-panel px-gutter-narrow">
 					<KantelMark className="h-(--kt-brand-sm)" title="Kantel" />
@@ -671,26 +812,29 @@ export function ComputeConsole({
 					)}
 				</Sidebar>
 			)}
-			<main className={narrow ? MAIN : `${MAIN} ${MAIN_WIDE}`}>
-				{sample && failed === undefined ? (
+			<main className={narrow ? MAIN : `${MAIN} ${MAIN_WIDE}`} aria-busy={chunkTransitioning || undefined}>
+				{sample && failed === undefined && chunkFailed === undefined ? (
 					<p
 						className={`kt-sample-banner m-0 border-b border-border bg-accent-soft py-1.5 text-sm text-accent-text ${narrow ? "px-gutter-narrow" : "px-gutter"}`}
 					>
 						{source.hosting === "hosted" ? "Hosted demo on sample data." : "Sample data."} Nothing here is real.
 					</p>
 				) : null}
-				{failed !== undefined ? (
+				{failed !== undefined || chunkFailed !== undefined ? (
 					<div className={`flex min-h-full flex-col ${narrow ? "p-gutter-narrow" : "p-gutter"}`}>
 						<ConsoleUnavailable
 							title={inSettings ? "Settings" : pages.find((each) => each.on)?.label}
-							message={messageOf(failed.error, "Try again in a moment.")}
+							message={messageOf(failed !== undefined ? failed.error : chunkFailed, "Try again in a moment.")}
 							onRetry={() => {
-								viewer.reload();
-								accounts.reload();
+								if (failed !== undefined) {
+									viewer.reload();
+									accounts.reload();
+								}
+								if (chunkFailed !== undefined) setChunkAttempt((attempt) => attempt + 1);
 							}}
 						/>
 					</div>
-				) : account === undefined || me === undefined ? (
+				) : account === undefined || me === undefined || shownPage === undefined ? (
 					<ConsoleLoading
 						narrow={narrow}
 						title={inSettings ? "Settings" : sidebarPages.find((each) => each.on)?.label}
@@ -699,23 +843,26 @@ export function ComputeConsole({
 					// A list page's table may fill the room under its header (TableFrame's `fill`); a phone scrolls the page.
 					<div className={`flex flex-col ${narrow ? "p-gutter-narrow" : "kt-fill p-gutter"}`}>
 						<SettingsFrameFor
-							shown={inSettings || (inAdmin && narrow && adminItems.length > 1)}
-							items={inAdmin ? adminItems : settingsItems}
-							label={inAdmin ? "Admin" : "Settings"}
-							titled={!inAdmin}
+							shown={shownInSettings || (shownInAdmin && narrow && adminItems.length > 1)}
+							items={shownInAdmin ? adminItems : settingsItems}
+							label={shownInAdmin ? "Admin" : "Settings"}
+							titled={!shownInAdmin}
 							narrow={narrow}
 						>
 							<PageFor
 								// A new account or page starts afresh: nothing of the last one's dialogs or filters carries over.
-								key={`${account.id}/${page}/${route.sandboxId ?? route.environmentId ?? route.templateId ?? ""}`}
-								page={page}
-								route={route}
+								key={`${account.id}/${shownPage.page}/${shownPage.route.sandboxId ?? shownPage.route.environmentId ?? shownPage.route.templateId ?? ""}`}
+								page={shownPage.page}
+								route={shownPage.route}
+								chunkKey={shownPage.key}
+								chunkModule={shownPage.mod}
+								{...(firstRunModule === undefined ? {} : { FirstRunComponent: firstRunModule.FirstRun })}
 								source={source}
 								account={account}
 								viewer={me}
 								now={now}
 								base={base}
-								search={search}
+								search={shownPage.search}
 								navigate={navigate}
 								noHosts={noHosts}
 								narrow={narrow}
@@ -790,6 +937,9 @@ export function ComputeConsole({
 function PageFor({
 	page,
 	route,
+	chunkKey,
+	chunkModule,
+	FirstRunComponent,
 	source,
 	account,
 	viewer,
@@ -816,6 +966,9 @@ function PageFor({
 }: {
 	page: ComputePage;
 	route: ComputeRoute;
+	chunkKey: ComputeChunkKey;
+	chunkModule: ChunkModules[ComputeChunkKey];
+	FirstRunComponent?: ChunkModules["first-run"]["FirstRun"];
 	source: ComputeSource;
 	account: ComputeAccount;
 	viewer: ComputeViewer;
@@ -856,33 +1009,38 @@ function PageFor({
 	const timing = now === undefined ? {} : { now };
 	const screenQuery = screenSearch(search, tabQuery);
 	switch (page) {
-		case "sandboxes":
-			return route.sandboxId !== undefined ? (
-				<SandboxPage
-					source={source.sandboxes}
-					snapshots={source.snapshots}
-					egress={source.egress}
-					hosting={source.hosting}
-					sandboxId={route.sandboxId}
-					accountId={account.id}
-					{...(onOpenAccount === undefined
-						? {}
-						: { accountIds: new Set(accounts.map((each) => each.id)), onOpenAccount })}
-					view={route.sandboxView ?? "overview"}
-					href={(view) => sandboxViewPath(base, route.sandboxId ?? "", view, screenQuery)}
-					sandboxesHref={computePath("sandboxes", base)}
-					environmentHref={(id) => computePath("environments", base, id)}
-					environments={(accountId) => source.environments.list(accountId)}
-					{...(source.templates === undefined
-						? {}
-						: { templateHref: (id: string) => computePath("templates", base, id) })}
-					navigate={navigate}
-					narrow={narrow}
-					{...(route.sandboxView === "files" ? { filesAt: filesAtOf(search) } : {})}
-					filesHref={(at) => `${sandboxPath(base, route.sandboxId ?? "", "files")}${filesSearch(search, at)}`}
-					{...timing}
-				/>
-			) : (
+		case "sandboxes": {
+			if (route.sandboxId !== undefined && chunkKey === "sandbox") {
+				const { SandboxPage } = chunkModule as ChunkModules["sandbox"];
+				return (
+					<SandboxPage
+						source={source.sandboxes}
+						snapshots={source.snapshots}
+						egress={source.egress}
+						hosting={source.hosting}
+						sandboxId={route.sandboxId}
+						accountId={account.id}
+						{...(onOpenAccount === undefined
+							? {}
+							: { accountIds: new Set(accounts.map((each) => each.id)), onOpenAccount })}
+						view={route.sandboxView ?? "overview"}
+						href={(view) => sandboxViewPath(base, route.sandboxId ?? "", view, screenQuery)}
+						sandboxesHref={computePath("sandboxes", base)}
+						environmentHref={(id) => computePath("environments", base, id)}
+						environments={(accountId) => source.environments.list(accountId)}
+						{...(source.templates === undefined
+							? {}
+							: { templateHref: (id: string) => computePath("templates", base, id) })}
+						navigate={navigate}
+						narrow={narrow}
+						{...(route.sandboxView === "files" ? { filesAt: filesAtOf(search) } : {})}
+						filesHref={(at) => `${sandboxPath(base, route.sandboxId ?? "", "files")}${filesSearch(search, at)}`}
+						{...timing}
+					/>
+				);
+			}
+			const { SandboxesPage } = chunkModule as ChunkModules["sandboxes"];
+			return (
 				<SandboxesPage
 					source={source.sandboxes}
 					snapshots={source.snapshots}
@@ -904,15 +1062,18 @@ function PageFor({
 					creating={new URLSearchParams(search).has("new")}
 					narrow={narrow}
 					{...(noHosts ? { [ownHosts ? "ownHostHref" : "addHostHref"]: `${computePath("hosts", base)}?add` } : {})}
-					{...(noHosts && !ownHosts && hosts !== undefined
-						? { firstRun: <FirstRun source={hosts} onJoined={onHostJoined} {...timing} /> }
+					{...(noHosts && !ownHosts && hosts !== undefined && FirstRunComponent !== undefined
+						? { firstRun: <FirstRunComponent source={hosts} onJoined={onHostJoined} {...timing} /> }
 						: {})}
 					{...timing}
 				/>
 			);
-		case "snapshots":
+		}
+		case "snapshots": {
+			const { SnapshotsPage } = chunkModule as ChunkModules["snapshots"];
 			return (
 				<SnapshotsRoute
+					SnapshotsPage={SnapshotsPage}
 					source={source}
 					account={account}
 					sandboxId={route.sandboxId}
@@ -922,7 +1083,9 @@ function PageFor({
 					timing={timing}
 				/>
 			);
-		case "environments":
+		}
+		case "environments": {
+			const { EnvironmentPage, EnvironmentsPage } = chunkModule as ChunkModules["environments"];
 			return route.environmentId === undefined ? (
 				<EnvironmentsPage
 					source={source.environments}
@@ -942,8 +1105,10 @@ function PageFor({
 					{...timing}
 				/>
 			);
-		case "templates":
+		}
+		case "templates": {
 			if (source.templates === undefined) return null;
+			const { TemplatePage, TemplatesPage } = chunkModule as ChunkModules["templates"];
 			return route.templateId === undefined ? (
 				<TemplatesPage
 					source={source.templates}
@@ -964,8 +1129,10 @@ function PageFor({
 					{...timing}
 				/>
 			);
+		}
 		case "egress": {
-			if (route.sandboxId === undefined) {
+			if (route.sandboxId === undefined && chunkKey === "egress") {
+				const { AccountEgressPage } = chunkModule as ChunkModules["egress"];
 				const asked = new URLSearchParams(search).get("tab");
 				const tab = (EGRESS_TABS as readonly string[]).includes(asked ?? "") ? (asked as EgressTab) : "log";
 				const tabHref = (each: EgressTab) => egressTabPath(each, search, base);
@@ -983,10 +1150,11 @@ function PageFor({
 					/>
 				);
 			}
+			const { EgressPage } = chunkModule as ChunkModules["sandbox-egress"];
 			return (
 				<EgressPage
 					source={source.egress}
-					sandboxId={route.sandboxId}
+					sandboxId={route.sandboxId ?? ""}
 					accountId={account.id}
 					sandboxesHref={computePath("sandboxes", base)}
 					environmentHref={(id) => computePath("environments", base, id)}
@@ -994,13 +1162,20 @@ function PageFor({
 				/>
 			);
 		}
-		case "keys":
+		case "keys": {
+			const { ComputeApiKeysPage } = chunkModule as ChunkModules["keys"];
 			return <ComputeApiKeysPage source={source.keys} account={account} narrow={narrow} {...timing} />;
-		case "webhooks":
+		}
+		case "webhooks": {
+			const { WebhooksPage } = chunkModule as ChunkModules["webhooks"];
 			return <WebhooksPage source={source.webhooks} account={account} narrow={narrow} {...timing} />;
-		case "telemetry":
+		}
+		case "telemetry": {
+			const { TelemetryPage } = chunkModule as ChunkModules["telemetry"];
 			return <TelemetryPage source={source.telemetry} account={account} narrow={narrow} {...timing} />;
-		case "organisation":
+		}
+		case "organisation": {
+			const { OrganisationPage } = chunkModule as ChunkModules["organisation"];
 			return (
 				<OrganisationPage
 					source={source.accounts}
@@ -1016,7 +1191,9 @@ function PageFor({
 					{...timing}
 				/>
 			);
+		}
 		case "profile": {
+			const { ProfilePage } = chunkModule as ChunkModules["profile"];
 			// The personal account's own settings are on Profile, as an organisation's are on General.
 			const personal = accounts.find((each) => each.kind === "personal");
 			const setCopies = source.accounts.setSnapshotCopies;
@@ -1048,20 +1225,27 @@ function PageFor({
 				/>
 			);
 		}
-		case "billing":
-			return source.billing === undefined ? null : (
-				<BillingPage source={source.billing} account={account} narrow={narrow} {...timing} />
-			);
-		case "mounts":
-			return source.mounts === undefined ? null : (
-				<MountsPage key={account.id} source={source.mounts} account={account} {...timing} />
-			);
-		case "disks":
-			return source.stickyDisks === undefined ? null : (
+		case "billing": {
+			if (source.billing === undefined) return null;
+			const { BillingPage } = chunkModule as ChunkModules["billing"];
+			return <BillingPage source={source.billing} account={account} narrow={narrow} {...timing} />;
+		}
+		case "mounts": {
+			if (source.mounts === undefined) return null;
+			const { MountsPage } = chunkModule as ChunkModules["mounts"];
+			return <MountsPage key={account.id} source={source.mounts} account={account} {...timing} />;
+		}
+		case "disks": {
+			if (source.stickyDisks === undefined) return null;
+			const { StickyDisksPage } = chunkModule as ChunkModules["disks"];
+			return (
 				<StickyDisksPage key={account.id} source={source.stickyDisks} account={account} narrow={narrow} {...timing} />
 			);
-		case "hosts":
-			return hosts === undefined ? null : (
+		}
+		case "hosts": {
+			if (hosts === undefined) return null;
+			const { HostsPage } = chunkModule as ChunkModules["hosts"];
+			return (
 				<HostsPage
 					source={hosts}
 					hosting={source.hosting}
@@ -1071,15 +1255,22 @@ function PageFor({
 					{...timing}
 				/>
 			);
-		case "install":
-			return hosts?.publicUrl === undefined || ownHosts ? null : (
-				<InstallPage source={hosts.publicUrl} narrow={narrow} />
-			);
-		case "images":
-			return source.images === undefined ? null : <ImagesPage source={source.images} {...timing} />;
+		}
+		case "install": {
+			if (hosts?.publicUrl === undefined || ownHosts) return null;
+			const { InstallPage } = chunkModule as ChunkModules["install"];
+			return <InstallPage source={hosts.publicUrl} narrow={narrow} />;
+		}
+		case "images": {
+			if (source.images === undefined) return null;
+			const { ImagesPage } = chunkModule as ChunkModules["images"];
+			return <ImagesPage source={source.images} {...timing} />;
+		}
 		case "device": {
+			if (source.devices === undefined) return null;
+			const { DeviceLoginPage } = chunkModule as ChunkModules["device"];
 			const code = new URLSearchParams(search).get("code") ?? undefined;
-			return source.devices === undefined ? null : (
+			return (
 				<DeviceLoginPage
 					source={source.devices}
 					account={account}
@@ -1096,6 +1287,7 @@ function PageFor({
  * Forward and links reach them. The saved list and a sandbox's history are the page's own, under `/snapshots[/<id>]`.
  */
 function SnapshotsRoute({
+	SnapshotsPage,
 	source,
 	account,
 	sandboxId,
@@ -1104,6 +1296,7 @@ function SnapshotsRoute({
 	navigate,
 	timing,
 }: {
+	SnapshotsPage: typeof SnapshotsPageComponent;
 	source: ComputeSource;
 	account: ComputeAccount;
 	sandboxId: string | undefined;

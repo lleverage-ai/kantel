@@ -234,6 +234,8 @@ func TestCapacityNamesTheTemplateBuildsItCounts(t *testing.T) {
 	tier := &fakeTemplateTier{fakeTier: fakeTier{running: map[string]bool{}}, usedMiB: 2048}
 	h := templateHost(t, map[string]Tier{microvm.Tier: tier}, []string{microvm.Tier})
 	h.facts.MemoryMiB = 8192
+	// Not measured here: the measure reads the tiers in the background, which the test changes below.
+	h.disk.measuring = true
 	before := h.Capacity()
 	if before.FreeMemoryMiB != 6144 || len(before.Builds) != 0 {
 		t.Fatalf("capacity %+v", before)

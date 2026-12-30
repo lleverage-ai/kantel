@@ -99,7 +99,14 @@ async function addHost(
 
 async function setup(options: { readonly callTimeoutMs?: number } = {}) {
 	const store = createMemoryHostStore();
-	const service = createHostsService({ store, publicUrl: "https://kantel.test", log: () => undefined, ...options });
+	const service = createHostsService({
+		// A host gone here isn't back: little is waited for it.
+		reconnectWaitMs: 100,
+		store,
+		publicUrl: "https://kantel.test",
+		log: () => undefined,
+		...options,
+	});
 	services.push(service);
 	const backend: SandboxBackend = createHostBackend({
 		hosts: service,
