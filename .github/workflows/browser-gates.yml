@@ -3,8 +3,8 @@ name: Browser gates
 # @kantel/ui's gates over every workbench story at 1280px and 420px in headless Chromium (packages/ui/loop/gates.ts):
 # accessibility, keyboard and alignment. They take minutes of one of the two self-hosted runners, so only a pull request
 # that changes the library or the console runs them. The filter is GitHub's, so any other takes no runner at all, and
-# for that reason this can't be a required check: it never reports on those. main.yml calls it for main's newest head,
-# whatever changed. By hand on a branch: `gh workflow run browser-gates.yml --ref <branch>`.
+# for that reason this can't be a required check: it never reports on those. main.yml calls it once main has
+# deployed, whatever changed, and only to report. By hand on a branch: `gh workflow run browser-gates.yml --ref <branch>`.
 on:
   pull_request:
     paths:

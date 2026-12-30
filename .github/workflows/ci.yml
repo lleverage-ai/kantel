@@ -3,8 +3,8 @@ name: CI
 # The pull request gate, kept quick for the two self-hosted runners: install, typecheck, lint and the generated API
 # files, the TypeScript tests the change can break (the Tests job), the host's Go vet and unit tests (seconds) and the
 # isolate runtime's Rust checks and tests (minutes, and only when a change touches the runtime). Every
-# TypeScript test runs on main, whatever changed: main.yml calls this with `tests: true`, alongside the self-hosted,
-# Sandbox image and Browser gates suites, and deploys only once all four pass. On a branch, `gh workflow run ci.yml --ref <branch>
+# TypeScript test runs on main, whatever changed: main.yml calls this with `tests: true`, alongside the self-hosted
+# and Sandbox image suites, and deploys only once all three pass. On a branch, `gh workflow run ci.yml --ref <branch>
 # -f tests=true` runs the tests too.
 on:
   pull_request:
