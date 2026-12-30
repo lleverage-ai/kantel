@@ -62,7 +62,7 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 		{ state: "deleting", deleteOwedAt: 1, deleteOwedClaimedAt: T },
 		{ delete: T + STOP_LEASE_MS },
 	],
-	["deleting for whoever asked", { state: "deleting" }, {}],
+	["deleting with no claim", { state: "deleting" }, { lease: ANY_TIME }],
 	["stopped", { state: "stopped", stopsAt: T, stopFor: "unenforced" }, {}],
 ];
 

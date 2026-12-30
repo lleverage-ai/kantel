@@ -498,14 +498,16 @@ export type StoredSandbox = Omit<
 		readonly pending?: OOMPending;
 	};
 	/**
-	 * A delete whose host was unreachable (`deleteSandbox`): retried automatically once the host reconnects
-	 * (`reportHostConnection`) or on the sweep so a transient disconnect never leaves a running VM stranded in `error`.
+	 * A delete begun and not finished, written with its move to `deleting`: what the sandbox was before it, and who asked
+	 * (absent where a gateway from before that was kept began it). Its gateway gone meanwhile, or its host unreachable
+	 * (`error`), it is finished once the host is connected (`reportHostConnection`) or by the sweep, so neither leaves a
+	 * running VM stranded.
 	 */
 	readonly deleteOwed?: {
 		readonly at: number;
 		readonly previousState: computeSchema.SandboxState;
-		readonly actor: StoredSandbox["createdBy"];
-		/** When a background retry (`finishOwedDelete`) last claimed this owed delete, so a stale claim can be reclaimed. */
+		readonly actor?: StoredSandbox["createdBy"];
+		/** When the gateway at it last said so: past `STOP_LEASE_MS`, another takes it over (`finishOwedDelete`). */
 		readonly claimedAt?: number;
 	};
 	/**
