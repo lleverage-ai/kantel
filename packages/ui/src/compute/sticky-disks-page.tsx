@@ -506,8 +506,7 @@ function DiskHosts({ hosts }: { hosts: readonly StickyDiskHost[] }) {
 				))}
 			</ul>
 			<p className="m-0 text-sm text-muted">
-				Where each version was committed and what it took there. Versions share unchanged blocks, so the space used can
-				be less. Copies other hosts fetched aren't listed.
+				Versions share unchanged blocks, so together they take less. Copies fetched by other hosts aren't listed.
 			</p>
 		</div>
 	);

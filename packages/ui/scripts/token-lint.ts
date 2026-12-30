@@ -103,7 +103,11 @@ const tsxRules: { rule: string; test: (line: string) => boolean }[] = [
 	},
 	{
 		rule: "copy: capitals and letter spacing only through label-caps",
-		test: (line) => /["'`\s](?:[\w-]+:)*(uppercase|tracking-[\w[(-]+)(?=["'`\s])/.test(classesIn(stripComment(line))),
+		// Any variant before it (`sm:`, `data-[state=open]:`), and each way to write a value: a name, `[0.06em]`, `(--kt-...)`.
+		test: (line) =>
+			/["'`\s](?:[^\s"'`:]+:)*!?-?(?:uppercase|tracking-(?:[\w.-]+|\[[^\]\s]*\]|\([^)\s]*\)))!?(?=["'`\s])/.test(
+				classesIn(stripComment(line)),
+			),
 	},
 	{ rule: "copy: no arrows or middle dots in rendered text", test: (line) => copyChars.test(stripComment(line)) },
 ];

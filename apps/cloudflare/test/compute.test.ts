@@ -2,6 +2,7 @@
 // super-admin), sandboxes run commands on the stub, the records live in the stack object's SQLite and outlast the
 // object, and a sandbox whose machine went with the object's memory gets a fresh one.
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { RequestTiming } from "@kantel/compute";
 import { migrateComputeStore, sqlCollection } from "@kantel/compute/sql";
 import { type Authenticator, authenticationError } from "@kantel/contracts";
 import { createMockAccess } from "@kantel/identity/testing";
@@ -350,5 +351,68 @@ describe("the compute records in the stack object's SQLite", () => {
 		expect((await counters.get("a"))?.n).toBe(20);
 		await counters.put({ id: "a", n: 0 });
 		expect((await counters.list()).map((record) => record.id)).toEqual(["a", "b"]);
+	});
+
+	it("reports native cursor.rowsRead from objectSqlDriver and records gateway/compute request timing", async () => {
+		const reported: { statements: number; rowsRead: number }[] = [];
+		const fakeDriver = objectSqlDriver(
+			{
+				exec: () => ({ toArray: () => [{ id: "only-one-returned" }], rowsRead: 42 }),
+			},
+			(work) => work(),
+			{ onQuery: (statements, rowsRead) => reported.push({ statements, rowsRead }) },
+		);
+		await fakeDriver.query("SELECT 1");
+		await fakeDriver.batch([{ sql: "SELECT 1" }, { sql: "SELECT 2" }]);
+		expect(reported).toEqual([
+			{ statements: 1, rowsRead: 42 },
+			{ statements: 2, rowsRead: 84 },
+		]);
+
+		const db = new DatabaseSync(":memory:");
+		const mock = createMockAccess({ teamDomain: TEAM_DOMAIN, audience: AUD });
+		const timings: RequestTiming[] = [];
+		const stack = await createStack({
+			config: gatewayConfig({
+				KANTEL_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
+				KANTEL_ACCESS_AUD: AUD,
+				KANTEL_ADMIN_EMAIL: ADMIN,
+			}),
+			accessFetch: mock.fetch,
+			storage: { compute: objectSql(db) },
+			onRequest: (timing) => timings.push(timing),
+		});
+		const gateway = createGateway(stack);
+		const headers = { "cf-access-jwt-assertion": await mock.sign({ sub: "access-subject-1", email: ADMIN }) };
+
+		const made = await gateway.fetch(
+			new Request(`${BASE}/v1/sandboxes?unused=secret`, {
+				method: "POST",
+				headers: { ...headers, "content-type": "application/json" },
+				body: JSON.stringify({ name: "timed", wait: true }),
+			}),
+		);
+		expect(made.status).toBe(201);
+		const sandbox = (await made.json()) as { id: string };
+
+		const got = await gateway.fetch(new Request(`${BASE}/v1/sandboxes/${sandbox.id}`, { headers }));
+		expect(got.status).toBe(200);
+		const me = await gateway.fetch(new Request(`${BASE}/v1/me`, { headers }));
+		expect(me.status).toBe(200);
+		const missing = await gateway.fetch(new Request(`${BASE}/v1/does-not-exist/${sandbox.id}`, { headers }));
+		expect(missing.status).toBe(404);
+
+		expect(timings.map((entry) => [entry.method, entry.route, entry.status])).toEqual([
+			["POST", "/v1/sandboxes", 201],
+			["GET", "/v1/sandboxes/{sandboxId}", 200],
+			["GET", "/v1/me", 200],
+			["GET", "/v1/*", 404],
+		]);
+		expect(timings[1]?.statements).toBeGreaterThan(0);
+		expect(timings[1]?.rowsRead).toBeGreaterThan(0);
+		expect(JSON.stringify(timings)).not.toContain(sandbox.id);
+
+		await stack.compute.close();
+		db.close();
 	});
 });

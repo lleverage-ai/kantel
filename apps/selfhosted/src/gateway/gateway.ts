@@ -29,6 +29,14 @@
 // API key or a Kantel session sent as a bearer passes unchanged. Kantel sessions are never read from a cookie.
 import { createAuditQueryHandler } from "@kantel/audit/http";
 import {
+	createRequestTimingLogger,
+	gatewayHostRouteTemplate,
+	gatewayRouteTemplate,
+	type RequestTiming,
+	timeOptionalRequest,
+	timeRequest,
+} from "@kantel/compute";
+import {
 	type Authenticator,
 	OTP_START_PATH,
 	OTP_VERIFY_PATH,
@@ -95,6 +103,8 @@ export interface GatewayOptions {
 	readonly computePorts?: (request: Request, client?: ClientInfo) => Promise<Response | undefined>;
 	/** How long `/readyz` waits for the components to answer (`GatewayComponents.ready`). Default `READY_TIMEOUT_MS`. */
 	readonly readyTimeoutMs?: number;
+	/** Per-request handler timing sink for non-compute API routes. Default `createRequestTimingLogger()`. */
+	readonly onRequest?: (timing: RequestTiming) => void;
 }
 
 /** Who sent a request, as the HTTP server saw it: never from a header the client could set. */
@@ -229,6 +239,9 @@ export function createGateway(options: GatewayOptions): Gateway {
 
 	const consoleAssets = options.consoleDir === undefined ? undefined : createStaticHandler(options.consoleDir);
 	const consoleOrigins = options.publicOrigin === undefined ? [] : [options.publicOrigin];
+	const onRequest = options.onRequest ?? createRequestTimingLogger();
+	const timed = (method: string, route: string, run: () => Promise<Response>): Promise<Response> =>
+		timeRequest(method, route, run, onRequest);
 
 	return {
 		async fetch(request, client = {}) {
@@ -244,43 +257,61 @@ export function createGateway(options: GatewayOptions): Gateway {
 				const crossSite = crossSiteRefusal(request, { origins: consoleOrigins, httpsTwin: true });
 				if (crossSite !== undefined) return crossSite;
 				if (SIGN_IN_PATHS.has(path)) {
-					const handler = path === SESSION_END_PATH ? sessionEnd : signIn;
-					if (handler === undefined) {
-						return json(
-							{ error: { code: "unavailable", message: "Sign-in by email is not set up on this deployment" } },
-							503,
-						);
-					}
-					const retryAfter = signInLimit.take(client.address ?? "unknown");
-					if (retryAfter !== undefined) {
-						const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);
-						limited.headers.set("retry-after", String(retryAfter));
-						return limited;
-					}
-					return await handler(request);
+					return await timed(request.method, gatewayRouteTemplate(path), async () => {
+						const handler = path === SESSION_END_PATH ? sessionEnd : signIn;
+						if (handler === undefined) {
+							return json(
+								{ error: { code: "unavailable", message: "Sign-in by email is not set up on this deployment" } },
+								503,
+							);
+						}
+						const retryAfter = signInLimit.take(client.address ?? "unknown");
+						if (retryAfter !== undefined) {
+							const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);
+							limited.headers.set("retry-after", String(retryAfter));
+							return limited;
+						}
+						return await handler(request);
+					});
 				}
 				if (isOAuthPath(path)) {
-					if (oauth === undefined || !oauth.handles(path)) return notFound();
-					const retryAfter = signInLimit.take(client.address ?? "unknown");
-					if (retryAfter !== undefined) {
-						const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);
-						limited.headers.set("retry-after", String(retryAfter));
-						return limited;
-					}
-					return await oauth.fetch(request);
+					return await timed(request.method, gatewayRouteTemplate(path), async () => {
+						if (oauth === undefined || !oauth.handles(path)) return notFound();
+						const retryAfter = signInLimit.take(client.address ?? "unknown");
+						if (retryAfter !== undefined) {
+							const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);
+							limited.headers.set("retry-after", String(retryAfter));
+							return limited;
+						}
+						return await oauth.fetch(request);
+					});
 				}
-				if (path === "/v1/deployment") return await deployment(request);
+				if (path === "/v1/deployment") {
+					return await timed(request.method, "/v1/deployment", () => deployment(request));
+				}
 				if (options.computeHosts !== undefined && path.startsWith("/v1/hosts/")) {
-					const answer = await options.computeHosts(request);
+					const computeHosts = options.computeHosts;
+					const answer = await timeOptionalRequest(
+						request.method,
+						gatewayHostRouteTemplate(path) ?? "/v1/hosts/*",
+						() => computeHosts(request),
+						onRequest,
+					);
 					if (answer !== undefined) return answer;
 				}
 				if (options.compute !== undefined && path.startsWith("/v1/")) {
 					const answer = await options.compute.fetch(request);
 					if (answer !== undefined) return answer;
 				}
-				if (path.startsWith(AUDIT_PREFIX)) return await audit(request);
-				if (isIdentityPath(path)) return await identity(request);
-				if (path === "/v1" || path.startsWith("/v1/")) return notFound();
+				if (path.startsWith(AUDIT_PREFIX)) {
+					return await timed(request.method, gatewayRouteTemplate(path), () => audit(request));
+				}
+				if (isIdentityPath(path)) {
+					return await timed(request.method, gatewayRouteTemplate(path), () => identity(request));
+				}
+				if (path === "/v1" || path.startsWith("/v1/")) {
+					return await timed(request.method, gatewayRouteTemplate(path), async () => notFound());
+				}
 				if (consoleAssets !== undefined) return await consoleAssets(request);
 				return notFound();
 			} catch (error) {

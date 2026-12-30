@@ -18,6 +18,7 @@ import { KantelError } from "@kantel/contracts";
 import type { CommandOutputPart, CommandProgress, ExecResult, FileRange, SandboxBackend } from "./backend.ts";
 import { isCommandProgress } from "./backend.ts";
 import type { StoredCommand, StoredSandbox } from "./store.ts";
+import { recordHeld } from "./timing.ts";
 import { bytesToBase64 } from "./util.ts";
 
 export const FOLLOWS_PER_SANDBOX = 32;
@@ -479,7 +480,9 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			// Said while it was looked at.
 			if (watch.ended || watch.changes !== changes) continue;
 			const next = wanted ? nextLook(watch, offsets) : Number.POSITIVE_INFINITY;
+			const heldAt = performance.now();
 			await pause(watch, Math.min(until, readAt + RECHECK_MS, next), life.signal);
+			recordHeld(performance.now() - heldAt);
 		}
 	}
 

@@ -214,6 +214,26 @@ const DRAIN_POLL_MS = 10;
 /** How long opening a stream may take. */
 export const OPEN_TIMEOUT_MS = 20_000;
 
+/** Structured record emitted once when a host's WebSocket link closes. */
+export interface HostLinkClose {
+	readonly event: "host.link_close";
+	readonly hostId: string;
+	readonly code: number;
+	/** `"local"` when the control plane closed the link; `"peer"` when the host or transport closed it first. */
+	readonly side: "local" | "peer";
+	/** Milliseconds since the last frame arrived from the host on this link. */
+	readonly sinceLastFrameMs: number;
+	/** Milliseconds this link was open before closing. */
+	readonly linkAgeMs: number;
+	/** Milliseconds the hosting hub/object has been up. */
+	readonly uptimeMs: number;
+	/** Host RPC calls in flight on this link when it closed. */
+	readonly callsInFlight: number;
+	/** Whether the link had finished its hello/welcome handshake before closing. */
+	readonly welcomed: boolean;
+	readonly reason?: string;
+}
+
 export interface HostHubOptions {
 	/**
 	 * The host said hello: reconcile and answer with its welcome. Throwing refuses the connection (closed with 4002 and
@@ -307,6 +327,16 @@ export interface HostHubOptions {
 	 * `heartbeatSeconds`, 45 s at the default 15 s. `0` turns it off.
 	 */
 	readonly heartbeatDeadlineMs?: number;
+	/** Called when a host RPC settles (answer, error, timeout or disconnect), with its duration in ms and method name. */
+	readonly onCallDone?: (durationMs: number, method: string) => void;
+	/** Called once each time a host WebSocket link closes, with its diagnostics. */
+	readonly onLinkClose?: (event: HostLinkClose) => void;
+	/** Structured log sink for host link closes. Default `console.log`. */
+	readonly log?: (message: string) => void;
+	/** Clock in ms for link age, uptime and silence timing. Default `Date.now`. */
+	readonly now?: () => number;
+	/** When the hosting process or Durable Object started, for link-close `uptimeMs`. Default `now()` when the hub is created. */
+	readonly startedAt?: number;
 }
 
 export interface HostHub {
@@ -364,7 +394,9 @@ interface Connection {
 	usageAcks: boolean;
 	/** The newest `seq` acknowledged on it, so acks only go forward. */
 	usageAcked: number;
-	/** When the last frame from the host arrived (`Date.now()`). */
+	/** When this connection was accepted (`now()`). */
+	readonly openedAt: number;
+	/** When the last frame from the host arrived (`now()`). */
 	heardAt: number;
 	/** Closes it once it has been silent for longer than the heartbeat deadline; set once it is welcomed. */
 	silence?: ReturnType<typeof setTimeout>;
@@ -446,6 +478,9 @@ export function createHostHub(options: HostHubOptions): HostHub {
 	let nextCall = 0;
 	let nextStream = 0;
 	const callTimeout = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+	const now = options.now ?? (() => Date.now());
+	const hubStartedAt = options.startedAt ?? now();
+	const log = options.log ?? ((message: string) => console.log(message));
 
 	const send = (connection: Connection, message: object) => {
 		if (!connection.closed) connection.socket.sendText(JSON.stringify(message));
@@ -489,23 +524,49 @@ export function createHostHub(options: HostHubOptions): HostHub {
 
 	/** Closes the socket and forgets the connection; a socket that is already gone (`close` throws) is the same. */
 	const shut = (connection: Connection, code: number, reason: string) => {
-		try {
-			connection.socket.close(code, closeReason(reason));
-		} catch {
-			// Already closed.
-		}
-		teardown(connection, reason);
+		teardown(connection, { code, side: "local", reason }, () => {
+			try {
+				connection.socket.close(code, closeReason(reason));
+			} catch {
+				// Already closed.
+			}
+		});
 	};
 
-	const teardown = (connection: Connection, reason: string) => {
+	const teardown = (
+		connection: Connection,
+		close: { readonly code: number; readonly side: "local" | "peer"; readonly reason: string },
+		closeSocket?: () => void,
+	) => {
 		if (connection.closed) return;
 		connection.closed = true;
+		closeSocket?.();
 		if (connection.silence !== undefined) clearTimeout(connection.silence);
+		const at = now();
+		const callsInFlight = connection.pending.size;
+		const event: HostLinkClose = {
+			event: "host.link_close",
+			hostId: connection.hostId,
+			code: Number.isFinite(close.code) ? close.code : 1006,
+			side: close.side,
+			sinceLastFrameMs: Math.max(0, Math.round(at - connection.heardAt)),
+			linkAgeMs: Math.max(0, Math.round(at - connection.openedAt)),
+			uptimeMs: Math.max(0, Math.round(at - hubStartedAt)),
+			callsInFlight,
+			welcomed: connection.welcomed,
+			...(close.reason === "" ? {} : { reason: closeReason(close.reason) }),
+		};
+		try {
+			options.onLinkClose?.(event);
+			log(JSON.stringify(event));
+		} catch {
+			// Diagnostics must never stop connection teardown.
+		}
 		for (const [id, pending] of connection.pending) {
 			clearTimeout(pending.timer);
 			pending.reject(
 				new HostCallError(
-					{ code: "unavailable", message: `The host disconnected: ${reason}`, unanswered: true },
+					{ code: "unavailable", message: `The host disconnected: ${close.reason}`, unanswered: true },
 					{
 						disconnected: true,
 						...(pending.operation && connection.run !== undefined ? { run: connection.run } : {}),
@@ -537,11 +598,11 @@ export function createHostHub(options: HostHubOptions): HostHub {
 		const beat = welcome.heartbeatSeconds > 0 ? welcome.heartbeatSeconds : DEFAULT_HEARTBEAT_SECONDS;
 		const deadline = options.heartbeatDeadlineMs ?? HEARTBEATS_MISSED * beat * 1000;
 		if (!(deadline > 0) || !Number.isFinite(deadline)) return;
-		connection.heardAt = Date.now();
+		connection.heardAt = now();
 		const check = () => {
 			connection.silence = undefined;
 			if (connection.closed) return;
-			const quiet = Date.now() - connection.heardAt;
+			const quiet = now() - connection.heardAt;
 			if (quiet < deadline) {
 				connection.silence = setTimeout(check, deadline - quiet);
 				return;
@@ -552,8 +613,10 @@ export function createHostHub(options: HostHubOptions): HostHub {
 	};
 
 	/** Sends a call on `connection`, whether or not it is connected yet (`onFence`'s calls are, before it is). */
-	const callOn = <T>(connection: Connection, method: string, params: unknown, callOptions: CallOptions = {}) =>
-		new Promise<T>((resolve, reject) => {
+	const callOn = <T>(connection: Connection, method: string, params: unknown, callOptions: CallOptions = {}) => {
+		const onCallDone = options.onCallDone;
+		const started = onCallDone === undefined ? 0 : performance.now();
+		const pendingCall = new Promise<T>((resolve, reject) => {
 			if (connection.closed) {
 				reject(
 					new HostCallError(
@@ -617,6 +680,15 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				...(operationId === undefined ? {} : { operationId, ...(run === undefined ? {} : { run }) }),
 			});
 		});
+		if (onCallDone === undefined) return pendingCall;
+		return pendingCall.finally(() => {
+			try {
+				onCallDone(performance.now() - started, method);
+			} catch {
+				// Timing hook errors must never alter a host call's outcome.
+			}
+		});
+	};
 
 	const current = (hostId: string): Connection => {
 		const connection = held.get(hostId);
@@ -940,6 +1012,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 
 	return {
 		accept(hostId, socket) {
+			const openedAt = now();
 			const connection: Connection = {
 				hostId,
 				socket,
@@ -950,7 +1023,8 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				acks: new Map(),
 				usageAcks: false,
 				usageAcked: 0,
-				heardAt: Date.now(),
+				openedAt,
+				heardAt: openedAt,
 			};
 			const older = held.get(hostId);
 			held.set(hostId, connection);
@@ -991,7 +1065,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 					clearTimeout(helloTimer);
 					// It settles on its own (refusals close the connection); this catch is the last line.
 					hello(connection, message.type === "hello" ? message.hello : undefined).catch(() =>
-						teardown(connection, "the hello failed"),
+						teardown(connection, { code: HOST_CLOSE_PROTOCOL, side: "local", reason: "the hello failed" }),
 					);
 					return;
 				}
@@ -1071,7 +1145,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				 */
 				receive(frame) {
 					if (connection.closed) return;
-					connection.heardAt = Date.now();
+					connection.heardAt = now();
 					try {
 						handle(frame);
 					} catch (error) {
@@ -1079,9 +1153,9 @@ export function createHostHub(options: HostHubOptions): HostHub {
 						shut(connection, HOST_CLOSE_PROTOCOL, `A message from the host couldn't be handled: ${why}`);
 					}
 				},
-				closed(_code, reason) {
+				closed(code, reason) {
 					clearTimeout(helloTimer);
-					teardown(connection, reason || "closed");
+					teardown(connection, { code, side: "peer", reason: reason || "closed" });
 				},
 			};
 		},

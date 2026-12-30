@@ -118,6 +118,7 @@ import {
 	type ComputeStore,
 	createComputeApi,
 	createMemoryStore,
+	createRequestTimingLogger,
 	HOST_LOST_AFTER_SETTING,
 	hostLostAfterSetting,
 	hostSnapshotLinks,
@@ -130,6 +131,8 @@ import {
 	type PersonDirectory,
 	parseOutboundAllow,
 	personSignedIn,
+	type RequestTiming,
+	recordHostWait,
 	refusedDestinations,
 	type SandboxBackend,
 } from "@kantel/compute";
@@ -409,6 +412,7 @@ export function gatewayHosts(
 					}),
 				}),
 		...(log === undefined ? {} : { log }),
+		onHostCall: recordHostWait,
 	});
 }
 
@@ -618,6 +622,8 @@ export async function gatewayCompute(options: {
 	readonly hostLostAfterMs?: number;
 	/** Sandboxes' live changes from the other replicas over the database (live-relay.ts); absent, this gateway's only. */
 	readonly liveRelay?: LiveRelay;
+	/** Per-request handler timing sink. Default `createRequestTimingLogger()`. */
+	readonly onRequest?: (timing: RequestTiming) => void;
 }): Promise<GatewayCompute> {
 	const store: ComputeStore = options.store ?? createMemoryStore();
 	const records = options.store === undefined ? "memory" : "postgres";
@@ -685,6 +691,7 @@ export async function gatewayCompute(options: {
 		...(bundleStore === undefined ? {} : { mounts: { bundles: bundleStore } }),
 		...(options.invites === undefined ? {} : { invites: options.invites }),
 		...(options.liveRelay === undefined ? {} : { liveRelay: options.liveRelay }),
+		onRequest: options.onRequest ?? createRequestTimingLogger(),
 	});
 	// Hosts fetch their sandboxes' protected values, bundles and bucket sources, and report what their egress proxies
 	// did, their usage and how their mounts went, over their link. (With mounts off, the service answers nothing for

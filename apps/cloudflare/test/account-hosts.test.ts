@@ -722,7 +722,7 @@ describe("Account hosts on the Worker", () => {
 		const slow = await attach(third, [String(kept.id), String(last.id)], true);
 		clock += 2 * 60_000;
 		await third.alarm();
-		expect(slow.calls).toContain("sandbox.stop");
+		await expect.poll(() => slow.calls).toContain("sandbox.stop");
 	});
 
 	it("refuses a host's snapshot on the stub rather than booting an empty disk in its place", async () => {

@@ -37,10 +37,13 @@ A runner is forgotten only once its sandbox has gone and GitHub no longer has it
 
 GitHub sends a job's `queued` webhook once, and keeps the job waiting for up to a day. Kantel keeps its own queue, so a job is never dropped for lack of room:
 
-- When no host has the memory or disk for a runner, or the organisation is at a limit, the job stays queued. The kind waits 20 seconds before it tries again, then tries one runner at a time until one fits, and the rest follow.
-- When one of the kind's runners is deleted, the kind tries again straight away.
+- When no host has room for a runner, or the organisation is at a limit, the job stays queued. Every kind that uses the same hosts (its pool and host labels) and is at least as large waits with it. A smaller kind may still fit, so it's still tried.
+- When a sandbox on those hosts stops or is deleted, Kantel makes one runner, for the job that has waited longest. If that runner doesn't fit, a kind that might gets its turn. In a pool with a vCPU limit this happens at once. In any other pool it happens 17 seconds later, once the host has reported the memory it got back.
+- When a host connects or stops draining, Kantel makes one runner, then more for as long as they fit.
+- With no such sign, Kantel still tries one runner after a minute, then waits twice as long after each that doesn't fit, up to five minutes.
+- A kind whose runners fail for another reason (its template is gone, or GitHub refuses to register them) waits on its own: 10 seconds, then twice as long after each failure, up to 10 minutes. Other kinds carry on.
 - A kind never has more runners than its `maxRunners` (20 by default), starting or running. Jobs beyond that wait their turn.
-- Jobs wait in the order they were queued.
+- Jobs wait in the order they were queued, except that a kind that didn't fit in the last minute lets others go first.
 
 ## When a webhook goes missing
 
@@ -199,4 +202,4 @@ Push and manual (`workflow_dispatch`) runs don't commit for now. GitHub gives a 
 
 The webhook URL is under the control plane's public URL, so GitHub must reach it. A self-hosted control plane runs the broker in its compute sweep, every five seconds. The hosted service runs it on its alarm while jobs are queued or runners are starting, and once a minute otherwise.
 
-<!-- Sources: packages/compute/src/github-runners.ts, packages/compute/src/github-app.ts, packages/compute/src/service.ts (createGithubRunners, githubWebhook, tickGithubRunners, kindPool, poolRunners), packages/compute/src/pools.ts, packages/compute/src/http.ts (GITHUB_WEBHOOK), packages/hosts/src/scheduler.ts (fullness), packages/api/src/compute-routes.ts (githubRunnerRoutes), apps/cloudflare/src/stack-object.ts (alarm) -->
+<!-- Sources: packages/compute/src/github-runners.ts, packages/compute/src/runner-room.ts, packages/compute/src/github-app.ts, packages/compute/src/service.ts (createGithubRunners, githubWebhook, tickGithubRunners, kindPool, poolRunners), packages/compute/src/pools.ts, packages/compute/src/http.ts (GITHUB_WEBHOOK), packages/hosts/src/scheduler.ts (fullness), packages/api/src/compute-routes.ts (githubRunnerRoutes), apps/cloudflare/src/stack-object.ts (alarm) -->

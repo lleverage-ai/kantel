@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import { DEFAULT_SANDBOX_SHAPES, type HostingMode, type SandboxShapes } from "./compute-model.ts";
+import { DEFAULT_SANDBOX_SHAPES, type HostingMode, type Sandbox, type SandboxShapes } from "./compute-model.ts";
 import {
 	type ComputeFixtureOptions,
 	createComputeFixtures,
@@ -29,7 +29,22 @@ function Scenario({
 	olderGuest = false,
 	pool,
 	poolsLoading = false,
+	ticked,
+	like,
+	from,
+	savedRead = "ready",
+	change,
 }: {
+	/** The sandboxes ticked at first, by ID. */
+	ticked?: readonly string[];
+	/** Opens New sandbox like this one, by ID. */
+	like?: string;
+	/** The saved snapshot New sandbox starts from, by ID. */
+	from?: string;
+	/** The saved snapshots' read: `loading` never answers, `fails-once` answers when it's tried again. */
+	savedRead?: "ready" | "loading" | "fails-once";
+	/** Changes the sample's list as it is read: more rows, longer names, another failure. */
+	change?: (sandboxes: readonly Sandbox[]) => readonly Sandbox[];
 	/** The pool New sandbox starts with picked, by ID. */
 	pool?: string;
 	/** The account's pools are never read: New sandbox shows no picker meanwhile. */
@@ -46,23 +61,45 @@ function Scenario({
 	noHosts?: boolean;
 	/** `live`: the sample's made-up CPU every 5 seconds. `loading`: it never answers. `none`: no live source. */
 	usage?: "live" | "loading" | "none";
-	/** What New sandbox's hosts offer, in place of the sample's. */
-	shapes?: SandboxShapes;
+	/** What New sandbox's hosts offer, in place of the sample's. `unsaid`: the source can't say, so the defaults stand. */
+	shapes?: SandboxShapes | "unsaid";
 }) {
 	const [source] = useState(() => createComputeFixtures({ hosting, ...options }));
+	const { templates } = source;
 	const [sandboxes] = useState(() => {
-		const pooled = poolsLoading ? { ...source.sandboxes, pools: () => new Promise<never>(() => {}) } : source.sandboxes;
-		const shaped = shapes === undefined ? pooled : { ...pooled, shapes: () => Promise.resolve(shapes) };
+		const listed =
+			change === undefined
+				? source.sandboxes
+				: { ...source.sandboxes, list: async (id: string) => change(await source.sandboxes.list(id)) };
+		const pooled = poolsLoading ? { ...listed, pools: () => new Promise<never>(() => {}) } : listed;
+		const { shapes: _shapes, ...unsaid } = pooled;
+		const shaped =
+			shapes === undefined
+				? pooled
+				: shapes === "unsaid"
+					? unsaid
+					: { ...pooled, shapes: () => Promise.resolve(shapes) };
 		const offered = olderGuest ? { ...shaped, processes: () => Promise.resolve(undefined) } : shaped;
 		if (usage === "live") return offered;
 		const { usageSeries: _, ...rest } = offered;
 		const hang = () => new Promise<never>(() => {});
 		return usage === "none" ? rest : { ...rest, usageSeries: hang, usageHistory: hang, processes: hang };
 	});
+	const [snapshots] = useState(() => {
+		let reads = 0;
+		return {
+			...source.snapshots,
+			saved: (id: string) => {
+				if (savedRead === "loading") return new Promise<never>(() => {});
+				if (savedRead === "fails-once" && reads++ === 0) return Promise.reject(new Error("Kantel isn't answering"));
+				return source.snapshots.saved(id);
+			},
+		};
+	});
 	return (
 		<SandboxesPage
 			source={sandboxes}
-			snapshots={source.snapshots}
+			snapshots={snapshots}
 			account={personal ? PERSONAL : LLEVERAGE}
 			viewerId={VIEWER.id}
 			hosting={hosting}
@@ -73,6 +110,10 @@ function Scenario({
 			{...(filters === undefined ? {} : { initialFilters: filters })}
 			{...(metricsOf === undefined ? {} : { metricsOf })}
 			{...(pool === undefined ? {} : { pool })}
+			{...(ticked === undefined ? {} : { initialTicked: ticked })}
+			{...(like === undefined ? {} : { like })}
+			{...(from === undefined ? {} : { from })}
+			{...(templates === undefined ? {} : { templates: (id: string) => templates.list(id) })}
 			{...(noHosts ? { addHostHref: "#add-host" } : {})}
 		/>
 	);
@@ -80,8 +121,8 @@ function Scenario({
 
 /**
  * An organisation's sandboxes on a self-hosted Kantel: every state, both types, no cost column. Each row's Usage is
- * its CPU, RAM, disk and IO over the last 10 minutes; click one for its metrics. Hover a name for its pencil (rename),
- * an ID for its copy button, and a column's ? for what it means. Press New.
+ * its CPU, memory, disk and IO over the last 10 minutes; click one for its metrics. Hover a name for the
+ * rest of what is known and its pencil (rename), and an underlined heading for what it means. Press New.
  */
 export const SelfHosted: Story = () => <Scenario />;
 
@@ -90,6 +131,67 @@ export const UsageLoading: Story = () => <Scenario usage="loading" />;
 
 /** Where the source has no live usage: each running sandbox's recent CPU as listed, which doesn't move. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
+
+const LONG = "eval-runner-for-the-nightly-regression-suite";
+
+/** Sixty sandboxes, some with names as long as one may be: the table scrolls under its header, and names are cut short. */
+const crowd = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
+	Array.from({ length: 60 }, (_, at) => {
+		const box = sandboxes[at % sandboxes.length] as Sandbox;
+		const name = at % 3 === 0 ? `${LONG.slice(0, 37)}-${at}` : `${box.name}-${at}`;
+		return {
+			...box,
+			id: `${box.id}${at}`,
+			name,
+			hostname: `${name}.lleverage.kantel.example.com`,
+			createdAt: box.createdAt - at,
+		};
+	});
+
+/** What went wrong at length, a sandbox whose agent stopped answering, and an error with nothing said. */
+const failing = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
+	sandboxes.map((box, at) => {
+		if (at === 2)
+			return {
+				...box,
+				unresponsive:
+					"Its guest agent isn't answering: the machine ran out of memory. Recover restarts it and keeps its disk.",
+			};
+		if (at === 3)
+			return {
+				...box,
+				error:
+					"The host refused to start it: its disk is on /var/lib/kantel/volumes/2f1c8e7a5b, which is full (3,840 of 3,840 GB). Free some space on the host, or recover it to try again from its last snapshot, which is 12 minutes old.",
+			};
+		if (at === 4) {
+			const { error: _, ...rest } = box;
+			return { ...rest, state: "error" };
+		}
+		return box;
+	});
+
+/** Many sandboxes with long names. Up and Down move between rows; `/` goes to the search and `n` opens New sandbox. */
+export const Many: Story = () => <Scenario hosting="hosted" change={crowd} />;
+
+/** The same on a phone. */
+export const ManyMobile: Story = () => <Scenario narrow change={crowd} />;
+ManyMobile.meta = { width: 390 };
+
+/** Sandboxes that failed: each says why under its row, whole, with Recover beside it. */
+export const Failing: Story = () => <Scenario change={failing} />;
+
+/** The same on a phone. */
+export const FailingMobile: Story = () => <Scenario narrow change={failing} />;
+FailingMobile.meta = { width: 390 };
+
+const TICKED = ["sbx_7f3k2m9qa1", "sbx_4d8n1x7pe2"];
+
+/** Two ticked: Stop, Delete and Clear take the filters' place, and the table stays where it was. */
+export const Selected: Story = () => <Scenario ticked={TICKED} />;
+
+/** The same on a phone, where they take the search's place too, with Select all. */
+export const SelectedMobile: Story = () => <Scenario narrow ticked={TICKED} />;
+SelectedMobile.meta = { width: 390 };
 
 /** Searched and filtered: running microVMs with "dev" in their name, address or ID, and Clear filters. */
 export const Filtered: Story = () => (
@@ -106,7 +208,7 @@ export const ByPoolAndLabel: Story = () => (
 	<Scenario filters={{ ...NO_FILTERS, pool: "pool_ci", label: labelValue("team", "platform") }} />
 );
 
-/** On a phone, filtered by pool and label: the filters wrap under the search. */
+/** On a phone, filtered by pool and label: the filters in force show under the search. */
 export const ByPoolAndLabelMobile: Story = () => (
 	<Scenario narrow filters={{ ...NO_FILTERS, pool: "pool_ci", label: labelValue("team", "platform") }} />
 );
@@ -118,7 +220,7 @@ export const OnOneHost: Story = () => <Scenario filters={{ ...NO_FILTERS, host: 
 export const NoMatch: Story = () => <Scenario filters={{ state: "error", snapshot: "day", type: "all", search: "" }} />;
 
 /**
- * api-server's metrics: CPU, RAM, disk and IO now, the four over the last hour (24h and 1w in the heading), a legend
+ * api-server's metrics: CPU, memory, disk and IO now, the four over the last hour (24h and 1w in the heading), a legend
  * that hides a line, a reading under the pointer, and its busiest processes, each read again every few seconds.
  */
 export const Metrics: Story = () => <Scenario metricsOf="sbx_7f3k2m9qa1" />;
@@ -169,6 +271,22 @@ export const BaseOutdated: Story = () => <Scenario />;
  */
 export const Create: Story = () => <Scenario creating />;
 
+/** A row's New like this: New sandbox set as api-server is, its environments, size and pool, with a name to choose. */
+export const CreateLike: Story = () => <Scenario like="sbx_7f3k2m9qa1" />;
+
+/** A saved snapshot's Start: New sandbox with it picked, in the type it was saved from. */
+export const CreateFromSnapshot: Story = () => <Scenario creating from="ssn_py_tools" />;
+
+/** The same while the snapshot is being read: what may be made from it isn't known, so Create waits. */
+export const CreateFromSnapshotLoading: Story = () => (
+	<Scenario creating from="ssn_dev_stack_warm" savedRead="loading" />
+);
+
+/** The same when the snapshot can't be read: Create waits, and Try again reads it. */
+export const CreateFromSnapshotFailed: Story = () => (
+	<Scenario creating from="ssn_dev_stack_warm" savedRead="fails-once" />
+);
+
 /** New sandbox in an account with one pool: no Pool picker, and the sandbox goes in it. */
 export const CreateOnePool: Story = () => <Scenario creating options={{ pools: "one" }} />;
 
@@ -213,6 +331,35 @@ export const CreateNoDisk: Story = () => <Scenario creating shapes={{ ...DEFAULT
 /** New sandbox where the hosts make only their named sizes: a Size list, each size with its own disk. */
 export const CreatePresetsOnly: Story = () => (
 	<Scenario creating shapes={{ ...DEFAULT_SANDBOX_SHAPES, microvm: { ...noDisk, custom: false } }} />
+);
+
+/**
+ * New like this on a sandbox made from a template with a size of its own (api-server's, for the sample): the new one has
+ * the template and that size, not the template's.
+ */
+export const CreateLikeSizedTemplate: Story = () => <LikeSizedTemplate />;
+
+/** The same where the source can't say what its hosts offer: the size is still copied, from the defaults. */
+export const CreateLikeSizedTemplateUnsaid: Story = () => <LikeSizedTemplate shapes="unsaid" />;
+
+const LikeSizedTemplate = ({ shapes }: { shapes?: "unsaid" }) => (
+	<Scenario
+		like="sbx_7f3k2m9qa1"
+		options={{ templates: true }}
+		{...(shapes === undefined ? {} : { shapes })}
+		change={(sandboxes) =>
+			sandboxes.map((box) =>
+				box.id === "sbx_7f3k2m9qa1"
+					? { ...box, template: { id: "tpl_ci", name: "ci-tools", version: 1, start: "snapshot" } }
+					: box,
+			)
+		}
+	/>
+);
+
+/** New like this where the hosts make only their named sizes: the size is copied, and its disk is left to the host. */
+export const CreateLikePresetsOnly: Story = () => (
+	<Scenario like="sbx_7f3k2m9qa1" shapes={{ ...DEFAULT_SANDBOX_SHAPES, microvm: { ...noDisk, custom: false } }} />
 );
 
 /** New sandbox on a phone. */

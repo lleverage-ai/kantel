@@ -35,6 +35,7 @@ import {
 } from "./service.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "./store.ts";
 import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts";
+import { type RequestTiming, timeRequest } from "./timing.ts";
 import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
 
 /** The longest body a compute route reads: a 1 MiB file in base64, with room for the rest. */
@@ -123,6 +124,8 @@ export interface ComputeApiOptions {
 	readonly snapshotExpiryDelayMs?: number;
 	/** How long a host may stay disconnected before it is lost (`ComputeServiceOptions.hostLostAfterMs`). Default 5 minutes. */
 	readonly hostLostAfterMs?: number;
+	/** Called once per matched compute API request with its route template, status, handler time, host wait and store reads. */
+	readonly onRequest?: (timing: RequestTiming) => void;
 }
 
 export interface ComputeApi {
@@ -221,7 +224,16 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const router = createRouter(signedInRoutes, created.handlers, routerOptions);
 	// The routes that take no credential are answered before anyone is signed in.
 	const publicRouter = createRouter(publicComputeRoutes, created.publicHandlers, routerOptions);
-	const patterns = Object.values(computeRoutes).map((route) => pathPattern(route.path));
+	const routes = Object.values(computeRoutes).map((route) => ({
+		method: route.method,
+		pattern: pathPattern(route.path),
+		template: `${basePath}${route.path}`,
+	}));
+	const fileUrlTemplate = `${basePath}${FILE_URL_PATH}/{token}`;
+	const githubWebhookTemplate = `${basePath}/github-runners/{integrationId}/webhook`;
+	const onRequest = options.onRequest;
+	const runTimed = (method: string, route: string, run: () => Promise<Response>): Promise<Response> =>
+		onRequest === undefined ? run() : timeRequest(method, route, run, onRequest);
 
 	return {
 		async fetch(request) {
@@ -230,41 +242,54 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 			const path = url.pathname.slice(basePath.length) || "/";
 			const fileUrl = FILE_URL.exec(path);
 			if (fileUrl !== null) {
-				// No sign-in: whoever holds the URL may use it, as the token is the grant (`serveFileUrl` checks it).
-				if (!FILE_URL_METHODS.has(request.method)) {
-					return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405, {
-						allow: [...FILE_URL_METHODS].join(", "),
-					});
-				}
-				try {
-					return await created.serveFileUrl(fileUrl[1] as string, request);
-				} catch (error) {
-					return computeErrorResponse(error);
-				}
+				return runTimed(request.method, fileUrlTemplate, async () => {
+					// No sign-in: whoever holds the URL may use it, as the token is the grant (`serveFileUrl` checks it).
+					if (!FILE_URL_METHODS.has(request.method)) {
+						return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405, {
+							allow: [...FILE_URL_METHODS].join(", "),
+						});
+					}
+					try {
+						return await created.serveFileUrl(fileUrl[1] as string, request);
+					} catch (error) {
+						return computeErrorResponse(error);
+					}
+				});
 			}
 			const githubWebhook = GITHUB_WEBHOOK.exec(path);
 			if (githubWebhook !== null) {
+				return runTimed(request.method, githubWebhookTemplate, async () => {
+					try {
+						return await created.githubWebhook(githubWebhook[1] as string, request);
+					} catch (error) {
+						return computeErrorResponse(error);
+					}
+				});
+			}
+			if (HOST_AGENT_PATH.test(path)) return undefined;
+			let matched: string | undefined;
+			for (const route of routes) {
+				if (!route.pattern.test(path)) continue;
+				matched = route.template;
+				if (route.method === request.method) break;
+			}
+			if (matched === undefined) return undefined;
+			return runTimed(request.method, matched, async () => {
 				try {
-					return await created.githubWebhook(githubWebhook[1] as string, request);
+					const open = await publicRouter(undefined, request);
+					if (open !== undefined) return open;
+					const principal = await authenticate(request, {
+						store,
+						now: now(),
+						...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
+					});
+					const answered = await router(principal, request);
+					if (answered !== undefined) return answered;
+					return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405);
 				} catch (error) {
 					return computeErrorResponse(error);
 				}
-			}
-			if (HOST_AGENT_PATH.test(path) || !patterns.some((pattern) => pattern.test(path))) return undefined;
-			try {
-				const open = await publicRouter(undefined, request);
-				if (open !== undefined) return open;
-				const principal = await authenticate(request, {
-					store,
-					now: now(),
-					...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
-				});
-				const answered = await router(principal, request);
-				if (answered !== undefined) return answered;
-				return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405);
-			} catch (error) {
-				return computeErrorResponse(error);
-			}
+			});
 		},
 		dispatcher,
 		exporter,

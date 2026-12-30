@@ -41,6 +41,11 @@ export const table = "w-full border-collapse text-left text-md";
 export const th = "h-control-md px-3 py-0 label-caps whitespace-nowrap text-muted border-b border-border";
 /** A body cell: a hairline under every row (the frame drops the last). */
 export const td = "px-3 py-2.5 align-middle whitespace-nowrap border-b border-border";
+/**
+ * A row's name: it takes the room the other columns leave and is cut short to it, with anything under it, so a long
+ * description never pushes a column out of view. Its head needs nothing.
+ */
+export const tdName = `${td} w-full min-w-44 max-w-0`;
 /** A row that opens something. */
 export const rowHover = "hover:bg-hover";
 /** A cell's second line: muted, smaller. */
@@ -182,9 +187,13 @@ export function TableFrame({
 	);
 }
 
-type LineTone = "done" | "idle" | "working" | "muted" | "error" | "warning";
+/** A metric has one colour wherever it is drawn (`--kt-chart-*`), and a line that isn't a metric takes a status's. */
+type LineTone = "cpu" | "memory" | "disk" | "done" | "idle" | "working" | "muted" | "error" | "warning";
 
 const lineColour: Record<LineTone, string> = {
+	cpu: "text-chart-cpu",
+	memory: "text-chart-memory",
+	disk: "text-chart-disk",
 	done: "text-status-done",
 	idle: "text-faint",
 	muted: "text-muted",
@@ -476,6 +485,23 @@ export function CapacityBar({ share, children }: { share: number; children: Reac
 				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(clamped * 100)}%` }} />
 			</span>
 		</span>
+	);
+}
+
+/**
+ * A script or a command's output in code's well, which scrolls sideways where a line is longer than it: a Tab stop with
+ * a name, so a keyboard scrolls it too.
+ */
+export function CodeWell({ label, className = "", children }: { label: string; className?: string; children: string }) {
+	return (
+		<section
+			className={`kt-focusable overflow-x-auto rounded-panel border border-border bg-code-surface px-3 py-2 ${className}`}
+			aria-label={label}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, and nothing in it takes focus.
+			tabIndex={0}
+		>
+			<pre className="kt-selectable m-0 font-mono text-code leading-normal text-fg">{children}</pre>
+		</section>
 	);
 }
 

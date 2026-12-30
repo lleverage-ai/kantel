@@ -15,7 +15,7 @@ import { Button } from "../primitives/button.tsx";
 import { Disclosure, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { bytesText, compactAge } from "../primitives/format.ts";
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
+import { AlertIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import {
 	DownloadIcon,
@@ -30,8 +30,9 @@ import {
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton, Spinner } from "../primitives/spinner.tsx";
-import { Badge, StatusLabel } from "../primitives/status.tsx";
+import { StatusLabel } from "../primitives/status.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
+import { Tooltip } from "../primitives/tooltip.tsx";
 import {
 	HOST_STATE_LABELS,
 	HOST_STATE_STATUS,
@@ -374,7 +375,7 @@ export function HostsPage({
 			<th className={head} scope="col">
 				State
 			</th>
-			<th className={head} scope="col">
+			<th className={head} scope="col" data-from="page">
 				Machine
 			</th>
 			<th className={head} scope="col">
@@ -383,13 +384,13 @@ export function HostsPage({
 			<th className={head} scope="col">
 				Memory (GB)
 			</th>
-			<th className={head} scope="col">
+			<th className={head} scope="col" data-from="page">
 				Disk (GB)
 			</th>
 			<th className={`${head} text-right`} scope="col">
 				Sandboxes
 			</th>
-			<th className={head} scope="col">
+			<th className={head} scope="col" data-from="wide">
 				Agent
 			</th>
 			<th className={head} scope="col">
@@ -416,8 +417,8 @@ export function HostsPage({
 			</header>
 			{owner === undefined ? null : (
 				<p className="m-0 max-w-[60ch] text-muted">
-					{`Machines of your own that run ${owner.kind === "personal" ? "your" : `${owner.name}'s`} sandboxes, and no one else's.`}{" "}
-					{hosting === "hosted" ? "A machine at home, behind NAT or on a tailnet will do." : null}
+					{`Machines that run only ${owner.kind === "personal" ? "your" : `${owner.name}'s`} sandboxes.`}
+					{hosting === "hosted" ? " At home or behind NAT is fine." : null}
 				</p>
 			)}
 			{notice === undefined ? null : (
@@ -499,50 +500,52 @@ export function HostsPage({
 							)}
 						</div>
 					) : (
-						<SideScroll className={tableFrame}>
-							<table className={table}>
-								<thead>{headRow}</thead>
-								{groups.map((group, index) => (
-									<tbody key={group.pool.id} className="kt-pool">
-										<tr>
-											{/* A hairline over every pool but the first: the frame drops the line under each tbody's last row. */}
-											<th
-												className={`${cell} bg-panel text-left font-regular ${index === 0 ? "" : "border-t"}`}
-												colSpan={COLUMNS}
-												scope="rowgroup"
-											>
-												<PoolHeading group={group} actions={poolActions(group)} />
-											</th>
-										</tr>
-										{group.hosts.length === 0 ? (
+						<div className="kt-table-fit min-w-0">
+							<SideScroll className={tableFrame}>
+								<table className={table}>
+									<thead>{headRow}</thead>
+									{groups.map((group, index) => (
+										<tbody key={group.pool.id} className="kt-pool">
 											<tr>
-												<td className={`${cell} pl-8`} colSpan={COLUMNS}>
-													<EmptyPool onAdd={poolActions(group).onAdd} />
-												</td>
+												{/* A hairline over every pool but the first: the frame drops the line under each tbody's last row. */}
+												<th
+													className={`${cell} bg-panel text-left font-regular ${index === 0 ? "" : "border-t"}`}
+													colSpan={COLUMNS}
+													scope="rowgroup"
+												>
+													<PoolHeading group={group} actions={poolActions(group)} />
+												</th>
 											</tr>
-										) : (
-											group.hosts.map((host) => <HostRow key={host.id} {...rows(host)} />)
-										)}
-									</tbody>
-								))}
-								{accountHosts.length === 0 ? null : (
-									<tbody className="kt-pool">
-										<tr>
-											<th
-												className={`${cell} border-t bg-panel text-left font-regular`}
-												colSpan={COLUMNS}
-												scope="rowgroup"
-											>
-												<AccountHostsHeading hosts={accountHosts} />
-											</th>
-										</tr>
-										{accountHosts.map((host) => (
-											<HostRow key={host.id} {...rows(host)} />
-										))}
-									</tbody>
-								)}
-							</table>
-						</SideScroll>
+											{group.hosts.length === 0 ? (
+												<tr>
+													<td className={`${cell} pl-8`} colSpan={COLUMNS}>
+														<EmptyPool onAdd={poolActions(group).onAdd} />
+													</td>
+												</tr>
+											) : (
+												group.hosts.map((host) => <HostRow key={host.id} {...rows(host)} />)
+											)}
+										</tbody>
+									))}
+									{accountHosts.length === 0 ? null : (
+										<tbody className="kt-pool">
+											<tr>
+												<th
+													className={`${cell} border-t bg-panel text-left font-regular`}
+													colSpan={COLUMNS}
+													scope="rowgroup"
+												>
+													<AccountHostsHeading hosts={accountHosts} />
+												</th>
+											</tr>
+											{accountHosts.map((host) => (
+												<HostRow key={host.id} {...rows(host)} />
+											))}
+										</tbody>
+									)}
+								</table>
+							</SideScroll>
+						</div>
 					)}
 				</>
 			) : hosts.length === 0 ? (
@@ -566,16 +569,18 @@ export function HostsPage({
 							))}
 						</ul>
 					) : (
-						<SideScroll className={tableFrame}>
-							<table className={table}>
-								<thead>{headRow}</thead>
-								<tbody>
-									{hosts.map((host) => (
-										<HostRow key={host.id} {...rows(host)} />
-									))}
-								</tbody>
-							</table>
-						</SideScroll>
+						<div className="kt-table-fit min-w-0">
+							<SideScroll className={tableFrame}>
+								<table className={table}>
+									<thead>{headRow}</thead>
+									<tbody>
+										{hosts.map((host) => (
+											<HostRow key={host.id} {...rows(host)} />
+										))}
+									</tbody>
+								</table>
+							</SideScroll>
+						</div>
 					)}
 				</>
 			)}
@@ -852,22 +857,27 @@ function Capacity({ used, total }: { used: number; total: number }) {
 	);
 }
 
-/** The host agent's version, and under it whether it's updating or out of date, so the column stays narrow. */
-function Agent({ host }: { host: Host }) {
-	return (
-		<span className="flex flex-col items-start gap-1">
-			<span className="font-mono text-code text-muted">{host.version}</span>
-			{host.updating !== undefined ? (
-				<span className="flex items-center gap-1 text-sm text-muted">
+/** Beside a host's state, a mark while its agent updates or is out of date: the versions are in its tooltip. */
+function AgentMark({ host }: { host: Host }) {
+	if (host.updating !== undefined)
+		return (
+			<Tooltip content={`Updating its agent from ${host.version} to ${host.updating.version}`}>
+				<span className="flex-none text-muted">
 					<Spinner size="sm" />
-					Updating to {host.updating.version}
+					<span className="kt-sr-only">Updating</span>
 				</span>
-			) : host.updateAvailable === undefined ? null : (
-				<span title={`It should run ${host.updateAvailable}`}>
-					<Badge tone="approval">Out of date</Badge>
-				</span>
-			)}
-		</span>
+			</Tooltip>
+		);
+	if (host.updateAvailable === undefined) return null;
+	return (
+		<Tooltip
+			content={`Agent out of date: on ${host.version}, and should run ${host.updateAvailable}. Update it from ⋯.`}
+		>
+			<span className="flex-none text-status-approval">
+				<AlertIcon size="sm" />
+				<span className="kt-sr-only">Agent out of date</span>
+			</span>
+		</Tooltip>
 	);
 }
 
@@ -876,7 +886,10 @@ function Machine({ host }: { host: Host }) {
 	return (
 		<span className="flex flex-col">
 			<span className="text-fg">
-				{host.os} <span className="text-muted">{host.arch}</span>
+				{host.os}{" "}
+				<span className="text-muted" data-from="wide">
+					{host.arch}
+				</span>
 			</span>
 			{host.kvm ? null : <span className="text-sm text-muted">No KVM, isolates only</span>}
 		</span>
@@ -943,10 +956,10 @@ function HostRow({
 	return (
 		<>
 			<tr className={`kt-host-row hover:bg-hover ${open ? "bg-hover" : ""}`} data-host={host.id}>
-				<td className={open ? cellOpen : cell}>
+				<td className={`${open ? cellOpen : cell} w-full min-w-44 max-w-0`}>
 					<button
 						type="button"
-						className="kt-focusable -ml-1 flex min-w-0 items-start gap-1 rounded-control px-1 text-left"
+						className="kt-focusable -ml-1 flex min-w-0 max-w-full items-start gap-1 rounded-control px-1 text-left"
 						aria-expanded={open}
 						aria-controls={graphsId}
 						onClick={() => setOpen(!open)}
@@ -957,7 +970,10 @@ function HostRow({
 						<span className="flex min-w-0 flex-col">
 							<span className="block max-w-(--kt-popover-width) truncate font-medium text-fg">{host.name}</span>
 							{labels.length === 0 ? null : (
-								<span className="block max-w-(--kt-popover-width) truncate font-mono text-code text-muted">
+								<span
+									className="block max-w-(--kt-popover-width) truncate font-mono text-code text-muted"
+									title={labels.map(([key, value]) => `${key}=${value}`).join(" ")}
+								>
 									{labels.map(([key, value]) => `${key}=${value}`).join(" ")}
 								</span>
 							)}
@@ -965,9 +981,12 @@ function HostRow({
 					</button>
 				</td>
 				<td className={open ? cellOpen : cell}>
-					<HostState host={host} now={now} />
+					<span className="flex items-center gap-2">
+						<HostState host={host} now={now} />
+						<AgentMark host={host} />
+					</span>
 				</td>
-				<td className={open ? cellOpen : cell}>
+				<td className={open ? cellOpen : cell} data-from="page">
 					<Machine host={host} />
 				</td>
 				<td className={open ? cellOpen : cell}>
@@ -980,14 +999,14 @@ function HostRow({
 						<Capacity used={host.used.memoryGb} total={host.memoryGb} />
 					)}
 				</td>
-				<td className={open ? cellOpen : cell}>
+				<td className={open ? cellOpen : cell} data-from="page">
 					<Capacity used={host.used.diskGb} total={host.diskGb} />
 				</td>
 				<td className={`${open ? cellOpen : cell} text-right tabular-nums`} title={sandboxesText(host.sandboxes)}>
 					{number(running(host))}
 				</td>
-				<td className={open ? cellOpen : cell}>
-					<Agent host={host} />
+				<td className={open ? cellOpen : cell} data-from="wide">
+					<span className="font-mono text-code text-muted">{host.version}</span>
 				</td>
 				<td className={`${open ? cellOpen : cell} w-0 text-right`}>
 					{hostMenu(host, onDrain, onRemove, onUpdate, onLimit, onMove, onEvacuate)}
@@ -995,7 +1014,7 @@ function HostRow({
 			</tr>
 			{open ? (
 				<tr className="kt-host-graphs bg-hover" id={graphsId}>
-					<td className={`${cell} pt-1 pb-4 pl-8`} colSpan={COLUMNS}>
+					<td className={`${cell} max-w-0 pt-1 pb-4 pl-8 whitespace-normal!`} colSpan={COLUMNS}>
 						<div className="flex min-w-0 flex-col gap-6">
 							<HostEvacuationSection
 								host={host}
@@ -1056,6 +1075,7 @@ function HostPhoneRow({
 						{source.usage !== undefined && live.status !== "off" ? (
 							<Sparkline
 								{...lineOf(seriesOf(live), (point) => point.cpu, ROW_SPAN_MS)}
+								tone="cpu"
 								loading={live.status === "loading"}
 								label={`${host.name}'s CPU over the last 2 minutes`}
 							/>
