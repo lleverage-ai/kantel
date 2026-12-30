@@ -224,6 +224,8 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_kind_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'deliveries'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_event_outbox_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'eventOutbox'",
+					// Outbox records by when they fall due (`outboxDue`): a drain reads those that are, and when the next is.
+					"CREATE INDEX IF NOT EXISTS compute_api_records_event_outbox_due ON compute_api_records (kind, COALESCE(json_extract(data, '$.claimedUntil'), json_extract(data, '$.createdAt')), seq) WHERE kind = 'eventOutbox'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'egress'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_file_urls_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'fileUrls'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins'",
@@ -1274,6 +1276,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				AND COALESCE(json_extract(data, '$.nextAttemptAt'), 0) <= ?
 			ORDER BY COALESCE(json_extract(data, '$.nextAttemptAt'), 0) ASC, seq ASC
 			LIMIT ?`;
+	const outboxDueAt = postgres
+		? "COALESCE((data::jsonb ->> 'claimedUntil')::double precision, (data::jsonb ->> 'createdAt')::double precision)"
+		: "COALESCE(json_extract(data, '$.claimedUntil'), json_extract(data, '$.createdAt'))";
+	const listDueOutboxSql = `SELECT data FROM compute_api_records
+			WHERE kind = 'eventOutbox' AND ${outboxDueAt} <= ?
+			ORDER BY ${outboxDueAt} ASC, seq ASC
+			LIMIT ?`;
 	const pruneFinishedDeliveriesSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'deliveries' AND id IN (
@@ -1736,6 +1745,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					.slice(0, take);
 			}
 		},
+		listDueOutbox: async (at, limit) =>
+			(await driver.query(listDueOutboxSql, [at, Math.max(1, limit)])).map((row) => parse<StoredEventOutbox>(row)),
 		async pruneFinishedDeliveries(before, limit) {
 			const batch = Math.max(1, limit);
 			try {

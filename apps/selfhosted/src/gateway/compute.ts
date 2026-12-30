@@ -196,8 +196,6 @@ import { CLUSTER_PATH, type GatewayCluster } from "./cluster.ts";
 import type { UpgradeHandler } from "./node-http.ts";
 import { refuseUpgrade } from "./upgrade-refusal.ts";
 
-/** How often webhook deliveries that are due are sent. */
-const WEBHOOK_INTERVAL_MS = 1000;
 /** How often telemetry is exported. */
 const TELEMETRY_INTERVAL_MS = 60_000;
 /** How often expired tunnel tickets' rows are removed. */
@@ -753,7 +751,7 @@ export async function gatewayCompute(options: {
 		},
 		() => undefined,
 	);
-	api.dispatcher.start(WEBHOOK_INTERVAL_MS);
+	api.dispatcher.start();
 	api.exporter.start(TELEMETRY_INTERVAL_MS);
 	if (hosts !== undefined) {
 		hosts.bind(
@@ -767,8 +765,8 @@ export async function gatewayCompute(options: {
 		TICKET_SWEEP_MS,
 	);
 	sweepTickets.unref();
-	// The compute sweep runs on a timer off the request path: auto-stops, idle stops, stuck boots and egress a host
-	// missed while it was away are reconciled every COMPUTE_SWEEP_MS without slowing any request.
+	// The compute sweep runs on a timer off the request path: auto-stops, idle stops, stuck boots, egress a host missed
+	// while it was away and webhooks another gateway left are reconciled every COMPUTE_SWEEP_MS without slowing any request.
 	const sweepCompute = setInterval(() => void api.service.sweep().catch(() => undefined), COMPUTE_SWEEP_MS);
 	sweepCompute.unref();
 	let hostRoutes: GatewayCompute["hostRoutes"];

@@ -147,8 +147,11 @@ export function watchSandboxes(
 	now: () => number,
 	/** Told of the same changes, with the whole record as it was written and as it was before (absent for a new one). */
 	onRecord: (record: StoredSandbox, before: StoredSandbox | undefined) => void = () => {},
+	/** Told of every write, whatever it changed. */
+	onWrite: (record: StoredSandbox) => void = () => {},
 ): Collection<StoredSandbox> {
 	const changed = (record: StoredSandbox, before: StoredSandbox | undefined) => {
+		onWrite(record);
 		if (
 			before !== undefined &&
 			before.state === record.state &&

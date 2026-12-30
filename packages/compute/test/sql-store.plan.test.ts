@@ -768,7 +768,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			.filter((record) => (SWEEP_SANDBOX_STATES as readonly string[]).includes(record.state))
 			.map((record) => {
 				const summary = sweepSummaryOf(record);
-				// `idleStopMinutes: null` projects as absent (`undefined`), which `idleStopDue` treats identically.
+				// `idleStopMinutes: null` projects as absent (`undefined`), which `sandboxDue` treats identically.
 				return summary.idleStopMinutes === null ? (({ idleStopMinutes: _, ...rest }) => rest)(summary) : summary;
 			});
 		expect(projected).toEqual(expected);
@@ -916,10 +916,12 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		await migrateComputeStore(database.driver);
 		let lastDue: { sql: string; params: readonly SqlValue[] } | undefined;
 		let lastPrune: { sql: string; params: readonly SqlValue[] } | undefined;
+		let lastOutbox: { sql: string; params: readonly SqlValue[] } | undefined;
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			query(sql, params = []) {
 				if (sql.includes("nextAttemptAt")) lastDue = { sql, params };
+				if (sql.includes("'eventOutbox' AND")) lastOutbox = { sql, params };
 				if (sql.startsWith("DELETE FROM compute_api_records") && sql.includes("deliveries")) {
 					lastPrune = { sql, params };
 				}
@@ -953,13 +955,24 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		await store.deliveries.put(make("dlv_old_fail", "failed", 200));
 		await store.deliveries.put(make("dlv_fresh_ok", "delivered", 900));
 
-		const due = await store.listDueDeliveries?.(2_000, 10);
-		expect(due?.map((d) => d.id)).toEqual(["dlv_due_1", "dlv_due_2"]);
+		const due = await store.listDueDeliveries(2_000, 10);
+		expect(due.map((d) => d.id)).toEqual(["dlv_due_1", "dlv_due_2"]);
 		const duePlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastDue?.sql}`, lastDue?.params)).map((row) =>
 			String(row.detail),
 		);
 		expect(duePlan[0]).toContain("USING INDEX compute_api_records_deliveries_pending_due");
 		expect(duePlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+
+		// One an older gateway wrote says no more than when its event was.
+		await store.eventOutbox.put({ id: "evt_older", accountId: "acc_a", createdAt: 1_500 });
+		await store.eventOutbox.put({ id: "evt_held", accountId: "acc_a", createdAt: 1_000, claimedUntil: 5_000 });
+		await store.eventOutbox.put({ id: "evt_due", accountId: "acc_a", createdAt: 1_000, claimedUntil: 1_600 });
+		expect((await store.listDueOutbox(2_000, 10)).map(({ id }) => id)).toEqual(["evt_older", "evt_due"]);
+		const outboxPlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastOutbox?.sql}`, lastOutbox?.params)).map(
+			(row) => String(row.detail),
+		);
+		expect(outboxPlan[0]).toContain("USING INDEX compute_api_records_event_outbox_due");
+		expect(outboxPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
 		const removed = await store.pruneFinishedDeliveries?.(500, 10);
 		expect(removed).toBe(2);

@@ -193,7 +193,13 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		);
 	}
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
-	const dispatcher = createWebhookDispatcher({ store, secrets, now, outbound });
+	const dispatcher = createWebhookDispatcher({
+		store,
+		secrets,
+		now,
+		outbound,
+		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
+	});
 	let service: ComputeService | undefined;
 	const exporter = createTelemetryExporter({
 		store,

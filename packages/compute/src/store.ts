@@ -506,10 +506,12 @@ export type StoredSandbox = Omit<
 	 */
 	readonly stopFor?: string;
 	/**
-	 * When a gateway took on its `stopFor` stop (moved it to `stopping`). One still `stopping` `STOP_LEASE_MS` on (its
-	 * gateway gone before the stop was carried out) is handed back, running and due, for a sweep to stop.
+	 * When the gateway stopping it last said so. One still `stopping` `STOP_LEASE_MS` on (its gateway gone before the stop
+	 * was carried out) is handed back, running and due, for a sweep to stop.
 	 */
 	readonly stopClaimedAt?: number;
+	/** What the stop under way was asked to do, for whoever makes it again: its `reason`, and whether it keeps the memory. */
+	readonly stopAsked?: { readonly reason?: string; readonly keepMemory?: boolean };
 	/** Its own egress grants. Absent on a sandbox made before there were any: none. */
 	readonly grants?: readonly computeSchema.EgressGrant[];
 	/**
@@ -1069,6 +1071,12 @@ export const poolNameKey = (pool: { readonly owner: string; readonly name: strin
 export type StoredEvent = computeSchema.Event;
 
 /**
+ * How long an event's outbox record is left to the gateway that stored it before a dispatcher queues its deliveries, and
+ * how long a dispatcher that does holds it. Queueing normally takes milliseconds; a slower one queued twice adds nothing.
+ */
+export const OUTBOX_GRACE_MS = 30_000;
+
+/**
  * An event whose webhook deliveries may not be queued yet: its outbox record, whose ID is the event's. It is written with
  * the event (`EventWrites.put`) and deleted once the event's deliveries are queued, so one still there after a while is
  * an event a gateway stored and then died (or failed to queue) before queueing them. A dispatcher's `drain()` queues
@@ -1077,17 +1085,24 @@ export type StoredEvent = computeSchema.Event;
 export interface StoredEventOutbox {
 	readonly id: string;
 	readonly accountId: string;
-	/** The event's `createdAt`: a dispatcher leaves the record to the gateway that wrote it for a grace period from it. */
+	/** The event's `createdAt`. */
 	readonly createdAt: number;
-	/** Until when a dispatcher queueing its deliveries holds it, so others leave it; absent, nobody does. */
+	/**
+	 * Until when it is left to whoever holds it: the gateway that stored the event, for `OUTBOX_GRACE_MS`, then a dispatcher
+	 * queueing its deliveries. Absent on one an older gateway wrote: nobody does.
+	 */
 	readonly claimedUntil?: number;
 }
+
+/** When an outbox record is due to have its deliveries queued by any dispatcher. */
+export const outboxDue = (record: StoredEventOutbox): number => record.claimedUntil ?? record.createdAt;
 
 /** The outbox record written with `event`. */
 export const eventOutboxOf = (event: StoredEvent): StoredEventOutbox => ({
 	id: event.id,
 	accountId: event.accountId,
 	createdAt: event.createdAt,
+	claimedUntil: event.createdAt + OUTBOX_GRACE_MS,
 });
 
 /**
@@ -1564,7 +1579,9 @@ export interface ComputeStore {
 	 * Up to `limit` pending webhook deliveries due by `at` (`nextAttemptAt <= at`, or absent), oldest due first,
 	 * without loading pending deliveries due later into memory.
 	 */
-	listDueDeliveries?(at: number, limit: number): Promise<StoredDelivery[]>;
+	listDueDeliveries(at: number, limit: number): Promise<StoredDelivery[]>;
+	/** Up to `limit` outbox records due by `at` (`outboxDue`), oldest due first, without loading the rest. */
+	listDueOutbox(at: number, limit: number): Promise<StoredEventOutbox[]>;
 	/**
 	 * Deletes up to `limit` finished (`delivered` or `failed`) webhook deliveries with `createdAt < before` directly in
 	 * the database without loading them into memory; answers how many rows were removed.
@@ -2099,6 +2116,14 @@ function memoryOwnerWrites(
 	};
 }
 
+/** Copies of up to `limit` of `records` due by `at`, oldest due first. */
+const soonestDue = <T>(records: readonly T[], dueAt: (record: T) => number, at: number, limit: number): T[] =>
+	records
+		.filter((record) => dueAt(record) <= at)
+		.sort((a, b) => dueAt(a) - dueAt(b))
+		.slice(0, limit)
+		.map((record) => structuredClone(record));
+
 /** A `ComputeStore` in memory. */
 export function createMemoryStore(): ComputeStore {
 	const templates = memoryTable<StoredTemplate>(templateNameKey);
@@ -2192,6 +2217,14 @@ export function createMemoryStore(): ComputeStore {
 		diskHolders: diskHolders.collection,
 		diskReports: diskReports.collection,
 		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
+		listDueDeliveries: async (at, limit) =>
+			soonestDue(
+				[...deliveries.records.values()].filter((delivery) => delivery.state === "pending"),
+				(delivery) => delivery.nextAttemptAt ?? 0,
+				at,
+				limit,
+			),
+		listDueOutbox: async (at, limit) => soonestDue([...eventOutbox.records.values()], outboxDue, at, limit),
 		async completeDelivery(deliveryId, webhookId, apply) {
 			const currentDelivery = deliveries.records.get(deliveryId);
 			if (currentDelivery === undefined) return undefined;
