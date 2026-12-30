@@ -291,6 +291,80 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
 	});
 
+	it("stops a leaver's private sandbox in the end though its host couldn't be found to ask", async () => {
+		const { store, clock, gateway, org, api, ann } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		// As the hosts' backend fails when it can't read where the sandbox is.
+		const failing = gateway({}, { stop: () => Promise.reject(new Error("the database is away")) });
+		await failing.tom.removeMember(org.id, "usr_ann");
+		await failing.api.service.idle();
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+		await sweepLater(clock, api);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+	});
+
+	it.each(["stops", "fails"] as const)(
+		"stops one its person was stopping as they left, whose gateway %s first",
+		async (how) => {
+			const { store, clock, gateway, org, api, tom, ann } = await setup();
+			const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+			let end = () => {};
+			const unheard = new Promise<never>((_resolve, reject) => {
+				end = () => reject(new KantelError("unavailable", "The host is away"));
+			});
+			unheard.catch(() => undefined);
+			const first = gateway({}, { stop: () => unheard });
+			closers.push(async () => end());
+			await first.ann.stopSandbox(theirs.id);
+			await tom.removeMember(org.id, "usr_ann");
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopping");
+			if (how === "fails") {
+				end();
+				await first.api.service.idle();
+			}
+			for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+			expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		},
+	);
+
+	it("never stops what runs since its person came back with a stop a held-up gateway began before", async () => {
+		const { store, clock, gateway, org, api, ann, join } = await setup();
+		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let asked = 0;
+		// Held up after it has claimed the stop, before it asks the host.
+		const slow = gateway(
+			{
+				commands: {
+					...store.commands,
+					list: async (where, anyOf) => {
+						await held;
+						return store.commands.list(where, anyOf);
+					},
+				},
+			},
+			{
+				stop: async () => {
+					asked++;
+					throw new Error("asked to stop what isn't this stop's");
+				},
+			},
+		);
+		await slow.tom.removeMember(org.id, "usr_ann");
+		// Its claim lapses: another gateway stops the sandbox, and its person comes back and starts it.
+		for (let sweep = 0; sweep < 3; sweep++) await sweepLater(clock, api);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("stopped");
+		await join();
+		await ann.startSandbox(theirs.id, { wait: true });
+		release();
+		await slow.api.service.idle();
+		expect(asked).toBe(0);
+		expect((await store.sandboxes.get(theirs.id))?.state).toBe("running");
+	});
+
 	it("stops one that was still starting as its person left, once it runs", async () => {
 		const { store, clock, org, api, tom, ann } = await setup();
 		const theirs = await ann.createSandbox({ account: org.id, visibility: "private", wait: true });

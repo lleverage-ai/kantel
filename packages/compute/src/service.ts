@@ -8726,8 +8726,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 		}
 		const work = track([sandbox.id], async () => {
-			// Whether its host has been asked: until then its machine is as it was, whatever fails here.
-			let asked = false;
+			// How far it is: `before` its host is asked, while it is `asked`, and once it has `taken` the machine down.
+			let at: "before" | "asked" | "taken" = "before";
+			// Whether this is still the stop that is being made: not one whose claim lapsed and was taken over (`stopFor`),
+			// its sandbox perhaps started again since.
+			const ours = (current: StoredSandbox) =>
+				current.state === "stopping" && (current.lifecycle ?? 0) === (began.moved.lifecycle ?? 0);
 			try {
 				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
 				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
@@ -8739,8 +8743,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				} else await killCommandsOf(sandbox.id);
 				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
-				asked = true;
+				if (handBack) {
+					// Asked last thing: a gateway held up past its claim mustn't stop what runs there now.
+					const current = await store.sandboxes.get(sandbox.id);
+					if (current === undefined || !ours(current)) return;
+				}
+				at = "asked";
 				const taken = await backend.stop(sandbox.id, { keepMemory, waitForHost: !handBack });
+				at = "taken";
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
 				const kept = keepMemory && taken.memory !== false;
@@ -8748,7 +8758,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (keepMemory && !kept) {
 					await killCommandsOf(sandbox.id, { note: PAUSE_STOPPED_COLD, reconcile: false }).catch(() => undefined);
 				}
-				const at = now();
+				const stoppedAt = now();
 				const snapshot: StoredSnapshot = {
 					id: randomId("snap"),
 					accountId: sandbox.accountId,
@@ -8760,8 +8770,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					memory: kept,
 					...recordedMachine(was),
 					sizeBytes: taken.sizeBytes,
-					createdAt: at,
-					expiresAt: at + AUTOMATIC_SNAPSHOT_TTL_MS,
+					createdAt: stoppedAt,
+					expiresAt: stoppedAt + AUTOMATIC_SNAPSHOT_TTL_MS,
 					ref: taken.ref,
 					...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
 					...(taken.base === undefined ? {} : { base: taken.base }),
@@ -8795,20 +8805,34 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					},
 				});
 			} catch (error) {
-				if (handBack && (!asked || (error instanceof KantelError && error.code === "unavailable"))) {
-					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out (its host away, its connection lost or replaced on the way, a replica's view of
-					// it stale, no answer in time), so the machine may still be running there: it is running again as it was
-					// (its stop time and run unchanged), for a later sweep to stop. What the host refused outright (`conflict`,
-					// `not_found`, ...) is an error as before. It is decided by the failure, not by whether the host is connected
-					// by now, which a reconnection or a stale view could answer either way.
-					await transition(sandbox.id, "stopping", (current) => ({
-						...current,
-						state: "running",
-						runs: was.runs,
-						stopsAt: was.stopsAt,
-						// The same machine: its guest agent's health (and why) as the stop found it.
-						reason: current.health === "unresponsive" ? current.reason : undefined,
-					}));
+				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
+				// isn't.
+				const refused = error instanceof KantelError && error.code !== "unavailable";
+				// A stop that is owed is the sweep's to make again, whoever began this one: it may have come to be owed since.
+				const owed =
+					handBack ||
+					(was.state === "running" &&
+						(await store.sandboxes.get(sandbox.id).catch(() => undefined))?.stopFor !== undefined);
+				if (owed && (at === "before" || (at === "asked" && !refused))) {
+					// It failed before its host was asked (its commands couldn't be read, say), or the stop wasn't carried out
+					// (its host away, its connection lost or replaced on the way, a replica's view of it stale, no answer in
+					// time), so the machine may still be running there: it is running again as it was (its stop time and run
+					// unchanged), for a later sweep to stop. What the host refused outright (`conflict`, `not_found`, ...) is an
+					// error as before. It is decided by the failure, not by whether the host is connected by now, which a
+					// reconnection or a stale view could answer either way.
+					await transition(
+						sandbox.id,
+						"stopping",
+						(current) => ({
+							...current,
+							state: "running",
+							runs: was.runs,
+							stopsAt: was.stopsAt,
+							// The same machine: its guest agent's health (and why) as the stop found it.
+							reason: current.health === "unresponsive" ? current.reason : undefined,
+						}),
+						ours,
+					);
 					return;
 				}
 				await fail(sandbox.id, error, "stopping");
@@ -9538,7 +9562,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/**
 	 * Stops a person's private sandboxes in an organisation they have left: they stay there, stopped. Each stop is written
 	 * down as owed before it begins, so the sweep carries it out should this gateway stop, or its host be away: on the
-	 * sandbox (`stopFor`), or, for one moving (whose stop and boot are its move's), on its move (`stopAfter`), which
+	 * sandbox (`stopFor`), running or being stopped by someone else, or, for one moving (whose stop and boot are its move's), on its move (`stopAfter`), which
 	 * becomes its `stopFor` as it runs again.
 	 */
 	async function stopPrivateSandboxesOf(
@@ -9555,7 +9579,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			for (let attempt = 0; sandbox !== undefined; attempt++) {
 				const seen: StoredSandbox = sandbox;
 				if (seen.visibility !== "private") break;
-				if (seen.moving === undefined && seen.state !== "running") {
+				if (seen.moving === undefined && seen.state !== "running" && seen.state !== "stopping") {
 					// On its way to running: looked at again once it has got there, or failed to.
 					if (seen.state === "starting") unsettled = true;
 					break;
@@ -9576,7 +9600,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							? undefined
 							: { ...latest, moving: { ...latest.moving, stopAfter: left } };
 					}
-					return latest.stopFor === undefined ? { ...latest, stopFor: left } : undefined;
+					if (latest.stopFor !== undefined) return undefined;
+					// One being stopped already, by a call whose gateway may go before it is: owed too, from now, so the sweep
+					// takes it up once its lease has gone, as it does any stop taken on and not finished.
+					return latest.state === "stopping"
+						? { ...latest, stopFor: left, stopClaimedAt: latest.stopClaimedAt ?? now() }
+						: { ...latest, stopFor: left };
 				});
 				if (changed) {
 					if (attempt >= 4) {
@@ -9586,7 +9615,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					sandbox = await store.sandboxes.get(seen.id);
 					continue;
 				}
-				if (due !== undefined && due.moving === undefined) {
+				if (due !== undefined && due.moving === undefined && due.state === "running") {
 					// Now rather than at the next sweep, which has it from here if this can't be made or doesn't finish.
 					const owed = (current: StoredSandbox) =>
 						current.stopFor === left && (current.lifecycle ?? 0) === (due.lifecycle ?? 0);
