@@ -288,6 +288,26 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			const { items } = await open();
 			await expect(items.list({ "group') OR ('1": "x" } as unknown as Partial<Item>)).rejects.toThrow(/no field/);
 		});
+
+		it("chunks large IN lists below Cloudflare's 100-parameter cap and keeps oldest-first order", async () => {
+			const { items } = await open();
+			// Seed 250 items whose group order is interleaved with insertion order, so merging chunks must sort by seq.
+			const wanted: string[] = [];
+			for (let index = 0; index < 250; index++) {
+				const group = `g_${(index * 37) % 250}`;
+				await items.put(item(`i_${index}`, group, index % 2 === 0, index));
+				if (index < 210) wanted.push(group);
+			}
+			// Include duplicate values to verify deduplication too.
+			const queryValues = [...wanted, wanted[0] as string, "g_missing"];
+			const listed = await items.list(undefined, { group: queryValues });
+			expect(listed.map((record) => record.id)).toEqual(Array.from({ length: 210 }, (_, index) => `i_${index}`));
+			// Also with an equality filter alongside the large IN list.
+			const filtered = await items.list({ done: true }, { group: queryValues });
+			expect(filtered.map((record) => record.id)).toEqual(
+				Array.from({ length: 210 }, (_, index) => `i_${index}`).filter((_, index) => index % 2 === 0),
+			);
+		});
 	}
 }
 
@@ -307,6 +327,7 @@ for (const kind of testDatabaseKinds()) {
 				dialect: database.driver.dialect,
 				batch: (statements) => database.driver.batch(statements),
 				async query(text, params) {
+					if ((params?.length ?? 0) > 100) throw new Error(`too many SQL variables (${params?.length ?? 0} > 100)`);
 					const rows = await database.driver.query(text, params);
 					const then = pending;
 					if (then !== undefined && text.startsWith("SELECT data, version ")) {
@@ -325,6 +346,89 @@ for (const kind of testDatabaseKinds()) {
 				},
 			};
 		}, true);
+
+		it("propagates database errors instead of silently falling back to a full-kind scan", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			let queries = 0;
+			const failing: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query() {
+					queries++;
+					throw Object.assign(new Error("query timeout"), { code: "57014" });
+				},
+				async batch() {
+					queries++;
+					throw Object.assign(new Error("connection dropped"), { code: "08006" });
+				},
+			};
+			const store = createSqlComputeStore(failing);
+			const calls: readonly [string, () => Promise<unknown>][] = [
+				["list", () => store.sandboxes.list({ accountId: "acc_a" })],
+				["list (anyOf)", () => store.snapshots.list(undefined, { ref: ["r1", "r2"] })],
+				[
+					"list (chunked anyOf)",
+					() => store.snapshots.list(undefined, { ref: Array.from({ length: 120 }, (_, i) => `r_${i}`) }),
+				],
+				["listNewest", () => store.events.listNewest?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve()],
+				["listSandboxesForSweep", () => store.listSandboxesForSweep?.() ?? Promise.resolve()],
+				["snapshotUses", () => store.snapshotUses?.("acc_a") ?? Promise.resolve()],
+				["sandboxRuns", () => store.sandboxRuns?.("acc_a", 0, { limit: 10 }) ?? Promise.resolve()],
+				["pruneUsageClaims", () => store.pruneUsageClaims?.(100, 10) ?? Promise.resolve()],
+				["listRecentGithubRunnerJobs", () => store.listRecentGithubRunnerJobs?.("ghr_1", 10) ?? Promise.resolve()],
+				["pruneGithubRunnerJobs", () => store.pruneGithubRunnerJobs?.("ghr_1", 100, 10) ?? Promise.resolve()],
+				["listCommandsPage", () => store.listCommandsPage?.("sbx_1", { offset: 0, limit: 10 }) ?? Promise.resolve()],
+				[
+					"listSnapshotsPage",
+					() => store.listSnapshotsPage?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve(),
+				],
+				[
+					"listDeliveriesPage",
+					() => store.listDeliveriesPage?.("whk_1", 0, { offset: 0, limit: 10 }) ?? Promise.resolve(),
+				],
+				["listDueDeliveries", () => store.listDueDeliveries?.(100, 10) ?? Promise.resolve()],
+				["pruneFinishedDeliveries", () => store.pruneFinishedDeliveries?.(100, 10) ?? Promise.resolve()],
+				["deleteCommandsForSandbox", () => store.deleteCommandsForSandbox?.("sbx_1", 10) ?? Promise.resolve()],
+				["deleteDeliveriesForWebhook", () => store.deleteDeliveriesForWebhook?.("whk_1", 10) ?? Promise.resolve()],
+				["deleteAccountHistory", () => store.deleteAccountHistory?.("events", "acc_a", 10) ?? Promise.resolve()],
+				["pruneExpiredFileUrls", () => store.pruneExpiredFileUrls?.(100, 10) ?? Promise.resolve()],
+				["pruneExpiredDeviceLogins", () => store.pruneExpiredDeviceLogins?.(100, 10) ?? Promise.resolve()],
+				["countPendingDeviceLogins", () => store.countPendingDeviceLogins?.(100) ?? Promise.resolve()],
+				[
+					"egressWrites.append",
+					() =>
+						store.egressWrites?.append(
+							"sbx_1",
+							[
+								{
+									id: "e1",
+									sandboxId: "sbx_1",
+									accountId: "acc_a",
+									at: 1,
+									method: "CONNECT",
+									host: "example.test",
+									port: 443,
+									decision: "allowed",
+									swapped: [],
+									inspected: false,
+									bytesUp: 0,
+									bytesDown: 0,
+								},
+							],
+							10,
+						) ?? Promise.resolve(),
+				],
+				["egressWrites.deleteForSandbox", () => store.egressWrites?.deleteForSandbox("sbx_1") ?? Promise.resolve()],
+				["egressWrites.pruneDeleted", () => store.egressWrites?.pruneDeleted(0, 100, 10) ?? Promise.resolve()],
+			];
+			for (const [label, call] of calls) {
+				queries = 0;
+				await expect(call(), label).rejects.toThrow(/query timeout|connection dropped/);
+				// Must fail immediately after the single failed query, never issuing a second fallback scan.
+				expect(queries, label).toBe(1);
+			}
+		});
 	});
 }
 

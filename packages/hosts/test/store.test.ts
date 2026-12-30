@@ -409,6 +409,32 @@ for (const kind of testDatabaseKinds()) {
 			return createSqlHostStore(database.driver);
 		});
 
+		it("chunks placementsOnHosts below Cloudflare's 100-parameter cap", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateHosts(database.driver);
+			const capped: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query(text, params = []) {
+					if (params.length > 100) throw new Error(`too many SQL variables (${params.length} > 100)`);
+					return database.driver.query(text, params);
+				},
+				batch: (statements) => database.driver.batch(statements),
+			};
+			const store = createSqlHostStore(capped);
+			const hostIds = Array.from({ length: 210 }, (_, index) => `host_${index}`);
+			await store.putPlacement(placement("s1", "host_0", 2));
+			await store.putPlacement(placement("s0", "host_0", 1));
+			await store.putPlacement(placement("s2", "host_150", 5));
+			await store.putPlacement(placement("s3", "host_209", 9));
+			const grouped = await store.placementsOnHosts([...hostIds, "host_0"]);
+			expect([...grouped].map(([id, list]) => [id, list.map((entry) => entry.sandboxId)])).toEqual([
+				["host_0", ["s0", "s1"]],
+				["host_150", ["s2"]],
+				["host_209", ["s3"]],
+			]);
+		});
+
 		it("answers a fence another caller landed between its read and its write as fenced, though its host was seen after", async () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());

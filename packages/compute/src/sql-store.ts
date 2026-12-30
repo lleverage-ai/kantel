@@ -72,6 +72,31 @@ function isUniqueViolation(error: unknown): boolean {
 	);
 }
 
+/**
+ * Whether `error` is Postgres refusing to cast a record's JSON text to `jsonb`: an escaped NUL (`22P05`,
+ * `untranslatable_character`) or a lone surrogate / invalid JSON text (`22P02`, `invalid_text_representation` for
+ * `json`/`jsonb`). Any other failure — timeouts, dropped connections, parameter limits, syntax errors — must fail as
+ * it is instead of falling back to a full-kind scan.
+ */
+function isPostgresJsonCastError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null) return false;
+	const { code, message, cause } = error as { code?: unknown; message?: unknown; cause?: unknown };
+	if (code === "22P05") return true;
+	if (code === "22P02" && typeof message === "string" && /type jsonb?\b/i.test(message)) return true;
+	return cause !== undefined && cause !== error && isPostgresJsonCastError(cause);
+}
+
+/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
+const SQL_IN_CHUNK = 80;
+
+/** Splits `items` into slices of at most `size` elements so generated `IN (...)` lists stay under the parameter cap. */
+function chunksOf<T>(items: readonly T[], size = SQL_IN_CHUNK): T[][] {
+	const step = Math.max(1, size);
+	const out: T[][] = [];
+	for (let from = 0; from < items.length; from += step) out.push(items.slice(from, from + step));
+	return out;
+}
+
 /** Writes an `update` retries after losing to another writer, before it gives up. */
 const UPDATE_ATTEMPTS = 50;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
@@ -374,29 +399,90 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 		async list(where, anyOf) {
 			// String fields narrow the rows in SQL; the rest (booleans, numbers) only in the check below, which every row
 			// passes through so the answer is the memory store's.
-			const clauses: string[] = [];
-			const params: SqlValue[] = [];
+			const whereClauses: string[] = [];
+			const whereParams: SqlValue[] = [];
 			for (const [name, value] of Object.entries(where ?? {})) {
 				if (value === undefined) continue;
 				const column = field(name);
 				if (typeof value !== "string") continue;
-				clauses.push(`${column} = ?`);
-				params.push(value);
+				whereClauses.push(`${column} = ?`);
+				whereParams.push(value);
 			}
+			const anyOfFields: { readonly column: string; readonly values: readonly string[] }[] = [];
 			for (const [name, values] of Object.entries(anyOf ?? {}) as [string, readonly unknown[] | undefined][]) {
 				if (values === undefined) continue;
 				if (values.length === 0) return [];
 				const column = field(name);
 				if (!values.every((value): value is string => typeof value === "string")) continue;
-				clauses.push(`${column} IN (${values.map(() => "?").join(", ")})`);
-				params.push(...values);
+				anyOfFields.push({ column, values: [...new Set(values)] });
 			}
-			// Postgres's `jsonb` refuses some JSON that JavaScript writes (a `\u0000` escape, as a command's binary output may
-			// hold, or a lone surrogate), and one such row fails the whole query: then the kind is read whole and checked
-			// below alone.
-			const rows =
-				clauses.length === 0 ? await select([], []) : await select(clauses, params).catch(() => select([], []));
-			return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			if (whereClauses.length === 0 && anyOfFields.length === 0) {
+				const rows = await select([], []);
+				return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			}
+			const totalAnyOf = anyOfFields.reduce((sum, entry) => sum + entry.values.length, 0);
+			try {
+				if (whereParams.length + totalAnyOf <= SQL_IN_CHUNK) {
+					const clauses = [
+						...whereClauses,
+						...anyOfFields.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`),
+					];
+					const params: SqlValue[] = [...whereParams, ...anyOfFields.flatMap(({ values }) => values)];
+					const rows = await select(clauses, params);
+					return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+				}
+				// Chunk oversized `IN (...)` lists so every statement stays within `SQL_IN_CHUNK` bound parameters,
+				// merging deduplicated rows back into oldest-first `seq` order.
+				const budget = Math.max(1, SQL_IN_CHUNK - whereParams.length);
+				const batches: (readonly { readonly column: string; readonly values: readonly string[] }[])[] = [];
+				const split = (fields: readonly { readonly column: string; readonly values: readonly string[] }[]): void => {
+					const count = fields.reduce((sum, entry) => sum + entry.values.length, 0);
+					if (count <= budget) {
+						batches.push(fields);
+						return;
+					}
+					let widest = 0;
+					for (let index = 1; index < fields.length; index++) {
+						if ((fields[index]?.values.length ?? 0) > (fields[widest]?.values.length ?? 0)) widest = index;
+					}
+					const target = fields[widest];
+					if (target === undefined || target.values.length <= 1) {
+						batches.push(fields.slice(0, budget));
+						return;
+					}
+					const otherCount = count - target.values.length;
+					const chunkSize = otherCount < budget ? budget - otherCount : Math.ceil(target.values.length / 2);
+					for (const slice of chunksOf(target.values, chunkSize)) {
+						split(fields.map((entry, index) => (index === widest ? { column: entry.column, values: slice } : entry)));
+					}
+				};
+				split(anyOfFields);
+				const seen = new Map<string, { readonly seq: number; readonly record: T }>();
+				for (const batch of batches) {
+					const clauses = [
+						...whereClauses,
+						...batch.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`),
+					];
+					const params: SqlValue[] = [...whereParams, ...batch.flatMap(({ values }) => values)];
+					const rows = await driver.query(
+						`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")}`,
+						params,
+					);
+					for (const row of rows) {
+						const record = parse<T>(row);
+						if (!matches(record, where, anyOf)) continue;
+						if (!seen.has(record.id)) seen.set(record.id, { seq: sqlNumber(row.seq), record });
+					}
+				}
+				return [...seen.values()].sort((a, b) => a.seq - b.seq).map((entry) => entry.record);
+			} catch (error) {
+				// Postgres's `jsonb` refuses some JSON that JavaScript writes (a `\u0000` escape, as a command's binary output
+				// may hold, or a lone surrogate), and one such row fails the whole query: then the kind is read whole and
+				// checked below alone. Every other error propagates as it is.
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
+				const rows = await select([], []);
+				return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			}
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
@@ -418,12 +504,17 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 					`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...whereClauses].join(" AND ")} ORDER BY seq DESC LIMIT ?`,
 					[...whereParams, limit],
 				);
-			const rows =
-				clauses.length === 0
-					? await run([], [])
-					: await run(clauses, params).catch(() =>
-							options.beforeSeq === undefined ? run([], []) : run(["seq < ?"], [options.beforeSeq]),
-						);
+			let rows: readonly Record<string, unknown>[];
+			if (clauses.length === 0) {
+				rows = await run([], []);
+			} else {
+				try {
+					rows = await run(clauses, params);
+				} catch (error) {
+					if (!postgres || !isPostgresJsonCastError(error)) throw error;
+					rows = await (options.beforeSeq === undefined ? run([], []) : run(["seq < ?"], [options.beforeSeq]));
+				}
+			}
 			const items = rows.map((row) => parse<T>(row)).filter((record) => matches(record, where));
 			const last = rows.at(-1);
 			return {
@@ -943,9 +1034,6 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 	};
 }
 
-/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
-const SQL_IN_CHUNK = 80;
-
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(
 	driver: SqlDriver,
@@ -1001,7 +1089,7 @@ function sqlEgressWrites(
 			try {
 				await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				// Postgres jsonb fails if a row carries an escaped NUL: write the batch without the SQL trim and trim in JS.
 				await driver.batch(inserts);
 				const listed = await egress.list({ sandboxId });
@@ -1018,7 +1106,7 @@ function sqlEgressWrites(
 			try {
 				await driver.query(deleteForSandboxSql, [sandboxId]);
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				for (const entry of await egress.list({ sandboxId })) await egress.delete(entry.id);
 			}
 		},
@@ -1033,7 +1121,7 @@ function sqlEgressWrites(
 					if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
 				}
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				rows = await driver.query(
 					"SELECT seq, id, data FROM compute_api_records WHERE kind = 'egress' AND seq > ? ORDER BY seq ASC LIMIT ?",
 					[afterSeq, batch],
@@ -1053,15 +1141,10 @@ function sqlEgressWrites(
 				}
 			}
 			if (expiredIds.length > 0) {
-				const deletes: { sql: string; params: SqlValue[] }[] = [];
-				for (let from = 0; from < expiredIds.length; from += SQL_IN_CHUNK) {
-					const chunk = expiredIds.slice(from, from + SQL_IN_CHUNK);
-					const placeholders = chunk.map(() => "?").join(", ");
-					deletes.push({
-						sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${placeholders})`,
-						params: chunk,
-					});
-				}
+				const deletes = chunksOf(expiredIds).map((chunk) => ({
+					sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${chunk.map(() => "?").join(", ")})`,
+					params: chunk,
+				}));
 				await driver.batch(deletes);
 			}
 			const last = rows.at(-1);
@@ -1481,7 +1564,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					};
 				});
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
 				return (await sandboxes.list(undefined, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
 			}
@@ -1495,7 +1578,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					if (typeof row.upg === "string") uses.set(row.upg, (uses.get(row.upg) ?? 0) + 1);
 				}
 				return uses;
-			} catch {
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
 				for (const sandbox of await sandboxes.list({ accountId })) {
 					const from = sandbox.source?.snapshotId;
@@ -1522,7 +1606,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				};
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS, all in one page.
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return { items: await sandboxes.list({ accountId }) };
 			}
 		},
@@ -1531,11 +1615,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			try {
 				const rows = await driver.query(pruneUsageClaimsSql, [before, batch]);
 				return rows.length;
-			} catch {
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await usageClaims.list()).filter((claim) => claim.keepUntil < before).slice(0, batch);
 				let removed = 0;
 				for (const claim of expired) {
-					if (await usageClaims.delete(claim.id).catch(() => false)) removed++;
+					if (await usageClaims.delete(claim.id)) removed++;
 				}
 				return removed;
 			}
@@ -1559,7 +1644,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(listRecentGithubRunnerJobsSql, [integrationId, batch]);
 				return rows.map((row) => parse<StoredGithubRunnerJob>(row));
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await githubRunnerJobs.list({ integrationId }))
 					.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
 					.slice(0, batch);
@@ -1570,13 +1655,14 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			try {
 				const rows = await driver.query(pruneGithubRunnerJobsSql, [integrationId, before, batch]);
 				return rows.length;
-			} catch {
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await githubRunnerJobs.list({ integrationId }, { state: ["completed", "ignored"] }))
 					.filter((job) => job.updatedAt < before)
 					.slice(0, batch);
 				let removed = 0;
 				for (const job of expired) {
-					if (await githubRunnerJobs.delete(job.id).catch(() => false)) removed++;
+					if (await githubRunnerJobs.delete(job.id)) removed++;
 				}
 				return removed;
 			}
@@ -1600,8 +1686,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const pageIds = idRows.slice(0, take).map((row) => String(row.id));
 				if (pageIds.length === 0) return { items: [], hasMore: false };
 				const byId = new Map<string, StoredCommand>();
-				for (let from = 0; from < pageIds.length; from += SQL_IN_CHUNK) {
-					const chunk = pageIds.slice(from, from + SQL_IN_CHUNK);
+				for (const chunk of chunksOf(pageIds)) {
 					const placeholders = chunk.map(() => "?").join(", ");
 					const rows = await driver.query(
 						`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
@@ -1616,7 +1701,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				return { items, hasMore };
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL (binary output); fall back to scanning in JS.
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const sorted = [...(await commands.list({ sandboxId }))].sort((a, b) => b.startedAt - a.startedAt);
 				return {
 					items: sorted.slice(skip, skip + take),
@@ -1668,7 +1753,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 						: {}),
 				};
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const rows = await driver.query(
 					"SELECT seq, data FROM compute_api_records WHERE kind = 'snapshots' ORDER BY seq ASC",
 					[],
@@ -1698,7 +1783,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					hasMore: rows.length > take,
 				};
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const sorted = (await deliveries.list({ webhookId }))
 					.filter((delivery) => delivery.createdAt >= since)
 					.sort((a, b) => b.createdAt - a.createdAt);
@@ -1729,7 +1814,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				return rows.map((row) => parse<StoredDelivery>(row));
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning pending deliveries in JS.
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await deliveries.list({ state: "pending" }))
 					.filter((delivery) => (delivery.nextAttemptAt ?? 0) <= at)
 					.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0))
@@ -1742,13 +1827,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await deliveries.list(undefined, { state: ["delivered", "failed"] }))
 					.filter((delivery) => delivery.createdAt < before)
 					.slice(0, batch);
 				let removed = 0;
 				for (const delivery of expired) {
-					if (await deliveries.delete(delivery.id).catch(() => false)) removed++;
+					if (await deliveries.delete(delivery.id)) removed++;
 				}
 				return removed;
 			}
@@ -1883,7 +1968,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const slice = (await commands.list({ sandboxId })).slice(0, batch);
 				let removed = 0;
 				for (const command of slice) {
@@ -1898,7 +1983,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const slice = (await deliveries.list({ webhookId })).slice(0, batch);
 				let removed = 0;
 				for (const delivery of slice) {
@@ -1913,7 +1998,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const collection =
 					kind === "deliveries"
 						? deliveries
@@ -1936,11 +2021,11 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await fileUrls.list()).filter((grant) => grant.expiresAt <= before).slice(0, batch);
 				let removed = 0;
 				for (const grant of expired) {
-					if (await fileUrls.delete(grant.id).catch(() => false)) removed++;
+					if (await fileUrls.delete(grant.id)) removed++;
 				}
 				return removed;
 			}
@@ -1951,11 +2036,11 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(pruneExpiredDeviceLoginsSql, [before, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await deviceLogins.list()).filter((login) => login.expiresAt <= before).slice(0, batch);
 				let removed = 0;
 				for (const login of expired) {
-					if (await deviceLogins.delete(login.id).catch(() => false)) removed++;
+					if (await deviceLogins.delete(login.id)) removed++;
 				}
 				return removed;
 			}
@@ -1965,7 +2050,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
 				return row === undefined ? 0 : sqlNumber(row.count);
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await deviceLogins.list({ state: "pending" })).filter((login) => login.expiresAt > at).length;
 			}
 		},

@@ -506,6 +506,9 @@ const REVOKED_PATTERN = '%"revoked":true%';
 /** A draining host's row, as `JSON.stringify` writes it: as `REVOKED_PATTERN`, nothing else in a record can match. */
 const DRAINING_PATTERN = '%"draining":true%';
 
+/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
+const SQL_IN_CHUNK = 80;
+
 /** How many times `updateHost` reads again after losing a write to another, before it gives up. */
 const UPDATE_ATTEMPTS = 8;
 
@@ -798,12 +801,18 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			return rows.map((row) => parse<PlacementRecord>(row));
 		},
 		async placementsOnHosts(hostIds) {
-			if (hostIds.length === 0) return new Map();
-			const rows = await driver.query(
-				`SELECT data FROM compute_placements WHERE host_id IN (${hostIds.map(() => "?").join(", ")}) ORDER BY created_at, sandbox_id`,
-				[...hostIds],
-			);
-			return byHost(rows.map((row) => parse<PlacementRecord>(row)));
+			const unique = [...new Set(hostIds)];
+			if (unique.length === 0) return new Map();
+			const all: PlacementRecord[] = [];
+			for (let from = 0; from < unique.length; from += SQL_IN_CHUNK) {
+				const chunk = unique.slice(from, from + SQL_IN_CHUNK);
+				const rows = await driver.query(
+					`SELECT data FROM compute_placements WHERE host_id IN (${chunk.map(() => "?").join(", ")}) ORDER BY created_at, sandbox_id`,
+					chunk,
+				);
+				for (const row of rows) all.push(parse<PlacementRecord>(row));
+			}
+			return byHost(all);
 		},
 		async removePlacement(sandboxId) {
 			await driver.query("DELETE FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);

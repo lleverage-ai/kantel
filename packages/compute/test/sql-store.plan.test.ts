@@ -394,6 +394,41 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(await plan()).toEqual(["SEARCH compute_api_records USING INDEX compute_api_records_order (kind=?)"]);
 	});
 
+	it("chunks a 500-ref snapshot lookup below 100 bound params and seeks snapshots_by_ref on every chunk", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const selects: { sql: string; params: readonly SqlValue[] }[] = [];
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (params.length > 100) throw new Error(`too many SQL variables (${params.length})`);
+				if (sql.startsWith("SELECT ") && sql.includes("kind = 'snapshots'")) selects.push({ sql, params });
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		};
+		const snapshots = sqlCollection<Row>(driver, "snapshots");
+		const refs: string[] = [];
+		for (let i = 0; i < 500; i++) {
+			const ref = `host_0/ref_${i}`;
+			refs.push(ref);
+			if (i % 50 === 0) await snapshots.put({ id: `snap_${i}`, ref, state: "ready" });
+		}
+		selects.splice(0);
+		const found = await snapshots.list(undefined, { ref: refs });
+		expect(found.map((row) => row.id)).toEqual(Array.from({ length: 10 }, (_, k) => `snap_${k * 50}`));
+		expect(selects.length).toBeGreaterThan(1);
+		for (const query of selects) {
+			expect(query.params.length).toBeLessThanOrEqual(80);
+			const steps = (await database.driver.query(`EXPLAIN QUERY PLAN ${query.sql}`, query.params)).map((row) =>
+				String(row.detail),
+			);
+			expect(walksKind(steps), steps.join("; ")).toBe(false);
+			expect(steps[0]).toContain("USING INDEX compute_api_records_snapshots_by_ref");
+		}
+	});
+
 	it("counts snapshot uses from a covering partial index without reading template-backed sandboxes", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
