@@ -44,6 +44,7 @@ import {
 	type EgressGrantInput,
 	type ExposedPort,
 	type FileEntry,
+	type GithubRunnerJob,
 	type GithubRunners,
 	type Host,
 	type HostEvacuation,
@@ -2581,18 +2582,27 @@ function postForm({ url, manifest }: { readonly url: string; readonly manifest: 
 	form.submit();
 }
 
+function runnerJobOf({ pool, ...job }: GithubRunnerJob) {
+	return {
+		...job,
+		...(pool === undefined ? {} : { kind: pool }),
+	};
+}
+
 function runnersSource({ api }: Context): RunnersSource {
 	return {
-		// The list has no queues, which each connection's own read does.
+		// One request for every connection with its queues and shown jobs; falls back to per-connection reads on older gateways.
 		list: async (accountId) => {
-			const { items } = await api.listGithubRunners({ account: accountId });
-			return Promise.all(items.map(async ({ id }) => connectionOf(await api.getGithubRunners(id))));
+			const { items } = await api.listGithubRunners({ account: accountId, status: true, jobs: true });
+			return Promise.all(
+				items.map(async (item) => {
+					const full = item.status === undefined ? await api.getGithubRunners(item.id) : item;
+					const connection = connectionOf(full);
+					return item.jobs === undefined ? connection : { ...connection, jobs: item.jobs.map(runnerJobOf) };
+				}),
+			);
 		},
-		jobs: async (id) =>
-			(await api.listGithubRunnerJobs(id)).items.map(({ pool, ...job }) => ({
-				...job,
-				...(pool === undefined ? {} : { kind: pool }),
-			})),
+		jobs: async (id) => (await api.listGithubRunnerJobs(id)).items.map(runnerJobOf),
 		check: (id) => api.checkGithubRunners(id),
 		makeApp: async ({ accountId, owner }) =>
 			postForm(await api.startGithubApp({ account: accountId, ...(owner === undefined ? {} : { owner }) })),

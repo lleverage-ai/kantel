@@ -1067,6 +1067,17 @@ export type StoredHost = Omit<computeSchema.Host, "diskUsage"> & {
 	 * (`DiskHolders.recordHoldings`).
 	 */
 	readonly poolSince?: number;
+	/**
+	 * When this host was first seen disconnected (`reportHostConnection`, `markLostHosts`): kept across restarts so a
+	 * Durable Object evicted between disconnects still counts the host lost at `disconnectedAt + hostLostAfterMs`, and
+	 * cleared once the host connects again. Absent while connected, or for a host not yet seen gone since a restart.
+	 */
+	readonly disconnectedAt?: number;
+	/**
+	 * When `markLostHosts` finished fencing this host for its current `disconnectedAt`: avoids re-waking for an empty or
+	 * already-fenced disconnected host. Cleared once the host connects again.
+	 */
+	readonly lostMarkedAt?: number;
 };
 
 export interface StoredJoinToken {

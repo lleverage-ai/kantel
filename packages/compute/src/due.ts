@@ -165,15 +165,68 @@ export interface Duty {
 	readonly againMs: number;
 }
 
-/** The longest a wake waits for a duty's turn; the duty itself goes on. */
+/** The longest a wake waits for a duty's turn (and for its deadline query); the work itself goes on. */
 export const TURN_MS = 10_000;
+
+/**
+ * How the control plane schedules its duties (`ComputeServiceOptions.duties`):
+ * - `manual`: nothing runs on a timer; callers invoke `sweep()` or `runDuties()` directly (the default, for tests).
+ * - `alarm`: an external alarm (`wakeAt`, such as a Durable Object's) wakes the deployment to call `runDuties()`.
+ * - `timer`: this process keeps one timer armed for the soonest due duty, calling `runDuties()` when it fires; with
+ *   `reconcileMs` (self-hosted, where another replica may leave work in the shared database), it also checks at least
+ *   every `reconcileMs`.
+ */
+export type DutySchedule =
+	| { readonly mode: "manual" }
+	| { readonly mode: "alarm"; readonly wakeAt: (at: number) => Promise<void> | void }
+	| { readonly mode: "timer"; readonly reconcileMs?: number };
 
 /** When to wake for what is due at `dueAt`: what is overdue is left `againMs`, never tried again at once for ever. */
 export const wakeFor = (dueAt: number, againMs: number, now: number): number => (dueAt > now ? dueAt : now + againMs);
 
 /**
+ * Runs `work` bounded by `turnMs`: settles with `{ timedOut: true }` if it hasn't settled in time, catching any late
+ * rejection so nothing leaks unhandled.
+ */
+function bounded<T>(
+	work: () => Promise<T>,
+	turnMs: number,
+	onLateError: (error: unknown) => void,
+): Promise<{ readonly timedOut: true } | { readonly timedOut: false; readonly value: T }> {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const over = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			resolve({ timedOut: true });
+		}, turnMs);
+		(over as { unref?: () => void }).unref?.();
+		Promise.resolve()
+			.then(work)
+			.then(
+				(value) => {
+					clearTimeout(over);
+					if (settled) return;
+					settled = true;
+					resolve({ timedOut: false, value });
+				},
+				(error: unknown) => {
+					clearTimeout(over);
+					if (settled) {
+						onLateError(error);
+						return;
+					}
+					settled = true;
+					reject(error);
+				},
+			);
+	});
+}
+
+/**
  * Gives every duty its turn, all at once, and answers when to wake next (undefined with nothing owed). None waits for
- * another, and one that fails or takes longer than `turnMs` holds up nothing but itself.
+ * another, and one whose work or deadline query fails or takes longer than `turnMs` holds up nothing but itself,
+ * falling back to `now() + againMs` so the alarm is never dropped.
  */
 export async function runDuties(
 	duties: readonly Duty[],
@@ -183,17 +236,18 @@ export async function runDuties(
 	const wakes = await Promise.all(
 		duties.map(async ({ name, run, dueAt, againMs }) => {
 			const failed = (error: unknown) => console.error(`kantel: ${name} failed`, error);
-			await new Promise<void>((resolve) => {
-				const over = setTimeout(resolve, turnMs);
-				run()
-					.catch(failed)
-					.finally(() => {
-						clearTimeout(over);
-						resolve();
-					});
-			});
 			try {
-				return wakeFor(await dueAt(), againMs, now());
+				await bounded(run, turnMs, failed);
+			} catch (error) {
+				failed(error);
+			}
+			try {
+				const answer = await bounded(dueAt, turnMs, failed);
+				if (answer.timedOut) {
+					console.error(`kantel: ${name} deadline check timed out after ${turnMs} ms`);
+					return now() + againMs;
+				}
+				return wakeFor(answer.value, againMs, now());
 			} catch (error) {
 				failed(error);
 				return now() + againMs;
@@ -202,4 +256,85 @@ export async function runDuties(
 	);
 	const next = Math.min(...wakes);
 	return next === NEVER ? undefined : next;
+}
+
+/**
+ * In-process timer driver for `DutySchedule` `{ mode: "timer" }`: keeps a single `setTimeout` armed for the soonest
+ * requested wake (or `reconcileMs`, when configured for multi-replica self-hosted), invokes `run()`, and re-arms from
+ * the next due time `run()` answers.
+ */
+export interface DutyTimer {
+	/** Arms the timer for `at`, unless one is already armed sooner. */
+	wakeAt(at: number): void;
+	/** Starts the optional periodic reconcile check, if configured. */
+	start(): void;
+	/** Stops any armed timer; no more runs start after this. */
+	stop(): void;
+}
+
+export function createDutyTimer(options: {
+	readonly run: () => Promise<number | undefined>;
+	readonly now: () => number;
+	readonly reconcileMs?: number;
+}): DutyTimer {
+	const { run, now, reconcileMs } = options;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let armedAt = NEVER;
+	let running = false;
+	let pendingAt = NEVER;
+	let stopped = false;
+
+	const arm = (at: number) => {
+		if (stopped || !Number.isFinite(at)) return;
+		if (running) {
+			if (at < pendingAt) pendingAt = at;
+			return;
+		}
+		if (at >= armedAt) return;
+		if (timer !== undefined) clearTimeout(timer);
+		armedAt = at;
+		timer = setTimeout(
+			() => {
+				timer = undefined;
+				armedAt = NEVER;
+				void tick();
+			},
+			Math.max(0, at - now()),
+		);
+		(timer as { unref?: () => void }).unref?.();
+	};
+
+	const tick = async () => {
+		if (stopped || running) return;
+		running = true;
+		pendingAt = NEVER;
+		let next: number | undefined;
+		try {
+			next = await run();
+		} catch (error) {
+			console.error("kantel: duty run failed", error);
+			next = now() + (reconcileMs ?? 60_000);
+		} finally {
+			running = false;
+		}
+		if (stopped) return;
+		const floor = reconcileMs === undefined ? NEVER : now() + reconcileMs;
+		const soonestWake = Math.min(next ?? NEVER, pendingAt, floor);
+		if (soonestWake !== NEVER) arm(soonestWake);
+	};
+
+	return {
+		wakeAt: arm,
+		start() {
+			if (stopped || reconcileMs === undefined) return;
+			arm(now() + reconcileMs);
+		},
+		stop() {
+			stopped = true;
+			if (timer !== undefined) clearTimeout(timer);
+			timer = undefined;
+			armedAt = NEVER;
+			pendingAt = NEVER;
+		},
+	};
 }

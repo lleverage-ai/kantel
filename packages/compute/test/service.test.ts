@@ -88,7 +88,7 @@ function setup(
 		| "deletePerson"
 		| "deploymentAdmin"
 		| "accountHosts"
-		| "wakeAt"
+		| "duties"
 		| "now"
 		| "fetch"
 		| "githubRunners"
@@ -2205,7 +2205,10 @@ describe("sandboxes", () => {
 			},
 		};
 		const wakes: number[] = [];
-		const { api, tom } = setup(backend, { now: () => clock, wakeAt: (at) => void wakes.push(at) });
+		const { api, tom } = setup(backend, {
+			now: () => clock,
+			duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) },
+		});
 		const box = await tom.createSandbox({ autoStopMinutes: 1, wait: true });
 		// Its stop time ahead is armed as it is.
 		expect(wakes).toContain(clock + 60_000);
@@ -2247,7 +2250,10 @@ describe("sandboxes", () => {
 			create: () => gone.promise,
 			settleCreate: async () => ({ state: "pending" }),
 		};
-		const { api, tom } = setup(backend, { now: () => clock, wakeAt: (at) => void wakes.push(at) });
+		const { api, tom } = setup(backend, {
+			now: () => clock,
+			duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) },
+		});
 		void tom.createSandbox({ autoStopMinutes: null, wait: true }).catch(() => undefined);
 		await expect.poll(() => wakes).toContain(clock + 60_000);
 		expect(await api.service.runDuties()).toBe(clock + 60_000);
@@ -2270,7 +2276,7 @@ describe("sandboxes", () => {
 			{
 				now: () => clock,
 				store,
-				wakeAt: (at) => void wakes.push(at),
+				duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) },
 			},
 		);
 		const box = await gone.tom.createSandbox({
@@ -2369,6 +2375,49 @@ describe("sandboxes", () => {
 		expect(passes).toBe(1);
 		// Its next pass is a wake of its own.
 		expect(next).toBeGreaterThan(Date.now());
+	});
+
+	it("keeps sweep separate from other duties: sweep does not drain webhooks or carry on deletions", async () => {
+		const clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const delivered: string[] = [];
+		const { api, tom, ann } = setup(undefined, {
+			now: () => clock,
+			store,
+			fetch: async (_url, init) => {
+				delivered.push(String(init?.body ?? ""));
+				return new Response(null, { status: 204 });
+			},
+		});
+		await tom.createWebhook({ name: "hook", url: "https://hooks.example.test/x", events: ["sandbox.running"] });
+		// A pending webhook delivery and an overdue deletion sitting in the store.
+		const [webhook] = await store.webhooks.list();
+		if (webhook === undefined) throw new Error("expected webhook");
+		await store.deliveries.put({
+			id: "del_pending",
+			accountId: webhook.accountId,
+			webhookId: webhook.id,
+			eventId: "evt_1",
+			eventType: "sandbox.running",
+			body: JSON.stringify({ id: "evt_1", type: "sandbox.running" }),
+			history: [],
+			state: "pending",
+			attempts: 1,
+			nextAttemptAt: clock - 1_000,
+			createdAt: clock - 10_000,
+		});
+		await ann.deleteCaller();
+		await store.deletions.update("usr_ann", ({ lease: _lease, ...current }) => ({ ...current, dueAt: clock - 1_000 }));
+
+		await api.service.sweep();
+		await api.service.idle();
+		expect(delivered).toEqual([]);
+		expect((await store.deletions.get("usr_ann"))?.stage).toBe("running");
+
+		await api.service.runDuties();
+		await api.service.idle();
+		expect(delivered).toHaveLength(1);
+		expect((await store.deletions.get("usr_ann"))?.stage).toBe("done");
 	});
 
 	it("does not let a long-running upgrade settlement stall later sweep ticks from stopping other sandboxes", async () => {
@@ -3278,14 +3327,14 @@ describe("device sign-in", () => {
 	});
 });
 
-/** Carries every account deletion on to its end, as the sweep does once each pass is due. */
+/** Carries every account deletion on to its end, as duties do once each pass is due. */
 async function finishDeletions(api: ComputeApi, store: ComputeStore): Promise<void> {
 	const running = () => store.deletions.list({ stage: "running" });
 	for (let round = 0; round < 5 && (await running()).length > 0; round++) {
 		for (const deletion of await running()) {
 			await store.deletions.update(deletion.id, (current) => ({ ...current, dueAt: 0 }));
 		}
-		await api.service.sweep();
+		await api.service.runDuties();
 		await vi.waitFor(async () => {
 			for (const deletion of await running()) expect(deletion.lease).toBeUndefined();
 		});
@@ -3635,7 +3684,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 	it("keeps its last pass for when it is due, and asks the deployment to wake for it", async () => {
 		const store = await make();
 		const wakes: number[] = [];
-		const { api, ann } = setup(undefined, { store, wakeAt: (at) => void wakes.push(at) });
+		const { api, ann } = setup(undefined, { store, duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) } });
 		await ann.deleteCaller();
 		const after = await store.deletions.get("usr_ann");
 		expect(after).toMatchObject({ stage: "running", clearedAt: expect.any(Number) });
@@ -3801,7 +3850,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const deleted: string[] = [];
 		const { api, ann } = setup(undefined, {
 			store,
-			wakeAt: (at) => void wakes.push(at),
+			duties: { mode: "alarm", wakeAt: (at) => void wakes.push(at) },
 			deletePerson: async (userId) => void deleted.push(userId),
 		});
 		const personal = (await ann.getCaller()).accountId;
@@ -3833,8 +3882,11 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const store = await make();
 		const { ann } = setup(undefined, {
 			store,
-			wakeAt: () => {
-				throw new Error("no alarm");
+			duties: {
+				mode: "alarm",
+				wakeAt: () => {
+					throw new Error("no alarm");
+				},
 			},
 		});
 		const personal = (await ann.getCaller()).accountId;

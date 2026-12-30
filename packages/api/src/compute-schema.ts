@@ -5539,6 +5539,34 @@ export const GithubRunnersScope = Type.Union([Type.Literal("organization"), Type
 		"Where runners are registered: on the GitHub organization (in `runnerGroupId`'s group), or on each job's repository.",
 });
 
+export const GithubRunnerJobState = Type.Union(
+	[Type.Literal("queued"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("ignored")],
+	{
+		description:
+			"`queued` until a runner takes it, `in_progress` while one runs it, then `completed`. `ignored`: no pool's label " +
+			"matches it, or its repository isn't one the integration, or the pool its label picks, runs jobs for.",
+	},
+);
+
+export const GithubRunnerJob = Type.Object(
+	{
+		id: id("GitHub's ID for the job."),
+		runId: Type.Integer(),
+		repository: Type.String(),
+		name: Type.String(),
+		labels: Type.Array(Type.String()),
+		pool: Type.Optional(Type.String({ description: "The pool whose label it matched." })),
+		state: GithubRunnerJobState,
+		conclusion: Type.Optional(Type.String()),
+		sandboxId: Type.Optional(Type.String({ description: "The runner's sandbox that took it." })),
+		queuedAt: Timestamp,
+		startedAt: Type.Optional(Timestamp),
+		completedAt: Type.Optional(Timestamp),
+		reason: Type.Optional(Type.String({ description: "Why it is ignored, or why it still waits." })),
+	},
+	{ title: "GithubRunnerJob" },
+);
+
 export const GithubRunners = Type.Object(
 	{
 		id: id("The runner integration's ID, such as `ghr_3m4n5b`."),
@@ -5591,8 +5619,14 @@ export const GithubRunners = Type.Object(
 					},
 					{ title: "GithubRunnerPoolStatus" },
 				),
-				{ description: "Each pool's queue and runners, on a get." },
+				{ description: "Each pool's queue and runners, on a get or when `status=true`." },
 			),
+		),
+		jobs: Type.Optional(
+			Type.Array(GithubRunnerJob, {
+				description:
+					"Every waiting and running job, plus the newest 20 ended jobs, newest first; present when `jobs=true`.",
+			}),
 		),
 		createdAt: Timestamp,
 		updatedAt: Timestamp,
@@ -5604,6 +5638,15 @@ export const GithubRunners = Type.Object(
 			"a pool's template on the account's hosts, given a just-in-time runner configuration, and deleted once the job " +
 			"ends. Jobs that find no room wait in a queue until there is.",
 	},
+);
+
+export const ListGithubRunnersQuery = Type.Object(
+	{
+		account: accountQuery,
+		status: Type.Optional(Type.Boolean({ description: "Include each pool's queue and runners (`status`)." })),
+		jobs: Type.Optional(Type.Boolean({ description: "Include each integration's shown jobs (`jobs`)." })),
+	},
+	{ title: "ListGithubRunnersQuery" },
 );
 
 export const GithubRunnersList = Type.Object({ items: Type.Array(GithubRunners) }, { title: "GithubRunnersList" });
@@ -5754,36 +5797,12 @@ export const FinishGithubAppBody = Type.Object(
 	{ title: "FinishGithubAppBody" },
 );
 
-export const GithubRunnerJobState = Type.Union(
-	[Type.Literal("queued"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("ignored")],
-	{
-		description:
-			"`queued` until a runner takes it, `in_progress` while one runs it, then `completed`. `ignored`: no pool's label " +
-			"matches it, or its repository isn't one the integration, or the pool its label picks, runs jobs for.",
-	},
-);
-
-export const GithubRunnerJob = Type.Object(
-	{
-		id: id("GitHub's ID for the job."),
-		runId: Type.Integer(),
-		repository: Type.String(),
-		name: Type.String(),
-		labels: Type.Array(Type.String()),
-		pool: Type.Optional(Type.String({ description: "The pool whose label it matched." })),
-		state: GithubRunnerJobState,
-		conclusion: Type.Optional(Type.String()),
-		sandboxId: Type.Optional(Type.String({ description: "The runner's sandbox that took it." })),
-		queuedAt: Timestamp,
-		startedAt: Type.Optional(Timestamp),
-		completedAt: Type.Optional(Timestamp),
-		reason: Type.Optional(Type.String({ description: "Why it is ignored, or why it still waits." })),
-	},
-	{ title: "GithubRunnerJob" },
-);
-
 export const GithubRunnerJobList = Type.Object(
-	{ items: Type.Array(GithubRunnerJob, { description: "The newest 200, newest first." }) },
+	{
+		items: Type.Array(GithubRunnerJob, {
+			description: "Every waiting and running job, plus the newest 20 ended jobs, newest first.",
+		}),
+	},
 	{ title: "GithubRunnerJobList" },
 );
 

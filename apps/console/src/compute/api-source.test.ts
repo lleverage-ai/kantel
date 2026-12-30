@@ -198,6 +198,64 @@ describe("apiCompute", () => {
 		expect((await runners.list(account.id))[0]?.kinds.map((kind) => kind.label)).toEqual(["large"]);
 	});
 
+	it("polls runners with status and jobs in one request, and falls back on older gateways that omit them", async () => {
+		const { fetchApi } = setup({ githubRunners: {}, templates: true, accountHosts: true });
+		const requests: string[] = [];
+		const tracedFetch: typeof fetch = (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const parsed = new URL(url, ORIGIN);
+			requests.push(`${parsed.pathname}${parsed.search}`);
+			return fetchApi(input, init);
+		};
+		const { runners, accounts } = await open(tracedFetch);
+		const [account] = await accounts.list();
+		if (runners === undefined || account === undefined) throw new Error("No runners with them on");
+		const pair = await crypto.subtle.generateKey(
+			{ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+			true,
+			["sign", "verify"],
+		);
+		const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+		const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`;
+		await runners.connect({
+			accountId: account.id,
+			owner: "octo-org",
+			appId: 7,
+			privateKey: new Blob([pem]),
+			runnerGroupId: 1,
+		});
+
+		// New gateway: 1 request returns every connection with its status and jobs.
+		requests.length = 0;
+		const listed = await runners.list(account.id);
+		expect(requests).toEqual([`/v1/github-runners?account=${account.id}&status=true&jobs=true`]);
+		expect(listed).toHaveLength(1);
+		expect(listed[0]?.jobs).toEqual([]);
+
+		// Older gateway that ignores status=true&jobs=true: falls back to GET /v1/github-runners/{id}.
+		const olderRequests: string[] = [];
+		const olderFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const parsed = new URL(url, ORIGIN);
+			olderRequests.push(`${parsed.pathname}${parsed.search}`);
+			const response = await fetchApi(input, init);
+			if (parsed.pathname === "/v1/github-runners" && (init?.method ?? "GET") === "GET" && response.ok) {
+				const body = (await response.json()) as { items: Record<string, unknown>[] };
+				const stripped = body.items.map(({ status: _s, jobs: _j, ...rest }) => rest);
+				return Response.json({ items: stripped }, { status: response.status });
+			}
+			return response;
+		};
+		const olderSource = await open(olderFetch);
+		olderRequests.length = 0;
+		const olderListed = await olderSource.runners?.list(account.id);
+		expect(olderListed).toHaveLength(1);
+		expect(olderListed?.[0]?.jobs).toBeUndefined();
+		expect(olderRequests).toHaveLength(2);
+		expect(olderRequests[0]).toBe(`/v1/github-runners?account=${account.id}&status=true&jobs=true`);
+		expect(olderRequests[1]).toMatch(/^\/v1\/github-runners\/ghr_/);
+	});
+
 	it("falls back to parallel feature probes when an older gateway omits caller.features", async () => {
 		const { fetchApi } = setup({
 			stickyDisks: true,

@@ -201,8 +201,8 @@ import { refuseUpgrade } from "./upgrade-refusal.ts";
 const TELEMETRY_INTERVAL_MS = 60_000;
 /** How often expired tunnel tickets' rows are removed. */
 const TICKET_SWEEP_MS = 10 * 60_000;
-/** How often the compute sweep runs without requests: auto-stops, and egress a host missed while it was away. */
-const COMPUTE_SWEEP_MS = 5_000;
+/** How often a self-hosted gateway checks for duties left behind by another replica in the shared database. */
+const DUTY_RECONCILE_MS = 60_000;
 
 /** The `hosts` backend's settings. */
 export interface ComputeHostsConfig {
@@ -696,6 +696,8 @@ export async function gatewayCompute(options: {
 			}),
 		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
 		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
+		// Duties run on a single timer as each falls due, plus a slow check for work another gateway replica left behind.
+		duties: { mode: "timer", reconcileMs: DUTY_RECONCILE_MS },
 		...(publicUrl === undefined ? {} : { publicUrl }),
 		...(hosts?.config.joinCommand === undefined ? {} : { hostJoinCommand: hosts.config.joinCommand }),
 		// With a ports domain, sandboxes' addresses are under it, and the console names them so.
@@ -775,10 +777,6 @@ export async function gatewayCompute(options: {
 		TICKET_SWEEP_MS,
 	);
 	sweepTickets.unref();
-	// The compute sweep runs on a timer off the request path: auto-stops, idle stops, stuck boots, egress a host missed
-	// while it was away and webhooks another gateway left are reconciled every COMPUTE_SWEEP_MS without slowing any request.
-	const sweepCompute = setInterval(() => void api.service.sweep().catch(() => undefined), COMPUTE_SWEEP_MS);
-	sweepCompute.unref();
 	let hostRoutes: GatewayCompute["hostRoutes"];
 	if (hosts !== undefined) {
 		// Registration, and its sandboxes' bundles (on its credential), only: the API serves the
@@ -823,7 +821,6 @@ export async function gatewayCompute(options: {
 		...(hosts?.ports === undefined ? {} : { portRoutes: hosts.ports.fetch }),
 		async close() {
 			clearInterval(sweepTickets);
-			clearInterval(sweepCompute);
 			hosts?.access.stop();
 			await api.close();
 		},

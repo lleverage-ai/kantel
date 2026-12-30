@@ -146,7 +146,9 @@ export const QUEUE_LOG_EVERY_MS = 60_000;
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 /** The most runners a pass makes for one pool. */
 const CREATES_PER_PASS = 10;
-/** How many job records the list answers. */
+/** How many ended jobs the list answers alongside every waiting and running job (matching the Runners page). */
+export const ENDED_JOBS_SHOWN = 20;
+/** Cap on the recent-jobs query so an unusually deep active queue stays bounded. */
 const JOBS_LISTED = 200;
 /** The labels a runner always has besides its pool's: GitHub's default self-hosted labels. */
 const DEFAULT_RUNNER_LABELS = ["self-hosted", "linux", "x64"] as const;
@@ -488,8 +490,13 @@ export interface GithubRunners {
 	freed(sign: RoomSign): void;
 	/** One pass over every integration; answers when the next is due. */
 	tick(): Promise<number | undefined>;
-	/** The integration's view, with its pools' queues and runners (`status`). */
-	view(record: StoredGithubRunners, webhookUrl: string, status: boolean): Promise<computeSchema.GithubRunners>;
+	/** The integration's view, with its pools' queues and runners (`status`) and optionally its shown jobs (`jobs`). */
+	view(
+		record: StoredGithubRunners,
+		webhookUrl: string,
+		status: boolean,
+		includeJobs?: boolean,
+	): Promise<computeSchema.GithubRunners>;
 	/** What GitHub says of the integration's App (`checkGithubApp`). */
 	check(record: StoredGithubRunners, webhookUrl: string): Promise<computeSchema.GithubRunnersCheck>;
 	/** A webhook secret, by default a new one, and the record's sealed value for it. */
@@ -2623,44 +2630,48 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			return records.length > 0 ? due : undefined;
 		},
 
-		async view(record, webhookUrl, status) {
+		async view(record, webhookUrl, status, includeJobs = false) {
+			const needActive = status || includeJobs;
+			const [activeJobs, machines, key] = needActive
+				? await Promise.all([
+						status && !includeJobs
+							? store.githubRunnerJobs.list({ integrationId: record.id, state: "queued" })
+							: store.githubRunnerJobs.list({ integrationId: record.id }, { state: ["queued", "in_progress"] }),
+						status ? store.githubRunnerMachines.list({ integrationId: record.id }) : Promise.resolve([]),
+						status ? options.principalOf(record.keyId) : Promise.resolve(undefined),
+					])
+				: [[], [], undefined];
 			const pools = status
-				? await (async () => {
-						const [jobs, machines, key] = await Promise.all([
-							store.githubRunnerJobs.list({ integrationId: record.id, state: "queued" }),
-							store.githubRunnerMachines.list({ integrationId: record.id }),
-							options.principalOf(record.keyId),
-						]);
-						return record.pools.map((pool) => {
-							const queued = jobs
-								.filter((job) => job.state === "queued" && job.pool === pool.label)
-								.sort((a, b) => a.queuedAt - b.queuedAt);
-							const mine = machines.filter((machine) => machine.pool === pool.label);
-							const starting = mine.filter(
-								(machine) => machine.state === "booting" || machine.state === "registering",
-							).length;
-							const oldest = queued[0];
-							const waitingFor =
-								oldest === undefined
-									? undefined
-									: whyWaiting(record, pool, {
-											live: key !== undefined,
-											runners: mine.filter((machine) => machine.state !== "ending").length,
-											starting,
-										});
-							return {
-								label: pool.label,
-								...(pool.poolId === undefined ? {} : { poolId: pool.poolId }),
-								queued: queued.length,
-								starting,
-								idle: mine.filter((machine) => machine.state === "idle").length,
-								busy: mine.filter((machine) => machine.state === "busy").length,
-								...(oldest === undefined ? {} : { waitingSince: oldest.queuedAt }),
-								...(waitingFor === undefined ? {} : { waitingFor }),
-							};
-						});
-					})()
+				? record.pools.map((pool) => {
+						const queued = activeJobs
+							.filter((job) => job.state === "queued" && job.pool === pool.label)
+							.sort((a, b) => a.queuedAt - b.queuedAt);
+						const mine = machines.filter((machine) => machine.pool === pool.label);
+						const starting = mine.filter(
+							(machine) => machine.state === "booting" || machine.state === "registering",
+						).length;
+						const oldest = queued[0];
+						const waitingFor =
+							oldest === undefined
+								? undefined
+								: whyWaiting(record, pool, {
+										live: key !== undefined,
+										runners: mine.filter((machine) => machine.state !== "ending").length,
+										starting,
+									});
+						return {
+							label: pool.label,
+							...(pool.poolId === undefined ? {} : { poolId: pool.poolId }),
+							queued: queued.length,
+							starting,
+							idle: mine.filter((machine) => machine.state === "idle").length,
+							busy: mine.filter((machine) => machine.state === "busy").length,
+							...(oldest === undefined ? {} : { waitingSince: oldest.queuedAt }),
+							...(waitingFor === undefined ? {} : { waitingFor }),
+						};
+					})
 				: undefined;
+			const jobs = includeJobs ? await shownJobsFor(record.id, activeJobs) : undefined;
 			return {
 				id: record.id,
 				accountId: record.accountId,
@@ -2677,6 +2688,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				...(record.lastWebhookAt === undefined ? {} : { lastWebhookAt: record.lastWebhookAt }),
 				...(record.lastError === undefined ? {} : { lastError: record.lastError }),
 				...(pools === undefined ? {} : { status: pools }),
+				...(jobs === undefined ? {} : { jobs }),
 				createdAt: record.createdAt,
 				updatedAt: record.updatedAt,
 			};
@@ -2734,8 +2746,36 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		},
 
 		async jobs(integrationId) {
-			const jobs = await store.listRecentGithubRunnerJobs(integrationId, JOBS_LISTED);
-			return jobs.map((job) => ({
+			return shownJobsFor(integrationId);
+		},
+	};
+
+	/** Every waiting and running job, plus at most `ENDED_JOBS_SHOWN` newest ended jobs, newest first. */
+	async function shownJobsFor(
+		integrationId: string,
+		knownActive?: readonly StoredGithubRunnerJob[],
+	): Promise<computeSchema.GithubRunnerJob[]> {
+		const active =
+			knownActive ?? (await store.githubRunnerJobs.list({ integrationId }, { state: ["queued", "in_progress"] }));
+		// Fetch only enough recent rows to cover any active jobs at the head plus the `ENDED_JOBS_SHOWN` ended ones.
+		const recent = await store.listRecentGithubRunnerJobs(
+			integrationId,
+			Math.min(JOBS_LISTED, active.length + ENDED_JOBS_SHOWN),
+		);
+		const byId = new Map<string, StoredGithubRunnerJob>();
+		for (const job of active) byId.set(job.id, job);
+		let ended = 0;
+		for (const job of recent) {
+			if (job.state === "queued" || job.state === "in_progress") {
+				byId.set(job.id, job);
+			} else if (ended < ENDED_JOBS_SHOWN && !byId.has(job.id)) {
+				byId.set(job.id, job);
+				ended += 1;
+			}
+		}
+		return [...byId.values()]
+			.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
+			.map((job) => ({
 				id: String(job.jobId),
 				runId: job.runId,
 				repository: job.repository,
@@ -2750,8 +2790,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 				...(job.completedAt === undefined ? {} : { completedAt: job.completedAt }),
 				...(job.reason === undefined ? {} : { reason: job.reason }),
 			}));
-		},
-	};
+	}
 }
 
 export const newGithubRunnersId = (): string => randomId("ghr");

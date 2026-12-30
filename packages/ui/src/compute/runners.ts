@@ -44,6 +44,8 @@ export interface RunnersConnection {
 	readonly lastWebhookAt?: number;
 	readonly lastError?: { readonly at: number; readonly message: string };
 	readonly kinds: readonly RunnerKind[];
+	/** Shown jobs returned alongside the connection so the page polls in one request; absent, loaded via `source.jobs`. */
+	readonly jobs?: readonly RunnerJob[];
 }
 
 export interface RunnerJob {

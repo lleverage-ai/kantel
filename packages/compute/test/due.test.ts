@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	ANY_TIME,
+	createDutyTimer,
 	type Duty,
 	evacuationDue,
 	IDLE_STOP_GRACE_MS,
@@ -121,5 +122,74 @@ describe("runDuties", () => {
 	it("leaves what is still due its wait, and wakes for nothing where nothing is owed", async () => {
 		expect(await runDuties([duty({ dueAt: async () => ANY_TIME })], () => T)).toBe(T + 60_000);
 		expect(await runDuties([duty({})], () => T)).toBeUndefined();
+	});
+
+	it("bounds a stalled dueAt query by turnMs and falls back to againMs instead of hanging", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		let rejectLate: ((error: Error) => void) | undefined;
+		const next = await runDuties(
+			[
+				duty({
+					name: "stalled query",
+					dueAt: () =>
+						new Promise<number>((_resolve, reject) => {
+							rejectLate = reject;
+						}),
+					againMs: 30_000,
+				}),
+				duty({ name: "healthy", dueAt: async () => T + 90_000 }),
+			],
+			() => T,
+			20,
+		);
+		expect(next).toBe(T + 30_000);
+		expect(said).toHaveBeenCalledWith(expect.stringContaining("stalled query deadline check timed out"));
+		// A late rejection after timeout is caught and logged rather than leaking unhandled.
+		rejectLate?.(new Error("late failure"));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		said.mockRestore();
+	});
+});
+
+describe("createDutyTimer", () => {
+	it("wakes at the earliest requested deadline, re-arms from run(), respects reconcileMs, and stops cleanly", async () => {
+		vi.useFakeTimers();
+		try {
+			const now = () => Date.now();
+			let runs = 0;
+			let nextAnswer: number | undefined;
+			const timer = createDutyTimer({
+				now,
+				reconcileMs: 60_000,
+				run: async () => {
+					runs++;
+					return nextAnswer;
+				},
+			});
+			timer.start();
+			// Without earlier work, nothing runs until reconcileMs.
+			await vi.advanceTimersByTimeAsync(59_000);
+			expect(runs).toBe(0);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(runs).toBe(1);
+
+			// An earlier wake pre-empts reconcileMs, and a later wake does not push it back.
+			nextAnswer = now() + 25_000;
+			timer.wakeAt(now() + 10_000);
+			timer.wakeAt(now() + 40_000);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(runs).toBe(2);
+
+			// Re-armed from run()'s returned deadline (25 s from run 2, sooner than 60 s reconcileMs).
+			nextAnswer = undefined;
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(runs).toBe(3);
+
+			timer.stop();
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(runs).toBe(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

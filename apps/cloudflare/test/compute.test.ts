@@ -7,9 +7,9 @@ import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "@kant
 import { type Authenticator, authenticationError } from "@kantel/contracts";
 import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type ObjectSqlLike, objectSqlDriver } from "../src/audit-outbox.ts";
-import { createStackCompute, grantPorts } from "../src/compute.ts";
+import { createAlarmCoordinator, createStackCompute, grantPorts, onMessages } from "../src/compute.ts";
 import { gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
 import { createStack } from "../src/stack.ts";
@@ -302,7 +302,7 @@ describe("the compute API on the gateway", () => {
 		let clock = Date.UTC(2026, 0, 1);
 		const wakes: number[] = [];
 		const delivered: string[] = [];
-		const open = async (hostSweepMs?: number) => {
+		const open = async (options: { hostSweepMs?: number; alarm?: boolean } = {}) => {
 			const created = await createStackCompute({
 				authenticator: {
 					authenticate: async () => ({
@@ -314,10 +314,14 @@ describe("the compute API on the gateway", () => {
 				identity: { authorize: async () => undefined, getUser: () => Promise.reject(new Error("no users here")) },
 				sql: objectSql(db),
 				now: () => clock,
-				wakeAt: (at) => {
-					wakes.push(at);
-				},
-				...(hostSweepMs === undefined ? {} : { hostSweepMs }),
+				...(options.alarm === false
+					? {}
+					: {
+							wakeAt: (at) => {
+								wakes.push(at);
+							},
+						}),
+				...(options.hostSweepMs === undefined ? {} : { hostSweepMs: options.hostSweepMs }),
 				fetch: async (_url, init) => {
 					delivered.push(String(init?.body));
 					return new Response("ok");
@@ -365,8 +369,8 @@ describe("the compute API on the gateway", () => {
 		expect(await second.compute.alarm()).toBeUndefined();
 		await second.compute.close();
 
-		// While awake (requests coming, no account hosts), the busy sweep timer stops overdue sandboxes on time.
-		const third = await open(10);
+		// In timer mode (no alarm wired), the duty timer stops overdue sandboxes on time without a separate sweep loop.
+		const third = await open({ alarm: false, hostSweepMs: 10 });
 		const secondBox = await third.call("POST", "/v1/sandboxes", { autoStopMinutes: 1, wait: true });
 		const secondId = String(secondBox.body.id);
 		clock += 2 * 60_000;
@@ -512,5 +516,130 @@ describe("the compute records in the stack object's SQLite", () => {
 		expect(stats.sandboxWrites).toBe(0);
 		expect(stats.rowsRead).toBe(0);
 		db.close();
+	});
+});
+
+describe("createAlarmCoordinator", () => {
+	function fakeStorage(failSet = false) {
+		let current: number | null = null;
+		const calls: string[] = [];
+		return {
+			get current() {
+				return current;
+			},
+			calls,
+			storage: {
+				async getAlarm() {
+					return current;
+				},
+				async setAlarm(at: number) {
+					calls.push(`set:${at}`);
+					if (failSet) throw new Error("storage unavailable");
+					current = at;
+				},
+				async deleteAlarm() {
+					calls.push("delete");
+					current = null;
+				},
+			},
+		};
+	}
+
+	it("arms a safety alarm before running duties, deletes it when nothing is due, and replaces it with next", async () => {
+		const clock = 1_000_000;
+		const fake = fakeStorage();
+		const coordinator = createAlarmCoordinator(fake.storage, { now: () => clock, safetyMs: 60_000, log: () => {} });
+
+		let armedDuringWork: number | null = null;
+		await coordinator.run(async () => {
+			armedDuringWork = fake.current;
+			return undefined;
+		});
+		expect(armedDuringWork).toBe(clock + 60_000);
+		expect(fake.current).toBeNull();
+
+		await coordinator.run(async () => clock + 120_000);
+		expect(fake.current).toBe(clock + 120_000);
+	});
+
+	it("preserves concurrent wakeAt calls (both sooner and later than the safety alarm) and leaves the safety alarm armed on throw", async () => {
+		const clock = 1_000_000;
+		const fake = fakeStorage();
+		const coordinator = createAlarmCoordinator(fake.storage, { now: () => clock, safetyMs: 60_000, log: () => {} });
+
+		// A wakeAt later than safetyAt during work must not be lost when the safety alarm is cleared.
+		await coordinator.run(async () => {
+			await coordinator.wakeAt(clock + 300_000);
+			return undefined;
+		});
+		expect(fake.current).toBe(clock + 300_000);
+
+		// A wakeAt sooner than safetyAt during work wins immediately and stands after work returns undefined.
+		await coordinator.run(async () => {
+			await coordinator.wakeAt(clock + 10_000);
+			return undefined;
+		});
+		expect(fake.current).toBe(clock + 10_000);
+
+		// If work throws, the safety alarm stays armed so the object wakes again to retry.
+		await fake.storage.deleteAlarm();
+		await expect(
+			coordinator.run(async () => {
+				throw new Error("boom");
+			}),
+		).rejects.toThrow("boom");
+		expect(fake.current).toBe(clock + 60_000);
+	});
+
+	it("logs and rethrows when setAlarm fails in wakeAt", async () => {
+		const logged: string[] = [];
+		const fake = fakeStorage(true);
+		const coordinator = createAlarmCoordinator(fake.storage, {
+			now: () => 1_000_000,
+			log: (message) => void logged.push(message),
+		});
+		await expect(coordinator.wakeAt(1_010_000)).rejects.toThrow("storage unavailable");
+		expect(logged).toHaveLength(1);
+	});
+});
+
+describe("onMessages", () => {
+	it("delivers string and ArrayBuffer frames synchronously when idle, and preserves order across Blobs", async () => {
+		const listeners = new Map<string, ((event: { data?: unknown }) => void)[]>();
+		const ws = {
+			addEventListener(type: string, listener: (event: { data?: unknown }) => void) {
+				const list = listeners.get(type) ?? [];
+				list.push(listener);
+				listeners.set(type, list);
+			},
+		};
+		const emit = (type: string, data?: unknown) => {
+			for (const listener of listeners.get(type) ?? []) listener({ data });
+		};
+		const received: (string | number)[] = [];
+		onMessages(
+			ws as unknown as Parameters<typeof onMessages>[0],
+			(data) => {
+				received.push(typeof data === "string" ? data : (data[0] ?? -1));
+			},
+			() => undefined,
+		);
+
+		// Synchronous delivery before any microtask runs.
+		emit("message", "one");
+		emit("message", new Uint8Array([42]).buffer);
+		expect(received).toEqual(["one", 42]);
+
+		// A Blob queues async decoding; frames behind it wait so order is preserved.
+		emit("message", new Blob([new Uint8Array([7])]));
+		emit("message", "after-blob");
+		emit("message", new Uint8Array([9]).buffer);
+		expect(received).toEqual(["one", 42]);
+
+		await vi.waitFor(() => expect(received).toEqual(["one", 42, 7, "after-blob", 9]));
+
+		// Once the Blob queue drains, string frames return to synchronous delivery.
+		emit("message", "sync-again");
+		expect(received).toEqual(["one", 42, 7, "after-blob", 9, "sync-again"]);
 	});
 });

@@ -23,6 +23,7 @@ import { withKantelEnv } from "@kantel/contracts/env";
 import { d1Driver } from "@kantel/sql/sqlite";
 import { objectSqlDriver } from "./audit-outbox.ts";
 import {
+	createAlarmCoordinator,
 	HOSTS_CONNECT_PATH,
 	hostCredential,
 	onMessages,
@@ -58,6 +59,7 @@ const SIGN_UP_PREFIX = "kantel.sign-up.";
 
 export abstract class KantelStackBase extends DurableObject<Env> {
 	readonly #startedAt = Date.now();
+	readonly #alarms = createAlarmCoordinator(this.ctx.storage);
 
 	// A deployment's HARBOUR_* vars and secrets from before the rename still count: every KANTEL_* left unset takes its
 	// old name's value.
@@ -92,9 +94,8 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	}
 
 	/** Arms the alarm for `at`, unless one is armed sooner already. */
-	protected async wakeAt(at: number): Promise<void> {
-		const armed = await this.ctx.storage.getAlarm();
-		if (armed === null || at < armed) await this.ctx.storage.setAlarm(at);
+	protected wakeAt(at: number): Promise<void> {
+		return this.#alarms.wakeAt(at);
 	}
 
 	/** Each day's mail count, in this object's storage. */
@@ -155,9 +156,10 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	 * armed again.)
 	 */
 	override async alarm(): Promise<void> {
-		const { stack } = await this.ready();
-		const next = await stack.compute.alarm();
-		if (next !== undefined) await this.wakeAt(next);
+		await this.#alarms.run(async () => {
+			const { stack } = await this.ready();
+			return stack.compute.alarm();
+		});
 	}
 
 	override async fetch(request: Request): Promise<Response> {

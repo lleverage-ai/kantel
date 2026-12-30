@@ -108,6 +108,7 @@ import {
 	JoinOrganisationBody,
 	ListEventsQuery,
 	ListFilesQuery,
+	ListGithubRunnersQuery,
 	ListSandboxesQuery,
 	ListSnapshotsQuery,
 	ListTemplatesQuery,
@@ -2349,7 +2350,7 @@ export const listGithubRunners = defineRoute({
 	tag: "github-runners",
 	summary: "List GitHub runner integrations",
 	description: describe(GITHUB_RUNNERS_OFF, scope("account:admin")),
-	query: AccountScopedQuery,
+	query: ListGithubRunnersQuery,
 	answer: { status: 200, description: "The integrations.", schema: GithubRunnersList },
 	errors: ["invalid", "forbidden", "not_supported"],
 });

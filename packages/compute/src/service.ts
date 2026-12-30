@@ -711,10 +711,11 @@ export interface ComputeService {
 	/** A handler for each route that takes no credential (`publicComputeRoutes`), given no caller. */
 	readonly publicHandlers: RouteHandlers<PublicComputeRoutes, undefined>;
 	/**
-	 * Stops every running sandbox whose `stopsAt` has passed, and with templates on reconciles every template's snapshot
-	 * cache (which notices hosts' runtimes changing). Single-flight: a call while one is under way waits for it rather
-	 * than starting another. Waits for the stuck moves and upgrades this pass settles, which may take as long as a disk's
-	 * copy. It gives the other duties (`runDuties`) their turns too, in the background; with `scanOnly` it does neither.
+	 * Stops every running sandbox whose `stopsAt` has passed, settles stuck boots/moves/upgrades and evacuations, checks
+	 * lost hosts, and with templates on reconciles every template's snapshot cache. Single-flight: a call while one is
+	 * under way waits for it rather than starting another. Does not run the other duties (webhooks, deletions, GitHub
+	 * runners): use `runDuties()` (or `ComputeApiOptions.duties`) for all duties. With `scanOnly`, skips waiting for
+	 * settlements and leaves lost-host checks to `runDuties()`.
 	 */
 	sweep(options?: { readonly scanOnly?: boolean }): Promise<void>;
 	/**
@@ -2436,6 +2437,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const fallbackReadAt = new Map<string, number>();
 	/** The newest point of each sandbox's series the metrics export has looked at (taking those not passed on). */
 	const exportedUntil = new Map<string, number>();
+	/** Cached `accountId` for sandboxes in `sandboxSeries`, so `sampleUsage` skips other accounts without reading them. */
+	const sandboxAccount = new Map<string, string>();
 	/** When each host's last tick arrived, by this process's clock: whether it is reporting. */
 	const tickArrivedAt = new Map<string, number>();
 	/**
@@ -2532,6 +2535,25 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * so one held back, in flight or failed still counts for the sweep's idle stop, and a failed one is tried again.
 	 */
 	const activity = new Map<string, { latest: number; persisted: number; tried: number; writing?: Promise<void> }>();
+	/** One-shot timer flushing held `lastActiveAt` writes after `ACTIVITY_WRITE_MS` when no frequent sweep is running. */
+	let activityFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function scheduleActivityFlush(delayMs = ACTIVITY_WRITE_MS): void {
+		if (closing || activityFlushTimer !== undefined) return;
+		activityFlushTimer = setTimeout(
+			() => {
+				activityFlushTimer = undefined;
+				if (closing) return;
+				keepGoing(
+					flushActivity().then(() => {
+						if (activity.size > 0) scheduleActivityFlush();
+					}),
+				);
+			},
+			Math.max(0, delayMs),
+		);
+		(activityFlushTimer as { unref?: () => void }).unref?.();
+	}
 
 	/**
 	 * Writes `at` as the sandbox's `lastActiveAt`, while it runs with an idle stop and has no later use recorded: true
@@ -2574,8 +2596,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			seen = { latest: at, persisted: Number.NEGATIVE_INFINITY, tried: Number.NEGATIVE_INFINITY };
 			activity.set(sandboxId, seen);
 		} else seen.latest = Math.max(seen.latest, at);
-		// Within the window, or with a write on its way, it's held for the sweep after it.
-		if (seen.writing !== undefined || at - seen.tried < ACTIVITY_WRITE_MS) return;
+		// Within the window, or with a write on its way, hold it and flush once the window ends.
+		if (seen.writing !== undefined || at - seen.tried < ACTIVITY_WRITE_MS) {
+			scheduleActivityFlush(Math.max(0, seen.tried + ACTIVITY_WRITE_MS - at));
+			return;
+		}
 		keepGoing(persistActivity(sandboxId, seen));
 	}
 
@@ -3780,6 +3805,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						cpuFingerprint: _cpu,
 						runtimeFingerprints: _runtimes,
 						drainedAt: keptDrainedAt,
+						disconnectedAt: keptDisconnectedAt,
+						lostMarkedAt: keptLostMarkedAt,
 						...rest
 					} = current;
 					const nextState = held ? current.state : reachable ? "online" : "unreachable";
@@ -3795,6 +3822,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...pooled(current.poolId === known?.poolId ? poolId : current.poolId),
 						state: nextState,
 						...(drainedAt === undefined ? {} : { drainedAt }),
+						...(!reachable && keptDisconnectedAt !== undefined ? { disconnectedAt: keptDisconnectedAt } : {}),
+						...(!reachable && keptLostMarkedAt !== undefined ? { lostMarkedAt: keptLostMarkedAt } : {}),
 						...hostVersions(host),
 						...(pending ? { updating } : {}),
 						version: host.version,
@@ -6011,6 +6040,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			drainEpoch: _drain,
 			poolSince: _since,
 			evacuation: _evacuation,
+			disconnectedAt: _disconnectedAt,
+			lostMarkedAt: _lostMarkedAt,
 			drainedAt,
 			...rest
 		} = host;
@@ -8043,6 +8074,34 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** `ComputeService.reportHostConnection`: its sandboxes, published as they are, for a console to read again. */
 	async function reportHostConnection(hostId: string, connected: boolean): Promise<void> {
 		templates.markDirty();
+		if (connected) {
+			await store.hosts
+				.update(hostId, ({ disconnectedAt: keptGone, lostMarkedAt: keptLost, ...current }) =>
+					keptGone === undefined && keptLost === undefined ? undefined : current,
+				)
+				.catch(() => undefined);
+		} else if (!closing && backend.fenceHost !== undefined) {
+			const at = now();
+			let recorded: StoredHost | undefined;
+			const stamp = (current: StoredHost): StoredHost | undefined => {
+				if (current.disconnectedAt !== undefined && current.lostMarkedAt === undefined) {
+					recorded = current;
+					return undefined;
+				}
+				const { lostMarkedAt: _lost, ...rest } = current;
+				recorded = { ...rest, disconnectedAt: at };
+				return recorded;
+			};
+			await store.hosts.update(hostId, stamp).catch(() => undefined);
+			if (recorded === undefined) {
+				await ensureHosts().catch(() => undefined);
+				await store.hosts.update(hostId, stamp).catch(() => undefined);
+			}
+			const since = recorded?.disconnectedAt ?? at;
+			wake(since + hostLostAfter).catch((error: unknown) =>
+				console.error("kantel: could not schedule lost-host wake", error),
+			);
+		}
 		// Never its deleted sandboxes, which it isn't told of anyway: every host connects again at once after the stack
 		// object restarts, and a runner pool's host has thousands.
 		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LISTED_STATES })) {
@@ -8068,24 +8127,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (connected) await tellRunnersOfHost(hostId);
 	}
 
+	/** Whether `stored` was already marked lost for this disconnect (and the host has not been seen since). */
+	const alreadyMarkedLost = (stored: StoredHost | undefined, lastSeenAt: number | undefined): boolean =>
+		stored?.lostMarkedAt !== undefined && (lastSeenAt === undefined || lastSeenAt <= stored.lostMarkedAt);
+
 	/**
 	 * Counts each host away past the deadline (`hostLostAfterMs`) as lost (`loseHost`): its sandboxes are fenced on it, so
 	 * it deletes them when it connects again, before it is used (`SandboxBackend.fenceHost`), and move to `lost`, with a
-	 * `sandbox.lost` event each. A host's time away counts from when it was last seen, and never from before this process
-	 * started, so a host away only while the control plane was down isn't lost unless it stays away the whole deadline
-	 * after. Every gateway sweeps, and each sandbox's loss has one owner, its record (`losing`, then `lostEvent`), so one
-	 * event is stored for each. Every loss begun and not finished is settled here too (`settleLoss`), every
-	 * `LOSS_RECOVERY_MS`, whatever became of its host since. At most every `HOST_LOST_CHECK_MS`, one pass at a time.
+	 * `sandbox.lost` event each. A host's time away is kept on its `StoredHost.disconnectedAt` when it is first seen gone,
+	 * so a Durable Object evicted between disconnects still counts it lost at `disconnectedAt + hostLostAfterMs`; a host
+	 * with no `disconnectedAt` (connected before a restart that wasn't its fault) starts from `lossCountsFrom` so it keeps
+	 * the full grace to reconnect. Every gateway sweeps, and each sandbox's loss has one owner, its record (`losing`, then
+	 * `lostEvent`), so one event is stored for each. Every loss begun and not finished is settled here too (`settleLoss`),
+	 * every `LOSS_RECOVERY_MS`, whatever became of its host since.
 	 */
-	async function markLostHosts(at: number): Promise<void> {
+	async function markLostHosts(at: number, { forced = false } = {}): Promise<void> {
 		if (backend.fenceHost === undefined || markingLost) return;
-		if (at - lostCheckedAt < Math.min(HOST_LOST_CHECK_MS, hostLostAfter)) return;
+		if (!forced && at - lostCheckedAt < Math.min(HOST_LOST_CHECK_MS, hostLostAfter)) return;
 		lostCheckedAt = at;
 		markingLost = true;
 		try {
 			// Begun and not finished (a gateway stopped, or a write failed): revoked, back or gone from the backend's hosts
 			// since. Before the deadline too, as nothing new is begun here.
-			if (at - lossesRecoveredAt >= Math.min(LOSS_RECOVERY_MS, hostLostAfter)) {
+			if (forced || at - lossesRecoveredAt >= Math.min(LOSS_RECOVERY_MS, hostLostAfter)) {
 				lossesRecoveredAt = at;
 				for (const sandbox of await store.sandboxes.list({}, { state: [...LOSABLE, "lost"] })) {
 					// One made again on another host whose finish (its event, its stop again) a gateway didn't see through.
@@ -8096,17 +8160,75 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					await settleLoss(sandbox).catch(() => undefined);
 				}
 			}
-			if (at - lossCountsFrom < hostLostAfter) return;
-			const { hosts } = await backend.capabilities();
-			for (const host of hosts) {
-				if (host.connected !== false) continue;
-				const since = Math.max(host.lastSeenAt ?? lossCountsFrom, lossCountsFrom);
-				if (at - since < hostLostAfter) continue;
-				await loseHost(host.id, host.lastSeenAt).catch(() => undefined);
+			const capabilities = await backend.capabilities();
+			const disconnected = capabilities.hosts.filter((host) => host.connected === false);
+			if (disconnected.length === 0) return;
+			const storedById = new Map((await store.hosts.list()).map((host) => [host.id, host]));
+			for (const host of disconnected) {
+				let stored = storedById.get(host.id);
+				if (alreadyMarkedLost(stored, host.lastSeenAt)) continue;
+				let since =
+					stored?.lostMarkedAt !== undefined && host.lastSeenAt !== undefined && host.lastSeenAt > stored.lostMarkedAt
+						? undefined
+						: stored?.disconnectedAt;
+				if (since === undefined) {
+					since = lossCountsFrom;
+					const stamp = (current: StoredHost): StoredHost | undefined => {
+						if (
+							current.disconnectedAt !== undefined &&
+							(current.lostMarkedAt === undefined ||
+								(host.lastSeenAt !== undefined && host.lastSeenAt <= current.lostMarkedAt))
+						) {
+							return undefined;
+						}
+						const { lostMarkedAt: _lost, ...rest } = current;
+						return { ...rest, disconnectedAt: since };
+					};
+					stored = (await store.hosts.update(host.id, stamp).catch(() => undefined)) ?? stored;
+					if (stored === undefined) {
+						await ensureHosts(Promise.resolve(capabilities)).catch(() => undefined);
+						stored = await store.hosts.update(host.id, stamp).catch(() => undefined);
+					}
+					since = stored?.disconnectedAt ?? since;
+				}
+				if (at - since < hostLostAfter) {
+					wake(since + hostLostAfter).catch((error: unknown) =>
+						console.error("kantel: could not schedule lost-host wake", error),
+					);
+					continue;
+				}
+				const ok = await loseHost(host.id, host.lastSeenAt).catch(() => false);
+				if (ok) {
+					await store.hosts
+						.update(host.id, (current) =>
+							current.disconnectedAt === since ? { ...current, lostMarkedAt: at } : undefined,
+						)
+						.catch(() => undefined);
+				}
 			}
 		} finally {
 			markingLost = false;
 		}
+	}
+
+	/** Soonest deadline at which a disconnected host will count as lost, or `NEVER` when none is pending. */
+	async function nextLostHostDue(): Promise<number> {
+		if (backend.fenceHost === undefined) return NEVER;
+		const capabilities = await backend.capabilities();
+		const disconnected = capabilities.hosts.filter((host) => host.connected === false);
+		if (disconnected.length === 0) return NEVER;
+		const storedById = new Map((await store.hosts.list()).map((host) => [host.id, host]));
+		let next = NEVER;
+		for (const host of disconnected) {
+			const stored = storedById.get(host.id);
+			if (alreadyMarkedLost(stored, host.lastSeenAt)) continue;
+			const since =
+				stored?.lostMarkedAt !== undefined && host.lastSeenAt !== undefined && host.lastSeenAt > stored.lostMarkedAt
+					? lossCountsFrom
+					: (stored?.disconnectedAt ?? lossCountsFrom);
+			next = Math.min(next, since + hostLostAfter);
+		}
+		return next;
 	}
 
 	/**
@@ -8142,10 +8264,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * still unseen since then, then each is settled as its intent says (`settleLosing`), which fences one alone when the
 	 * batch failed. One already being lost to this host (an earlier pass's intent) is settled with the rest, under its own.
 	 */
-	async function loseHost(hostId: string, seenAt: number | undefined): Promise<void> {
+	async function loseHost(hostId: string, seenAt: number | undefined): Promise<boolean> {
 		const candidates = new Map<string, number | undefined>();
+		let deferred = false;
 		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LOSABLE })) {
 			if (losableOn(hostId, sandbox) || sandbox.losing?.hostId === hostId) candidates.set(sandbox.id, undefined);
+			else if (sandbox.moving !== undefined || sandbox.upgrading !== undefined) deferred = true;
 		}
 		for (const placed of (await backend.hostSandboxes?.(hostId)) ?? []) {
 			if (candidates.has(placed.sandboxId)) continue;
@@ -8154,12 +8278,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const attempt = attemptOf(sandbox, placed.attempt);
 			if (attempt !== undefined && losableOn(hostId, sandbox, attempt)) candidates.set(sandbox.id, attempt);
 		}
+		let ok = !deferred;
 		const intended: StoredSandbox[] = [];
 		for (const [sandboxId, attempt] of candidates) {
-			const sandbox = await intendLoss(hostId, sandboxId, attempt, seenAt).catch(() => undefined);
+			const sandbox = await intendLoss(hostId, sandboxId, attempt, seenAt).catch(() => {
+				ok = false;
+				return undefined;
+			});
 			if (sandbox !== undefined) intended.push(sandbox);
 		}
-		if (intended.length === 0) return;
+		if (intended.length === 0) return ok;
 		const ours = intended.filter((sandbox) => sandbox.losing?.seenAt === seenAt);
 		if (ours.length > 0) {
 			await backend
@@ -8168,9 +8296,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					ours.map((sandbox) => sandbox.id),
 					seenAt,
 				)
-				.catch(() => undefined);
+				.catch(() => {
+					ok = false;
+				});
 		}
-		for (const sandbox of intended) await settleLosing(sandbox).catch(() => undefined);
+		for (const sandbox of intended) {
+			await settleLosing(sandbox).catch(() => {
+				ok = false;
+			});
+		}
+		return ok;
 	}
 
 	/**
@@ -9953,6 +10088,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const EVACUATIONS_SWEPT = { state: ["running", "stopped", "failed"] } as const;
 	/** What the sweep leaves to turns of their own, so that none holds up another (`runDuties`). */
 	const otherDuties: readonly Duty[] = [
+		{
+			name: "checking lost hosts",
+			run: () => markLostHosts(now(), { forced: true }),
+			dueAt: nextLostHostDue,
+			againMs: SWEEP_AGAIN_MS,
+		},
 		{ name: "carrying on deletions", run: carryOnDeletions, dueAt: nextDeletionDue, againMs: 60_000 },
 		{
 			name: "the GitHub runner pass",
@@ -9994,7 +10135,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	function wakeForSandbox(sandbox: StoredSandbox): void {
 		if (options.wakeAt === undefined) return;
 		const due = soonest(dueOf(sweepSummaryOf(sandbox)));
-		if (due !== NEVER) wake(wakeFor(due, SWEEP_AGAIN_MS, now())).catch(() => undefined);
+		if (due !== NEVER) {
+			wake(wakeFor(due, SWEEP_AGAIN_MS, now())).catch((error: unknown) =>
+				console.error("kantel: could not schedule sandbox wake", error),
+			);
+		}
 	}
 
 	/** Asks the deployment to wake at `at` (`ComputeServiceOptions.wakeAt`), and waits: a failure is the caller's. */
@@ -14837,9 +14982,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const records = (await store.githubRunners.list({ accountId: account.id })).filter(
 				(record) => record.retiringAt === undefined,
 			);
+			const includeStatus = query.status === true;
+			const includeJobs = query.jobs === true;
 			return {
 				items: await Promise.all(
-					records.map(async (record) => githubRunners.view(record, await githubWebhookUrl(request, record.id), false)),
+					records.map(async (record) =>
+						githubRunners.view(record, await githubWebhookUrl(request, record.id), includeStatus, includeJobs),
+					),
 				),
 			};
 		},
@@ -17165,7 +17314,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (claimed === undefined) return;
 		evacuating.add(hostId);
 		// Should this gateway go, another takes it on once this lease runs out.
-		wake(claimed.lease?.until ?? now() + EVACUATION_LEASE_MS).catch(() => undefined);
+		wake(claimed.lease?.until ?? now() + EVACUATION_LEASE_MS).catch((error: unknown) =>
+			console.error("kantel: could not schedule evacuation wake", error),
+		);
 		const { run } = claimed;
 		let held = true;
 		const heartbeat = setInterval(() => {
@@ -17649,7 +17800,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		async sweep({ scanOnly = false } = {}) {
 			if (closing) return;
-			if (!scanOnly) for (const duty of otherDuties) keepGoing(duty.run());
 			const settlements: Promise<unknown>[] = [];
 			const startSettlement = (id: string, work: () => Promise<void>) => {
 				if (settling.has(id)) return;
@@ -17668,7 +17818,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Webhook secrets and header values stored in the other form, a page at a time.
 				keepGoing(secrets.pass());
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
-				keepGoing(markLostHosts(at));
+				if (!scanOnly) keepGoing(markLostHosts(at));
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
 					copiesKeptAt = at;
 					keepGoing(keepEverySnapshotsCopies());
@@ -17937,11 +18087,32 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await catchUpUsage();
 			// Ticks held while the store failed go in first, so they are in this export, not left for a tick that may not come.
 			await retryHeldUsage();
+			if (accountIds !== undefined && accountIds.size === 0) {
+				// Nobody is exporting metrics: still settle closed 5-minute means and advance cursors in memory without reading
+				// sandboxes from the store.
+				for (const id of sandboxSeries.keys()) {
+					const from = exportedUntil.get(id) ?? now() - EXPORT_LOOKBACK_MS;
+					const { points } = sandboxSeries.read(id, from);
+					const last = points[points.length - 1];
+					if (last !== undefined) exportedUntil.set(id, last.at);
+				}
+				await settleUsage();
+				const kept = new Set(sandboxSeries.keys());
+				for (const id of exportedUntil.keys()) if (!kept.has(id)) exportedUntil.delete(id);
+				for (const id of sandboxAccount.keys()) if (!kept.has(id)) sandboxAccount.delete(id);
+				return [];
+			}
 			const samples: TelemetryUsageSample[] = [];
-			const running = await store.sandboxes.list({ state: "running" });
+			const running =
+				accountIds === undefined
+					? await store.sandboxes.list({ state: "running" })
+					: await store.sandboxes.list({ state: "running" }, { accountId: [...accountIds] });
 			// The export's own timer is the fallback's pace: one read per flush for a host that doesn't send its own.
 			const hosts = hostsOnce();
-			for (const sandbox of running) await readUsage(sandbox, 0, hosts);
+			for (const sandbox of running) {
+				sandboxAccount.set(sandbox.id, sandbox.accountId);
+				await readUsage(sandbox, 0, hosts);
+			}
 			const byId = new Map(running.map((sandbox) => [sandbox.id, sandbox]));
 			// Cache tick claim outcomes across sandboxes sharing the same host tick in this export pass.
 			const claimedInPass = new Map<string, boolean>();
@@ -17960,11 +18131,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					exportedUntil.set(id, last.at);
 					continue;
 				}
+				const cachedAccount = byId.get(id)?.accountId ?? sandboxAccount.get(id);
+				if (accountIds !== undefined && cachedAccount !== undefined && !accountIds.has(cachedAccount)) {
+					exportedUntil.set(id, last.at);
+					continue;
+				}
 				const sandbox = byId.get(id) ?? (await store.sandboxes.get(id));
 				if (sandbox === undefined) {
 					exportedUntil.set(id, last.at);
 					continue;
 				}
+				sandboxAccount.set(id, sandbox.accountId);
 				if (accountIds !== undefined && !accountIds.has(sandbox.accountId)) {
 					exportedUntil.set(id, last.at);
 					continue;
@@ -18000,6 +18177,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// A cursor lasts as long as its series' points, so a sandbox resumed within the hour doesn't send them again.
 			const kept = new Set(sandboxSeries.keys());
 			for (const id of exportedUntil.keys()) if (!kept.has(id)) exportedUntil.delete(id);
+			for (const id of sandboxAccount.keys()) if (!kept.has(id)) sandboxAccount.delete(id);
 			for (const id of fallbackReadAt.keys()) if (!byId.has(id)) fallbackReadAt.delete(id);
 			return samples;
 		},
@@ -18225,6 +18403,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		async close() {
 			closing = true;
+			if (activityFlushTimer !== undefined) {
+				clearTimeout(activityFlushTimer);
+				activityFlushTimer = undefined;
+			}
 			closed.abort();
 			for (const controller of runningCommands.values()) controller.abort();
 			await sweeping?.catch(() => undefined);

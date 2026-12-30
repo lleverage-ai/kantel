@@ -1223,17 +1223,82 @@ const FENCE_CHECK_MS = 60 * 1000;
  */
 export const HOST_HEARTBEAT_PERSIST_MS = 60 * 1000;
 
-/** What other replicas place by, of a host's report: all of it but the readings that move with every one. */
-function placedBy({ load1: _load1, memory, mesh, ...capacity }: HostCapacity): string {
+/**
+ * How far free memory or committable memory must move before another replica needs an early store write rather than
+ * waiting for the 60 s checkpoint (`HOST_HEARTBEAT_PERSIST_MS`); crossing `LOW_MEMORY_MIB` always writes early.
+ */
+const PLACEMENT_MEMORY_DELTA_MIB = 512;
+const LOW_MEMORY_MIB = 2048;
+/**
+ * How far free disk must move before another replica needs an early store write; crossing `LOW_DISK_GIB` always
+ * writes early.
+ */
+const PLACEMENT_DISK_DELTA_GIB = 10;
+const LOW_DISK_GIB = 20;
+
+/** What other replicas place by, of a host's report, apart from free memory/disk which are compared with thresholds. */
+function placedBy({
+	load1: _load1,
+	disk: _disk,
+	freeMemoryMiB: _freeMemoryMiB,
+	freeDiskGiB: _freeDiskGiB,
+	memory,
+	mesh,
+	...capacity
+}: HostCapacity): string {
 	return JSON.stringify({
 		...capacity,
 		...(memory === undefined
 			? {}
-			: { memory: [memory.mode, memory.state, memory.capacityMiB, memory.reservedMiB, memory.admission] }),
+			: {
+					memory: [
+						memory.mode,
+						memory.state,
+						memory.capacityMiB,
+						memory.reservedMiB,
+						memory.admission === undefined
+							? undefined
+							: [
+									memory.admission.reservableMiB,
+									memory.admission.startMiB,
+									memory.admission.headroomMiB,
+									memory.admission.headroomPercent,
+								],
+					],
+				}),
 		...(mesh === undefined
 			? {}
 			: { mesh: [mesh.address, mesh.peers.map((peer) => [peer.hostId, peer.path, peer.fetchBytesPerSecond])] }),
 	});
+}
+
+/** Whether a numeric capacity gauge moved enough (or crossed its low-water mark) to matter to placement on another replica. */
+function gaugeMoved(previous: number | undefined, current: number | undefined, delta: number, low: number): boolean {
+	if (previous === current) return false;
+	if (previous === undefined || current === undefined) return true;
+	if (Math.abs(current - previous) >= delta) return true;
+	return previous < low !== current < low;
+}
+
+/** Whether `current` differs from `previous` in a way that matters to placement on another gateway replica. */
+function placementChanged(
+	previous: { readonly key: string; readonly capacity: HostCapacity },
+	key: string,
+	current: HostCapacity,
+): boolean {
+	if (previous.key !== key) return true;
+	if (gaugeMoved(previous.capacity.freeMemoryMiB, current.freeMemoryMiB, PLACEMENT_MEMORY_DELTA_MIB, LOW_MEMORY_MIB)) {
+		return true;
+	}
+	if (gaugeMoved(previous.capacity.freeDiskGiB, current.freeDiskGiB, PLACEMENT_DISK_DELTA_GIB, LOW_DISK_GIB)) {
+		return true;
+	}
+	return gaugeMoved(
+		previous.capacity.memory?.admission?.committableMiB,
+		current.memory?.admission?.committableMiB,
+		PLACEMENT_MEMORY_DELTA_MIB,
+		LOW_MEMORY_MIB,
+	);
 }
 
 /** How often a connected host's snapshot list is read again for their sizes (`HOST_FEATURES.snapshotSizes`). */
@@ -1376,7 +1441,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		listHosts: async () => (await options.store.listHosts()).map(newest),
 	});
 	/** What was last stored of each of them, and when (`HOST_HEARTBEAT_PERSIST_MS`). */
-	const persistedHeartbeats = new Map<string, { readonly key: string; readonly lastSeenAt: number }>();
+	const persistedHeartbeats = new Map<
+		string,
+		{ readonly key: string; readonly capacity: HostCapacity; readonly lastSeenAt: number }
+	>();
 	const clock = options.clock ?? systemClock;
 	const log = options.log ?? ((message: string) => console.error(message));
 	const upgradeTimeoutMs = options.upgradeTimeoutMs ?? DISK_COPY_TIMEOUT_MS;
@@ -1920,7 +1988,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		}));
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
 		liveHeartbeats.delete(hostId);
-		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), lastSeenAt: now });
+		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), capacity: capacity.value, lastSeenAt: now });
 		// Its place in its pool's mesh: its address given before its peers are told of it, and they are told when it is
 		// new to them, or its key, address or endpoints changed (a reinstall makes a new key; a move of network, new
 		// endpoints).
@@ -2122,7 +2190,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			const persisted = persistedHeartbeats.get(hostId);
 			if (
 				persisted === undefined ||
-				(cluster !== undefined && persisted.key !== key) ||
+				(cluster !== undefined && placementChanged(persisted, key, capacity)) ||
 				receivedAt - persisted.lastSeenAt >= HOST_HEARTBEAT_PERSIST_MS
 			) {
 				report(
@@ -2131,7 +2199,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 						// Unless it went, or said more, as this was written.
 						if (liveHeartbeats.get(hostId) !== live) return;
 						liveHeartbeats.delete(hostId);
-						persistedHeartbeats.set(hostId, { key, lastSeenAt: receivedAt });
+						persistedHeartbeats.set(hostId, { key, capacity, lastSeenAt: receivedAt });
 					})(),
 				);
 			}
@@ -2295,7 +2363,11 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					await store.updateHost(hostId, (host) => ({ ...host, lastSeenAt: clock.now() }));
 				})(),
 			);
-			if (compute?.hostConnection !== undefined) report(compute.hostConnection(hostId, false));
+			// When the control plane itself is stopping (`close()`), hosts were closed by us, not lost: don't stamp them gone
+			// so they keep their reconnect grace after the restart.
+			if (!closing.signal.aborted && compute?.hostConnection !== undefined) {
+				report(compute.hostConnection(hostId, false));
+			}
 		},
 		async onFence(hostId, call) {
 			// One deferred is tried again once the host is welcomed (`onWelcomed`), and on its heartbeats after.
