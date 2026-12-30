@@ -2057,19 +2057,14 @@ describe("sandboxes", () => {
 		let releaseRead: (() => void) | undefined;
 		const gatedStore: ComputeStore = {
 			...store,
-			sandboxes: {
-				...store.sandboxes,
-				async list(where, anyOf) {
-					if (where !== undefined && Object.keys(where).length === 0 && anyOf?.state !== undefined) {
-						sweepReads += 1;
-						if (releaseRead === undefined) {
-							await new Promise<void>((resolve) => {
-								releaseRead = resolve;
-							});
-						}
-					}
-					return store.sandboxes.list(where, anyOf);
-				},
+			async listSandboxesForSweep() {
+				sweepReads += 1;
+				if (releaseRead === undefined) {
+					await new Promise<void>((resolve) => {
+						releaseRead = resolve;
+					});
+				}
+				return store.listSandboxesForSweep();
 			},
 		};
 		const api = createComputeApi({
@@ -3908,25 +3903,13 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const personal = (await ann.getCaller()).accountId;
 		const sandbox = await ann.createSandbox({ wait: true });
 		// The first entry lands and the account closes; the second write fails.
-		if (store.egressWrites !== undefined) {
-			const append = store.egressWrites.append.bind(store.egressWrites);
-			store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
-				const first = entries[0];
-				if (first !== undefined) await append(sandboxId, [first], maxEntries);
-				await close(store, personal);
-				throw new Error("the database went away");
-			};
-		} else {
-			const put = store.egress.put.bind(store.egress);
-			let writes = 0;
-			store.egress.put = async (entry) => {
-				writes++;
-				if (writes === 2) throw new Error("the database went away");
-				const written = await put(entry);
-				await close(store, personal);
-				return written;
-			};
-		}
+		const append = store.egressWrites.append.bind(store.egressWrites);
+		store.egressWrites.append = async (sandboxId, entries, maxEntries) => {
+			const first = entries[0];
+			if (first !== undefined) await append(sandboxId, [first], maxEntries);
+			await close(store, personal);
+			throw new Error("the database went away");
+		};
 		await expect(
 			api.service.recordEgress(STUB_HOST_ID, [report(sandbox.id, 1), report(sandbox.id, 2)]),
 		).rejects.toThrow("the database went away");

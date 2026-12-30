@@ -9,7 +9,14 @@ import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { CLAIM_LAPSED, IDEMPOTENCY_CLAIM_MS } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
-import { type Collection, type ComputeStore, createMemoryStore, memoryCollection } from "../src/store.ts";
+import {
+	type Collection,
+	type ComputeStore,
+	createMemoryStore,
+	memoryCollection,
+	type StoredSandbox,
+	sweepSummaryOf,
+} from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
 interface Item {
@@ -253,6 +260,486 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(ids(await store.users.list())).toEqual(["x"]);
 	});
 
+	it("pages any collection newest-first via listNewest, keeping insertion order across replaces", async () => {
+		const { items } = await open();
+		for (let i = 0; i < 6; i++) await items.put(item(`i${i}`, i % 2 === 0 ? "a" : "b", false, i));
+		// Replace keeps original seq, so i0 stays oldest.
+		await items.put({ ...item("i0", "a", true, 99) });
+		const page1 = await items.listNewest({ group: "a" }, { limit: 2 });
+		expect(ids(page1.items)).toEqual(["i4", "i2"]);
+		expect(page1.nextBeforeSeq).toBeDefined();
+		const page2 = await items.listNewest({ group: "a" }, { limit: 2, beforeSeq: page1.nextBeforeSeq });
+		expect(ids(page2.items)).toEqual(["i0"]);
+		expect(page2.nextBeforeSeq).toBeUndefined();
+	});
+
+	it("projects sweep summaries, snapshot uses and sandbox runs identically across stores", async () => {
+		const { store } = await open();
+		const makeSandbox = (overrides: Partial<StoredSandbox> & { readonly id: string }): StoredSandbox => ({
+			accountId: "acc_a",
+			ownerUserId: "usr_1",
+			name: overrides.id,
+			type: "microvm",
+			state: "running",
+			visibility: "private",
+			subdomain: overrides.id,
+			labels: {},
+			env: {},
+			hostLabels: {},
+			capabilities: {
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ports: true,
+				ssh: true,
+				desktop: false,
+				browser: false,
+				docker: false,
+				kvm: false,
+				pause: true,
+			},
+			createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+			createdAt: 1000,
+			runs: [],
+			samples: [{ at: 1000, cpu: 0.5, memoryMb: 256 }],
+			ports: [],
+			autoStopMinutes: 60,
+			idleStopMinutes: null,
+			...overrides,
+		});
+		const sRun = makeSandbox({
+			id: "sbx_run",
+			state: "running",
+			hostId: "host_1",
+			stopsAt: 5000,
+			idleStopMinutes: 10,
+			lastActiveAt: 2000,
+			startedAt: 1500,
+			environmentIds: ["env_1"],
+			source: { snapshotId: "snap_1" },
+			upgradedFrom: { type: "isolate", at: 1200, snapshotId: "snap_2" },
+			runs: [{ from: 1000 }],
+		});
+		const sErr = makeSandbox({
+			id: "sbx_err",
+			state: "error",
+			losing: { hostId: "host_1", eventId: "evt_1", previousState: "running", at: 2100 },
+			runs: [{ from: 1000, to: 1500 }],
+		});
+		const sDelOld = makeSandbox({
+			id: "sbx_del_old",
+			state: "deleted",
+			source: { snapshotId: "snap_1" },
+			runs: [{ from: 100, to: 500 }],
+		});
+		const sDelNew1 = makeSandbox({
+			id: "sbx_del_1",
+			state: "deleted",
+			runs: [{ from: 1000, to: 2000 }],
+		});
+		const sDelNew2 = makeSandbox({
+			id: "sbx_del_2",
+			state: "deleted",
+			runs: [{ from: 1000, to: 2000 }],
+		});
+		const sDelNew3 = makeSandbox({
+			id: "sbx_del_3",
+			state: "deleted",
+			runs: [{ from: 2000, to: 3000 }],
+		});
+		const sOther = makeSandbox({
+			id: "sbx_other",
+			accountId: "acc_b",
+			state: "stopped",
+			source: { snapshotId: "snap_1" },
+		});
+		for (const sandbox of [sRun, sErr, sDelOld, sDelNew1, sDelNew2, sDelNew3, sOther]) {
+			await store.sandboxes.put(sandbox);
+		}
+
+		expect(await store.listSandboxesForSweep()).toEqual([sweepSummaryOf(sRun), sweepSummaryOf(sErr)]);
+		expect(await store.snapshotUses("acc_a")).toEqual(
+			new Map([
+				["snap_1", 2],
+				["snap_2", 1],
+			]),
+		);
+
+		const seen: string[] = [];
+		let runsPage = await store.sandboxRuns("acc_a", 1000, { limit: 2 });
+		for (;;) {
+			for (const entry of runsPage.items) {
+				expect(entry).not.toHaveProperty("samples");
+				seen.push(entry.id);
+			}
+			if (runsPage.next === undefined) break;
+			runsPage = await store.sandboxRuns("acc_a", 1000, { limit: 2, after: runsPage.next });
+		}
+		expect(seen.slice(0, 2).sort()).toEqual(["sbx_err", "sbx_run"]);
+		expect(seen.slice(2)).toEqual(["sbx_del_1", "sbx_del_2", "sbx_del_3"]);
+	});
+
+	it("pages commands, snapshots and deliveries newest-first and breaks ties by insertion order", async () => {
+		const { store } = await open();
+		for (let i = 0; i < 4; i++) {
+			await store.commands.put({
+				id: `cmd_${i}`,
+				sandboxId: "sbx_1",
+				accountId: "acc_a",
+				command: `echo ${i}`,
+				cwd: "/",
+				state: "exited",
+				exitCode: 0,
+				stdout: `out_${i}`,
+				stderr: "",
+				truncated: false,
+				startedAt: 1000 + Math.floor(i / 2) * 100,
+			});
+		}
+		const cmdPage = await store.listCommandsPage("sbx_1", { offset: 1, limit: 2 });
+		expect(ids(cmdPage.items)).toEqual(["cmd_3", "cmd_0"]);
+		expect(cmdPage.hasMore).toBe(true);
+		const cmdLast = await store.listCommandsPage("sbx_1", { offset: 3, limit: 2 });
+		expect(ids(cmdLast.items)).toEqual(["cmd_1"]);
+		expect(cmdLast.hasMore).toBe(false);
+
+		for (let i = 0; i < 5; i++) {
+			await store.snapshots.put({
+				id: `snap_${i}`,
+				accountId: "acc_a",
+				kind: i % 2 === 0 ? "saved" : "automatic",
+				sandboxId: i < 3 ? "sbx_1" : "sbx_2",
+				sandboxType: "isolate",
+				state: i === 4 ? "deleting" : "ready",
+				trigger: "manual",
+				memory: false,
+				sizeBytes: 100,
+				createdAt: 2000 + Math.floor(i / 2) * 100,
+				takenAt: 2000 + Math.floor(i / 2) * 100,
+				createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+			});
+		}
+		const s1 = await store.listSnapshotsPage({ accountId: "acc_a" }, { limit: 2 });
+		expect(ids(s1.items)).toEqual(["snap_2", "snap_3"]);
+		expect(s1.next).toBeDefined();
+		const s2 = await store.listSnapshotsPage({ accountId: "acc_a" }, { limit: 2, after: s1.next });
+		expect(ids(s2.items)).toEqual(["snap_0", "snap_1"]);
+		const byKind = await store.listSnapshotsPage({ accountId: "acc_a", kind: "saved" }, { limit: 10 });
+		expect(ids(byKind.items)).toEqual(["snap_2", "snap_0"]);
+		const bySbx = await store.listSnapshotsPage({ accountId: "acc_a", sandboxId: "sbx_2" }, { limit: 10 });
+		expect(ids(bySbx.items)).toEqual(["snap_3"]);
+
+		for (let i = 0; i < 4; i++) {
+			await store.deliveries.put({
+				id: `dlv_${i}`,
+				webhookId: "whk_1",
+				accountId: "acc_a",
+				eventId: `evt_${i}`,
+				eventType: "sandbox.created",
+				state: "delivered",
+				attempts: 1,
+				createdAt: 3000 + i * 100,
+				body: "{}",
+				history: [],
+			});
+		}
+		const d1 = await store.listDeliveriesPage("whk_1", 3100, { offset: 0, limit: 2 });
+		expect(ids(d1.items)).toEqual(["dlv_3", "dlv_2"]);
+		expect(d1.hasMore).toBe(true);
+		const d2 = await store.listDeliveriesPage("whk_1", 3100, { offset: 2, limit: 2 });
+		expect(ids(d2.items)).toEqual(["dlv_1"]);
+		expect(d2.hasMore).toBe(false);
+	});
+
+	it("handles webhook delivery scheduling, atomic completion, pruning and egress writes identically", async () => {
+		const { store } = await open();
+		await store.webhooks.put({
+			id: "whk_1",
+			accountId: "acc_a",
+			name: "hook",
+			url: "https://example.test/hook",
+			events: ["sandbox.running"],
+			enabled: true,
+			createdAt: 100,
+			secret: "whsec_dGVzdA==",
+			consecutiveFailures: 0,
+		});
+		const makeDlv = (
+			id: string,
+			state: "pending" | "delivered" | "failed",
+			createdAt: number,
+			nextAttemptAt?: number,
+		) => ({
+			id,
+			webhookId: "whk_1",
+			accountId: "acc_a",
+			eventId: `evt_${id}`,
+			eventType: "sandbox.running" as const,
+			state,
+			attempts: 0,
+			createdAt,
+			...(nextAttemptAt === undefined ? {} : { nextAttemptAt }),
+			body: "{}",
+			history: [],
+		});
+		await store.deliveries.put(makeDlv("d_later", "pending", 1000, 5000));
+		await store.deliveries.put(makeDlv("d_due_2", "pending", 1000, 2000));
+		await store.deliveries.put(makeDlv("d_due_1", "pending", 1000, 1500));
+		await store.deliveries.put(makeDlv("d_old", "failed", 100));
+		await store.deliveries.put(makeDlv("d_fresh", "delivered", 900));
+
+		expect(ids(await store.listDueDeliveries(2000, 10))).toEqual(["d_due_1", "d_due_2"]);
+		expect(ids(await store.listDueDeliveries(2000, 1))).toEqual(["d_due_1"]);
+
+		// Atomic completion commits delivery and webhook together; declining leaves both untouched.
+		expect(await store.completeDelivery("d_due_1", "whk_1", () => undefined)).toBeUndefined();
+		const completed = await store.completeDelivery("d_due_1", "whk_1", (delivery, webhook) => ({
+			delivery: { ...delivery, state: "delivered", attempts: 1, deliveredAt: 2500 },
+			...(webhook === undefined
+				? {}
+				: { webhook: { ...webhook, consecutiveFailures: 0, lastDelivery: { at: 2500, ok: true, status: 200 } } }),
+		}));
+		expect(completed?.state).toBe("delivered");
+		expect((await store.webhooks.get("whk_1"))?.lastDelivery).toEqual({ at: 2500, ok: true, status: 200 });
+		expect(await store.pruneFinishedDeliveries(500, 10)).toBe(1);
+		expect(await store.deliveries.get("d_old")).toBeUndefined();
+		expect(await store.deliveries.get("d_fresh")).toBeDefined();
+
+		// Egress writes: append + trim by (at DESC, seq DESC), pruneDeleted cursor, deleteForSandbox.
+		const makeEgress = (sandboxId: string, i: number, at: number) => ({
+			id: `egr_${sandboxId}_${i}`,
+			sandboxId,
+			accountId: "acc_a",
+			at,
+			method: "CONNECT",
+			host: "example.test",
+			port: 443,
+			decision: "allowed" as const,
+			swapped: [],
+			inspected: false,
+			bytesUp: 0,
+			bytesDown: 0,
+		});
+		await store.egressWrites.append(
+			"sbx_live",
+			[makeEgress("sbx_live", 1, 200), makeEgress("sbx_live", 2, 300), makeEgress("sbx_live", 3, 300)],
+			2,
+		);
+		expect(ids(await store.egress.list({ sandboxId: "sbx_live" }))).toEqual(["egr_sbx_live_2", "egr_sbx_live_3"]);
+		await store.egressWrites.append("sbx_dead", [makeEgress("sbx_dead", 1, 100), makeEgress("sbx_dead", 2, 900)], 10);
+		await store.sandboxes.put({
+			id: "sbx_live",
+			accountId: "acc_a",
+			ownerUserId: "usr_1",
+			name: "live",
+			type: "isolate",
+			state: "running",
+			visibility: "private",
+			subdomain: "live",
+			labels: {},
+			env: {},
+			hostLabels: {},
+			capabilities: {
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ports: true,
+				ssh: false,
+				desktop: false,
+				browser: false,
+				docker: false,
+				kvm: false,
+				pause: false,
+			},
+			createdBy: { kind: "user", id: "usr_1", name: "Tom" },
+			createdAt: 100,
+			runs: [],
+			samples: [],
+			ports: [],
+			autoStopMinutes: 60,
+			idleStopMinutes: null,
+		});
+		const p1 = await store.egressWrites.pruneDeleted(0, 500, 2);
+		const p2 = await store.egressWrites.pruneDeleted(p1.nextAfterSeq, 500, 10);
+		expect(p1.removed + p2.removed).toBe(1);
+		expect(p2.done).toBe(true);
+		expect(ids(await store.egress.list({ sandboxId: "sbx_dead" }))).toEqual(["egr_sbx_dead_2"]);
+		await store.egressWrites.deleteForSandbox("sbx_live");
+		expect(await store.egress.list({ sandboxId: "sbx_live" })).toEqual([]);
+	});
+
+	it("handles bounded prunes, bulk deletes, runner jobs and device login counts identically", async () => {
+		const { store } = await open();
+		// Usage claims
+		await store.usageClaims.put({ id: "c1", hostId: "h1", owner: "o1", keepUntil: 100 });
+		await store.usageClaims.put({ id: "c2", hostId: "h1", owner: "o1", keepUntil: 200 });
+		await store.usageClaims.put({ id: "c3", hostId: "h1", owner: "o1", keepUntil: 500 });
+		expect(await store.pruneUsageClaims(300, 1)).toBe(1);
+		expect(await store.pruneUsageClaims(300, 10)).toBe(1);
+		expect(ids(await store.usageClaims.list())).toEqual(["c3"]);
+
+		// Runner jobs
+		for (const job of [
+			{ jobId: 1, state: "queued" as const, queuedAt: 300, updatedAt: 100 },
+			{ jobId: 2, state: "completed" as const, queuedAt: 400, updatedAt: 200 },
+			{ jobId: 3, state: "ignored" as const, queuedAt: 400, updatedAt: 300 },
+			{ jobId: 4, state: "completed" as const, queuedAt: 100, updatedAt: 500 },
+		]) {
+			await store.githubRunnerJobs.put({
+				id: `ghr_1:${job.jobId}`,
+				integrationId: "ghr_1",
+				accountId: "acc_a",
+				jobId: job.jobId,
+				runId: 1,
+				repository: "o/r",
+				name: `j${job.jobId}`,
+				labels: ["self-hosted"],
+				state: job.state,
+				queuedAt: job.queuedAt,
+				updatedAt: job.updatedAt,
+			});
+		}
+		expect((await store.listRecentGithubRunnerJobs("ghr_1", 2)).map((j) => j.jobId)).toEqual([3, 2]);
+		expect(await store.pruneGithubRunnerJobs("ghr_1", 400, 10)).toBe(2);
+		expect((await store.githubRunnerJobs.list({ integrationId: "ghr_1" })).map((j) => j.jobId)).toEqual([1, 4]);
+
+		// Idempotency prefix delete (case-sensitive)
+		await store.idempotency.put({ id: "user:uA:op:1", createdAt: 1, body: "{}" });
+		await store.idempotency.put({ id: "user:uA:op:2", createdAt: 1, body: "{}" });
+		await store.idempotency.put({ id: "user:ua:op:3", createdAt: 1, body: "{}" });
+		expect(await store.deleteIdempotencyByPrefix("user:uA:", 1)).toBe(1);
+		expect(await store.deleteIdempotencyByPrefix("user:uA:", 10)).toBe(1);
+		expect(ids(await store.idempotency.list())).toEqual(["user:ua:op:3"]);
+
+		// Bulk command, webhook delivery and account history deletes
+		for (let i = 0; i < 3; i++) {
+			await store.commands.put({
+				id: `c_${i}`,
+				sandboxId: i < 2 ? "sbx_a" : "sbx_b",
+				accountId: "acc_a",
+				command: "echo",
+				cwd: "/",
+				state: "exited",
+				stdout: "",
+				stderr: "",
+				truncated: false,
+				startedAt: 100 + i,
+			});
+		}
+		expect(await store.deleteCommandsForSandbox("sbx_a", 1)).toBe(1);
+		expect(await store.deleteCommandsForSandbox("sbx_a", 10)).toBe(1);
+		expect(ids(await store.commands.list())).toEqual(["c_2"]);
+
+		for (let i = 0; i < 3; i++) {
+			await store.deliveries.put({
+				id: `d_${i}`,
+				webhookId: i < 2 ? "whk_a" : "whk_b",
+				accountId: i < 2 ? "acc_a" : "acc_b",
+				eventId: `e_${i}`,
+				eventType: "sandbox.created",
+				state: "delivered",
+				attempts: 1,
+				createdAt: 100 + i,
+				body: "{}",
+				history: [],
+			});
+		}
+		expect(await store.deleteDeliveriesForWebhook("whk_a", 1)).toBe(1);
+		expect(await store.deleteDeliveriesForWebhook("whk_a", 10)).toBe(1);
+		expect(ids(await store.deliveries.list())).toEqual(["d_2"]);
+
+		await store.deliveries.put({
+			id: "d_hist",
+			webhookId: "whk_x",
+			accountId: "acc_del",
+			eventId: "e_hist",
+			eventType: "sandbox.created",
+			state: "delivered",
+			attempts: 1,
+			createdAt: 100,
+			body: "{}",
+			history: [],
+		});
+		await store.events.put({
+			id: "e_hist",
+			type: "sandbox.created",
+			accountId: "acc_del",
+			sandboxId: "sbx_x",
+			createdAt: 100,
+			data: { state: "starting" },
+		});
+		await store.eventOutbox.put({ id: "e_hist", accountId: "acc_del", createdAt: 100 });
+		await store.egress.put({
+			id: "g_hist",
+			sandboxId: "sbx_x",
+			accountId: "acc_del",
+			at: 100,
+			method: "CONNECT",
+			host: "example.test",
+			port: 443,
+			decision: "allowed",
+			swapped: [],
+			inspected: false,
+			bytesUp: 0,
+			bytesDown: 0,
+		});
+		for (const kind of ["deliveries", "events", "eventOutbox", "egress"] as const) {
+			expect(await store.deleteAccountHistory(kind, "acc_del", 10), kind).toBe(1);
+		}
+
+		// File URLs and device logins
+		await store.fileUrls.put({
+			id: "fu_1",
+			sandboxId: "sbx_a",
+			accountId: "acc_a",
+			path: "/a",
+			method: "GET",
+			createdAt: 100,
+			expiresAt: 200,
+		});
+		await store.fileUrls.put({
+			id: "fu_2",
+			sandboxId: "sbx_a",
+			accountId: "acc_a",
+			path: "/b",
+			method: "GET",
+			createdAt: 100,
+			expiresAt: 500,
+		});
+		expect(await store.pruneExpiredFileUrls(300, 10)).toBe(1);
+		expect(ids(await store.fileUrls.list())).toEqual(["fu_2"]);
+
+		await store.deviceLogins.put({
+			id: "dl_1",
+			userCode: "AAAA-0001",
+			clientName: "cli",
+			state: "pending",
+			createdAt: 100,
+			expiresAt: 200,
+		});
+		await store.deviceLogins.put({
+			id: "dl_2",
+			userCode: "AAAA-0002",
+			clientName: "cli",
+			state: "pending",
+			createdAt: 100,
+			expiresAt: 500,
+		});
+		await store.deviceLogins.put({
+			id: "dl_3",
+			userCode: "AAAA-0003",
+			clientName: "cli",
+			state: "approved",
+			createdAt: 100,
+			expiresAt: 500,
+		});
+		expect(await store.countPendingDeviceLogins(300)).toBe(1);
+		expect(await store.pruneExpiredDeviceLogins(300, 10)).toBe(1);
+		expect(ids(await store.deviceLogins.list()).sort()).toEqual(["dl_2", "dl_3"]);
+	});
+
 	if (sql) {
 		it("migrates again over the records it has", async () => {
 			const { items, migrate } = await open();
@@ -288,6 +775,26 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			const { items } = await open();
 			await expect(items.list({ "group') OR ('1": "x" } as unknown as Partial<Item>)).rejects.toThrow(/no field/);
 		});
+
+		it("chunks large IN lists below Cloudflare's 100-parameter cap and keeps oldest-first order", async () => {
+			const { items } = await open();
+			// Seed 250 items whose group order is interleaved with insertion order, so merging chunks must sort by seq.
+			const wanted: string[] = [];
+			for (let index = 0; index < 250; index++) {
+				const group = `g_${(index * 37) % 250}`;
+				await items.put(item(`i_${index}`, group, index % 2 === 0, index));
+				if (index < 210) wanted.push(group);
+			}
+			// Include duplicate values to verify deduplication too.
+			const queryValues = [...wanted, wanted[0] as string, "g_missing"];
+			const listed = await items.list(undefined, { group: queryValues });
+			expect(listed.map((record) => record.id)).toEqual(Array.from({ length: 210 }, (_, index) => `i_${index}`));
+			// Also with an equality filter alongside the large IN list.
+			const filtered = await items.list({ done: true }, { group: queryValues });
+			expect(filtered.map((record) => record.id)).toEqual(
+				Array.from({ length: 210 }, (_, index) => `i_${index}`).filter((_, index) => index % 2 === 0),
+			);
+		});
 	}
 }
 
@@ -307,6 +814,7 @@ for (const kind of testDatabaseKinds()) {
 				dialect: database.driver.dialect,
 				batch: (statements) => database.driver.batch(statements),
 				async query(text, params) {
+					if ((params?.length ?? 0) > 100) throw new Error(`too many SQL variables (${params?.length ?? 0} > 100)`);
 					const rows = await database.driver.query(text, params);
 					const then = pending;
 					if (then !== undefined && text.startsWith("SELECT data, version ")) {
@@ -325,6 +833,89 @@ for (const kind of testDatabaseKinds()) {
 				},
 			};
 		}, true);
+
+		it("propagates database errors instead of silently falling back to a full-kind scan", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			let queries = 0;
+			const failing: SqlDriver = {
+				dialect: database.driver.dialect,
+				async query() {
+					queries++;
+					throw Object.assign(new Error("query timeout"), { code: "57014" });
+				},
+				async batch() {
+					queries++;
+					throw Object.assign(new Error("connection dropped"), { code: "08006" });
+				},
+			};
+			const store = createSqlComputeStore(failing);
+			const calls: readonly [string, () => Promise<unknown>][] = [
+				["list", () => store.sandboxes.list({ accountId: "acc_a" })],
+				["list (anyOf)", () => store.snapshots.list(undefined, { ref: ["r1", "r2"] })],
+				[
+					"list (chunked anyOf)",
+					() => store.snapshots.list(undefined, { ref: Array.from({ length: 120 }, (_, i) => `r_${i}`) }),
+				],
+				["listNewest", () => store.events.listNewest?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve()],
+				["listSandboxesForSweep", () => store.listSandboxesForSweep?.() ?? Promise.resolve()],
+				["snapshotUses", () => store.snapshotUses?.("acc_a") ?? Promise.resolve()],
+				["sandboxRuns", () => store.sandboxRuns?.("acc_a", 0, { limit: 10 }) ?? Promise.resolve()],
+				["pruneUsageClaims", () => store.pruneUsageClaims?.(100, 10) ?? Promise.resolve()],
+				["listRecentGithubRunnerJobs", () => store.listRecentGithubRunnerJobs?.("ghr_1", 10) ?? Promise.resolve()],
+				["pruneGithubRunnerJobs", () => store.pruneGithubRunnerJobs?.("ghr_1", 100, 10) ?? Promise.resolve()],
+				["listCommandsPage", () => store.listCommandsPage?.("sbx_1", { offset: 0, limit: 10 }) ?? Promise.resolve()],
+				[
+					"listSnapshotsPage",
+					() => store.listSnapshotsPage?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve(),
+				],
+				[
+					"listDeliveriesPage",
+					() => store.listDeliveriesPage?.("whk_1", 0, { offset: 0, limit: 10 }) ?? Promise.resolve(),
+				],
+				["listDueDeliveries", () => store.listDueDeliveries?.(100, 10) ?? Promise.resolve()],
+				["pruneFinishedDeliveries", () => store.pruneFinishedDeliveries?.(100, 10) ?? Promise.resolve()],
+				["deleteCommandsForSandbox", () => store.deleteCommandsForSandbox?.("sbx_1", 10) ?? Promise.resolve()],
+				["deleteDeliveriesForWebhook", () => store.deleteDeliveriesForWebhook?.("whk_1", 10) ?? Promise.resolve()],
+				["deleteAccountHistory", () => store.deleteAccountHistory?.("events", "acc_a", 10) ?? Promise.resolve()],
+				["pruneExpiredFileUrls", () => store.pruneExpiredFileUrls?.(100, 10) ?? Promise.resolve()],
+				["pruneExpiredDeviceLogins", () => store.pruneExpiredDeviceLogins?.(100, 10) ?? Promise.resolve()],
+				["countPendingDeviceLogins", () => store.countPendingDeviceLogins?.(100) ?? Promise.resolve()],
+				[
+					"egressWrites.append",
+					() =>
+						store.egressWrites?.append(
+							"sbx_1",
+							[
+								{
+									id: "e1",
+									sandboxId: "sbx_1",
+									accountId: "acc_a",
+									at: 1,
+									method: "CONNECT",
+									host: "example.test",
+									port: 443,
+									decision: "allowed",
+									swapped: [],
+									inspected: false,
+									bytesUp: 0,
+									bytesDown: 0,
+								},
+							],
+							10,
+						) ?? Promise.resolve(),
+				],
+				["egressWrites.deleteForSandbox", () => store.egressWrites?.deleteForSandbox("sbx_1") ?? Promise.resolve()],
+				["egressWrites.pruneDeleted", () => store.egressWrites?.pruneDeleted(0, 100, 10) ?? Promise.resolve()],
+			];
+			for (const [label, call] of calls) {
+				queries = 0;
+				await expect(call(), label).rejects.toThrow(/query timeout|connection dropped/);
+				// Must fail immediately after the single failed query, never issuing a second fallback scan.
+				expect(queries, label).toBe(1);
+			}
+		});
 	});
 }
 

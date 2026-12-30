@@ -1820,11 +1820,15 @@ describe("an account's usage", () => {
 			await store.sandboxes.delete(box.id);
 			for (const record of history(made)) await store.sandboxes.put(record);
 			const read: string[] = [];
-			let page = await store.sandboxRuns?.(made.accountId, SINCE, { limit: 2 });
+			let page: Awaited<ReturnType<typeof store.sandboxRuns>> | undefined = await store.sandboxRuns(
+				made.accountId,
+				SINCE,
+				{ limit: 2 },
+			);
 			for (
 				;
 				page !== undefined;
-				page = page.next && (await store.sandboxRuns?.(made.accountId, SINCE, { limit: 2, after: page.next }))
+				page = page.next && (await store.sandboxRuns(made.accountId, SINCE, { limit: 2, after: page.next }))
 			) {
 				read.push(...page.items.map((item) => item.id));
 				for (const item of page.items) expect(item).not.toHaveProperty("samples");
@@ -1845,7 +1849,7 @@ describe("an account's usage", () => {
 					const rows = await database.driver.query(sql, params);
 					const then = between;
 					// Just after the first of the two reads.
-					if (then !== undefined && /^SELECT json(b_build)?_object\(/.test(sql)) {
+					if (then !== undefined && /\bSELECT json(b_build)?_object\(/.test(sql)) {
 						between = undefined;
 						await then();
 					}

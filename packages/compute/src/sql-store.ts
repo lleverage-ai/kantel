@@ -18,6 +18,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
+import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	type Collection,
@@ -72,6 +73,31 @@ function isUniqueViolation(error: unknown): boolean {
 	);
 }
 
+/**
+ * Whether `error` is Postgres refusing to cast a record's JSON text to `jsonb`: an escaped NUL (`22P05`,
+ * `untranslatable_character`) or a lone surrogate / invalid JSON text (`22P02`, `invalid_text_representation` for
+ * `json`/`jsonb`). Any other failure — timeouts, dropped connections, parameter limits, syntax errors — must fail as
+ * it is instead of falling back to a full-kind scan.
+ */
+function isPostgresJsonCastError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null) return false;
+	const { code, message, cause } = error as { code?: unknown; message?: unknown; cause?: unknown };
+	if (code === "22P05") return true;
+	if (code === "22P02" && typeof message === "string" && /type jsonb?\b/i.test(message)) return true;
+	return cause !== undefined && cause !== error && isPostgresJsonCastError(cause);
+}
+
+/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
+const SQL_IN_CHUNK = 80;
+
+/** Splits `items` into slices of at most `size` elements so generated `IN (...)` lists stay under the parameter cap. */
+function chunksOf<T>(items: readonly T[], size = SQL_IN_CHUNK): T[][] {
+	const step = Math.max(1, size);
+	const out: T[][] = [];
+	for (let from = 0; from < items.length; from += step) out.push(items.slice(from, from + step));
+	return out;
+}
+
 /** Writes an `update` retries after losing to another writer, before it gives up. */
 const UPDATE_ATTEMPTS = 50;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
@@ -99,22 +125,80 @@ const DELETE_ONE = "DELETE FROM compute_api_records WHERE kind = ? AND id = ? RE
 const DELETE_VERSIONED =
 	"DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND version = ? AND data = ? RETURNING id";
 
+/** Whether `value` contains a NUL or UTF-16 surrogate that `compute_api_jsonb` replaces with U+FFFD on Postgres. */
+function hasUncastableJsonChar(value: string): boolean {
+	for (let index = 0; index < value.length; index++) {
+		const code = value.charCodeAt(index);
+		if (code === 0 || (code >= 0xd800 && code <= 0xdfff)) return true;
+	}
+	return false;
+}
+
+/**
+ * Postgres safe JSONB cast for expression indexes and queries: returns `raw::jsonb` on the fast path, and on
+ * `\u0000` (`22P05`) or lone UTF-16 surrogates (`22P02`) replaces only those invalid escape sequences with U+FFFD so
+ * clean metadata fields (`accountId`, `sandboxId`, `state`, timestamps) stay indexed and queryable while the raw
+ * `data` TEXT column stays untouched. Falls back to NULL if `raw` is not JSON at all, so writes never fail.
+ *
+ * Not for parallel plans: catching an error starts a subtransaction, which Postgres before 17 refuses in one, so a
+ * query it chose such a plan for would fail.
+ */
+const POSTGRES_SAFE_JSONB_FN = String.raw`CREATE OR REPLACE FUNCTION compute_api_jsonb(raw text) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL UNSAFE AS $$
+BEGIN
+	RETURN raw::jsonb;
+EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
+	BEGIN
+		RETURN regexp_replace(
+			raw,
+			'((^|[^\\])(\\\\)*)(\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2}))+',
+			'\1\\ufffd',
+			'g'
+		)::jsonb;
+	EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
+		RETURN NULL;
+	END;
+END;
+$$`;
+
 /** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. A deleted one's have all ended. */
 const lastRunEnd = (postgres: boolean): string =>
-	postgres ? "(data::jsonb -> 'runs' -> -1 ->> 'to')::double precision" : "json_extract(data, '$.runs[#-1].to')";
+	postgres
+		? "((compute_api_jsonb(data) -> 'runs' -> -1 ->> 'to')::double precision)"
+		: "json_extract(data, '$.runs[#-1].to')";
 /** The fields of `SandboxRuns`, as one JSON object, so the rest of the record (a day of samples) is never read out. */
-const sandboxRunsObject = (postgres: boolean): string => {
-	const fields = ["id", "type", "state", "runs", "resources", "shape", "size"];
-	return postgres
-		? `jsonb_build_object(${fields.map((name) => `'${name}', data::jsonb -> '${name}'`).join(", ")})::text`
-		: `json_object(${fields.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
-};
+const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
+const sandboxRunsObject = (postgres: boolean): string =>
+	postgres
+		? `jsonb_build_object(${SANDBOX_RUNS_FIELDS.map((name) => `'${name}', doc -> '${name}'`).join(", ")})::text`
+		: `json_object(${SANDBOX_RUNS_FIELDS.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
 
-/** The store's table, sequence and index. Every statement is `IF NOT EXISTS` (or `IF EXISTS`), so migrating again is harmless. */
+/**
+ * The store's table, sequence, safe cast function and indexes. Every statement is `IF NOT EXISTS` (or `IF EXISTS`), so
+ * migrating again is harmless.
+ *
+ * Every secondary index beyond `compute_api_records_order` is scoped to its own kind (`WHERE kind = '...'`), so busy
+ * kinds never pay for another kind's indexes on write and each index builds over only its own kind's rows.
+ *
+ * On Postgres, every query index uses `compute_api_jsonb(data)` so records holding escaped NULs or lone surrogates
+ * still write and index cleanly, and `migrateComputeStore` builds each missing index `CONCURRENTLY` outside a
+ * transaction so an existing large table is never write-locked. Older replicas writing the same 5 columns keep every
+ * expression index automatically maintained during rolling upgrades and rollbacks.
+ *
+ * Obsolete unscoped / overlapping indexes are listed with `DROP INDEX IF EXISTS` and dropped only after every
+ * replacement index exists.
+ */
 export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
-	const seq = dialect === "postgres" ? "BIGINT" : "INTEGER";
+	const pg = dialect === "postgres";
+	const seq = pg ? "BIGINT" : "INTEGER";
+	const str = (name: string) => (pg ? `(compute_api_jsonb(data) ->> '${name}')` : `json_extract(data, '$.${name}')`);
+	const num = (name: string) =>
+		pg ? `((compute_api_jsonb(data) ->> '${name}')::double precision)` : `json_extract(data, '$.${name}')`;
+	// SQLite partial indexes start with `kind` so SQLite (which has no statistics here) prefers them over
+	// `compute_api_records_order` for multi-value `IN` reads; Postgres omits the constant `kind` column from the key.
+	const k = (cols: string) => (pg ? cols : `kind, ${cols}`);
 	return [
-		...(dialect === "postgres" ? ["CREATE SEQUENCE IF NOT EXISTS compute_api_records_seq"] : []),
+		...(pg ? ["CREATE SEQUENCE IF NOT EXISTS compute_api_records_seq", POSTGRES_SAFE_JSONB_FN] : []),
 		`CREATE TABLE IF NOT EXISTS compute_api_records (
 			kind TEXT NOT NULL,
 			id TEXT NOT NULL,
@@ -123,140 +207,136 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 			data TEXT NOT NULL,
 			PRIMARY KEY (kind, id)
 		)`,
+		// Universal kind-order index: full-kind `list()`, `listNewest()`, `egressWrites.pruneDeleted`, SQLite `MAX(seq)`.
 		"CREATE INDEX IF NOT EXISTS compute_api_records_order ON compute_api_records (kind, seq)",
-		// One sandbox's egress log, as `list({ sandboxId })` reads it (each batch a host reports trims it), without the
-		// rest of the deployment's. On the expression `list` filters by; Postgres's only over egress rows, so no other
-		// kind's JSON is cast to `jsonb` on its writes.
-		dialect === "postgres"
-			? "CREATE INDEX IF NOT EXISTS compute_api_records_egress ON compute_api_records (((data::jsonb ->> 'sandboxId')), seq) WHERE kind = 'egress'"
-			: "CREATE INDEX IF NOT EXISTS compute_api_records_by_sandbox ON compute_api_records (kind, json_extract(data, '$.sandboxId'), seq)",
-		// What the removed E2E chain kept (#784), where an earlier gateway made it: its index, and its entries (which
-		// named people and their devices' keys), which account deletion no longer reaches.
-		dialect === "postgres"
-			? "DROP INDEX IF EXISTS compute_api_records_e2e_chain"
-			: "DROP INDEX IF EXISTS compute_api_records_by_space",
+		// Removed E2E chain (#784): drop its old index and entries.
+		pg ? "DROP INDEX IF EXISTS compute_api_records_e2e_chain" : "DROP INDEX IF EXISTS compute_api_records_by_space",
 		"DELETE FROM compute_api_records WHERE kind = 'e2eChain'",
-		// A personal access token by its secret's hash, as every call signed in with one looks it up.
-		dialect === "postgres"
-			? "CREATE INDEX IF NOT EXISTS compute_api_records_personal_token ON compute_api_records (((data::jsonb ->> 'secretHash'))) WHERE kind = 'personalTokens'"
-			: "CREATE INDEX IF NOT EXISTS compute_api_records_by_secret_hash ON compute_api_records (kind, json_extract(data, '$.secretHash'))",
-		// No two environments of an account share a name (`environmentNameKey`): the write that would make two fails, in
-		// the database, whichever gateway makes it and however long after it read.
-		dialect === "postgres"
+		// Uniqueness constraints (existing Postgres deployments already hold these names on `data::jsonb`).
+		pg
 			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'environments'"
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_environment_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'environments'",
-		// No two templates of an account share a name (`templateNameKey`), in the database as environments' names.
-		dialect === "postgres"
+		pg
 			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_template_name ON compute_api_records (((data::jsonb ->> 'accountId')), ((data::jsonb ->> 'name'))) WHERE kind = 'templates'"
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_template_name ON compute_api_records (json_extract(data, '$.accountId'), json_extract(data, '$.name')) WHERE kind = 'templates'",
-		// No two pools of an owner (an account, or the deployment) share a name (`poolNameKey`), as environments' names.
-		dialect === "postgres"
+		pg
 			? "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (((data::jsonb ->> 'owner')), ((data::jsonb ->> 'name'))) WHERE kind = 'pools'"
 			: "CREATE UNIQUE INDEX IF NOT EXISTS compute_api_records_pool_name ON compute_api_records (json_extract(data, '$.owner'), json_extract(data, '$.name')) WHERE kind = 'pools'",
-		// A host's copies of disk versions, as each of its capacity reports reads them (`list({ hostId })`), without every
-		// host's. Postgres's only over holders' rows, as egress's.
-		dialect === "postgres"
-			? "CREATE INDEX IF NOT EXISTS compute_api_records_disk_holders ON compute_api_records (((data::jsonb ->> 'hostId')), seq) WHERE kind = 'diskHolders'"
-			: "CREATE INDEX IF NOT EXISTS compute_api_records_by_host ON compute_api_records (kind, json_extract(data, '$.hostId'), seq)",
-		// An account's sandboxes in the states a sandbox list shows (`list({ accountId }, { state })`): without it every
-		// list read and parsed every sandbox the deployment ever made, deleted ones too, on each page. SQLite only:
-		// Postgres can't index a JSON field of a record whose text it can't cast (an escaped NUL in a label fails `->>` on
-		// `json` and `jsonb` alike), so there the list reads as it did.
-		...(dialect === "postgres"
-			? []
+		// Auth sign-in lookups (`auth.ts`), scoped to their kinds.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_api_keys_by_secret_hash ON compute_api_records (${k(str("secretHash"))}) WHERE kind = 'apiKeys'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_personal_tokens_by_secret_hash ON compute_api_records (${k(str("secretHash"))}) WHERE kind = 'personalTokens'`,
+		// Disk holders by host (each capacity report) and by object (template/sticky placement).
+		`CREATE INDEX IF NOT EXISTS compute_api_records_disk_holders_by_host ON compute_api_records (${k(`${str("hostId")}, seq`)}) WHERE kind = 'diskHolders'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_disk_holders_by_object ON compute_api_records (${k(`${str("objectId")}, seq`)}) WHERE kind = 'diskHolders'`,
+		// Sandboxes: account lists, state sweeps, host ticks/views, account teardown paging, snapshot uses, usage runs.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_state ON compute_api_records (${k(`${str("accountId")}, ${str("state")}, seq`)}) WHERE kind = 'sandboxes'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_state ON compute_api_records (${k(`${str("state")}, seq`)}) WHERE kind = 'sandboxes'`,
+		// Sweep read of live sandboxes (`listSandboxesForSweep`): covering on SQLite so overflow pages / `samples` are
+		// never touched; compact partial `(seq)` index on Postgres skipping deleted/stopped/paused/lost rows.
+		pg
+			? `CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (seq) WHERE kind = 'sandboxes' AND ${str("state")} IN ('starting', 'stopping', 'error', 'deleting', 'running')`
+			: "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (kind, seq, id, json_extract(data, '$.state'), json_extract(data, '$.type'), json_extract(data, '$.hostId'), json_extract(data, '$.latestSnapshotId'), json_extract(data, '$.stopsAt'), json_extract(data, '$.stopFor'), json_extract(data, '$.stopClaimedAt'), json_extract(data, '$.idleStopMinutes'), json_extract(data, '$.lastActiveAt'), json_extract(data, '$.startedAt'), json_extract(data, '$.egressRevision'), json_extract(data, '$.egressApplied'), json_extract(data, '$.signingFloor'), json_extract(data, '$.signingApplied'), json_extract(data, '$.signingAppliedState'), json_extract(data, '$.environmentId'), json_extract(data, '$.environmentIds'), json_extract(data, '$.memoryDropped.at'), json_extract(data, '$.moving.heartbeatAt'), json_extract(data, '$.upgrading.heartbeatAt'), json_extract(data, '$.booting.heartbeatAt'), json_extract(data, '$.recreating.heartbeatAt'), json_extract(data, '$.deleteOwed.at'), json_extract(data, '$.deleteOwed.claimedAt'), json_extract(data, '$.losing') IS NOT NULL, json_extract(data, '$.lostEvent') IS NOT NULL) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')",
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (${k(`${str("hostId")}, ${str("state")}, seq`)}) WHERE kind = 'sandboxes'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'sandboxes'`,
+		pg
+			? "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records ((compute_api_jsonb(data) ->> 'accountId'), (compute_api_jsonb(data) -> 'source' ->> 'snapshotId'), (compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId')) WHERE kind = 'sandboxes' AND ((compute_api_jsonb(data) -> 'source' ->> 'snapshotId') IS NOT NULL OR (compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId') IS NOT NULL)"
+			: "CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.source.snapshotId'), json_extract(data, '$.upgradedFrom.snapshotId')) WHERE kind = 'sandboxes' AND (json_extract(data, '$.source.snapshotId') IS NOT NULL OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)",
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_deleted_by_last_run ON compute_api_records (${k(`${str("accountId")}, ${lastRunEnd(pg)}, seq`)}) WHERE kind = 'sandboxes' AND ${str("state")} = 'deleted'`,
+		// Snapshots: by ref, kind/state expiry & copy sweeps, newest-first paging (account, account+kind, sandbox), sandbox state.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (${k(`${str("ref")}, seq`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (${k(`${str("kind")}, ${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_state ON compute_api_records (${k(`${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (${k(`${str("sandboxId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (${k(`${str("accountId")}, ${str("kind")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (${k(`${str("accountId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_kind_state ON compute_api_records (${k(`${str("sandboxId")}, ${str("kind")}, ${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
+		// Events & outbox: newest-first by account or sandbox, account teardown.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_events_by_account_seq ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'events'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_events_by_sandbox_seq ON compute_api_records (${k(`${str("sandboxId")}, seq`)}) WHERE kind = 'events'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_event_outbox_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'eventOutbox'`,
+		// Webhooks: account + enabled lookup for `sqlEventWrites` (no cross-account LIKE scan) and `webhooks.list`.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_webhooks_by_account ON compute_api_records (${k(`${str("accountId")}, ${str("enabled")}`)}) WHERE kind = 'webhooks'`,
+		// Deliveries: newest-first per webhook, pending due queue, finished retention prune, account teardown.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (${k(`${str("webhookId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'deliveries'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (${k(`(COALESCE(${num("nextAttemptAt")}, 0)), seq`)}) WHERE kind = 'deliveries' AND ${str("state")} = 'pending'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_finished_created ON compute_api_records (${k(num("createdAt"))}) WHERE kind = 'deliveries' AND ${str("state")} IN ('delivered', 'failed')`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'deliveries'`,
+		// Commands: covering IDs for newest-first paging, running/killed per sandbox.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (${k(`${str("sandboxId")}, ${num("startedAt")} DESC, seq ASC, id`)}) WHERE kind = 'commands'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (${k(`${str("sandboxId")}, ${str("state")}, seq`)}) WHERE kind = 'commands'`,
+		// Egress: per-sandbox trim & list, account teardown.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (${k(`${str("sandboxId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'egress'`,
+		// Usage claims & GitHub runners.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (${k(num("keepUntil"))}) WHERE kind = 'usageClaims'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, seq`)}) WHERE kind = 'githubRunnerJobs'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (${k(`${str("integrationId")}, ${num("queuedAt")} DESC, ${num("jobId")} DESC`)}) WHERE kind = 'githubRunnerJobs'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, ${num("updatedAt")}`)}) WHERE kind = 'githubRunnerJobs' AND ${str("state")} IN ('completed', 'ignored')`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (${k(`${str("integrationId")}, seq`)}) WHERE kind = 'githubRunnerMachines'`,
+		// File URLs & device logins.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_file_urls_expires_at ON compute_api_records (${k(num("expiresAt"))}) WHERE kind = 'fileUrls'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_expires_at ON compute_api_records (${k(num("expiresAt"))}) WHERE kind = 'deviceLogins'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_pending_expires ON compute_api_records (${k(`${str("state")}, ${num("expiresAt")}`)}) WHERE kind = 'deviceLogins' AND ${str("state")} = 'pending'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_user_code ON compute_api_records (${k(str("userCode"))}) WHERE kind = 'deviceLogins' AND ${str("userCode")} IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_personal_user_code ON compute_api_records (${k(str("personalUserCode"))}) WHERE kind = 'deviceLogins' AND ${str("personalUserCode")} IS NOT NULL`,
+		// Replaced unscoped / overlapping indexes — dropped only after every replacement index above exists.
+		...(pg
+			? [
+					"DROP INDEX IF EXISTS compute_api_records_egress",
+					"DROP INDEX IF EXISTS compute_api_records_personal_token",
+					"DROP INDEX IF EXISTS compute_api_records_disk_holders",
+					"DROP INDEX IF EXISTS compute_api_records_disk_holders_object",
+				]
 			: [
-					"CREATE INDEX IF NOT EXISTS compute_api_records_by_account_state ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.state'), seq)",
-				]),
-		// An object's copies (`list({ objectId })`): a template snapshot's, read as a create from it is placed.
-		dialect === "postgres"
-			? "CREATE INDEX IF NOT EXISTS compute_api_records_disk_holders_object ON compute_api_records (((data::jsonb ->> 'objectId')), seq) WHERE kind = 'diskHolders'"
-			: "CREATE INDEX IF NOT EXISTS compute_api_records_by_object ON compute_api_records (kind, json_extract(data, '$.objectId'), seq)",
-		// The reads the control plane makes on every sweep, heartbeat, usage tick and runner pass, each of which read every
-		// record of its kind without one: sandboxes in a state across accounts (the sweep, usage sampling, a lost host's),
-		// a host's sandboxes in a state (its usage tick, its view, its connection), a snapshot's copies by its ref (each
-		// heartbeat's holdings), and a GitHub integration's jobs and runners (each pass). Each is over its own kind's rows
-		// alone (`WHERE kind = ...`), so the far busier kinds (commands, events, deliveries) pay nothing for them on their
-		// writes. Each still starts with `kind`, though it says nothing within the index: without it, SQLite (which has no
-		// statistics here) chose another `(kind, ...)` index over it for a read naming several states (`IN`), and read the
-		// whole kind. `list` names the kind as a literal, which is what lets SQLite use a partial index at all.
-		// SQLite only, as the account's index above: Postgres can't cast every record of these kinds to `jsonb` (a NUL in a
-		// sandbox's label, a snapshot's name or a GitHub job's name), and an index that can't would fail the write.
-		...(dialect === "postgres"
-			? []
-			: [
-					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
-					// A covering partial index for the sweep's single read of live sandboxes: only the states the sweep checks,
-					// ordered by `seq`, projecting its scalar fields so the sweep never reads overflow pages or parses `samples`.
-					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_sweep ON compute_api_records (kind, seq, id, json_extract(data, '$.state'), json_extract(data, '$.type'), json_extract(data, '$.hostId'), json_extract(data, '$.latestSnapshotId'), json_extract(data, '$.stopsAt'), json_extract(data, '$.stopFor'), json_extract(data, '$.stopClaimedAt'), json_extract(data, '$.idleStopMinutes'), json_extract(data, '$.lastActiveAt'), json_extract(data, '$.startedAt'), json_extract(data, '$.egressRevision'), json_extract(data, '$.egressApplied'), json_extract(data, '$.signingFloor'), json_extract(data, '$.signingApplied'), json_extract(data, '$.signingAppliedState'), json_extract(data, '$.environmentId'), json_extract(data, '$.environmentIds'), json_extract(data, '$.memoryDropped.at'), json_extract(data, '$.moving.heartbeatAt'), json_extract(data, '$.upgrading.heartbeatAt'), json_extract(data, '$.booting.heartbeatAt'), json_extract(data, '$.recreating.heartbeatAt'), json_extract(data, '$.deleteOwed.at'), json_extract(data, '$.deleteOwed.claimedAt'), json_extract(data, '$.losing') IS NOT NULL, json_extract(data, '$.lostEvent') IS NOT NULL) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_host_state ON compute_api_records (kind, json_extract(data, '$.hostId'), json_extract(data, '$.state'), seq) WHERE kind = 'sandboxes'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'sandboxes'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_by_snapshot_source ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.source.snapshotId'), json_extract(data, '$.upgradedFrom.snapshotId')) WHERE kind = 'sandboxes' AND (json_extract(data, '$.source.snapshotId') IS NOT NULL OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)",
-					// An account's deleted sandboxes by when their last run ended: its usage since a time (`sandboxRuns`), without
-					// those that ended before it.
-					`CREATE INDEX IF NOT EXISTS compute_api_records_sandboxes_deleted_by_last_run ON compute_api_records (kind, json_extract(data, '$.accountId'), ${lastRunEnd(false)}, seq) WHERE kind = 'sandboxes' AND json_extract(data, '$.state') = 'deleted'`,
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (kind, json_extract(data, '$.ref'), seq) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), seq) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (kind, json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_events_by_account_seq ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'events'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (kind, json_extract(data, '$.keepUntil')) WHERE kind = 'usageClaims'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_state ON compute_api_records (kind, json_extract(data, '$.state'), seq) WHERE kind = 'deliveries'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.at') DESC, seq DESC) WHERE kind = 'egress'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerJobs'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), seq) WHERE kind = 'githubRunnerJobs'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.queuedAt') DESC, json_extract(data, '$.jobId') DESC) WHERE kind = 'githubRunnerJobs'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (kind, json_extract(data, '$.integrationId'), json_extract(data, '$.state'), json_extract(data, '$.updatedAt')) WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.state') IN ('completed', 'ignored')",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (kind, json_extract(data, '$.integrationId'), seq) WHERE kind = 'githubRunnerMachines'",
-					// Newest-first paged reads of commands (covering `id`, so `data` with stdout/stderr is read only for the page
-					// answered), snapshots and webhook deliveries, without loading their whole history into memory.
-					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.startedAt') DESC, seq ASC, id) WHERE kind = 'commands'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.kind'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (kind, json_extract(data, '$.webhookId'), json_extract(data, '$.createdAt') DESC, seq ASC) WHERE kind = 'deliveries'",
-					// Pending webhook deliveries ordered by due time (so a drain skips retries due hours later), and finished
-					// deliveries ordered by creation time (so pruning expired history touches only rows past retention).
-					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (kind, COALESCE(json_extract(data, '$.nextAttemptAt'), 0), seq) WHERE kind = 'deliveries' AND json_extract(data, '$.state') = 'pending'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_finished_created ON compute_api_records (kind, json_extract(data, '$.createdAt')) WHERE kind = 'deliveries' AND json_extract(data, '$.state') IN ('delivered', 'failed')",
-					// Running/killed commands of one sandbox without scanning exited commands' outputs, saved/automatic
-					// snapshots of one sandbox, webhook/account history deletion, and expired file URL / device login sweeps.
-					"CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.state'), seq) WHERE kind = 'commands'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_kind_state ON compute_api_records (kind, json_extract(data, '$.sandboxId'), json_extract(data, '$.kind'), json_extract(data, '$.state'), seq) WHERE kind = 'snapshots'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'deliveries'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_event_outbox_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'eventOutbox'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (kind, json_extract(data, '$.accountId')) WHERE kind = 'egress'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_file_urls_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'fileUrls'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_expires_at ON compute_api_records (kind, json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_pending_expires ON compute_api_records (kind, json_extract(data, '$.state'), json_extract(data, '$.expiresAt')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.state') = 'pending'",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_user_code ON compute_api_records (kind, json_extract(data, '$.userCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.userCode') IS NOT NULL",
-					"CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_personal_user_code ON compute_api_records (kind, json_extract(data, '$.personalUserCode')) WHERE kind = 'deviceLogins' AND json_extract(data, '$.personalUserCode') IS NOT NULL",
+					"DROP INDEX IF EXISTS compute_api_records_by_sandbox",
+					"DROP INDEX IF EXISTS compute_api_records_by_secret_hash",
+					"DROP INDEX IF EXISTS compute_api_records_by_host",
+					"DROP INDEX IF EXISTS compute_api_records_by_account_state",
+					"DROP INDEX IF EXISTS compute_api_records_by_object",
+					"DROP INDEX IF EXISTS compute_api_records_snapshots_by_account_kind",
+					"DROP INDEX IF EXISTS compute_api_records_deliveries_by_state",
+					"DROP INDEX IF EXISTS compute_api_records_runner_jobs_by_integration",
 				]),
 	];
 }
 
 /**
- * Creates the store's table and indexes where they are missing. On Postgres it is one batch, which takes an advisory lock
- * first: two `CREATE ... IF NOT EXISTS` at once can still both try to create, and one fail.
+ * Creates the store's table and indexes where they are missing, then drops replaced ones.
+ *
+ * On Postgres the table, sequence and function are made in one short batch under a lock, then the indexes without
+ * locking out writes, one gateway at a time (`migratePostgresIndexes`, which says what it asks of `driver`).
  *
  * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
  * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
  * would be undone and begun again at each start, for ever. Apart, each kept (`flush`) before the next begins, a start
- * that is cut short loses only the one it was on, and the next goes on from there. Nothing is served until all of them
- * are built. Those there already are passed over, so a start with none to build waits for nothing.
+ * that is cut short loses only the one it was on, and the next goes on from there. Replaced indexes are dropped only
+ * after every replacement exists. Those there already are passed over, so a start with none to build waits for nothing.
  */
 export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	if (driver.dialect === "postgres") return driver.batch([{ sql: MIGRATE_LOCK }, ...statements]);
-	const indexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
-	await driver.batch(statements.filter(({ sql }) => indexOf(sql) === undefined));
+	const createIndexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+	const dropIndexOf = (sql: string) => /^DROP INDEX IF EXISTS (\w+)/.exec(sql)?.[1];
+	const base = statements.filter(({ sql }) => createIndexOf(sql) === undefined && dropIndexOf(sql) === undefined);
+	if (driver.dialect === "postgres") {
+		await driver.batch([{ sql: MIGRATE_LOCK }, ...base]);
+		const indexes = statements.map(({ sql }) => sql).filter(isIndexStatement);
+		return migratePostgresIndexes(driver, ["compute_api_records"], indexes);
+	}
+	await driver.batch(base);
 	const built = new Set(
 		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
 			({ name }) => name,
 		),
 	);
 	for (const statement of statements) {
-		const name = indexOf(statement.sql);
+		const name = createIndexOf(statement.sql);
 		if (name === undefined || built.has(name)) continue;
+		await driver.batch([statement]);
+		await driver.flush?.();
+	}
+	for (const statement of statements) {
+		const name = dropIndexOf(statement.sql);
+		if (name === undefined || !built.has(name)) continue;
 		await driver.batch([statement]);
 		await driver.flush?.();
 	}
@@ -293,7 +373,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			ON CONFLICT (kind, id) DO NOTHING RETURNING id`;
 	const field = (name: string) => {
 		if (!FIELD_NAME.test(name)) throw new Error(`A compute record has no field ${JSON.stringify(name)} to list by`);
-		return postgres ? `(data::jsonb ->> '${name}')` : `json_extract(data, '$.${name}')`;
+		return postgres ? `(compute_api_jsonb(data) ->> '${name}')` : `json_extract(data, '$.${name}')`;
 	};
 	// The kind as a literal, not a parameter: a partial index (`WHERE kind = 'sandboxes'`) is one SQLite can use only
 	// when the statement itself says the kind, and it is a plain name (above), so it is safe in the statement.
@@ -374,29 +454,91 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 		async list(where, anyOf) {
 			// String fields narrow the rows in SQL; the rest (booleans, numbers) only in the check below, which every row
 			// passes through so the answer is the memory store's.
-			const clauses: string[] = [];
-			const params: SqlValue[] = [];
+			const whereClauses: string[] = [];
+			const whereParams: SqlValue[] = [];
 			for (const [name, value] of Object.entries(where ?? {})) {
 				if (value === undefined) continue;
 				const column = field(name);
-				if (typeof value !== "string") continue;
-				clauses.push(`${column} = ?`);
-				params.push(value);
+				if (typeof value !== "string" || (postgres && hasUncastableJsonChar(value))) continue;
+				whereClauses.push(`${column} = ?`);
+				whereParams.push(value);
 			}
+			const anyOfFields: { readonly column: string; readonly values: readonly string[] }[] = [];
 			for (const [name, values] of Object.entries(anyOf ?? {}) as [string, readonly unknown[] | undefined][]) {
 				if (values === undefined) continue;
 				if (values.length === 0) return [];
 				const column = field(name);
 				if (!values.every((value): value is string => typeof value === "string")) continue;
-				clauses.push(`${column} IN (${values.map(() => "?").join(", ")})`);
-				params.push(...values);
+				if (postgres && values.some(hasUncastableJsonChar)) continue;
+				anyOfFields.push({ column, values: [...new Set(values)] });
 			}
-			// Postgres's `jsonb` refuses some JSON that JavaScript writes (a `\u0000` escape, as a command's binary output may
-			// hold, or a lone surrogate), and one such row fails the whole query: then the kind is read whole and checked
-			// below alone.
-			const rows =
-				clauses.length === 0 ? await select([], []) : await select(clauses, params).catch(() => select([], []));
-			return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			if (whereClauses.length === 0 && anyOfFields.length === 0) {
+				const rows = await select([], []);
+				return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			}
+			const totalAnyOf = anyOfFields.reduce((sum, entry) => sum + entry.values.length, 0);
+			try {
+				if (whereParams.length + totalAnyOf <= SQL_IN_CHUNK) {
+					const clauses = [
+						...whereClauses,
+						...anyOfFields.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`),
+					];
+					const params: SqlValue[] = [...whereParams, ...anyOfFields.flatMap(({ values }) => values)];
+					const rows = await select(clauses, params);
+					return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+				}
+				// Chunk oversized `IN (...)` lists so every statement stays within `SQL_IN_CHUNK` bound parameters,
+				// merging deduplicated rows back into oldest-first `seq` order.
+				const budget = Math.max(1, SQL_IN_CHUNK - whereParams.length);
+				const batches: (readonly { readonly column: string; readonly values: readonly string[] }[])[] = [];
+				const split = (fields: readonly { readonly column: string; readonly values: readonly string[] }[]): void => {
+					const count = fields.reduce((sum, entry) => sum + entry.values.length, 0);
+					if (count <= budget) {
+						batches.push(fields);
+						return;
+					}
+					let widest = 0;
+					for (let index = 1; index < fields.length; index++) {
+						if ((fields[index]?.values.length ?? 0) > (fields[widest]?.values.length ?? 0)) widest = index;
+					}
+					const target = fields[widest];
+					if (target === undefined || target.values.length <= 1) {
+						batches.push(fields.slice(0, budget));
+						return;
+					}
+					const otherCount = count - target.values.length;
+					const chunkSize = otherCount < budget ? budget - otherCount : Math.ceil(target.values.length / 2);
+					for (const slice of chunksOf(target.values, chunkSize)) {
+						split(fields.map((entry, index) => (index === widest ? { column: entry.column, values: slice } : entry)));
+					}
+				};
+				split(anyOfFields);
+				const seen = new Map<string, { readonly seq: number; readonly record: T }>();
+				for (const batch of batches) {
+					const clauses = [
+						...whereClauses,
+						...batch.map(({ column, values }) => `${column} IN (${values.map(() => "?").join(", ")})`),
+					];
+					const params: SqlValue[] = [...whereParams, ...batch.flatMap(({ values }) => values)];
+					const rows = await driver.query(
+						`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")}`,
+						params,
+					);
+					for (const row of rows) {
+						const record = parse<T>(row);
+						if (!matches(record, where, anyOf)) continue;
+						if (!seen.has(record.id)) seen.set(record.id, { seq: sqlNumber(row.seq), record });
+					}
+				}
+				return [...seen.values()].sort((a, b) => a.seq - b.seq).map((entry) => entry.record);
+			} catch (error) {
+				// Postgres's `jsonb` refuses some JSON that JavaScript writes (a `\u0000` escape, as a command's binary output
+				// may hold, or a lone surrogate), and one such row fails the whole query: then the kind is read whole and
+				// checked below alone. Every other error propagates as it is.
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
+				const rows = await select([], []);
+				return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			}
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
@@ -405,7 +547,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			for (const [name, value] of Object.entries(where ?? {})) {
 				if (value === undefined) continue;
 				const column = field(name);
-				if (typeof value !== "string") continue;
+				if (typeof value !== "string" || (postgres && hasUncastableJsonChar(value))) continue;
 				clauses.push(`${column} = ?`);
 				params.push(value);
 			}
@@ -418,12 +560,17 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 					`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...whereClauses].join(" AND ")} ORDER BY seq DESC LIMIT ?`,
 					[...whereParams, limit],
 				);
-			const rows =
-				clauses.length === 0
-					? await run([], [])
-					: await run(clauses, params).catch(() =>
-							options.beforeSeq === undefined ? run([], []) : run(["seq < ?"], [options.beforeSeq]),
-						);
+			let rows: readonly Record<string, unknown>[];
+			if (clauses.length === 0) {
+				rows = await run([], []);
+			} else {
+				try {
+					rows = await run(clauses, params);
+				} catch (error) {
+					if (!postgres || !isPostgresJsonCastError(error)) throw error;
+					rows = await (options.beforeSeq === undefined ? run([], []) : run(["seq < ?"], [options.beforeSeq]));
+				}
+			}
 			const items = rows.map((row) => parse<T>(row)).filter((record) => matches(record, where));
 			const last = rows.at(-1);
 			return {
@@ -472,11 +619,9 @@ const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${cha
  * `EventWrites` in SQL: the event's upsert and its outbox record's together, in one database request. In Postgres that
  * is one statement, the event's upsert a data-modifying `WITH` before the outbox record's, so atomic by itself: a batch
  * there is `BEGIN`, each statement and `COMMIT`, a request each (`postgresPoolDriver`). Elsewhere it is one batch, which
- * D1 sends as one request and SQLite runs in-process. The outbox record's is conditional on a webhook that wants the event (`webhookWants`), matched in the same statement
- * on the webhooks' JSON as text: `"accountId":"<account>"`, `"enabled":true` and `"<type>"` (its events list). A string
- * field's quotes are escaped in JSON, so none of these appears inside one; and SQLite's `LIKE` ignores ASCII case, so it
- * may match a webhook it shouldn't, which costs a record and never loses one. As text, not `jsonb`: Postgres can't cast
- * every JSON JavaScript writes (`list`), and one such webhook would fail every event's write.
+ * D1 sends as one request and SQLite runs in-process. The outbox record's is conditional on an enabled webhook of the
+ * event's account subscribed to its type (`webhookWants`), sought via `compute_api_records_webhooks_by_account` so
+ * accounts with no enabled webhooks never scan other accounts' webhooks.
  */
 function sqlEventWrites(driver: SqlDriver): EventWrites {
 	const postgres = driver.dialect === "postgres";
@@ -484,12 +629,20 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 	const seq = postgres
 		? "nextval('compute_api_records_seq')"
 		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?)";
+	const wantedWebhook = postgres
+		? `SELECT 1 FROM compute_api_records
+			WHERE kind = 'webhooks'
+				AND (compute_api_jsonb(data) ->> 'accountId') = ?
+				AND (compute_api_jsonb(data) ->> 'enabled') = 'true'
+				AND (compute_api_jsonb(data) -> 'events') @> jsonb_build_array(CAST(? AS text))`
+		: `SELECT 1 FROM compute_api_records
+			WHERE kind = 'webhooks'
+				AND json_extract(data, '$.accountId') = ?
+				AND json_extract(data, '$.enabled') = 1
+				AND EXISTS (SELECT 1 FROM json_each(data, '$.events') WHERE value = ?)`;
 	const upsertWanted = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT ?, ?, ${seq}, 1, ?
-		WHERE EXISTS (
-			SELECT 1 FROM compute_api_records
-			WHERE kind = ? AND data LIKE ? ESCAPE '!' AND data LIKE ? ESCAPE '!' AND data LIKE ? ESCAPE '!'
-		)
+		WHERE EXISTS (${wantedWebhook})
 		ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
 	// Postgres runs a `WITH`'s data-modifying statement to completion whether or not the query reads it.
 	const both = `WITH event AS (${upsert})\n${upsertWanted}`;
@@ -503,10 +656,8 @@ function sqlEventWrites(driver: SqlDriver): EventWrites {
 				outbox.id,
 				...(postgres ? [] : [EVENT_OUTBOX]),
 				JSON.stringify(outbox),
-				WEBHOOKS,
-				`%${likeLiteral(`"accountId":${JSON.stringify(event.accountId)}`)}%`,
-				'%"enabled":true%',
-				`%${likeLiteral(JSON.stringify(event.type))}%`,
+				event.accountId,
+				event.type,
 			];
 			if (postgres) {
 				await driver.query(both, [...eventParams, ...outboxParams]);
@@ -943,9 +1094,6 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 	};
 }
 
-/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
-const SQL_IN_CHUNK = 80;
-
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(
 	driver: SqlDriver,
@@ -959,8 +1107,8 @@ function sqlEgressWrites(
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'egress' AND id IN (
 				SELECT id FROM compute_api_records
-				WHERE kind = 'egress' AND (data::jsonb ->> 'sandboxId') = ?
-				ORDER BY (data::jsonb ->> 'at')::double precision DESC, seq DESC
+				WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
+				ORDER BY (compute_api_jsonb(data) ->> 'at')::double precision DESC, seq DESC
 				OFFSET ?
 			)`
 		: `DELETE FROM compute_api_records
@@ -971,14 +1119,14 @@ function sqlEgressWrites(
 				LIMIT -1 OFFSET ?
 			)`;
 	const deleteForSandboxSql = postgres
-		? "DELETE FROM compute_api_records WHERE kind = 'egress' AND (data::jsonb ->> 'sandboxId') = ?"
+		? "DELETE FROM compute_api_records WHERE kind = 'egress' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?"
 		: "DELETE FROM compute_api_records WHERE kind = 'egress' AND json_extract(data, '$.sandboxId') = ?";
 	const scanDeletedSql = postgres
 		? `SELECT e.seq, e.id,
-				((e.data::jsonb ->> 'at')::double precision < ? AND (s.id IS NULL OR (s.data::jsonb ->> 'state') = 'deleted')) AS expired
+				((compute_api_jsonb(e.data) ->> 'at')::double precision < ? AND (s.id IS NULL OR (compute_api_jsonb(s.data) ->> 'state') = 'deleted')) AS expired
 			FROM compute_api_records e
 			LEFT JOIN compute_api_records s
-				ON s.kind = 'sandboxes' AND s.id = (e.data::jsonb ->> 'sandboxId')
+				ON s.kind = 'sandboxes' AND s.id = (compute_api_jsonb(e.data) ->> 'sandboxId')
 			WHERE e.kind = 'egress' AND e.seq > ?
 			ORDER BY e.seq ASC
 			LIMIT ?`
@@ -1001,7 +1149,7 @@ function sqlEgressWrites(
 			try {
 				await driver.batch([...inserts, { sql: trimSql, params: [sandboxId, keep] }]);
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				// Postgres jsonb fails if a row carries an escaped NUL: write the batch without the SQL trim and trim in JS.
 				await driver.batch(inserts);
 				const listed = await egress.list({ sandboxId });
@@ -1018,7 +1166,7 @@ function sqlEgressWrites(
 			try {
 				await driver.query(deleteForSandboxSql, [sandboxId]);
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				for (const entry of await egress.list({ sandboxId })) await egress.delete(entry.id);
 			}
 		},
@@ -1033,7 +1181,7 @@ function sqlEgressWrites(
 					if (row.expired === true || row.expired === 1 || row.expired === "1") expiredIds.push(String(row.id));
 				}
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				rows = await driver.query(
 					"SELECT seq, id, data FROM compute_api_records WHERE kind = 'egress' AND seq > ? ORDER BY seq ASC LIMIT ?",
 					[afterSeq, batch],
@@ -1053,15 +1201,10 @@ function sqlEgressWrites(
 				}
 			}
 			if (expiredIds.length > 0) {
-				const deletes: { sql: string; params: SqlValue[] }[] = [];
-				for (let from = 0; from < expiredIds.length; from += SQL_IN_CHUNK) {
-					const chunk = expiredIds.slice(from, from + SQL_IN_CHUNK);
-					const placeholders = chunk.map(() => "?").join(", ");
-					deletes.push({
-						sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${placeholders})`,
-						params: chunk,
-					});
-				}
+				const deletes = chunksOf(expiredIds).map((chunk) => ({
+					sql: `DELETE FROM compute_api_records WHERE kind = 'egress' AND id IN (${chunk.map(() => "?").join(", ")})`,
+					params: chunk,
+				}));
 				await driver.batch(deletes);
 			}
 			const last = rows.at(-1);
@@ -1085,37 +1228,41 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
 	const sandboxesForSweepSql = postgres
-		? `SELECT id,
-				(data::jsonb ->> 'state') AS state,
-				(data::jsonb ->> 'type') AS type,
-				(data::jsonb ->> 'hostId') AS host_id,
-				(data::jsonb ->> 'latestSnapshotId') AS latest_snapshot_id,
-				(data::jsonb ->> 'stopsAt') AS stops_at,
-				(data::jsonb ->> 'stopFor') AS stop_for,
-				(data::jsonb ->> 'stopClaimedAt') AS stop_claimed_at,
-				(data::jsonb ->> 'idleStopMinutes') AS idle_stop_minutes,
-				(data::jsonb ->> 'lastActiveAt') AS last_active_at,
-				(data::jsonb ->> 'startedAt') AS started_at,
-				(data::jsonb ->> 'egressRevision') AS egress_revision,
-				(data::jsonb ->> 'egressApplied') AS egress_applied,
-				(data::jsonb ->> 'signingFloor') AS signing_floor,
-				(data::jsonb ->> 'signingApplied') AS signing_applied,
-				(data::jsonb ->> 'signingAppliedState') AS signing_applied_state,
-				(data::jsonb ->> 'environmentId') AS environment_id,
-				(data::jsonb ->> 'environmentIds') AS environment_ids,
-				(data::jsonb -> 'memoryDropped' ->> 'at') AS memory_dropped_at,
-				(data::jsonb -> 'moving' ->> 'heartbeatAt') AS moving_heartbeat_at,
-				(data::jsonb -> 'upgrading' ->> 'heartbeatAt') AS upgrading_heartbeat_at,
-				(data::jsonb -> 'booting' ->> 'heartbeatAt') AS booting_heartbeat_at,
-				(data::jsonb -> 'recreating' ->> 'heartbeatAt') AS recreating_heartbeat_at,
-				(data::jsonb -> 'deleteOwed' ->> 'at') AS delete_owed_at,
-				(data::jsonb -> 'deleteOwed' ->> 'claimedAt') AS delete_owed_claimed_at,
-				((data::jsonb -> 'losing') IS NOT NULL) AS has_losing,
-				((data::jsonb -> 'lostEvent') IS NOT NULL) AS has_lost_event
-			FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND (data::jsonb ->> 'state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
-			ORDER BY seq`
+		? `WITH matched AS MATERIALIZED (
+				SELECT id, compute_api_jsonb(data) AS doc
+				FROM compute_api_records
+				WHERE kind = 'sandboxes'
+					AND (compute_api_jsonb(data) ->> 'state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
+				ORDER BY seq
+			)
+			SELECT id,
+				(doc ->> 'state') AS state,
+				(doc ->> 'type') AS type,
+				(doc ->> 'hostId') AS host_id,
+				(doc ->> 'latestSnapshotId') AS latest_snapshot_id,
+				(doc ->> 'stopsAt') AS stops_at,
+				(doc ->> 'stopFor') AS stop_for,
+				(doc ->> 'stopClaimedAt') AS stop_claimed_at,
+				(doc ->> 'idleStopMinutes') AS idle_stop_minutes,
+				(doc ->> 'lastActiveAt') AS last_active_at,
+				(doc ->> 'startedAt') AS started_at,
+				(doc ->> 'egressRevision') AS egress_revision,
+				(doc ->> 'egressApplied') AS egress_applied,
+				(doc ->> 'signingFloor') AS signing_floor,
+				(doc ->> 'signingApplied') AS signing_applied,
+				(doc ->> 'signingAppliedState') AS signing_applied_state,
+				(doc ->> 'environmentId') AS environment_id,
+				(doc ->> 'environmentIds') AS environment_ids,
+				(doc -> 'memoryDropped' ->> 'at') AS memory_dropped_at,
+				(doc -> 'moving' ->> 'heartbeatAt') AS moving_heartbeat_at,
+				(doc -> 'upgrading' ->> 'heartbeatAt') AS upgrading_heartbeat_at,
+				(doc -> 'booting' ->> 'heartbeatAt') AS booting_heartbeat_at,
+				(doc -> 'recreating' ->> 'heartbeatAt') AS recreating_heartbeat_at,
+				(doc -> 'deleteOwed' ->> 'at') AS delete_owed_at,
+				(doc -> 'deleteOwed' ->> 'claimedAt') AS delete_owed_claimed_at,
+				((doc -> 'losing') IS NOT NULL) AS has_losing,
+				((doc -> 'lostEvent') IS NOT NULL) AS has_lost_event
+			FROM matched`
 		: `SELECT id,
 				json_extract(data, '$.state') AS state,
 				json_extract(data, '$.type') AS type,
@@ -1149,28 +1296,32 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			ORDER BY seq`;
 	const commandIdsSql = postgres
 		? `SELECT id FROM compute_api_records
-			WHERE kind = 'commands' AND (data::jsonb ->> 'sandboxId') = ?
-			ORDER BY (data::jsonb ->> 'startedAt')::double precision DESC, seq ASC
+			WHERE kind = 'commands' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
+			ORDER BY (compute_api_jsonb(data) ->> 'startedAt')::double precision DESC, seq ASC
 			LIMIT ? OFFSET ?`
 		: `SELECT id FROM compute_api_records
 			WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
 			ORDER BY json_extract(data, '$.startedAt') DESC, seq ASC
 			LIMIT ? OFFSET ?`;
 	const snapshotCreated = postgres
-		? "(data::jsonb ->> 'createdAt')::double precision"
+		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
 		: "json_extract(data, '$.createdAt')";
 	const snapshotNotDeleting = postgres
-		? "(data::jsonb ->> 'state') != 'deleting'"
+		? "(compute_api_jsonb(data) ->> 'state') != 'deleting'"
 		: "json_extract(data, '$.state') != 'deleting'";
-	const snapshotBySandbox = postgres ? "(data::jsonb ->> 'sandboxId') = ?" : "json_extract(data, '$.sandboxId') = ?";
-	const snapshotByAccount = postgres ? "(data::jsonb ->> 'accountId') = ?" : "json_extract(data, '$.accountId') = ?";
-	const snapshotByKind = postgres ? "(data::jsonb ->> 'kind') = ?" : "json_extract(data, '$.kind') = ?";
+	const snapshotBySandbox = postgres
+		? "(compute_api_jsonb(data) ->> 'sandboxId') = ?"
+		: "json_extract(data, '$.sandboxId') = ?";
+	const snapshotByAccount = postgres
+		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
+		: "json_extract(data, '$.accountId') = ?";
+	const snapshotByKind = postgres ? "(compute_api_jsonb(data) ->> 'kind') = ?" : "json_extract(data, '$.kind') = ?";
 	const deliveriesPageSql = postgres
 		? `SELECT data FROM compute_api_records
 			WHERE kind = 'deliveries'
-				AND (data::jsonb ->> 'webhookId') = ?
-				AND (data::jsonb ->> 'createdAt')::double precision >= ?
-			ORDER BY (data::jsonb ->> 'createdAt')::double precision DESC, seq ASC
+				AND (compute_api_jsonb(data) ->> 'webhookId') = ?
+				AND (compute_api_jsonb(data) ->> 'createdAt')::double precision >= ?
+			ORDER BY (compute_api_jsonb(data) ->> 'createdAt')::double precision DESC, seq ASC
 			LIMIT ? OFFSET ?`
 		: `SELECT data FROM compute_api_records
 			WHERE kind = 'deliveries'
@@ -1197,13 +1348,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			LIMIT ?
 		) RETURNING id`;
 	const snapshotUsesSql = postgres
-		? `SELECT data::jsonb -> 'source' ->> 'snapshotId' AS src,
-				data::jsonb -> 'upgradedFrom' ->> 'snapshotId' AS upg
+		? `SELECT compute_api_jsonb(data) -> 'source' ->> 'snapshotId' AS src,
+				compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId' AS upg
 			FROM compute_api_records
 			WHERE kind = 'sandboxes'
-				AND (data::jsonb ->> 'accountId') = ?
-				AND ((data::jsonb -> 'source' ->> 'snapshotId') IS NOT NULL
-					OR (data::jsonb -> 'upgradedFrom' ->> 'snapshotId') IS NOT NULL)`
+				AND (compute_api_jsonb(data) ->> 'accountId') = ?
+				AND ((compute_api_jsonb(data) -> 'source' ->> 'snapshotId') IS NOT NULL
+					OR (compute_api_jsonb(data) -> 'upgradedFrom' ->> 'snapshotId') IS NOT NULL)`
 		: `SELECT json_extract(data, '$.source.snapshotId') AS src,
 				json_extract(data, '$.upgradedFrom.snapshotId') AS upg
 			FROM compute_api_records
@@ -1211,20 +1362,35 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				AND json_extract(data, '$.accountId') = ?
 				AND (json_extract(data, '$.source.snapshotId') IS NOT NULL
 					OR json_extract(data, '$.upgradedFrom.snapshotId') IS NOT NULL)`;
-	const accountIs = postgres ? "(data::jsonb ->> 'accountId') = ?" : "json_extract(data, '$.accountId') = ?";
-	const stateIs = postgres ? "(data::jsonb ->> 'state')" : "json_extract(data, '$.state')";
+	const accountIs = postgres
+		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
+		: "json_extract(data, '$.accountId') = ?";
+	const stateIs = postgres ? "(compute_api_jsonb(data) ->> 'state')" : "json_extract(data, '$.state')";
 	const runEnd = lastRunEnd(postgres);
-	const undeletedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data FROM compute_api_records
+	const undeletedRunsSql = postgres
+		? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records
+				WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})
+			)
+			SELECT ${sandboxRunsObject(true)} AS data FROM matched`
+		: `SELECT ${sandboxRunsObject(false)} AS data FROM compute_api_records
 			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
 	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
-	const deletedRunsSql = `SELECT ${sandboxRunsObject(postgres)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
+	const deletedRunsSql = postgres
+		? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc, ${runEnd} AS ended_at, seq FROM compute_api_records
+				WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
+				ORDER BY ${runEnd}, seq LIMIT ?
+			)
+			SELECT ${sandboxRunsObject(true)} AS data, ended_at, seq FROM matched`
+		: `SELECT ${sandboxRunsObject(false)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
 			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
 			ORDER BY ${runEnd}, seq LIMIT ?`;
 	const pruneUsageClaimsSql = postgres
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'usageClaims' AND id IN (
 				SELECT id FROM compute_api_records
-				WHERE kind = 'usageClaims' AND (data::jsonb ->> 'keepUntil')::double precision < ?
+				WHERE kind = 'usageClaims' AND (compute_api_jsonb(data) ->> 'keepUntil')::double precision < ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1235,8 +1401,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			) RETURNING id`;
 	const listRecentGithubRunnerJobsSql = postgres
 		? `SELECT data FROM compute_api_records
-			WHERE kind = 'githubRunnerJobs' AND (data::jsonb ->> 'integrationId') = ?
-			ORDER BY (data::jsonb ->> 'queuedAt')::double precision DESC, (data::jsonb ->> 'jobId')::double precision DESC
+			WHERE kind = 'githubRunnerJobs' AND (compute_api_jsonb(data) ->> 'integrationId') = ?
+			ORDER BY (compute_api_jsonb(data) ->> 'queuedAt')::double precision DESC, (compute_api_jsonb(data) ->> 'jobId')::double precision DESC
 			LIMIT ?`
 		: `SELECT data FROM compute_api_records
 			WHERE kind = 'githubRunnerJobs' AND json_extract(data, '$.integrationId') = ?
@@ -1247,9 +1413,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'githubRunnerJobs' AND id IN (
 				SELECT id FROM compute_api_records
 				WHERE kind = 'githubRunnerJobs'
-					AND (data::jsonb ->> 'integrationId') = ?
-					AND (data::jsonb ->> 'state') IN ('completed', 'ignored')
-					AND (data::jsonb ->> 'updatedAt')::double precision < ?
+					AND (compute_api_jsonb(data) ->> 'integrationId') = ?
+					AND (compute_api_jsonb(data) ->> 'state') IN ('completed', 'ignored')
+					AND (compute_api_jsonb(data) ->> 'updatedAt')::double precision < ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1264,9 +1430,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const listDueDeliveriesSql = postgres
 		? `SELECT data FROM compute_api_records
 			WHERE kind = 'deliveries'
-				AND (data::jsonb ->> 'state') = 'pending'
-				AND COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) <= ?
-			ORDER BY COALESCE((data::jsonb ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
+				AND (compute_api_jsonb(data) ->> 'state') = 'pending'
+				AND COALESCE((compute_api_jsonb(data) ->> 'nextAttemptAt')::double precision, 0) <= ?
+			ORDER BY COALESCE((compute_api_jsonb(data) ->> 'nextAttemptAt')::double precision, 0) ASC, seq ASC
 			LIMIT ?`
 		: `SELECT data FROM compute_api_records
 			WHERE kind = 'deliveries'
@@ -1279,8 +1445,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'deliveries' AND id IN (
 				SELECT id FROM compute_api_records
 				WHERE kind = 'deliveries'
-					AND (data::jsonb ->> 'state') IN ('delivered', 'failed')
-					AND (data::jsonb ->> 'createdAt')::double precision < ?
+					AND (compute_api_jsonb(data) ->> 'state') IN ('delivered', 'failed')
+					AND (compute_api_jsonb(data) ->> 'createdAt')::double precision < ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1299,7 +1465,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'commands' AND id IN (
 				SELECT id FROM compute_api_records
-				WHERE kind = 'commands' AND (data::jsonb ->> 'sandboxId') = ?
+				WHERE kind = 'commands' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1312,7 +1478,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'deliveries' AND id IN (
 				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries' AND (data::jsonb ->> 'webhookId') = ?
+				WHERE kind = 'deliveries' AND (compute_api_jsonb(data) ->> 'webhookId') = ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1326,7 +1492,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			? `DELETE FROM compute_api_records
 				WHERE kind = '${kind}' AND id IN (
 					SELECT id FROM compute_api_records
-					WHERE kind = '${kind}' AND (data::jsonb ->> 'accountId') = ?
+					WHERE kind = '${kind}' AND (compute_api_jsonb(data) ->> 'accountId') = ?
 					LIMIT ?
 				) RETURNING id`
 			: `DELETE FROM compute_api_records
@@ -1345,7 +1511,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'fileUrls' AND id IN (
 				SELECT id FROM compute_api_records
-				WHERE kind = 'fileUrls' AND (data::jsonb ->> 'expiresAt')::double precision <= ?
+				WHERE kind = 'fileUrls' AND (compute_api_jsonb(data) ->> 'expiresAt')::double precision <= ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1358,7 +1524,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		? `DELETE FROM compute_api_records
 			WHERE kind = 'deviceLogins' AND id IN (
 				SELECT id FROM compute_api_records
-				WHERE kind = 'deviceLogins' AND (data::jsonb ->> 'expiresAt')::double precision <= ?
+				WHERE kind = 'deviceLogins' AND (compute_api_jsonb(data) ->> 'expiresAt')::double precision <= ?
 				LIMIT ?
 			) RETURNING id`
 		: `DELETE FROM compute_api_records
@@ -1370,8 +1536,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const countPendingDeviceLoginsSql = postgres
 		? `SELECT COUNT(*) AS count FROM compute_api_records
 			WHERE kind = 'deviceLogins'
-				AND (data::jsonb ->> 'state') = 'pending'
-				AND (data::jsonb ->> 'expiresAt')::double precision > ?`
+				AND (compute_api_jsonb(data) ->> 'state') = 'pending'
+				AND (compute_api_jsonb(data) ->> 'expiresAt')::double precision > ?`
 		: `SELECT COUNT(*) AS count FROM compute_api_records
 			WHERE kind = 'deviceLogins'
 				AND json_extract(data, '$.state') = 'pending'
@@ -1481,7 +1647,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					};
 				});
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
 				return (await sandboxes.list(undefined, { state: SWEEP_SANDBOX_STATES })).map(sweepSummaryOf);
 			}
@@ -1495,7 +1661,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					if (typeof row.upg === "string") uses.set(row.upg, (uses.get(row.upg) ?? 0) + 1);
 				}
 				return uses;
-			} catch {
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS.
 				for (const sandbox of await sandboxes.list({ accountId })) {
 					const from = sandbox.source?.snapshotId;
@@ -1522,7 +1689,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				};
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning in JS, all in one page.
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return { items: await sandboxes.list({ accountId }) };
 			}
 		},
@@ -1531,11 +1698,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			try {
 				const rows = await driver.query(pruneUsageClaimsSql, [before, batch]);
 				return rows.length;
-			} catch {
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await usageClaims.list()).filter((claim) => claim.keepUntil < before).slice(0, batch);
 				let removed = 0;
 				for (const claim of expired) {
-					if (await usageClaims.delete(claim.id).catch(() => false)) removed++;
+					if (await usageClaims.delete(claim.id)) removed++;
 				}
 				return removed;
 			}
@@ -1559,7 +1727,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(listRecentGithubRunnerJobsSql, [integrationId, batch]);
 				return rows.map((row) => parse<StoredGithubRunnerJob>(row));
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await githubRunnerJobs.list({ integrationId }))
 					.sort((a, b) => b.queuedAt - a.queuedAt || b.jobId - a.jobId)
 					.slice(0, batch);
@@ -1570,13 +1738,14 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			try {
 				const rows = await driver.query(pruneGithubRunnerJobsSql, [integrationId, before, batch]);
 				return rows.length;
-			} catch {
+			} catch (error) {
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await githubRunnerJobs.list({ integrationId }, { state: ["completed", "ignored"] }))
 					.filter((job) => job.updatedAt < before)
 					.slice(0, batch);
 				let removed = 0;
 				for (const job of expired) {
-					if (await githubRunnerJobs.delete(job.id).catch(() => false)) removed++;
+					if (await githubRunnerJobs.delete(job.id)) removed++;
 				}
 				return removed;
 			}
@@ -1600,8 +1769,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const pageIds = idRows.slice(0, take).map((row) => String(row.id));
 				if (pageIds.length === 0) return { items: [], hasMore: false };
 				const byId = new Map<string, StoredCommand>();
-				for (let from = 0; from < pageIds.length; from += SQL_IN_CHUNK) {
-					const chunk = pageIds.slice(from, from + SQL_IN_CHUNK);
+				for (const chunk of chunksOf(pageIds)) {
 					const placeholders = chunk.map(() => "?").join(", ");
 					const rows = await driver.query(
 						`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
@@ -1616,7 +1784,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				return { items, hasMore };
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL (binary output); fall back to scanning in JS.
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const sorted = [...(await commands.list({ sandboxId }))].sort((a, b) => b.startedAt - a.startedAt);
 				return {
 					items: sorted.slice(skip, skip + take),
@@ -1668,7 +1836,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 						: {}),
 				};
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const rows = await driver.query(
 					"SELECT seq, data FROM compute_api_records WHERE kind = 'snapshots' ORDER BY seq ASC",
 					[],
@@ -1698,7 +1866,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					hasMore: rows.length > take,
 				};
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const sorted = (await deliveries.list({ webhookId }))
 					.filter((delivery) => delivery.createdAt >= since)
 					.sort((a, b) => b.createdAt - a.createdAt);
@@ -1729,7 +1897,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				return rows.map((row) => parse<StoredDelivery>(row));
 			} catch (error) {
 				// Postgres jsonb fails on a row holding an escaped NUL; fall back to scanning pending deliveries in JS.
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await deliveries.list({ state: "pending" }))
 					.filter((delivery) => (delivery.nextAttemptAt ?? 0) <= at)
 					.sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0))
@@ -1742,13 +1910,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await deliveries.list(undefined, { state: ["delivered", "failed"] }))
 					.filter((delivery) => delivery.createdAt < before)
 					.slice(0, batch);
 				let removed = 0;
 				for (const delivery of expired) {
-					if (await deliveries.delete(delivery.id).catch(() => false)) removed++;
+					if (await deliveries.delete(delivery.id)) removed++;
 				}
 				return removed;
 			}
@@ -1883,7 +2051,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const slice = (await commands.list({ sandboxId })).slice(0, batch);
 				let removed = 0;
 				for (const command of slice) {
@@ -1898,7 +2066,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const slice = (await deliveries.list({ webhookId })).slice(0, batch);
 				let removed = 0;
 				for (const delivery of slice) {
@@ -1913,7 +2081,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(deleteAccountHistorySql[kind], [accountId, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const collection =
 					kind === "deliveries"
 						? deliveries
@@ -1936,11 +2104,11 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(pruneExpiredFileUrlsSql, [before, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await fileUrls.list()).filter((grant) => grant.expiresAt <= before).slice(0, batch);
 				let removed = 0;
 				for (const grant of expired) {
-					if (await fileUrls.delete(grant.id).catch(() => false)) removed++;
+					if (await fileUrls.delete(grant.id)) removed++;
 				}
 				return removed;
 			}
@@ -1951,11 +2119,11 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const rows = await driver.query(pruneExpiredDeviceLoginsSql, [before, batch]);
 				return rows.length;
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				const expired = (await deviceLogins.list()).filter((login) => login.expiresAt <= before).slice(0, batch);
 				let removed = 0;
 				for (const login of expired) {
-					if (await deviceLogins.delete(login.id).catch(() => false)) removed++;
+					if (await deviceLogins.delete(login.id)) removed++;
 				}
 				return removed;
 			}
@@ -1965,7 +2133,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
 				return row === undefined ? 0 : sqlNumber(row.count);
 			} catch (error) {
-				if (!postgres) throw error;
+				if (!postgres || !isPostgresJsonCastError(error)) throw error;
 				return (await deviceLogins.list({ state: "pending" })).filter((login) => login.expiresAt > at).length;
 			}
 		},
@@ -1983,7 +2151,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 function sqlOwnerWrites(driver: SqlDriver): OwnerWrites {
 	const postgres = driver.dialect === "postgres";
 	const field = (table: string, name: string) =>
-		postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
+		postgres ? `(compute_api_jsonb(${table}.data) ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
 	/** Whether the organisation of `member` (a table or alias) has another owner who isn't deleting their account. */
 	const ownedStill = (member: string) => `EXISTS (
 		SELECT 1 FROM compute_api_records other
@@ -2123,7 +2291,7 @@ function sqlPersonWrites(driver: SqlDriver): PersonWrites {
 		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT ?, ?, nextval('compute_api_records_seq'), 1, ?
 			FROM compute_api_records u
-			WHERE u.kind = 'users' AND u.id = ? AND (u.data::jsonb ->> 'retiredAt') IS NULL
+			WHERE u.kind = 'users' AND u.id = ? AND (compute_api_jsonb(u.data) ->> 'retiredAt') IS NULL
 			FOR SHARE OF u
 			ON CONFLICT (kind, id) DO NOTHING RETURNING id`
 		: `INSERT INTO compute_api_records (kind, id, seq, version, data)

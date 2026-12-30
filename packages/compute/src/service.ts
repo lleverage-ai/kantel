@@ -231,7 +231,7 @@ import {
 	type StoredUsageClaim,
 	type StoredUser,
 	type StoredWebhook,
-	SWEEP_SANDBOX_STATES,
+	type SWEEP_SANDBOX_STATES,
 	type SweepSandboxSummary,
 	stickyDiskNameId,
 	sweepSummaryOf,
@@ -4572,16 +4572,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * `uses`.
 	 */
 	async function usesIn(accountId: string): Promise<Map<string, number>> {
-		if (store.snapshotUses !== undefined) return store.snapshotUses(accountId);
-		const uses = new Map<string, number>();
-		for (const sandbox of await store.sandboxes.list({ accountId })) {
-			const from = sandbox.source?.snapshotId;
-			if (from !== undefined) uses.set(from, (uses.get(from) ?? 0) + 1);
-			// And what an upgrade started its microVM from.
-			const into = sandbox.upgradedFrom?.snapshotId;
-			if (into !== undefined) uses.set(into, (uses.get(into) ?? 0) + 1);
-		}
-		return uses;
+		return store.snapshotUses(accountId);
 	}
 
 	/** A snapshot as the API answers it; `uses` from `usesIn`, 0 for one just made. */
@@ -7100,7 +7091,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					for (const snapshot of await store.snapshots.list(undefined, { ref: candidateRefs })) {
 						if (snapshot.ref !== undefined) named.set(snapshot.ref, (named.get(snapshot.ref) ?? 0) + 1);
 					}
-				} else if (store.snapshots.listNewest !== undefined) {
+				} else {
 					const wanted = new Set(candidateRefs);
 					let beforeSeq: number | undefined;
 					for (;;) {
@@ -7112,13 +7103,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						}
 						if (batch.nextBeforeSeq === undefined) break;
 						beforeSeq = batch.nextBeforeSeq;
-					}
-				} else {
-					const wanted = new Set(candidateRefs);
-					for (const snapshot of await store.snapshots.list()) {
-						if (snapshot.ref !== undefined && wanted.has(snapshot.ref)) {
-							named.set(snapshot.ref, (named.get(snapshot.ref) ?? 0) + 1);
-						}
 					}
 				}
 				const marked: StoredSnapshot[] = [];
@@ -9532,20 +9516,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		where: Partial<T>,
 		visit: (record: T) => Promise<void>,
 	): Promise<void> {
-		if (collection.listNewest !== undefined) {
-			let beforeSeq: number | undefined;
-			for (;;) {
-				const page = await collection.listNewest(where, {
-					limit: DELETION_PAGE,
-					...(beforeSeq === undefined ? {} : { beforeSeq }),
-				});
-				for (const record of page.items) await visit(record);
-				if (page.nextBeforeSeq === undefined) break;
-				beforeSeq = page.nextBeforeSeq;
-			}
-			return;
+		let beforeSeq: number | undefined;
+		for (;;) {
+			const page = await collection.listNewest(where, {
+				limit: DELETION_PAGE,
+				...(beforeSeq === undefined ? {} : { beforeSeq }),
+			});
+			for (const record of page.items) await visit(record);
+			if (page.nextBeforeSeq === undefined) break;
+			beforeSeq = page.nextBeforeSeq;
 		}
-		for (const record of await collection.list(where)) await visit(record);
 	}
 
 	/**
@@ -9561,16 +9541,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await forgetSnapshot(snapshot);
 			await releaseRef(snapshot);
 		});
-		if (store.deleteCommandsForSandbox !== undefined) {
-			while ((await store.deleteCommandsForSandbox(sandbox.id, 200)) === 200) {
-				// Bounded SQL batches without loading command stdout/stderr JSON into memory.
-			}
-		} else {
-			for (const command of await store.commands.list({ sandboxId: sandbox.id }))
-				await store.commands.delete(command.id);
+		while ((await store.deleteCommandsForSandbox(sandbox.id, 200)) === 200) {
+			// Bounded SQL batches without loading command stdout/stderr JSON into memory.
 		}
-		if (store.egressWrites !== undefined) await store.egressWrites.deleteForSandbox(sandbox.id);
-		else for (const entry of await store.egress.list({ sandboxId: sandbox.id })) await store.egress.delete(entry.id);
+		await store.egressWrites.deleteForSandbox(sandbox.id);
 		await store.sandboxes.delete(sandbox.id);
 	}
 
@@ -9646,15 +9620,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** Forgets the answers kept for callers' retries (`once`), by the start of their IDs. */
 	async function forgetAnswers(callers: readonly string[]): Promise<void> {
-		if (callers.length === 0) return;
-		if (store.deleteIdempotencyByPrefix !== undefined) {
-			for (const caller of callers) {
-				while ((await store.deleteIdempotencyByPrefix(caller, DELETION_PAGE)) >= DELETION_PAGE);
-			}
-			return;
-		}
-		for (const kept of await store.idempotency.list()) {
-			if (callers.some((caller) => kept.id.startsWith(caller))) await store.idempotency.delete(kept.id);
+		for (const caller of callers) {
+			while ((await store.deleteIdempotencyByPrefix(caller, DELETION_PAGE)) >= DELETION_PAGE);
 		}
 	}
 
@@ -9746,16 +9713,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			await hold();
 		});
 
-	/** Deletes an account's records of a kind that grows without end: in the database alone, where the store can. */
+	/** Deletes an account's records of a kind that grows without end, in bounded batches. */
 	async function forgetHistory(
 		kind: "deliveries" | "events" | "eventOutbox" | "egress",
 		accountId: string,
 		hold: HoldDeletion,
 	): Promise<void> {
-		if (store.deleteAccountHistory === undefined) {
-			const records: Collection<{ readonly id: string; readonly accountId: string }> = store[kind];
-			return forgetEach(records, accountId, hold, ({ id }) => records.delete(id));
-		}
 		while ((await store.deleteAccountHistory(kind, accountId, DELETION_PAGE)) >= DELETION_PAGE) await hold();
 		await hold();
 	}
@@ -9887,11 +9850,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** How long a Durable Object alarm waits before retrying work that was already overdue (such as a stop on an offline host). */
 	const OVERDUE_SWEEP_RETRY_MS = 60_000;
 
-	/** Reads every sandbox the sweep checks in one indexed query, without parsing full records where the store projects them. */
-	const listSweepSandboxes = (): Promise<SweepSandboxSummary[]> =>
-		store.listSandboxesForSweep !== undefined
-			? store.listSandboxesForSweep()
-			: store.sandboxes.list({}, { state: SWEEP_SANDBOX_STATES }).then((items) => items.map(sweepSummaryOf));
+	/** Reads every sandbox the sweep checks in one indexed query, projecting only the sweep's fields. */
+	const listSweepSandboxes = (): Promise<SweepSandboxSummary[]> => store.listSandboxesForSweep();
 
 	/**
 	 * The soonest time `summary` needs a sweep pass (auto-stop, idle stop, stale boot/move/upgrade/stop lease or an owed
@@ -10788,8 +10748,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	 * by `seq` in bounded batches so historical backlogs drain smoothly without blocking the DO event loop.
 	 */
 	function sweepDeletedEgress(): void {
-		const egressWrites = store.egressWrites;
-		if (egressWrites === undefined || pruningEgress) return;
+		if (pruningEgress) return;
 		if (egressPruneSeq === 0 && now() - egressPrunedAt < HOUR_MS) return;
 		pruningEgress = true;
 		keepGoing(
@@ -10797,7 +10756,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				try {
 					const before = now() - DELETED_EGRESS_RETENTION_MS;
 					for (let step = 0; step < EGRESS_PRUNE_BATCHES_PER_SWEEP && !closing; step += 1) {
-						const result = await egressWrites.pruneDeleted(egressPruneSeq, before, EGRESS_PRUNE_BATCH);
+						const result = await store.egressWrites.pruneDeleted(egressPruneSeq, before, EGRESS_PRUNE_BATCH);
 						if (result.done) {
 							egressPruneSeq = 0;
 							egressPrunedAt = now();
@@ -10826,19 +10785,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		claimsSweptAt = now();
 		keepGoing(
 			(async () => {
-				if (store.pruneUsageClaims !== undefined) {
-					while (!closing) {
-						const removed = await store.pruneUsageClaims(now(), CLAIM_SWEEP_BATCH).catch(() => 0);
-						if (removed < CLAIM_SWEEP_BATCH) break;
-						await new Promise((resolve) => setTimeout(resolve, CLAIM_SWEEP_PAUSE_MS));
-					}
-					return;
-				}
-				const expired = (await store.usageClaims.list()).filter((claim) => claim.keepUntil < now());
-				for (let from = 0; from < expired.length && !closing; from += CLAIM_SWEEP_BATCH) {
-					const batch = expired.slice(from, from + CLAIM_SWEEP_BATCH);
-					await Promise.all(batch.map((claim) => store.usageClaims.delete(claim.id).catch(() => false)));
-					// Room for the ticks' own statements between batches.
+				while (!closing) {
+					const removed = await store.pruneUsageClaims(now(), CLAIM_SWEEP_BATCH).catch(() => 0);
+					if (removed < CLAIM_SWEEP_BATCH) break;
 					await new Promise((resolve) => setTimeout(resolve, CLAIM_SWEEP_PAUSE_MS));
 				}
 			})(),
@@ -11207,16 +11156,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			total += costOf(sandbox, since, at);
 			if (sandbox.state === "running") running++;
 		};
-		if (store.sandboxRuns !== undefined) {
-			let after: SandboxRunsCursor | undefined;
-			do {
-				const page = await store.sandboxRuns(account.id, since, { limit: ACCOUNT_USAGE_PAGE, after });
-				for (const sandbox of page.items) count(sandbox);
-				after = page.next;
-			} while (after !== undefined);
-		} else {
-			for (const sandbox of await store.sandboxes.list({ accountId: account.id })) count(sandbox);
-		}
+		let after: SandboxRunsCursor | undefined;
+		do {
+			const page = await store.sandboxRuns(account.id, since, { limit: ACCOUNT_USAGE_PAGE, after });
+			for (const sandbox of page.items) count(sandbox);
+			after = page.next;
+		} while (after !== undefined);
 		const hasLimits =
 			limits.concurrentSandboxes !== undefined ||
 			limits.startsPerMinute !== undefined ||
@@ -11301,18 +11246,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const publicHandlers: RouteHandlers<PublicComputeRoutes, undefined> = {
 		startDeviceLogin: async (_none, { body }, request) => {
 			const at = now();
-			let waiting = 0;
-			if (store.pruneExpiredDeviceLogins !== undefined && store.countPendingDeviceLogins !== undefined) {
-				// Prune a bounded batch of expired logins per start request and count active pending logins in SQL
-				// without loading expired or completed sign-ins into memory.
-				await store.pruneExpiredDeviceLogins(at, 100);
-				waiting = await store.countPendingDeviceLogins(at);
-			} else {
-				for (const login of await store.deviceLogins.list()) {
-					if (login.expiresAt <= at) await store.deviceLogins.delete(login.id);
-					else if (login.state === "pending") waiting++;
-				}
-			}
+			// Prune a bounded batch of expired logins per start request and count active pending logins in the store
+			// without loading expired or completed sign-ins into memory.
+			await store.pruneExpiredDeviceLogins(at, 100);
+			const waiting = await store.countPendingDeviceLogins(at);
 			if (waiting >= MAX_PENDING_DEVICE_LOGINS) {
 				throw new KantelError("exhausted", "Too many sign-ins are waiting; try again in a few minutes");
 			}
@@ -13124,28 +13061,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		listCommands: async (principal, { params, query }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "exec");
 			const { offset, size } = parsePage(query.limit, query.cursor);
-			let pageItems: StoredCommand[];
-			let nextCursor: string | undefined;
-			if (store.listCommandsPage !== undefined) {
-				const page = await store.listCommandsPage(sandbox.id, { offset, limit: size });
-				pageItems = page.items;
-				if (page.hasMore) nextCursor = btoa(String(offset + size));
-			} else {
-				const page = paginate(
-					newestFirst(
-						(await store.commands.list({ sandboxId: sandbox.id })).map((command) => ({
-							...command,
-							createdAt: command.startedAt,
-						})),
-					),
-					query.limit,
-					query.cursor,
-				);
-				pageItems = page.items;
-				nextCursor = page.nextCursor;
-			}
+			const page = await store.listCommandsPage(sandbox.id, { offset, limit: size });
+			const nextCursor = page.hasMore ? btoa(String(offset + size)) : undefined;
 			// A detached command no gateway here follows is brought up to date from its backend first, as getCommand does.
-			const items = await Promise.all(pageItems.map((command) => fetchedCommand(command)));
+			const items = await Promise.all(page.items.map((command) => fetchedCommand(command)));
 			return { items: items.map(commandView), nextCursor };
 		},
 		getCommand: async (principal, { params }) => {
@@ -13493,89 +13412,52 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				return visible;
 			};
-			let pageItems: StoredSnapshot[];
-			let nextCursor: string | undefined;
-			let allForMemory: StoredSnapshot[] | undefined;
-			if (store.listSnapshotsPage !== undefined) {
-				pageItems = [];
-				let skipped = 0;
-				let hasMore = false;
-				let after: NewestCursor | undefined;
-				let first = true;
-				for (;;) {
-					const remaining = offset - skipped + size + 1 - pageItems.length;
-					const batchLimit = first ? Math.min(200, Math.max(remaining, 1)) : Math.min(200, Math.max(remaining * 2, 50));
-					first = false;
-					const batch = await store.listSnapshotsPage(
-						{
-							accountId: account.id,
-							...(query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : {}),
-							...(query.kind !== undefined ? { kind: query.kind } : {}),
-						},
-						{ limit: batchLimit, after },
-					);
-					for (const snapshot of batch.items) {
-						if (snapshot.accountId !== account.id) continue;
-						if (query.kind !== undefined && snapshot.kind !== query.kind) continue;
-						if (query.sandboxId !== undefined && snapshot.sandboxId !== query.sandboxId) continue;
-						if (snapshot.state === "deleting") continue;
-						if (!(await canSeeListed(snapshot))) continue;
-						if (skipped < offset) {
-							skipped++;
-							continue;
-						}
-						if (pageItems.length < size) {
-							pageItems.push(snapshot);
-						} else {
-							hasMore = true;
-							break;
-						}
-					}
-					if (hasMore || batch.next === undefined) break;
-					after = batch.next;
-				}
-				if (hasMore) nextCursor = btoa(String(offset + size));
-			} else {
-				const visible: StoredSnapshot[] = [];
-				// When a sandbox is named, seek by sandboxId (compute_api_records_by_sandbox) rather than reading every
-				// snapshot in the account; otherwise seek by (accountId, kind).
-				const all =
-					query.sandboxId !== undefined
-						? await store.snapshots.list({ sandboxId: query.sandboxId })
-						: await store.snapshots.list({
-								accountId: account.id,
-								...(query.kind !== undefined ? { kind: query.kind } : {}),
-							});
-				if (query.sandboxId === undefined && query.kind === undefined) allForMemory = all;
-				for (const snapshot of all) {
+			const pageItems: StoredSnapshot[] = [];
+			let skipped = 0;
+			let hasMore = false;
+			let after: NewestCursor | undefined;
+			let first = true;
+			for (;;) {
+				const remaining = offset - skipped + size + 1 - pageItems.length;
+				const batchLimit = first ? Math.min(200, Math.max(remaining, 1)) : Math.min(200, Math.max(remaining * 2, 50));
+				first = false;
+				const batch = await store.listSnapshotsPage(
+					{
+						accountId: account.id,
+						...(query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : {}),
+						...(query.kind !== undefined ? { kind: query.kind } : {}),
+					},
+					{ limit: batchLimit, after },
+				);
+				for (const snapshot of batch.items) {
 					if (snapshot.accountId !== account.id) continue;
 					if (query.kind !== undefined && snapshot.kind !== query.kind) continue;
 					if (query.sandboxId !== undefined && snapshot.sandboxId !== query.sandboxId) continue;
 					if (snapshot.state === "deleting") continue;
-					if (await canSeeListed(snapshot)) visible.push(snapshot);
-				}
-				const page = paginate(newestFirst(visible), query.limit, query.cursor);
-				pageItems = page.items;
-				nextCursor = page.nextCursor;
-			}
-			const uses = pageItems.length === 0 ? new Map<string, number>() : await usesIn(account.id);
-			// The bytes that hold memory (`holdsMemory`): derive from `allForMemory` when the account's whole snapshot list
-			// was already read (memory store); otherwise resolve missing refs in bounded bulk reads (indexed on SQLite).
-			let memoryRefs: Set<string>;
-			if (allForMemory !== undefined) {
-				memoryRefs = new Set(
-					allForMemory.flatMap((snapshot) => (snapshot.memory && snapshot.ref ? [snapshot.ref] : [])),
-				);
-			} else {
-				const missingRefs = [
-					...new Set(pageItems.flatMap((snapshot) => (!snapshot.memory && snapshot.ref ? [snapshot.ref] : []))),
-				];
-				memoryRefs = new Set();
-				for (let from = 0; from < missingRefs.length; from += 80) {
-					const chunk = missingRefs.slice(from, from + 80);
-					for (const snapshot of await store.snapshots.list({ memory: true }, { ref: chunk })) {
-						if (snapshot.ref !== undefined) memoryRefs.add(snapshot.ref);
+					if (!(await canSeeListed(snapshot))) continue;
+					if (skipped < offset) {
+						skipped++;
+						continue;
 					}
+					if (pageItems.length < size) {
+						pageItems.push(snapshot);
+					} else {
+						hasMore = true;
+						break;
+					}
+				}
+				if (hasMore || batch.next === undefined) break;
+				after = batch.next;
+			}
+			const nextCursor = hasMore ? btoa(String(offset + size)) : undefined;
+			const uses = pageItems.length === 0 ? new Map<string, number>() : await usesIn(account.id);
+			const missingRefs = [
+				...new Set(pageItems.flatMap((snapshot) => (!snapshot.memory && snapshot.ref ? [snapshot.ref] : []))),
+			];
+			const memoryRefs = new Set<string>();
+			if (missingRefs.length > 0) {
+				for (const snapshot of await store.snapshots.list({ memory: true }, { ref: missingRefs })) {
+					if (snapshot.ref !== undefined) memoryRefs.add(snapshot.ref);
 				}
 			}
 			const items = pageItems.map((snapshot) =>
@@ -14589,42 +14471,28 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				return visible;
 			};
-			if (store.events.listNewest !== undefined) {
-				const need = offset + size + 1;
-				const where = query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : { accountId: account.id };
-				const visible: StoredEvent[] = [];
-				let beforeSeq: number | undefined;
-				while (visible.length < need) {
-					const batch = await store.events.listNewest(where, { limit: Math.max(200, size + 1), beforeSeq });
-					for (const event of batch.items) {
-						if (event.accountId !== account.id) continue;
-						if (query.sandboxId !== undefined && event.sandboxId !== query.sandboxId) continue;
-						if (query.type !== undefined && event.type !== query.type) continue;
-						if (query.since !== undefined && event.createdAt < query.since) continue;
-						if (await canSeeEvent(event)) {
-							visible.push(event);
-							if (visible.length >= need) break;
-						}
+			const need = offset + size + 1;
+			const where = query.sandboxId !== undefined ? { sandboxId: query.sandboxId } : { accountId: account.id };
+			const visible: StoredEvent[] = [];
+			let beforeSeq: number | undefined;
+			while (visible.length < need) {
+				const batch = await store.events.listNewest(where, { limit: Math.max(200, size + 1), beforeSeq });
+				for (const event of batch.items) {
+					if (event.accountId !== account.id) continue;
+					if (query.sandboxId !== undefined && event.sandboxId !== query.sandboxId) continue;
+					if (query.type !== undefined && event.type !== query.type) continue;
+					if (query.since !== undefined && event.createdAt < query.since) continue;
+					if (await canSeeEvent(event)) {
+						visible.push(event);
+						if (visible.length >= need) break;
 					}
-					if (batch.nextBeforeSeq === undefined) break;
-					beforeSeq = batch.nextBeforeSeq;
 				}
-				const items = visible.slice(offset, offset + size);
-				const next = offset + size;
-				return next < visible.length ? { items, nextCursor: btoa(String(next)) } : { items };
+				if (batch.nextBeforeSeq === undefined) break;
+				beforeSeq = batch.nextBeforeSeq;
 			}
-			const matching = (await store.events.list({ accountId: account.id })).filter(
-				(event) =>
-					(query.sandboxId === undefined || event.sandboxId === query.sandboxId) &&
-					(query.type === undefined || event.type === query.type) &&
-					(query.since === undefined || event.createdAt >= query.since),
-			);
-			const events: StoredEvent[] = [];
-			for (const event of matching) {
-				if (await canSeeEvent(event)) events.push(event);
-			}
-			const page = paginate([...events].reverse(), query.limit, query.cursor);
-			return { items: page.items, nextCursor: page.nextCursor };
+			const items = visible.slice(offset, offset + size);
+			const next = offset + size;
+			return next < visible.length ? { items, nextCursor: btoa(String(next)) } : { items };
 		},
 
 		watchEvents: async (principal, { query }, request) => {
@@ -14711,14 +14579,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		deleteWebhook: async (principal, { params }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
-			if (store.deleteDeliveriesForWebhook !== undefined) {
-				while ((await store.deleteDeliveriesForWebhook(webhook.id, 200)) === 200) {
-					// Bounded SQL batches so deleting a busy webhook never loads its delivery history into memory.
-				}
-			} else {
-				for (const delivery of await store.deliveries.list({ webhookId: webhook.id })) {
-					await store.deliveries.delete(delivery.id);
-				}
+			while ((await store.deleteDeliveriesForWebhook(webhook.id, 200)) === 200) {
+				// Bounded batches so deleting a busy webhook never loads its delivery history into memory.
 			}
 			await store.webhooks.delete(webhook.id);
 			return undefined;
@@ -15033,18 +14895,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const webhook = await webhookFor(principal, params.webhookId);
 			const since = now() - 30 * DAY_MS;
 			const { offset, size } = parsePage(query.limit, query.cursor);
-			if (store.listDeliveriesPage !== undefined) {
-				const page = await store.listDeliveriesPage(webhook.id, since, { offset, limit: size });
-				return {
-					items: page.items.map(deliveryView),
-					...(page.hasMore ? { nextCursor: btoa(String(offset + size)) } : {}),
-				};
-			}
-			const recent = (await store.deliveries.list({ webhookId: webhook.id })).filter(
-				(delivery) => delivery.createdAt >= since,
-			);
-			const page = paginate(newestFirst(recent), query.limit, query.cursor);
-			return { items: page.items.map(deliveryView), nextCursor: page.nextCursor };
+			const page = await store.listDeliveriesPage(webhook.id, since, { offset, limit: size });
+			return {
+				items: page.items.map(deliveryView),
+				...(page.hasMore ? { nextCursor: btoa(String(offset + size)) } : {}),
+			};
 		},
 
 		getTelemetry: async (principal, { query }) => {
@@ -18182,29 +18037,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				if (!(await accountOpen(sandbox.accountId))) continue;
 				// Checked again once written (`accountOpen`): a report that lands as its account closes goes, and so does what
 				// one that failed partway wrote, its error kept.
-				const forget = async () => {
-					if (store.egressWrites !== undefined) await store.egressWrites.deleteForSandbox(sandboxId);
-					else for (const entry of await store.egress.list({ sandboxId })) await store.egress.delete(entry.id);
-				};
+				const forget = () => store.egressWrites.deleteForSandbox(sandboxId);
 				const at = now();
 				const entries = batch.slice(-MAX_EGRESS_ENTRIES).map((record) => egressEntryFrom(record, sandbox, at));
 				try {
-					if (store.egressWrites !== undefined) {
-						await store.egressWrites.append(sandboxId, entries, MAX_EGRESS_ENTRIES);
-					} else {
-						for (const entry of entries) await store.egress.put(entry);
-					}
+					await store.egressWrites.append(sandboxId, entries, MAX_EGRESS_ENTRIES);
 				} catch (error) {
 					if (!(await accountOpen(sandbox.accountId))) await forget().catch(() => undefined);
 					throw error;
 				}
 				if (!(await accountOpen(sandbox.accountId))) {
 					await forget();
-					continue;
-				}
-				if (store.egressWrites === undefined) {
-					const log = await egressLog(sandboxId);
-					for (const stale of log.slice(MAX_EGRESS_ENTRIES)) await store.egress.delete(stale.id);
 				}
 			}
 		},
