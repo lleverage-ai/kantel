@@ -81,10 +81,10 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		await join();
 		return { store, backend, clock, gateway, org, join, ...first };
 	}
-	/** A sweep once what a stopped gateway held is due, and what it started. */
+	/** What is due once what a stopped gateway held is, and what that started. */
 	async function sweepLater(clock: { now: number }, api: ComputeApi) {
 		clock.now += 5 * 60_000;
-		await api.service.sweep();
+		await api.service.runDuties();
 		await api.service.idle();
 	}
 	const grantOf = (keyId: string) => JSON.stringify({ kind: "key", keyId });

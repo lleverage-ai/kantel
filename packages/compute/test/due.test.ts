@@ -167,27 +167,49 @@ describe("createDutyTimer", () => {
 				},
 			});
 			timer.start();
-			// Without earlier work, nothing runs until reconcileMs.
-			await vi.advanceTimersByTimeAsync(59_000);
-			expect(runs).toBe(0);
-			await vi.advanceTimersByTimeAsync(1_000);
+			// It looks soon after it starts, for what fell due before; then, with nothing asked for, every reconcileMs.
+			await vi.advanceTimersByTimeAsync(5_000);
 			expect(runs).toBe(1);
+			await vi.advanceTimersByTimeAsync(59_000);
+			expect(runs).toBe(1);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(runs).toBe(2);
 
 			// An earlier wake pre-empts reconcileMs, and a later wake does not push it back.
 			nextAnswer = now() + 25_000;
 			timer.wakeAt(now() + 10_000);
 			timer.wakeAt(now() + 40_000);
 			await vi.advanceTimersByTimeAsync(10_000);
-			expect(runs).toBe(2);
+			expect(runs).toBe(3);
 
-			// Re-armed from run()'s returned deadline (25 s from run 2, sooner than 60 s reconcileMs).
+			// Re-armed from run()'s returned deadline (25 s from when it was set, sooner than 60 s reconcileMs).
 			nextAnswer = undefined;
 			await vi.advanceTimersByTimeAsync(15_000);
-			expect(runs).toBe(3);
+			expect(runs).toBe(4);
 
 			timer.stop();
 			await vi.advanceTimersByTimeAsync(120_000);
-			expect(runs).toBe(3);
+			expect(runs).toBe(4);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("waits for a deadline further off than a timer can be set for", async () => {
+		vi.useFakeTimers();
+		try {
+			let runs = 0;
+			const timer = createDutyTimer({
+				now: () => Date.now(),
+				run: async () => {
+					runs++;
+					return undefined;
+				},
+			});
+			timer.wakeAt(Date.now() + 90 * 86_400_000);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(runs).toBe(0);
+			timer.stop();
 		} finally {
 			vi.useRealTimers();
 		}

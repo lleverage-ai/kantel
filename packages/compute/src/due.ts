@@ -272,6 +272,11 @@ export interface DutyTimer {
 	stop(): void;
 }
 
+/** The longest delay `setTimeout` takes. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/** How soon after it starts a process with a periodic check makes its first. */
+const FIRST_CHECK_MS = 5_000;
+
 export function createDutyTimer(options: {
 	readonly run: () => Promise<number | undefined>;
 	readonly now: () => number;
@@ -299,7 +304,8 @@ export function createDutyTimer(options: {
 				armedAt = NEVER;
 				void tick();
 			},
-			Math.max(0, at - now()),
+			// A longer one than a timer takes would fire at once: this one asks again then.
+			Math.min(MAX_TIMER_MS, Math.max(0, at - now())),
 		);
 		(timer as { unref?: () => void }).unref?.();
 	};
@@ -327,7 +333,8 @@ export function createDutyTimer(options: {
 		wakeAt: arm,
 		start() {
 			if (stopped || reconcileMs === undefined) return;
-			arm(now() + reconcileMs);
+			// Soon: what fell due while no gateway ran has waited already.
+			arm(now() + Math.min(reconcileMs, FIRST_CHECK_MS));
 		},
 		stop() {
 			stopped = true;

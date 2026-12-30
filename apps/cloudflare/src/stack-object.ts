@@ -52,6 +52,8 @@ export interface Env extends GatewayVars, PlacementVars {
 
 /** The key the bootstrap record is kept under in this object's storage. */
 const BOOTSTRAP_KEY = "harbour.bootstrap";
+/** How soon after it starts with no alarm armed the object checks what is due. */
+const FIRST_ALARM_MS = 5_000;
 /** Each UTC day's mail count is kept under this prefix and the day. */
 const MAIL_COUNT_PREFIX = "kantel.mail.";
 /** Each open sign-up's record is kept under this prefix and the user's ID. */
@@ -77,6 +79,10 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 				`kantel: the stack object started in ${Math.round(performance.now() - started)} ms`,
 				JSON.stringify(stack.startedIn),
 			);
+			// Nothing may be armed for what is owed: a version before this one may have done it on a timer. Without it, a host
+			// connecting arms one.
+			const armed = await this.ctx.storage.getAlarm().catch(() => null);
+			if (armed === null) await this.wakeAt(Date.now() + FIRST_ALARM_MS).catch(() => undefined);
 			return { stack, gateway: createGateway(stack) };
 		},
 		reset: (reason) => this.ctx.abort(reason),
@@ -151,9 +157,8 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 
 	/**
 	 * Does what the compute API owes that is due (`ComputeService.runDuties`): the sweep, webhooks, account deletions and
-	 * the GitHub runner broker's pass, then arms the alarm for whatever is next: they go on even across eviction or when no
-	 * request comes. (An alarm an older version armed, for a session's wake or a schedule, finds nothing due and isn't
-	 * armed again.)
+	 * the GitHub runner broker's pass, then arms the alarm for whatever is next, a minute off at most while a host is
+	 * connected (`STEADY_CHECK_MS`): they go on even across eviction or when no request comes.
 	 */
 	override async alarm(): Promise<void> {
 		await this.#alarms.run(async () => {

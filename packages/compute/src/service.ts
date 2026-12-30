@@ -1115,6 +1115,10 @@ const HOST_LOST_CHECK_MS = 5_000;
  * at most (or each deadline, when that is shorter): those a pass, a host's return or a delete didn't finish.
  */
 const LOSS_RECOVERY_MS = 60_000;
+/** How long after a host failed to take a sandbox's egress or Git signing it is sent again. */
+const PUSH_AGAIN_MS = 10_000;
+/** How long hosts have to come back to a gateway that has just started before it counts any as lost. */
+const HOST_RETURN_MS = 2 * 60_000;
 /** The deployment setting for `hostLostAfterMs`, in minutes. */
 export const HOST_LOST_AFTER_SETTING = "KANTEL_HOST_LOST_AFTER_MINUTES";
 
@@ -3805,8 +3809,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						cpuFingerprint: _cpu,
 						runtimeFingerprints: _runtimes,
 						drainedAt: keptDrainedAt,
-						disconnectedAt: keptDisconnectedAt,
-						lostMarkedAt: keptLostMarkedAt,
 						...rest
 					} = current;
 					const nextState = held ? current.state : reachable ? "online" : "unreachable";
@@ -3822,8 +3824,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						...pooled(current.poolId === known?.poolId ? poolId : current.poolId),
 						state: nextState,
 						...(drainedAt === undefined ? {} : { drainedAt }),
-						...(!reachable && keptDisconnectedAt !== undefined ? { disconnectedAt: keptDisconnectedAt } : {}),
-						...(!reachable && keptLostMarkedAt !== undefined ? { lostMarkedAt: keptLostMarkedAt } : {}),
 						...hostVersions(host),
 						...(pending ? { updating } : {}),
 						version: host.version,
@@ -5036,6 +5036,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		await markApplied(sandbox.id, sandbox.egressRevision);
 	}
 
+	/** A send a host failed at is tried again soon, by the sweep: until then its sandbox runs on what it had. */
+	const againSoon = (error: unknown): never => {
+		wake(now() + PUSH_AGAIN_MS).catch(() => undefined);
+		throw error;
+	};
+
 	/** How many sends of each sandbox's egress are under way, by ID: the sweep leaves those sandboxes be. */
 	const delivering = new Map<string, number>();
 
@@ -5061,7 +5067,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			})();
 			keepGoing(
-				work.finally(() => {
+				work.catch(againSoon).finally(() => {
 					const left = (delivering.get(sandbox.id) ?? 1) - 1;
 					if (left > 0) delivering.set(sandbox.id, left);
 					else delivering.delete(sandbox.id);
@@ -5238,7 +5244,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			})();
 			keepGoing(
-				work.finally(() => {
+				work.catch(againSoon).finally(() => {
 					const left = (deliveringSigning.get(sandbox.id) ?? 1) - 1;
 					if (left > 0) deliveringSigning.set(sandbox.id, left);
 					else deliveringSigning.delete(sandbox.id);
@@ -6040,8 +6046,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			drainEpoch: _drain,
 			poolSince: _since,
 			evacuation: _evacuation,
-			disconnectedAt: _disconnectedAt,
-			lostMarkedAt: _lostMarkedAt,
+			overdueAt: _overdue,
+			lostMarkedAt: _lost,
 			drainedAt,
 			...rest
 		} = host;
@@ -8074,31 +8080,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	/** `ComputeService.reportHostConnection`: its sandboxes, published as they are, for a console to read again. */
 	async function reportHostConnection(hostId: string, connected: boolean): Promise<void> {
 		templates.markDirty();
-		if (connected) {
-			await store.hosts
-				.update(hostId, ({ disconnectedAt: keptGone, lostMarkedAt: keptLost, ...current }) =>
-					keptGone === undefined && keptLost === undefined ? undefined : current,
-				)
-				.catch(() => undefined);
-		} else if (!closing && backend.fenceHost !== undefined) {
-			const at = now();
-			let recorded: StoredHost | undefined;
-			const stamp = (current: StoredHost): StoredHost | undefined => {
-				if (current.disconnectedAt !== undefined && current.lostMarkedAt === undefined) {
-					recorded = current;
-					return undefined;
-				}
-				const { lostMarkedAt: _lost, ...rest } = current;
-				recorded = { ...rest, disconnectedAt: at };
-				return recorded;
-			};
-			await store.hosts.update(hostId, stamp).catch(() => undefined);
-			if (recorded === undefined) {
-				await ensureHosts().catch(() => undefined);
-				await store.hosts.update(hostId, stamp).catch(() => undefined);
-			}
-			const since = recorded?.disconnectedAt ?? at;
-			wake(since + hostLostAfter).catch((error: unknown) =>
+		// Should it not come back.
+		if (!connected && !closing && backend.fenceHost !== undefined) {
+			wake(now() + hostLostAfter).catch((error: unknown) =>
 				console.error("kantel: could not schedule lost-host wake", error),
 			);
 		}
@@ -8127,19 +8111,30 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (connected) await tellRunnersOfHost(hostId);
 	}
 
-	/** Whether `stored` was already marked lost for this disconnect (and the host has not been seen since). */
-	const alreadyMarkedLost = (stored: StoredHost | undefined, lastSeenAt: number | undefined): boolean =>
-		stored?.lostMarkedAt !== undefined && (lastSeenAt === undefined || lastSeenAt <= stored.lostMarkedAt);
+	/**
+	 * When a host that is away counts as lost: `hostLostAfter` past when it was last seen, which is stored, so it holds
+	 * across restarts. Never before hosts have had `HOST_RETURN_MS` to come back to this gateway, as it may have been the
+	 * one away; unless one before it began that wait lately (`overdueAt`), or starting again often would put it off for
+	 * ever. `NEVER` once its sandboxes are marked.
+	 */
+	function lostDue(host: BackendHost, stored: StoredHost | undefined, at: number) {
+		const seen = host.lastSeenAt ?? lossCountsFrom;
+		const deadline = seen + hostLostAfter;
+		if (stored?.lostMarkedAt !== undefined && stored.lostMarkedAt >= seen)
+			return { deadline, waiting: true, due: NEVER };
+		const grace = Math.min(HOST_RETURN_MS, hostLostAfter);
+		const overdueAt = stored?.overdueAt;
+		const waiting = overdueAt !== undefined && overdueAt >= seen && at - overdueAt < 3 * grace;
+		const returned = Math.min(lossCountsFrom, waiting ? overdueAt : NEVER) + grace;
+		return { deadline, waiting, due: Math.max(deadline, returned) };
+	}
 
 	/**
 	 * Counts each host away past the deadline (`hostLostAfterMs`) as lost (`loseHost`): its sandboxes are fenced on it, so
 	 * it deletes them when it connects again, before it is used (`SandboxBackend.fenceHost`), and move to `lost`, with a
-	 * `sandbox.lost` event each. A host's time away is kept on its `StoredHost.disconnectedAt` when it is first seen gone,
-	 * so a Durable Object evicted between disconnects still counts it lost at `disconnectedAt + hostLostAfterMs`; a host
-	 * with no `disconnectedAt` (connected before a restart that wasn't its fault) starts from `lossCountsFrom` so it keeps
-	 * the full grace to reconnect. Every gateway sweeps, and each sandbox's loss has one owner, its record (`losing`, then
-	 * `lostEvent`), so one event is stored for each. Every loss begun and not finished is settled here too (`settleLoss`),
-	 * every `LOSS_RECOVERY_MS`, whatever became of its host since.
+	 * `sandbox.lost` event each. When that is, is `lostDue`'s to say. Every gateway sweeps, and each sandbox's loss has one
+	 * owner, its record (`losing`, then `lostEvent`), so one event is stored for each. Every loss begun and not finished is
+	 * settled here too (`settleLoss`), every `LOSS_RECOVERY_MS`, whatever became of its host since. One pass at a time.
 	 */
 	async function markLostHosts(at: number, { forced = false } = {}): Promise<void> {
 		if (backend.fenceHost === undefined || markingLost) return;
@@ -8163,47 +8158,24 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const capabilities = await backend.capabilities();
 			const disconnected = capabilities.hosts.filter((host) => host.connected === false);
 			if (disconnected.length === 0) return;
-			const storedById = new Map((await store.hosts.list()).map((host) => [host.id, host]));
+			let stored = await store.hosts.list();
+			// One nobody has listed yet has no record here to keep any of this on.
+			if (disconnected.some((host) => !stored.some(({ id }) => id === host.id))) {
+				await ensureHosts(Promise.resolve(capabilities));
+				stored = await store.hosts.list();
+			}
+			const storedById = new Map(stored.map((host) => [host.id, host]));
 			for (const host of disconnected) {
-				let stored = storedById.get(host.id);
-				if (alreadyMarkedLost(stored, host.lastSeenAt)) continue;
-				let since =
-					stored?.lostMarkedAt !== undefined && host.lastSeenAt !== undefined && host.lastSeenAt > stored.lostMarkedAt
-						? undefined
-						: stored?.disconnectedAt;
-				if (since === undefined) {
-					since = lossCountsFrom;
-					const stamp = (current: StoredHost): StoredHost | undefined => {
-						if (
-							current.disconnectedAt !== undefined &&
-							(current.lostMarkedAt === undefined ||
-								(host.lastSeenAt !== undefined && host.lastSeenAt <= current.lostMarkedAt))
-						) {
-							return undefined;
-						}
-						const { lostMarkedAt: _lost, ...rest } = current;
-						return { ...rest, disconnectedAt: since };
-					};
-					stored = (await store.hosts.update(host.id, stamp).catch(() => undefined)) ?? stored;
-					if (stored === undefined) {
-						await ensureHosts(Promise.resolve(capabilities)).catch(() => undefined);
-						stored = await store.hosts.update(host.id, stamp).catch(() => undefined);
-					}
-					since = stored?.disconnectedAt ?? since;
-				}
-				if (at - since < hostLostAfter) {
-					wake(since + hostLostAfter).catch((error: unknown) =>
-						console.error("kantel: could not schedule lost-host wake", error),
-					);
+				const { deadline, waiting, due } = lostDue(host, storedById.get(host.id), at);
+				if (due === NEVER || at < deadline) continue;
+				if (at < due) {
+					if (!waiting)
+						await store.hosts.update(host.id, (current) => ({ ...current, overdueAt: at })).catch(() => undefined);
 					continue;
 				}
-				const ok = await loseHost(host.id, host.lastSeenAt).catch(() => false);
-				if (ok) {
-					await store.hosts
-						.update(host.id, (current) =>
-							current.disconnectedAt === since ? { ...current, lostMarkedAt: at } : undefined,
-						)
-						.catch(() => undefined);
+				// Marked only once all of it is: what is moving or couldn't be written is tried again.
+				if (await loseHost(host.id, host.lastSeenAt).catch(() => false)) {
+					await store.hosts.update(host.id, (current) => ({ ...current, lostMarkedAt: at })).catch(() => undefined);
 				}
 			}
 		} finally {
@@ -8218,17 +8190,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const disconnected = capabilities.hosts.filter((host) => host.connected === false);
 		if (disconnected.length === 0) return NEVER;
 		const storedById = new Map((await store.hosts.list()).map((host) => [host.id, host]));
-		let next = NEVER;
-		for (const host of disconnected) {
-			const stored = storedById.get(host.id);
-			if (alreadyMarkedLost(stored, host.lastSeenAt)) continue;
-			const since =
-				stored?.lostMarkedAt !== undefined && host.lastSeenAt !== undefined && host.lastSeenAt > stored.lostMarkedAt
-					? lossCountsFrom
-					: (stored?.disconnectedAt ?? lossCountsFrom);
-			next = Math.min(next, since + hostLostAfter);
-		}
-		return next;
+		return Math.min(NEVER, ...disconnected.map((host) => lostDue(host, storedById.get(host.id), now()).due));
 	}
 
 	/**
