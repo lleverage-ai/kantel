@@ -886,6 +886,12 @@ export interface ComputeService {
 	 */
 	reportHostConnection(hostId: string, connected: boolean): Promise<void>;
 	/**
+	 * What was due on one host's sandboxes while it was away, done now it is back rather than at the next `sweep`: stops
+	 * past their time, egress and signing changes that didn't reach it, and starts whose gateway went. It reads that
+	 * host's sandboxes alone.
+	 */
+	sweepHost(hostId: string): Promise<void>;
+	/**
 	 * A lost host's fenced sandbox is about to be deleted on it, as the host connects again: it is moved to `lost`, with
 	 * its `sandbox.lost` event, if the loss pass that fenced it stopped before it did (`hostLostAfterMs`); one lost whose
 	 * event isn't stored yet has it stored. `attempt` is the create attempt its placement was admitted for: one whose
@@ -7866,6 +7872,57 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				sandbox: written,
 				data: { reason: "Its guest agent answers again" },
 			});
+		}
+	}
+
+	/** `ComputeService.sweepHost`. The rules are `sweep`'s own, which still does all of this for any host left out. */
+	async function sweepHost(hostId: string): Promise<void> {
+		if ((await backend.hostConnected?.(hostId).catch(() => undefined)) === false) return;
+		await flushActivity();
+		const at = now();
+		const environments = new Map<string, Promise<StoredEnvironment | undefined>>();
+		const environmentOf = (id: string) => {
+			const read = environments.get(id) ?? store.environments.get(id);
+			environments.set(id, read);
+			return read;
+		};
+		for (const sandbox of await store.sandboxes.list(
+			{ hostId },
+			{ state: ["starting", "running", "stopping", "error"] },
+		)) {
+			if (pending.has(sandbox.id)) continue;
+			if (sandbox.state === "starting") {
+				if (
+					backend.settleStart !== undefined &&
+					unsettledStart(sandbox) &&
+					sandbox.booting !== undefined &&
+					sandbox.booting.heartbeatAt + UPGRADE_STALE_MS <= at
+				) {
+					keepGoing(settleStuckStart(sandbox).catch(() => undefined));
+				}
+				continue;
+			}
+			if (backend.updateSigning !== undefined && sandbox.type === "microvm" && !deliveringSigning.has(sandbox.id)) {
+				const read = await Promise.all(environmentIdsOf(sandbox).map(environmentOf));
+				const found = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
+				if (hasPendingSigning(sandbox, found)) pushSigning([sandbox]);
+			}
+			if (sandbox.state !== "running") continue;
+			if (
+				backend.updateEgress !== undefined &&
+				sandbox.egressRevision !== undefined &&
+				(sandbox.egressApplied ?? Number.NEGATIVE_INFINITY) < sandbox.egressRevision &&
+				!delivering.has(sandbox.id)
+			) {
+				pushEgress([sandbox]);
+			}
+			const timeUp = (current: StoredSandbox) => current.stopsAt !== undefined && current.stopsAt <= at;
+			const due = (current: StoredSandbox) =>
+				current.stopFor !== undefined || timeUp(current) || idleStopDue(current, at, seenActivity(current.id));
+			if (!due(sandbox) || sandbox.moving !== undefined) continue;
+			const reason = sandbox.stopFor ?? (timeUp(sandbox) ? AUTO_STOP_REASON : IDLE_STOP_REASON);
+			const began = await beginStop(sandbox, false, reason, undefined, due, true).catch(() => undefined);
+			if (began !== undefined) keepGoing(began.work);
 		}
 	}
 
@@ -17455,6 +17512,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		reportExit,
 		reportHostConnection,
+		sweepHost,
 		reportSandboxLost,
 
 		async poolSync(poolId) {
