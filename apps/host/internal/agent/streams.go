@@ -31,8 +31,9 @@ const (
 
 var (
 	// streamStall is how long a stream that takes nothing may hold up the reader once the queues are full. It counts
-	// from when it last took any, so one stalled for longer by then is ended at once.
-	streamStall = time.Second
+	// from when it last took any, so one stalled for longer by then is ended at once. Longer than a machine is paused for
+	// a snapshot, or a busy host may leave a healthy sandbox waiting.
+	streamStall = 5 * time.Second
 	// streamWriteWait is how long a stream's bytes may wait with the sandbox taking none before the stream is ended.
 	streamWriteWait = 2 * time.Minute
 	// streamDrainWait is that once Kantel has closed the stream: what it sent before is still written.
@@ -65,7 +66,7 @@ type stream struct {
 }
 
 // writeCheck is how often a port's write says how much of it was taken, so how late its progress may be seen.
-func writeCheck() time.Duration { return streamStall / 4 }
+func writeCheck() time.Duration { return min(streamStall/4, 250*time.Millisecond) }
 
 func signal(c chan struct{}) {
 	select {

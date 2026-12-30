@@ -156,6 +156,7 @@ func TestASlowStreamGetsEverything(t *testing.T) {
 	got := make(chan []byte, 1)
 	go func() {
 		var all bytes.Buffer
+		all.Grow(len(want) + 256<<10)
 		buf := make([]byte, 256<<10)
 		for n := 0; all.Len() < len(want); n++ {
 			if n%16 == 0 {
