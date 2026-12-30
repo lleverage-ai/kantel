@@ -2229,41 +2229,50 @@ export function NewSandboxDialog({
 	const asked = useRef(false);
 	// The newest read of the shapes: one for a host picked before it lands is dropped.
 	const shapesReads = useRef(0);
+	const startShapes = useCallback(
+		(shapesOf: SandboxShapes) => {
+			// Set on each read, before any slider can move: the controls show only once this lands.
+			const presets = shapesOf.microvm.presets;
+			const cpus = vcpuRangeFor(shapesOf).default;
+			const start = customShapes(shapesOf)
+				? { vcpus: cpus, memoryMb: fitMemory(shapesOf, cpus, shapesOf.microvm.memoryMb.default) }
+				: (presets.find(
+						(preset) =>
+							preset.vcpus === shapesOf.microvm.vcpus.default && preset.memoryMb === shapesOf.microvm.memoryMb.default,
+					) ?? presets[0]);
+			// The size of the one it is to be like, where these hosts can make it.
+			const wanted = like === undefined ? undefined : shapeLike(like);
+			const same = wanted === undefined ? undefined : shapeOffered(shapesOf, wanted.kind, wanted.shape);
+			const sameMicrovm = wanted?.kind === "microvm" ? same : undefined;
+			const microvm = sameMicrovm ?? start;
+			setLikeShape(sameMicrovm);
+			setShapes(shapesOf);
+			if (microvm !== undefined) {
+				setVcpus(microvm.vcpus);
+				setMemoryMb(microvm.memoryMb);
+			}
+			setDiskGb(sameMicrovm?.diskGb ?? fitDisk(shapesOf));
+			setIsolateMb(
+				wanted?.kind === "isolate" && same !== undefined
+					? same.memoryMb
+					: onGrid(shapesOf.isolate.memoryMb, shapesOf.isolate.memoryMb.default),
+			);
+		},
+		[like],
+	);
 	const readShapesNow = useCallback(
 		(hostId: string, poolId: string) => {
-			if (loadShapes === undefined) return;
+			if (loadShapes === undefined) {
+				// The defaults stand, with the size of the one it is to be like.
+				if (like !== undefined) startShapes(DEFAULT_SANDBOX_SHAPES);
+				return;
+			}
 			const read = ++shapesReads.current;
 			setShapesRead("reading");
 			loadShapes(hostId === "" ? undefined : hostId, poolId === "" ? undefined : poolId).then(
 				(shapesOf) => {
 					if (read !== shapesReads.current) return;
-					// Set on each read, before any slider can move: the controls show only once this lands.
-					const presets = shapesOf.microvm.presets;
-					const cpus = vcpuRangeFor(shapesOf).default;
-					const start = customShapes(shapesOf)
-						? { vcpus: cpus, memoryMb: fitMemory(shapesOf, cpus, shapesOf.microvm.memoryMb.default) }
-						: (presets.find(
-								(preset) =>
-									preset.vcpus === shapesOf.microvm.vcpus.default &&
-									preset.memoryMb === shapesOf.microvm.memoryMb.default,
-							) ?? presets[0]);
-					// The size of the one it is to be like, where these hosts can make it.
-					const wanted = like === undefined ? undefined : shapeLike(like);
-					const same = wanted === undefined ? undefined : shapeOffered(shapesOf, wanted.kind, wanted.shape);
-					const sameMicrovm = wanted?.kind === "microvm" ? same : undefined;
-					const microvm = sameMicrovm ?? start;
-					setLikeShape(sameMicrovm);
-					setShapes(shapesOf);
-					if (microvm !== undefined) {
-						setVcpus(microvm.vcpus);
-						setMemoryMb(microvm.memoryMb);
-					}
-					setDiskGb(sameMicrovm?.diskGb ?? fitDisk(shapesOf));
-					setIsolateMb(
-						wanted?.kind === "isolate" && same !== undefined
-							? same.memoryMb
-							: onGrid(shapesOf.isolate.memoryMb, shapesOf.isolate.memoryMb.default),
-					);
+					startShapes(shapesOf);
 					setShapesRead("ready");
 				},
 				() => {
@@ -2271,7 +2280,7 @@ export function NewSandboxDialog({
 				},
 			);
 		},
-		[loadShapes, like],
+		[loadShapes, like, startShapes],
 	);
 	// Pools it can't read leave the sandbox to go in the default pool, and the dialog says so.
 	const readPools = useCallback(() => {
