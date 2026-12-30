@@ -19,7 +19,15 @@
  */
 import type { SqlDriver } from "@kantel/sql";
 import { sqlNumber } from "@kantel/sql";
-import { type CallOptions, HostCallError, type HostHub, type PortSink, type PortStream } from "./hub.ts";
+import {
+	beforeSend,
+	type CallOptions,
+	HostCallError,
+	type HostHub,
+	type OpenOptions,
+	type PortSink,
+	type PortStream,
+} from "./hub.ts";
 import type { HostWelcome } from "./protocol.ts";
 
 export interface ReplicaRecord {
@@ -207,14 +215,14 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 /** How a replica reaches another: the gateway's HTTP and WebSocket client, signing what it sends. */
 export interface PeerTransport {
 	call(peer: ReplicaRecord, hostId: string, method: string, params: unknown, options: CallOptions): Promise<unknown>;
-	/** `timeoutMs`: how long the port may take to open. Neither `sink` failing nor its host may throw out of a socket. */
+	/** Neither `sink` failing nor its host may throw out of a socket. */
 	openPort(
 		peer: ReplicaRecord,
 		hostId: string,
 		sandboxId: string,
 		port: number,
 		sink: PortSink,
-		timeoutMs?: number,
+		opening?: OpenOptions,
 	): Promise<PortStream>;
 	rewelcome(peer: ReplicaRecord, hostId: string, welcome: HostWelcome): Promise<void>;
 	/**
@@ -531,20 +539,20 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 				connectedHosts: () => [...new Set([...local.connectedHosts(), ...remote.keys()])],
 				async call<T>(hostId: string, method: string, params: unknown, callOptions: CallOptions = {}) {
 					if (local.connected(hostId)) return local.call<T>(hostId, method, params, callOptions);
-					const peer = await ownerOf(hostId);
+					const peer = await beforeSend(ownerOf(hostId), callOptions.signal);
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
 					return (await transport.call(peer, hostId, method, params, callOptions)) as T;
 				},
-				async openPort(hostId, sandboxId, port, sink, timeoutMs) {
-					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink, timeoutMs);
-					const peer = await ownerOf(hostId);
+				async openPort(hostId, sandboxId, port, sink, opening) {
+					if (local.connected(hostId)) return local.openPort(hostId, sandboxId, port, sink, opening);
+					const peer = await beforeSend(ownerOf(hostId), opening?.signal);
 					if (peer === undefined) throw NOT_CONNECTED(hostId);
-					return transport.openPort(peer, hostId, sandboxId, port, sink, timeoutMs);
+					return transport.openPort(peer, hostId, sandboxId, port, sink, opening);
 				},
 				// A file stream isn't relayed between replicas: its host must be connected to this one.
-				async openFile(hostId, params, sink, timeoutMs) {
-					if (local.connected(hostId)) return local.openFile(hostId, params, sink, timeoutMs);
-					if ((await ownerOf(hostId)) === undefined) throw NOT_CONNECTED(hostId);
+				async openFile(hostId, params, sink, opening) {
+					if (local.connected(hostId)) return local.openFile(hostId, params, sink, opening);
+					if ((await beforeSend(ownerOf(hostId), opening?.signal)) === undefined) throw NOT_CONNECTED(hostId);
 					throw new HostCallError({
 						code: "unavailable",
 						message: `File streams need host ${hostId} connected to this gateway`,

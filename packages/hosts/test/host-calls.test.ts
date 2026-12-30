@@ -5,8 +5,9 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { createComputeApi, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import { createHostCluster, createMemoryClusterStore, createReplicaKey, type PeerTransport } from "../src/cluster.ts";
 import { createReliableHub, replayOf } from "../src/host-calls.ts";
-import { HostCallError, type HostHub, type PortSink } from "../src/hub.ts";
+import { HostCallError, type HostHub, OPEN_TIMEOUT_MS, type PortSink, type PortStream } from "../src/hub.ts";
 import { encodeStreamFrame, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -528,5 +529,135 @@ describe("what may be asked again", () => {
 			(method) => !fromHosts.includes(method) && replayOf(method) === "once",
 		);
 		expect(once.sort()).toEqual([HostMethods.hostUpdate, HostMethods.portOpen, HostMethods.fileOpen].sort());
+	});
+});
+
+describe("the time limit of a call sent on by another replica", () => {
+	/** A gateway whose hosts are all another replica's, which takes `lookupMs` to find; what is sent on is kept. */
+	async function routed(lookupMs: () => number, answer: (signal?: AbortSignal) => Promise<unknown>) {
+		const sent: { method: string; timeoutMs?: number }[] = [];
+		const store = createMemoryClusterStore();
+		const peer = { id: "rep_b", url: "http://b.test", publicKey: "", startedAt: 0, heartbeatAt: Date.now() };
+		await store.putReplica(peer);
+		await store.claimHost("host_1", peer.id, Date.now());
+		const cluster = createHostCluster({
+			replicaId: "rep_a",
+			url: "http://a.test",
+			key: await createReplicaKey(),
+			store: {
+				...store,
+				async getOwner(hostId) {
+					await new Promise((resolve) => setTimeout(resolve, lookupMs()));
+					return store.getOwner(hostId);
+				},
+			},
+			transport: {
+				async call(...[, , method, , { timeoutMs, signal }]: Parameters<PeerTransport["call"]>) {
+					sent.push({ method, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+					return answer(signal);
+				},
+				async openPort() {
+					sent.push({ method: HostMethods.portOpen });
+					return (await answer()) as PortStream;
+				},
+			} as unknown as PeerTransport,
+		});
+		const elsewhere = { connected: () => false } as unknown as HostHub;
+		const { hub } = createReliableHub(
+			// Said to be connected, as a host another replica holds is once this one has read so.
+			{ ...cluster.route(elsewhere), connected: () => true },
+			{
+				host: async () => ({ revoked: false, lastSeenAt: Date.now() }),
+				now: () => Date.now(),
+				callTimeoutMs: 5_000,
+				closing: new AbortController().signal,
+			},
+		);
+		return { hub, sent };
+	}
+	const gone = () =>
+		new HostCallError({ code: "unavailable", message: "gone", unanswered: true }, { disconnected: true, run: "run_1" });
+
+	it("covers finding that replica: past it nothing is sent", async () => {
+		const { hub, sent } = await routed(
+			() => 300,
+			async () => "answered",
+		);
+		const began = Date.now();
+		await expect(hub.call("host_1", HostMethods.stop, {}, { timeoutMs: 80 })).rejects.toMatchObject({
+			code: "timeout",
+			unanswered: false,
+		});
+		expect(Date.now() - began).toBeLessThan(280);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(sent).toEqual([]);
+	});
+
+	it("covers it when the call is asked again too, which is then still unanswered", async () => {
+		let lookups = 0;
+		const { hub, sent } = await routed(
+			() => (lookups++ === 0 ? 0 : 400),
+			async () => {
+				throw gone();
+			},
+		);
+		await expect(hub.call("host_1", HostMethods.stop, {}, { timeoutMs: 200 })).rejects.toMatchObject({
+			unanswered: true,
+			disconnected: true,
+		});
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		expect(sent).toHaveLength(1);
+	});
+
+	it("covers an answer that never comes, whether or not what sent it ends with it", async () => {
+		for (const heeds of [true, false]) {
+			const { hub } = await routed(
+				() => 0,
+				(signal) =>
+					new Promise((_, reject) => {
+						if (!heeds) return;
+						signal?.addEventListener("abort", () =>
+							reject(new HostCallError({ code: "timeout", message: "The call was aborted", unanswered: true })),
+						);
+					}),
+			);
+			await expect(hub.call("host_1", HostMethods.stop, {}, { timeoutMs: 60 })).rejects.toMatchObject({
+				code: "timeout",
+				message: `${HostMethods.stop} took longer than 60 ms`,
+				unanswered: true,
+			});
+			const caller = new AbortController();
+			setTimeout(() => caller.abort(), 60);
+			await expect(hub.call("host_1", HostMethods.stop, {}, { signal: caller.signal })).rejects.toMatchObject({
+				message: `${HostMethods.stop} was aborted`,
+				unanswered: true,
+			});
+		}
+	});
+
+	it("covers opening a port there, which is closed if it opens yet", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		try {
+			let opens: (stream: PortStream) => void = () => undefined;
+			const { hub, sent } = await routed(
+				() => 0,
+				() =>
+					new Promise((resolve) => {
+						opens = resolve as typeof opens;
+					}),
+			);
+			const sink = { data: vi.fn(), end: vi.fn() };
+			const failed = hub.openPort("host_1", "sbx", 80, sink).catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(OPEN_TIMEOUT_MS + 10);
+			expect(await failed).toMatchObject({ code: "timeout" });
+			expect(sent).toHaveLength(1);
+			const close = vi.fn();
+			opens({ stream: 1, write: () => undefined, close });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(close).toHaveBeenCalled();
+			expect(sink.end).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

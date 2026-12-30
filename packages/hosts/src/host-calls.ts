@@ -20,6 +20,7 @@ import {
 	type HostHub,
 	OPEN_TIMEOUT_MS,
 	type OpenedFile,
+	type OpenOptions,
 	type PortSink,
 	type PortStream,
 	UNKNOWN_OPERATION,
@@ -284,9 +285,46 @@ export function createReliableHub(
 			work.then(settle, stop);
 		});
 
+	/**
+	 * A call's or an opening's time limit and its caller's wait, as one signal: whatever is waited for on its behalf, here
+	 * or in what sends it, ends with that. `of` holds even for what doesn't: it lets go of `work` once the signal aborts,
+	 * the turn after, in which whatever does end with it says whether it had been sent (if nothing does, it may have been).
+	 */
+	const limited = (what: string, limit: number, caller?: AbortSignal) => {
+		const ending = new AbortController();
+		const { signal } = ending;
+		const stop = () => ending.abort();
+		const timer = setTimeout(stop, limit);
+		caller?.addEventListener("abort", stop, { once: true });
+		if (caller?.aborted) stop();
+		const over = (unanswered: boolean) => {
+			const message = `${what} ${caller?.aborted ? "was aborted" : `took longer than ${limit} ms`}`;
+			return new HostCallError({ code: "timeout", message, ...(unanswered ? { unanswered } : {}) });
+		};
+		return {
+			signal,
+			over,
+			of: <A>(work: Promise<A>): Promise<A> =>
+				new Promise((resolve, reject) => {
+					const letGo = () => setTimeout(() => reject(over(true)), 0);
+					signal.addEventListener("abort", letGo, { once: true });
+					if (signal.aborted) letGo();
+					work
+						.then(resolve, (error: unknown) => {
+							// Said alike whoever noticed first, the timer here or one of what sent it.
+							const ended = signal.aborted && error instanceof HostCallError && error.code === "timeout";
+							reject(ended ? over(error.unanswered) : error);
+						})
+						.finally(() => signal.removeEventListener("abort", letGo));
+				}),
+			done() {
+				clearTimeout(timer);
+				caller?.removeEventListener("abort", stop);
+			},
+		};
+	};
+
 	const isGone = (error: unknown): error is HostCallError => error instanceof HostCallError && error.disconnected;
-	const outOfTime = (what: string, ms: number) =>
-		new HostCallError({ code: "timeout", message: `${what} took longer than ${ms} ms` });
 
 	const call = async <T>(
 		hostId: string,
@@ -298,71 +336,79 @@ export function createReliableHub(
 		const replay = replayOf(method);
 		const operationId = replay === "operation" ? `op_${crypto.randomUUID()}` : undefined;
 		const named = (params ?? {}) as Params;
-		const { signal } = callOptions;
 		// One time limit for all of it: the waits, every send, and what is asked of a host about a send it lost.
 		const limit = callOptions.timeoutMs ?? options.callTimeoutMs;
 		const deadline = Date.now() + limit;
+		const ends = limited(method, limit, callOptions.signal);
+		const { signal } = ends;
 		const again = between(hostId, deadline, signal);
 		/** The first send that went unanswered: what the call fails with if nothing better is learnt of it. */
 		let lost: HostCallError | undefined;
 		let run: string | undefined;
 		let waited = false;
-		if (!hub.connected(hostId)) {
-			waited = true;
-			// Not back: the hub says why, not connected or aborted.
-			await reached(hostId, signal, limit);
-		}
-		for (let unanswered = 0; ; ) {
-			if (lost !== undefined) {
-				// A failure here says nothing of the call, which the host may be carrying out.
-				const wanted = onAskAgain === undefined ? true : await within(onAskAgain(), deadline, signal);
-				if (wanted === undefined || (!wanted && run === undefined)) throw lost;
-			}
-			const left = deadline - Date.now();
-			if (left <= 0) throw lost ?? outOfTime(method, limit);
-			try {
-				return await hub.call<T>(hostId, method, params, {
-					...callOptions,
-					...(waited ? { timeoutMs: left } : {}),
-					...(operationId === undefined ? {} : { operationId }),
-					...(run === undefined ? {} : { run }),
-				});
-			} catch (error) {
-				if (!(error instanceof HostCallError)) throw error;
+		try {
+			if (!hub.connected(hostId)) {
 				waited = true;
-				if (lost !== undefined && !error.disconnected) {
-					// The host can't say what came of it, or the wait ended before it was asked: unknown, as it was.
-					if (error.code === UNKNOWN_OPERATION || (signal?.aborted && !error.unanswered)) throw lost;
-					// A replica that took no part in it (one from before operations) refuses before it reaches the host.
-					if (error.code === "unavailable" && run !== undefined && !error.unanswered) throw lost;
-					if (method === HostMethods.snapshotDelete && error.code === "not_found") return {} as T;
-					// A create or fork a host that keeps no operations had made already: what it has is the answer.
-					if (run === undefined && error.code === "conflict") {
-						const id =
-							method === HostMethods.create ? named.sandboxId : method === HostMethods.fork ? named.newId : undefined;
-						if (id !== undefined) {
-							const made = await call<HostSandbox>(
-								hostId,
-								HostMethods.get,
-								{ sandboxId: id },
-								{ timeoutMs: Math.max(0, deadline - Date.now()), ...(signal === undefined ? {} : { signal }) },
-							).catch(() => undefined);
-							if (made?.state === "running") return made as T;
-							throw lost;
+				// Not back: the hub says why, not connected or aborted.
+				await reached(hostId, signal, limit);
+			}
+			for (let unanswered = 0; ; ) {
+				if (lost !== undefined) {
+					// A failure here says nothing of the call, which the host may be carrying out.
+					const wanted = onAskAgain === undefined ? true : await within(onAskAgain(), deadline, signal);
+					if (wanted === undefined || (!wanted && run === undefined)) throw lost;
+				}
+				const left = deadline - Date.now();
+				if (left <= 0 || signal.aborted) throw lost ?? ends.over(false);
+				try {
+					return await ends.of(
+						hub.call<T>(hostId, method, params, {
+							...callOptions,
+							signal,
+							...(waited ? { timeoutMs: left } : {}),
+							...(operationId === undefined ? {} : { operationId }),
+							...(run === undefined ? {} : { run }),
+						}),
+					);
+				} catch (error) {
+					if (!(error instanceof HostCallError)) throw error;
+					waited = true;
+					if (lost !== undefined && !error.disconnected) {
+						// The host can't say what came of it, or the wait ended before it was asked: unknown, as it was.
+						if (error.code === UNKNOWN_OPERATION || (signal.aborted && !error.unanswered)) throw lost;
+						// A replica that took no part in it (one from before operations) refuses before it reaches the host.
+						if (error.code === "unavailable" && run !== undefined && !error.unanswered) throw lost;
+						if (method === HostMethods.snapshotDelete && error.code === "not_found") return {} as T;
+						// A create or fork a host that keeps no operations had made already: what it has is the answer.
+						if (run === undefined && error.code === "conflict") {
+							const id =
+								method === HostMethods.create ? named.sandboxId : method === HostMethods.fork ? named.newId : undefined;
+							if (id !== undefined) {
+								const made = await call<HostSandbox>(
+									hostId,
+									HostMethods.get,
+									{ sandboxId: id },
+									{ timeoutMs: Math.max(0, deadline - Date.now()), signal },
+								).catch(() => undefined);
+								if (made?.state === "running") return made as T;
+								throw lost;
+							}
 						}
 					}
+					if (!error.disconnected) throw error;
+					if (error.unanswered) {
+						unanswered += 1;
+						lost ??= error;
+						run ??= error.run;
+						const may =
+							replay === "again" || run !== undefined || (operationId !== undefined && repeatable(method, named));
+						if (!may || unanswered >= MAX_UNANSWERED || signal.aborted) throw lost;
+					}
+					if (!(await again(error.unanswered))) throw lost ?? error;
 				}
-				if (!error.disconnected) throw error;
-				if (error.unanswered) {
-					unanswered += 1;
-					lost ??= error;
-					run ??= error.run;
-					const may =
-						replay === "again" || run !== undefined || (operationId !== undefined && repeatable(method, named));
-					if (!may || unanswered >= MAX_UNANSWERED || signal?.aborted) throw lost;
-				}
-				if (!(await again(error.unanswered))) throw lost ?? error;
 			}
+		} finally {
+			ends.done();
 		}
 	};
 
@@ -374,58 +420,67 @@ export function createReliableHub(
 	const open = async <S>(
 		hostId: string,
 		sink: PortSink,
-		attempt: (sink: PortSink, timeoutMs: number) => Promise<S>,
+		attempt: (sink: PortSink, opening: OpenOptions) => Promise<S>,
 		close: (opened: S) => void,
 	): Promise<S> => {
 		const deadline = Date.now() + OPEN_TIMEOUT_MS;
-		const again = between(hostId, deadline);
-		await reached(hostId, undefined, OPEN_TIMEOUT_MS);
-		for (let unanswered = 0; ; ) {
-			const left = deadline - Date.now();
-			if (left <= 0) throw outOfTime("Opening the stream", OPEN_TIMEOUT_MS);
-			let early: ((sink: PortSink) => void)[] | undefined = [];
-			let bytes = 0;
-			let refuse: (error: HostCallError) => void = () => undefined;
-			let refused = false;
-			const tooMuch = new Promise<never>((_, reject) => {
-				refuse = reject;
-			});
-			const pass = (size: number, deliver: (sink: PortSink) => void) => {
-				// Dropped: a sink never throws at whoever delivers to it, which may be a socket's callback.
-				if (refused) return;
-				if (early === undefined) return deliver(sink);
-				bytes += size + EARLY_FRAME_OVERHEAD;
-				if (size > FILE_STREAM_FRAME_MAX_BYTES || bytes > MAX_EARLY_BYTES) {
-					early = [];
-					refused = true;
-					refuse(
-						new HostCallError({ code: "unavailable", message: "The host sent too much before the stream opened" }),
-					);
-					return;
+		const ends = limited("Opening the stream", OPEN_TIMEOUT_MS);
+		const { signal } = ends;
+		const again = between(hostId, deadline, signal);
+		try {
+			await reached(hostId, signal, OPEN_TIMEOUT_MS);
+			for (let unanswered = 0; ; ) {
+				const left = deadline - Date.now();
+				if (left <= 0 || signal.aborted) throw ends.over(false);
+				let early: ((sink: PortSink) => void)[] | undefined = [];
+				let bytes = 0;
+				let refuse: (error: HostCallError) => void = () => undefined;
+				let refused = false;
+				const tooMuch = new Promise<never>((_, reject) => {
+					refuse = reject;
+				});
+				const pass = (size: number, deliver: (sink: PortSink) => void) => {
+					// Dropped: a sink never throws at whoever delivers to it, which may be a socket's callback.
+					if (refused) return;
+					if (early === undefined) return deliver(sink);
+					bytes += size + EARLY_FRAME_OVERHEAD;
+					if (size > FILE_STREAM_FRAME_MAX_BYTES || bytes > MAX_EARLY_BYTES) {
+						early = [];
+						refused = true;
+						refuse(
+							new HostCallError({ code: "unavailable", message: "The host sent too much before the stream opened" }),
+						);
+						return;
+					}
+					early.push(deliver);
+				};
+				const opening = attempt(
+					{
+						...sink,
+						data: (data) => pass(data.byteLength, (to) => to.data(data)),
+						end: (reason) => pass(0, (to) => to.end(reason)),
+					},
+					{ timeoutMs: left, signal },
+				);
+				try {
+					const opened = await Promise.race([ends.of(opening), tooMuch]);
+					const waiting = early;
+					early = undefined;
+					for (const deliver of waiting) deliver(sink);
+					return opened;
+				} catch (error) {
+					// Given up on while it was still opening: closed if it opens yet, and nothing more of it is passed on.
+					if (refused || signal.aborted) {
+						refused = true;
+						void opening.then(close, () => undefined);
+					}
+					if (!isGone(error)) throw error;
+					if (error.unanswered) unanswered += 1;
+					if (unanswered >= MAX_UNANSWERED || !(await again(error.unanswered))) throw error;
 				}
-				early.push(deliver);
-			};
-			const opening = attempt(
-				{
-					...sink,
-					data: (data) => pass(data.byteLength, (to) => to.data(data)),
-					end: (reason) => pass(0, (to) => to.end(reason)),
-				},
-				left,
-			);
-			try {
-				const opened = await Promise.race([opening, tooMuch]);
-				const waiting = early;
-				early = undefined;
-				for (const deliver of waiting) deliver(sink);
-				return opened;
-			} catch (error) {
-				// Refused while it was still opening: closed if it opens yet.
-				if (refused) void opening.then(close, () => undefined);
-				if (!isGone(error)) throw error;
-				if (error.unanswered) unanswered += 1;
-				if (unanswered >= MAX_UNANSWERED || !(await again(error.unanswered))) throw error;
 			}
+		} finally {
+			ends.done();
 		}
 	};
 
@@ -439,14 +494,14 @@ export function createReliableHub(
 				open(
 					hostId,
 					sink,
-					(each, timeoutMs) => hub.openPort(hostId, sandboxId, port, each, timeoutMs),
+					(each, opening) => hub.openPort(hostId, sandboxId, port, each, opening),
 					(opened) => opened.close(),
 				),
 			openFile: (hostId, params, sink): Promise<OpenedFile> =>
 				open(
 					hostId,
 					sink,
-					(each, timeoutMs) => hub.openFile(hostId, params, each, timeoutMs),
+					(each, opening) => hub.openFile(hostId, params, each, opening),
 					(opened) => opened.stream.close(),
 				),
 		},
