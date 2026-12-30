@@ -36,7 +36,13 @@
  * port under the same site included. An API key or a Kantel session sent as a bearer passes unchanged.
  */
 import { createAuditQueryHandler } from "@kantel/audit/http";
-import { gatewayHostRouteTemplate, gatewayRouteTemplate, type RequestTiming, timeRequest } from "@kantel/compute";
+import {
+	gatewayHostRouteTemplate,
+	gatewayRouteTemplate,
+	type RequestTiming,
+	timeOptionalRequest,
+	timeRequest,
+} from "@kantel/compute";
 import { OTP_START_PATH, OTP_VERIFY_PATH, SESSION_END_PATH, type SignInMethod } from "@kantel/contracts";
 import { crossSiteRefusal } from "@kantel/identity/csrf";
 import { createIdentityHandler, isIdentityPath } from "@kantel/identity/http";
@@ -114,12 +120,15 @@ export function createGateway(stack: Stack, options: GatewayOptions = {}): Gatew
 			const url = new URL(incoming.url);
 			const path = url.pathname;
 			// A host has no sign-in: its join token or credential is its own (the stack object takes its WebSocket).
-			if (stack.compute.hosts !== undefined) {
-				const hostRoute = gatewayHostRouteTemplate(path);
-				if (hostRoute !== undefined) {
-					const hosts = stack.compute.hosts;
-					return timed(incoming.method, hostRoute, async () => (await hosts.fetch(incoming)) ?? notFound());
-				}
+			if (stack.compute.hosts !== undefined && path.startsWith("/v1/hosts/")) {
+				const hosts = stack.compute.hosts;
+				const forHosts = await timeOptionalRequest(
+					incoming.method,
+					gatewayHostRouteTemplate(path) ?? "/v1/hosts/*",
+					() => hosts.fetch(incoming),
+					onRequest,
+				);
+				if (forHosts !== undefined) return forHosts;
 			}
 			const onPublic = publicHost !== undefined && url.host === publicHost;
 			if (SIGN_IN_PATHS.has(path)) {

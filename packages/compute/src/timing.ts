@@ -142,12 +142,65 @@ export async function timeRequest(
 }
 
 /**
- * Static route-template mapping for host-agent HTTP paths (`/v1/hosts/register`, `/v1/hosts/releases/check`, images,
- * bundles and desktop frames), or `undefined` for any other path. Never echoes raw path segments or tokens.
+ * Like `timeRequest`, for a handler that may decline a request by returning `undefined`. Only emits a timing event when
+ * the handler actually returns a `Response` or throws.
+ */
+export async function timeOptionalRequest(
+	method: string,
+	route: string,
+	run: () => Promise<Response | undefined>,
+	onRequest: (timing: RequestTiming) => void,
+): Promise<Response | undefined> {
+	const metrics: MutableMetrics = { hostMs: 0, statements: 0, rowsRead: 0 };
+	const started = performance.now();
+	let status: number | undefined;
+	let threw = false;
+	try {
+		const response = await activeRequest.run(metrics, run);
+		status = response?.status;
+		return response;
+	} catch (error) {
+		threw = true;
+		throw error;
+	} finally {
+		if (status !== undefined || threw) {
+			const timing: RequestTiming = {
+				method,
+				route,
+				status: status ?? 500,
+				handlerMs: roundTenths(performance.now() - started),
+				hostMs: roundTenths(metrics.hostMs),
+				statements: metrics.statements,
+				rowsRead: metrics.rowsRead,
+			};
+			try {
+				onRequest(timing);
+			} catch {
+				// Observability must never fail a request.
+			}
+		}
+	}
+}
+
+const CLUSTER_HOST_ROUTES: ReadonlyMap<string, string> = new Map([
+	["/v1/hosts/cluster/call", "/v1/hosts/cluster/call"],
+	["/v1/hosts/cluster/rewelcome", "/v1/hosts/cluster/rewelcome"],
+	["/v1/hosts/cluster/remesh", "/v1/hosts/cluster/remesh"],
+	["/v1/hosts/cluster/disconnect", "/v1/hosts/cluster/disconnect"],
+	["/v1/hosts/cluster/usage", "/v1/hosts/cluster/usage"],
+]);
+
+/**
+ * Static route-template mapping for host-agent and replica-cluster HTTP paths (`/v1/hosts/register`,
+ * `/v1/hosts/releases/check`, `/v1/hosts/cluster/*`, images, bundles and desktop frames), or `undefined` for any other
+ * path. Never echoes raw path segments or tokens.
  */
 export function gatewayHostRouteTemplate(pathname: string): string | undefined {
 	if (pathname === "/v1/hosts/register") return "/v1/hosts/register";
 	if (pathname === "/v1/hosts/releases/check") return "/v1/hosts/releases/check";
+	const cluster = CLUSTER_HOST_ROUTES.get(pathname);
+	if (cluster !== undefined) return cluster;
+	if (pathname.startsWith("/v1/hosts/cluster/")) return "/v1/hosts/cluster/*";
 	if (pathname.startsWith("/v1/hosts/images/")) return "/v1/hosts/images/{file}";
 	if (pathname.startsWith("/v1/hosts/bundles/")) return "/v1/hosts/bundles/{digest}";
 	if (pathname.startsWith("/v1/hosts/desktop/")) return "/v1/hosts/desktop/{ticket}";

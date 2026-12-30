@@ -33,6 +33,7 @@ import {
 	gatewayHostRouteTemplate,
 	gatewayRouteTemplate,
 	type RequestTiming,
+	timeOptionalRequest,
 	timeRequest,
 } from "@kantel/compute";
 import {
@@ -288,12 +289,15 @@ export function createGateway(options: GatewayOptions): Gateway {
 				if (path === "/v1/deployment") {
 					return await timed(request.method, "/v1/deployment", () => deployment(request));
 				}
-				if (options.computeHosts !== undefined) {
-					const hostRoute = gatewayHostRouteTemplate(path);
-					if (hostRoute !== undefined) {
-						const computeHosts = options.computeHosts;
-						return await timed(request.method, hostRoute, async () => (await computeHosts(request)) ?? notFound());
-					}
+				if (options.computeHosts !== undefined && path.startsWith("/v1/hosts/")) {
+					const computeHosts = options.computeHosts;
+					const answer = await timeOptionalRequest(
+						request.method,
+						gatewayHostRouteTemplate(path) ?? "/v1/hosts/*",
+						() => computeHosts(request),
+						onRequest,
+					);
+					if (answer !== undefined) return answer;
 				}
 				if (options.compute !== undefined && path.startsWith("/v1/")) {
 					const answer = await options.compute.fetch(request);

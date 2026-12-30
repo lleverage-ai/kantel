@@ -16,6 +16,7 @@ import {
 	type RequestTiming,
 	recordHostWait,
 	recordStoreQuery,
+	timeOptionalRequest,
 	timeRequest,
 } from "../src/timing.ts";
 
@@ -241,13 +242,42 @@ describe("per-request handler timing", () => {
 		});
 	});
 
-	it("maps non-compute gateway routes to static templates without leaking path segments", () => {
+	it("maps non-compute gateway routes to static templates without leaking path segments", async () => {
 		expect(gatewayHostRouteTemplate("/v1/hosts/register")).toBe("/v1/hosts/register");
 		expect(gatewayHostRouteTemplate("/v1/hosts/releases/check")).toBe("/v1/hosts/releases/check");
+		expect(gatewayHostRouteTemplate("/v1/hosts/cluster/call")).toBe("/v1/hosts/cluster/call");
+		expect(gatewayHostRouteTemplate("/v1/hosts/cluster/rewelcome")).toBe("/v1/hosts/cluster/rewelcome");
+		expect(gatewayHostRouteTemplate("/v1/hosts/cluster/remesh")).toBe("/v1/hosts/cluster/remesh");
+		expect(gatewayHostRouteTemplate("/v1/hosts/cluster/disconnect")).toBe("/v1/hosts/cluster/disconnect");
+		expect(gatewayHostRouteTemplate("/v1/hosts/cluster/usage")).toBe("/v1/hosts/cluster/usage");
+		expect(gatewayHostRouteTemplate("/v1/hosts/cluster/secret_op")).toBe("/v1/hosts/cluster/*");
 		expect(gatewayHostRouteTemplate("/v1/hosts/images/rootfs-secret.img")).toBe("/v1/hosts/images/{file}");
 		expect(gatewayHostRouteTemplate("/v1/hosts/bundles/sha256_deadbeef")).toBe("/v1/hosts/bundles/{digest}");
 		expect(gatewayHostRouteTemplate("/v1/hosts/desktop/tkt_secret_123/index.html")).toBe("/v1/hosts/desktop/{ticket}");
 		expect(gatewayHostRouteTemplate("/v1/hosts/host_abc")).toBeUndefined();
+
+		const optionalTimings: RequestTiming[] = [];
+		expect(
+			await timeOptionalRequest(
+				"GET",
+				"/v1/hosts/*",
+				async () => undefined,
+				(timing) => optionalTimings.push(timing),
+			),
+		).toBeUndefined();
+		expect(optionalTimings).toHaveLength(0);
+		expect(
+			(
+				await timeOptionalRequest(
+					"POST",
+					"/v1/hosts/cluster/call",
+					async () => new Response(null, { status: 204 }),
+					(timing) => optionalTimings.push(timing),
+				)
+			)?.status,
+		).toBe(204);
+		expect(optionalTimings).toHaveLength(1);
+		expect(optionalTimings[0]).toMatchObject({ method: "POST", route: "/v1/hosts/cluster/call", status: 204 });
 
 		expect(gatewayRouteTemplate("/v1/me")).toBe("/v1/me");
 		expect(gatewayRouteTemplate("/v1/projects/prj_secret_9/settings")).toBe("/v1/projects/{projectId}/settings");
