@@ -5251,6 +5251,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				let stream: PortStream;
 				try {
 					stream = await hub.openPort(placement.hostId, sandboxId, port, {
+						...(sink.acks === true ? { acks: true } : {}),
 						data(bytes) {
 							used();
 							sink.data(bytes);
@@ -5268,6 +5269,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 						stream.write(bytes);
 					},
 					close: () => stream.close(),
+					ack: (taken) => stream.ack?.(taken),
 				};
 			},
 			async openFile(sandboxId, params, sink) {

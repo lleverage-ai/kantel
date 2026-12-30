@@ -118,7 +118,7 @@ func connectSession(t *testing.T, h *Host) (*session, *controlPlane) {
 	t.Cleanup(func() { ws.CloseNow() })
 	ws.SetReadLimit(64 << 20)
 	kantel.SetReadLimit(64 << 20)
-	s := &session{host: h, ws: ws, streams: map[uint32]net.Conn{}, cancel: cancel}
+	s := &session{host: h, ws: ws, streams: map[uint32]*stream{}, cancel: cancel}
 	go func() {
 		for {
 			kind, raw, err := ws.Read(ctx)
@@ -325,7 +325,7 @@ func TestAFileStreamIsRefused(t *testing.T) {
 	ctx := context.Background()
 	refused := func(h *Host, p proto.FileOpenParams, code string) {
 		t.Helper()
-		s := &session{host: h, streams: map[uint32]net.Conn{}}
+		s := &session{host: h, streams: map[uint32]*stream{}}
 		raw, _ := json.Marshal(p)
 		_, start, err := s.openFile(ctx, raw)
 		var pe *proto.Error

@@ -94,15 +94,15 @@ const same = (a: Edges, b: Edges) =>
 
 /**
  * The header row of a table in a scroller that scrolls down, stuck to its top on the content's ground: over a row's own
- * layers (a row link's content is lifted to z-1 over its overlay). Its hairline is a shadow: a collapsed border stays
- * with the rows when the cell sticks. The scroller's scroll padding is the header's height, so a control focused by Tab
+ * layers (a row link's content is lifted to z-1 over its overlay). Its hairline is a shadow in place of its border: a
+ * collapsed border stays with the rows when the cell sticks. The scroller's scroll padding is the header's height, so a control focused by Tab
  * is brought out from under it.
  */
 const stickyHead = {
 	raised:
-		"scroll-pt-control-md [&>table>thead_th]:sticky [&>table>thead_th]:top-0 [&>table>thead_th]:z-2 [&>table>thead_th]:bg-raised [&>table>thead_th]:shadow-[inset_0_-1px_0_var(--kt-border)]",
+		"scroll-pt-control-md [&>table>thead_th]:border-b-0 [&>table>thead_th]:sticky [&>table>thead_th]:top-0 [&>table>thead_th]:z-2 [&>table>thead_th]:bg-raised [&>table>thead_th]:shadow-[inset_0_-1px_0_var(--kt-border)]",
 	canvas:
-		"scroll-pt-control-md [&>table>thead_th]:sticky [&>table>thead_th]:top-0 [&>table>thead_th]:z-2 [&>table>thead_th]:bg-canvas [&>table>thead_th]:shadow-[inset_0_-1px_0_var(--kt-border)]",
+		"scroll-pt-control-md [&>table>thead_th]:border-b-0 [&>table>thead_th]:sticky [&>table>thead_th]:top-0 [&>table>thead_th]:z-2 [&>table>thead_th]:bg-canvas [&>table>thead_th]:shadow-[inset_0_-1px_0_var(--kt-border)]",
 } as const;
 
 /** The pinned bar over the rows at the window's bottom, on their ground, with a hairline over it. */

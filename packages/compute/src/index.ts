@@ -25,6 +25,7 @@ export {
 	parseOutboundAllow,
 	refusedDestinations,
 } from "./outbound.ts";
+export * from "./person.ts";
 export * from "./routed-backend.ts";
 export * from "./secrets.ts";
 export * from "./service.ts";

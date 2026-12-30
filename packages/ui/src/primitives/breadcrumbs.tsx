@@ -43,6 +43,9 @@ const crumbText = "kt-breadcrumbs-text block min-w-0 truncate py-(--kt-trim-room
 const crumbLink =
 	"kt-breadcrumbs-link kt-focusable m-0 flex max-w-full min-w-0 cursor-pointer items-baseline rounded-xs border-0 bg-transparent p-0 text-inherit no-underline [font:inherit] transition-colors duration-(--kt-duration-fast) hover:text-fg";
 
+/** The "…" button: a mark a few pixels wide, so it gets a touch target's room without making the trail taller. */
+const crumbMoreLink = `${crumbLink} -mx-1 -my-1 min-h-control-xs min-w-control-xs justify-center items-center!`;
+
 /**
  * The hidden levels' menu: under the "…" button where anchor positioning is supported (`supports-`), else under the
  * top bar.
@@ -116,7 +119,7 @@ function MoreItem({ crumbs }: { crumbs: readonly Crumb[] }) {
 			<li className={crumbMore}>
 				<button
 					type="button"
-					className={crumbLink}
+					className={crumbMoreLink}
 					popoverTarget={menu}
 					aria-label={`Show the ${words}`}
 					title={words}

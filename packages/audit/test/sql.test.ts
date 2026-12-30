@@ -1,4 +1,3 @@
-import { PGlite } from "@electric-sql/pglite";
 import { createMemoryAuditOutbox } from "@kantel/audit/memory";
 import { startAuditRelay } from "@kantel/audit/relay";
 import { auditOutboxStatements, createSqlAuditOutbox, createSqlAuditStore, migrateAudit } from "@kantel/audit/sql";
@@ -11,7 +10,7 @@ import {
 } from "@kantel/contracts";
 import { sql } from "@kantel/sql";
 import { postgresClientDriver } from "@kantel/sql/postgres";
-import { nodeSqliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, openPglite, pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const SYSTEM = systemContext("audit.test");
@@ -180,8 +179,10 @@ for (const kind of testDatabaseKinds()) {
 }
 
 describe("the outbox in a producer's own transaction", () => {
-	it("commits a producer's row and its audit events together on Postgres, or neither", async () => {
-		const database = await PGlite.create();
+	it("commits a producer's row and its audit events together on Postgres, or neither", {
+		timeout: pgliteDatabase.testTimeoutMs,
+	}, async () => {
+		const { database, close } = await openPglite();
 		try {
 			const driver = postgresClientDriver(database);
 			await migrateAudit(driver);
@@ -207,7 +208,7 @@ describe("the outbox in a producer's own transaction", () => {
 			const outbox = createSqlAuditOutbox({ driver });
 			expect(await outbox.pending(SYSTEM)).toBe(1);
 		} finally {
-			await database.close();
+			await close();
 		}
 	});
 

@@ -31,6 +31,7 @@ import {
 const RELEASES = { updateUrl: DEFAULT_HOST_UPDATE_URL, releasesUrl: DEFAULT_HOST_RELEASES_URL };
 
 import { createGateway } from "../../src/gateway/gateway.ts";
+import { eventually } from "./eventually.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -92,7 +93,7 @@ async function serve(on: boolean, superAdminKey?: string, mailer?: MemoryInviteM
 		});
 		return token;
 	};
-	return { gateway, seeded, compute, client, person };
+	return { components, gateway, seeded, compute, client, person };
 }
 
 async function failure(call: Promise<unknown>): Promise<KantelApiError> {
@@ -106,6 +107,17 @@ async function failure(call: Promise<unknown>): Promise<KantelApiError> {
 }
 
 describe("the compute plane on the gateway", () => {
+	it("answers 503 while sessions can't be read, and takes the same session again once they can", async () => {
+		const { components, client, person } = await serve(true);
+		const ann = client(await person("ann", "admin"));
+		expect((await ann.getCaller()).superAdmin).toBe(true);
+		const find = vi.spyOn(components.otp.sessions, "find").mockRejectedValue(new Error("the database is away"));
+		expect(await failure(ann.getCaller())).toMatchObject({ status: 503, code: "unavailable" });
+		find.mockRestore();
+		expect((await ann.getCaller()).superAdmin).toBe(true);
+		expect((await failure(client("kts_never").getCaller())).status).toBe(401);
+	});
+
 	it("answers none of its routes on a gateway made without it", async () => {
 		const { gateway, seeded } = await serve(false);
 		const response = await gateway.fetch(
@@ -334,7 +346,7 @@ describe("the compute plane on the gateway", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		try {
 			const refusing = await started({});
-			await vi.waitFor(() =>
+			await eventually(() =>
 				expect(warn.mock.calls.flat().join()).toMatch(new RegExp(`${webhook.id}.*127\\.0\\.0\\.1`)),
 			);
 			await expect(refusing.createWebhook({ name: "two", url, events: ["sandbox.created"] })).rejects.toMatchObject({

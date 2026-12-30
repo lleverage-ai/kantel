@@ -32,7 +32,7 @@ const statuses: Status[] = ["working", "waiting", "approval", "done", "error", "
 export const Overview: Story = () => (
 	<Sheet
 		title="Kantel UI"
-		intro="Kantel, after the Lleverage brand: midnight and paper, orange as the one accent, Public Sans with Abhaya Libre for display and Roboto Mono for code, compact 12 to 14px type. Every value below is a token in tokens.css; components use nothing else."
+		intro="Kantel, after the Lleverage design system: white or Midnight, square corners, lines and no shadows, orange as the one accent, Public Sans with Fragment Mono for code and labels, compact 12 to 14px type. Every value below is a token in tokens.css; components use nothing else."
 	>
 		<Section title="Surfaces">
 			<Row>

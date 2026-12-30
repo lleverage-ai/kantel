@@ -136,7 +136,7 @@ export function SandboxEnvironments({
 							In order: where two set the same variable, file or repository, the later one wins. Grants add up.
 						</p>
 					) : null}
-					<ol className="m-0 flex min-w-0 flex-col rounded-panel border border-border bg-raised p-0 text-sm">
+					<ol className="kt-card-marks m-0 flex min-w-0 flex-col rounded-panel border border-border bg-raised p-0 text-sm">
 						{listed.map((env, at) => (
 							<EnvironmentRow
 								key={env.id}

@@ -102,13 +102,15 @@ type Sourced =
 	| { readonly source: ComputeSource; readonly sample: boolean }
 	/** The gateway serves compute, but not to this person (403): say so, never the sample data in its place. */
 	| { readonly refused: string }
+	/** Kantel can't answer now (a 5xx): say so, with a way to try again, their session kept. */
+	| { readonly unavailable: string }
 	/** Loading the source code chunk itself failed (e.g. stale build or offline): show a recoverable error. */
 	| { readonly failed: string };
 
 /**
  * The compute API when this gateway serves it and the tab wants it, else the sample data. A refusal is not "not
- * served": someone signed in who may not use compute here sees why, rather than a demo that looks like theirs.
- * A failed code chunk import is also never treated as an absent compute API.
+ * served": someone signed in who may not use compute here sees why, rather than a demo that looks like theirs. Nor is
+ * an outage, or a failed code chunk import.
  */
 async function sourceFor(
 	hosting: HostingMode,
@@ -133,6 +135,7 @@ async function sourceFor(
 			return { source: namedFor(await mod.apiCompute({ ...api, hosting }), signedInAs), sample: false };
 		} catch (error) {
 			if (error instanceof mod.KantelApiError && error.status === 403) return { refused: error.message };
+			if (mod.isUnavailable(error)) return { unavailable: error.message };
 			console.info("kantel: the compute API isn't served here, so the console shows sample data:", error);
 		}
 	}
@@ -221,7 +224,7 @@ export function ComputeApp({
 	}, [attempt]);
 	// The app's ground while the console asks the gateway, which takes one call: no spinner, and not the session shell.
 	if (sourced === undefined) return <div className="kt-app h-dvh" aria-busy="true" />;
-	if ("failed" in sourced) {
+	if ("failed" in sourced || "unavailable" in sourced) {
 		return (
 			<div className="kt-app flex h-dvh items-center justify-center p-6">
 				<div className="flex w-full max-w-md flex-col gap-3">
@@ -239,7 +242,8 @@ export function ComputeApp({
 							</Button>
 						}
 					>
-						Kantel can't open the console right now. {sourced.failed}
+						Kantel can't open the console right now.{" "}
+						{"failed" in sourced ? sourced.failed : `${sourced.unavailable}. You're still signed in.`}
 					</Notice>
 				</div>
 			</div>

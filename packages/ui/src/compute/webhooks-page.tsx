@@ -418,7 +418,7 @@ function Deliveries({ webhook, source, now }: { webhook: Webhook; source: Webhoo
 	}
 	return (
 		<div className="flex min-w-0 flex-col gap-2 py-1">
-			<span className="text-sm font-medium text-muted">Recent deliveries</span>
+			<span className="label-caps text-muted">Recent deliveries</span>
 			<TableFrame>
 				<table className={table}>
 					<thead>
