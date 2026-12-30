@@ -53,6 +53,7 @@ import {
 	type UpgradedPlacement,
 } from "@kantel/compute";
 import { type ErrorCode, isKantelError, KantelError, placementError } from "@kantel/contracts";
+import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
 import { BROWSER_STREAM_PORT, DESKTOP_PORT, desktopPath } from "./desktop.ts";
 import {
 	cpuFingerprint,
@@ -105,7 +106,7 @@ import {
 	type SandboxTier,
 	SNAPSHOT_VERSIONS,
 } from "./protocol.ts";
-import { type CreateSandboxInput, DISK_COPY_TIMEOUT_MS, type HostsService, type SandboxPlacement } from "./service.ts";
+import type { CreateSandboxInput, HostsService, SandboxPlacement } from "./service.ts";
 import { parseSnapshotRef, savedSnapshotId, snapshotRef } from "./snapshot-refs.ts";
 import { type DesktopMode, HOSTS_TUNNEL_PATH, MAX_TUNNEL_MINUTES, type TunnelTickets } from "./tunnel.ts";
 

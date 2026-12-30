@@ -13,6 +13,12 @@ import {
 	writeTar,
 } from "@kantel/compute";
 import { type Clock, isKantelError, KantelError, placementError, systemClock } from "@kantel/contracts";
+import {
+	createCheckedCalls,
+	DISK_COPY_TIMEOUT_MS,
+	TEMPLATE_BUILD_TIMEOUT_MS,
+	TEMPLATE_IMAGE_BUILD_TIMEOUT_MS,
+} from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink, HostHoldingsReport, PoolPlacement } from "./compute-link.ts";
 import {
@@ -31,7 +37,6 @@ import {
 	createHostHub,
 	DEFAULT_CALL_TIMEOUT_MS,
 	type FileOpenParams,
-	HostCallError,
 	type HostLinkClose,
 	type OpenedFile,
 	type PortSink,
@@ -41,6 +46,7 @@ import { hashSecret, secret, shortId } from "./ids.ts";
 import { meshAddressFor, meshPeerChanged, meshPeersAmong, meshPrefix, runsMesh } from "./mesh.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
 import { type MoveMemoryWay, moveLinkRate, moveMemoryWay, movePauseMs } from "./move-memory.ts";
+import { asReported, createPlacementRecords, LIVE } from "./placement-records.ts";
 import {
 	GUEST_FEATURES,
 	HOST_CLOSE_REVOKED,
@@ -97,7 +103,6 @@ import {
 	type Candidate,
 	type HeldMemory,
 	type Placement as HostPlacement,
-	hostSizeNamed,
 	isRefusal,
 	makesCustomShapes,
 	place,
@@ -521,19 +526,6 @@ export interface HostTemplateRuntime {
 }
 
 /**
- * How long a template build may take: its base image pulled, a boot, and its setup (which the host bounds at 30
- * minutes). A create from a template is given as long: booting fresh, it pulls the image and runs the setup too.
- */
-export const TEMPLATE_BUILD_TIMEOUT_MS = 50 * 60_000;
-/** How long a custom image's template build may take: its build microVM (which the host bounds at 45 minutes) too. */
-export const TEMPLATE_IMAGE_BUILD_TIMEOUT_MS = 100 * 60_000;
-/**
- * How long a fork, or a create from a sandbox's snapshot, may take: the host writes the machine's memory and copies its
- * disk, gigabytes each, which on a busy disk took 150-300 s for a 4 vCPU / 16 GB microVM with 16 GB on its disk. Past
- * the default call timeout the sandbox was put in `error` while its host went on and started it.
- */
-export const DISK_COPY_TIMEOUT_MS = 30 * 60_000;
-/**
  * How long a move's call whose host's connection went as it waited waits for the host to connect again, to be sent
  * again (`HostsServiceOptions.moveReconnectWaitMs`). A host's connection to the control plane drops now and then (a
  * gateway's link reset, an update), and the copy it was making carries on past it.
@@ -927,8 +919,6 @@ const DEFAULT_JOIN_COMMAND =
 const LABEL_KEY = /^[a-z0-9][a-z0-9._/-]{0,62}$/i;
 /** How many times a create places itself when creates at once take the vCPUs its pool lets the host chosen book. */
 const VCPU_PLACE_ATTEMPTS = 3;
-/** States that hold the sandbox's vCPUs and memory on its host; a stopped one holds only its disk. */
-const LIVE = new Set(["starting", "running", "stopping"]);
 /** How long a host has to fetch and check a new kantel-host before an update is given up on: 5 minutes. */
 const UPDATE_TIMEOUT_MS = 5 * 60 * 1000;
 /** How often a connected host is told again which images Kantel wants it on (image patching): 15 minutes. */
@@ -1060,14 +1050,6 @@ function labelsOf(value: unknown): { [key: string]: string } {
 }
 
 const SANDBOX_ID = /^[a-z0-9][a-z0-9_-]{2,62}$/;
-/** The calls that boot a sandbox on its host: its create, fork, start and resume. */
-const BOOTS: ReadonlySet<string> = new Set([
-	HostMethods.create,
-	HostMethods.fork,
-	HostMethods.start,
-	HostMethods.resume,
-]);
-
 /** A shape as asked: whole vCPUs (0 for an isolate) and memory in MiB, at least 128, and a microVM's whole GiB of disk. */
 function shapeIn(shape: Shape, tier: SandboxTier): Shape {
 	const { vcpus, memoryMiB, diskGiB } = shape;
@@ -2224,147 +2206,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		};
 	};
 
-	const hostOf = async (hostId: string): Promise<HostRecord> => {
-		const host = await store.getHost(hostId);
-		if (host === undefined) throw new KantelError("not_found", "No such host");
-		return host;
-	};
-
-	const placementOf = async (sandboxId: string): Promise<PlacementRecord> => {
-		const placement = await store.getPlacement(sandboxId);
-		if (placement === undefined) throw new KantelError("not_found", "No such sandbox");
-		return placement;
-	};
-
-	/**
-	 * The deployment's attribution key signs headers any account's upstream trusts, so only the operator's own (shared)
-	 * hosts get it. An account's own host is that account's machine: it gets the account's
-	 * rules and upstream headers, unsigned. Every egress a host receives (create, fork, start, resume, a live update)
-	 * passes here.
-	 */
-	const trusted = async (hostId: string, params: object, known?: HostRecord): Promise<object> => {
-		const egress = (params as { egress?: HostEgress | null }).egress;
-		if (egress === undefined || egress === null || egress.attributionKey === undefined) return params;
-		const host = known ?? (await store.getHost(hostId));
-		if (host !== undefined && host.accountId === undefined) return params;
-		const { attributionKey: _, ...unsigned } = egress;
-		return { ...params, egress: unsigned };
-	};
-
-	/**
-	 * Refuses an egress with grants or protected variables for a host that doesn't report enforcing them: a host that
-	 * predates them would drop the fields and answer as if it had applied them.
-	 */
-	const requireEnforced = async (hostId: string, params: object, known?: HostRecord, boot = false): Promise<void> => {
-		if (!needsEgressPolicy((params as { egress?: HostEgress | null }).egress)) return;
-		const host = known ?? (await store.getHost(hostId));
-		if (host !== undefined && enforcesPolicy(host)) return;
-		const message = `The host ${host?.name ?? hostId} doesn't enforce egress grants or protected variables; upgrade its kantel-host`;
-		throw boot
-			? placementError("not_supported", "no_host_enforces_egress", message)
-			: new KantelError("not_supported", message);
-	};
-
-	const requireGitSigning = async (hostId: string, params: object, known?: HostRecord, boot = false): Promise<void> => {
-		const hasSigning =
-			(params as { gitSigning?: HostGitSigning }).gitSigning !== undefined ||
-			((params as { signing?: HostGitSigning | null }).signing !== undefined &&
-				(params as { signing?: HostGitSigning | null }).signing !== null);
-		if (!hasSigning) return;
-		const host = known ?? (await store.getHost(hostId));
-		if (host !== undefined && supportsGitSigning(host)) return;
-		const message = `The host ${host?.name ?? hostId} doesn't support host-side Git signing; upgrade its kantel-host`;
-		throw boot
-			? placementError("not_supported", "no_host_for_type", message)
-			: new KantelError("not_supported", message);
-	};
-
-	const onHost = async <T>(
-		hostId: string,
-		method: string,
-		params: object,
-		callOptions?: HostCallOptions,
-		known?: HostRecord,
-	): Promise<T> => {
-		// A boot puts a sandbox on a host: when that host can't take it, the error says why, as a placement's does.
-		const boot = BOOTS.has(method);
-		await requireEnforced(hostId, params, known, boot);
-		await requireGitSigning(hostId, params, known, boot);
-		try {
-			return await hub.call<T>(hostId, method, await trusted(hostId, params, known), callOptions);
-		} catch (error) {
-			const converted = kantelErrorFromHost(error);
-			// Only a boot that never reached its host is a placement refused (`host_unavailable`): one sent whose host went
-			// while it waited may have been done there, which isn't known, so it isn't said to have failed (`unplace`).
-			if (
-				boot &&
-				error instanceof HostCallError &&
-				error.disconnected &&
-				!error.unanswered &&
-				converted instanceof KantelError
-			) {
-				throw placementError(converted.code, "host_unavailable", converted.message);
-			}
-			throw converted;
-		}
-	};
-
-	/**
-	 * A placement as its host reports it, however the report comes (a create's or fork's answer, an event, a hello, a
-	 * call's result): its state, and the size the host made where that isn't the one placement chose (a memory snapshot
-	 * restores as its own size, another name for the same vCPUs and memory, whose disk may differ), resolved by the
-	 * host's own sizes or a custom size's name, so its resources are what the host made. The one place a report changes
-	 * a placement.
-	 */
-	const asReported = (
-		placement: PlacementRecord,
-		report: { readonly state: string; readonly size?: unknown },
-		host: HostRecord | undefined,
-		now: number,
-	): PlacementRecord => {
-		const made =
-			typeof report.size === "string" && report.size !== "" && report.size !== placement.size
-				? hostSizeNamed(host, report.size)
-				: undefined;
-		if (made === undefined && report.state === placement.state) return placement;
-		return {
-			...placement,
-			...(made === undefined
-				? {}
-				: { size: made.name, vcpus: made.vcpus, memoryMiB: made.memoryMiB, diskGiB: made.diskGiB }),
-			state: report.state,
-			updatedAt: now,
-		};
-	};
-
-	/**
-	 * A host's report of a sandbox (an event, its hello, a call's answer), applied to its placement as it is now, never to
-	 * the one read before: only while that placement is still on `hostId`, and of the tier reported (`tier`, or the one
-	 * read for a report that doesn't say), so a report read before an upgrade's handover can't write back the isolate,
-	 * its host or its upgrade. Only its state and size change. Answers what was written, or undefined.
-	 */
-	const applyReport = (
-		sandboxId: string,
-		hostId: string,
-		tier: unknown,
-		reported: { readonly state: string; readonly size?: unknown },
-		host: HostRecord | undefined,
-	): Promise<PlacementRecord | undefined> =>
-		store.updatePlacement(sandboxId, (latest) => {
-			if (latest.hostId !== hostId || latest.tier !== tier) return undefined;
-			const next = asReported(latest, reported, host, clock.now());
-			return next === latest ? undefined : next;
-		});
-
-	const settle = async (
-		placement: PlacementRecord,
-		sandbox: HostSandbox,
-		host?: HostRecord,
-	): Promise<PlacementRecord> => {
-		const settled = { ...asReported(placement, sandbox, host, clock.now()), updatedAt: clock.now() };
-		await store.putPlacement(settled);
-		return settled;
-	};
+	const onHost = createCheckedCalls({ store, hub });
+	const records = createPlacementRecords({ store, clock });
+	const { hostOf, placementOf, applyReport, settle } = records;
 
 	/**
 	 * Records what a host said of a create or fork it made, as `settle` does, but only on its own admission as it is now

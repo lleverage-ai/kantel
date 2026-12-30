@@ -1,4 +1,5 @@
 export * from "./backend.ts";
+export { DISK_COPY_TIMEOUT_MS, TEMPLATE_BUILD_TIMEOUT_MS, TEMPLATE_IMAGE_BUILD_TIMEOUT_MS } from "./checked-calls.ts";
 export * from "./cluster.ts";
 export type { HostBundle, HostComputeLink, HostHoldingsReport, PoolPlacement } from "./compute-link.ts";
 export {
