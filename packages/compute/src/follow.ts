@@ -31,8 +31,9 @@ const LOOK_AGAIN_MS = 1_000;
 const LOOK_MS = 500;
 /** While none comes: a quarter of the time since the last, up to this. */
 const LOOK_MAX_MS = 2_000;
-/** The least a call allows its host to answer in, when its `waitMs` is less: one that waits for nothing still looks once. */
-const LOOK_WITHIN_MS = 5_000;
+/** How long a call may last that waits for nothing (`waitMs` 0) and looks once, and the least any other may. */
+const LOOK_ONCE_MS = 5_000;
+const LEAST_MS = 1_000;
 /** How often a held call reads its caller's access and the command's record again. */
 const RECHECK_MS = 5_000;
 /** The most output, in bytes, a look reads whole rather than by range. */
@@ -188,11 +189,11 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		return watch;
 	}
 
-	/** Over at the client's going, the gateway's close, or `waitMs` (at least `LOOK_WITHIN_MS`, for its first look). */
+	/** Over at the client's going, the gateway's close, or `waitMs`, or for a very short one, what its first look needs. */
 	function lifetimeOf(request: FollowRequest): Lifetime {
 		const over = new AbortController();
 		const stop = () => over.abort();
-		const timer = setTimeout(stop, Math.max(request.waitMs, LOOK_WITHIN_MS));
+		const timer = setTimeout(stop, request.waitMs === 0 ? LOOK_ONCE_MS : Math.max(request.waitMs, LEAST_MS));
 		const ended = new Promise<void>((resolve) =>
 			over.signal.addEventListener("abort", () => resolve(), { once: true }),
 		);
@@ -452,7 +453,9 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 			if (watch.changes !== changes || Date.now() - readAt >= RECHECK_MS) {
 				changes = watch.changes;
 				readAt = Date.now();
-				({ sandbox, command } = await request.read());
+				const again = await life.within(request.read(), undefined);
+				if (again === undefined) return { command };
+				({ sandbox, command } = again);
 			}
 			if (command.state !== "running") return life.within(atEnd(sandbox, command, offsets, life.signal), { command });
 			if (life.signal.aborted) return { command };

@@ -130,13 +130,13 @@ afterEach(async () => {
 });
 
 function gateway(backend: SandboxBackend, store: ComputeStore = createMemoryStore()) {
-	/** Tom's sign-in, until it is ended. */
-	const session = { live: true };
+	/** Tom's sign-in, until it is ended; `stuck`, asking whether it is gets no answer. */
+	const session = { live: true, stuck: false };
 	const api = createComputeApi({
 		backend,
 		store,
 		authenticatePerson: async () => ({ ...TOM, session: "tom's" }),
-		sessionLive: async () => session.live,
+		sessionLive: () => (session.stuck ? new Promise<never>(() => undefined) : Promise.resolve(session.live)),
 	});
 	opened.push(api);
 	const clientFor = (token: string) =>
@@ -433,6 +433,9 @@ describe("following a command", () => {
 			}
 			// Their share is free again, and the host's calls were given up on with them.
 			expect(host.stalled.waiting).toBe(0);
+			const short = follow({ ...past, waitMs: 1_000 });
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect((await short).ms).toBe(1_000);
 			const once = follow({ ...past, waitMs: 0 });
 			await vi.advanceTimersByTimeAsync(5_000);
 			expect((await once).followed.command.state).toBe("running");
@@ -448,6 +451,24 @@ describe("following a command", () => {
 			expect((await last).ms).toBe(3_000);
 		},
 	);
+
+	it("lasts no longer than it may while its caller's access can't be read", async () => {
+		const host = machine();
+		const { session, follow } = await running(host);
+		const held = Array.from({ length: FOLLOWS_PER_SANDBOX }, () => follow({ waitMs: 8_000 }));
+		await vi.advanceTimersByTimeAsync(1_000);
+		session.stuck = true;
+		await vi.advanceTimersByTimeAsync(7_000);
+		for (const { followed, ms } of await Promise.all(held)) {
+			expect(followed).toEqual({ command: expect.objectContaining({ state: "running" }) });
+			expect(ms).toBe(8_000);
+		}
+		// Their share is free again.
+		session.stuck = false;
+		const next = follow({ waitMs: 1_000 });
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect((await next).error).toBeUndefined();
+	});
 
 	it("counts as a use of its sandbox, written no more often than any other", async () => {
 		const host = machine();
