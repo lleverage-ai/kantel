@@ -8,8 +8,7 @@ import { refusedBeforeTheMachine } from "./backend.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, StoredIdempotency } from "./store.ts";
 import { openAnswer, sealedAnswer } from "./stored-secrets.ts";
-import { HOUR_MS, randomId, sha256Hex } from "./util.ts";
-import type { GatewayWork } from "./work.ts";
+import { randomId, sha256Hex } from "./util.ts";
 
 /**
  * How long an idempotency key's claim lasts without a renewal: a gateway that dies mid-call frees its key within this,
@@ -22,9 +21,6 @@ export const IDEMPOTENCY_RENEW_MS = 20_000;
  * CLI and webhook retry window while keeping the `idempotency` kind bounded.
  */
 export const IDEMPOTENCY_TTL_MS = 24 * 3_600_000;
-const IDEMPOTENCY_PRUNE_BATCH = 100;
-const IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP = 5;
-const IDEMPOTENCY_PRUNE_PAUSE_MS = 25;
 /** A retry of a call whose answer held a secret the deployment had no key to seal, so didn't keep. */
 export const ANSWER_WITHHELD =
 	"The call with this Idempotency-Key was done, and its answer held a secret this deployment keeps no copy of without " +
@@ -70,7 +66,6 @@ export function canonicalJson(value: unknown): string {
 export interface IdempotencyOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
-	readonly work: GatewayWork;
 	/** Seals an answer that holds a secret; without one it isn't kept. */
 	readonly sealer?: Sealer;
 	/** The sealer, or a refusal that says the deployment has no secrets key. */
@@ -90,19 +85,13 @@ export interface Idempotency {
 		work: () => Promise<T>,
 		options?: { readonly secret?: true; readonly withhold?: true },
 	): Promise<T>;
-	sweepIdempotency(): void;
 }
 
 export function createIdempotency(options: IdempotencyOptions): Idempotency {
 	const { store, now, sealer, requireSealer } = options;
-	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 
 	/** Idempotent calls working on this gateway, by their key's ID, with their request's fingerprint. */
 	const inflight = new Map<string, { readonly fingerprint: string; readonly promise: Promise<unknown> }>();
-	/** Last completed background prune of expired idempotency records (`sweepIdempotency`). */
-	let idempotencySweptAt = Number.NEGATIVE_INFINITY;
-	let pruningIdempotency = false;
-
 	/** Whether an idempotency record is past its TTL and not a live, unlapsed in-flight claim. */
 	const idempotencyExpired = (record: StoredIdempotency, at: number): boolean =>
 		record.createdAt + IDEMPOTENCY_TTL_MS <= at && (record.body !== undefined || (record.claimExpiresAt ?? 0) <= at);
@@ -254,36 +243,5 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 		}
 	}
 
-	/**
-	 * Prunes expired idempotency records (`createdAt < now - IDEMPOTENCY_TTL_MS`) in small indexed batches in the
-	 * background, at most once an hour when caught up.
-	 */
-	function sweepIdempotency(): void {
-		if (pruningIdempotency) return;
-		if (now() - idempotencySweptAt < HOUR_MS) return;
-		pruningIdempotency = true;
-		keepGoing(
-			(async () => {
-				try {
-					const before = now() - IDEMPOTENCY_TTL_MS;
-					for (let step = 0; step < IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP && !closed.aborted; step += 1) {
-						const removed = await store.pruneIdempotency(before, IDEMPOTENCY_PRUNE_BATCH);
-						if (removed < IDEMPOTENCY_PRUNE_BATCH) {
-							idempotencySweptAt = now();
-							return;
-						}
-						if (step + 1 < IDEMPOTENCY_PRUNE_BATCHES_PER_SWEEP) {
-							await pauseUnlessClosed(IDEMPOTENCY_PRUNE_PAUSE_MS);
-						}
-					}
-				} catch {
-					// Retried on the next sweep.
-				} finally {
-					pruningIdempotency = false;
-				}
-			})(),
-		);
-	}
-
-	return { once, sweepIdempotency };
+	return { once };
 }

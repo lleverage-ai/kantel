@@ -18,7 +18,7 @@ import type { HostRegistry } from "./host-registry.ts";
 import { personName } from "./names.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { ComputeStore, StoredSandbox } from "./store.ts";
+import type { ComputeStore, ReadSandbox, StoredSandbox } from "./store.ts";
 import { notFound } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -54,15 +54,17 @@ export interface SandboxAccess {
 	mayUse(principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean;
 	granteePrincipal(text: string): Promise<Principal | undefined>;
 	watcherNow(principal: Principal): Promise<Principal | undefined>;
-	canSee(principal: Principal, sandbox: StoredSandbox, role: MemberRole): Promise<boolean>;
+	canSee(principal: Principal, sandbox: ReadSandbox, role: MemberRole): Promise<boolean>;
 	sandboxFor(
 		principal: Principal,
 		sandboxId: string,
 		scope: computeSchema.ApiKeyScope,
 		deleted?: boolean,
 	): Promise<{ sandbox: StoredSandbox; role: MemberRole }>;
+	/** Each of the sandboxes named that the caller may read, as `sandboxFor` decides it, by ID. */
+	readableOf(principal: Principal, sandboxIds: readonly string[]): Promise<Map<string, ReadSandbox>>;
 	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
-	requireRunning(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
+	requireRunning(principal: Principal, read: StoredSandbox): Promise<StoredSandbox>;
 	requireRunningByToken(sandboxId: string): Promise<StoredSandbox>;
 	/** Whether someone given access to a sandbox may still open it (`ComputeService.stillAllowed`). */
 	stillAllowed(text: string | undefined, sandboxId: string): Promise<boolean>;
@@ -124,15 +126,12 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		if (principal.session !== undefined && options.sessionLive !== undefined) {
 			if (!(await options.sessionLive(principal.session))) return undefined;
 		}
-		const [user, deletion] = await Promise.all([
-			store.users.get(principal.userId),
-			store.deletions.get(principal.userId),
-		]);
+		const { user, deletion } = await store.loadPerson(principal.userId);
 		return user === undefined || user.retiredAt !== undefined || deletion !== undefined ? undefined : principal;
 	}
 
 	/** Whether the caller may see a sandbox in an account where they have `role`. */
-	async function canSee(principal: Principal, sandbox: StoredSandbox, role: MemberRole): Promise<boolean> {
+	async function canSee(principal: Principal, sandbox: ReadSandbox, role: MemberRole): Promise<boolean> {
 		if (principal.kind === "key" && principal.limits.sandboxIds !== undefined) {
 			const madeByKey = sandbox.createdBy.kind === "api_key" && sandbox.createdBy.id === principal.keyId;
 			if (!principal.limits.sandboxIds.includes(sandbox.id) && !madeByKey) return false;
@@ -152,13 +151,45 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	): Promise<{ sandbox: StoredSandbox; role: MemberRole }> {
 		const sandbox = await store.sandboxes.get(sandboxId);
 		if (sandbox === undefined || (!deleted && sandbox.state === "deleted")) throw notFound("sandbox");
-		const role = await roleIn(store, principal, sandbox.accountId);
-		if (role === undefined || !(await canSee(principal, sandbox, role))) throw notFound("sandbox");
-		requireScope(principal, scope, role);
-		await refuseShared(principal, sandbox);
+		const role = await mayReach(principal, sandbox, scope, await roleIn(store, principal, sandbox.accountId));
 		// A lost sandbox (`markLostHosts`) takes reads and its delete alone: anything else is a conflict saying so.
 		if (sandbox.state === "lost" && !LOST_SCOPES.has(scope)) throw sandboxNotRunning(sandbox, apiBasePath);
 		return { sandbox, role };
+	}
+
+	/** The caller's `role` in a sandbox's account, once it is checked that it lets them reach the sandbox with `scope`. */
+	async function mayReach(
+		principal: Principal,
+		sandbox: ReadSandbox,
+		scope: computeSchema.ApiKeyScope,
+		role: MemberRole | undefined,
+	): Promise<MemberRole> {
+		if (role === undefined || !(await canSee(principal, sandbox, role))) throw notFound("sandbox");
+		requireScope(principal, scope, role);
+		await refuseShared(principal, sandbox);
+		return role;
+	}
+
+	/** Several sandboxes read together, and the caller's membership of each account they are in once. */
+	async function readableOf(principal: Principal, sandboxIds: readonly string[]): Promise<Map<string, ReadSandbox>> {
+		const found = (await store.sandboxesRead(sandboxIds)).filter((sandbox) => sandbox.state !== "deleted");
+		const accountIds = [...new Set(found.map((sandbox) => sandbox.accountId))];
+		const roles = new Map(
+			await Promise.all(accountIds.map(async (id) => [id, await roleIn(store, principal, id)] as const)),
+		);
+		const readable = new Map<string, ReadSandbox>();
+		await Promise.all(
+			found.map(async (sandbox) => {
+				try {
+					await mayReach(principal, sandbox, "sandboxes:read", roles.get(sandbox.accountId));
+					readable.set(sandbox.id, sandbox);
+				} catch (error) {
+					if (!(error instanceof KantelError && (error.code === "not_found" || error.code === "forbidden")))
+						throw error;
+				}
+			}),
+		);
+		return readable;
 	}
 
 	/**
@@ -166,7 +197,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	 * sandbox with no host yet passes, so whatever then waits on it checks again once it is placed (`settledFor`): a
 	 * create or start under way may put it on a shared host before the caller's call reaches it.
 	 */
-	async function refuseShared(principal: Principal, sandbox: StoredSandbox): Promise<void> {
+	async function refuseShared(principal: Principal, sandbox: ReadSandbox): Promise<void> {
 		if (sandbox.hostId === undefined || (await mayShare(principal))) return;
 		const host = (await ensureHosts()).find((known) => known.id === sandbox.hostId);
 		if (host?.accountId === undefined) throw new KantelError("forbidden", SHARED_HOSTS_REFUSED);
@@ -185,10 +216,13 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	 * waited for, up to `startHoldMs`: its start's own work when this gateway carries it out, else read again every
 	 * `startPollMs` (another gateway's). It moves nothing itself: concurrent callers each wait, and a stopped sandbox
 	 * stays stopped.
+	 *
+	 * `read` is the sandbox as the caller has just read it, which only a refusal at once or a wait goes by: what is
+	 * answered is read here, after all that was waited for.
 	 */
-	function requireRunning(principal: Principal, sandboxId: string): Promise<StoredSandbox> {
+	function requireRunning(principal: Principal, read: StoredSandbox): Promise<StoredSandbox> {
 		return runningOnce(
-			sandboxId,
+			read,
 			(id) => settledFor(principal, id),
 			(sandbox) => refuseShared(principal, sandbox),
 		);
@@ -198,8 +232,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	 * `requireRunning` for a call a token authorises rather than a principal (a signed file URL): the same wait and the
 	 * same refusals, with no check of who may use the sandbox, which the token already made.
 	 */
-	function requireRunningByToken(sandboxId: string): Promise<StoredSandbox> {
-		return runningOnce(sandboxId, async (id) => {
+	async function requireRunningByToken(sandboxId: string): Promise<StoredSandbox> {
+		return runningOnce(await mustGetSandbox(sandboxId), async (id) => {
 			await settledOn(id);
 			return mustGetSandbox(id);
 		});
@@ -207,10 +241,13 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 
 	/** The wait behind `requireRunning`: `settled` reads the sandbox once its queued work ends. */
 	async function runningOnce(
-		sandboxId: string,
+		read: StoredSandbox,
 		settled: (sandboxId: string) => Promise<StoredSandbox>,
 		authorise: (sandbox: StoredSandbox) => Promise<void> = async () => undefined,
 	): Promise<StoredSandbox> {
+		const sandboxId = read.id;
+		// With work queued on it here, it may have changed since: read again, as what is queued may be a move to go on under.
+		let latest = pending.has(sandboxId) ? await mustGetSandbox(sandboxId) : read;
 		let held = false;
 		const hold = delay(startHoldMs);
 		const holdOver = hold.done.then(() => {
@@ -218,7 +255,6 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		});
 		try {
 			for (;;) {
-				const latest = await mustGetSandbox(sandboxId);
 				// Its host isn't connected: refused at once, before waiting for its start (a placed sandbox starting again on a
 				// host that went), behind what's queued on it (a stop waits up to minutes for the host), or on anything its guest
 				// said, which can't be known now. One not yet placed has no host to ask, and waits for its start as before.
@@ -229,8 +265,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 				if (latest.state !== "starting") {
 					// As before: whatever is queued on it (a stop, a fork of it) ends first, however long that takes. But a
 					// running sandbox's move, whose first copy is made as it runs on: until its move stops it, it is used as it is.
-					const sandbox =
-						latest.state === "running" && latest.moving?.from === "running" ? latest : await settled(sandboxId);
+					const moving = latest.state === "running" && latest.moving?.from === "running" && pending.has(sandboxId);
+					const sandbox = moving ? latest : await settled(sandboxId);
 					if (sandbox.state === "running") {
 						// Its host went while the call waited: nothing reaches the machine (an SSH or desktop grant would only
 						// fail when used).
@@ -247,7 +283,10 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 						return sandbox;
 					}
 					// Started by what was queued (a start queued behind a stop): waited for as any start.
-					if (sandbox.state === "starting") continue;
+					if (sandbox.state === "starting") {
+						latest = sandbox;
+						continue;
+					}
 					if (sandbox.state === "deleted") throw notFound("sandbox");
 					throw sandboxNotRunning(sandbox, apiBasePath);
 				}
@@ -257,6 +296,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 				const poll = delay(startPollMs);
 				await Promise.race([...(work === undefined ? [] : [work]), poll.done, holdOver]);
 				poll.cancel();
+				latest = await mustGetSandbox(sandboxId);
 			}
 		} finally {
 			hold.cancel();
@@ -269,6 +309,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		watcherNow,
 		canSee,
 		sandboxFor,
+		readableOf,
 		settledFor,
 		requireRunning,
 		requireRunningByToken,

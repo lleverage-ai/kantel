@@ -41,9 +41,6 @@ type updateCache struct {
 // updateAttemptEvery is how often a check that never finished is tried again.
 const updateAttemptEvery = time.Hour
 
-// updateGrace is how long a command's end waits for a check under way, so a quick command's check is saved.
-const updateGrace = 300 * time.Millisecond
-
 // updateCachePath is ${XDG_CACHE_HOME:-~/.cache}/kantel/update-check.json, or "" with neither.
 func updateCachePath(io *cli.IO) string {
 	if xdg := io.Env.Get("XDG_CACHE_HOME"); xdg != "" {
@@ -152,15 +149,12 @@ func startUpdateCheck(c *cli.Context) *updateCheck {
 func (u *updateCheck) notice() string {
 	latest := u.known
 	if u.done != nil {
-		// A moment's grace for a check under way, so it is saved; never longer, so no command waits on the network.
-		t := time.NewTimer(updateGrace)
-		defer t.Stop()
 		select {
 		case <-u.done:
 			if u.latest != "" {
 				latest = u.latest
 			}
-		case <-t.C:
+		default:
 		}
 	}
 	if !versionPattern.MatchString(latest) || compareVersions(Version, latest) >= 0 {

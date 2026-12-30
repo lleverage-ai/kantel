@@ -7,8 +7,8 @@
  */
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
-import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSqlComputeStore, migrateComputeStore, pendingIndexChanges, sqlCollection } from "../src/sql-store.ts";
 import {
 	type AnyOf,
 	memoryCollection,
@@ -599,10 +599,13 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			batch: (statements) => database.driver.batch(statements),
 		});
 		await store.sandboxRuns?.("acc_a", 1_000, { limit: 10 });
-		expect(reads).toHaveLength(2);
+		await store.sandboxesRead(["sbx_1", "sbx_2"]);
+		expect(reads).toHaveLength(3);
 		for (const [index, seek] of [
 			"compute_api_records_sandboxes_by_account_state (kind=? AND <expr>=? AND <expr>=?)",
 			"compute_api_records_sandboxes_deleted_by_last_run (kind=? AND <expr>=? AND <expr>>?)",
+			// Those named, by their key.
+			"sqlite_autoindex_compute_api_records_1 (kind=? AND id=?)",
 		].entries()) {
 			const read = reads[index];
 			if (read === undefined) throw new Error("no such read");
@@ -1065,16 +1068,12 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
 		let lastDue: { sql: string; params: readonly SqlValue[] } | undefined;
-		let lastPrune: { sql: string; params: readonly SqlValue[] } | undefined;
 		let lastOutbox: { sql: string; params: readonly SqlValue[] } | undefined;
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			query(sql, params = []) {
 				if (sql.includes("nextAttemptAt")) lastDue = { sql, params };
 				if (sql.includes("'eventOutbox' AND")) lastOutbox = { sql, params };
-				if (sql.startsWith("DELETE FROM compute_api_records") && sql.includes("deliveries")) {
-					lastPrune = { sql, params };
-				}
 				return database.driver.query(sql, params);
 			},
 			batch: (statements) => database.driver.batch(statements),
@@ -1123,19 +1122,6 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		);
 		expect(outboxPlan[0]).toContain("USING INDEX compute_api_records_event_outbox_due");
 		expect(outboxPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
-
-		const removed = await store.pruneFinishedDeliveries?.(500, 10);
-		expect(removed).toBe(2);
-		expect((await store.deliveries.list()).map((d) => d.id).sort()).toEqual([
-			"dlv_due_1",
-			"dlv_due_2",
-			"dlv_fresh_ok",
-			"dlv_later",
-		]);
-		const prunePlan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastPrune?.sql}`, lastPrune?.params)).map(
-			(row) => String(row.detail),
-		);
-		expect(prunePlan.join(" ")).toContain("compute_api_records_deliveries_finished_created");
 	});
 
 	it("runs bounded history deletes, file URL/device login prunes and pending login counts through their partial indexes", async () => {
@@ -1712,7 +1698,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			}
 		}
 
-		// 8. listDeliveriesPage, listDueDeliveries, pruneFinishedDeliveries
+		// 8. listDeliveriesPage, listDueDeliveries
 		captured.splice(0);
 		await tracedStore.listDeliveriesPage("whk_1", 1000, { offset: 0, limit: 5 });
 		await expectIndexed("listDeliveriesPage", captured[0]!, "compute_api_records_deliveries_by_webhook_created");
@@ -1725,10 +1711,6 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.listDueOutbox(Number.MAX_SAFE_INTEGER, 1);
 		await expectIndexed("listDueOutbox", captured[0]!, "compute_api_records_event_outbox_due");
-
-		captured.splice(0);
-		await tracedStore.pruneFinishedDeliveries(1020, 5);
-		await expectIndexed("pruneFinishedDeliveries", captured[0]!, "compute_api_records_deliveries_finished_created");
 
 		// 9. listRecentGithubRunnerJobs, pruneGithubRunnerJobs, pruneUsageClaims
 		captured.splice(0);
@@ -1822,13 +1804,9 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.listSandboxesForLossRecovery();
 		await expectIndexed("listSandboxesForLossRecovery", captured[0]!, "compute_api_records_sandboxes_loss_recovery");
-
-		captured.splice(0);
-		await tracedStore.pruneIdempotency(130, 5);
-		await expectIndexed("pruneIdempotency", captured[0]!, "compute_api_records_idempotency_created_at");
 	});
 
-	it("uses covering/partial SQLite indexes for usage projection, active counts, missing ports and idempotency pruning, and enforces concurrent limits atomically", async () => {
+	it("uses covering/partial SQLite indexes for usage projection, active counts and missing ports, and enforces concurrent limits atomically", async () => {
 		for (const factory of [nodeSqliteDatabase, pgliteDatabase] as const) {
 			const database = await factory.open();
 			cleanups.push(() => database.close());
@@ -1935,10 +1913,6 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				captured.splice(0);
 				expect((await tracedStore.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
 				expect(await explain(captured[0]!)).toContain("compute_api_records_sandboxes_loss_recovery");
-
-				captured.splice(0);
-				expect(await tracedStore.pruneIdempotency(150, 3)).toBe(3);
-				expect(await explain(captured[0]!)).toContain("compute_api_records_idempotency_created_at");
 			} else {
 				expect((await store.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
 			}
@@ -1995,6 +1969,31 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		const listed = await store.commands.list({ sandboxId: "sbx_bin" });
 		expect(listed.map((c) => c.id)).toEqual(["cmd_bin"]);
 		expect(listed[0]?.stdout).toBe("hello\u0000world\uD800end");
+	});
+
+	it("starts a large store without the indexes it lacks, all but the unique ones, and builds them in a small one", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const lost = ["compute_api_records_sandboxes_by_state", "compute_api_records_pool_name"];
+		const lose = () => database.driver.batch(lost.map((name) => ({ sql: `DROP INDEX ${name}` })));
+		const record = (rowid: number) => ({
+			sql: "INSERT INTO compute_api_records (rowid, kind, id, seq, version, data) VALUES (?, 'events', ?, ?, 1, '{}')",
+			params: [rowid, `evt_${rowid}`, rowid],
+		});
+		await lose();
+		await database.driver.batch([record(1), record(50_001)]);
+		await migrateComputeStore(database.driver);
+		expect(await pendingIndexChanges(database.driver)).toEqual([]);
+		expect(warn).not.toHaveBeenCalled();
+
+		await lose();
+		await database.driver.batch([record(50_002)]);
+		await migrateComputeStore(database.driver);
+		expect((await pendingIndexChanges(database.driver)).map(({ name }) => name)).toEqual([lost[0]]);
+		expect(warn).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
 	});
 
 	it("keeps the indexes a migration built before it was cut short, and builds the rest the next time", async () => {

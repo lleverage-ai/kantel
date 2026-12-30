@@ -4,6 +4,7 @@
  * can't be handed a stream that isn't a socket. The gateway uses it to pass a WebSocket through to a server in the
  * sandbox (Chromium's DevTools) message by message.
  */
+import type { BudgetShare } from "./fair-budget.ts";
 import type { PortSink, PortStream } from "./hub.ts";
 
 export interface PortWebSocketHandlers {
@@ -31,15 +32,10 @@ export interface PortWebSocketOptions {
 	/** The most frames one message may come in (default `MAX_FRAGMENTS`). */
 	readonly maxFragments?: number;
 	/**
-	 * Shared by the sockets given it: what they hold together of frames and messages still arriving, at most `limit`
-	 * bytes. A socket that would go past it is closed (1009) before holding more.
+	 * What the socket holds of frames and messages still arriving, in bytes, is counted against this. One that can't take
+	 * more is closed (1009) before holding it.
 	 */
-	readonly budget?: PortWebSocketBudget;
-}
-
-export interface PortWebSocketBudget {
-	readonly limit: number;
-	held: number;
+	readonly budget?: BudgetShare;
 }
 
 export interface PortWebSocket {
@@ -59,6 +55,8 @@ const FRAGMENT_OVERHEAD = 64;
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 /** Headers only the handshake itself sets. */
 const HANDSHAKE_HEADERS = new Set(["host", "upgrade", "connection", "content-length", "transfer-encoding"]);
+/** Why a socket is closed whose budget has no room: nothing is wrong with what it was sent. */
+const NO_ROOM = "Too much is on its way to clients at once: try again shortly";
 const clean = (value: string) => value.replace(/[\r\n]+/g, " ");
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -119,10 +117,12 @@ export function openPortWebSocket(
 	let counted = 0;
 	/** What it holds: its buffer, its fragments' bytes, and each fragment's own keep however few bytes it has. */
 	const holding = () => buffer.length + fragmentBytes + fragments.length * FRAGMENT_OVERHEAD;
-	const recount = () => {
-		const now = closed ? 0 : holding();
-		if (budget !== undefined) budget.held += now - counted;
+	/** Counts `now` as what it holds; false, with nothing changed, when that is more than the budget lets it. */
+	const recount = (now: number): boolean => {
+		if (now > counted && budget?.take(now - counted) === false) return false;
+		if (now < counted) budget?.give(counted - now);
 		counted = now;
+		return true;
 	};
 
 	const write = (bytes: Uint8Array) => {
@@ -136,7 +136,7 @@ export function openPortWebSocket(
 		buffer = new Uint8Array(0);
 		fragments = [];
 		fragmentBytes = 0;
-		recount();
+		recount(0);
 		stream?.close();
 		handlers.close(code, reason);
 	};
@@ -212,9 +212,7 @@ export function openPortWebSocket(
 			fragments.push(payload);
 			fragmentBytes += payload.length;
 			if (fragmentBytes > maxMessage) return finish(1009, "The message is too big");
-			if (budget !== undefined && budget.held - counted + holding() > budget.limit) {
-				return finish(1009, "Too much is held of messages still arriving");
-			}
+			if (!recount(holding())) return finish(1009, NO_ROOM);
 			if (!fin) continue;
 			const message = fragments.length === 1 ? (fragments[0] ?? new Uint8Array(0)) : new Uint8Array(fragmentBytes);
 			if (fragments.length > 1) {
@@ -232,12 +230,9 @@ export function openPortWebSocket(
 
 	const receive = (bytes: Uint8Array) => {
 		if (closed) return;
-		// Counted before it is held: past the shared budget, the socket is closed instead.
-		if (budget !== undefined && budget.held - counted + holding() + bytes.length > budget.limit) {
-			return finish(1009, "Too much is held of messages still arriving");
-		}
+		// Counted before it is held: with no room for it, the socket is closed instead.
+		if (!recount(holding() + bytes.length)) return finish(1009, NO_ROOM);
 		buffer = concat(buffer, bytes);
-		recount();
 		if (!handshaken) {
 			let end = -1;
 			for (let i = 3; i < buffer.length; i++) {
@@ -263,7 +258,7 @@ export function openPortWebSocket(
 			handlers.open?.(chosen === "" ? undefined : chosen);
 		}
 		frames();
-		recount();
+		if (!closed) recount(holding());
 	};
 
 	open({ data: receive, end: (reason) => finish(1006, reason) }).then(

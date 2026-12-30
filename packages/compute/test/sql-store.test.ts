@@ -379,6 +379,23 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 		expect(seen.slice(0, 2).sort()).toEqual(["sbx_err", "sbx_run"]);
 		expect(seen.slice(2)).toEqual(["sbx_del_1", "sbx_del_2", "sbx_del_3"]);
+
+		// By ID, more than one statement binds, whatever their account or state; one there isn't is left out.
+		const asked = [sRun, sDelOld, sOther];
+		const read = await store.sandboxesRead([
+			...asked.map(({ id }) => id),
+			...Array.from({ length: 100 }, (_, index) => `sbx_none_${index}`),
+			sRun.id,
+		]);
+		expect(new Map(read.map((sandbox) => [sandbox.id, sandbox])).size).toBe(read.length);
+		for (const { id, accountId, state, ownerUserId, visibility, createdBy, samples, ...rest } of asked) {
+			expect(read.find((sandbox) => sandbox.id === id)).toMatchObject({
+				...{ id, accountId, state, ownerUserId, visibility, createdBy, samples },
+				...(rest.hostId === undefined ? {} : { hostId: rest.hostId }),
+				...(rest.resources === undefined ? {} : { resources: rest.resources }),
+			});
+		}
+		expect(read).toHaveLength(asked.length);
 	});
 
 	it("pages commands, snapshots and deliveries newest-first and breaks ties by insertion order", async () => {
@@ -484,10 +501,10 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			body: "{}",
 			history: [],
 		});
+		await store.deliveries.put(makeDlv("d_old", "failed", 100));
 		await store.deliveries.put(makeDlv("d_later", "pending", 1000, 5000));
 		await store.deliveries.put(makeDlv("d_due_2", "pending", 1000, 2000));
 		await store.deliveries.put(makeDlv("d_due_1", "pending", 1000, 1500));
-		await store.deliveries.put(makeDlv("d_old", "failed", 100));
 		await store.deliveries.put(makeDlv("d_fresh", "delivered", 900));
 
 		expect(ids(await store.listDueDeliveries(2000, 10))).toEqual(["d_due_1", "d_due_2"]);
@@ -503,7 +520,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}));
 		expect(completed?.state).toBe("delivered");
 		expect((await store.webhooks.get("whk_1"))?.lastDelivery).toEqual({ at: 2500, ok: true, status: 200 });
-		expect(await store.pruneFinishedDeliveries(500, 10)).toBe(1);
+		expect(await store.expiry.pruneOldest("deliveries", 0, 500)).toMatchObject({ removed: 1 });
 		expect(await store.deliveries.get("d_old")).toBeUndefined();
 		expect(await store.deliveries.get("d_fresh")).toBeDefined();
 
@@ -877,7 +894,7 @@ for (const kind of testDatabaseKinds()) {
 					() => store.listDeliveriesPage?.("whk_1", 0, { offset: 0, limit: 10 }) ?? Promise.resolve(),
 				],
 				["listDueDeliveries", () => store.listDueDeliveries?.(100, 10) ?? Promise.resolve()],
-				["pruneFinishedDeliveries", () => store.pruneFinishedDeliveries?.(100, 10) ?? Promise.resolve()],
+				["pruneOldest", () => store.expiry?.pruneOldest("deliveries", 0, 100) ?? Promise.resolve()],
 				["deleteCommandsForSandbox", () => store.deleteCommandsForSandbox?.("sbx_1", 10) ?? Promise.resolve()],
 				["deleteDeliveriesForWebhook", () => store.deleteDeliveriesForWebhook?.("whk_1", 10) ?? Promise.resolve()],
 				["deleteAccountHistory", () => store.deleteAccountHistory?.("events", "acc_a", 10) ?? Promise.resolve()],

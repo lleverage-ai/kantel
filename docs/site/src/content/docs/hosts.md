@@ -76,7 +76,17 @@ Each of Kantel's [GitHub Releases](https://github.com/lleverage-ai/kantel/releas
 curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.example.com --token kth_…
 ```
 
-The line works the same in bash, zsh and fish, since the script runs under `sh`. It picks the binary for the machine's architecture, downloads it with `SHA256SUMS` from the same release, refuses it if its SHA-256 doesn't match, and then runs `kantel-host install` with the options after `--`. Its own options come first: `--version 0.2.0` installs that release rather than the latest, `--no-join` only puts the binary in `/usr/local/bin`, and `--check` only [checks the machine](#check-a-machine). `--dry-run`, anywhere in the options, [shows what the install would do](#see-what-install-will-do) and changes nothing. Every release file has a build provenance attestation too, which `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel` checks.
+The line works the same in bash, zsh and fish, since the script runs under `sh`. It picks the binary for the machine's architecture, downloads it with `SHA256SUMS` from the same release, refuses it if its SHA-256 doesn't match or [Kantel didn't build it](#what-the-installer-checks), and then runs `kantel-host install` with the options after `--`. Its own options come first: `--version 0.2.0` installs that release rather than the latest, `--no-join` only puts the binary in `/usr/local/bin`, and `--check` only [checks the machine](#check-a-machine). `--dry-run`, anywhere in the options, [shows what the install would do](#see-what-install-will-do) and changes nothing.
+
+### What the installer checks
+
+`SHA256SUMS` shows that the download is whole, but it comes from the same place as the binary. So the script also checks who built it, and its output says how:
+
+- **`Checked with gh`** or **`Checked with cosign`**: `gh`, or `cosign` 3 or later, is on the machine, and the release's attestation is signed by Kantel's release workflow on its main branch. `gh` needs no sign-in for this. This is the check a host makes of its [updates](#what-an-update-checks).
+- **`Checked with GitHub`**: neither is there, so the script asked GitHub whether Kantel's repository has an attestation for that SHA-256. It has one for every release. This doesn't check the signature, nor which workflow or branch made it.
+- **`Not checked who built`**: neither was possible, such as when GitHub's API can't be reached, or the files come from `KANTEL_RELEASE_URL` with no verifier or no `attestation.sigstore.json` beside them. The install goes on. Add `--require-attestation`, before the other options, to stop instead.
+
+If a check says no, nothing is installed. To check a binary you downloaded yourself, run `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
 
 To build `kantel-host` yourself instead, with Go 1.26 or later:
 
@@ -447,7 +457,7 @@ When the check can't be made, nothing changes on the host, and the update can be
 sudo kantel-host update --version 0.2.0 --unverified
 ```
 
-Running the [install script](#get-kantel-host-and-the-images) again works too. The first install and the script check only `SHA256SUMS`. To check a downloaded binary yourself, use `gh attestation verify kantel-host-linux-amd64 --repo lleverage-ai/kantel`.
+Running the [install script](#get-kantel-host-and-the-images) again works too. It [checks who built the binary](#what-the-installer-checks) in its own way, with what the machine has.
 
 Hosts on a version from before this check update to a newer one as they always have, and check from then on.
 

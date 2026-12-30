@@ -188,7 +188,9 @@ Then run the installer with `--upgrade`, as in [Your own settings](#your-own-set
 The same key can encrypt what the control plane sends on an account's behalf: [webhooks'](/monitoring/webhooks/) signing secrets, and the header values of the [OpenTelemetry export](/monitoring/opentelemetry/) and of an [upstream proxy](/sandboxes/egress-proxy/#send-traffic-through-your-own-proxy). Until you turn that on, they are readable in the database. With `KANTEL_SECRETS_KEY` set:
 
 1. Upgrade every gateway to a version that has `KANTEL_SEAL_STORED_SECRETS`. An older one can't read the encrypted values.
-2. Set `KANTEL_SEAL_STORED_SECRETS=on` and restart. New values are encrypted as they're written, and those already stored within a few minutes; the log says how many.
+2. Set `KANTEL_SEAL_STORED_SECRETS=on` and restart. New values are encrypted as they're written, and those already stored from the start, 100 records a second; the log says how many. Any that couldn't be encrypted are counted in the log and tried again every hour.
+
+It is off until you do this, even with one gateway, because going back to a version from before the setting would leave it unable to read those values.
 
 That includes the answers kept for calls that made or rotated a webhook's secret with an `Idempotency-Key`. Database backups made before then still hold the readable values: rotate a webhook's secret if that worries you.
 

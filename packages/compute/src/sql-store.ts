@@ -17,7 +17,7 @@
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
 import type { computeSchema } from "@kantel/api";
-import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
+import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
@@ -27,6 +27,7 @@ import {
 	type DiskHolderWrites,
 	type EgressWrites,
 	type EventWrites,
+	type ExpiryWrites,
 	eventOutboxOf,
 	type HostSandboxUsageInfo,
 	LOSS_RECOVERY_SANDBOX_STATES,
@@ -36,6 +37,7 @@ import {
 	type OwnerWrites,
 	type PersonWrites,
 	PLACED_SANDBOX_STATES,
+	type ReadSandbox,
 	type SandboxRuns,
 	type StickyDiskWrites,
 	type StoredCommand,
@@ -163,12 +165,24 @@ const outboxDueSql = (postgres: boolean): string =>
 	postgres
 		? "COALESCE((compute_api_jsonb(data) ->> 'claimedUntil')::double precision, (compute_api_jsonb(data) ->> 'createdAt')::double precision)"
 		: "COALESCE(json_extract(data, '$.claimedUntil'), json_extract(data, '$.createdAt'))";
-/** The fields of `SandboxRuns`, as one JSON object, so the rest of the record (a day of samples) is never read out. */
 const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
-const sandboxRunsObject = (postgres: boolean): string =>
+const READ_SANDBOX_FIELDS = [
+	"id",
+	"accountId",
+	"state",
+	"hostId",
+	"ownerUserId",
+	"visibility",
+	"createdBy",
+	"resources",
+	"samples",
+] as const satisfies readonly (keyof ReadSandbox)[];
+/** Some fields of a record, as one JSON object, so the rest of it is never read out: on Postgres, of its `doc`. */
+const fieldsObject = (postgres: boolean, fields: readonly string[]): string =>
 	postgres
-		? `jsonb_build_object(${SANDBOX_RUNS_FIELDS.map((name) => `'${name}', doc -> '${name}'`).join(", ")})::text`
-		: `json_object(${SANDBOX_RUNS_FIELDS.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
+		? `jsonb_build_object(${fields.map((name) => `'${name}', doc -> '${name}'`).join(", ")})::text`
+		: `json_object(${fields.map((name) => `'${name}', json_extract(data, '$.${name}')`).join(", ")})`;
+const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
 
 /**
  * The store's table, sequence, safe cast function and indexes. Every statement is `IF NOT EXISTS` (or `IF EXISTS`), so
@@ -281,7 +295,6 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Deliveries: newest-first per webhook, pending due queue, finished retention prune, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (${k(`${str("webhookId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'deliveries'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (${k(`(COALESCE(${num("nextAttemptAt")}, 0)), seq`)}) WHERE kind = 'deliveries' AND ${str("state")} = 'pending'`,
-		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_finished_created ON compute_api_records (${k(num("createdAt"))}) WHERE kind = 'deliveries' AND ${str("state")} IN ('delivered', 'failed')`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'deliveries'`,
 		// Commands: covering IDs for newest-first paging, running/killed per sandbox.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (${k(`${str("sandboxId")}, ${num("startedAt")} DESC, seq ASC, id`)}) WHERE kind = 'commands'`,
@@ -293,7 +306,6 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		`CREATE INDEX IF NOT EXISTS compute_api_records_sandbox_samples_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'sandboxSamples'`,
 		// Usage claims, idempotency expiry & GitHub runners.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (${k(num("keepUntil"))}) WHERE kind = 'usageClaims'`,
-		`CREATE INDEX IF NOT EXISTS compute_api_records_idempotency_created_at ON compute_api_records (${k(num("createdAt"))}) WHERE kind = 'idempotency'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_github_runners_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'githubRunners'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, seq`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (${k(`${str("integrationId")}, ${num("queuedAt")} DESC, ${num("jobId")} DESC`)}) WHERE kind = 'githubRunnerJobs'`,
@@ -326,46 +338,80 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 	];
 }
 
+/** The most rows a SQLite store may have for its indexes to be changed as it starts. */
+const CHANGE_AT_START_ROWS = 50_000;
+
+const createdIndex = (sql: string): string | undefined =>
+	/^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+const droppedIndex = (sql: string): string | undefined => /^DROP INDEX IF EXISTS (\w+)/.exec(sql)?.[1];
+
+/** A change an index of the store's still needs: the statement that builds it, or that drops one replaced since. */
+export interface IndexChange {
+	readonly name: string;
+	readonly sql: string;
+}
+
+/**
+ * What the SQLite store's indexes still need, in the order to do it: each missing one built, then, once none is, each
+ * replaced one dropped.
+ */
+export async function pendingIndexChanges(driver: SqlDriver): Promise<readonly IndexChange[]> {
+	const built = new Set(
+		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
+			({ name }) => name,
+		),
+	);
+	const statements = computeStoreSchema(driver.dialect);
+	const named = (nameOf: (sql: string) => string | undefined, there: boolean) =>
+		statements.flatMap((sql) => {
+			const name = nameOf(sql);
+			return name === undefined || built.has(name) !== there ? [] : [{ name, sql }];
+		});
+	return [...named(createdIndex, false), ...named(droppedIndex, true)];
+}
+
 /**
  * Creates the store's table and indexes where they are missing, then drops replaced ones.
  *
  * On Postgres the table, sequence and function are made in one short batch under a lock, then the indexes without
  * locking out writes, one gateway at a time (`migratePostgresIndexes`, which says what it asks of `driver`).
  *
- * On SQLite each index is built on its own, once the rest is in. A new one reads every record of its kind, which on a
- * large store takes seconds of CPU, and a Durable Object may be stopped for using too much: built together, all of them
- * would be undone and begun again at each start, for ever. Apart, each kept (`flush`) before the next begins, a start
- * that is cut short loses only the one it was on, and the next goes on from there. Replaced indexes are dropped only
- * after every replacement exists. Those there already are passed over, so a start with none to build waits for nothing.
+ * On SQLite each index is built on its own, once the rest is in, and kept (`flush`) before the next begins, so a start
+ * that is cut short loses only the one it was on. Those there already are passed over.
+ *
+ * But building one reads the whole table, whatever kind it is for, with nothing else answered meanwhile: in a large
+ * store that is a minute or more, past what a Durable Object may take. So one with more than `CHANGE_AT_START_ROWS` rows
+ * starts with its indexes as they are, which its host sees to later (`pendingIndexChanges`), and until then what would
+ * use a missing one reads its kind in order. All but the unique ones: what they refuse must be refused from the first
+ * write.
  */
 export async function migrateComputeStore(driver: SqlDriver): Promise<void> {
 	const statements = computeStoreSchema(driver.dialect).map((text) => ({ sql: text }));
-	const createIndexOf = (sql: string) => /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
-	const dropIndexOf = (sql: string) => /^DROP INDEX IF EXISTS (\w+)/.exec(sql)?.[1];
-	const base = statements.filter(({ sql }) => createIndexOf(sql) === undefined && dropIndexOf(sql) === undefined);
+	const base = statements.filter(({ sql }) => createdIndex(sql) === undefined && droppedIndex(sql) === undefined);
 	if (driver.dialect === "postgres") {
 		await driver.batch([{ sql: MIGRATE_LOCK }, ...base]);
 		const indexes = statements.map(({ sql }) => sql).filter(isIndexStatement);
 		return migratePostgresIndexes(driver, ["compute_api_records"], indexes);
 	}
 	await driver.batch(base);
-	const built = new Set(
-		(await driver.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")).map(
-			({ name }) => name,
-		),
+	const pending = await pendingIndexChanges(driver);
+	if (pending.length === 0) return;
+	// How far apart the first and last `rowid` are, which is at least how many rows there are and takes two look-ups.
+	const [rows] = await driver.query(
+		"SELECT (SELECT max(rowid) FROM compute_api_records) - (SELECT min(rowid) FROM compute_api_records) AS most",
 	);
-	for (const statement of statements) {
-		const name = createIndexOf(statement.sql);
-		if (name === undefined || built.has(name)) continue;
-		await driver.batch([statement]);
+	const large = Number(rows?.most ?? 0) > CHANGE_AT_START_ROWS;
+	const later: string[] = [];
+	for (const { name, sql } of pending) {
+		if (large && !sql.startsWith("CREATE UNIQUE")) {
+			later.push(name);
+			continue;
+		}
+		await driver.batch([{ sql }]);
 		await driver.flush?.();
 	}
-	for (const statement of statements) {
-		const name = dropIndexOf(statement.sql);
-		if (name === undefined || !built.has(name)) continue;
-		await driver.batch([statement]);
-		await driver.flush?.();
-	}
+	if (later.length > 0)
+		console.warn("kantel: the compute store is too large to change these indexes as it starts", later);
 }
 
 /** A record read as a JSON object built in SQL, where a field it doesn't have comes as null. */
@@ -1147,6 +1193,80 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	};
 }
 
+/** How many records one batch of `ExpiryWrites` looks at, and about how many bytes of them it removes at most. */
+const EXPIRY_BATCH = 25;
+const EXPIRY_BATCH_BYTES = 4 * 1024 * 1024;
+
+/** `ExpiryWrites`. Each batch is stored before it answers (`flush`), so batches never pile up unwritten in an object. */
+function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
+	const postgres = driver.dialect === "postgres";
+	const text = (name: string) =>
+		postgres ? `(compute_api_jsonb(data) ->> '${name}')` : `json_extract(data, '$.${name}')`;
+	const createdAt = postgres ? `(${text("createdAt")}::double precision)` : text("createdAt");
+	const oldestSql = (kind: string) => `SELECT seq, id, octet_length(data) AS bytes,
+			CASE WHEN ${createdAt} < ? THEN 1 ELSE 0 END AS old,
+			${kind === "deliveries" ? `CASE WHEN ${text("state")} = 'pending' THEN 0 ELSE 1 END` : "1"} AS ended
+		FROM compute_api_records WHERE kind = '${kind}' AND seq > ? ORDER BY seq LIMIT ${EXPIRY_BATCH}`;
+	// Read from an index alone (`compute_api_records_commands_by_sandbox_started`), not from the commands, which hold
+	// their output.
+	const nextSandboxSql = `SELECT ${text("sandboxId")} AS id FROM compute_api_records
+		WHERE kind = 'commands' AND ${text("sandboxId")} > ? ORDER BY ${text("sandboxId")} LIMIT 1`;
+	const goneSql = `SELECT 1 AS gone WHERE NOT EXISTS (
+			SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?
+				AND (${text("state")} <> 'deleted' OR COALESCE(${lastRunEnd(postgres)}, ${createdAt}) >= ?)
+		)`;
+	const commandsSql = `SELECT id, octet_length(data) AS bytes FROM compute_api_records
+		WHERE kind = 'commands' AND ${text("sandboxId")} = ? ORDER BY ${postgres ? "seq" : "+seq"} LIMIT ${EXPIRY_BATCH}`;
+
+	/** `rows` up to `EXPIRY_BATCH_BYTES`, one at least. */
+	const fitting = (rows: readonly SqlRow[]): readonly SqlRow[] => {
+		let bytes = 0;
+		const over = rows.findIndex((row, index) => {
+			bytes += sqlNumber(row.bytes);
+			return index > 0 && bytes > EXPIRY_BATCH_BYTES;
+		});
+		return over === -1 ? rows : rows.slice(0, over);
+	};
+	const remove = async (kind: string, ids: readonly string[]): Promise<void> => {
+		if (ids.length === 0) return;
+		await driver.query(`DELETE FROM compute_api_records WHERE kind = ? AND id IN (${ids.map(() => "?").join(", ")})`, [
+			kind,
+			...ids,
+		]);
+		await driver.flush?.();
+	};
+
+	return {
+		async pruneOldest(kind, afterSeq, before) {
+			const rows = await driver.query(oldestSql(kind), [before, afterSeq]);
+			const newer = rows.findIndex((row) => sqlNumber(row.old) !== 1);
+			const old = newer === -1 ? rows : rows.slice(0, newer);
+			const batch = fitting(old);
+			const ended = batch.filter((row) => sqlNumber(row.ended) === 1).map((row) => String(row.id));
+			await remove(kind, ended);
+			const last = batch.at(-1);
+			const more = batch.length < old.length || (newer === -1 && rows.length === EXPIRY_BATCH);
+			return { removed: ended.length, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
+		},
+		async pruneCommandsOfDeleted(afterSandboxId, before) {
+			const [found] = await driver.query(nextSandboxSql, [afterSandboxId]);
+			if (found === undefined) return { removed: 0 };
+			const sandboxId = String(found.id);
+			const gone = (await driver.query(goneSql, [sandboxId, before])).length > 0;
+			if (!gone) return { removed: 0, next: sandboxId };
+			const rows = await driver.query(commandsSql, [sandboxId]);
+			const batch = fitting(rows);
+			await remove(
+				"commands",
+				batch.map((row) => String(row.id)),
+			);
+			// The same sandbox again while it has more.
+			const more = rows.length === EXPIRY_BATCH || batch.length < rows.length;
+			return { removed: batch.length, next: more ? afterSandboxId : sandboxId };
+		},
+	};
+}
+
 /** A `ComputeStore` in SQL. Run `migrateComputeStore` first. */
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
@@ -1331,19 +1451,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				WHERE kind = 'usageClaims' AND json_extract(data, '$.keepUntil') < ?
 				LIMIT ?
 			) RETURNING id`;
-	const pruneIdempotencySql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'idempotency' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'idempotency' AND (compute_api_jsonb(data) ->> 'createdAt')::double precision < ?
-				LIMIT ?
-			) RETURNING id`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'idempotency' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'idempotency' AND json_extract(data, '$.createdAt') < ?
-				LIMIT ?
-			) RETURNING id`;
 	const placedStateList = PLACED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const activeStateList = ACTIVE_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const listHostSandboxesForUsageSql = postgres
@@ -1462,23 +1569,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'eventOutbox' AND ${outboxDueAt} <= ?
 			ORDER BY ${outboxDueAt} ASC, seq ASC
 			LIMIT ?`;
-	const pruneFinishedDeliveriesSql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'deliveries' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries'
-					AND (compute_api_jsonb(data) ->> 'state') IN ('delivered', 'failed')
-					AND (compute_api_jsonb(data) ->> 'createdAt')::double precision < ?
-				LIMIT ?
-			) RETURNING id`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'deliveries' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries'
-					AND json_extract(data, '$.state') IN ('delivered', 'failed')
-					AND json_extract(data, '$.createdAt') < ?
-				LIMIT ?
-			) RETURNING id`;
 	const events = sqlCollection<StoredEvent>(driver, EVENTS);
 	const eventOutbox = sqlCollection<StoredEventOutbox>(driver, EVENT_OUTBOX);
 	const fileUrls = sqlCollection<StoredFileUrl>(driver, "fileUrls");
@@ -1608,6 +1698,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		environments: sqlCollection(driver, "environments"),
 		egress,
 		egressWrites: sqlEgressWrites(driver),
+		expiry: sqlExpiryWrites(driver),
 		bundles: sqlCollection(driver, "bundles"),
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls,
@@ -1842,11 +1933,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		},
 		listDueOutbox: async (at, limit) =>
 			(await driver.query(listDueOutboxSql, [at, Math.max(1, limit)])).map((row) => parse<StoredEventOutbox>(row)),
-		async pruneFinishedDeliveries(before, limit) {
-			const batch = Math.max(1, limit);
-			const rows = await driver.query(pruneFinishedDeliveriesSql, [before, batch]);
-			return rows.length;
-		},
 		async completeDelivery(deliveryId, webhookId, apply) {
 			const completePg = `WITH locked AS (
 				SELECT kind, id, version, data
@@ -2016,6 +2102,23 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				return { id: String(row.id), ...(oomKills === undefined ? {} : { oomKills }) };
 			});
 		},
+		async sandboxesRead(ids) {
+			const parts = await Promise.all(
+				chunksOf([...new Set(ids)]).map((part) => {
+					const named = `kind = 'sandboxes' AND id IN (${part.map(() => "?").join(", ")})`;
+					return driver.query(
+						postgres
+							? `WITH matched AS MATERIALIZED (
+								SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${named}
+							)
+							SELECT ${fieldsObject(true, READ_SANDBOX_FIELDS)} AS data FROM matched`
+							: `SELECT ${fieldsObject(false, READ_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${named}`,
+						part,
+					);
+				}),
+			);
+			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
+		},
 		async countActiveSandboxes(accountId) {
 			const [row] = await driver.query(countActiveSandboxesSql, [accountId]);
 			return row === undefined ? 0 : sqlNumber(row.count);
@@ -2064,11 +2167,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		async listSandboxesForLossRecovery() {
 			const rows = await driver.query(listSandboxesForLossRecoverySql);
 			return rows.map((row) => JSON.parse(String(row.data)) as StoredSandbox);
-		},
-		async pruneIdempotency(before, limit) {
-			const batch = Math.max(1, limit);
-			const rows = await driver.query(pruneIdempotencySql, [before, batch]);
-			return rows.length;
 		},
 	};
 }

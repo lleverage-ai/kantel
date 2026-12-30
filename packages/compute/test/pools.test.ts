@@ -5,6 +5,7 @@ import type { PersonIdentity } from "../src/auth.ts";
 import type { BackendHost, SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { firstPoolId } from "../src/pools.ts";
+import type { ComputeServiceOptions } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, joinTokenSpender, OPERATOR_POOLS } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
@@ -71,8 +72,15 @@ function hostsBackend(extra: () => readonly BackendHost[] = () => []) {
 	return { backend, told, registry, stub };
 }
 
-function setup(store: ComputeStore, backend: SandboxBackend, accountHosts = true, stickyDisks = false) {
+function setup(
+	store: ComputeStore,
+	backend: SandboxBackend,
+	accountHosts = true,
+	stickyDisks = false,
+	limits: ComputeServiceOptions["limits"] = {},
+) {
 	const api = createComputeApi({
+		limits,
 		store,
 		accountHosts,
 		stickyDisks,
@@ -718,6 +726,17 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		const named = await failure(tom.createSandbox({ from: saved.id, pool: "ci" }));
 		expect(named.message).toContain("The snapshot is in pool default, and the host holding it is in pool ci now");
 		expect(await store.sandboxes.list()).toHaveLength(before);
+	});
+
+	it("gives a sticky disk no pool by a create its account's limit refuses", async () => {
+		const { tom } = setup(await make(), hostsBackend().backend, true, true, { concurrentSandboxes: 1 });
+		await tom.createSandbox({ wait: true });
+		await tom.createStickyDisk({ name: "loose", sizeGb: 10 });
+		const refused = await failure(
+			tom.createSandbox({ type: "microvm", stickyDisks: [{ disk: "loose", path: "/loose" }], autoStopMinutes: null }),
+		);
+		expect(refused).toMatchObject({ status: 429, reason: "account_limit" });
+		expect((await tom.getStickyDisk("loose")).poolId).toBeUndefined();
 	});
 
 	it("keeps a sticky disk to its pool: its sandboxes go there, and one in another pool is refused, naming both", async () => {

@@ -20,6 +20,7 @@
  */
 
 import { KantelError } from "@kantel/contracts";
+import { ANY_TIME, NEVER } from "./due.ts";
 import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
 import type {
 	Collection,
@@ -37,6 +38,8 @@ export type SealMode = "on" | "off" | "undo";
 export const SEAL_PAGE = 100;
 /** How long after every record has been looked at they are looked at again, for what an older gateway wrote since. */
 const SEAL_AGAIN_MS = 60 * 60_000;
+/** How long a pass whose page couldn't be read waits before it reads it again. */
+const SEAL_RETRY_MS = 60_000;
 
 /** `KANTEL_SEAL_STORED_SECRETS`: `on`, `off` or `undo`; unset or empty is `off`. Throws for anything else. */
 export function parseSealMode(raw: string | undefined): SealMode {
@@ -82,8 +85,10 @@ export interface StoredSecrets {
 	readonly webhook: StoredSecret<StoredWebhook, string>;
 	readonly telemetry: StoredSecret<StoredTelemetry, HeaderValues>;
 	readonly upstream: StoredSecret<StoredProxy, HeaderValues>;
-	/** Converts the next page of stored records, when one is due: a step of the background migration. */
+	/** Converts the next page of stored records, when one is due: a step of the background migration (a `Duty`). */
 	pass(): Promise<void>;
+	/** When the next page is due: a past time while pages are left, `NEVER` with `off`. A restart begins at the first. */
+	dueAt(): number;
 }
 
 export interface StoredSecretsOptions {
@@ -266,7 +271,7 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 	let before: number | undefined;
 	let converted = 0;
 	let failed = 0;
-	let dueAt = Number.NEGATIVE_INFINITY;
+	let dueAt = mode === "off" ? NEVER : ANY_TIME;
 	let passing = false;
 
 	return {
@@ -274,7 +279,7 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 		telemetry,
 		upstream,
 		async pass() {
-			if (mode === "off" || passing || now() < dueAt) return;
+			if (passing || now() < dueAt) return;
 			passing = true;
 			try {
 				before = await kinds[kind]?.(before);
@@ -289,11 +294,16 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 				kind = 0;
 				converted = 0;
 				failed = 0;
+				// Records that couldn't be converted wait with the rest: they never bring the next look forward.
 				dueAt = now() + SEAL_AGAIN_MS;
+			} catch (error) {
+				dueAt = now() + SEAL_RETRY_MS;
+				throw error;
 			} finally {
 				passing = false;
 			}
 		},
+		dueAt: () => dueAt,
 	};
 }
 

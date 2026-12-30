@@ -217,6 +217,31 @@ func TestFollowsOnWhileKantelIsOutOfReach(t *testing.T) {
 	contains(t, "stderr", r.Stderr, "kantel: Kantel can't answer for now (The gateway is restarting); trying again")
 }
 
+func TestFollowsOnWhenABusyKantelSays(t *testing.T) {
+	busy := func(retryAfter string) reply {
+		answer := kantelError(503, "unavailable", "Kantel is restarting or busy")
+		answer.RetryAfter = retryAfter
+		return answer
+	}
+	// Waited out between two looks, so the second has all of its time.
+	r := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
+		commandOne: views(busy("20"), command(map[string]any{"stdout": "Done\n"})),
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "stdout", r.Stdout, "Done\n")
+	contains(t, "stderr", r.Stderr, "kantel: Kantel can't answer for now (Kantel is restarting or busy); trying again")
+	if len(r.Slept) != 1 || r.Slept[0] < 20*time.Second || r.Slept[0] > 30*time.Second {
+		t.Errorf("waited %v", r.Slept)
+	}
+	// One that asks for longer than follow goes on isn't asked sooner.
+	long := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
+		commandOne: func(call) any { return busy("3600") },
+	}})
+	eq(t, "exit", long.Code, 1)
+	eq(t, "waits", len(long.Slept), 0)
+	contains(t, "stderr", long.Stderr, "cmd_1 may still be running: kantel attach sbx_test1 cmd_1")
+}
+
 func TestGivesUpFollowingAfterTwoMinutes(t *testing.T) {
 	r := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
 		commandOne: func(call) any { return kantelError(503, "unavailable", "The gateway is down") },

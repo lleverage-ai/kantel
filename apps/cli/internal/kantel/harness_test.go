@@ -33,6 +33,8 @@ type reply struct {
 	Body   any
 	// Text is sent as it is, not as JSON (a proxy's page).
 	Text string
+	// RetryAfter is sent as the header, where it isn't empty.
+	RetryAfter string
 }
 
 func kantelError(status int, code, message string) reply {
@@ -68,6 +70,9 @@ func newFake(t *testing.T, r routes) *fake {
 		status := 200
 		if rep, ok := answer.(reply); ok {
 			status = rep.Status
+			if rep.RetryAfter != "" {
+				w.Header().Set("Retry-After", rep.RetryAfter)
+			}
 			if rep.Text != "" {
 				w.Header().Set("Content-Type", "text/html")
 				w.WriteHeader(status)

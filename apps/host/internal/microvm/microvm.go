@@ -1206,7 +1206,7 @@ func (m *Manager) adopt() error {
 		}
 		// Its last machine's stamp: a stopped sandbox's exit keeps it, and a later machine's stamps start above it.
 		s.healthAt = s.meta.HealthAt
-		if s.meta.State == proto.StateRunning && s.meta.Pid > 0 && processAlive(s.meta.Pid) {
+		if s.meta.State == proto.StateRunning {
 			machine, err := fc.Attach(s.vmDir(), s.meta.Pid)
 			if err == nil {
 				// Its API asked once, for the log: one that doesn't answer can't be paused, so the VM runs on as it is and its
@@ -1280,10 +1280,6 @@ func (m *Manager) oomKilled(pid int) bool {
 		return m.cfg.OOMKilled(pid)
 	}
 	return hostinfo.OOMKilled(pid, "firecracker")
-}
-
-func processAlive(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
 }
 
 func egressMode(e *proto.Egress) string {

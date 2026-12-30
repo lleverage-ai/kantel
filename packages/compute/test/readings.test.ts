@@ -27,8 +27,20 @@ function setup(over: (stub: SandboxBackend) => Partial<SandboxBackend> = () => (
 	const { usageReports: _, ...stub } = createStubBackend({ now: () => clock.now });
 	const memory = createMemoryStore();
 	const gets: string[] = [];
+	const roles: string[] = [];
 	const store = {
 		...memory,
+		sandboxesRead: (ids: readonly string[]) => {
+			gets.push(...ids);
+			return memory.sandboxesRead(ids);
+		},
+		members: {
+			...memory.members,
+			get: (id: string) => {
+				roles.push(id);
+				return memory.members.get(id);
+			},
+		},
 		sandboxes: {
 			...memory.sandboxes,
 			get: (id: string) => {
@@ -71,7 +83,7 @@ function setup(over: (stub: SandboxBackend) => Partial<SandboxBackend> = () => (
 		});
 		return clock.now;
 	};
-	return { api, clock, client, gets, tick, tom: client("tom"), ann: client("ann"), root: client("root") };
+	return { api, clock, client, gets, roles, tick, tom: client("tom"), ann: client("ann"), root: client("root") };
 }
 
 describe("several sandboxes' readings", () => {
@@ -156,6 +168,17 @@ describe("several sandboxes' readings", () => {
 		gets.length = 0;
 		await tom.listSandboxUsage({ since: { [box.id]: 0 } });
 		expect(gets).toEqual([box.id]);
+	});
+
+	it("read the caller's membership once an account, however many of its sandboxes", async () => {
+		const { tom, roles } = setup();
+		const org = await tom.createOrganisation({ name: "Acme" });
+		const made = [];
+		for (const account of [undefined, org.id, undefined, org.id]) made.push(await tom.createSandbox({ account }));
+		roles.length = 0;
+		const { items } = await tom.listSandboxUsage({ since: Object.fromEntries(made.map(({ id }) => [id, 0])) });
+		expect(items.map((item) => item.sandboxId)).toEqual(made.map(({ id }) => id));
+		expect(roles.sort()).toEqual([...new Set(made.map(({ accountId }) => `${accountId}:usr_tom`))].sort());
 	});
 });
 

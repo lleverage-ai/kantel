@@ -24,6 +24,7 @@ import {
 	type ComputeStore,
 	type HostSandboxUsageInfo,
 	type OOMPending,
+	type ReadSandbox,
 	type RunPeriod,
 	type SandboxRuns,
 	type SandboxRunsCursor,
@@ -274,7 +275,7 @@ export interface UsageOptions {
 	readonly limits: ComputeLimits;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
-	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "readableOf" | "sandboxFor">;
 	readonly emit: Events["emit"];
 	readonly hosts: Pick<HostRegistry, "accountHostFor" | "hostFor">;
 }
@@ -302,7 +303,7 @@ export function createUsage(options: UsageOptions): Usage {
 	const { store, backend, now, rates, limits, emit } = options;
 	const { closed, keepGoing } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
-	const { mayUse, sandboxFor } = options.access;
+	const { mayUse, readableOf, sandboxFor } = options.access;
 	const { accountHostFor, hostFor } = options.hosts;
 
 	/** Each sandbox's readings, and each host's, as they came (`recordUsage`); in this process's memory. */
@@ -421,7 +422,6 @@ export function createUsage(options: UsageOptions): Usage {
 				break;
 			}
 		}
-		const summary = written === undefined ? undefined : summarizeSamples(written);
 		// Exactly what `written` took in: what an older gateway has put on the sandbox since stays, for the next mean.
 		const moved = new Set(written === undefined ? [] : sandbox.samples.map((sample) => JSON.stringify(sample)));
 		await patchSandbox(sandboxId, (latest) => {
@@ -429,12 +429,30 @@ export function createUsage(options: UsageOptions): Usage {
 			const peakChanged = peak !== latest.peak;
 			// A deleted sandbox keeps no more means, but its last 5 minutes (closed once it stopped reporting) may hold its peak.
 			if (latest.state === "deleted") return peakChanged ? { ...latest, peak } : undefined;
-			// Never over the summary of samples written since `written`, which another gateway may have stored first.
-			const newer = (summary?.revision ?? 0) > (latest.sampleSummary?.revision ?? 0) ? summary : undefined;
 			const samples = latest.samples.filter((sample) => !moved.has(JSON.stringify(sample)));
-			if (!peakChanged && newer === undefined && samples.length === latest.samples.length) return undefined;
-			return { ...latest, peak, samples, ...(newer === undefined ? {} : { sampleSummary: newer }) };
+			const kept = { ...latest, peak, samples };
+			const summarized = written === undefined ? kept : withSummaryOf(kept, written);
+			if (!peakChanged && summarized === kept && samples.length === latest.samples.length) return undefined;
+			return summarized;
 		});
+	}
+
+	/**
+	 * `sandbox` with the summary of its samples as `stored`, and the highest of them in its peak: `sandbox` itself where
+	 * its summary is of these or later ones, which another gateway may have stored first.
+	 */
+	function withSummaryOf(sandbox: StoredSandbox, stored: StoredSandboxSamples): StoredSandbox {
+		if ((stored.revision ?? 0) <= (sandbox.sampleSummary?.revision ?? 0)) return sandbox;
+		const peak = stored.samples.reduce<StoredPeak | undefined>(
+			(highest, sample) =>
+				peakWith(highest, {
+					memMaxBytes: (sample.memoryMbMax ?? sample.memoryMb) * MIB,
+					memMaxAt: sample.at,
+					cpuMax: sample.cpuMax ?? sample.cpu,
+				}),
+			sandbox.peak,
+		);
+		return { ...sandbox, peak, sampleSummary: summarizeSamples(stored) };
 	}
 
 	/**
@@ -904,7 +922,7 @@ export function createUsage(options: UsageOptions): Usage {
 	 * closed a 5-minute mean, which is written in the sandbox's record.
 	 */
 	async function readUsage(
-		sandbox: StoredSandbox,
+		sandbox: ReadSandbox,
 		minGapMs: number,
 		hosts: () => Promise<readonly BackendHost[] | undefined> = hostsOnce(),
 	): Promise<boolean> {
@@ -936,7 +954,7 @@ export function createUsage(options: UsageOptions): Usage {
 	}
 
 	/** A sandbox's kept 5-minute means, and the one under way in this process's memory, if any. */
-	function withPartial(sandbox: StoredSandbox, stored?: readonly StoredSample[]): readonly StoredSample[] {
+	function withPartial(sandbox: ReadSandbox, stored?: readonly StoredSample[]): readonly StoredSample[] {
 		const base = stored === undefined ? sandbox.samples : mergeSampleLists(stored, sandbox.samples);
 		const partial = sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id);
 		const last = base[base.length - 1];
@@ -946,7 +964,7 @@ export function createUsage(options: UsageOptions): Usage {
 
 	/** A sandbox's readings after `since` as they came, and what they are out of: its memory and its disk. */
 	function readingsView(
-		sandbox: StoredSandbox,
+		sandbox: ReadSandbox,
 		since: number | undefined,
 		stored?: readonly StoredSample[],
 	): Pick<computeSchema.SandboxReadings, "memLimitBytes" | "diskTotalBytes" | "series"> {
@@ -996,7 +1014,10 @@ export function createUsage(options: UsageOptions): Usage {
 	}
 
 	/** A sandbox's peak with a 5-minute mean's highest readings in it: `peak` itself where they are no higher. */
-	function peakWith(peak: StoredPeak | undefined, rollup: Rollup): StoredPeak | undefined {
+	function peakWith(
+		peak: StoredPeak | undefined,
+		rollup: Pick<Rollup, "memMaxBytes" | "memMaxAt" | "cpuMax">,
+	): StoredPeak | undefined {
 		const memory = peak === undefined || rollup.memMaxBytes > peak.memoryBytes;
 		const cpu = peak === undefined || rollup.cpuMax > peak.cpu;
 		if (!memory && !cpu) return peak;
@@ -1096,8 +1117,20 @@ export function createUsage(options: UsageOptions): Usage {
 			await catchUpUsage();
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
 			// Its record moves only when the fallback's reading closed a 5-minute mean, which is kept in it.
-			const current = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;
-			const storedSamples = (await store.sandboxSamples.get(current.id))?.samples ?? [];
+			const read = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;
+			const stored = await store.sandboxSamples.get(read.id);
+			const storedSamples = stored?.samples ?? [];
+			// Its samples written and its summary of them not (`keepRollup` cut off between the two), which nothing puts right
+			// for one that has stopped: put right here, so its row in the list never goes on saying other than its chart.
+			const current = stored === undefined ? read : withSummaryOf(read, stored);
+			if (stored !== undefined && current !== read) {
+				keepGoing(
+					patchSandbox(read.id, (latest) => {
+						const summarized = withSummaryOf(latest, stored);
+						return summarized === latest ? undefined : summarized;
+					}),
+				);
+			}
 			const kept = withPartial(current, storedSamples);
 			const at = now();
 			const intervalMs = (query.intervalSeconds ?? 300) * 1000;
@@ -1142,12 +1175,14 @@ export function createUsage(options: UsageOptions): Usage {
 			requireScope(principal, "sandboxes:read");
 			await catchUpUsage();
 			const hosts = hostsOnce();
+			const readable = await readableOf(principal, Object.keys(query.since));
 			return {
-				items: await eachSeen(query.since, async (id, since) => {
-					const { sandbox } = await sandboxFor(principal, id, "sandboxes:read");
+				items: Object.entries(query.since).flatMap(([id, since]) => {
+					const sandbox = readable.get(id);
+					if (sandbox === undefined) return [];
 					// The fallback's reading runs a command in the sandbox: the next poll has it, so one slow sandbox holds up none.
 					keepGoing(readUsage(sandbox, FALLBACK_READ_GAP_MS, hosts));
-					return { sandboxId: sandbox.id, ...readingsView(sandbox, since) };
+					return [{ sandboxId: sandbox.id, ...readingsView(sandbox, since) }];
 				}),
 			};
 		},

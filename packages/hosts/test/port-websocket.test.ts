@@ -1,6 +1,7 @@
 // The WebSocket client the gateway opens over a sandbox's port stream (for Chromium's DevTools): its handshake, masked
 // frames out, and unmasked, fragmented, extended-length and control frames in.
 import { describe, expect, it } from "vitest";
+import { createFairBudget } from "../src/fair-budget.ts";
 import type { PortSink } from "../src/hub.ts";
 import { openPortWebSocket } from "../src/port-websocket.ts";
 
@@ -221,8 +222,8 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 	});
 
 	it("closes on a message in too many pieces, empty ones included, and counts each piece against the budget", async () => {
-		const budget = { limit: 1_000_000, held: 0 };
-		const socket = withOptions({ maxFragments: 100, budget });
+		const budget = createFairBudget(1_000_000);
+		const socket = withOptions({ maxFragments: 100, budget: budget.share("acc_1") });
 		await tick();
 		socket.server(enc(`${SWITCHED}\r\n`));
 		socket.server(serverFrame(0x1, new Uint8Array(0), false));
@@ -237,8 +238,8 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		expect(budget.held).toBe(0);
 
 		// Tiny pieces against a small shared budget: closed once their keep passes it.
-		const small = { limit: 2048, held: 0 };
-		const tiny = withOptions({ budget: small });
+		const small = createFairBudget(2048);
+		const tiny = withOptions({ budget: small.share("acc_1") });
 		await tick();
 		tiny.server(enc(`${SWITCHED}\r\n`));
 		tiny.server(serverFrame(0x1, enc("a"), false));
@@ -248,23 +249,23 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 	});
 
 	it("shares one budget between sockets, a message split across many chunks counted as it comes", async () => {
-		const budget = { limit: 8192, held: 0 };
-		const first = withOptions({ budget });
-		const second = withOptions({ budget });
+		const budget = createFairBudget(8192);
+		const first = withOptions({ budget: budget.share("acc_1") });
+		const second = withOptions({ budget: budget.share("acc_2") });
 		await tick();
 		first.server(enc(`${SWITCHED}\r\n`));
 		second.server(enc(`${SWITCHED}\r\n`));
 		expect(budget.held).toBe(0);
-		// The first holds 4 KiB of a 6000-byte message, 64 bytes at a time.
-		const big = serverFrame(0x2, new Uint8Array(6000));
+		// The first holds 4 KiB of a 5000-byte message, 64 bytes at a time.
+		const big = serverFrame(0x2, new Uint8Array(5000));
 		for (let at = 0; at < 4096; at += 64) first.server(big.subarray(at, at + 64));
 		expect(first.closes).toEqual([]);
 		expect(budget.held).toBe(4096);
 		// The second can't hold another message as big on top: it is closed before passing the budget.
-		const other = serverFrame(0x2, new Uint8Array(6000));
+		const other = serverFrame(0x2, new Uint8Array(5000));
 		for (let at = 0; at < other.length && second.closes.length === 0; at += 64) {
 			second.server(other.subarray(at, at + 64));
-			expect(budget.held).toBeLessThanOrEqual(budget.limit);
+			expect(budget.held).toBeLessThanOrEqual(8192);
 		}
 		expect(second.closes[0]?.code).toBe(1009);
 		expect(second.streamClosed()).toBe(true);
@@ -274,7 +275,7 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		expect(first.closes).toEqual([]);
 		expect(budget.held).toBe(0);
 		// Small messages still pass.
-		const small = withOptions({ budget });
+		const small = withOptions({ budget: budget.share("acc_2") });
 		await tick();
 		small.server(enc(`${SWITCHED}\r\n`));
 		small.server(serverFrame(0x1, enc("hello")));

@@ -131,13 +131,18 @@ afterEach(async () => {
 });
 
 function gateway(backend: SandboxBackend, store: ComputeStore = createMemoryStore()) {
-	/** Tom's sign-in, until it is ended; `stuck`, asking whether it is gets no answer. */
-	const session = { live: true, stuck: false };
+	/** Tom's sign-in, until it is ended; `stuck`, asking whether it is gets no answer, and `slowMs`, gets one so late. */
+	const session = { live: true, stuck: false, slowMs: 0, asked: 0 };
 	const api = createComputeApi({
 		backend,
 		store,
 		authenticatePerson: async () => ({ ...TOM, session: "tom's" }),
-		sessionLive: () => (session.stuck ? new Promise<never>(() => undefined) : Promise.resolve(session.live)),
+		sessionLive: async () => {
+			session.asked++;
+			if (session.stuck) return new Promise<never>(() => undefined);
+			if (session.slowMs > 0) await new Promise((resolve) => setTimeout(resolve, session.slowMs));
+			return session.live;
+		},
 	});
 	opened.push(api);
 	const clientFor = (token: string) =>
@@ -468,16 +473,18 @@ describe("following a command", () => {
 			host.stalled.now = true;
 			const past = { stdoutOffset: 100_000, stderrOffset: 0 };
 			const all = Array.from({ length: FOLLOWS_PER_SANDBOX }, () => follow({ ...past, waitMs: 8_000 }));
-			await vi.advanceTimersByTimeAsync(8_000);
+			// A second past its time, for the look it was at.
+			await vi.advanceTimersByTimeAsync(9_000);
 			for (const { followed, ms } of await Promise.all(all)) {
 				expect(followed).toEqual({ command: expect.objectContaining({ state: "running" }) });
-				expect(ms).toBe(8_000);
+				expect(ms).toBeGreaterThanOrEqual(8_000);
+				expect(ms).toBeLessThanOrEqual(9_000);
 			}
 			// Their share is free again, and the host's calls were given up on with them.
 			expect(host.stalled.waiting).toBe(0);
 			const short = follow({ ...past, waitMs: 1_000 });
-			await vi.advanceTimersByTimeAsync(1_000);
-			expect((await short).ms).toBe(1_000);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect((await short).ms).toBeLessThanOrEqual(2_000);
 			const once = follow({ ...past, waitMs: 0 });
 			await vi.advanceTimersByTimeAsync(5_000);
 			expect((await once).followed.command.state).toBe("running");
@@ -500,16 +507,60 @@ describe("following a command", () => {
 		const held = Array.from({ length: FOLLOWS_PER_SANDBOX }, () => follow({ waitMs: 8_000 }));
 		await vi.advanceTimersByTimeAsync(1_000);
 		session.stuck = true;
-		await vi.advanceTimersByTimeAsync(7_000);
+		await vi.advanceTimersByTimeAsync(8_000);
 		for (const { followed, ms } of await Promise.all(held)) {
 			expect(followed).toEqual({ command: expect.objectContaining({ state: "running" }) });
-			expect(ms).toBe(8_000);
+			expect(ms).toBe(9_000);
 		}
 		// Their share is free again.
 		session.stuck = false;
 		const next = follow({ waitMs: 1_000 });
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect((await next).error).toBeUndefined();
+	});
+
+	it("tells what it found as its time ran out, though its caller's access takes a while to read", async () => {
+		const host = machine();
+		const { id, session, follow } = await running(host);
+		host.write(id, "one\n");
+		const first = follow({ stdoutOffset: 0 });
+		await vi.advanceTimersByTimeAsync(200);
+		await first;
+		// Looked at again a second after that found some.
+		session.slowMs = 900;
+		host.write(id, "here\n");
+		const held = follow({ stdoutOffset: 4, waitMs: 1_500 });
+		await vi.advanceTimersByTimeAsync(3_000);
+		const { followed, ms } = await held;
+		expect(text(followed.stdout)).toBe("here\n");
+		expect(ms).toBeGreaterThan(1_500);
+		expect(ms).toBeLessThanOrEqual(2_500);
+		// And tells nothing of it to one whose sign-in ended meanwhile.
+		host.write(id, "more\n");
+		session.asked = 0;
+		const refused = follow({ stdoutOffset: 9, waitMs: 1_500 });
+		while (session.asked === 0) await vi.advanceTimersByTimeAsync(10);
+		session.live = false;
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect((await refused).error).toMatchObject({ status: 401 });
+	});
+
+	it("reads its caller's access once more for what it tells, and not at all to say there is nothing", async () => {
+		const host = machine();
+		const { id, session, follow } = await running(host);
+		// Every 5 s it is held, and no more as its time runs out.
+		const quiet = follow({});
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect((await quiet).followed.command.state).toBe("running");
+		expect(session.asked).toBe(3);
+		session.asked = 0;
+		const held = follow({ stdoutOffset: 0 });
+		await vi.advanceTimersByTimeAsync(1_000);
+		host.write(id, "done\n");
+		host.end(id);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(text((await held).followed.stdout)).toBe("done\n");
+		expect(session.asked).toBe(1);
 	});
 
 	it("counts as a use of its sandbox, written no more often than any other", async () => {

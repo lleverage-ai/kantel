@@ -498,14 +498,16 @@ export type StoredSandbox = Omit<
 		readonly pending?: OOMPending;
 	};
 	/**
-	 * A delete whose host was unreachable (`deleteSandbox`): retried automatically once the host reconnects
-	 * (`reportHostConnection`) or on the sweep so a transient disconnect never leaves a running VM stranded in `error`.
+	 * A delete begun and not finished, written with its move to `deleting`: what the sandbox was before it, and who asked
+	 * (absent where a gateway from before that was kept began it). Its gateway gone meanwhile, or its host unreachable
+	 * (`error`), it is finished once the host is connected (`reportHostConnection`) or by the sweep, so neither leaves a
+	 * running VM stranded.
 	 */
 	readonly deleteOwed?: {
 		readonly at: number;
 		readonly previousState: computeSchema.SandboxState;
-		readonly actor: StoredSandbox["createdBy"];
-		/** When a background retry (`finishOwedDelete`) last claimed this owed delete, so a stale claim can be reclaimed. */
+		readonly actor?: StoredSandbox["createdBy"];
+		/** When the gateway at it last said so: past `STOP_LEASE_MS`, another takes it over (`finishOwedDelete`). */
 		readonly claimedAt?: number;
 	};
 	/**
@@ -1490,8 +1492,39 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
+/**
+ * Removes records nothing can read any more, a small batch at a time, by the indexes the store has for its reads: it has
+ * none of its own, as each would cost every write of these busy kinds. Each answers where the next batch begins, or no
+ * `next` once there is nothing more to remove for now.
+ */
+export interface ExpiryWrites {
+	/**
+	 * Of the oldest records after `afterSeq`, those made before `before`: idempotency keys, or deliveries no longer
+	 * `pending`. Records go in as they are made, so it ends at the first one that is newer.
+	 */
+	pruneOldest(
+		kind: "idempotency" | "deliveries",
+		afterSeq: number,
+		before: number,
+	): Promise<{ readonly removed: number; readonly next?: number }>;
+	/**
+	 * The commands, with their output, of the next sandbox after `afterSandboxId` (`""`: the first) that has any, if it
+	 * was deleted and last ran before `before`, or its record is gone. A deleted sandbox's commands can't be read.
+	 */
+	pruneCommandsOfDeleted(
+		afterSandboxId: string,
+		before: number,
+	): Promise<{ readonly removed: number; readonly next?: string }>;
+}
+
 /** What a sandbox's running time and its cost are worked out from. */
 export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
+
+/** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
+export type ReadSandbox = Pick<
+	StoredSandbox,
+	"id" | "accountId" | "state" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources" | "samples"
+>;
 
 /** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
 export interface SandboxRunsCursor {
@@ -1540,6 +1573,8 @@ export interface ComputeStore {
 	readonly egress: Collection<StoredEgressEntry>;
 	/** Batched egress writes, per-sandbox trims and dead-sandbox pruning. */
 	readonly egressWrites: EgressWrites;
+	/** Removes what would otherwise be kept for ever (`expiry.ts`). */
+	readonly expiry: ExpiryWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
 	readonly bundles: Collection<StoredBundle>;
 	readonly bucketSources: Collection<StoredBucketSource>;
@@ -1668,11 +1703,6 @@ export interface ComputeStore {
 	/** Up to `limit` outbox records due by `at` (`outboxDue`), oldest due first, without loading the rest. */
 	listDueOutbox(at: number, limit: number): Promise<StoredEventOutbox[]>;
 	/**
-	 * Deletes up to `limit` finished (`delivered` or `failed`) webhook deliveries with `createdAt < before` directly in
-	 * the database without loading them into memory; answers how many rows were removed.
-	 */
-	pruneFinishedDeliveries(before: number, limit: number): Promise<number>;
-	/**
 	 * Atomically commits a delivery's completion together with its webhook's bookkeeping (`lastDelivery`,
 	 * `consecutiveFailures`, `enabled`), retrying if either record changed meanwhile. Returns the updated delivery, or
 	 * `undefined` without writing either record when `apply` declines (for example, a stale `claimId`).
@@ -1726,6 +1756,8 @@ export interface ComputeStore {
 	 * parsing full sandbox records.
 	 */
 	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
+	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
+	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
 	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
 	countActiveSandboxes(accountId: string): Promise<number>;
 	/**
@@ -1748,11 +1780,6 @@ export interface ComputeStore {
 	 * every undeleted sandbox.
 	 */
 	listSandboxesForLossRecovery(): Promise<StoredSandbox[]>;
-	/**
-	 * Deletes up to `limit` expired idempotency records (`createdAt < before`) directly in the database without loading
-	 * them into memory; answers how many rows were removed.
-	 */
-	pruneIdempotency(before: number, limit: number): Promise<number>;
 }
 
 /**
@@ -2269,6 +2296,38 @@ function memoryOwnerWrites(
 	};
 }
 
+/** `ExpiryWrites` in memory: all there is to remove in one batch. */
+function memoryExpiryWrites(
+	oldest: { readonly idempotency: MemoryTable<StoredIdempotency>; readonly deliveries: MemoryTable<StoredDelivery> },
+	commands: MemoryTable<StoredCommand>,
+	sandboxes: MemoryTable<StoredSandbox>,
+): ExpiryWrites {
+	return {
+		async pruneOldest(kind, afterSeq, before) {
+			let removed = 0;
+			for (const { seq, record } of oldest[kind].entries()) {
+				if (seq <= afterSeq) continue;
+				if (record.createdAt >= before) break;
+				if ("state" in record && record.state === "pending") continue;
+				if (oldest[kind].remove(record.id)) removed++;
+			}
+			return { removed };
+		},
+		async pruneCommandsOfDeleted(afterSandboxId, before) {
+			let removed = 0;
+			for (const { record } of commands.entries()) {
+				if (record.sandboxId <= afterSandboxId) continue;
+				const sandbox = sandboxes.records.get(record.sandboxId);
+				const kept =
+					sandbox !== undefined &&
+					(sandbox.state !== "deleted" || (sandbox.runs.at(-1)?.to ?? sandbox.createdAt) >= before);
+				if (!kept && commands.remove(record.id)) removed++;
+			}
+			return { removed };
+		},
+	};
+}
+
 /** Projects a `StoredSandbox` down to its `SandboxRuns` fields, matching the SQL projection. */
 const sandboxRunsOf = (sandbox: StoredSandbox): SandboxRuns => ({
 	id: sandbox.id,
@@ -2426,6 +2485,7 @@ export function createMemoryStore(): ComputeStore {
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
 		egress: egress.collection,
 		egressWrites: memoryEgressWrites(egress, sandboxes),
+		expiry: memoryExpiryWrites({ idempotency, deliveries }, commands, sandboxes),
 		bundles: memoryCollection(),
 		bucketSources: memoryCollection(),
 		fileUrls: fileUrls.collection,
@@ -2590,21 +2650,6 @@ export function createMemoryStore(): ComputeStore {
 				limit,
 			),
 		listDueOutbox: async (at, limit) => soonestDue(recordsOf(eventOutbox), outboxDue, at, limit),
-		async pruneFinishedDeliveries(before, limit) {
-			const batch = Math.max(1, limit);
-			let removed = 0;
-			for (const { record } of deliveries.entries()) {
-				if (removed >= batch) break;
-				if (
-					(record.state === "delivered" || record.state === "failed") &&
-					record.createdAt < before &&
-					deliveries.remove(record.id)
-				) {
-					removed++;
-				}
-			}
-			return removed;
-		},
 		async completeDelivery(deliveryId, webhookId, apply) {
 			const currentDelivery = deliveries.records.get(deliveryId);
 			if (currentDelivery === undefined) return undefined;
@@ -2684,6 +2729,12 @@ export function createMemoryStore(): ComputeStore {
 					...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
 				}));
 		},
+		async sandboxesRead(ids) {
+			return [...new Set(ids)].flatMap((id) => {
+				const sandbox = sandboxes.records.get(id);
+				return sandbox === undefined ? [] : [structuredClone(sandbox)];
+			});
+		},
 		async countActiveSandboxes(accountId) {
 			const active = new Set<string>(ACTIVE_SANDBOX_STATES);
 			let count = 0;
@@ -2726,15 +2777,6 @@ export function createMemoryStore(): ComputeStore {
 				}
 			}
 			return found;
-		},
-		async pruneIdempotency(before, limit) {
-			const batch = Math.max(1, limit);
-			let removed = 0;
-			for (const { record } of idempotency.entries()) {
-				if (removed >= batch) break;
-				if (record.createdAt < before && idempotency.remove(record.id)) removed++;
-			}
-			return removed;
 		},
 	};
 }

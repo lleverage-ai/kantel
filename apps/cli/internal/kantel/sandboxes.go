@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
@@ -695,8 +696,11 @@ func listCommand() *cli.Command {
 	}
 }
 
-// listEveryAccount lists the sandboxes in each account the caller may act in, every page of each. An account it
-// can't list in is named on stderr and left out, and the exit code is 1.
+// accountsAtOnce is how many accounts list --every-account asks about at once.
+const accountsAtOnce = 6
+
+// listEveryAccount lists the sandboxes in each account the caller may act in, every page of each, the accounts in their
+// own order. An account it can't list in is named on stderr and left out, and the exit code is 1.
 func listEveryAccount(c *cli.Context, client *api.Client, query *api.ListSandboxesQuery) error {
 	if query.Cursor != nil {
 		return cli.Usage("--every-account lists every page: leave out --cursor")
@@ -705,28 +709,46 @@ func listEveryAccount(c *cli.Context, client *api.Client, query *api.ListSandbox
 	if err != nil {
 		return err
 	}
+	type listed struct {
+		items []api.Sandbox
+		err   error
+	}
+	lists := make([]listed, len(accounts.Items))
+	slots := make(chan struct{}, accountsAtOnce)
+	var wg sync.WaitGroup
+	for i, a := range accounts.Items {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			q := *query
+			q.Account = &a.ID
+			for {
+				page, err := client.ListSandboxes(c.Ctx, &q)
+				if err != nil {
+					lists[i].err = err
+					return
+				}
+				lists[i].items = append(lists[i].items, page.Items...)
+				if page.NextCursor == nil {
+					return
+				}
+				q.Cursor = page.NextCursor
+			}
+		})
+	}
+	wg.Wait()
 	found := []api.Sandbox{}
 	failed := false
 	names := map[string]string{}
-	for _, a := range accounts.Items {
+	for i, a := range accounts.Items {
 		names[a.ID] = a.Name
 		if a.Kind == api.AccountKindPersonal {
 			names[a.ID] = "personal"
 		}
-		q := *query
-		q.Account = &a.ID
-		for {
-			page, err := client.ListSandboxes(c.Ctx, &q)
-			if err != nil {
-				failed = true
-				c.Note(fmt.Sprintf("kantel: couldn't list %s: %v", accountLabel(a), err))
-				break
-			}
-			found = append(found, page.Items...)
-			if page.NextCursor == nil {
-				break
-			}
-			q.Cursor = page.NextCursor
+		found = append(found, lists[i].items...)
+		if err := lists[i].err; err != nil {
+			failed = true
+			c.Note(fmt.Sprintf("kantel: couldn't list %s: %v", accountLabel(a), err))
 		}
 	}
 	c.Emit(nil, map[string]any{"items": found}, func() string {

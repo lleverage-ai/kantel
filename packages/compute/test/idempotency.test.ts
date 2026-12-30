@@ -655,6 +655,14 @@ describe("idempotency expiry and pruning", () => {
 				(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
 		});
 
+		// From a day before all the others.
+		for (let i = 0; i < 120; i++) {
+			await store.idempotency.put({
+				id: `user:usr_tom:old:${i}`,
+				createdAt: clock - IDEMPOTENCY_TTL_MS - 10_000 + i,
+				body: "{}",
+			});
+		}
 		const sandbox = await tom.createSandbox({ wait: true });
 		const first = await tom.runCommand(sandbox.id, { command: "echo first" }, key("k-ttl"));
 		// Within TTL, the same key replays the first answer and refuses a different request.
@@ -678,13 +686,6 @@ describe("idempotency expiry and pruning", () => {
 		expect(reused.exitCode).toBe(0);
 
 		// Sweep prunes expired idempotency records while leaving fresh ones intact.
-		for (let i = 0; i < 120; i++) {
-			await store.idempotency.put({
-				id: `user:usr_tom:old:${i}`,
-				createdAt: clock - IDEMPOTENCY_TTL_MS - 10_000 + i,
-				body: "{}",
-			});
-		}
 		await api.service.sweep();
 		await api.service.idle();
 		const remaining = (await store.idempotency.list()).map((r) => r.id);

@@ -438,7 +438,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		takeSnapshot: async (principal, { params, body, idempotencyKey }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "snapshots:write");
 			return once(principal, "takeSnapshot", { params, body, idempotencyKey }, async () => {
-				const current = await requireRunning(principal, sandbox.id);
+				const current = await requireRunning(principal, sandbox);
 				const taken = await backend.takeSnapshot(current.id, { memory: body.memory === true });
 				await requireSameTier(current, taken);
 				const at = now();

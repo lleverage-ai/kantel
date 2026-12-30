@@ -11,6 +11,9 @@ const DOMAIN = "kantel.run";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/** Sandbox `sbx_2` is an account of its own; the rest are one. */
+const accountOf = async (sandboxId: string) => (sandboxId === "sbx_2" ? "acc_2" : "acc_1");
+
 /** A port whose server is `serve`: called with the request's text once it is all written, and the sink to answer on. */
 async function exposed(serve: (request: string, sink: PortSink) => void) {
 	const closed: number[] = [];
@@ -32,7 +35,9 @@ async function exposed(serve: (request: string, sink: PortSink) => void) {
 	const router = createPortRouter({ domain: DOMAIN, openPort, store: createMemoryRelayStore() });
 	const { url } = await router.expose("sbx_1", 3000, { public: true, subdomain: "brave-otter-ab12cd" });
 	const gated = await router.expose("sbx_1", 4000, { public: false, subdomain: "brave-otter-ab12cd" });
-	return { router, url, gatedUrl: gated.url, closed, opened: () => opened };
+	const second = await router.expose("sbx_3", 3000, { public: true, subdomain: "quiet-owl-cd34ef" });
+	const other = await router.expose("sbx_2", 3000, { public: true, subdomain: "sly-fox-zz99yy" });
+	return { router, url, gatedUrl: gated.url, secondUrl: second.url, otherUrl: other.url, closed, opened: () => opened };
 }
 
 /** A body that counts how often it is read from and whether it was cancelled, and sends `first` then waits. */
@@ -83,13 +88,13 @@ describe("exposed ports in the stack object", () => {
 			sink.data(encoder.encode(`${head(5)}hello`));
 			sink.end("done");
 		});
-		const serve = createPortServing(router);
+		const serve = createPortServing(router, accountOf);
 		const answer = await serve(new Request(url));
 		expect(answer.status).toBe(200);
 		expect(await answer.text()).toBe("hello");
 		expect((await serve(new Request(url, { headers: { upgrade: "websocket" } }))).status).toBe(501);
 		expect((await serve(new Request("https://3000-nobody.kantel.run/"))).status).toBe(404);
-		expect((await createPortServing(undefined)(new Request(url))).status).toBe(404);
+		expect((await createPortServing(undefined, accountOf)(new Request(url))).status).toBe(404);
 	});
 
 	it("keeps a compressed answer's bytes and its Content-Encoding as the sandbox sent them", async () => {
@@ -99,7 +104,7 @@ describe("exposed ports in the stack object", () => {
 			sink.data(gzip);
 			sink.end("done");
 		});
-		const answer = await createPortServing(router)(new Request(url));
+		const answer = await createPortServing(router, accountOf)(new Request(url));
 		expect(answer.headers.get("content-encoding")).toBe("gzip");
 		expect(new Uint8Array(await answer.arrayBuffer())).toEqual(gzip);
 	});
@@ -109,7 +114,7 @@ describe("exposed ports in the stack object", () => {
 			sink.data(encoder.encode(`${head(String(request.length).length)}${request.length}`));
 			sink.end("done");
 		});
-		const serve = createPortServing(router, { bodyLimit: 16 });
+		const serve = createPortServing(router, accountOf, { bodyLimit: 16 });
 		const small = await serve(post(url, "0123456789"));
 		expect(small.status).toBe(200);
 		const declared = await serve(post(url, "x".repeat(17)));
@@ -127,7 +132,7 @@ describe("exposed ports in the stack object", () => {
 			sink.data(encoder.encode(`${head(2)}ok`));
 			sink.end("done");
 		});
-		const serve = createPortServing(router, { uploads: 2 });
+		const serve = createPortServing(router, accountOf, { uploads: 2 });
 		const first = heldBody([encoder.encode("a")]);
 		const second = heldBody([encoder.encode("b")]);
 		const answers = [serve(post(url, first.body)), serve(post(url, second.body))];
@@ -142,12 +147,31 @@ describe("exposed ports in the stack object", () => {
 		expect((await answers[1])?.status).toBe(200);
 	});
 
+	it("leaves an upload place for another account when one's sandboxes have taken all they may", async () => {
+		const { router, url, secondUrl, otherUrl } = await exposed((_request, sink) => {
+			sink.data(encoder.encode(`${head(2)}ok`));
+			sink.end("done");
+		});
+		const serve = createPortServing(router, accountOf);
+		const held = [heldBody([encoder.encode("a")]), heldBody([encoder.encode("b")])];
+		const answers = [serve(post(url, held[0]?.body ?? "")), serve(post(secondUrl, held[1]?.body ?? ""))];
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const refused = await serve(post(secondUrl, "c"));
+		expect(refused.status).toBe(503);
+		expect(await refused.text()).toContain("try again");
+		expect((await serve(post(otherUrl, "d"))).status).toBe(200);
+		for (const each of held) each.finish();
+		for (const each of answers) expect((await each).status).toBe(200);
+		// All it had is free again.
+		expect((await serve(post(url, "e"))).status).toBe(200);
+	});
+
 	it("reads no body of a request the router refuses, and takes no upload place for it", async () => {
 		const { router, gatedUrl } = await exposed((_request, sink) => {
 			sink.data(encoder.encode(`${head(2)}ok`));
 			sink.end("done");
 		});
-		const serve = createPortServing(router, { uploads: 1 });
+		const serve = createPortServing(router, accountOf, { uploads: 1 });
 		const nobody = watchedBody("x");
 		expect((await serve(post("https://3000-nobody.kantel.run/", nobody.body))).status).toBe(404);
 		const wrong = watchedBody("x");
@@ -167,7 +191,7 @@ describe("exposed ports in the stack object", () => {
 			sink.data(encoder.encode(`${head(2)}ok`));
 			sink.end("done");
 		});
-		const serve = createPortServing(router, { uploads: 1, bodyLimit: 8 });
+		const serve = createPortServing(router, accountOf, { uploads: 1, bodyLimit: 8 });
 		expect((await serve(post(url, "far too long for it"))).status).toBe(413);
 		expect((await serve(post(url, "fits"))).status).toBe(200);
 
@@ -200,7 +224,7 @@ describe("exposed ports in the stack object", () => {
 			}
 			for (let i = 0; i < 40; i++) sink.data(encoder.encode("x".repeat(1024)));
 		});
-		const serve = createPortServing(router);
+		const serve = createPortServing(router, accountOf);
 		const whole = await serve(new Request(url));
 		expect(await whole.text()).toBe("hello");
 		expect(whole.headers.get("x-check")).toBeNull();
@@ -215,7 +239,7 @@ describe("exposed ports in the stack object", () => {
 			sink = given;
 			given.data(encoder.encode(head(1_000_000)));
 		});
-		const serve = createPortServing(router, { answerQueueLimit: 1000 });
+		const serve = createPortServing(router, accountOf, { answerQueueLimit: 1000 });
 		const answer = await serve(new Request(url));
 		expect(answer.status).toBe(200);
 		// The sandbox sends far more than the client reads.
@@ -231,7 +255,7 @@ describe("exposed ports in the stack object", () => {
 			sinks.push(sink);
 			sink.data(encoder.encode(head(1_000_000)));
 		});
-		const serve = createPortServing(router, { answerQueueLimit: 1000, answerQueueBudget: 1500 });
+		const serve = createPortServing(router, accountOf, { answerQueueLimit: 1000, answerQueueBudget: 1500 });
 		const slow = await serve(new Request(url));
 		const slower = await serve(new Request(url));
 		sinks[0]?.data(new Uint8Array(800));
@@ -240,7 +264,7 @@ describe("exposed ports in the stack object", () => {
 		sinks[1]?.data(new Uint8Array(800));
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(closed).toEqual([2]);
-		await expect(slower.arrayBuffer()).rejects.toThrow(/too far behind/);
+		await expect(slower.arrayBuffer()).rejects.toThrow(/try again/);
 		// The first is still whole: what it holds is handed on as its client reads, and then its place is free.
 		const reader = slow.body?.getReader();
 		expect((await reader?.read())?.value?.byteLength).toBe(800);
@@ -250,5 +274,24 @@ describe("exposed ports in the stack object", () => {
 		expect((await reader?.read())?.value?.byteLength).toBe(900);
 		await reader?.cancel();
 		expect(closed).toEqual([2, 1]);
+	});
+
+	it("leaves room for another account's answer however much one's clients have fallen behind", async () => {
+		const sinks: PortSink[] = [];
+		const { router, url, secondUrl, otherUrl, closed } = await exposed((_request, sink) => {
+			sinks.push(sink);
+			sink.data(encoder.encode(head(1_000_000)));
+		});
+		const serve = createPortServing(router, accountOf, { answerQueueLimit: 1000, answerQueueBudget: 3000 });
+		// One account's slow clients, on two sandboxes, take all they are given.
+		for (const each of [url, secondUrl, url, secondUrl]) await serve(new Request(each));
+		for (let sent = 0; sent < 10; sent++) for (const sink of sinks) sink.data(new Uint8Array(100));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(closed.length).toBeGreaterThan(0);
+		const other = await serve(new Request(otherUrl));
+		sinks[4]?.data(new Uint8Array(500));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(closed).not.toContain(5);
+		expect((await other.body?.getReader().read())?.value?.byteLength).toBe(500);
 	});
 });
