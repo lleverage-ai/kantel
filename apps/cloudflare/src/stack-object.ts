@@ -73,13 +73,15 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 				`kantel: the stack object started in ${Math.round(performance.now() - started)} ms`,
 				JSON.stringify(stack.startedIn),
 			);
+			// Whatever else there is to wake for, or nothing.
+			await this.wakeAt(this.#reportStorage());
 			return { stack, gateway: createGateway(stack) };
 		},
 		reset: (reason) => this.ctx.abort(reason),
 		onStartError: (error) => console.error("kantel: the stack did not start; resetting the object", error),
 	});
 
-	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
+	/** Logs how full this object's storage is, once a day, and answers when it is due again (`storage-report.ts`). */
 	readonly #reportStorage = createStorageReporter(this.ctx.storage.sql);
 
 	/** How the stack is built beyond its config and storage; the dev entry point adds a mock Access issuer. */
@@ -163,9 +165,8 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 			console.error("kantel: the GitHub runner pass failed", error);
 			return Date.now() + 60_000;
 		});
-		const next = [swept, deletion, runners].filter((at): at is number => at !== undefined);
-		if (next.length > 0) await this.wakeAt(Math.min(...next));
-		this.#reportStorage();
+		const next = [swept, deletion, runners, this.#reportStorage()].filter((at): at is number => at !== undefined);
+		await this.wakeAt(Math.min(...next));
 	}
 
 	override async fetch(request: Request): Promise<Response> {
