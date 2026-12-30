@@ -57,6 +57,7 @@ import {
 	type StoredTemplate,
 	type StoredTemplateVersion,
 	type StoredUsageClaim,
+	type StoredUser,
 	type StoredWebhook,
 	type SweepSandboxSummary,
 	stickyDiskNameId,
@@ -1536,6 +1537,23 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	return {
 		persistent: true,
 		users: sqlCollection(driver, "users"),
+		async loadPerson(userId) {
+			const rows = await driver.query<{ kind: unknown; data: unknown }>(
+				"SELECT kind, data FROM compute_api_records WHERE id = ? AND kind IN ('deletions', 'users')",
+				[userId],
+			);
+			let user: StoredUser | undefined;
+			let deletion: StoredDeletion | undefined;
+			for (const row of rows) {
+				if (typeof row.data !== "string") continue;
+				if (row.kind === "users") user = JSON.parse(row.data) as StoredUser;
+				else if (row.kind === "deletions") deletion = JSON.parse(row.data) as StoredDeletion;
+			}
+			return {
+				...(user === undefined ? {} : { user }),
+				...(deletion === undefined ? {} : { deletion }),
+			};
+		},
 		accounts: sqlCollection(driver, "accounts"),
 		members: sqlCollection(driver, "members"),
 		invites: sqlCollection(driver, "invites"),

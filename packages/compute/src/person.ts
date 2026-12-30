@@ -17,6 +17,7 @@ import {
 	type IdentityDirectory,
 	isKantelError,
 	KantelError,
+	signInInfoOf,
 } from "@kantel/contracts";
 import type { PersonIdentity } from "./auth.ts";
 import { personName } from "./names.ts";
@@ -70,19 +71,24 @@ export async function personSignedIn(
 	const { userId } = caller.actor;
 	const outside = options.outside?.(caller) === true;
 	const ctx = callContextFor(caller);
+	// When `authenticator` resolved the user's profile and organisation-wide admin role live in `signIn`, reuse them
+	// directly instead of making a second D1 round trip for `authorize("admin")` and `getUser`.
+	const info = identity === undefined ? undefined : signInInfoOf(caller);
 	const [superAdmin, user] = await Promise.all([
-		!outside &&
-			identity !== undefined &&
-			identity.authorize(ctx, "admin").then(
-				() => true,
-				(error: unknown) => {
-					// Not an admin is an answer. No answer isn't: taking it for one would write an admin down as not one.
-					if (isKantelError(error) && error.code !== "unavailable") return false;
-					throw outage(error);
-				},
-			),
+		outside || identity === undefined
+			? false
+			: info?.admin !== undefined
+				? info.admin
+				: identity.authorize(ctx, "admin").then(
+						() => true,
+						(error: unknown) => {
+							// Not an admin is an answer. No answer isn't: taking it for one would write an admin down as not one.
+							if (isKantelError(error) && error.code !== "unavailable") return false;
+							throw outage(error);
+						},
+					),
 		// Without them they are called what they were at their last sign-in (`ensurePerson`), so this alone refuses nobody.
-		identity?.getUser?.(ctx, userId).catch(() => undefined),
+		info !== undefined ? info : identity?.getUser?.(ctx, userId).catch(() => undefined),
 	]);
 	const email = user?.email === undefined || user.email === "" ? undefined : user.email;
 	// A Kantel session can be ended (signing out), so access given under it records which one, to end with it.

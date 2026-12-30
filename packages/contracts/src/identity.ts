@@ -257,6 +257,36 @@ export interface SignIn {
 	readonly user: User;
 	/** Organisations the user was created in or holds a role in, in no particular order. */
 	readonly organisationIds: readonly OrganisationId[];
+	/**
+	 * Organisations (each still existing) where the user holds an organisation-wide admin role at this sign-in.
+	 * Populated by the SQL and memory directories so callers need not make a second round trip to `authorize("admin")`.
+	 */
+	readonly adminOrganisationIds?: readonly OrganisationId[];
+}
+
+/**
+ * Live user profile and organisation-admin verdict resolved during `signIn`, attached out-of-band to the
+ * `AuthenticatedCaller` returned by `Authenticator.authenticate` so `personSignedIn` avoids extra identity round trips
+ * without altering the enumerable shape of `AuthenticatedCaller`.
+ */
+export interface SignInInfo {
+	readonly name: string;
+	readonly email?: string;
+	/** Whether the user holds an organisation-wide admin role in `caller.organisationId` at this sign-in. */
+	readonly admin?: boolean;
+}
+
+const signInInfos = new WeakMap<AuthenticatedCaller, SignInInfo>();
+
+/** Associates live sign-in details with `caller` for the duration of this request. */
+export function attachSignInInfo<T extends AuthenticatedCaller>(caller: T, info: SignInInfo): T {
+	signInInfos.set(caller, info);
+	return caller;
+}
+
+/** The live sign-in details resolved when `caller` was authenticated, or undefined when unavailable. */
+export function signInInfoOf(caller: AuthenticatedCaller): SignInInfo | undefined {
+	return signInInfos.get(caller);
 }
 
 /** How a caller proved who it is. */

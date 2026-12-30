@@ -3650,10 +3650,10 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		const store = await make();
 		const { api, ann } = setup(undefined, { store });
 		// Their deletion is recorded while the sign-in is setting them up for the first time.
-		const get = store.users.get.bind(store.users);
+		const insert = store.users.insert.bind(store.users);
 		let once = true;
-		store.users.get = async (id) => {
-			if (once && id === "usr_ann") {
+		store.users.insert = async (record) => {
+			if (once && record.id === "usr_ann") {
 				once = false;
 				await store.deletions.put({
 					id: "usr_ann",
@@ -3665,7 +3665,7 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 					attempts: 0,
 				});
 			}
-			return get(id);
+			return insert(record);
 		};
 		expect((await failure(ann.getCaller())).status).toBe(401);
 		// What it made landed before the deletion retired them; the deletion's passes clear it, by its account's ID.
