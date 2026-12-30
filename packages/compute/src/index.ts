@@ -30,6 +30,7 @@ export * from "./routed-backend.ts";
 export * from "./secrets.ts";
 export * from "./service.ts";
 export * from "./store.ts";
+export { parseSealMode, SEAL_STORED_SETTING, type SealMode } from "./stored-secrets.ts";
 export * from "./stub-backend.ts";
 export { type TarEntry, writeTar } from "./tar.ts";
 export * from "./telemetry.ts";

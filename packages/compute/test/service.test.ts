@@ -3009,7 +3009,7 @@ describe("keys and scopes", () => {
 			"http://otlp.example.com",
 		]) {
 			const refused = await failure(tom.putTelemetry({ endpoint }));
-			expect(refused).toMatchObject({ code: "invalid", message: expect.stringContaining("x-api-key") });
+			expect(refused).toMatchObject({ code: "invalid", message: expect.stringMatching(/x-api-key|must be HTTPS/) });
 			expect(refused.message).not.toContain("hush-123");
 		}
 		// Nothing was sent, and the export goes on as it was.

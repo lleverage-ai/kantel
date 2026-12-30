@@ -80,6 +80,11 @@
  *                                `collector.internal:4318, 10.20.0.0/16` (`parseOutboundAllow`), over http:// too. Default
  *                                none. One saved already that isn't allowed is named in the log at start and keeps its
  *                                settings (`refusedDestinations`)
+ *   KANTEL_SEAL_STORED_SECRETS   `on` keeps webhooks' signing secrets and the header values of OpenTelemetry exports and
+ *                                proxies' upstreams sealed with KANTEL_SECRETS_KEY, those stored already included (off by
+ *                                default: gateways from before this can't read them sealed, so a replicated install turns
+ *                                it on once every gateway runs this version). `undo` opens them again, before going back
+ *                                to such a version
  *   KANTEL_HOST_LOST_AFTER_MINUTES
  *                                how long a host may stay disconnected before it counts as lost (default 5, at least 1):
  *                                its sandboxes move to `lost`, with a `sandbox.lost` event each, and it deletes them when
@@ -130,11 +135,14 @@ import {
 	type OutboundAllow,
 	type PersonDirectory,
 	parseOutboundAllow,
+	parseSealMode,
 	personSignedIn,
 	type RequestTiming,
 	recordHostWait,
 	refusedDestinations,
 	type SandboxBackend,
+	SEAL_STORED_SETTING,
+	type SealMode,
 } from "@kantel/compute";
 import { createDirBundleStore, createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createNodeOutbound } from "@kantel/compute/outbound-node";
@@ -233,6 +241,8 @@ export interface ComputeConfig {
 	 * once every gateway runs a version that has it.
 	 */
 	readonly snapshotExpiry?: boolean;
+	/** Whether webhook secrets and header values are kept sealed, from KANTEL_SEAL_STORED_SECRETS. Absent, `off`. */
+	readonly sealStoredSecrets?: SealMode;
 	/**
 	 * How long a host may stay disconnected before it counts as lost, from KANTEL_HOST_LOST_AFTER_MINUTES. Absent, the
 	 * default, 5 minutes.
@@ -261,8 +271,10 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 		...(experimentalSwitch(env.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS") ? { stickyDisks: true } : {}),
 	};
 	const allow = parseOutboundAllow(env[OUTBOUND_ALLOW_SETTING]);
+	const sealing = parseSealMode(env[SEAL_STORED_SETTING]);
 	const expiry = {
 		...(allow.length === 0 ? {} : { outboundAllow: allow }),
+		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
 		...(snapshotExpirySwitch(env.KANTEL_SNAPSHOT_EXPIRY) ? { snapshotExpiry: true } : {}),
 		...hostLostAfter(env[HOST_LOST_AFTER_SETTING]),
 	};
@@ -618,6 +630,8 @@ export async function gatewayCompute(options: {
 	readonly snapshotExpiry?: boolean;
 	/** Where webhooks and exports may go besides public HTTPS endpoints (KANTEL_OUTBOUND_ALLOW). Default nowhere. */
 	readonly outboundAllow?: OutboundAllow;
+	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
+	readonly sealStoredSecrets?: SealMode;
 	/** How long a host may stay disconnected before it is lost (KANTEL_HOST_LOST_AFTER_MINUTES). Default 5 minutes. */
 	readonly hostLostAfterMs?: number;
 	/** Sandboxes' live changes from the other replicas over the database (live-relay.ts); absent, this gateway's only. */
@@ -687,6 +701,7 @@ export async function gatewayCompute(options: {
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
 		...(baseImages === undefined ? {} : { baseImages }),
 		...(bundleStore === undefined ? {} : { mounts: { bundles: bundleStore } }),
 		...(options.invites === undefined ? {} : { invites: options.invites }),

@@ -25,6 +25,7 @@ import type { BaseImages } from "./base-status.ts";
 import type { LiveRelay } from "./live.ts";
 import { FILE_URL_PATH, type MountsOptions } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
+import { sealerFor } from "./secrets.ts";
 import {
 	type ComputeLimits,
 	type ComputeService,
@@ -34,6 +35,7 @@ import {
 	type RateTable,
 } from "./service.ts";
 import { type ComputeStore, createMemoryStore, fenceClosedAccounts } from "./store.ts";
+import { createStoredSecrets, type SealMode } from "./stored-secrets.ts";
 import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts";
 import { type RequestTiming, timeRequest } from "./timing.ts";
 import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
@@ -104,6 +106,12 @@ export interface ComputeApiOptions {
 	 */
 	readonly secretsKey?: string;
 	/**
+	 * `KANTEL_SEAL_STORED_SECRETS`: whether webhooks' signing secrets and the header values of telemetry exports and
+	 * proxies' upstreams are written sealed with that key too (`stored-secrets.ts`). Default `off`, as gateways from before
+	 * can't read them sealed. `on` and `undo` without a key: `createComputeApi` throws.
+	 */
+	readonly sealStoredSecrets?: SealMode;
+	/**
 	 * Image patching (experimental, `KANTEL_IMAGE_PATCHING`): Kantel's base image index, cached by the caller
 	 * (`baseImageIndexReader`). Absent, off: no `base` fields, and its routes answer `not_supported`.
 	 */
@@ -171,11 +179,20 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const store = fenceClosedAccounts(options.store ?? createMemoryStore());
 	const now = options.now ?? (() => Date.now());
 	const basePath = (options.basePath ?? "/v1").replace(/\/+$/, "");
+	const sealer = sealerFor(store, options.secretsKey);
+	const secrets = createStoredSecrets({
+		store,
+		now,
+		log: (message) => console.log(`kantel: ${message}`),
+		...(sealer === undefined ? {} : { sealer }),
+		...(options.sealStoredSecrets === undefined ? {} : { mode: options.sealStoredSecrets }),
+	});
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
-	const dispatcher = createWebhookDispatcher({ store, now, outbound });
+	const dispatcher = createWebhookDispatcher({ store, secrets, now, outbound });
 	let service: ComputeService | undefined;
 	const exporter = createTelemetryExporter({
 		store,
+		secrets,
 		now,
 		outbound,
 		collect: async () => (service === undefined ? [] : service.sampleUsage()),
@@ -186,6 +203,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		dispatcher,
 		exporter,
 		outbound,
+		secrets,
 		now,
 		apiBasePath: basePath,
 		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
@@ -204,7 +222,7 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
 		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
 		...(options.deploymentAdmin === undefined ? {} : { deploymentAdmin: options.deploymentAdmin }),
-		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		...(sealer === undefined ? {} : { sealer }),
 		...(options.baseImages === undefined ? {} : { baseImages: options.baseImages }),
 		...(options.mounts === undefined ? {} : { mounts: options.mounts }),
 		...(options.invites === undefined ? {} : { invites: options.invites }),

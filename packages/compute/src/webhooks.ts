@@ -16,7 +16,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import { createOutbound, type Outbound } from "./outbound.ts";
+import { createOutbound, type Outbound, type OutboundResult } from "./outbound.ts";
 import {
 	type ComputeStore,
 	type StoredDelivery,
@@ -24,6 +24,7 @@ import {
 	type StoredWebhook,
 	webhookWants,
 } from "./store.ts";
+import { createStoredSecrets, type StoredSecrets } from "./stored-secrets.ts";
 import { base64ToBytes, bytesToBase64, randomId } from "./util.ts";
 
 export const WEBHOOK_SECRET_PREFIX = "whsec_";
@@ -152,6 +153,8 @@ export interface WebhookDispatcherOptions {
 	readonly store: ComputeStore;
 	/** The guard deliveries are sent through. Default one over `fetch`. */
 	readonly outbound?: Outbound;
+	/** Opens webhooks' signing secrets. Default one that reads only those in the clear. */
+	readonly secrets?: Pick<StoredSecrets, "webhook">;
 	/** Default the global `fetch`. */
 	readonly fetch?: typeof fetch;
 	/** Default `Date.now`. */
@@ -194,6 +197,7 @@ export interface WebhookDispatcher {
 /** The dispatcher of an account's events to its webhooks. */
 export function createWebhookDispatcher(options: WebhookDispatcherOptions): WebhookDispatcher {
 	const { store } = options;
+	const secrets = options.secrets ?? createStoredSecrets({ store });
 	const now = options.now ?? (() => Date.now());
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? DELIVERY_TIMEOUT_MS;
@@ -270,17 +274,24 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		}
 		const sentAt = now();
 		const timestamp = Math.floor(sentAt / 1000);
-		const { ok, status, error, refused } = await outbound.post(webhook.url, "The endpoint", {
-			headers: {
-				"content-type": "application/json",
-				"user-agent": "Kantel-Webhooks/1",
-				"webhook-id": delivery.eventId,
-				"webhook-timestamp": String(timestamp),
-				"webhook-signature": await signWebhook(webhook.secret, delivery.eventId, timestamp, delivery.body),
-			},
-			body: delivery.body,
-			timeoutMs,
-		});
+		const { ok, status, error, refused } = await secrets.webhook.open(webhook).then(
+			async (secret) =>
+				outbound.post(webhook.url, "The endpoint", {
+					headers: {
+						"content-type": "application/json",
+						"user-agent": "Kantel-Webhooks/1",
+						"webhook-id": delivery.eventId,
+						"webhook-timestamp": String(timestamp),
+						"webhook-signature": await signWebhook(secret, delivery.eventId, timestamp, delivery.body),
+					},
+					body: delivery.body,
+					timeoutMs,
+				}),
+			(thrown: unknown): OutboundResult => ({
+				ok: false,
+				error: thrown instanceof Error ? thrown.message : "The webhook's signing secret can't be read",
+			}),
+		);
 		const finishedAt = now();
 		const finishDelivery = (current: StoredDelivery, recordedAt: number): StoredDelivery => {
 			const { claimId: _cleared, ...rest } = current;

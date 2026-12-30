@@ -258,6 +258,16 @@ describe("deploy config", () => {
 		);
 	});
 
+	it("seals stored secrets only once the var says so, and only with the key", () => {
+		const access = { KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", KANTEL_ACCESS_AUD: "aud" };
+		const deployed = deployConfig(rawConfig, deployValues(configured, "deploy")).vars as Record<string, string>;
+		expect(gatewayConfig({ ...access, ...deployed }).sealStoredSecrets).toBeUndefined();
+		const key = { KANTEL_SECRETS_KEY: Buffer.alloc(32, 7).toString("base64") };
+		expect(gatewayConfig({ ...access, ...key, KANTEL_SEAL_STORED_SECRETS: "on" }).sealStoredSecrets).toBe("on");
+		expect(() => gatewayConfig({ ...access, KANTEL_SEAL_STORED_SECRETS: "on" })).toThrow("KANTEL_SECRETS_KEY");
+		expect(() => gatewayConfig({ ...access, ...key, KANTEL_SEAL_STORED_SECRETS: "yes" })).toThrow("KANTEL_SEAL_STORED");
+	});
+
 	it("runs snapshot expiry on the deployed stack, and reads the switch strictly", () => {
 		const access = { KANTEL_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", KANTEL_ACCESS_AUD: "aud" };
 		const deployed = deployConfig(rawConfig, deployValues(configured, "deploy")).vars as Record<string, string>;

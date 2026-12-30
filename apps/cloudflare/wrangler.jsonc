@@ -111,6 +111,10 @@
 		// Expiry of automatic snapshots past their expiresAt (packages/compute, expireSnapshots). The deployment runs one
 		// stack object, whose first pass waits 15 minutes after it starts, past a deploy's overlap with the one it replaces.
 		"KANTEL_SNAPSHOT_EXPIRY": "on",
+		// `on` keeps webhooks' signing secrets and the header values of telemetry exports and proxies' upstreams sealed with
+		// the KANTEL_SECRETS_KEY secret (packages/compute, stored-secrets.ts), those stored already included. Off until a
+		// version that reads them sealed has been deployed, as one from before can't; `undo` opens them for a rollback.
+		"KANTEL_SEAL_STORED_SECRETS": "",
 		// How long a host may stay disconnected before it counts as lost, in minutes (packages/compute, markLostHosts):
 		// its sandboxes move to `lost`, and it deletes them when it connects again. Empty: 5.
 		"KANTEL_HOST_LOST_AFTER_MINUTES": "",

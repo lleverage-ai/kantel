@@ -354,6 +354,7 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 		...(options.config.secretsKey === undefined ? {} : { secretsKey: options.config.secretsKey }),
 		onRequest,
 		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
+		...(options.config.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.config.sealStoredSecrets }),
 		now: () => clock.now(),
 	});
 	phase("compute");

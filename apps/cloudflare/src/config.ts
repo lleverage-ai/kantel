@@ -3,7 +3,14 @@
  * and AUD tag are what every visitor's token already names, and the admin email only invites someone Access must still
  * let in. The OAuth clients' secrets and KANTEL_SECRETS_KEY are Worker secrets, never vars.
  */
-import { DEFAULT_BASE_IMAGE_INDEX, hostLostAfterSetting, parseSecretsKey } from "@kantel/compute";
+import {
+	DEFAULT_BASE_IMAGE_INDEX,
+	hostLostAfterSetting,
+	parseSealMode,
+	parseSecretsKey,
+	SEAL_STORED_SETTING,
+	type SealMode,
+} from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import { DEFAULT_HOST_RELEASES_URL } from "@kantel/hosts/releases";
 import { type OAuthClients, oauthClientsFromEnv } from "@kantel/identity/oauth";
@@ -90,6 +97,12 @@ export interface GatewayVars {
 	 * Losing or changing it loses every value sealed with it.
 	 */
 	readonly KANTEL_SECRETS_KEY?: string;
+	/**
+	 * Whether webhooks' signing secrets and the header values of telemetry exports and proxies' upstreams are kept sealed
+	 * with that key: `on`, `undo` (opened again, before a rollback past the version that reads them sealed) or `off`, the
+	 * default. `on` and `undo` need the key.
+	 */
+	readonly KANTEL_SEAL_STORED_SECRETS?: string;
 }
 
 /**
@@ -162,6 +175,8 @@ export interface GatewayConfig {
 	readonly hostLostAfterMs?: number;
 	/** KANTEL_SECRETS_KEY, checked: 32 bytes in base64. Absent, protected values and secret files are refused. */
 	readonly secretsKey?: string;
+	/** From KANTEL_SEAL_STORED_SECRETS. Absent, off. */
+	readonly sealStoredSecrets?: SealMode;
 	/**
 	 * Email-code sign-in and open sign-up on the public origin. Absent unless KANTEL_PUBLIC_URL and KANTEL_SIGN_IN_FROM
 	 * are both set; it then also needs the `SIGN_IN_MAIL` binding to send anything.
@@ -223,6 +238,7 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 			? undefined
 			: hostLostAfterSetting(vars.KANTEL_HOST_LOST_AFTER_MINUTES);
 	const secretsKey = trimmed(vars.KANTEL_SECRETS_KEY);
+	const sealing = sealSwitch(vars.KANTEL_SEAL_STORED_SECRETS, secretsKey !== "");
 	// A key that isn't one is refused here, as the self-hosted gateway refuses to start with it, rather than on the first
 	// protected value. The message names the setting, never the value.
 	if (secretsKey !== "") {
@@ -258,7 +274,22 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 		...(snapshotExpiry ? { snapshotExpiry } : {}),
 		...(hostLostAfterMs === undefined ? {} : { hostLostAfterMs }),
 		...(secretsKey === "" ? {} : { secretsKey }),
+		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
 	};
+}
+
+/** KANTEL_SEAL_STORED_SECRETS, which needs the key it seals with: refused here rather than leaving values in the clear. */
+function sealSwitch(raw: string | undefined, hasKey: boolean): SealMode {
+	let mode: SealMode;
+	try {
+		mode = parseSealMode(raw);
+	} catch (error) {
+		throw new KantelError("invalid", error instanceof Error ? error.message : `${SEAL_STORED_SETTING} isn't valid`);
+	}
+	if (mode !== "off" && !hasKey) {
+		throw new KantelError("invalid", `${SEAL_STORED_SETTING}=${mode} needs the Worker secret KANTEL_SECRETS_KEY`);
+	}
+	return mode;
 }
 
 /** A switch that is `on` or off (unset, empty or `off`); anything else is refused rather than read as off. */
