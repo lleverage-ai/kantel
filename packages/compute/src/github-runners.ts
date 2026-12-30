@@ -1278,8 +1278,64 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 		if (released !== undefined) lease.record = released;
 	}
 
-	/** One pass over one integration, holding its lease; answers when it wants the next. */
-	async function pass(integrationId: string): Promise<number> {
+	/** One pass over one integration, holding its lease only when work is due; answers when it wants the next. */
+	async function pass(integrationId: string, prefetched?: StoredGithubRunners): Promise<number> {
+		const t = now();
+		const current = prefetched ?? (await store.githubRunners.get(integrationId));
+		if (current === undefined) return t + IDLE_TICK_MS;
+		seen.set(integrationId, current);
+		// Another pass is under way: it does this one's work, and this one looks again soon.
+		if (current.lease !== undefined && current.lease.until > t) return t + ACTIVE_TICK_MS;
+		// When nothing on the record demands the lease, check active machines and jobs first so an idle integration
+		// neither writes a lease nor reads pools/keys every minute. A second gateway still competes on `takeLease` the
+		// moment anything is queued, running, retiring, unplaced, or found orphaned.
+		const needsLeaseForRecord =
+			current.retiringAt !== undefined ||
+			current.making === true ||
+			(current.backoff !== undefined && Object.keys(current.backoff).length > 0) ||
+			(options.place !== undefined && current.pools.some((pool) => pool.poolId === undefined));
+		if (!needsLeaseForRecord) {
+			const [machines, jobs] = await Promise.all([
+				store.githubRunnerMachines.list({ integrationId: current.id }),
+				store.githubRunnerJobs.list({ integrationId: current.id }, { state: ACTIVE_JOB_STATES }),
+			]);
+			if (machines.length === 0 && jobs.length === 0) {
+				if (t - (prunedJobsAt.get(current.id) ?? Number.NEGATIVE_INFINITY) >= JOB_PRUNE_EVERY_MS) {
+					const removed = await store
+						.pruneGithubRunnerJobs(current.id, t - ENDED_JOB_TTL_MS, JOB_PRUNE_BATCH)
+						.catch(() => 0);
+					if (removed < JOB_PRUNE_BATCH) prunedJobsAt.set(current.id, t);
+				}
+				let hasOrphan = false;
+				if (t - (sweptOrphansAt.get(current.id) ?? Number.NEGATIVE_INFINITY) >= ORPHAN_SWEEP_EVERY_MS) {
+					const cleanup = await options.cleanupPrincipalOf(current.keyId);
+					if (cleanup === undefined) {
+						sweptOrphansAt.set(current.id, t);
+					} else {
+						try {
+							const labelled = await options.sandboxes.listMadeBy(current.accountId, current.keyId, {
+								[RUNNER_LABEL]: current.id,
+							});
+							hasOrphan = labelled.some((sandbox) => t - sandbox.createdAt >= ORPHAN_MIN_AGE_MS);
+							if (!hasOrphan) sweptOrphansAt.set(current.id, t);
+						} catch (error) {
+							log(`[github-runners] listing runner sandboxes failed: ${messageOf(error)}`);
+							sweptOrphansAt.set(current.id, t - ORPHAN_SWEEP_EVERY_MS + IDLE_TICK_MS);
+						}
+					}
+				}
+				if (
+					current.enabled &&
+					current.pools.length > 0 &&
+					!reconciling.has(current.id) &&
+					(current.reconcileAt ?? 0) <= t
+				) {
+					const principal = await options.principalOf(current.keyId);
+					if (principal !== undefined) await startReconcile(current);
+				}
+				if (!hasOrphan) return now() + IDLE_TICK_MS;
+			}
+		}
 		const taken = await takeLease(integrationId);
 		// Another pass is under way: it does this one's work, and this one looks again soon.
 		if (taken === undefined) {
@@ -2381,12 +2437,12 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	 * the rest. A queued pass reads the jobs and runners when it starts, after every caller's work was recorded, so it
 	 * does all of theirs: a burst of webhooks makes at most one pass running and one waiting, not one each.
 	 */
-	function serialPass(integrationId: string): Promise<number> {
+	function serialPass(integrationId: string, prefetched?: StoredGithubRunners): Promise<number> {
 		const slot = passing.get(integrationId);
 		if (slot === undefined) {
 			const fresh: { running: Promise<number>; queued?: Promise<number> } = { running: Promise.resolve(0) };
 			passing.set(integrationId, fresh);
-			return runIn(fresh, integrationId);
+			return runIn(fresh, integrationId, prefetched);
 		}
 		slot.queued ??= slot.running
 			.catch(() => 0)
@@ -2398,8 +2454,12 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 	}
 
 	/** Starts a pass as `slot`'s running one, and forgets the slot once it ends with none queued after it. */
-	function runIn(slot: { running: Promise<number>; queued?: Promise<number> }, integrationId: string) {
-		const running = pass(integrationId);
+	function runIn(
+		slot: { running: Promise<number>; queued?: Promise<number> },
+		integrationId: string,
+		prefetched?: StoredGithubRunners,
+	) {
+		const running = pass(integrationId, prefetched);
 		slot.running = running;
 		const settle = () => {
 			if (slot.running === running && slot.queued === undefined && passing.get(integrationId) === slot) {
@@ -2632,7 +2692,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			let due = now() + IDLE_TICK_MS;
 			for (const record of records) {
 				try {
-					due = Math.min(due, await serialPass(record.id));
+					due = Math.min(due, await serialPass(record.id, record));
 				} catch (error) {
 					await noteError(record, `a pass failed: ${messageOf(error)}`);
 					due = Math.min(due, now() + ACTIVE_TICK_MS);

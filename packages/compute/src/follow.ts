@@ -5,7 +5,8 @@
  * - **Its end** wakes a held call at once: this gateway's own record of it (`wake`), or, for a command another gateway
  *   started or this one started before a restart, one `commandResult` held by its host, shared by all its followers here
  *   and kept between their calls. A record another gateway wrote (a kill, a stop) is seen within `RECHECK_MS`.
- * - **Its output** has no wake: hosts only answer a held call at a command's end. So its host is looked at while a call
+ * - **Its output** wakes it too where its host says how much there is on that shared wait (`onOutput`: sizes, never the
+ *   output): its host is looked at then, and otherwise hardly at all. A host that says nothing is looked at while a call
  *   is held, about once a second while output comes and less and less often to once in `LOOK_MAX_MS` while none does. The
  *   pace is the command's (`Watch`), not the call's: a client that calls again at once, or many of them, don't quicken it.
  * - **A look** is one `commandResult` while the output is small (both streams, and the end, in one call), and past
@@ -35,6 +36,11 @@ const LOOK_AGAIN_MS = 1_000;
 const LOOK_MS = 500;
 /** While none comes: a quarter of the time since the last, up to this. */
 const LOOK_MAX_MS = 2_000;
+/** While its host says when there is more: in case a word of it was lost, and how soon after a look the next may be. */
+const LOOK_TOLD_MS = 30_000;
+const LOOK_TOLD_AGAIN_MS = 200;
+/** The most of a stream a look may leave: the start of a UTF-8 sequence whose rest hasn't come. */
+const PARTIAL_BYTES = 3;
 /** How long a call may last that waits for nothing (`waitMs` 0) and looks once. */
 const LOOK_ONCE_MS = 5_000;
 /** How long what is under way as a call's `waitMs` ends has to finish, so what it finds isn't left for the next call. */
@@ -53,6 +59,8 @@ const END_WAIT_MS = 30_000;
 const END_AGAIN_MS = 5_000;
 /** How long a command no one follows is remembered, for its pace. */
 const FORGET_MS = 60_000;
+
+const recordEvery = (size: number): number => (size > SMALL_OUTPUT ? RECORD_LARGE_MS : RECORD_MS);
 
 type Stream = "stdout" | "stderr";
 const STREAMS: readonly Stream[] = ["stdout", "stderr"];
@@ -116,6 +124,10 @@ interface Watch {
 	found: boolean;
 	/** Each stream's bytes, as last seen. */
 	size: { stdout: number; stderr: number };
+	/** Each stream's bytes as its host last said on the wait for its end; absent, it says nothing. */
+	told?: { readonly stdout: number; readonly stderr: number };
+	/** Its host held a wait and said nothing. */
+	mute: boolean;
 	/** Its sandbox reads no output by range: the output its record holds is all there is. */
 	unranged: boolean;
 	/** Its backend didn't say its output so far when last asked (an isolate, a host out of reach). */
@@ -186,6 +198,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 				foundAt: startedAt,
 				found: false,
 				size: { stdout: 0, stderr: 0 },
+				mute: false,
 				unranged: false,
 				silent: false,
 				recordedAt: at,
@@ -226,7 +239,19 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	/** When the command is next looked at for a follower with these offsets. */
 	function nextLook(watch: Watch, offsets: FollowOffsets): number {
 		// More was seen than this follower has: read at once.
-		if (STREAMS.some((stream) => (offsets[stream] ?? Number.POSITIVE_INFINITY) < watch.size[stream])) return 0;
+		const behind = STREAMS.some((stream) => (offsets[stream] ?? Number.POSITIVE_INFINITY) < watch.size[stream]);
+		const { told } = watch;
+		if (told !== undefined) {
+			if (behind) return watch.lookedAt + LOOK_TOLD_AGAIN_MS;
+			// The last look didn't find all its host had: it failed, or its host keeps more than can be read.
+			const missed = STREAMS.some((stream) => watch.size[stream] + PARTIAL_BYTES < told[stream]);
+			if (missed) return watch.lookedAt + LOOK_MAX_MS;
+			// The last of a burst is still to be put in its record.
+			const { stdout, stderr } = watch.size;
+			const recordAt = watch.recordedAt + recordEvery(stdout + stderr);
+			return watch.unrecorded ? Math.max(watch.lookedAt + LOOK_MAX_MS, recordAt) : watch.lookedAt + LOOK_TOLD_MS;
+		}
+		if (behind) return 0;
 		const quiet = Date.now() - watch.foundAt;
 		if (watch.silent) return watch.lookedAt + Math.min(Math.max(quiet, LOOK_MS), RECHECK_MS);
 		if (watch.size.stdout + watch.size.stderr === 0 && quiet < 1_000) return watch.lookedAt + LOOK_FIRST_MS;
@@ -317,8 +342,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		watch.lookedAt = Date.now();
 		const ranged = sandbox.type !== "isolate";
 		const large = watch.size.stdout + watch.size.stderr > SMALL_OUTPUT;
-		const recordDue = (size: number) =>
-			Date.now() - watch.recordedAt >= (size > SMALL_OUTPUT ? RECORD_LARGE_MS : RECORD_MS);
+		const recordDue = (size: number) => Date.now() - watch.recordedAt >= recordEvery(size);
 		if (ranged && large && !(watch.unrecorded && recordDue(watch.size.stdout + watch.size.stderr))) {
 			const parts = await rangesOf(command, watch, offsets, signal);
 			// Its sandbox says it ended: read whole below, which records its end.
@@ -326,13 +350,15 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 				return { command, ...fresh(command.id, parts, offsets) };
 			}
 		}
-		const told: { progress?: CommandProgress; recorded?: boolean } = {};
+		const told: { progress?: CommandProgress; recorded?: boolean; kept?: boolean } = {};
 		const current = await options.fetched(
 			command,
 			(progress) => {
 				const size = progress.stdout.length + progress.stderr.length;
+				const more = size > command.stdout.length + command.stderr.length;
 				told.progress = progress;
-				told.recorded = size > command.stdout.length + command.stderr.length && recordDue(size);
+				told.recorded = more && recordDue(size);
+				told.kept = !more;
 				if (told.recorded) watch.recordedAt = Date.now();
 				return told.recorded;
 			},
@@ -357,7 +383,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 		if (told.recorded === true) {
 			watch.unrecorded = false;
 			watch.full = progress.truncated === true;
-		}
+		} else if (told.kept === true) watch.unrecorded = false;
 		return { command: current, ...fresh(current.id, parts, offsets) };
 	}
 
@@ -412,24 +438,45 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 	}
 
 	/**
-	 * Has the command's host hold a call for its end, unless this gateway waits for it already: one at a time however
-	 * many follow it, and let run on between their calls, since a host isn't told when a wait for it is given up.
+	 * Has the command's host hold a call for its end, and say meanwhile how much output there is: one at a time however
+	 * many follow it, and let run on between their calls, since a host isn't told when a wait for it is given up. Where
+	 * this gateway waits for the end already, only for a follower that wants output, from a host that says.
 	 */
-	function awaitEnd(command: StoredCommand, watch: Watch): void {
-		if (watch.ending || backend.commandResult === undefined || options.awaited(command.id)) return;
+	function awaitEnd(command: StoredCommand, watch: Watch, wanted: boolean): void {
+		if (watch.ending || backend.commandResult === undefined) return;
+		if (options.awaited(command.id) && (!wanted || watch.mute)) return;
 		if (Date.now() < watch.endAgainAt) return;
 		watch.ending = true;
 		watch.endAgainAt = Date.now() + END_AGAIN_MS;
+		let said = false;
+		const onOutput = (sizes: { readonly stdout: number; readonly stderr: number }) => {
+			said = true;
+			watch.told = sizes;
+			seen(watch, {
+				stdout: Math.max(sizes.stdout, watch.size.stdout),
+				stderr: Math.max(sizes.stderr, watch.size.stderr),
+			});
+		};
 		const told = (result: ExecResult | CommandProgress | undefined) => {
 			watch.ending = false;
-			if (result === undefined || isCommandProgress(result)) return;
+			// One answered well before its time (its command was starting) says nothing of its host.
+			watch.mute = !said && Date.now() >= watch.endAgainAt;
+			if (result === undefined || isCommandProgress(result)) {
+				// Asked again at once by a host that says, so nothing it has to say between two waits comes late.
+				if (said && watch.followers > 0 && !closed.aborted) awaitEnd(command, watch, wanted);
+				if (!watch.ending) watch.told = undefined;
+				return;
+			}
+			watch.told = undefined;
+			if (options.awaited(command.id)) return;
 			watch.ended = true;
 			for (const wake of [...watch.wakes]) wake();
 		};
 		backend
-			.commandResult(command.sandboxId, command.id, { waitMs: END_WAIT_MS, signal: closed })
+			.commandResult(command.sandboxId, command.id, { waitMs: END_WAIT_MS, signal: closed, onOutput })
 			.then(told, (error: unknown) => {
 				watch.ending = false;
+				watch.told = undefined;
 				// Its host no longer knows it: whether that is its end is `fetched`'s to say, as for `getCommand`.
 				if (!(error instanceof KantelError && error.code === "not_found")) return;
 				watch.ended = true;
@@ -499,7 +546,7 @@ export function createCommandFollows(options: CommandFollowsOptions): CommandFol
 				if (looked.stdout !== undefined || looked.stderr !== undefined) return { followed: looked, checked: false };
 			}
 			if (Date.now() >= until || life.signal.aborted) return nothing;
-			awaitEnd(command, watch);
+			awaitEnd(command, watch, wanted);
 			// Said while it was looked at.
 			if (watch.ended || watch.changes !== changes) continue;
 			const next = wanted ? nextLook(watch, offsets) : Number.POSITIVE_INFINITY;

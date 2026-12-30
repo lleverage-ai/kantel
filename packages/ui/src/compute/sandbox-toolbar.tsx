@@ -232,6 +232,7 @@ export function SandboxToolbar({
 	narrow,
 	left,
 	searchRef,
+	onEnter,
 	selection,
 	onChange,
 }: {
@@ -248,6 +249,8 @@ export function SandboxToolbar({
 	left: number;
 	/** The search field, for the page's `/`. */
 	searchRef: RefObject<HTMLInputElement | null>;
+	/** Enter in the search: on to what it found. */
+	onEnter: () => void;
 	/** What acts on the ticked sandboxes, in the filters' place; absent, none are ticked. */
 	selection?: ReactNode;
 	onChange: (filters: SandboxFilters) => void;
@@ -271,6 +274,9 @@ export function SandboxToolbar({
 				{...(shortcutsOn ? { "aria-keyshortcuts": "/" } : {})}
 				value={filters.search}
 				onChange={(event) => onChange({ ...filters, search: event.currentTarget.value })}
+				onKeyDown={(event) => {
+					if (event.key === "Enter" && !event.nativeEvent.isComposing) onEnter();
+				}}
 			/>
 			{filters.search !== "" || !shortcutsOn ? null : (
 				<span

@@ -172,6 +172,7 @@ func (m *Manager) PublishFetchedSticky(diskID, version string, partial *os.File,
 	}
 	m.discardPartialLocked(diskID, version)
 	m.pruneStickyLocked(diskID)
+	m.noteHoldingsChanged()
 	return nil
 }
 

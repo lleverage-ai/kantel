@@ -518,6 +518,39 @@ describe("occupying query plans", () => {
 		expect(plan).toContain("compute_placements_cleanup_host");
 	});
 
+	it("fencedOn returns only fenced placements and fenced cleanups via partial indexes on SQLite", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+		const rawStore = createSqlHostStore(database.driver);
+		for (let i = 0; i < 200; i++) {
+			const record: PlacementRecord = {
+				...placement(`sbx_${i}`, `host_${i % 10}`, 1000 + i),
+				...(i === 7 ? { fenced: 5000, state: "lost" as const } : {}),
+				...(i === 1 ? { cleanup: { hostId: "host_7", operationId: "cln_fenced", fenced: true as const } } : {}),
+				...(i === 2 ? { cleanup: { hostId: "host_7", operationId: "cln_plain" } } : {}),
+			};
+			await rawStore.putPlacement(record);
+		}
+		let lastQuery: { sql: string; params: readonly SqlValue[] } | undefined;
+		const store = createSqlHostStore({
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				if (sql.includes("compute_placements") && sql.includes("UNION")) lastQuery = { sql, params };
+				return database.driver.query(sql, params);
+			},
+			batch: (statements) => database.driver.batch(statements),
+		});
+		const found = await store.fencedOn("host_7");
+		expect(found.map((p) => p.sandboxId)).toEqual(["sbx_1", "sbx_7"]);
+		const plan = (await database.driver.query(`EXPLAIN QUERY PLAN ${lastQuery!.sql}`, lastQuery!.params))
+			.map((row) => String(row.detail))
+			.join("\n");
+		expect(plan).not.toMatch(/\bSCAN compute_placements\b/);
+		expect(plan).toContain("compute_placements_fenced_host");
+		expect(plan).toContain("compute_placements_cleanup_host");
+	});
+
 	it("builds indexes CONCURRENTLY and seeks compute_placements through indexes on Postgres (PGlite) without Seq Scan", {
 		timeout: pgliteDatabase.testTimeoutMs,
 	}, async () => {

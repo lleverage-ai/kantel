@@ -32,26 +32,50 @@ describe("the stack object's storage report", () => {
 	it("says how full it is and estimates what fills it, without reading the whole table", () => {
 		const { db, sql, statements } = objectSql(OBJECT_STORAGE_LIMIT / 4);
 		const put = db.prepare("INSERT INTO compute_api_records VALUES (?, ?, ?)");
+		const command = (state: string) =>
+			JSON.stringify({ state, output: "é\n".repeat(240), exit: null, "cut.off": false });
 		for (let i = 0; i < 100; i += 1)
-			put.run(i % 4 === 0 ? "commands" : "events", `r${i}`, i % 4 === 0 ? "é".repeat(500) : "x");
+			put.run(
+				...(i % 4 === 0
+					? ["commands", `r${i}`, command(i % 8 === 0 ? "exited" : "failed")]
+					: ["events", `r${i}`, "{}"]),
+			);
 		db.exec("CREATE TABLE left_over (a TEXT); INSERT INTO left_over VALUES ('a'), ('b'); CREATE TABLE empty (a TEXT)");
 		db.exec("CREATE TABLE keyed (a TEXT PRIMARY KEY) WITHOUT ROWID");
 		let next = 0;
 		const report = storageReport(sql, () => ((next++ % 100) + 0.5) / 100);
 		expect(report).toMatchObject({ percentFull: 25, records: 100, sampled: 3_000 });
 		expect(report.kinds).toEqual([
-			{ kind: "commands", rows: 25, bytes: 99.7 },
-			{ kind: "events", rows: 75, bytes: 0.3 },
+			{
+				kind: "commands",
+				rows: 25,
+				bytes: 99.4,
+				fields: [
+					{ name: "output", bytes: 94.5 },
+					{ name: "state", bytes: 0.8 },
+					{ name: "cut.off", bytes: 0.5 },
+					{ name: "exit", bytes: 0.4 },
+				],
+				states: [
+					{ name: "exited", bytes: 52 },
+					{ name: "failed", bytes: 48 },
+				],
+			},
+			{ kind: "events", rows: 75, bytes: 0.6, fields: [] },
 		]);
+		expect(JSON.stringify(report)).not.toContain("é");
 		expect(report.tables).toEqual({ compute_api_records: 100, left_over: 2 });
 		const [sample] = statements.filter((query) => query.includes("rowid = ?"));
-		const plan = JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${sample}`).all(1));
-		expect(plan).toContain("SEARCH compute_api_records USING INTEGER PRIMARY KEY (rowid=?)");
+		const [fields] = statements.filter((query) => query.includes("json_each"));
+		for (const query of [sample, fields]) {
+			const plan = JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(1));
+			expect(plan).toContain("SEARCH compute_api_records USING INTEGER PRIMARY KEY (rowid=?)");
+		}
 	});
 
 	it("counts a record once, however many were deleted before it", () => {
 		const { db, sql } = objectSql(1);
-		const put = db.prepare("INSERT INTO compute_api_records (rowid, kind, id, data) VALUES (?, ?, ?, 'x')");
+		const put = db.prepare("INSERT INTO compute_api_records (rowid, kind, id, data) VALUES (?, ?, ?, '{}')");
 		for (let i = 1; i <= 100; i += 1) put.run(i, "events", `e${i}`);
 		put.run(1_000, "commands", "c");
 		let next = 0;

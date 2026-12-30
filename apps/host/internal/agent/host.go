@@ -132,6 +132,8 @@ type Host struct {
 	usage *usageSampler
 	// disk is what takes the space on the host's disk, measured now and then for the heartbeat (diskusage.go).
 	disk diskMeasure
+	// holdings caches the microVM tier's on-disk holdings between mutations and periodic refreshes (holdings.go).
+	holdings holdingsCache
 	// plan is the host's account of its memory (memory.go), from once its facts are known.
 	plan *memplan.Plan
 	// guard acts when memory runs short, with memory over-commit on (memory.go).
@@ -382,7 +384,7 @@ func (h *Host) makeFacts() proto.Facts {
 	}
 	total := hostinfo.MemoryMiB()
 	reserve := h.cfg.reserveMemoryMiB(total)
-	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSandboxEnv, proto.FeatureOperations}
+	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSandboxEnv, proto.FeatureOperations, proto.FeaturePortAcks}
 	// File streams are served for a tier's sandboxes only when it streams files (the microVM tier); a call for another's
 	// is refused as unsupported.
 	for _, name := range h.order {
@@ -535,33 +537,7 @@ func (h *Host) Capacity() proto.Capacity {
 	}
 	c.Disk = h.diskUsage()
 	c.UpdateFailed = h.updateFailed.Load()
-	if t, ok := h.tiers[microvm.Tier].(StickyDisks); ok {
-		c.StickyDisks = t.StickyHoldings()
-	}
-	// Templates' root filesystems, with FeatureRootfsSync, and template snapshots, with FeatureTemplateSync: what the
-	// host holds of other kinds is reported only while it serves them.
-	if t, ok := h.tiers[microvm.Tier].(RootfsFetcher); ok && h.fetches(proto.DiskKindRootfs) {
-		if held := t.RootfsHoldings(); held != nil {
-			c.Holdings = map[string][]proto.ObjectHolding{proto.DiskKindRootfs: held}
-		}
-	}
-	if t, ok := h.tiers[microvm.Tier].(TemplateFetcher); ok && h.fetches(proto.DiskKindTemplate) {
-		if held := t.TemplateHoldings(); held != nil {
-			if c.Holdings == nil {
-				c.Holdings = map[string][]proto.ObjectHolding{}
-			}
-			c.Holdings[proto.DiskKindTemplate] = held
-		}
-	}
-	// Saved snapshots, with FeatureSnapshotSync.
-	if t, ok := h.tiers[microvm.Tier].(SnapshotFetcher); ok && h.fetches(proto.DiskKindSnapshot) {
-		if held := t.SnapshotHoldings(); held != nil {
-			if c.Holdings == nil {
-				c.Holdings = map[string][]proto.ObjectHolding{}
-			}
-			c.Holdings[proto.DiskKindSnapshot] = held
-		}
-	}
+	c.StickyDisks, c.Holdings = h.readHoldings()
 	// The fetches under way, waiting or failed (FeatureDiskSync), of the kinds the host fetches: [] for none, so the
 	// control plane lets go of those it no longer lists.
 	if kinds := h.syncKinds(); h.fetcher != nil && len(kinds) > 0 {
@@ -1159,7 +1135,7 @@ func (h *Host) Call(ctx context.Context, method string, params json.RawMessage, 
 		if err != nil {
 			return nil, err
 		}
-		return h.commandStatus(ctx, p)
+		return h.commandStatus(ctx, p, onEvent)
 	case proto.MethodExecKill:
 		p, err := decode[proto.ExecRef](params)
 		if err != nil {

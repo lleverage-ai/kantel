@@ -294,7 +294,10 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		s.endStreams()
 	}()
 	facts := h.Facts()
-	hello := proto.Message{Type: "hello", Hello: &proto.Hello{HostID: h.cfg.HostID, Facts: facts, Sandboxes: h.List(), Capacity: h.Capacity(), Run: h.operations.run()}}
+	initialCapacity := h.Capacity()
+	holdingsDelta := &holdingsDeltaState{}
+	h.noteSentHoldings(holdingsDelta, initialCapacity)
+	hello := proto.Message{Type: "hello", Hello: &proto.Hello{HostID: h.cfg.HostID, Facts: facts, Sandboxes: h.List(), Capacity: initialCapacity, Run: h.operations.run()}}
 	if err := s.send(ctx, hello); err != nil {
 		return false, err
 	}
@@ -325,6 +328,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 	// The first welcome decides it for the connection, as on Kantel's side (a rewelcome forwarded by an older gateway
 	// replica may lack it).
 	h.usageAcks = welcome.Welcome.UsageAcks
+	holdingsDelta.enabled = welcome.Welcome.HoldingsDelta
 	h.mu.Unlock()
 	// Mounts of sandboxes adopted at start can resolve their bucket sources now.
 	go h.reconcileMounts(ctx)
@@ -347,7 +351,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := s.send(ctx, proto.Message{Type: "heartbeat", Heartbeat: &proto.Heartbeat{Capacity: h.Capacity()}}); err != nil {
+				if err := s.send(ctx, proto.Message{Type: "heartbeat", Heartbeat: &proto.Heartbeat{Capacity: h.heartbeatCapacity(holdingsDelta)}}); err != nil {
 					cancel()
 					return
 				}

@@ -19,7 +19,8 @@
  * A file stream (`openFile`) is a port stream carrying a file of a sandbox's: the host sends a read's bytes and ends it
  * with a `stream.close` whose reason says how it went; a write's bytes go the other way, then an empty frame for the
  * end of them. Either way the receiver's `stream.ack`s say how much it has taken, and the sender keeps only
- * `FILE_STREAM_WINDOW_BYTES` ahead of them: the host's of a write, Kantel's reader's of a read (`ack`).
+ * `FILE_STREAM_WINDOW_BYTES` ahead of them: the host's of a write, Kantel's reader's of a read (`ack`). A port's client
+ * is kept to a window too (`HOST_FEATURES.portAcks`), and all of a link's streams to one together (stream-window.ts).
  *
  * Nothing here is Node-only: a Cloudflare Durable Object holding the socket can host it the same way.
  */
@@ -55,6 +56,7 @@ import {
 	type HostWelcome,
 	parseHostMessage,
 } from "./protocol.ts";
+import { createLinkWindow, createPortWriter, FILE_LEAST_BYTES, type LinkWindow } from "./stream-window.ts";
 
 /** What the server gives the hub of a socket it accepted. */
 export interface HostSocket {
@@ -162,8 +164,12 @@ export interface PortSink {
 /** The other end: bytes written go to the sandbox's port. */
 export interface PortStream {
 	readonly stream: number;
+	/**
+	 * Sent as the sandbox takes what was sent before (`HOST_FEATURES.portAcks`; at once to a host from before it). A
+	 * client too far ahead of its sandbox has the stream ended, its sink told, rather than fill the memory here.
+	 */
 	write(bytes: Uint8Array): void;
-	/** Closes the stream both ways. */
+	/** Closes the stream both ways, once what was written has been sent. */
 	close(): void;
 	/** With the sink's `acks`: its reader has taken `taken` bytes of the port's in all. Absent where it can't be told. */
 	ack?(taken: number): void;
@@ -372,6 +378,11 @@ interface Pending {
 	timer: ReturnType<typeof setTimeout>;
 }
 
+interface StreamSender {
+	taken(bytes: number): void;
+	end(): void;
+}
+
 interface Connection {
 	readonly hostId: string;
 	readonly socket: HostSocket;
@@ -388,8 +399,11 @@ interface Connection {
 	rewelcoming?: Promise<void>;
 	readonly pending: Map<string, Pending>;
 	readonly streams: Map<number, PortSink>;
-	/** A file write stream's `stream.ack`s: how much of it the sandbox has taken. */
-	readonly acks: Map<number, (taken: number) => void>;
+	/** What its streams may send (stream-window.ts), and those that do: told of each `stream.ack`, and once they are over. */
+	readonly window: LinkWindow;
+	readonly senders: Map<number, StreamSender>;
+	/** Its host acks what a port has taken (`HOST_FEATURES.portAcks`). */
+	portAcks: boolean;
 	/** Its first welcome had `usageAcks`: usage ticks taken are acknowledged (`usage.ack`). */
 	usageAcks: boolean;
 	/** The newest `seq` acknowledged on it, so acks only go forward. */
@@ -402,11 +416,13 @@ interface Connection {
 	silence?: ReturnType<typeof setTimeout>;
 }
 
+const CLOSED_BY_CLIENT = "closed by the client";
+
 /** What an operation its host can't speak for is answered with (`HostErrorCode`). */
 export const UNKNOWN_OPERATION = "unknown_operation";
 
-const keepsOperations = (facts: HostHello["facts"]): boolean =>
-	Array.isArray(facts?.features) && facts.features.includes(HOST_FEATURES.operations);
+const offers = (facts: HostHello["facts"], feature: string): boolean =>
+	Array.isArray(facts?.features) && facts.features.includes(feature);
 
 export const DEFAULT_CALL_TIMEOUT_MS = 120_000;
 const DEFAULT_HELLO_TIMEOUT_MS = 30_000;
@@ -575,6 +591,8 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			);
 			connection.pending.delete(id);
 		}
+		for (const sender of [...connection.senders.values()]) sender.end();
+		connection.senders.clear();
 		for (const [id, sink] of connection.streams) {
 			connection.streams.delete(id);
 			// One that fails keeps none of the others, nor the host's going, from being told.
@@ -708,19 +726,53 @@ export function createHostHub(options: HostHubOptions): HostHub {
 		return nextStream;
 	};
 
-	/** Kantel's end of a stream the host opened. */
-	const portStream = (connection: Connection, stream: number): PortStream => ({
-		stream,
-		write(bytes) {
-			if (bytes.byteLength === 0 || connection.closed || !connection.streams.has(stream)) return;
-			connection.socket.sendBinary(encodeStreamFrame(stream, bytes));
-		},
-		close() {
-			connection.acks.delete(stream);
-			if (!connection.streams.delete(stream)) return;
-			send(connection, { type: "stream.close", stream, reason: "closed by the client" });
-		},
-	});
+	/** A stream is over, or its sender is: nothing more goes either way. Its sink, if it was still open. */
+	const drop = (connection: Connection, stream: number): PortSink | undefined => {
+		const sink = connection.streams.get(stream);
+		connection.streams.delete(stream);
+		connection.senders.get(stream)?.end();
+		connection.senders.delete(stream);
+		return sink;
+	};
+
+	/** Ends a stream from here, its host told why. */
+	const endStream = (connection: Connection, stream: number, reason: string) => {
+		if (drop(connection, stream) !== undefined) send(connection, { type: "stream.close", stream, reason });
+	};
+
+	/** Kantel's end of a port's stream the host opened. */
+	const portStream = (connection: Connection, stream: number, sink: PortSink): PortStream => {
+		const open = () => !connection.closed && connection.streams.has(stream);
+		const sendFrame = (bytes: Uint8Array) => {
+			// One stream's end as the link goes leaves room for the next to send.
+			if (!connection.closed) connection.socket.sendBinary(encodeStreamFrame(stream, bytes));
+		};
+		// Its host may have ended it as it opened.
+		const writer =
+			connection.portAcks && open()
+				? createPortWriter(connection.window, sendFrame, () => connection.senders.delete(stream))
+				: undefined;
+		if (writer !== undefined) connection.senders.set(stream, writer);
+		return {
+			stream,
+			write(bytes) {
+				if (bytes.byteLength === 0 || !open()) return;
+				if (writer === undefined) return sendFrame(bytes);
+				if (writer.write(bytes)) return;
+				const why = "The sandbox takes what it is sent too slowly";
+				endStream(connection, stream, why);
+				sink.end(why);
+			},
+			close() {
+				if (writer === undefined) return endStream(connection, stream, CLOSED_BY_CLIENT);
+				if (!connection.streams.delete(stream)) return;
+				writer.close(() => send(connection, { type: "stream.close", stream, reason: CLOSED_BY_CLIENT }));
+			},
+			ack(bytes) {
+				if (sink.acks === true && open()) send(connection, { type: "stream.ack", stream, acked: bytes });
+			},
+		};
+	};
 
 	/** Answers a host's `bucket.fetch`, for the host the connection was checked against, as `secrets.fetch` is. */
 	const answerBucket = async (
@@ -979,9 +1031,10 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			if (message.hostId !== "" && message.hostId !== connection.hostId) {
 				throw new Error("The hello names another host than the credential");
 			}
-			if (typeof message.run === "string" && message.run !== "" && keepsOperations(message.facts)) {
+			if (typeof message.run === "string" && message.run !== "" && offers(message.facts, HOST_FEATURES.operations)) {
 				connection.run = message.run;
 			}
+			connection.portAcks = offers(message.facts, HOST_FEATURES.portAcks);
 			const welcome = await options.onHello(connection.hostId, message);
 			if (connection.closed) return;
 			// The first welcome decides it for the connection, as it does on the host: a rewelcome forwarded by an older
@@ -1020,7 +1073,9 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				closed: false,
 				pending: new Map(),
 				streams: new Map(),
-				acks: new Map(),
+				window: createLinkWindow(),
+				senders: new Map(),
+				portAcks: false,
 				usageAcks: false,
 				usageAcked: 0,
 				openedAt,
@@ -1041,7 +1096,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				try {
 					deliver(sink);
 				} catch {
-					if (connection.streams.get(stream) === sink) connection.streams.delete(stream);
+					if (connection.streams.get(stream) === sink) endStream(connection, stream, CLOSED_BY_CLIENT);
 				}
 			};
 			const handle = (frame: string | Uint8Array) => {
@@ -1051,7 +1106,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 					const sink = connection.streams.get(decoded.stream);
 					if (sink === undefined) return;
 					if (decoded.payload.byteLength === 0) {
-						connection.streams.delete(decoded.stream);
+						drop(connection, decoded.stream);
 						toSink(decoded.stream, sink, (s) => s.end("closed by the sandbox"));
 					} else {
 						toSink(decoded.stream, sink, (s) => s.data(decoded.payload));
@@ -1119,18 +1174,14 @@ export function createHostHub(options: HostHubOptions): HostHub {
 					}
 					case "stream.ack": {
 						const stream = message.stream ?? 0;
-						const ack = connection.acks.get(stream);
-						if (ack === undefined) return;
-						if (!connection.streams.has(stream)) connection.acks.delete(stream);
-						else if (typeof message.acked === "number" && Number.isSafeInteger(message.acked)) ack(message.acked);
+						const { acked } = message;
+						if (typeof acked === "number" && Number.isSafeInteger(acked)) connection.senders.get(stream)?.taken(acked);
 						return;
 					}
 					case "stream.close": {
 						const stream = message.stream ?? 0;
-						connection.acks.delete(stream);
-						const sink = connection.streams.get(stream);
+						const sink = drop(connection, stream);
 						if (sink === undefined) return;
-						connection.streams.delete(stream);
 						toSink(stream, sink, (s) => s.end(typeof message.reason === "string" ? message.reason : "closed"));
 						return;
 					}
@@ -1185,14 +1236,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				connection.streams.delete(stream);
 				throw error;
 			}
-			return {
-				...portStream(connection, stream),
-				ack(bytes) {
-					if (sink.acks === true && connection.streams.has(stream)) {
-						send(connection, { type: "stream.ack", stream, acked: bytes });
-					}
-				},
-			};
+			return portStream(connection, stream, sink);
 		},
 		async openFile(hostId, params, sink, opening) {
 			const connection = current(hostId);
@@ -1210,35 +1254,38 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			const size = isObject(opened) ? (opened as { readonly size?: unknown }).size : undefined;
 			const open = () => !connection.closed && connection.streams.has(stream);
-			const base = portStream(connection, stream);
-			// A write's bytes sent, and how many of them the host says the sandbox has taken.
-			let sent = 0;
-			let taken = 0;
+			// A write's part of the link's window: its bytes sent, less those the host says the sandbox has taken.
+			const window = connection.window.open(FILE_LEAST_BYTES, FILE_STREAM_WINDOW_BYTES);
 			let wake: (() => void) | undefined;
-			if (params.op === "write") {
-				connection.acks.set(stream, (bytes) => {
-					if (bytes > taken) taken = bytes;
-					wake?.();
+			if (params.op === "write" && open()) {
+				connection.senders.set(stream, {
+					taken(bytes) {
+						window.taken(bytes);
+						wake?.();
+					},
+					end: () => window.end(),
 				});
 			}
 			const handle: FileStreamHandle = {
-				...base,
+				stream,
 				write(bytes) {
 					if (bytes.byteLength === 0 || !open()) return;
-					sent += bytes.byteLength;
-					base.write(bytes);
+					window.sent(bytes.byteLength);
+					connection.socket.sendBinary(encodeStreamFrame(stream, bytes));
 				},
 				finish() {
 					// Its own send: `write` drops an empty chunk, which would otherwise read as the end.
 					if (open()) connection.socket.sendBinary(encodeStreamFrame(stream, new Uint8Array(0)));
 				},
+				// Aborted: what the host still has of it goes with it.
+				close: () => endStream(connection, stream, CLOSED_BY_CLIENT),
 				ack(bytes) {
 					if (params.op === "read" && open()) send(connection, { type: "stream.ack", stream, acked: bytes });
 				},
 				drained() {
 					const waiting = () => {
 						if (!open()) return false;
-						if (sent - taken >= FILE_STREAM_WINDOW_BYTES) return true;
+						if (window.room() <= 0) return true;
 						const buffered = connection.socket.bufferedAmount?.();
 						return buffered !== undefined && buffered >= FILE_STREAM_BUFFER_BYTES;
 					};

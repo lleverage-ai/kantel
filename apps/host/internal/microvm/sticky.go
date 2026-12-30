@@ -774,6 +774,7 @@ func (m *Manager) publishSticky(diskID, version, tmp string) error {
 	}
 	m.pinStickyAnswer(diskID, version)
 	m.pruneStickyLocked(diskID)
+	m.noteHoldingsChanged()
 	return nil
 }
 
@@ -988,6 +989,7 @@ func (m *Manager) pruneStickyLocked(diskID string) {
 		delete(order.Seq, v.version)
 	}
 	_ = m.writeStickyOrder(diskID, order)
+	m.noteHoldingsChanged()
 }
 
 // DeleteSticky (sticky.delete) deletes a version of a sticky disk the host holds, or with no version every version of
@@ -1002,7 +1004,9 @@ func (m *Manager) DeleteSticky(p proto.StickyDeleteParams) error {
 	if p.Version == "" {
 		// A commit under way keeps its own file and fails to publish into the gone directory.
 		m.forgetStickyMap(p.DiskID, "")
-		return os.RemoveAll(dir)
+		err := os.RemoveAll(dir)
+		m.noteHoldingsChanged()
+		return err
 	}
 	if err := os.Remove(m.stickyVersionFile(p.DiskID, p.Version)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -1018,6 +1022,7 @@ func (m *Manager) DeleteSticky(p proto.StickyDeleteParams) error {
 	if len(m.stickyVersions(p.DiskID)) == 0 && len(m.stickyCommitsOf(p.DiskID)) == 0 && !m.fetchingStickyLocked(p.DiskID) {
 		_ = os.RemoveAll(dir)
 	}
+	m.noteHoldingsChanged()
 	return nil
 }
 

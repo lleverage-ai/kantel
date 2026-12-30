@@ -2241,6 +2241,28 @@ describe("sandboxes", () => {
 		await expect.poll(() => api.service.runDuties()).toBe(clock + 60_000);
 	});
 
+	it("wakes for a stop due soon while another's, overdue, waits to be tried again", async () => {
+		let clock = Date.UTC(2026, 0, 1);
+		const refused = new Set<string>();
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async (id, options) => {
+				if (refused.has(id)) throw new KantelError("unavailable", "the host disconnected");
+				return stub.stop(id, options);
+			},
+		};
+		const { api, tom } = setup(backend, { now: () => clock });
+		refused.add((await tom.createSandbox({ autoStopMinutes: 1, wait: true })).id);
+		clock += 30_000;
+		await tom.createSandbox({ autoStopMinutes: 1, wait: true });
+		clock += 40_000;
+		await api.service.sweep();
+		await api.service.idle();
+		// The first is 10 s overdue and its host doesn't answer; the second stops in 20 s.
+		expect(await api.service.runDuties()).toBe(clock + 20_000);
+	});
+
 	it("wakes for a webhook's retry, and sends it with nothing else going on", async () => {
 		let clock = Date.UTC(2026, 0, 1);
 		const store = createMemoryStore();

@@ -746,8 +746,9 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(observed.filter((sql) => sql.includes("template")).length).toBe(0);
 		expect(statements).toBeLessThanOrEqual(8);
 
-		// Runtime change triggers reconcile on the very next sweep.
+		// Runtime change (reported on host reconnect) triggers reconcile on the very next sweep.
 		runtime.kernel = "6.1.120";
+		await api.service.reportHostConnection("host_1", true);
 		reset();
 		await api.service.sweep();
 		await api.service.idle();

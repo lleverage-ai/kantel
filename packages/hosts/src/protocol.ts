@@ -524,6 +524,13 @@ export const HOST_FEATURES = {
 	 * without it ignores the ID, and is never asked such a call again.
 	 */
 	operations: "operations",
+	/**
+	 * The host acks what a port's sandbox has taken of what Kantel sends it (`stream.ack`), as it does a file write's:
+	 * each `FILE_STREAM_ACK_BYTES` or so, and once it has nothing left to hand on. So Kantel keeps within a window of
+	 * what the sandbox takes (stream-window.ts), and a slow port holds up none of the host's calls. Without it, a port's
+	 * bytes are sent as they come.
+	 */
+	portAcks: "port-acks",
 } as const;
 
 /** A moved sandbox's parts (`HOST_FEATURES.sandboxMove`), in its manifest's order: its disk and its two sticky drives. */
@@ -750,7 +757,16 @@ export interface HostExecRef {
 	readonly commandId: string;
 	/** For a get: hold the answer up to this long (at most `HOST_EXEC_MAX_WAIT_MS`) for a running command to end. */
 	readonly waitMs?: number;
+	/**
+	 * For a get that waits: the call is told how much output there is (`HOST_EVENT_EXEC_MORE`), at once and then as more
+	 * comes, once a second at most. A host or sandbox that can't say (an isolate, a guest agent from before) tells it
+	 * nothing, which is how Kantel knows.
+	 */
+	readonly tell?: boolean;
 }
+
+/** The event of a `sandbox.exec.get`'s call with `tell`: `HostEvent.stdoutBytes` and `stderrBytes`, never the output. */
+export const HOST_EVENT_EXEC_MORE = "exec.more";
 
 /** `sandbox.exec.output`'s params: at most `length` bytes (at most `HOST_EXEC_OUTPUT_MAX_READ`) of a stream from `offset`. */
 export interface HostExecOutputParams {
@@ -1628,6 +1644,11 @@ export interface HostWelcome {
 	 */
 	readonly usageAcks?: boolean;
 	/**
+	 * This Kantel carries forward omitted `stickyDisks`, `holdings` and `fetches` on heartbeats from the host's last
+	 * report on this connection, so a host may omit unchanged holdings between periodic resyncs.
+	 */
+	readonly holdingsDelta?: boolean;
+	/**
 	 * The host's place in its pool's mesh (`HOST_FEATURES.mesh`), sent only to a host with the feature in a pool with sync
 	 * on, in every welcome: a welcome without it takes the host's mesh device down.
 	 */
@@ -1689,6 +1710,9 @@ export interface HostEvent {
 	/** Base64, for `exec.output`. */
 	readonly stdout?: string;
 	readonly stderr?: string;
+	/** For `HOST_EVENT_EXEC_MORE`: how much of each stream there is to read now; absent, none. */
+	readonly stdoutBytes?: number;
+	readonly stderrBytes?: number;
 	readonly at: number;
 	/** For `egress`: a batch, at most 100 records or 2 seconds' worth. */
 	readonly egress?: readonly HostEgressRecord[];
@@ -1733,8 +1757,8 @@ export interface HostMessage {
 	readonly stream?: number;
 	readonly reason?: string;
 	/**
-	 * For `stream.ack`: the bytes of a file stream its receiver has taken so far, the sandbox's of a write (host →
-	 * Kantel), Kantel's reader's of a read (Kantel → host). For `usage.ack` (Kantel → host): the `seq` of the newest
+	 * For `stream.ack`: the bytes of a file or port stream its receiver has taken so far, the sandbox's of a write or of
+	 * what a port is sent (host → Kantel), Kantel's reader's of a read or of what a port sends (Kantel → host). For `usage.ack` (Kantel → host): the `seq` of the newest
 	 * usage tick taken, which covers every earlier one of the run.
 	 */
 	readonly acked?: number;

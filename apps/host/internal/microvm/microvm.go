@@ -470,6 +470,9 @@ type Manager struct {
 	// stickyMu guards the sticky disk versions the host holds (sticky.go): read while one is cloned, written while one
 	// is added or removed.
 	stickyMu sync.RWMutex
+	// holdingsGen advances whenever this manager publishes, maps or deletes a sticky disk version, template root
+	// filesystem, template snapshot or saved snapshot, so callers can reuse cached holdings between changes.
+	holdingsGen atomic.Uint64
 	// stickyCommits are the versions being committed now, by "<disk>/<version>" (reserveStickyVersion). Guarded by
 	// stickyMu.
 	stickyCommits map[string]bool
@@ -3848,6 +3851,9 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo, fromStop bo
 		os.RemoveAll(sdir)
 		return err
 	}
+	if snap.Kind == "saved" {
+		m.noteHoldingsChanged()
+	}
 	return nil
 }
 
@@ -4295,6 +4301,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 		os.RemoveAll(sdir)
 		return proto.SnapshotInfo{}, err
 	}
+	m.noteHoldingsChanged()
 	// Its files' maps, those it didn't link from its source, in the background.
 	m.mapSnapshotLater(p.SnapshotID)
 	// What of it is its own, and what it shares (with its source, at least): the control plane counts the shared files
@@ -4327,8 +4334,16 @@ func (m *Manager) DeleteSnapshot(id string) error {
 	defer m.evictBundles()
 	// A fetch of its memory under way, if any, has nothing to go into.
 	m.dropSnapshotFetch(id)
-	return os.RemoveAll(m.snapshotDir(id))
+	err := os.RemoveAll(m.snapshotDir(id))
+	m.noteHoldingsChanged()
+	return err
 }
+
+// HoldingsGeneration advances whenever the host's sticky disks, template root filesystems, template snapshots or saved
+// snapshots change on disk.
+func (m *Manager) HoldingsGeneration() uint64 { return m.holdingsGen.Load() }
+
+func (m *Manager) noteHoldingsChanged() { m.holdingsGen.Add(1) }
 
 // Delete ends a sandbox and removes its disk and automatic snapshots. Saved snapshots stay, kept ones too
 // (KeepSnapshot): their links hold the files. Its exports for a move go too, and an import of it under way here ends
@@ -4542,13 +4557,17 @@ func (m *Manager) StartCommand(ctx context.Context, p proto.ExecParams) (int, er
 }
 
 // CommandStatus is a command the guest keeps by its ID, waiting up to wait for it to end. One the guest doesn't know
-// (or a guest from before) is not_found.
-func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration) (proto.ExecStatus, error) {
+// (or a guest from before) is not_found. more, where given, is told how much output there is as it waits.
+func (m *Manager) CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration, more func(stdout, stderr int64)) (proto.ExecStatus, error) {
 	client, err := m.running(sandboxID)
 	if err != nil {
 		return proto.ExecStatus{}, err
 	}
-	status, err := client.CommandStatus(ctx, commandID, wait)
+	var tell func(guest.ExecMore)
+	if more != nil {
+		tell = func(m guest.ExecMore) { more(m.Stdout, m.Stderr) }
+	}
+	status, err := client.WatchCommand(ctx, commandID, wait, tell)
 	if err != nil {
 		if guest.IsUnknownRoute(err) {
 			return proto.ExecStatus{}, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no command %s in sandbox %s", commandID, sandboxID)}

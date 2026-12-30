@@ -40,11 +40,10 @@ export function moveProgressText(phase: string, hostName: string | undefined): s
 	return words;
 }
 
-const row =
-	"flex min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 border-b border-border py-2 last:border-b-0";
+const row = "flex min-w-0 cursor-pointer items-center gap-3 border-b border-border py-2 last:border-b-0";
 const radio = "kt-focusable m-0 size-3.5 flex-none cursor-pointer accent-fg";
 
-/** One host to choose: its name, cut short with the whole in its tooltip, and what moving there does. */
+/** One host to choose: its name, whole, and what moving there does, under it where there's no room beside. */
 function TargetRow({
 	target,
 	name,
@@ -60,16 +59,16 @@ function TargetRow({
 		<li className="min-w-0">
 			<label className={row} data-move-target={target.hostId}>
 				<input type="radio" name={name} className={radio} checked={checked} onChange={onChoose} />
-				<span className="min-w-0 flex-1 truncate text-sm font-medium text-fg" title={target.hostName}>
-					{target.hostName}
-				</span>
-				<span className="flex flex-none items-center gap-3 text-sm text-muted">
-					<span title={target.restartReason}>{memoryText(target)}</span>
-					{target.memory !== "kept" || target.pauseMs === undefined ? null : (
-						<span title="The pause Kantel expects while its memory is copied">
-							About {duration(target.pauseMs)} pause
-						</span>
-					)}
+				<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+					<span className="min-w-0 flex-auto wrap-anywhere text-sm font-medium text-fg">{target.hostName}</span>
+					<span className="flex flex-none items-center gap-3 text-sm text-muted">
+						<span title={target.restartReason}>{memoryText(target)}</span>
+						{target.memory !== "kept" || target.pauseMs === undefined ? null : (
+							<span title="The pause Kantel expects while its memory is copied">
+								About {duration(target.pauseMs)} pause
+							</span>
+						)}
+					</span>
 				</span>
 			</label>
 		</li>

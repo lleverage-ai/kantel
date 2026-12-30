@@ -3061,4 +3061,89 @@ describe.each([
 		const direct = await tom.listGithubRunnerJobs(githubRunners.id);
 		expect(direct.items).toEqual(combinedJobs);
 	});
+
+	it("skips lease writes on idle ticks while still taking the lease when a job is queued", async () => {
+		const baseStore = createMemoryStore();
+		let integrationUpdates = 0;
+		const store: ComputeStore = {
+			...baseStore,
+			githubRunners: {
+				...baseStore.githubRunners,
+				async update(id, change) {
+					integrationUpdates += 1;
+					return baseStore.githubRunners.update(id, change);
+				},
+			},
+		};
+		let clock = 1_700_000_000_000;
+		const pem = await testPem();
+		const sealer = createEphemeralSealer();
+		const sealed = await sealer.seal(pem, "githubRunners:ghr_idle:privateKey");
+		const webhook = await sealer.seal("secret", "githubRunners:ghr_idle:webhookSecret");
+		const record: StoredGithubRunners = {
+			id: "ghr_idle",
+			accountId: "acc_org",
+			name: "idle-org",
+			appId: 123,
+			installationId: 456,
+			owner: "octo-org",
+			scope: "organization",
+			enabled: true,
+			privateKey: sealed,
+			webhookSecret: webhook,
+			keyId: PRINCIPAL.keyId,
+			pools: [{ ...POOL, poolId: "pool_1" }],
+			reconcileAt: clock + 60 * 60_000,
+			createdAt: clock,
+			updatedAt: clock,
+		};
+		await store.githubRunners.put(record);
+
+		const room = { value: 2 };
+		const sb = fakeSandboxes(room);
+		const runners = createGithubRunners({
+			store,
+			sealer: () => sealer,
+			sandboxes: sb.api,
+			principalOf: async () => PRINCIPAL,
+			cleanupPrincipalOf: async () => PRINCIPAL,
+			roomAt: async () => undefined,
+			github: {
+				register: async () => ({ runnerId: 1, encodedJitConfig: "jit" }),
+				remove: async () => undefined,
+				listQueuedJobs: async () => ({ jobs: [] }),
+				listFailedDeliveries: async () => [],
+				redeliver: async () => undefined,
+				listRepositories: async () => [],
+				app: async () => ({ name: "test" }),
+			} as unknown as Parameters<typeof createGithubRunners>[0]["github"],
+			now: () => clock,
+		});
+
+		// Multiple idle ticks do 0 lease updates on the integration record.
+		integrationUpdates = 0;
+		for (let i = 0; i < 4; i++) {
+			clock += IDLE_TICK_MS;
+			await runners.tick();
+		}
+		expect(integrationUpdates).toBe(0);
+
+		// Once a job is queued, tick takes and releases the lease normally.
+		await store.githubRunnerJobs.put({
+			id: `${record.id}:999`,
+			integrationId: record.id,
+			accountId: record.accountId,
+			jobId: 999,
+			runId: 999,
+			repository: "octo-org/app",
+			name: "build",
+			labels: [POOL.label],
+			pool: POOL.label,
+			state: "queued",
+			queuedAt: clock,
+			updatedAt: clock,
+		});
+		await runners.tick();
+		expect(integrationUpdates).toBeGreaterThanOrEqual(2);
+	});
 });

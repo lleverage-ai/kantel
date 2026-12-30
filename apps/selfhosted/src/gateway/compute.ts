@@ -169,10 +169,10 @@ import {
 	HOSTS_REGISTER_PATH,
 	HOSTS_RELEASE_CHECK_PATH,
 } from "@kantel/hosts/http";
-import { closeQuietly } from "@kantel/hosts/hub";
+import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
 import { openPortWebSocket } from "@kantel/hosts/port-websocket";
 import { createPortRouter, type PortRouter } from "@kantel/hosts/ports";
-import { HOST_CLOSE_REVOKED, HOST_MAX_MESSAGE_BYTES } from "@kantel/hosts/protocol";
+import { FILE_STREAM_ACK_BYTES, HOST_CLOSE_REVOKED, HOST_MAX_MESSAGE_BYTES } from "@kantel/hosts/protocol";
 import {
 	createRelayAccess,
 	type PortExposure,
@@ -834,6 +834,44 @@ export async function gatewayCompute(options: {
 /** `GET /v1/hosts/tunnel/{ticket}[/{path}]`: a sandbox's port, as the ticket grants. */
 const TUNNEL_PATH = new RegExp(`^${HOSTS_TUNNEL_PATH}/([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)(/.*)?$`);
 
+/**
+ * A port relayed to `client`: what the port sent is acked (`PortStream.ack`) only while little of it waits in the
+ * client's socket, so a client slower than its sandbox holds the sandbox back rather than filling the gateway's memory.
+ */
+function pacedByClient(client: WebSocket, openPort: (sink: PortSink) => Promise<PortStream>) {
+	let unsent = 0;
+	let arrived = 0;
+	let acked = 0;
+	let stream: PortStream | undefined;
+	const ack = () => {
+		if (stream === undefined || arrived - acked < FILE_STREAM_ACK_BYTES || unsent >= FILE_STREAM_ACK_BYTES) return;
+		acked = arrived;
+		stream.ack?.(arrived);
+	};
+	return {
+		send(bytes: Uint8Array, binary: boolean) {
+			unsent += bytes.byteLength;
+			client.send(bytes, { binary }, () => {
+				unsent -= bytes.byteLength;
+				ack();
+			});
+		},
+		async open(sink: PortSink): Promise<PortStream> {
+			stream = await openPort({
+				acks: true,
+				data(bytes) {
+					arrived += bytes.byteLength;
+					sink.data(bytes);
+					ack();
+				},
+				end: (reason) => sink.end(reason),
+			});
+			ack();
+			return stream;
+		},
+	};
+}
+
 /** What a relayed session is, for the log. */
 function sessionKind(port: number, rest: string | undefined): string {
 	if (port === SSH_PORT) return "ssh";
@@ -1024,9 +1062,10 @@ export function withHostUpgrades(
 					stream?.close();
 				});
 				accepted.on("error", () => accepted.terminate());
-				compute.sandboxes
-					.openPort(sandboxId, port, {
-						data: (bytes) => accepted.send(bytes, { binary: true }),
+				const paced = pacedByClient(accepted, (sink) => compute.sandboxes.openPort(sandboxId, port, sink));
+				paced
+					.open({
+						data: (bytes) => paced.send(bytes, true),
 						// What the host says it ended or refused with is the host's: cut to fit and never thrown (`closeQuietly`).
 						end: (reason) => closeQuietly(accepted, 1000, reason),
 					})
@@ -1066,12 +1105,13 @@ export function withHostUpgrades(
 					accepted.close(RELAY_CLOSE_REVOKED, reason);
 					inner.close();
 				});
+				const paced = pacedByClient(accepted, (sink) => compute.sandboxes.openPort(sandboxId, port, sink));
 				const inner = openPortWebSocket(
-					(sink) => compute.sandboxes.openPort(sandboxId, port, sink),
+					paced.open,
 					port,
 					`${rest}${query}`,
 					{
-						message: (data, binary) => accepted.send(data, { binary }),
+						message: paced.send,
 						close: (code, reason) =>
 							closeQuietly(
 								accepted,

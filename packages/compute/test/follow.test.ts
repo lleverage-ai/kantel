@@ -19,12 +19,20 @@ interface Process {
 	stderr: string;
 	ended?: ExecResult;
 	readonly waiting: Set<() => void>;
+	/** Told how much output there is, on a held call of a host that says. */
+	readonly told: Set<() => void>;
 }
 
-/** A host's commands: each held `commandResult` answers at its command's end, as every host deployed does. */
-function machine(how: { readonly ranges?: boolean } = {}) {
+/**
+ * A host's commands: each held `commandResult` answers at its command's end, as every host deployed does, and with `tells`
+ * says meanwhile how much output there is, as a current one does.
+ */
+function machine(how: { readonly ranges?: boolean; readonly tells?: boolean } = {}) {
 	const processes = new Map<string, Process>();
+	const claims = new Map<string, (sizes: { stdout: number; stderr: number }) => void>();
 	const looks = { status: 0, held: 0, ranges: [] as { stream: string; offset: number }[] };
+	/** Set: a held call is answered at once, as one that comes as its command starts is by a host from before. */
+	const brief = { now: false, says: false };
 	/** Set: its host is out of reach. */
 	const away = { now: false };
 	/** Set: its host is connected and answers nothing. `waiting` is how many calls still wait for it. */
@@ -61,7 +69,7 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 	const backend: SandboxBackend = {
 		...createStubBackend(),
 		async exec(_id, request) {
-			const process: Process = { stdout: "", stderr: "", waiting: new Set() };
+			const process: Process = { stdout: "", stderr: "", waiting: new Set(), told: new Set() };
 			processes.set(request.commandId as string, process);
 			while (process.ended === undefined) {
 				await ended(process, 1_000_000, request.signal);
@@ -70,12 +78,29 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 			return process.ended;
 		},
 		async commandResult(_id, commandId, held) {
+			// The wait the followers share outlives their calls, however they end.
+			if (stalled.now && held?.waitMs !== undefined) return new Promise(() => undefined);
 			await reach(held?.signal);
 			const process = get(commandId);
 			if (held?.waitMs === undefined) looks.status++;
 			else {
 				looks.held++;
+				if (brief.now) {
+					if (brief.says) held.onOutput?.({ stdout: process.stdout.length, stderr: 0 });
+					return status(process);
+				}
+				const say = () =>
+					held.onOutput?.({
+						stdout: new TextEncoder().encode(process.stdout).byteLength,
+						stderr: new TextEncoder().encode(process.stderr).byteLength,
+					});
+				if (held.onOutput !== undefined) claims.set(commandId, held.onOutput);
+				if (how.tells === true && process.ended === undefined) {
+					say();
+					process.told.add(say);
+				}
 				if (process.ended === undefined) await ended(process, held.waitMs, held.signal);
+				process.told.delete(say);
 			}
 			return status(process);
 		},
@@ -115,10 +140,13 @@ function machine(how: { readonly ranges?: boolean } = {}) {
 	}
 	const write = (id: string, text: string, stream: "stdout" | "stderr" = "stdout") => {
 		get(id)[stream] += text;
+		for (const say of [...get(id).told]) say();
 	};
 	/** Its host no longer knows the command, as after a restart. */
 	const forget = (id: string) => processes.delete(id);
-	return { backend, looks, away, stalled, end, write, forget };
+	/** Its host says a stream has `bytes`, whatever it has. */
+	const claim = (id: string, bytes: number) => claims.get(id)?.({ stdout: bytes, stderr: 0 });
+	return { backend, processes, looks, brief, away, stalled, end, write, forget, claim };
 }
 
 const opened: ComputeApi[] = [];
@@ -251,6 +279,109 @@ describe("following a command", () => {
 		expect(new Set(host.looks.ranges.filter((read) => read.stream === "stdout").map((read) => read.offset))).toEqual(
 			new Set([large.length]),
 		);
+	});
+
+	it("shows output as its host says there is more, and hardly asks a quiet command's host", async () => {
+		const host = machine({ ranges: true, tells: true });
+		const { id, follow, client, sandbox } = await running(host);
+		let offset = 0;
+		// Past what is read whole, and past the end of a wait or two of the host's.
+		for (let line = 0; line < 60; line++) {
+			const held = follow({ stdoutOffset: offset, stderrOffset: 0 });
+			await vi.advanceTimersByTimeAsync(1_100);
+			host.write(id, "x".repeat(1_000));
+			const from = Date.now();
+			await vi.advanceTimersByTimeAsync(0);
+			const { followed, ms } = await held;
+			expect(ms).toBe(1_100);
+			expect(Date.now()).toBe(from);
+			offset += text(followed.stdout)?.length ?? 0;
+			expect(offset).toBe((line + 1) * 1_000);
+		}
+
+		// The last of it is put in its record within the usual time, though nothing more is said.
+		void follow({ stdoutOffset: offset, stderrOffset: 0 });
+		await vi.advanceTimersByTimeAsync(18_000);
+		const { status, ranges } = host.looks;
+		expect((await client.getCommand(sandbox.id, id)).stdout).toHaveLength(offset);
+		expect(host.looks.status - status).toBeLessThanOrEqual(1);
+		expect(ranges.length).toBeGreaterThan(0);
+
+		// Quiet for three minutes, followed throughout: only the shared wait and a rare look.
+		await vi.advanceTimersByTimeAsync(5_000);
+		host.looks.status = host.looks.held = ranges.length = 0;
+		for (let call = 0; call < 9; call++) {
+			const held = follow({ stdoutOffset: offset, stderrOffset: 0 });
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect((await held).followed.stdout).toBeUndefined();
+		}
+		expect(host.looks.held).toBeLessThanOrEqual(7);
+		expect(host.looks.status + ranges.length / 2).toBeLessThanOrEqual(7);
+		// Its end is still told at once.
+		const last = follow({ stdoutOffset: offset, stderrOffset: 0 });
+		await vi.advanceTimersByTimeAsync(700);
+		host.end(id);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await last).toMatchObject({ ms: 700, followed: { command: { state: "exited" } } });
+	});
+
+	it("asks a host again whose first answer came too soon to say anything", async () => {
+		const host = machine({ tells: true });
+		const { id, follow } = await running(host);
+		host.brief.now = true;
+		const first = follow({ stdoutOffset: 0 });
+		await vi.advanceTimersByTimeAsync(1_000);
+		host.brief.now = false;
+		await vi.advanceTimersByTimeAsync(19_000);
+		await first;
+		host.looks.status = 0;
+		const held = follow({ stdoutOffset: 0 });
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(host.looks.status).toBeLessThanOrEqual(1);
+		host.write(id, "one\n");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await held).toMatchObject({ ms: 9_000 });
+	});
+
+	it("looks for itself while no wait of its host's is out to say anything", async () => {
+		const host = machine({ tells: true });
+		const { id, follow } = await running(host);
+		host.write(id, "one\n");
+		Object.assign(host.brief, { now: true, says: true });
+		const first = follow({ stdoutOffset: 0 });
+		await vi.advanceTimersByTimeAsync(300);
+		expect(text((await first).followed.stdout)).toBe("one\n");
+		const held = follow({ stdoutOffset: 4 });
+		await vi.advanceTimersByTimeAsync(100);
+		host.write(id, "two\n");
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect((await held).ms).toBeLessThanOrEqual(1_100);
+	});
+
+	it("looks at the usual pace once its host's word doesn't reach it, and isn't hurried by a host that says too much", async () => {
+		const host = machine({ ranges: true, tells: true });
+		const { id, follow } = await running(host);
+		host.write(id, "one\n");
+		const first = follow();
+		await vi.advanceTimersByTimeAsync(300);
+		expect(text((await first).followed.stdout)).toBe("one\n");
+		// A host that says there is more than it gives: looked at no more often than a quiet one that says nothing.
+		const process = host.processes.get(id);
+		host.looks.status = 0;
+		const held = follow({ stdoutOffset: 4, stderrOffset: 0 });
+		host.claim(id, 1_000_000);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect((await held).followed.stdout).toBeUndefined();
+		expect(host.looks.status + host.looks.ranges.length / 2).toBeLessThanOrEqual(13);
+		// Its link goes: the wait fails, and what it writes is found by looking, once it is back.
+		host.away.now = true;
+		for (const wake of [...(process?.waiting ?? [])]) wake();
+		const after = follow({ stdoutOffset: 4, stderrOffset: 0 });
+		await vi.advanceTimersByTimeAsync(2_000);
+		host.write(id, "two\n");
+		host.away.now = false;
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(text((await after).followed.stdout)).toBe("two\n");
 	});
 
 	it("with no offsets waits for the end alone, asking its host nothing", async () => {

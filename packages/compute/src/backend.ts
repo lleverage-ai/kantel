@@ -1375,12 +1375,18 @@ export interface SandboxBackend {
 	 * A detached command's result once it has ended; while it runs, its output so far (`CommandProgress`) where the
 	 * backend keeps it, else `undefined`; `not_found` once the backend no longer knows it. Absent, or `not_supported`, a
 	 * detached command's result is only what its `exec` answers. With `waitMs`, a running command's answer is held up to
-	 * that long for it to end, where the backend can; `signal` ends the wait for the answer.
+	 * that long for it to end, where the backend can, and `onOutput` is told meanwhile how many bytes of each stream
+	 * there are to read, at once and as they grow: not called where the backend can't say. `signal` ends the wait for the
+	 * answer.
 	 */
 	commandResult?(
 		sandboxId: string,
 		commandId: string,
-		how?: { readonly waitMs?: number; readonly signal?: AbortSignal },
+		how?: {
+			readonly waitMs?: number;
+			readonly signal?: AbortSignal;
+			readonly onOutput?: (sizes: { readonly stdout: number; readonly stderr: number }) => void;
+		},
 	): Promise<ExecResult | CommandProgress | undefined>;
 	/**
 	 * At most `range.length` bytes of a command's stream from `range.offset`, as its sandbox keeps it, past what its

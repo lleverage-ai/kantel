@@ -24,8 +24,9 @@ type CommandRunner interface {
 	// StartCommand starts p (with its CommandID) in the background and answers its pid; unsupported when the sandbox
 	// can't (a guest agent from before).
 	StartCommand(ctx context.Context, p proto.ExecParams) (int, error)
-	// CommandStatus is the command's status, waiting up to wait for a running one to end; not_found when unknown.
-	CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration) (proto.ExecStatus, error)
+	// CommandStatus is the command's status, waiting up to wait for a running one to end; not_found when unknown. more,
+	// where it isn't nil, is told how much output there is as it waits, by a sandbox that can say.
+	CommandStatus(ctx context.Context, sandboxID, commandID string, wait time.Duration, more func(stdout, stderr int64)) (proto.ExecStatus, error)
 	// KillCommand kills it and its process group, saying whether it was running.
 	KillCommand(ctx context.Context, sandboxID, commandID string) (bool, error)
 }
@@ -351,7 +352,7 @@ func (h *Host) startDetached(ctx context.Context, t Tier, key string, p proto.Ex
 			// No answer from the guest (its connection failed): it may have started it all the same, so it is asked; and
 			// when it can't be asked either, the start is unconfirmed, not failed. Answered running, unconfirmed: Kantel
 			// follows it by its ID, and the guest says whether it has it.
-			status, statusErr := runner.CommandStatus(ctx, p.SandboxID, p.CommandID, 0)
+			status, statusErr := runner.CommandStatus(ctx, p.SandboxID, p.CommandID, 0, nil)
 			if statusErr == nil && status.State != "" {
 				err = nil
 			} else if statusErr == nil || !errors.As(statusErr, &pe) || pe.Code != proto.ErrNotFound {
@@ -436,13 +437,24 @@ func outliving(parent context.Context, grace time.Duration) (context.Context, co
 }
 
 // commandStatus is sandbox.exec.get.
-func (h *Host) commandStatus(ctx context.Context, p proto.ExecRef) (any, error) {
+func (h *Host) commandStatus(ctx context.Context, p proto.ExecRef, onEvent func(proto.Event)) (any, error) {
 	if !validCommandID(p.CommandID) {
 		return nil, invalid("a command's ID is up to %d letters, digits, _, - and .", maxCommandID)
 	}
 	wait := time.Duration(min(max(p.WaitMs, 0), proto.ExecMaxWaitMs)) * time.Millisecond
+	var more func(stdout, stderr int64)
+	if p.Tell && wait > 0 && onEvent != nil {
+		more = tellMore(ctx, onEvent)
+	}
 	if run := h.runs.get(runKey(p.SandboxID, p.CommandID)); run != nil {
 		if wait > 0 {
+			if more != nil && !run.reserved {
+				// Its sandbox says how much output there is, while the end waited for is the run's here.
+				telling, stop := context.WithCancel(ctx)
+				defer stop()
+				go h.watchOutput(telling, p, wait, more)
+			}
+			until := time.Now().Add(wait)
 			timer := time.NewTimer(wait)
 			select {
 			case <-run.done:
@@ -450,6 +462,11 @@ func (h *Host) commandStatus(ctx context.Context, p proto.ExecRef) (any, error) 
 			case <-ctx.Done():
 			}
 			timer.Stop()
+			if run.reserved && ended(run) && ctx.Err() == nil {
+				// It has started, or failed to: the rest of the wait is on what that left.
+				p.WaitMs = max(0, time.Until(until).Milliseconds())
+				return h.commandStatus(ctx, p, onEvent)
+			}
 		}
 		// One let go as it waited (its sandbox stopped keeping its memory) is the sandbox's to answer, as below.
 		if status, ok := h.runs.status(p.CommandID, run); ok {
@@ -464,9 +481,33 @@ func (h *Host) commandStatus(ctx context.Context, p proto.ExecRef) (any, error) 
 		return nil, err
 	}
 	if runner, ok := t.(CommandRunner); ok {
-		return runner.CommandStatus(ctx, p.SandboxID, p.CommandID, wait)
+		return runner.CommandStatus(ctx, p.SandboxID, p.CommandID, wait, more)
 	}
 	return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no command %s in sandbox %s on this host", p.CommandID, p.SandboxID)}
+}
+
+// tellMore tells a call how much output its command has, holding back a sandbox that says so more often than
+// proto.ExecMoreEvery: what runs in it is the sandbox's own.
+func tellMore(ctx context.Context, onEvent func(proto.Event)) func(stdout, stderr int64) {
+	var next time.Time
+	return func(stdout, stderr int64) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(next)):
+		}
+		next = time.Now().Add(proto.ExecMoreEvery)
+		onEvent(proto.Event{Kind: proto.EventExecMore, StdoutBytes: stdout, StderrBytes: stderr})
+	}
+}
+
+// watchOutput has more told of a command's output by the sandbox it runs in, where that keeps commands by ID.
+func (h *Host) watchOutput(ctx context.Context, p proto.ExecRef, wait time.Duration, more func(stdout, stderr int64)) {
+	if t, err := h.tierOf(p.SandboxID); err == nil {
+		if runner, ok := t.(CommandRunner); ok {
+			_, _ = runner.CommandStatus(ctx, p.SandboxID, p.CommandID, wait, more)
+		}
+	}
 }
 
 // commandOutput is sandbox.exec.output: a part of a command's output, as its sandbox keeps it.
@@ -512,7 +553,7 @@ func (h *Host) outputSoFar(ctx context.Context, p proto.ExecRef, status proto.Ex
 	}
 	ask, cancel := context.WithTimeout(ctx, guestStatusTimeout)
 	defer cancel()
-	guest, err := runner.CommandStatus(ask, p.SandboxID, p.CommandID, 0)
+	guest, err := runner.CommandStatus(ask, p.SandboxID, p.CommandID, 0, nil)
 	if err != nil || guest.State != proto.ExecRunning {
 		return status
 	}

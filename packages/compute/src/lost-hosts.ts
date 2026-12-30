@@ -6,7 +6,7 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendHost, HostSandboxRef, SandboxBackend } from "./backend.ts";
 import type { Commands } from "./commands.ts";
-import { ANY_TIME, NEVER } from "./due.ts";
+import { ANY_TIME, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
 import type { Events } from "./events.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -93,8 +93,9 @@ export interface LostHostsOptions {
 
 export interface LostHosts {
 	readonly hostLostAfter: number;
-	markLostHosts(at: number, how?: { readonly forced?: boolean }): Promise<void>;
-	nextLostHostDue(): Promise<number>;
+	/** Marks lost hosts due by `at` and answers when to look again: once the next host is lost, or in `SWEEP_AGAIN_MS` for
+	 * a loss that couldn't be finished (`NEVER` with none). */
+	markLostHosts(at: number, how?: { readonly forced?: boolean }): Promise<number>;
 	settleLoss(sandbox: StoredSandbox, recreate?: boolean): Promise<void>;
 	finishLoss(lost: StoredSandbox, recreate?: boolean): Promise<void>;
 	endWithLostHost(sandbox: StoredSandbox, eventId: string): Promise<(current: StoredSandbox) => StoredSandbox>;
@@ -150,28 +151,46 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 * owner, its record (`losing`, then `lostEvent`), so one event is stored for each. Every loss begun and not finished is
 	 * settled here too (`settleLoss`), every `LOSS_RECOVERY_MS`, whatever became of its host since. One pass at a time.
 	 */
-	async function markLostHosts(at: number, { forced = false } = {}): Promise<void> {
-		if (backend.fenceHost === undefined || markingLost) return;
-		if (!forced && at - lostCheckedAt < Math.min(HOST_LOST_CHECK_MS, hostLostAfter)) return;
+	async function markLostHosts(at: number, { forced = false } = {}): Promise<number> {
+		if (backend.fenceHost === undefined) return NEVER;
+		if (markingLost) return ANY_TIME;
+		const interval = Math.min(HOST_LOST_CHECK_MS, hostLostAfter);
+		if (!forced && at - lostCheckedAt < interval) return lostCheckedAt + interval;
 		lostCheckedAt = at;
 		markingLost = true;
 		try {
+			const needsRecovery = (sandbox: StoredSandbox) =>
+				sandbox.losing !== undefined ||
+				sandbox.lostEvent !== undefined ||
+				(sandbox.recreating !== undefined && sandbox.state !== "starting");
+			let recoveringPending = false;
 			// Begun and not finished (a gateway stopped, or a write failed): revoked, back or gone from the backend's hosts
 			// since. Before the deadline too, as nothing new is begun here.
 			if (forced || at - lossesRecoveredAt >= Math.min(LOSS_RECOVERY_MS, hostLostAfter)) {
 				lossesRecoveredAt = at;
-				for (const sandbox of await store.listSandboxesForLossRecovery()) {
+				const listed = await store.listSandboxesForLossRecovery();
+				let acted = false;
+				for (const sandbox of listed) {
 					// One made again on another host whose finish (its event, its stop again) a gateway didn't see through.
-					if (sandbox.recreating !== undefined && sandbox.state !== "starting" && !pending.has(sandbox.id)) {
-						await finishRecreate(sandbox).catch(() => undefined);
+					if (sandbox.recreating !== undefined && sandbox.state !== "starting") {
+						if (pending.has(sandbox.id)) recoveringPending = true;
+						else {
+							acted = true;
+							await finishRecreate(sandbox).catch(() => undefined);
+						}
 					}
 					if (sandbox.losing === undefined && sandbox.lostEvent === undefined) continue;
+					acted = true;
 					await settleLoss(sandbox).catch(() => undefined);
+				}
+				if (acted && !recoveringPending) {
+					recoveringPending = (await store.listSandboxesForLossRecovery()).some(needsRecovery);
 				}
 			}
 			const capabilities = await backend.capabilities();
 			const disconnected = capabilities.hosts.filter((host) => host.connected === false);
-			if (disconnected.length === 0) return;
+			const recoveryDue = recoveringPending ? [ANY_TIME] : [];
+			if (disconnected.length === 0) return soonestWake(recoveryDue, SWEEP_AGAIN_MS, now());
 			let stored = await store.hosts.list();
 			// One nobody has listed yet has no record here to keep any of this on.
 			if (disconnected.some((host) => !stored.some(({ id }) => id === host.id))) {
@@ -183,39 +202,28 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 				const { deadline, waiting, due } = lostDue(host, storedById.get(host.id), at);
 				if (due === NEVER || at < deadline) continue;
 				if (at < due) {
-					if (!waiting)
-						await store.hosts.update(host.id, (current) => ({ ...current, overdueAt: at })).catch(() => undefined);
+					if (!waiting) {
+						const updated = await store.hosts
+							.update(host.id, (current) => ({ ...current, overdueAt: at }))
+							.catch(() => undefined);
+						if (updated !== undefined) storedById.set(host.id, updated);
+					}
 					continue;
 				}
 				// Marked only once all of it is: what is moving or couldn't be written is tried again.
 				if (await loseHost(host.id, host.lastSeenAt).catch(() => false)) {
-					await store.hosts.update(host.id, (current) => ({ ...current, lostMarkedAt: at })).catch(() => undefined);
+					const updated = await store.hosts
+						.update(host.id, (current) => ({ ...current, lostMarkedAt: at }))
+						.catch(() => undefined);
+					if (updated !== undefined) storedById.set(host.id, updated);
 				}
 			}
+			const after = now();
+			const lost = disconnected.map((host) => lostDue(host, storedById.get(host.id), after).due);
+			return soonestWake([...recoveryDue, ...lost], SWEEP_AGAIN_MS, after);
 		} finally {
 			markingLost = false;
 		}
-	}
-
-	/** Soonest deadline at which a disconnected host will count as lost, or `NEVER` when none is pending. */
-	async function nextLostHostDue(): Promise<number> {
-		if (backend.fenceHost === undefined) return NEVER;
-		const recovering = await store.listSandboxesForLossRecovery();
-		if (
-			recovering.some(
-				(sandbox) =>
-					sandbox.losing !== undefined ||
-					sandbox.lostEvent !== undefined ||
-					(sandbox.recreating !== undefined && sandbox.state !== "starting"),
-			)
-		) {
-			return ANY_TIME;
-		}
-		const capabilities = await backend.capabilities();
-		const disconnected = capabilities.hosts.filter((host) => host.connected === false);
-		if (disconnected.length === 0) return NEVER;
-		const storedById = new Map((await store.hosts.list()).map((host) => [host.id, host]));
-		return Math.min(NEVER, ...disconnected.map((host) => lostDue(host, storedById.get(host.id), now()).due));
 	}
 
 	/**
@@ -555,7 +563,6 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	return {
 		hostLostAfter,
 		markLostHosts,
-		nextLostHostDue,
 		settleLoss,
 		finishLoss,
 		endWithLostHost,

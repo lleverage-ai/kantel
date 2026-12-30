@@ -46,16 +46,26 @@ export function poolGroups(hosts: readonly Host[], pools: readonly Pool[]): Pool
 
 const number = (value: number): string => value.toLocaleString("en-GB");
 
-/** "3 hosts, 2 online, 44 of 144 vCPU in use, 158 sandboxes": what a pool's hosts hold, or that it has none. */
+/** How many of the hosts are connected, a draining one too, and how many of those take new sandboxes. */
+export function hostsConnected(hosts: readonly Host[]): { readonly connected: number; readonly taking: number } {
+	const taking = hosts.filter((host) => host.state === "online").length;
+	return { connected: taking + hosts.filter((host) => host.state === "draining").length, taking };
+}
+
+/**
+ * "3 hosts, 2 connected, 1 taking new sandboxes, 44 of 144 vCPU in use, 158 sandboxes": what a pool's hosts hold, or
+ * that it has none. How many take new ones is said only where some connected ones don't.
+ */
 export function poolSummaryText(hosts: readonly Host[]): string {
 	if (hosts.length === 0) return "No hosts";
-	const online = hosts.filter((host) => host.state === "online").length;
+	const { connected, taking } = hostsConnected(hosts);
 	const vcpus = hosts.reduce((sum, host) => sum + host.vcpus, 0);
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
 	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes.isolates + host.sandboxes.microvms, 0);
 	return [
 		hosts.length === 1 ? "1 host" : `${number(hosts.length)} hosts`,
-		`${number(online)} online`,
+		`${number(connected)} connected`,
+		...(taking === connected ? [] : [`${number(taking)} taking new sandboxes`]),
 		`${number(used)} of ${number(vcpus)} vCPU in use`,
 		sandboxes === 1 ? "1 sandbox" : `${number(sandboxes)} sandboxes`,
 	].join(", ");

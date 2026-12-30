@@ -731,6 +731,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 					await settleSnapshot(snapshot, read).catch(() => "kept");
 				}
 			})(),
+			"snapshot-expiry",
 		);
 	}
 

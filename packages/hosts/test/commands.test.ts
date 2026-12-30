@@ -40,6 +40,8 @@ interface Running {
 	readonly waiting: ((ended: NonNullable<Running["ended"]>) => void)[];
 	/** A foreground call's answer with an error instead (its sandbox paused under it): undefined once answered. */
 	refuseCall?: (code: string, message: string) => void;
+	/** Tells a held get how much output there is. */
+	say?: () => void;
 }
 
 /** kantel-host as the backend sees it for commands: with `controls`, one with `exec-control`. */
@@ -55,6 +57,8 @@ class CommandHost {
 	refuseGets?: { code: string; message: string };
 	/** A detached start answered unconfirmed (its guest didn't answer): `started` once the guest has it, `lost` not. */
 	unconfirmStart?: "started" | "lost";
+	/** It says how much output there is on a get held with `tell`, as a host from before that doesn't. */
+	tells = false;
 	/** Features beyond `exec-control` it reports, such as `exec-output`. */
 	features: string[] = [];
 	/** Each command's whole stdout as its sandbox keeps it (`sandbox.exec.output`, with `exec-output`). */
@@ -131,7 +135,9 @@ class CommandHost {
 	/** A running command's output so far. */
 	output(commandId: string, stdout: string, stderr = "") {
 		const command = this.commands.get(commandId);
-		if (command !== undefined) command.output = { stdout, stderr };
+		if (command === undefined) return;
+		command.output = { stdout, stderr };
+		command.say?.();
 	}
 
 	/** The connection drops, as a network blip or a gateway restart would. */
@@ -200,7 +206,17 @@ class CommandHost {
 						? { commandId: p.commandId, state: "running", ...(command.output ?? {}) }
 						: { commandId: p.commandId, state: "exited", result: ended };
 				if (command.ended !== undefined || typeof p.waitMs !== "number") return answer(status(command.ended));
-				// Held for its wait, as a host holds it.
+				// Held for its wait, as a host holds it, and told how much output there is where it says.
+				if (p.tell === true && this.tells) {
+					const say = () => {
+						const { stdout, stderr } = command.output ?? { stdout: "", stderr: "" };
+						const sizes = { stdoutBytes: stdout.length, stderrBytes: stderr.length };
+						const event = { kind: "exec.more", ...sizes, at: Date.now() };
+						receive?.(JSON.stringify({ type: "event", call: message.id, event }));
+					};
+					say();
+					command.say = say;
+				}
 				let settled = false;
 				const timer = setTimeout(() => {
 					if (settled) return;
@@ -315,6 +331,28 @@ async function setup(controls: boolean, wrapCall?: (call: SandboxCall) => Sandbo
 const callsOf = (host: CommandHost, method: string) => host.calls.filter((call) => call.method === method);
 
 describe("commands on kantel-host hosts", () => {
+	it("shows a follower output as its host says there is more, and by looking from one that says nothing", async () => {
+		for (const tells of [true, false]) {
+			const { root, host, sandbox } = await setup(true);
+			host.tells = tells;
+			const started = await root.runCommand(sandbox.id, { command: "./build", detached: true });
+			await vi.waitFor(() => expect(host.commands.has(started.id)).toBe(true));
+			host.output(started.id, "one\n");
+			const first = await root.followCommand(sandbox.id, started.id, { stdoutOffset: 0 });
+			expect(atob(first.stdout?.content ?? "")).toBe("one\n");
+			// Quiet for long enough that a look is a while off, but for a host that says.
+			const held = root.followCommand(sandbox.id, started.id, { stdoutOffset: 4 });
+			await new Promise((resolve) => setTimeout(resolve, 1_500));
+			const looks = () => callsOf(host, "sandbox.exec.get").filter((call) => call.params.waitMs === undefined).length;
+			const before = looks();
+			host.output(started.id, "one\ntwo\n");
+			expect(atob((await held).stdout?.content ?? "")).toBe("two\n");
+			if (tells) expect(looks() - before).toBe(1);
+			// Asked of every host alike: one from before it ignores it.
+			expect(callsOf(host, "sandbox.exec.get").some((call) => call.params.tell === true)).toBe(true);
+		}
+	});
+
 	it("reads a command's output past 1 MiB from a host that keeps it, and its record's from one that doesn't", async () => {
 		const MiB = 1024 * 1024;
 		for (const keeps of [true, false]) {
