@@ -1,0 +1,156 @@
+// Unchanged 15 s host heartbeats keep fresh timestamps and capacity in memory rather than rewriting `compute_hosts` on
+// every tick, and are written every `HOST_HEARTBEAT_PERSIST_MS` (60 s), so a restarted process still sees recently
+// connected hosts as expected back. Other replicas read the store, so with any, what they place by is written at once.
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase } from "@kantel/sql/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import { createHostsService, HOST_HEARTBEAT_PERSIST_MS } from "../src/service.ts";
+import { createSqlHostStore, migrateHosts } from "../src/store.ts";
+import { facts } from "./fake-host.ts";
+
+const cleanups: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+describe("heartbeat persistence", () => {
+	it("touches no SQL but every 60 s, whatever a heartbeat says, and answers from the newest one meanwhile", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateHosts(database.driver);
+
+		let statements = 0;
+		let writes = 0;
+		let hostUpdates = 0;
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				statements++;
+				if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)) {
+					writes++;
+					if (sql.includes("compute_hosts")) hostUpdates++;
+				}
+				return database.driver.query<Row>(sql, params);
+			},
+			async batch(stmts) {
+				statements += stmts.length;
+				for (const stmt of stmts) {
+					if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(stmt.sql)) {
+						writes++;
+						if (stmt.sql.includes("compute_hosts")) hostUpdates++;
+					}
+				}
+				return database.driver.batch(stmts);
+			},
+		};
+		const reset = () => {
+			statements = 0;
+			writes = 0;
+			hostUpdates = 0;
+		};
+
+		const store = createSqlHostStore(driver);
+		const NOW = Date.UTC(2026, 11, 30, 12, 0, 0);
+		let clock = NOW;
+		const service = createHostsService({
+			store,
+			clock: { now: () => clock },
+			publicUrl: "https://kantel.test",
+			log: () => undefined,
+		});
+		cleanups.push(async () => service.close());
+
+		const join = await service.createJoinToken({ name: "h1", labels: {} });
+		const hostFacts = facts();
+		const registered = await service.register({ token: join.token, name: "h1", facts: hostFacts });
+		const conn = service.hub.accept(registered.hostId, {
+			sendText: () => undefined,
+			sendBinary: () => undefined,
+			close: () => undefined,
+		});
+
+		const baseCapacity = {
+			freeMemoryMiB: 12_000,
+			freeDiskGiB: 150,
+			load1: 0.1,
+			running: 0,
+			stopped: 0,
+		};
+		conn.receive(
+			JSON.stringify({
+				type: "hello",
+				hello: {
+					hostId: registered.hostId,
+					credential: registered.credential,
+					facts: hostFacts,
+					capacity: baseCapacity,
+					sandboxes: [],
+				},
+			}),
+		);
+		await expect.poll(() => service.hub.connected(registered.hostId)).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		// As every host sends it: its memory read afresh, so no two are the same.
+		const reported = (freeMemoryMiB: number, running: number) => ({
+			...baseCapacity,
+			load1: clock % 7,
+			freeMemoryMiB,
+			running,
+			memory: {
+				mode: "reserved",
+				state: "ok",
+				totalMiB: 16_000,
+				reserveMiB: 1_000,
+				capacityMiB: 15_000,
+				reservedMiB: 0,
+				committedMiB: 0,
+				guestUsedMiB: clock % 1_000,
+				residentMiB: clock % 900,
+				availableMiB: 14_000,
+				swapUsedMiB: 0,
+				pressureSome: 0,
+				pressureFull: 0,
+				maxRatio: 1,
+				measuredAt: clock,
+			},
+		});
+		const beat = async (freeMemoryMiB: number, running = 0) => {
+			clock += 15_000;
+			reset();
+			conn.receive(JSON.stringify({ type: "heartbeat", heartbeat: { capacity: reported(freeMemoryMiB, running) } }));
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		};
+		await beat(11_000);
+		expect({ statements, writes, hostUpdates }).toEqual({ statements: 0, writes: 0, hostUpdates: 0 });
+
+		// Live reads on this process immediately reflect the fresher heartbeat timestamp.
+		expect((await service.get(registered.hostId)).lastSeenAt).toBe(NOW + 15_000);
+		expect((await service.stickyReports())[0]?.at).toBe(NOW + 15_000);
+		expect((await service.objectFetch(registered.hostId, "snapshot", "snp_1", "v1")).at).toBe(NOW + 15_000);
+		// Meanwhile SQL still holds the hello timestamp until the 60 s checkpoint or a real capacity change.
+		expect((await store.getHost(registered.hostId))?.lastSeenAt).toBe(NOW);
+
+		// 30 s and 45 s later, with a sandbox placed: still none, and its page here is as it just said.
+		for (const freeMemory of [10_000, 9_000]) {
+			await beat(freeMemory, 1);
+			expect({ statements, writes, hostUpdates }).toEqual({ statements: 0, writes: 0, hostUpdates: 0 });
+			expect((await service.get(registered.hostId)).memory?.measuredAt).toBe(clock);
+		}
+
+		// At HOST_HEARTBEAT_PERSIST_MS (60 s), what it says then is kept.
+		await beat(8_000, 1);
+		expect(clock).toBe(NOW + HOST_HEARTBEAT_PERSIST_MS);
+		await expect.poll(async () => (await store.getHost(registered.hostId))?.lastSeenAt).toBe(clock);
+		expect((await store.getHost(registered.hostId))?.capacity?.freeMemoryMiB).toBe(8_000);
+		expect(hostUpdates).toBe(1);
+
+		// Disconnect persists lastSeenAt immediately and drops in-memory state.
+		clock += 5_000;
+		reset();
+		conn.closed(1000, "done");
+		await expect.poll(async () => (await store.getHost(registered.hostId))?.lastSeenAt).toBe(clock);
+		expect(hostUpdates).toBe(1);
+	});
+});

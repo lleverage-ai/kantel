@@ -1215,6 +1215,27 @@ export const GRANT_KEYS_REFRESH_MS = 60 * 1000;
  */
 const FENCE_CHECK_MS = 60 * 1000;
 
+/**
+ * How often a connected host's heartbeats are written to the store: half of `SEEN_BEFORE_START_MS` (120 s), so a process
+ * that starts again still expects back the hosts connected before. In between, this process answers from the newest one
+ * it had (`liveHeartbeats`). Other replicas have only the store to go by, so with any, one that says something else of
+ * what they place by is written at once.
+ */
+export const HOST_HEARTBEAT_PERSIST_MS = 60 * 1000;
+
+/** What other replicas place by, of a host's report: all of it but the readings that move with every one. */
+function placedBy({ load1: _load1, memory, mesh, ...capacity }: HostCapacity): string {
+	return JSON.stringify({
+		...capacity,
+		...(memory === undefined
+			? {}
+			: { memory: [memory.mode, memory.state, memory.capacityMiB, memory.reservedMiB, memory.admission] }),
+		...(mesh === undefined
+			? {}
+			: { mesh: [mesh.address, mesh.peers.map((peer) => [peer.hostId, peer.path, peer.fetchBytesPerSecond])] }),
+	});
+}
+
 /** How often a connected host's snapshot list is read again for their sizes (`HOST_FEATURES.snapshotSizes`). */
 export const SNAPSHOT_SIZES_REFRESH_MS = 10 * 60 * 1000;
 
@@ -1337,7 +1358,25 @@ function kantelCodeError(error: HostCallError): KantelError {
 }
 
 export function createHostsService(options: HostsServiceOptions): HostsService {
-	const { store } = options;
+	/** The newest report of each host connected here that isn't stored yet, which every read of a host below has over what is. */
+	const liveHeartbeats = new Map<
+		string,
+		{ readonly capacity: HostCapacity; readonly capacityAt: number; readonly lastSeenAt: number }
+	>();
+	const newest = (host: HostRecord): HostRecord => {
+		const live = liveHeartbeats.get(host.id);
+		return live === undefined ? host : { ...host, ...live };
+	};
+	// Over the store itself, not a copy: what a caller changes on it later still holds.
+	const store: HostStore = Object.assign(Object.create(options.store) as HostStore, {
+		getHost: async (hostId: string) => {
+			const host = await options.store.getHost(hostId);
+			return host === undefined ? undefined : newest(host);
+		},
+		listHosts: async () => (await options.store.listHosts()).map(newest),
+	});
+	/** What was last stored of each of them, and when (`HOST_HEARTBEAT_PERSIST_MS`). */
+	const persistedHeartbeats = new Map<string, { readonly key: string; readonly lastSeenAt: number }>();
 	const clock = options.clock ?? systemClock;
 	const log = options.log ?? ((message: string) => console.error(message));
 	const upgradeTimeoutMs = options.upgradeTimeoutMs ?? DISK_COPY_TIMEOUT_MS;
@@ -1880,6 +1919,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			lastSeenAt: now,
 		}));
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
+		liveHeartbeats.delete(hostId);
+		persistedHeartbeats.set(hostId, { key: placedBy(capacity.value), lastSeenAt: now });
 		// Its place in its pool's mesh: its address given before its peers are told of it, and they are told when it is
 		// new to them, or its key, address or endpoints changed (a reinstall makes a new key; a move of network, new
 		// endpoints).
@@ -2075,16 +2116,25 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				fencesCheckedAt.set(hostId, receivedAt);
 				report(fenceConnected(hostId));
 			}
-			report(
-				(async () => {
-					await store.updateHost(hostId, (host) => ({
-						...host,
-						capacity,
-						capacityAt: receivedAt,
-						lastSeenAt: clock.now(),
-					}));
-				})(),
-			);
+			const key = placedBy(capacity);
+			const live = { capacity, capacityAt: receivedAt, lastSeenAt: receivedAt };
+			liveHeartbeats.set(hostId, live);
+			const persisted = persistedHeartbeats.get(hostId);
+			if (
+				persisted === undefined ||
+				(cluster !== undefined && persisted.key !== key) ||
+				receivedAt - persisted.lastSeenAt >= HOST_HEARTBEAT_PERSIST_MS
+			) {
+				report(
+					(async () => {
+						await store.updateHost(hostId, (host) => ({ ...host, ...live, lastSeenAt: clock.now() }));
+						// Unless it went, or said more, as this was written.
+						if (liveHeartbeats.get(hostId) !== live) return;
+						liveHeartbeats.delete(hostId);
+						persistedHeartbeats.set(hostId, { key, lastSeenAt: receivedAt });
+					})(),
+				);
+			}
 			recordHoldings(hostId, receivedAt, capacity);
 		},
 		onEvent(hostId, event) {
@@ -2237,6 +2287,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			grantKeysTold.delete(hostId);
 			grantKeysCheckedAt.delete(hostId);
 			fencesCheckedAt.delete(hostId);
+			liveHeartbeats.delete(hostId);
+			persistedHeartbeats.delete(hostId);
 			cluster?.release(hostId);
 			report(
 				(async () => {
@@ -2255,6 +2307,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			startingOn.delete(hostId);
 			for (const placement of starting) report(followStarting(placement));
 			// A fence written after `onFence` read them, while this connection wasn't yet connected: done now.
+			fencesCheckedAt.set(hostId, clock.now());
 			report(fenceConnected(hostId));
 			if (compute?.hostConnection !== undefined) report(compute.hostConnection(hostId, true));
 		},
@@ -2265,7 +2318,22 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		...(options.clock === undefined ? {} : { now: () => clock.now() }),
 	});
 	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
-	const returning = createReliableHub(cluster === undefined ? local : cluster.route(local), {
+	// In multi-replica mode, a placement forwarded to this replica marks the host's next heartbeat to persist `lastSeenAt`
+	// even if capacity returns to its prior values (e.g. create then delete before the next tick) so peer replicas clear
+	// their reservations (`reservedOn`).
+	const clusteredLocal: typeof local =
+		cluster === undefined
+			? local
+			: {
+					...local,
+					call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
+						if (method === HostMethods.create || method === HostMethods.start || method === HostMethods.resume) {
+							persistedHeartbeats.delete(hostId);
+						}
+						return local.call<T>(hostId, method, params, callOptions);
+					},
+				};
+	const returning = createReliableHub(cluster === undefined ? local : cluster.route(clusteredLocal), {
 		host: (hostId) => store.getHost(hostId),
 		now: () => clock.now(),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
