@@ -79,10 +79,10 @@ function gateway(
 		token: "tom",
 		fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
 	});
-	/** Sweeps until the migration has been through every kind of record. */
+	/** Does what is due until the migration has been through every kind of record. */
 	const migrate = async () => {
 		for (let step = 0; step < 6; step++) {
-			await api.service.sweep();
+			await api.service.runDuties();
 			await api.service.idle();
 		}
 	};
@@ -387,6 +387,55 @@ describe("the migration", () => {
 		expect(await left()).toBe(5);
 		await secrets.pass();
 		expect(await left()).toBe(0);
+	});
+
+	it("wakes a deployment that sleeps until every page is done, then hourly, a record that failed waiting till then", async () => {
+		const { store } = await database();
+		for (let index = 0; index < SEAL_PAGE + 5; index++)
+			await store.webhooks.put(hook(`whk_${index}`, `whsec_${index}`));
+		let refuse = true;
+		const { update } = store.webhooks;
+		store.webhooks.update = (id, change) =>
+			refuse && id === "whk_0" ? Promise.reject(new Error("the store is away")) : update(id, change);
+		const left = async () => (await store.webhooks.list()).filter((each) => each.secret !== undefined).length;
+
+		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+		try {
+			let at = NOW;
+			let alarm: number | undefined;
+			const api = createComputeApi({
+				store,
+				backend: createStubBackend(),
+				secretsKey: KEY,
+				sealStoredSecrets: "on",
+				now: () => at,
+				duties: {
+					mode: "alarm",
+					wakeAt: (wanted) => {
+						alarm = Math.min(alarm ?? wanted, wanted);
+					},
+				},
+			});
+			cleanups.push(() => api.close());
+			await new Promise((resolve) => setImmediate(resolve));
+			/** Sleeps until the alarm, as a Durable Object does, and answers how long that was. */
+			const sleep = async () => {
+				if (alarm === undefined) throw new Error("nothing would wake it");
+				const slept = Math.max(0, alarm - at);
+				at += slept;
+				alarm = undefined;
+				alarm = await api.service.runDuties();
+				return slept;
+			};
+			// Two pages of webhooks, then one of each other kind.
+			for (let page = 0; page < 5; page++) expect(await sleep()).toBeLessThanOrEqual(1_000);
+			expect(await left()).toBe(1);
+			refuse = false;
+			expect(await sleep()).toBe(60 * 60_000);
+			expect(await left()).toBe(0);
+		} finally {
+			log.mockRestore();
+		}
 	});
 
 	it("leaves a secret rotated under it, and takes a clear value over the sealed one an older gateway left beside it", async () => {

@@ -3220,6 +3220,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 		// Still due after its turn is only more than one drain sends.
 		{ name: "sending webhooks", run: () => dispatcher.drain(), dueAt: () => dispatcher.dueAt(), againMs: 1_000 },
+		// Webhook secrets and header values stored in the other form: still due after its turn is another page.
+		{ name: "sealing stored secrets", run: secrets.pass, dueAt: async () => secrets.dueAt(), againMs: 1_000 },
 	];
 
 	/** What a sandbox is owed (`sandboxDue`), as this gateway knows it. */
@@ -6091,8 +6093,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const run = async (): Promise<void> => {
 				const at = now();
 				keepGoing(sweepStickyDisks().catch(() => undefined));
-				// Webhook secrets and header values stored in the other form, a page at a time.
-				keepGoing(secrets.pass());
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
 				if (!scanOnly) keepGoing(markLostHosts(at));
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {

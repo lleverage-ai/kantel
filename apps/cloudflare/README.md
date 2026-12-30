@@ -196,8 +196,12 @@ file is additive, so a deploy keeps the key.
 
 Webhooks' signing secrets, and the header values of telemetry exports and proxies' upstreams, are sealed with the same
 key once the var `KANTEL_SEAL_STORED_SECRETS` is `on` (`wrangler.jsonc`), those stored already included. Every version
-since it was added reads both forms, and none before it reads the sealed one: set it to `on` in a deploy after the one
-that brings it, and to `undo` before a rollback past that one, waiting for the log to say that none is sealed.
+since it was added reads both forms, and none before it reads the sealed one, so it is off until you turn it on:
+
+1. Deploy a version that has the var, with it empty. Keep it until you wouldn't roll back past it.
+2. Set the var to `on` and deploy. The stack object's alarm seals what is stored, 100 records a second, and the log says
+   how many; any that couldn't be are tried again every hour.
+3. To roll back past step 1's version later, first deploy with `undo` and wait for the log to say that none is sealed.
 
 ### Release checks
 
