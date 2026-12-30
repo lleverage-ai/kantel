@@ -91,25 +91,9 @@ import {
 	UNENFORCED,
 	UNSUPPORTED_SIGNING,
 } from "./egress.ts";
-import {
-	checkVariableName,
-	clonePath,
-	copyGrant,
-	fileAad,
-	gitCredentialArgs,
-	newPlaceholder,
-	normaliseGrants,
-	refuseReserved,
-	repoCredential,
-	shellWord,
-} from "./environment-forms.ts";
-import {
-	composeEnv,
-	environmentFields,
-	environmentIdsOf,
-	protectedWinners,
-	signingVersionOf,
-} from "./environment-resolution.ts";
+import { checkVariableName, copyGrant, newPlaceholder, normaliseGrants, refuseReserved } from "./environment-forms.ts";
+import { composeEnv, environmentFields, environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
+import { createEnvironmentSetup, type Provisioning } from "./environment-setup.ts";
 import { createEnvironments, pendingWithout, workFor } from "./environments.ts";
 import { createEvacuations, MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
@@ -151,7 +135,7 @@ import type { Outbound } from "./outbound.ts";
 import { createPoolService, pooled } from "./pools.ts";
 import { createRunnerIntegrations, type GithubRunnersSettings } from "./runner-integrations.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
-import { createSandboxRecords, LISTED_STATES, NOT_DELETED } from "./sandbox-records.ts";
+import { createSandboxRecords, LISTED_STATES, NOT_DELETED, neverPlaced } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
 import { checkDisk, checkShape, microvmShapes, requireMaker, shapeFor, withoutDisk } from "./shapes.ts";
 import { createSnapshotBytes, type SnapshotSizeReport } from "./snapshot-bytes.ts";
@@ -162,7 +146,6 @@ import {
 	type ComputeStore,
 	type StoredCommand,
 	type StoredEnvironment,
-	type StoredEnvironmentFile,
 	type StoredHost,
 	type StoredSandbox,
 	type StoredSnapshot,
@@ -175,7 +158,7 @@ import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
 import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES, templateBootImage } from "./templates.ts";
 import { type ComputeLimits, createUsage, type RateTable, round, runningMs } from "./usage.ts";
 import type { ReportedUsage } from "./usage-series.ts";
-import { clip, messageOf, newestFirst, notFound, paginate, randomId, randomSlug } from "./util.ts";
+import { messageOf, newestFirst, notFound, paginate, randomId, randomSlug } from "./util.ts";
 import type { WebhookDispatcher } from "./webhooks.ts";
 import { createGatewayWork } from "./work.ts";
 
@@ -183,11 +166,6 @@ type Sandbox = computeSchema.Sandbox;
 type SandboxState = computeSchema.SandboxState;
 type SandboxType = computeSchema.SandboxType;
 type MemberRole = computeSchema.MemberRole;
-
-/** The environments whose repositories a boot's set-up may clone once it runs, as the call read them. */
-interface Provisioning {
-	readonly environments: readonly StoredEnvironment[];
-}
 
 /** A placeholder until real pricing exists: rough figures so the console has something to show. */
 export const PLACEHOLDER_RATES: RateTable = {
@@ -653,8 +631,6 @@ const BASE_ROUTES = [
 ] as const satisfies readonly (keyof SignedInComputeRoutes)[];
 /** How often the sweep counts every saved snapshot's copies, and asks for those missing (`keepEverySnapshotsCopies`). */
 export const SNAPSHOT_COPIES_EVERY_MS = 5 * 60_000;
-/** How long a repository's clone may take when a sandbox starts. */
-const CLONE_TIMEOUT_MS = 10 * 60_000;
 
 /** How many times a boot sends egress changed while it started (or tries again), before it is stopped instead. */
 const BOOT_RECONCILE_ROUNDS = 5;
@@ -1245,137 +1221,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 
 	/**
-	 * Does a running sandbox's pending environment set-up (`pendingProvision`): writes the secret files each item names
-	 * (an environment's, at the paths it wins; or whatever wins the paths a move changed), and clones an environment's
-	 * repositories through the sandbox's egress proxy (so a protected token bound to a repository's host is swapped in).
-	 * A failure is an event on the sandbox, which keeps running: what failed is named, never a file's contents.
-	 *
-	 * Each item comes off by its ID once done, never before, so a set-up that stops leaves the rest for the next start,
-	 * and never one another change added. Each set-up takes a fence past every earlier one's (in the store), which its
-	 * writes carry: the host drops one below a fence it has taken, so an older set-up's write, however late it lands,
-	 * never overwrites a newer one's. Every change that moves a file's winner records the item that writes it, so the
-	 * newest set-up writes the newest winner.
-	 *
-	 * `authorised` is the environments whose repositories the call that started it may have cloned (its caller may run
-	 * commands, and a clone runs with the sandbox's env), as it read them: not any added since. A repositories item of
-	 * another environment waits for a set-up that may.
-	 */
-	async function provision(sandboxId: string, authorised: readonly StoredEnvironment[]): Promise<void> {
-		const fenced = await patchSandbox(sandboxId, (latest) =>
-			latest.state === "running" && (latest.pendingProvision?.length ?? 0) > 0
-				? { ...latest, provisionFence: (latest.provisionFence ?? 0) + 1 }
-				: undefined,
-		);
-		if (fenced === undefined) return;
-		const fence = fenced.provisionFence ?? 1;
-		const work = fenced.pendingProvision ?? [];
-		const asAuthorised = new Map(authorised.map((environment) => [environment.id, environment]));
-		const environments = await environmentsOf(fenced);
-		const resolution = resolved(
-			environments.map((latest) => {
-				const read = asAuthorised.get(latest.id);
-				return read === undefined ? latest : { ...latest, repos: read.repos };
-			}),
-		);
-		const degraded = (reason: string) =>
-			emit("sandbox.degraded", fenced.accountId, { sandbox: fenced, data: { reason } }).catch(() => undefined);
-		const label = (environment: StoredEnvironment) =>
-			environments.length > 1 ? `The environment ${environment.name}'s` : "The environment's";
-		const credentials = { variables: protectedWinners(fenced, resolution).map(({ winner }) => winner.item) };
-		/** Writes a file; false when its outcome is unknown (it failed in flight), so its item stays pending. */
-		const write = async ({
-			environment,
-			item: file,
-		}: {
-			environment: StoredEnvironment;
-			item: StoredEnvironmentFile;
-		}) => {
-			let bytes: Uint8Array;
-			try {
-				bytes = await requireSealer().open(file.sealed, fileAad(environment.id, file.path));
-			} catch (error) {
-				await degraded(`${label(environment)} secret file ${file.path} wasn't written: ${messageOf(error)}`);
-				return true;
-			}
-			try {
-				// Fenced (dropped by its host): a newer set-up's write of this path landed, whose winner is newer than this
-				// one's, so this item's part there is done.
-				await backend.writeFile(sandboxId, file.path, bytes, file.mode, { fence });
-				return true;
-			} catch (error) {
-				await degraded(`${label(environment)} secret file ${file.path} wasn't written: ${messageOf(error)}`);
-				return false;
-			}
-		};
-		/** Clones a repository; false when its outcome is unknown, so its item stays pending. */
-		const clone = async ({
-			environment,
-			item: repo,
-		}: {
-			environment: StoredEnvironment;
-			item: computeSchema.EnvironmentRepo;
-		}) => {
-			const path = clonePath(repo);
-			// Git reads no token from the environment: a credential helper answers with the placeholder of the protected
-			// variable bound to the repository, which the host's proxy swaps for the token inside Basic auth.
-			const credential = repoCredential(credentials, repo, fenced.placeholders ?? {});
-			const command = [
-				"git",
-				...(credential === undefined ? [] : gitCredentialArgs(credential)),
-				"clone --depth 1",
-				...(repo.ref === undefined ? [] : [`--branch ${shellWord(repo.ref)}`]),
-				"--",
-				shellWord(repo.url),
-				shellWord(path),
-			].join(" ");
-			try {
-				const result = await backend.exec(sandboxId, {
-					command,
-					// No terminal to ask on: a repository that wants a login fails at once, saying so.
-					env: { ...fenced.env, GIT_TERMINAL_PROMPT: "0" },
-					timeoutMs: CLONE_TIMEOUT_MS,
-				});
-				if (result.exitCode !== 0 || result.timedOut) {
-					const why = result.timedOut
-						? "it took too long"
-						: clip(result.stderr.trim(), 500) || `exit ${result.exitCode}`;
-					await degraded(`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${why}`);
-				}
-				return true;
-			} catch (error) {
-				await degraded(`${label(environment)} repository ${repo.url} wasn't cloned into ${path}: ${messageOf(error)}`);
-				return false;
-			}
-		};
-		const done: string[] = [];
-		for (const item of work) {
-			let finished = true;
-			if (item.kind === "repos") {
-				// Only for a set-up a caller who may run commands started; otherwise it waits for one.
-				if (item.environmentId === undefined || !asAuthorised.has(item.environmentId)) continue;
-				for (const winner of resolution.repos.values()) {
-					if (winner.environment.id === item.environmentId && !(await clone(winner))) finished = false;
-				}
-			} else {
-				const targets =
-					item.kind === "files"
-						? [...resolution.files.values()].filter((winner) => winner.environment.id === item.environmentId)
-						: (item.paths ?? []).flatMap((path) => {
-								const winner = resolution.files.get(path);
-								return winner === undefined ? [] : [winner];
-							});
-				for (const target of targets) if (!(await write(target))) finished = false;
-			}
-			if (finished) done.push(item.id);
-		}
-		if (done.length === 0) return;
-		await patchSandbox(sandboxId, (latest) => {
-			const pending = (latest.pendingProvision ?? []).filter((item) => !done.includes(item.id));
-			return { ...latest, pendingProvision: pending.length === 0 ? undefined : pending };
-		});
-	}
-
-	/**
 	 * Takes environments deleted since a create or fork read them off the sandbox it has just stored: the delete looked
 	 * for its sandboxes before this one was there. Nothing was given its host yet, so only the record changes.
 	 */
@@ -1661,6 +1506,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		recordSigning,
 	} = egress;
 
+	// Environments' set-up in a sandbox that runs (`environment-setup.ts`).
+	const environmentSetup = createEnvironmentSetup({ backend, requireSealer, records, egress, emit });
+	const { provision, provisionedAgain, requireSetupScope } = environmentSetup;
+
 	// Environments (`environments.ts`).
 	const environments = createEnvironments({
 		store,
@@ -1824,13 +1673,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	}
 
 	/**
-	 * A sandbox whose create or fork failed: it was never placed on a host, so no backend has it (a backend lets a failed
-	 * create's placement go), and it has no snapshot of its own. Made from a snapshot or not.
-	 */
-	const neverPlaced = (sandbox: StoredSandbox): boolean =>
-		sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined;
-
-	/**
 	 * The hosts a start or recovery may boot the sandbox on: as for its create when it was never placed and isn't made
 	 * from a snapshot (the account's own hosts first, online ones only), else any qualifying host, so a backend that
 	 * holds its disk or snapshot finds its own host among them.
@@ -1972,58 +1814,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		...(sandbox.size === undefined ? {} : { size: sandbox.size }),
 		...(sandbox.shape === undefined ? {} : { shape: sandbox.shape }),
 	});
-
-	/**
-	 * What a boot's set-up may do once the sandbox runs, if it has any pending (`pendingProvision`): the environments whose
-	 * repositories it may clone, checked as a create checks it (only a caller that may run commands has repositories
-	 * cloned; `lenient` leaves them pending for one that may, rather than refuse). A sandbox made before set-up was
-	 * recorded, whose create never placed it, has its environments' set-up recorded now.
-	 */
-	async function provisionedAgain(
-		principal: Principal,
-		role: MemberRole,
-		sandbox: StoredSandbox,
-		lenient = false,
-	): Promise<Provisioning | undefined> {
-		let pending = sandbox.pendingProvision ?? [];
-		const environments = await environmentsOf(sandbox);
-		const older = sandbox.envLayers === undefined && neverPlaced(sandbox) && sandbox.source === undefined;
-		if (pending.length === 0 && older) {
-			const work = environments.flatMap(workFor);
-			if (work.length === 0) return undefined;
-			await patchSandbox(sandbox.id, (latest) =>
-				(latest.pendingProvision?.length ?? 0) > 0 ? undefined : { ...latest, pendingProvision: work },
-			);
-			pending = work;
-		}
-		if (pending.length === 0) return undefined;
-		const cloning = new Set(pending.filter((work) => work.kind === "repos").map((work) => work.environmentId));
-		let authorised = environments.filter((environment) => cloning.has(environment.id));
-		if (authorised.length > 0) {
-			if (!lenient) requireScope(principal, "exec", role);
-			else if (!mayScope(principal, "exec", role)) authorised = [];
-		}
-		return { environments: authorised };
-	}
-
-	/** Whether a caller may act with `scope`, as `requireScope` would let them. */
-	function mayScope(principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean {
-		try {
-			requireScope(principal, scope, role);
-			return true;
-		} catch {
-			return false;
-		}
-	}
-
-	/**
-	 * Refuses a start, recovery or restart on latest that makes a sandbox again from its template (`bootAgain`), running
-	 * the template's setup with its env, to a caller that may not run commands, as its create does.
-	 */
-	function requireSetupScope(principal: Principal, role: MemberRole, sandbox: StoredSandbox): void {
-		if (!neverPlaced(sandbox) || sandbox.source !== undefined || sandbox.templateBoot?.setup === undefined) return;
-		requireScope(principal, "exec", role);
-	}
 
 	/**
 	 * An ordinary boot's lease (`StoredSandbox.booting`), written with its move to `starting` from `latest`: said now, and,

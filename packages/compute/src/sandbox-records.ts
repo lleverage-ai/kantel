@@ -24,6 +24,13 @@ export const NOT_DELETED: readonly computeSchema.SandboxState[] = [
  */
 export const LISTED_STATES = UNDELETED_SANDBOX_STATES;
 
+/**
+ * A sandbox whose create or fork failed: it was never placed on a host, so no backend has it (a backend lets a failed
+ * create's placement go), and it has no snapshot of its own. Made from a snapshot or not.
+ */
+export const neverPlaced = (sandbox: StoredSandbox): boolean =>
+	sandbox.hostId === undefined && sandbox.latestSnapshotId === undefined;
+
 export interface SandboxRecordsOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
