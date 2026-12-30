@@ -113,17 +113,17 @@ kantel new [flags]
 
 Also: `kantel create`, `kantel sandbox create`, `kantel sandbox new`.
 
-It makes an isolate unless you give --type microvm (or --from a microVM's snapshot). An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager. A microVM is a whole Linux machine, which starts in seconds. kantel upgrade turns the first into the second.
+It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a microVM.
 
---auto-upgrade makes an isolate upgrade itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and run that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
+--auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and runs that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
 
 --env takes a variable (K=V) or an environment (its name or env_… ID; kantel env list shows them). An environment gives the sandbox its variables, secret files, repos and grants: a protected variable arrives as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.
 
 Give --env &lt;env&gt; more than once for several environments, in order (up to 10): where two set the same variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their grants add up. kantel env attach and kantel env detach change a sandbox's environments later.
 
---disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --type microvm --size large --disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.
+--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --size large --disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.
 
---size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and --memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --type microvm --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests about 32.
+--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and --memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests about 32.
 
 --from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another. Without them, a sandbox from a snapshot is the machine the snapshot was taken of.
 
@@ -133,7 +133,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 
 | Flag | What it does |
 | --- | --- |
-| `--type <isolate\|microvm>` | isolate (default): starts in milliseconds; microvm: a full Linux with Docker and SSH |
+| `--type <isolate\|microvm>` | microvm (default where a host offers one): a full Linux with Docker and SSH; isolate: starts in milliseconds |
 | `--size <size>` | A microVM's named size, such as small, default or large (kantel sizes lists the hosts') |
 | `--disk <GB>` | A microVM's disk in GB, whatever its size (default: its size's); within the hosts' limits |
 | `--vcpus <n>` | A microVM's vCPUs, in place of --size; with --memory |
@@ -156,10 +156,13 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 
 ```sh
 # A microVM: a full Linux with root, Docker and SSH
-kantel new --type microvm
+kantel new
 
 # A bigger one, with a name, that stops after 30 minutes unused
-kantel new --type microvm --vcpus 8 --memory 16 --name ci --idle-stop 30
+kantel new --vcpus 8 --memory 16 --name ci --idle-stop 30
+
+# An isolate, for commands that need no more than a shell, Node.js or Python
+kantel new --type isolate
 
 # One from a saved snapshot, keeping only its ID for a script
 id=$(kantel new --from monorepo-ci --json | jq -r .id)

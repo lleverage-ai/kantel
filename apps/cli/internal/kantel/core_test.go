@@ -69,8 +69,10 @@ func TestNewSendsWhatWasAsked(t *testing.T) {
 	}
 	contains(t, "out", r.Stdout, "Created sbx_test1 (brisk-otter)")
 
-	r = run(t, []string{"new", "--disk", "60"}, opts{})
-	eq(t, "disk without microvm", r.Code, 2)
+	r = run(t, []string{"new", "--type", "isolate", "--disk", "60"}, opts{})
+	eq(t, "an isolate's disk", r.Code, 2)
+	r = run(t, []string{"new", "--auto-upgrade", "--vcpus", "2", "--memory", "4"}, opts{})
+	eq(t, "an isolate's shape", r.Code, 2)
 
 	// From a snapshot (its type the snapshot's), --disk grows the snapshot's disk, beside --vcpus and --memory or alone.
 	created := routes{"POST /v1/sandboxes": func(c call) any { return sandbox(map[string]any{"type": "microvm"}) }}
@@ -89,6 +91,59 @@ func TestNewSendsWhatWasAsked(t *testing.T) {
 		opts{routes: routes{"POST /v1/sandboxes": func(c call) any { return sandbox(map[string]any{"type": "microvm", "poolId": "pool_ci"}) }}})
 	eq(t, "pool exit", r.Code, 0)
 	eq(t, "pool", r.Calls[0].Body["pool"], "ci")
+}
+
+// Without --type, kantel new makes a microVM where a host it may go on offers one, and says when it makes an isolate.
+func TestNewMakesAMicrovmWhereOneIsOffered(t *testing.T) {
+	isolates := `{"isolate":{"memoryMb":{"min":128,"max":512,"step":64,"default":256},"enforced":true}`
+	offered := func(shapes any) routes {
+		return routes{
+			"GET /v1/sandbox-shapes": func(call) any { return shapes },
+			"POST /v1/sandboxes":     func(c call) any { return sandbox(map[string]any{"type": c.Body["type"]}) },
+		}
+	}
+	microvms := offered(json.RawMessage(isolates + `,"microvm":{"custom":false,"presets":[]}}`))
+	none := offered(json.RawMessage(isolates + `}`))
+
+	r := run(t, []string{"new", "--pool", "ci", "--on", "box-b"}, opts{routes: microvms})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "calls", len(r.Calls), 2)
+	contains(t, "asked of its pool", strings.Join(r.Calls[0].Query["pool"], ","), "ci")
+	contains(t, "asked of its host", strings.Join(r.Calls[0].Query["host"], ","), "box-b")
+	eq(t, "type", r.Calls[1].Body["type"], "microvm")
+	eq(t, "nothing to say", r.Stderr, "")
+
+	r = run(t, []string{"new", "--json"}, opts{routes: none})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "type", r.Calls[1].Body["type"], "isolate")
+	contains(t, "said", r.Stderr, "No host this sandbox may use offers microVMs now, so it is an isolate.")
+
+	// What only a microVM has asks for one, whatever the hosts say: Kantel refuses it where none is offered.
+	for _, argv := range [][]string{
+		{"new", "--size", "large"}, {"new", "--disk", "60"}, {"new", "--vcpus", "8", "--memory", "16"}, {"new", "--image", "ubuntu"},
+	} {
+		r = run(t, argv, opts{routes: none})
+		eq(t, "exit", r.Code, 0)
+		eq(t, "calls", len(r.Calls), 1)
+		eq(t, strings.Join(argv, " "), r.Calls[0].Body["type"], "microvm")
+	}
+
+	// Told what to make, or making what a snapshot is of, it asks nothing.
+	for _, argv := range [][]string{{"new", "--type", "isolate"}, {"new", "--from", "snap_1"}, {"new", "--auto-upgrade"}} {
+		r = run(t, argv, opts{routes: microvms})
+		eq(t, "exit", r.Code, 0)
+		eq(t, strings.Join(argv, " "), len(r.Calls), 1)
+	}
+
+	// A key that may not read what the hosts offer leaves it to Kantel; one that couldn't be asked makes nothing.
+	r = run(t, []string{"new"}, opts{routes: offered(kantelError(403, "forbidden", "no"))})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "type", r.Calls[1].Body["type"], nil)
+	r = run(t, []string{"new"}, opts{routes: offered(kantelError(500, "internal", "broken"))})
+	eq(t, "exit", r.Code, 1)
+	for _, c := range r.Calls {
+		eq(t, "asked only", c.Method, "GET")
+	}
 }
 
 func TestDeleteNeedsYes(t *testing.T) {
