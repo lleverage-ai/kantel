@@ -61,6 +61,7 @@ import {
 	type RequestTiming,
 	recordHostWait,
 	type SandboxBackend,
+	type SealMode,
 	type StoredSandbox,
 	secretsKeyMissing,
 } from "@kantel/compute";
@@ -419,6 +420,8 @@ export interface StackComputeOptions {
 	 * object's SQLite store refuses them (`not_supported`); the memory store (tests) seals with a key of its own.
 	 */
 	readonly secretsKey?: string;
+	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
+	readonly sealStoredSecrets?: SealMode;
 	/** With account hosts on, how often sandboxes past their auto-stop time are stopped. Default `HOST_SWEEP_MS`. */
 	readonly hostSweepMs?: number;
 	/** Image patching (KANTEL_IMAGE_PATCHING=experimental): where the base image index is read. Absent, off. */
@@ -589,6 +592,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
 		onRequest: options.onRequest ?? createRequestTimingLogger(),
+		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
 	});
 	// The operator's advice goes to the log, never to a user: they are told only that the deployment doesn't support it.
 	if (options.secretsKey === undefined && store.persistent === true) {

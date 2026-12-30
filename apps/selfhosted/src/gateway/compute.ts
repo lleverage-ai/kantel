@@ -75,6 +75,11 @@
  *                                Default off: their routes answer 501 not_supported
  *   KANTEL_SNAPSHOT_EXPIRY       `on` deletes automatic snapshots past their expiry, on hosts that keep their own copies
  *                                (off by default; a replicated install turns it on once every gateway runs this version)
+ *   KANTEL_SEAL_STORED_SECRETS   `on` keeps webhooks' signing secrets and the header values of OpenTelemetry exports and
+ *                                proxies' upstreams sealed with KANTEL_SECRETS_KEY, those stored already included (off by
+ *                                default: gateways from before this can't read them sealed, so a replicated install turns
+ *                                it on once every gateway runs this version). `undo` opens them again, before going back
+ *                                to such a version
  *   KANTEL_OUTBOUND_ALLOW        where webhooks and OpenTelemetry exports may go besides public HTTPS endpoints: host
  *                                names, addresses and ranges (CIDR), separated by commas, such as
  *                                `collector.internal:4318, 10.20.0.0/16` (`parseOutboundAllow`), over http:// too. Default
@@ -130,11 +135,14 @@ import {
 	type OutboundAllow,
 	type PersonDirectory,
 	parseOutboundAllow,
+	parseSealMode,
 	personSignedIn,
 	type RequestTiming,
 	recordHostWait,
 	refusedDestinations,
 	type SandboxBackend,
+	SEAL_STORED_SETTING,
+	type SealMode,
 } from "@kantel/compute";
 import { createDirBundleStore, createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createNodeOutbound } from "@kantel/compute/outbound-node";
@@ -233,6 +241,8 @@ export interface ComputeConfig {
 	 * once every gateway runs a version that has it.
 	 */
 	readonly snapshotExpiry?: boolean;
+	/** Whether webhook secrets and header values are kept sealed, from KANTEL_SEAL_STORED_SECRETS. Absent, `off`. */
+	readonly sealStoredSecrets?: SealMode;
 	/**
 	 * How long a host may stay disconnected before it counts as lost, from KANTEL_HOST_LOST_AFTER_MINUTES. Absent, the
 	 * default, 5 minutes.
@@ -260,8 +270,10 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 		...(experimentalSwitch(env.KANTEL_GITHUB_RUNNERS, "KANTEL_GITHUB_RUNNERS") ? { githubRunners: true } : {}),
 		...(experimentalSwitch(env.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS") ? { stickyDisks: true } : {}),
 	};
+	const sealing = parseSealMode(env[SEAL_STORED_SETTING]);
 	const allow = parseOutboundAllow(env[OUTBOUND_ALLOW_SETTING]);
 	const expiry = {
+		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
 		...(allow.length === 0 ? {} : { outboundAllow: allow }),
 		...(snapshotExpirySwitch(env.KANTEL_SNAPSHOT_EXPIRY) ? { snapshotExpiry: true } : {}),
 		...hostLostAfter(env[HOST_LOST_AFTER_SETTING]),
@@ -616,6 +628,8 @@ export async function gatewayCompute(options: {
 	readonly stickyDisks?: boolean;
 	/** Expiry of automatic snapshots (KANTEL_SNAPSHOT_EXPIRY=on). Default off. */
 	readonly snapshotExpiry?: boolean;
+	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
+	readonly sealStoredSecrets?: SealMode;
 	/** Where webhooks and exports may go besides public HTTPS endpoints (KANTEL_OUTBOUND_ALLOW). Default nowhere. */
 	readonly outboundAllow?: OutboundAllow;
 	/** How long a host may stay disconnected before it is lost (KANTEL_HOST_LOST_AFTER_MINUTES). Default 5 minutes. */
@@ -687,6 +701,7 @@ export async function gatewayCompute(options: {
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
+		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
 		...(baseImages === undefined ? {} : { baseImages }),
 		...(bundleStore === undefined ? {} : { mounts: { bundles: bundleStore } }),
 		...(options.invites === undefined ? {} : { invites: options.invites }),

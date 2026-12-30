@@ -276,6 +276,7 @@ describe("the compute plane on the gateway", () => {
 			"KANTEL_SNAPSHOT_EXPIRY",
 			"KANTEL_HOST_LOST_AFTER_MINUTES",
 			"KANTEL_OUTBOUND_ALLOW",
+			"KANTEL_SEAL_STORED_SECRETS",
 			"KANTEL_TEMPLATES",
 			"KANTEL_MOUNTS",
 			"KANTEL_ACCOUNT_HOSTS",
@@ -292,6 +293,13 @@ describe("the compute plane on the gateway", () => {
 			computeConfig({ KANTEL_SNAPSHOT_EXPIRY: "on", KANTEL_COMPUTE_PUBLIC_URL: "http://127.0.0.1:58090" }),
 		).toMatchObject({ snapshotExpiry: true, hosts: { publicUrl: "http://127.0.0.1:58090" } });
 		expect(() => computeConfig({ KANTEL_SNAPSHOT_EXPIRY: "yes" })).toThrow(/KANTEL_SNAPSHOT_EXPIRY/);
+	});
+
+	it("seals stored secrets only for KANTEL_SEAL_STORED_SECRETS=on, off by default, and stops on anything else", () => {
+		expect(computeConfig({ KANTEL_SEAL_STORED_SECRETS: "off" })).toEqual({});
+		expect(computeConfig({ KANTEL_SEAL_STORED_SECRETS: "on" })).toEqual({ sealStoredSecrets: "on" });
+		expect(computeConfig({ KANTEL_SEAL_STORED_SECRETS: "undo" })).toEqual({ sealStoredSecrets: "undo" });
+		expect(() => computeConfig({ KANTEL_SEAL_STORED_SECRETS: "yes" })).toThrow(/KANTEL_SEAL_STORED_SECRETS/);
 	});
 
 	it("reads KANTEL_HOST_LOST_AFTER_MINUTES as minutes, left out unset, and stops on anything else", () => {

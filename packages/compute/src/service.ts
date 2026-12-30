@@ -180,14 +180,7 @@ import {
 } from "./not-running.ts";
 import type { Outbound } from "./outbound.ts";
 import { createPoolService, defaultPoolOf, type PoolRunners, poolOwnerOf } from "./pools.ts";
-import {
-	createEphemeralSealer,
-	createSealer,
-	type SealedValue,
-	type Sealer,
-	sameSealedValue,
-	sealedAt,
-} from "./secrets.ts";
+import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
 import {
 	type ComputeStore,
@@ -241,6 +234,7 @@ import {
 	UniqueViolation,
 	usageClaimId,
 } from "./store.ts";
+import type { StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
 import { createTemplateService, DEFAULT_TEMPLATE_RESOURCES, templateBootImage } from "./templates.ts";
 import {
@@ -376,6 +370,8 @@ export interface ComputeServiceOptions {
 	readonly backend: SandboxBackend;
 	readonly dispatcher: WebhookDispatcher;
 	readonly exporter: TelemetryExporter;
+	/** Webhooks' signing secrets, and exports' and upstreams' header values, as they are stored. */
+	readonly secrets: StoredSecrets;
 	/** What webhooks' and telemetry exports' URLs are checked with as they are saved: the guard they are sent through. */
 	readonly outbound: Outbound;
 	readonly now: () => number;
@@ -442,11 +438,10 @@ export interface ComputeServiceOptions {
 	 */
 	readonly deploymentAdmin?: (userId: string) => Promise<boolean>;
 	/**
-	 * The deployment's `KANTEL_SECRETS_KEY` (32 bytes, base64), which seals protected variable values and secret files.
-	 * Absent: a memory store seals with a key made at random for the process; a persistent store refuses them
-	 * (`not_supported`), and plain variables still work. Not a key: the service refuses to start.
+	 * Seals protected variable values and secret files (`sealerFor`, over the deployment's `KANTEL_SECRETS_KEY`). Absent,
+	 * they are refused (`not_supported`), and plain variables still work.
 	 */
-	readonly secretsKey?: string;
+	readonly sealer?: Sealer;
 	/**
 	 * Image patching (experimental): Kantel's base image index (`base-status.ts`), which sandboxes' and snapshots' `base`,
 	 * `restartSandboxOnLatest` and the admin's `listBaseImages` read. Absent, the feature is off: no `base` is answered
@@ -702,8 +697,8 @@ export interface ComputeService {
 	 */
 	sweep(options?: { readonly wait?: "stops" | "scan" }): Promise<void>;
 	/**
-	 * When the next sweep has work due (an auto-stop, an idle stop, a stale boot/move/upgrade/stop lease, an owed delete
-	 * or a running evacuation's lease), or undefined with none: for a deployment that wakes for it (`wakeAt`).
+	 * When the next sweep has work due (an auto-stop, an idle stop, a stale boot/move/upgrade/stop lease, an owed delete,
+	 * a running evacuation's lease or a page of stored secrets to convert), or undefined with none: for a deployment that wakes for it (`wakeAt`).
 	 */
 	nextSweepAt(): Promise<number | undefined>;
 	/**
@@ -2376,7 +2371,7 @@ const whole = (value: unknown): number =>
 
 /** The compute plane's handlers over a store and a backend. */
 export function createComputeService(options: ComputeServiceOptions): ComputeService {
-	const { backend, dispatcher, exporter, outbound, now } = options;
+	const { backend, dispatcher, exporter, secrets, outbound, now } = options;
 	// Every change of a sandbox's state is a write of its record, so the feed publishes from the store itself: whoever moved
 	// it (a call, the sweep's auto-stop, a host's report), the watchers hear of it (`live.ts`).
 	const live = createLiveFeed({
@@ -2425,13 +2420,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		options.baseImages === undefined || baseIndex === undefined || base === undefined
 			? undefined
 			: baseStatus(baseIndex, baseImageOf(base), base, now());
-	// A key that isn't one throws here, so the deployment fails to start rather than on its first protected value.
-	const sealer: Sealer | undefined =
-		options.secretsKey !== undefined
-			? createSealer(options.secretsKey)
-			: store.persistent === true
-				? undefined
-				: createEphemeralSealer();
+	const { sealer } = options;
+	/**
+	 * How `once` keeps an answer holding a webhook's signing secret: sealed, as any secret answer. Without a key it is kept
+	 * as the webhook's own secret is, so such a deployment's retries are answered as they were.
+	 */
+	const webhookSecretAnswer = sealer === undefined ? {} : { secret: true as const };
 	const requireSealer = (): Sealer => {
 		if (sealer === undefined) throw new KantelError("not_supported", PROTECTED_VALUES_UNSUPPORTED);
 		return sealer;
@@ -4693,7 +4687,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const telemetryView = (telemetry: StoredTelemetry): computeSchema.TelemetryExport => ({
 		accountId: telemetry.accountId,
 		endpoint: telemetry.endpoint,
-		headerNames: Object.keys(telemetry.headers),
+		headerNames: telemetry.sealedHeaders === undefined ? Object.keys(telemetry.headers) : [...telemetry.headerNames],
 		signals: [...telemetry.signals],
 		lastExport: telemetry.lastExport,
 		updatedAt: telemetry.updatedAt,
@@ -4708,7 +4702,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		upstream:
 			proxy.upstream === undefined
 				? undefined
-				: { url: proxy.upstream.url, headerNames: Object.keys(proxy.upstreamHeaders ?? {}) },
+				: {
+						url: proxy.upstream.url,
+						headerNames:
+							proxy.sealedUpstreamHeaders === undefined
+								? Object.keys(proxy.upstreamHeaders ?? {})
+								: [...proxy.upstream.headerNames],
+					},
 		attribution: proxy.attribution,
 		updatedAt: proxy.updatedAt,
 	});
@@ -4823,7 +4823,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					deny: [...proxy.deny],
 					...(proxy.upstream === undefined
 						? {}
-						: { upstream: { url: proxy.upstream.url, headers: { ...proxy.upstreamHeaders } } }),
+						: { upstream: { url: proxy.upstream.url, headers: { ...(await secrets.upstream.open(proxy)) } } }),
 					attribution: proxy.attribution,
 				}
 			: { defaultAction: "allow", allow: [], deny: [], attribution: false };
@@ -4845,6 +4845,22 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			...signing,
 		};
 	};
+
+	/**
+	 * `egressFor` a sandbox already stored `starting`, for its boot. A failure (the upstream's header values can't be
+	 * opened, say) is thrown by `spec`, called as it boots, so it ends in `error`, said so: thrown here, before its boot,
+	 * it would leave it `starting` with nothing to end it.
+	 */
+	const bootEgressFor = (accountId: string, subject: EgressSubject) =>
+		egressFor(accountId, subject).then(
+			(egress) => ({ spec: () => backendEgressOf(egress), signing: sentSigningOf(egress) }),
+			(error: unknown) => ({
+				spec: (): ReturnType<typeof backendEgressOf> => {
+					throw error;
+				},
+				signing: {},
+			}),
+		);
 
 	/**
 	 * Moves a sandbox's `egressRevision` on, after a change to what its egress is made of has been written: an egress
@@ -9686,6 +9702,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	/** How long a Durable Object alarm waits before retrying work that was already overdue (such as a stop on an offline host). */
 	const OVERDUE_SWEEP_RETRY_MS = 60_000;
+	/** How long an alarm waits between two pages of stored secrets to convert. */
+	const SEAL_PAGE_EVERY_MS = 1_000;
 
 	/** Reads every sandbox the sweep checks in one indexed query, without parsing full records where the store projects them. */
 	const listSweepSandboxes = (): Promise<SweepSandboxSummary[]> =>
@@ -11982,7 +12000,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
 				// revision on (and its boot reconciles), which one read before couldn't promise. Read with the event's write.
 				const [egress] = await Promise.all([
-					egressFor(account.id, subject),
+					bootEgressFor(account.id, subject),
 					emit("sandbox.created", account.id, { sandbox, data: { actor: actorOf(principal) } }),
 				]);
 				const work = track([sandbox.id], async () => {
@@ -12007,14 +12025,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								fromSnapshot: from?.ref,
 								...(copies === undefined ? {} : { snapshotCopies: copies }),
 								...(start === undefined ? {} : { template: start.boot }),
-								...backendEgressOf(egress),
+								...egress.spec(),
 								...(sandboxMounts === undefined ? {} : { mounts: backendMounts(sandboxMounts) }),
 								...(await stickySpecOf(sandbox)),
 							}),
 						sandbox,
 						{
 							egressRevision,
-							...sentSigningOf(egress),
+							...egress.signing,
 						},
 					);
 					// Queued with the boot, so a call after the create (an exec, a stop) finds the files and repositories there.
@@ -12308,7 +12326,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 				// Queued behind the source too, so it isn't stopped while its live disk is copied. The forks' egress is alike:
 				// their placeholders differ, but not the variables they stand for.
-				const egress = await egressFor(current.accountId, forks[0] ?? current);
+				const egress = await bootEgressFor(current.accountId, forks[0] ?? current);
 				// One target at a time, each placement recorded as it lands: a backend makes a batch's targets one by one, so
 				// a failure part-way leaves the earlier ones made, and they must keep their host (a start or recovery uses that
 				// machine) rather than be taken for never made (`neverPlaced`).
@@ -12332,7 +12350,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 											eligibleHosts: hosts,
 											// Its pool, which its source's host (or its snapshot's) admits it only while in.
 											...pooled(fork.poolId),
-											...backendEgressOf(egress),
+											...egress.spec(),
 											...(fork.mounts === undefined ? {} : { mounts: backendMounts(fork.mounts) }),
 										},
 									],
@@ -12343,7 +12361,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							undefined,
 							{
 								egressRevision,
-								...sentSigningOf(egress),
+								...egress.signing,
 							},
 						);
 						// An environment attached to its source while stopped: its files and repositories, which the copied disk
@@ -12422,11 +12440,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Its lease is kept fresh from now, through its preparation, to its end.
 				const heartbeat = bootHeartbeat(starting);
 				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof egressFor>>;
+				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
 					provisioning = await provisionedAgain(principal, role, starting, true);
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await egressFor(starting.accountId, starting);
+					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
 					heartbeat.end();
 					throw error;
@@ -12444,7 +12462,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 											env: starting.env,
 											eligibleHosts: hosts,
 											...sizingOf(starting),
-											...backendEgressOf(egress),
+											...egress.spec(),
 											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 										},
 										(options) => backend.recover(current.id, options),
@@ -12452,7 +12470,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								provisioning,
 								{
 									egressRevision: starting.egressRevision,
-									...sentSigningOf(egress),
+									...egress.signing,
 								},
 							),
 						),
@@ -12564,12 +12582,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				// Its lease is kept fresh from now, through its preparation, to its end.
 				const heartbeat = bootHeartbeat(starting);
 				let provisioning: Provisioning | undefined;
-				let egress: Awaited<ReturnType<typeof egressFor>>;
+				let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 				try {
 					// An environment attached while it was stopped: its files and repositories, once it runs.
 					provisioning = await provisionedAgain(principal, role, starting, true);
 					// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-					egress = await egressFor(starting.accountId, starting);
+					egress = await bootEgressFor(starting.accountId, starting);
 				} catch (error) {
 					heartbeat.end();
 					throw error;
@@ -12588,7 +12606,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 											eligibleHosts: hosts,
 											// Its size and shape as recorded, as a start keeps them: only its base changes.
 											...sizingOf(stopped),
-											...backendEgressOf(egress),
+											...egress.spec(),
 											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 											rebase: true,
 											...(rebaseTo === undefined ? {} : { rebaseTo }),
@@ -12598,7 +12616,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								provisioning,
 								{
 									egressRevision: starting.egressRevision,
-									...sentSigningOf(egress),
+									...egress.signing,
 								},
 							),
 						),
@@ -13658,26 +13676,35 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const { account, role } = await actingAccount(store, principal, body.account);
 			requireScope(principal, "account:admin", role);
 			if (body.upstream !== undefined && body.upstream !== null) checkUrl(body.upstream.url, "The upstream");
+			const given = body.upstream?.headers;
+			const withGiven = given === undefined ? undefined : await secrets.upstream.keep(account.id, given);
 			/** The settings the body makes of `existing`, which keeps its upstream's header values when none are given. */
 			const replacing = (existing: StoredProxy | undefined): StoredProxy => {
-				let upstream: StoredProxy["upstream"];
-				let upstreamHeaders: StoredProxy["upstreamHeaders"];
-				if (body.upstream !== undefined && body.upstream !== null) {
-					upstreamHeaders =
-						body.upstream.headers === undefined ? (existing?.upstreamHeaders ?? {}) : { ...body.upstream.headers };
-					upstream = { url: body.upstream.url, headerNames: Object.keys(upstreamHeaders) };
-				}
-				return {
+				const settings: StoredProxy = {
 					id: account.id,
 					accountId: account.id,
 					enabled: body.enabled,
 					defaultAction: body.defaultAction ?? "allow",
 					allow: [...(body.allow ?? [])],
 					deny: [...(body.deny ?? [])],
-					upstream,
-					upstreamHeaders,
 					attribution: body.attribution === true,
 					updatedAt: now(),
+				};
+				if (body.upstream === undefined || body.upstream === null) return settings;
+				const { url } = body.upstream;
+				if (given !== undefined && withGiven !== undefined) {
+					return withGiven({ ...settings, upstream: { url, headerNames: Object.keys(given) } });
+				}
+				return {
+					...settings,
+					upstream: {
+						url,
+						headerNames: existing === undefined ? [] : (proxyView(existing).upstream?.headerNames ?? []),
+					},
+					upstreamHeaders: existing?.upstreamHeaders ?? {},
+					...(existing?.sealedUpstreamHeaders === undefined
+						? {}
+						: { sealedUpstreamHeaders: existing.sealedUpstreamHeaders }),
 				};
 			};
 			let settings: StoredProxy;
@@ -13691,6 +13718,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			} else {
 				settings = await replaceProxyAsRead(account, proxyKey(body.expected), checked);
 			}
+			// Header values kept from before may be in the clear.
+			await secrets.upstream.convert(settings);
 			// Running sandboxes take them now where the backend can; the rest when they next boot. Each with its own
 			// protected hosts and grants.
 			if (backend.updateEgress !== undefined) {
@@ -14283,23 +14312,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		createWebhook: async (principal, { body, idempotencyKey }) => {
 			const { account, role } = await actingAccount(store, principal, body.account);
 			requireScope(principal, "account:admin", role);
-			// Its signing secret is kept on the webhook as it is (deliveries are signed with it), so not sealed here either.
-			return once(principal, "createWebhook", { body, idempotencyKey }, async () => {
-				await outbound.check(body.url, "The webhook's URL");
-				const webhook: StoredWebhook = {
-					id: randomId("whk"),
-					accountId: account.id,
-					name: body.name,
-					url: body.url,
-					events: unique(body.events),
-					enabled: true,
-					createdAt: now(),
-					secret: newWebhookSecret(),
-					consecutiveFailures: 0,
-				};
-				await store.webhooks.put(webhook);
-				return { webhook: webhookView(webhook), secret: webhook.secret };
-			});
+			return once(
+				principal,
+				"createWebhook",
+				{ body, idempotencyKey },
+				async () => {
+					await outbound.check(body.url, "The webhook's URL");
+					const secret = newWebhookSecret();
+					const id = randomId("whk");
+					const webhook = (await secrets.webhook.keep(id, secret))({
+						id,
+						accountId: account.id,
+						name: body.name,
+						url: body.url,
+						events: unique(body.events),
+						enabled: true,
+						createdAt: now(),
+						consecutiveFailures: 0,
+					});
+					await store.webhooks.put(webhook);
+					return { webhook: webhookView(webhook), secret };
+				},
+				webhookSecretAnswer,
+			);
 		},
 
 		getWebhook: async (principal, { params }) => webhookView(await webhookFor(principal, params.webhookId)),
@@ -14317,6 +14352,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				consecutiveFailures: body.enabled === true ? 0 : current.consecutiveFailures,
 			}));
 			if (updated === undefined) throw notFound("webhook");
+			await secrets.webhook.convert(updated);
 			return webhookView(updated);
 		},
 
@@ -14605,11 +14641,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		rotateWebhookSecret: async (principal, { params, idempotencyKey }) => {
 			const webhook = await webhookFor(principal, params.webhookId);
-			return once(principal, "rotateWebhookSecret", { params, idempotencyKey }, async () => {
-				const rotated: StoredWebhook = { ...webhook, secret: newWebhookSecret() };
-				await store.webhooks.put(rotated);
-				return { webhook: webhookView(rotated), secret: rotated.secret };
-			});
+			return once(
+				principal,
+				"rotateWebhookSecret",
+				{ params, idempotencyKey },
+				async () => {
+					const secret = newWebhookSecret();
+					const rotated = await store.webhooks.update(webhook.id, await secrets.webhook.keep(webhook.id, secret));
+					if (rotated === undefined) throw notFound("webhook");
+					return { webhook: webhookView(rotated), secret };
+				},
+				webhookSecretAnswer,
+			);
 		},
 
 		testWebhook: async (principal, { params }) => {
@@ -14642,22 +14685,28 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const given = existing && { url: existing.endpoint, headerNames: existing.headerNames };
 			requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
-			const configured: StoredTelemetry = {
+			const headers = body.headers ?? (existing === undefined ? {} : await secrets.telemetry.open(existing));
+			const configured = { endpoint: body.endpoint, signals: unique(signals), updatedAt: now() };
+			const test = await exporter.test({ ...configured, headers });
+			// Header values kept from before stay in the form they are in until they are converted, below.
+			const place =
+				body.headers !== undefined || existing === undefined
+					? await secrets.telemetry.keep(account.id, headers)
+					: (record: StoredTelemetry): StoredTelemetry => ({
+							...record,
+							headers: existing.headers,
+							...(existing.sealedHeaders === undefined ? {} : { sealedHeaders: existing.sealedHeaders }),
+						});
+			const saved = place({
 				id: account.id,
 				accountId: account.id,
-				endpoint: body.endpoint,
-				headerNames: [],
-				headers: body.headers === undefined ? (existing?.headers ?? {}) : { ...body.headers },
-				signals: unique(signals),
-				updatedAt: now(),
-			};
-			const test = await exporter.test(configured);
-			const saved: StoredTelemetry = {
 				...configured,
-				headerNames: Object.keys(configured.headers),
+				headerNames: Object.keys(headers),
+				headers: {},
 				lastExport: { at: now(), ok: test.ok, status: test.status, error: test.error },
-			};
+			});
 			await store.telemetry.put(saved);
+			await secrets.telemetry.convert(saved);
 			return { telemetry: telemetryView(saved), test: { ok: test.ok, status: test.status, error: test.error } };
 		},
 
@@ -16864,7 +16913,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// Stopped keeping its memory for a move that kept it (its record says so before anything is sent: `onPlanned`
 		// must land): resumed from that memory, its programs carrying on. Otherwise started on its disk.
 		const resumes = again.moving?.keepMemory === true;
-		const egress = await egressFor(again.accountId, again);
+		const egress = await bootEgressFor(again.accountId, again);
 		await boot(
 			sandboxId,
 			async () => {
@@ -16873,7 +16922,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					...sizingOf(again),
 					env: again.env,
 					eligibleHosts: [hostId],
-					...backendEgressOf(egress),
+					...egress.spec(),
 					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
 				});
 				// Resumed from its memory: a kill made while it was stopped for the move reaches its command now.
@@ -16883,7 +16932,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			undefined,
 			{
 				egressRevision: again.egressRevision,
-				...sentSigningOf(egress),
+				...egress.signing,
 			},
 			(latest) => ({ moving: undefined, ...owedStop(latest) }),
 		).catch(() => undefined);
@@ -17047,17 +17096,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		const heartbeat = bootHeartbeat(starting);
 		let provisioning: Provisioning | undefined;
 		let bootOptions: BootOptions;
-		let egress: EgressResolution;
+		let egress: Awaited<ReturnType<typeof bootEgressFor>>;
 		try {
 			provisioning = await provisionedAgain(principal, role, starting, true);
 			// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
-			egress = await egressFor(starting.accountId, starting);
+			egress = await bootEgressFor(starting.accountId, starting);
 			bootOptions = {
 				fromSnapshot,
 				...sizingOf(starting),
 				env: starting.env,
 				eligibleHosts: hosts,
-				...backendEgressOf(egress),
 				...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
 				// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
 				...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
@@ -17074,7 +17122,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				return bootProvisioned(
 					current.id,
 					async () => {
-						const placement = await bootAgain(starting, bootOptions, (options) =>
+						const placement = await bootAgain(starting, { ...bootOptions, ...egress.spec() }, (options) =>
 							how === "start" ? backend.start(current.id, options) : backend.resume(current.id, options),
 						);
 						// As soon as it runs, before it is published (whatever happens to its publishing).
@@ -17084,7 +17132,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					provisioning,
 					{
 						egressRevision: starting.egressRevision,
-						...sentSigningOf(egress),
+						...egress.signing,
 					},
 				);
 			}),
@@ -17161,6 +17209,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const run = async (): Promise<void> => {
 				const at = now();
 				keepGoing(sweepStickyDisks().catch(() => undefined));
+				// Webhook secrets and header values stored in the other form, a page at a time.
+				keepGoing(
+					secrets
+						.pass()
+						.catch((error: unknown) => console.error("kantel: could not read stored secrets to convert", error)),
+				);
 				// Hosts away past the deadline: their sandboxes fenced and lost, in the background (one pass at a time).
 				keepGoing(markLostHosts(at));
 				if (at - copiesKeptAt >= SNAPSHOT_COPIES_EVERY_MS) {
@@ -17507,6 +17561,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				const when = evacuation.lease?.until ?? at + OVERDUE_SWEEP_RETRY_MS;
 				consider(when <= at ? at + OVERDUE_SWEEP_RETRY_MS : when);
 			}
+			// Webhook secrets and header values stored in the other form: page after page, then all of them again hourly.
+			const sealing = secrets.dueAt();
+			consider(sealing === undefined ? undefined : Math.max(sealing, at + SEAL_PAGE_EVERY_MS));
 			return earliest;
 		},
 

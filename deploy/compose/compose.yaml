@@ -123,6 +123,11 @@ services:
       # database: 32 random bytes in base64. Left empty, protected values
       # and secret files are refused; plain variables still work.
       KANTEL_SECRETS_KEY: ${KANTEL_SECRETS_KEY:-}
+      # `on` seals webhooks' signing secrets and the header values of telemetry
+      # exports and upstream proxies with that key too. Off by default; with
+      # several gateways on one database, turn it on only once every gateway
+      # runs a version that has it. `undo` opens them, before a downgrade.
+      KANTEL_SEAL_STORED_SECRETS: ${KANTEL_SEAL_STORED_SECRETS:-}
       KANTEL_ACCOUNT_HOSTS: ${KANTEL_ACCOUNT_HOSTS:-}
       # `experimental` turns on read-only mounts, bundles, bucket sources and
       # signed file URLs. Bundles' tars are kept in the gatewaystate volume,
