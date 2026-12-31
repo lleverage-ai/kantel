@@ -91,9 +91,9 @@ export function createStops(options: StopsOptions): Stops {
 	 * automatic-snapshot cleanup, and `deleting` → `deleted` transition. Its claim is renewed for as long as this gateway
 	 * is at it, waiting its turn included, so another takes it over only once this one has gone. A host that couldn't be
 	 * reached leaves it in `error` and owed still, for that host's next reconnect (`reportHostConnection`) or the sweep to
-	 * finish rather than leave a running VM stranded; so does any failure once its machine has gone. Any other failure of
-	 * a delete that is `asked` for afresh ends it, as its caller is told. Taken over since, it leaves the sandbox to the
-	 * gateway at it now, and hasn't failed.
+	 * finish rather than leave a running VM stranded; so does any failure once its machine has gone, or of a lost one's,
+	 * which has nothing but its delete left. Any other failure of a delete that is `asked` for afresh ends it, as its
+	 * caller is told. Taken over since, it leaves the sandbox to the gateway at it now, and hasn't failed.
 	 */
 	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
 		const claim = claims.keep("deleting", current);
@@ -172,7 +172,7 @@ export function createStops(options: StopsOptions): Stops {
 		} catch (error) {
 			const unreached = error instanceof KantelError && error.code === "unavailable";
 			// Once its machine has gone it is owed whatever failed since, such as a write that ends one of its commands.
-			const ended = asked && !unreached && !destroyed;
+			const ended = asked && !unreached && !destroyed && was !== "lost";
 			await fail(current.id, error, "deleting", ours, () => (ended ? { deleteOwed: undefined } : {}));
 			const left = await store.sandboxes.get(current.id).catch(() => undefined);
 			if (left?.state === "deleted" || (left?.state === "deleting" && !ours(left))) return;
