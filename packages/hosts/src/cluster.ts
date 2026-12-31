@@ -250,6 +250,8 @@ export interface PeerTransport {
 	disconnect(peer: ReplicaRecord, hostId: string, code: number, reason: string): Promise<void>;
 	/** Passes a usage tick from a host connected here on to a peer, which keeps it too (`HostCluster.shareUsage`). */
 	usage?(peer: ReplicaRecord, hostId: string, usage: unknown): Promise<void>;
+	/** Tells a peer to refresh now (a replica joined, or claimed one of its hosts); absent, it notices on its next tick. */
+	wake?(peer: ReplicaRecord): Promise<void>;
 }
 
 /** This replica's signing key: the private half never leaves the process. */
@@ -400,6 +402,8 @@ export interface HostCluster {
 	stop(): Promise<void>;
 	/** Refreshes now: the heartbeat, the hosts' owners, and stale connections closed. */
 	tick(): Promise<void>;
+	/** Whether another live replica was seen on the latest tick. */
+	hasPeers(): boolean;
 	/**
 	 * Passes a usage tick from a host connected here on to every other live replica, without waiting: usage series are
 	 * kept in each replica's memory, and a poll may land on any of them.
@@ -424,6 +428,9 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 	const now = options.now ?? Date.now;
 	const heartbeatMs = options.heartbeatMs ?? 2000;
 	const staleMs = options.staleMs ?? 10_000;
+	// While no other replica is live, refresh at half `staleMs` so a newly starting replica still sees us as live,
+	// without polling every 2 s; a starting peer wakes us immediately (`transport.wake`), returning us to `heartbeatMs`.
+	const aloneMs = Math.max(heartbeatMs, Math.floor(staleMs / 2));
 	const log = options.log ?? ((message: string) => console.error(message));
 	const startedAt = now();
 	let localHub: HostHub | undefined;
@@ -437,8 +444,23 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 	const remoteChanged = new Set<(hostId: string) => void | Promise<void>>();
 	/** The other live replicas, as last read. */
 	let peers: ReplicaRecord[] = [];
-	let timer: ReturnType<typeof setInterval> | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let started = false;
 	let stopped = false;
+	let ticking: Promise<void> | undefined;
+	let tickAgain = false;
+	/** When stale replicas were last swept: a row only becomes sweepable after `3 * staleMs`. */
+	let lastSweepAt = Number.NEGATIVE_INFINITY;
+	/** A local host release failed, so the next tick must read `owners` to clear any leftover claim. */
+	let lostRelease = false;
+
+	const schedule = () => {
+		if (timer !== undefined) clearTimeout(timer);
+		timer = undefined;
+		if (!started || stopped) return;
+		timer = setTimeout(() => safely("heartbeat", tick()), peers.length > 0 ? heartbeatMs : aloneMs);
+		(timer as { unref?: () => void }).unref?.();
+	};
 
 	const hub = (): HostHub => {
 		if (localHub === undefined) throw new Error("The cluster has no hub yet");
@@ -463,13 +485,27 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 			heartbeatAt: now(),
 		});
 
-	const tick = async () => {
+	const runTick = async () => {
 		if (stopped) return;
 		await heartbeat();
 		const at = now();
 		const live = new Map((await store.liveReplicas(at - staleMs)).map((replica) => [replica.id, replica]));
+		const previousPeers = new Set(peers.map((replica) => replica.id));
+		peers = [...live.values()].filter((replica) => replica.id !== replicaId);
+		if (transport.wake !== undefined) {
+			for (const peer of peers) {
+				if (!previousPeers.has(peer.id)) safely(`waking replica ${peer.id}`, transport.wake(peer));
+			}
+		}
+		const local = localHub;
+		const needOwners =
+			peers.length > 0 ||
+			remote.size > 0 ||
+			!read ||
+			lostRelease ||
+			(local !== undefined && local.connectedHosts().length > 0);
+		const owners = needOwners ? await store.owners() : [];
 		const next = new Map<string, ReplicaRecord>();
-		const owners = await store.owners();
 		const owned = new Map(owners.map((owner) => [owner.hostId, owner]));
 		for (const owner of owners) {
 			const replica = live.get(owner.replicaId);
@@ -489,16 +525,20 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 			}
 		}
 		read = true;
-		peers = [...live.values()].filter((replica) => replica.id !== replicaId);
-		const local = localHub;
 		if (local === undefined) return;
+		let pendingOwnRelease = false;
 		for (const owner of owners) {
 			// A claim of this replica's whose connection is gone (its release was lost): let it go.
-			if (owner.replicaId === replicaId && !local.connected(owner.hostId) && owner.claimedAt < at - staleMs) {
-				claims.delete(owner.hostId);
-				await store.releaseHost(owner.hostId, replicaId, owner.epoch);
+			if (owner.replicaId === replicaId && !local.connected(owner.hostId)) {
+				if (owner.claimedAt < at - staleMs) {
+					claims.delete(owner.hostId);
+					await store.releaseHost(owner.hostId, replicaId, owner.epoch);
+				} else {
+					pendingOwnRelease = true;
+				}
 			}
 		}
+		if (needOwners) lostRelease = pendingOwnRelease;
 		for (const hostId of local.connectedHosts()) {
 			const owner = owned.get(hostId);
 			if (owner === undefined || !live.has(owner.replicaId)) {
@@ -511,14 +551,40 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 				local.disconnect(hostId, 4008, "A newer connection for the host took over");
 			}
 		}
-		// Replicas gone without saying so: what they held is free for whichever replica the hosts reconnect to.
-		if (at - startedAt > staleMs) await store.sweepReplicas(at - 3 * staleMs);
+		// Replicas gone without saying so: sweep only as often as a row can cross the stale-sweep cutoff.
+		if (at - startedAt > staleMs && at - lastSweepAt >= 3 * staleMs) {
+			await store.sweepReplicas(at - 3 * staleMs);
+			lastSweepAt = at;
+		}
+	};
+
+	const tick = async (): Promise<void> => {
+		if (stopped) return;
+		if (ticking !== undefined) {
+			tickAgain = true;
+			return ticking;
+		}
+		const run = (async () => {
+			do {
+				tickAgain = false;
+				await runTick();
+			} while (tickAgain && !stopped);
+		})().finally(() => {
+			if (ticking === run) ticking = undefined;
+			schedule();
+		});
+		ticking = run;
+		return run;
 	};
 
 	const claimHere = async (hostId: string) => {
+		const previous = remote.get(hostId);
 		const epoch = await store.claimHost(hostId, replicaId, now());
 		claims.set(hostId, epoch);
 		remote.delete(hostId);
+		if (previous !== undefined && transport.wake !== undefined) {
+			safely(`waking replica ${previous.id}`, transport.wake(previous));
+		}
 		return epoch;
 	};
 
@@ -614,14 +680,18 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		release(hostId, epoch) {
 			if (epoch === undefined) return;
 			if (claims.get(hostId) === epoch) claims.delete(hostId);
-			safely(`releasing host ${hostId}`, store.releaseHost(hostId, replicaId, epoch));
+			safely(
+				`releasing host ${hostId}`,
+				store.releaseHost(hostId, replicaId, epoch).catch((error) => {
+					lostRelease = true;
+					throw error;
+				}),
+			);
 		},
 		async start() {
 			stopped = false;
-			await heartbeat();
+			started = true;
 			await tick();
-			timer = setInterval(() => safely("heartbeat", tick()), heartbeatMs);
-			(timer as { unref?: () => void }).unref?.();
 		},
 		onRemoteChange(listener) {
 			remoteChanged.add(listener);
@@ -643,12 +713,14 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		},
 		async stop() {
 			stopped = true;
+			started = false;
 			peers = [];
-			if (timer !== undefined) clearInterval(timer);
+			if (timer !== undefined) clearTimeout(timer);
 			timer = undefined;
 			claims.clear();
 			await store.removeReplica(replicaId);
 		},
 		tick,
+		hasPeers: () => peers.length > 0,
 	};
 }

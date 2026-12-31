@@ -366,6 +366,7 @@ export async function createDurableGatewayComponents(config: DurableConfig): Pro
 			query: (text, values) => pool.query(text, [...values]),
 			connect: () => new pg.Client(connectionSettings(config.databaseUrl, config.schema, timeouts)),
 			log,
+			...(cluster === undefined ? {} : { hasPeers: () => cluster.cluster.hasPeers() }),
 		});
 		closers.push(async () => liveRelay.stop());
 

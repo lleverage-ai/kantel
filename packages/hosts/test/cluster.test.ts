@@ -3,7 +3,8 @@
 // whichever replica holds it; a host that moves takes its routing with it; a replica that stops or dies stops being
 // routed to; and replicas trust only each other's signatures, once.
 import { isKantelError } from "@kantel/contracts";
-import { pgliteDatabase } from "@kantel/sql/testing";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type ClusterStore,
@@ -813,5 +814,120 @@ describe("requests between replicas", () => {
 		// A replica gone stale is no longer believed.
 		now += 11_000;
 		expect(await fresh()).toBe(false);
+	});
+});
+
+describe("idle single-replica cluster statement budget", () => {
+	it("slows ticks and sweeps while alone, yet notices a second replica and moved host immediately", async () => {
+		const database = await nodeSqliteDatabase.open();
+		opened.push({ close: () => void database.close() });
+		await migrateRelay(database.driver);
+
+		let statements = 0;
+		const counting: SqlDriver = {
+			dialect: database.driver.dialect,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				statements += 1;
+				return database.driver.query<Row>(sql, params);
+			},
+			async batch(stmts) {
+				statements += stmts.length;
+				return database.driver.batch(stmts);
+			},
+		};
+		const store = createSqlClusterStore(counting);
+		const keyA = await createReplicaKey();
+		const keyB = await createReplicaKey();
+
+		vi.useFakeTimers();
+		try {
+			const replicas = new Map<string, HostCluster>();
+			const transport: PeerTransport = {
+				call: async () => undefined,
+				openPort: async () => {
+					throw new Error("no");
+				},
+				rewelcome: async () => undefined,
+				disconnect: async () => undefined,
+				wake: async (peer) => {
+					await replicas.get(peer.id)?.tick();
+				},
+			};
+			const hosts = createMemoryHostStore();
+			const a = createHostCluster({
+				store,
+				transport,
+				replicaId: "rep_a",
+				url: "http://a.internal:8080",
+				key: keyA,
+				now: () => Date.now(),
+				log: () => undefined,
+			});
+			replicas.set("rep_a", a);
+			const serviceA = createHostsService({
+				store: hosts,
+				publicUrl: "https://kantel.example.com",
+				clock: { now: () => Date.now() },
+				cluster: a,
+				log: () => undefined,
+			});
+			opened.push(serviceA);
+			await a.start();
+			opened.push({ close: () => void a.stop().catch(() => undefined) });
+
+			// Warm up past `staleMs` so steady-state sweeping behaviour is measured.
+			await vi.advanceTimersByTimeAsync(15_000);
+			statements = 0;
+			await vi.advanceTimersByTimeAsync(60_000);
+			const idleStatementsPerMinute = statements;
+			expect(idleStatementsPerMinute, `idle solo statements/min: ${idleStatementsPerMinute}`).toBe(28);
+
+			// A second replica starts right after a tick: A notices it within 2 s (actually immediately via wake) and switches to 2 s ticks.
+			const b = createHostCluster({
+				store,
+				transport,
+				replicaId: "rep_b",
+				url: "http://b.internal:8080",
+				key: keyB,
+				now: () => Date.now(),
+				log: () => undefined,
+			});
+			replicas.set("rep_b", b);
+			const serviceB = createHostsService({
+				store: hosts,
+				publicUrl: "https://kantel.example.com",
+				clock: { now: () => Date.now() },
+				cluster: b,
+				log: () => undefined,
+			});
+			opened.push(serviceB);
+			await b.start();
+			opened.push({ close: () => void b.stop().catch(() => undefined) });
+			await vi.advanceTimersByTimeAsync(100);
+			expect(a.hasPeers()).toBe(true);
+			expect(b.hasPeers()).toBe(true);
+
+			// A host connected to A reconnects to B: A closes its stale socket within 2 s.
+			const token = await serviceA.createJoinToken({ name: "box" });
+			const { hostId } = await serviceA.register({ token: token.token, facts: facts() });
+			const onA = new FakeHost(serviceA, hostId);
+			onA.connect();
+			await vi.advanceTimersByTimeAsync(100);
+			const onB = new FakeHost(serviceB, hostId);
+			onB.connect();
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(onA.closedWith?.code).toBe(4008);
+
+			// Once B stops cleanly and the host disconnects, A returns to the quiet solo cadence.
+			onB.connection.closed(1000, "done");
+			await b.stop();
+			await vi.advanceTimersByTimeAsync(2_500);
+			expect(a.hasPeers()).toBe(false);
+			statements = 0;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(statements, `solo statements/min after peer stops: ${statements}`).toBe(28);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

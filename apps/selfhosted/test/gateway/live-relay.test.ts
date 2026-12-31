@@ -201,6 +201,69 @@ describe("a notice that never came", () => {
 		expect(one.received).toEqual(["sbx_old"]);
 		expect(one.seen.resyncs).toBe(1);
 	});
+
+	test("sends no beat while nobody watches and no other replica exists, and resumes when either does", async () => {
+		const bus = new Bus();
+		let hasWatcher = false;
+		let hasPeer = false;
+		const connections: Connection[] = [];
+		const seen = { resyncs: 0 };
+		const made = postgresLiveRelay({
+			schema: "kantel",
+			query: async (_text, [channel, payloads]) => bus.notify(channel as string, payloads as string[]),
+			connect: () => {
+				const connection = new Connection(bus);
+				connections.push(connection);
+				return connection as unknown as pg.Client;
+			},
+			log: () => {},
+			hasPeers: () => hasPeer,
+		});
+		made.start(
+			() => {},
+			() => {
+				seen.resyncs += 1;
+			},
+			() => hasWatcher,
+		);
+		stops.push(() => made.stop());
+		await arrives();
+		expect(seen.resyncs).toBe(1);
+
+		// Idle for a full minute: no watchers and no peers -> zero pg_notify statements.
+		bus.statements.length = 0;
+		await beats(6);
+		expect(bus.statements.length, `idle pg_notify/min: ${bus.statements.length}`).toBe(0);
+
+		// A watcher arrives while the listening connection silently went deaf: beats resume, detect it and resync.
+		hasWatcher = true;
+		(connections[0] as Connection).cut = true;
+		await beats(3);
+		expect(connections).toHaveLength(2);
+		expect(seen.resyncs).toBe(2);
+
+		// Watcher leaves: goes quiet again.
+		hasWatcher = false;
+		await beats(1);
+		bus.statements.length = 0;
+		await beats(6);
+		expect(bus.statements).toHaveLength(0);
+
+		// Another replica exists: beats resume and detect a lost notice or silent peer.
+		hasPeer = true;
+		const other = relay(bus);
+		await beats(2);
+		expect(bus.statements.length).toBeGreaterThan(0);
+		await other.stop();
+		hasPeer = false;
+		await beats(5);
+		expect(seen.resyncs).toBe(3);
+
+		// Once the silent peer is cleared and no watchers remain, goes quiet again.
+		bus.statements.length = 0;
+		await beats(6);
+		expect(bus.statements).toHaveLength(0);
+	});
 });
 
 describe.skipIf(databaseUrl === "")("relays over Postgres", () => {
