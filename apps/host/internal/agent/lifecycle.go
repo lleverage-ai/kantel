@@ -117,10 +117,35 @@ func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot b
 			return nil, err
 		}
 	}
+	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning && !p.Reset {
+		return h.startRunning(ctx, t, name, p, coldBoot)
+	}
 	if p, err = h.bootEgress(t, name, p); err != nil {
 		return nil, err
 	}
 	return t.Resume(ctx, h.bootSigning(t, p), coldBoot)
+}
+
+// startRunning is bootSandbox for one that runs already, in which the tier changes nothing: the egress it states is taken
+// as a sandbox.egress is. One whose guest doesn't answer is booted again first, with the egress it had.
+func (h *Host) startRunning(ctx context.Context, t Tier, name string, p proto.ResumeParams, coldBoot bool) (any, error) {
+	revision := revisionOf(p)
+	// Taken from here on, so a stop from before it is refused.
+	if err := h.raiseFloor(p.SandboxID, revision); err != nil {
+		return nil, err
+	}
+	boot := p
+	boot.Egress = nil
+	info, err := t.Resume(ctx, h.bootSigning(t, boot), coldBoot)
+	if err != nil {
+		return nil, err
+	}
+	if p.Egress != nil || revision > 0 {
+		if err := h.setEgress(ctx, t, name, p); err != nil {
+			return nil, err
+		}
+	}
+	return info, nil
 }
 
 // bootEgress is p with the egress its boot takes on tier t (named name): p's, ordered and prepared; or none, which
@@ -130,15 +155,6 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 	// A boot with a revision states the sandbox's egress, none being the host's default; one without an egress
 	// and without a revision keeps the egress it has, CA certificate included.
 	states := p.Egress != nil || revision > 0
-	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning && !p.Reset {
-		// Running already, the tier changes nothing, so neither does the host: not its CA, nor what it holds. One whose
-		// guest doesn't answer is booted again with the egress it has. Either way the boot is taken, so a stop from before
-		// it is refused.
-		states = false
-		if err := h.raiseFloor(p.SandboxID, revision); err != nil {
-			return p, err
-		}
-	}
 	if states {
 		ok, err := h.orderEgress(t, p.SandboxID, revision)
 		if err != nil {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -548,26 +547,10 @@ func TestHeldEgressRequiresItsTableVersion(t *testing.T) {
 	}
 }
 
-// caFiles is everything the CA store keeps for a sandbox (its key and certificate), by file name.
-func caFiles(t *testing.T, h *Host, id string) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	dir := filepath.Join(h.cfg.Root, "egress-ca", id)
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out[e.Name()] = string(raw)
-	}
-	return out
-}
-
-// A start or resume of a sandbox that runs already changes nothing in it, so it changes nothing of its CA either: not
-// the one the proxy signs with, its kept key, nor the egress the sandbox holds, whatever interception it carries. A
-// stopped one, which does boot, gets the CA its egress needs.
-func TestNoOpStartLeavesTheCA(t *testing.T) {
+// A start or resume of a sandbox that runs already takes the egress it carries as a sandbox.egress does: the rules hold
+// from then on, and a CA they need is installed in the running guest. One that is stale, or that states no egress, leaves
+// the egress and the CA as they are.
+func TestAStartOfARunningSandboxTakesItsEgress(t *testing.T) {
 	tier := newLifecycleTier()
 	h := newLifecycleHost(t, tier)
 	first := protectedEgress(1, "api.github.com")
@@ -576,30 +559,45 @@ func TestNoOpStartLeavesTheCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca, _ := h.cas.Get("sbx_1")
-	files := caFiles(t, h, "sbx_1")
-	if len(files) == 0 {
-		t.Fatal("no CA was kept")
-	}
-	other := protectedEgress(1, "uploads.github.com")
-	other.Revision = 20
-	none := &proto.Egress{Mode: "proxy", Revision: 30}
+	stale := protectedEgress(1, "uploads.github.com")
+	stale.Revision = 5
 	for _, method := range []string{proto.MethodStart, proto.MethodResume} {
-		for _, e := range []*proto.Egress{other, none} {
+		for _, e := range []*proto.Egress{stale, first, nil} {
 			if err := call(t, h, method, proto.ResumeParams{SandboxID: "sbx_1", Egress: e}); err != nil {
 				t.Fatalf("%s: %v", method, err)
 			}
-			now, err := h.cas.Get("sbx_1")
-			if err != nil || now.CertPEM() != ca.CertPEM() {
-				t.Fatalf("%s of a running sandbox changed its CA: %v", method, err)
-			}
-			if !maps.Equal(caFiles(t, h, "sbx_1"), files) {
-				t.Fatalf("%s of a running sandbox changed its kept CA", method)
+			if now, err := h.cas.Get("sbx_1"); err != nil || now.CertPEM() != ca.CertPEM() {
+				t.Fatalf("%s with %+v changed its CA: %v", method, e, err)
 			}
 			if held, _ := tier.EgressOf("sbx_1"); held == nil || held.Revision != 10 || !strings.Contains(held.CACert, ca.CertPEM()) {
-				t.Fatalf("%s of a running sandbox changed its egress: %+v", method, held)
+				t.Fatalf("%s changed its egress: %+v", method, held)
 			}
 		}
 	}
+	other := protectedEgress(1, "uploads.github.com")
+	for i, method := range []string{proto.MethodStart, proto.MethodResume} {
+		host := []string{"uploads.github.com", "codeload.github.com"}[i]
+		newer := protectedEgress(1, host)
+		newer.Revision = int64(20 + 10*i)
+		// The install fails first: the call says so, with the rules held already, and its retry installs it.
+		tier.mu.Lock()
+		tier.failExecs, tier.execs = 1, nil
+		tier.mu.Unlock()
+		for attempt, want := range []bool{false, true} {
+			err := call(t, h, method, proto.ResumeParams{SandboxID: "sbx_1", Egress: newer})
+			if (err == nil) != want {
+				t.Fatalf("%s, attempt %d: %v", method, attempt+1, err)
+			}
+			now, err := h.cas.Get("sbx_1")
+			if err != nil || !now.Covers(host) || h.cas.Installed("sbx_1") != want {
+				t.Fatalf("%s, attempt %d: its CA: %v, installed %v", method, attempt+1, err, h.cas.Installed("sbx_1"))
+			}
+			if held, _ := tier.EgressOf("sbx_1"); held == nil || held.Revision != newer.Revision || !strings.Contains(held.CACert, now.CertPEM()) {
+				t.Fatalf("%s, attempt %d: its egress: %+v", method, attempt+1, held)
+			}
+		}
+	}
+	ca, _ = h.cas.Get("sbx_1")
 	// Stopped, a start boots it with the egress it carries, and that egress's CA.
 	other.Revision = 40
 	if err := call(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}); err != nil {
@@ -846,7 +844,7 @@ func TestAStopOfAnEarlierRunIsRefused(t *testing.T) {
 }
 
 // A sandbox the host still runs when its boot comes is past the stops from before that boot too: one that is reset, which
-// takes the egress it is sent, as it is booted, and one left as it is, which keeps its own.
+// takes the egress it is sent, as it is booted, and one left running, which takes it as it runs.
 func TestAStopFromBeforeABootOfARunningSandboxIsRefused(t *testing.T) {
 	deny := func(rev int64, host string) *proto.Egress {
 		return &proto.Egress{Mode: "proxy", Revision: rev, Grants: []proto.Grant{{Action: "deny", Host: host, Rule: "deny " + host}}}
@@ -860,7 +858,8 @@ func TestAStopFromBeforeABootOfARunningSandboxIsRefused(t *testing.T) {
 		{"reset, no egress", nil, nil, true, 0},
 		{"reset, an egress", deny(10, "old.example"), deny(20, "new.example"), true, 20},
 		{"reset, its egress gone", deny(10, "old.example"), nil, true, 0},
-		{"left as it is", deny(10, "old.example"), deny(20, "new.example"), false, 10},
+		{"left running, an egress", deny(10, "old.example"), deny(20, "new.example"), false, 20},
+		{"left running, its egress gone", deny(10, "old.example"), nil, false, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tier := newLifecycleTier()
