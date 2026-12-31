@@ -92,7 +92,8 @@ export function EnvironmentPage({
 		say(done);
 	};
 	const applyRepos = async (repos: readonly EnvironmentRepo[], done: string): Promise<void> => {
-		if (env === undefined || savingRepos) return;
+		if (env === undefined) return;
+		if (savingRepos) throw new Error("The repositories are still being saved. Try again in a moment.");
 		setSavingRepos(true);
 		try {
 			await apply(source.setRepos(env.id, repos), done);
@@ -258,6 +259,7 @@ function EnvironmentDialogs({
 		case "variable":
 			return (
 				<VariableDialog
+					environmentId={env.id}
 					{...(editing.variable === undefined ? {} : { variable: editing.variable })}
 					{...dialogProtection(editing.variable, editing.protect, canProtect)}
 					taken={env.variables.map((variable) => variable.name)}
@@ -273,6 +275,7 @@ function EnvironmentDialogs({
 		case "rotate":
 			return (
 				<RotateDialog
+					environmentId={env.id}
 					variable={editing.variable}
 					onClose={onClose}
 					onRotate={(value) =>
@@ -291,6 +294,7 @@ function EnvironmentDialogs({
 		case "file":
 			return (
 				<FileDialog
+					environmentId={env.id}
 					{...(editing.file === undefined ? {} : { file: editing.file })}
 					onClose={onClose}
 					onSave={(input) => apply(source.setFile(env.id, input), `Saved ${input.path}.`)}
@@ -299,6 +303,7 @@ function EnvironmentDialogs({
 		case "repo":
 			return (
 				<RepoDialog
+					environmentId={env.id}
 					taken={env.repos.map((repo) => repo.url)}
 					onClose={onClose}
 					onAdd={(repo) => applyRepos([...env.repos, repo], `Added ${repo.url}.`)}

@@ -5,6 +5,7 @@
  */
 import {
 	DEFAULT_BASE_IMAGE_INDEX,
+	type DeploymentSettings,
 	experimentalSwitch,
 	hostLostAfterSetting,
 	parseOtherKeys,
@@ -160,7 +161,7 @@ const normalisedDomain = (value: string | undefined): string =>
 		.toLowerCase()
 		.replace(/^\*?\.+|\.+$/g, "");
 
-export interface GatewayConfig {
+export interface GatewayConfig extends DeploymentSettings {
 	/** Cloudflare Access, when people may sign in. Without it only API keys authenticate. */
 	readonly access?: { readonly teamDomain: string; readonly audience: string };
 	/** The person invited as the organisation's first admin. */
@@ -178,26 +179,6 @@ export interface GatewayConfig {
 		/** KANTEL_HOST_OBJECTS: the hosts whose links objects of their own hold. Absent, none. */
 		readonly hostObjects?: ReadonlySet<string> | "all";
 	};
-	/** Image patching, when on: where the base image index is read. */
-	readonly imagePatching?: { readonly indexUrl: string };
-	/** Templates, from KANTEL_TEMPLATES=experimental. Absent, off. */
-	readonly templates?: boolean;
-	/** GitHub Actions runners, from KANTEL_GITHUB_RUNNERS=experimental. Absent, off. */
-	readonly githubRunners?: boolean;
-	/** Sticky disks, from KANTEL_STICKY_DISKS=experimental. Absent, off. */
-	readonly stickyDisks?: boolean;
-	/** Expiry of automatic snapshots, from KANTEL_SNAPSHOT_EXPIRY=on. Absent, off. */
-	readonly snapshotExpiry?: boolean;
-	/** New microVMs only on shared hosts that confine their VMs, from KANTEL_REQUIRE_CONFINED_VMS=on. Absent, off. */
-	readonly requireConfinedVms?: boolean;
-	/** How long a host may be away before it is lost, from KANTEL_HOST_LOST_AFTER_MINUTES. Absent, 5 minutes. */
-	readonly hostLostAfterMs?: number;
-	/** KANTEL_SECRETS_KEY, checked: 32 bytes in base64. Absent, protected values and secret files are refused. */
-	readonly secretsKey?: string;
-	/** From KANTEL_SECRETS_OTHER_KEYS, each checked as that is. Absent, none. */
-	readonly otherSecretsKeys?: readonly string[];
-	/** From KANTEL_SEAL_STORED_SECRETS. Absent, off. */
-	readonly sealStoredSecrets?: SealMode;
 	/**
 	 * Email-code sign-in and open sign-up on the public origin. Absent unless KANTEL_PUBLIC_URL and KANTEL_SIGN_IN_FROM
 	 * are both set; it then also needs the `SIGN_IN_MAIL` binding to send anything.

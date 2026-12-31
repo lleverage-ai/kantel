@@ -11,6 +11,7 @@ import { PlusIcon } from "../primitives/icons.tsx";
 import { TrashIcon } from "../primitives/lucide.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { type EgressGrant, HTTP_METHODS, type HttpMethod } from "./compute-model.ts";
+import { useDialogChange } from "./dialog-change.ts";
 import { hostProblem, pathProblem, splitList } from "./egress-rules.ts";
 import { cellMono, cellSub, messageOf, SectionHeading, TableFrame, table, td, th } from "./parts.tsx";
 
@@ -48,9 +49,6 @@ export function GrantsSection({
 		setBusy(what);
 		try {
 			await onSave(next);
-		} catch (caught) {
-			setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again."));
-			throw caught;
 		} finally {
 			setBusy(undefined);
 		}
@@ -128,7 +126,9 @@ export function GrantsSection({
 													void save(
 														grants.filter((entry) => entry.id !== grant.id),
 														grant.id,
-													).catch(() => {})
+													).catch((caught: unknown) =>
+														setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again.")),
+													)
 												}
 											/>
 										)}
@@ -140,13 +140,7 @@ export function GrantsSection({
 				</TableFrame>
 			)}
 			{adding ? (
-				<GrantDialog
-					onClose={() => setAdding(false)}
-					onAdd={async (grant) => {
-						await save([...grants, grant], "add");
-						setAdding(false);
-					}}
-				/>
+				<GrantDialog onClose={() => setAdding(false)} onAdd={(grant) => save([...grants, grant], "add")} />
 			) : null}
 		</section>
 	);
@@ -160,24 +154,27 @@ function GrantDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (grant: E
 	const [methods, setMethods] = useState<readonly HttpMethod[]>([]);
 	const [paths, setPaths] = useState("");
 	const [tried, setTried] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `add the grant for ${host.trim()}`,
+		of: undefined,
+	});
 	const hostError = hostProblem(host);
 	const pathList = splitList(paths);
 	const pathError = pathList.map(pathProblem).find((problem) => problem !== undefined);
 	const submit = () => {
 		setTried(true);
-		if (hostError !== undefined || pathError !== undefined || busy) return;
-		newGrants += 1;
-		setBusy(true);
-		setFailure(undefined);
-		onAdd({ id: `grt_new_${newGrants}`, action, host: host.trim().toLowerCase(), methods, paths: pathList }).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't add the grant. Try again."));
-			},
-		);
+		if (hostError !== undefined || pathError !== undefined) return;
+		make(() => {
+			newGrants += 1;
+			return onAdd({
+				id: `grt_new_${newGrants}`,
+				action,
+				host: host.trim().toLowerCase(),
+				methods,
+				paths: pathList,
+			});
+		});
 	};
 	return (
 		<Dialog

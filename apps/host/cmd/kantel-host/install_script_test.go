@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -188,6 +191,21 @@ func TestInstallScriptInstallsOnlyWhatIsShownToBeOurs(t *testing.T) {
 		}
 		return "{\n  \"attestations\": [\n" + strings.Join(each, ",\n") + "\n  ]\n}\n"
 	}
+	// The same, laid out as JSON may be.
+	compact := func(answer string) string {
+		var out bytes.Buffer
+		if err := json.Compact(&out, []byte(answer)); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	pretty := func(answer string) string {
+		var out bytes.Buffer
+		if err := json.Indent(&out, []byte(answer), "", "  "); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
 	for name, c := range map[string]struct {
 		binary   string // "": ours
 		sums     string // what SHA256SUMS is of; "": binary
@@ -203,6 +221,9 @@ func TestInstallScriptInstallsOnlyWhatIsShownToBeOurs(t *testing.T) {
 		"ours, its attestation beside it":       {beside: signed(ours, release), installs: true, says: checked},
 		"ours, its attestation at GitHub":       {github: github(signed(ours, release)), installs: true, says: checked},
 		"ours, by the second of GitHub's":       {github: github(signed(older, release), signed(ours, release)), installs: true, says: checked},
+		"GitHub's answer on one line":           {github: compact(github(signed(older, release), signed(ours, release))), installs: true, says: checked},
+		"GitHub's answer indented throughout":   {github: pretty(github(signed(older, release), signed(ours, release))), installs: true, says: checked},
+		"GitHub's answer without a bundle":      {github: compact(github("null")), says: "has no attestation this can read"},
 		"another's attestation beside it":       {beside: signed(older, release), github: github(signed(ours, release)), installs: true, says: checked},
 		"changed":                               {binary: ours + "x", sums: ours, beside: signed(ours, release), says: "but SHA256SUMS says"},
 		"changed, and SHA256SUMS too":           {binary: ours + "x", beside: signed(ours, release), says: notOurs},
@@ -308,6 +329,67 @@ cat "$from" >"$out"
 				t.Errorf("left %v", left)
 			}
 		})
+	}
+}
+
+// The attestations install.sh finds in GitHub's answer, as they are in it, whatever its layout, with each awk that is here:
+// a distribution has mawk, gawk or BusyBox's.
+func TestInstallScriptReadsEveryAttestation(t *testing.T) {
+	script, err := os.ReadFile("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	function := regexp.MustCompile(`(?ms)^bundles\(\) \{$.*?^\}$`).Find(script)
+	if function == nil {
+		t.Fatal("install.sh has no bundles function")
+	}
+	long := strings.Repeat("MIIG+/=", 20_000)
+	first := map[string]any{"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json", "dsseEnvelope": map[string]any{"payload": long, "signatures": []any{map[string]any{"sig": "x"}}}, "empty": map[string]any{}}
+	second := map[string]any{"text": `a "quoted" } { "bundle": {`, "end": `ends in a backslash \`, "bundle": map[string]any{"in": "a bundle"}, "lines": "two\n  lines"}
+	answer := map[string]any{"attestations": []any{
+		map[string]any{"bundle": first, "bundle_url": "https://x.invalid/?a={b}", "repository_id": 1},
+		map[string]any{"bundle": nil, "initiator": "bundle"},
+		map[string]any{"repository_id": 1, "bundle": second},
+	}}
+	compact, _ := json.Marshal(answer)
+	pretty, _ := json.MarshalIndent(answer, "", "  ")
+	awks := map[string]string{"awk": `awk "$@"`, "mawk": `mawk "$@"`, "gawk": `gawk "$@"`, "busybox": `busybox awk "$@"`}
+	for program, call := range awks {
+		if _, err := exec.LookPath(program); err != nil {
+			continue
+		}
+		dir := t.TempDir()
+		path, _ := exec.LookPath(program)
+		writeProgram(t, filepath.Join(dir, "awk"), "#!/bin/sh\nexec "+strings.Replace(call, program, path, 1)+"\n")
+		for name, c := range map[string]struct {
+			answer string
+			want   []any
+		}{
+			"compact":  {string(compact), []any{first, second}},
+			"pretty":   {string(pretty), []any{first, second}},
+			"CRLF":     {strings.ReplaceAll(string(pretty), "\n", "\r\n"), []any{first, second}},
+			"none":     {`{"attestations":[]}`, nil},
+			"cut off":  {string(compact[:len(compact)/2]), nil},
+			"not JSON": {"<html>\"bundle\"</html>", nil},
+		} {
+			cmd := exec.Command("sh", "-c", string(function)+"\nbundles")
+			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+			cmd.Stdin = strings.NewReader(c.answer)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Errorf("%s, %s: %v", program, name, err)
+			}
+			var got []any
+			for line := range strings.Lines(string(out)) {
+				var bundle any
+				if err := json.Unmarshal([]byte(line), &bundle); err == nil {
+					got = append(got, bundle)
+				}
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("%s, %s: read %.300s", program, name, out)
+			}
+		}
 	}
 }
 

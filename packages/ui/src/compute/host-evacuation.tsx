@@ -4,15 +4,15 @@
 // got), moved and where to, or was skipped or failed, and why. Kantel carries it on with the page closed, and through a
 // control plane restart; undraining the host stops it.
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Button } from "../primitives/button.tsx";
-import { Dialog } from "../primitives/dialog.tsx";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import type { Host, HostEvacuation, HostEvacuationSandbox, HostsSource } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { cellMono, messageOf, table, tableFrame, td, th } from "./parts.tsx";
 import { moveProgressText } from "./sandbox-move.tsx";
 
@@ -365,42 +365,16 @@ export function EvacuateDialog({
 	/** Begins it; rejects with why it didn't. */
 	onStart: (host: Host) => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={host !== undefined}
 			title="Move sandboxes off this host?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="primary"
-						busy={busy}
-						onClick={() => {
-							if (host === undefined) return;
-							setBusy(true);
-							onStart(host).then(
-								() => {
-									setBusy(false);
-									close();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't start moving them. Try again."));
-								},
-							);
-						}}
-					>
-						Move sandboxes off
-					</Button>
-				</>
-			}
+			action="Move sandboxes off"
+			variant="primary"
+			what={`start moving sandboxes off ${host?.name}`}
+			of={host?.id}
+			onClose={onClose}
+			onConfirm={() => host && onStart(host)}
 		>
 			<p>
 				<strong>{host?.name}</strong> is drained, so nothing new lands on it, and each of its sandboxes moves to another
@@ -408,7 +382,6 @@ export function EvacuateDialog({
 				otherwise; a stopped one starts on its new host. Any that can't move stay, with the reason.
 			</p>
 			<p>It carries on if you close this page. Undrain the host to stop it.</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }

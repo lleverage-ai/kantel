@@ -1,7 +1,9 @@
 import { createKantelClient, type KantelClient } from "@kantel/api/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { liveKeyPrincipal } from "../src/auth.ts";
 import { MANIFEST_TTL_MS } from "../src/github-manifest.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import type { Collection } from "../src/store/collection.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -42,14 +44,11 @@ async function setUp(over: (store: ComputeStore) => Partial<ComputeStore> = () =
 	const made = createMemoryStore();
 	const store: ComputeStore = { ...made, ...over(made) };
 	const pem = await testPem();
+	const app = { id: 77, pem, webhook_secret: WEBHOOK_SECRET, owner: { login: "octo-org" } };
 	/** What GitHub answers a path (its query left out); `undefined` is a 404, a number that status. */
 	const github: { [path: string]: unknown } = {
-		"POST /app-manifests/code-1/conversions": {
-			id: 77,
-			pem,
-			webhook_secret: WEBHOOK_SECRET,
-			owner: { login: "octo-org" },
-		},
+		"POST /app-manifests/code-1/conversions": app,
+		"POST /app-manifests/code-2/conversions": { ...app, id: 78 },
 	};
 	const asked: string[] = [];
 	const logged: string[] = [];
@@ -67,6 +66,8 @@ async function setUp(over: (store: ComputeStore) => Partial<ComputeStore> = () =
 				asked.push(path);
 				const answer = github[path];
 				if (typeof answer === "number") return Response.json({ message: "Refused" }, { status: answer });
+				// A code works once.
+				if (path.startsWith("POST /app-manifests/")) delete github[path];
 				return answer === undefined ? new Response("{}", { status: 404 }) : Response.json(answer);
 			}) as typeof fetch,
 		},
@@ -165,26 +166,47 @@ describe("making a GitHub App from a manifest", () => {
 		(await store.apiKeys.list()).filter((key) => key.revokedAt === undefined).length,
 	];
 
-	it("keeps nothing of an exchange GitHub or the store failed, and takes one GitHub failed again", async () => {
+	it("keeps nothing of an exchange GitHub failed, and takes it again", async () => {
+		const { tom, store, github } = await setUp();
+		const answer = github["POST /app-manifests/code-1/conversions"];
+		const state = stateOf(await tom.startGithubApp({ owner: "octo-org" }));
+		github["POST /app-manifests/code-1/conversions"] = 503;
+		await expect(tom.finishGithubApp({ code: "code-1", state })).rejects.toMatchObject({ code: "unavailable" });
+		expect(await kept(store)).toEqual([0, 0]);
+		github["POST /app-manifests/code-1/conversions"] = answer;
+		await tom.finishGithubApp({ code: "code-1", state });
+		expect(await kept(store)).toEqual([1, 1]);
+	});
+
+	it("keeps nothing of one the store failed, whose code is spent, and says what to do with the App", async () => {
 		const down = { store: true };
-		const { tom, store, github } = await setUp((made) => ({
+		const { tom, store, pem } = await setUp((made) => ({
 			async connectGithubRunners(record, key) {
 				if (down.store) throw new Error("The database is away");
 				await made.connectGithubRunners(record, key);
 			},
 		}));
-		const answer = github["POST /app-manifests/code-1/conversions"];
 		const state = stateOf(await tom.startGithubApp({ owner: "octo-org" }));
 		const finish = () => tom.finishGithubApp({ code: "code-1", state });
-		github["POST /app-manifests/code-1/conversions"] = 503;
-		await expect(finish()).rejects.toMatchObject({ code: "unavailable" });
-		expect(await kept(store)).toEqual([0, 0]);
-		github["POST /app-manifests/code-1/conversions"] = answer;
-		await expect(finish()).rejects.toThrow();
+		await expect(finish()).rejects.toMatchObject({ status: 500 });
 		expect(await kept(store)).toEqual([0, 0]);
 		down.store = false;
-		await finish();
-		expect(await kept(store)).toEqual([1, 1]);
+		// GitHub gives the App's key once, so trying again can't connect it: either of the two ways it says does.
+		await expect(finish()).rejects.toMatchObject({
+			code: "invalid",
+			message: expect.stringMatching(/Delete the App on GitHub and connect again, or .* by hand/),
+		});
+		expect(await kept(store)).toEqual([0, 0]);
+		await tom.createGithubRunners({
+			name: "octo-org",
+			owner: "octo-org",
+			appId: 77,
+			privateKey: pem,
+			runnerGroupId: 1,
+		});
+		const again = stateOf(await tom.startGithubApp({ owner: "octo-org" }));
+		expect(await tom.finishGithubApp({ code: "code-2", state: again })).toMatchObject({ appId: 78 });
+		expect(await kept(store)).toEqual([2, 2]);
 	});
 
 	it("answers a retry with what it made when all was stored and the answer lost", async () => {
@@ -202,19 +224,57 @@ describe("making a GitHub App from a manifest", () => {
 		expect(await kept(store)).toEqual([1, 1]);
 	});
 
-	it("leaves no integration, and no key that works, of someone who left the organisation meanwhile", async () => {
-		const { tom, client, store } = await setUp((made) => ({
+	/** Ann, an admin of Tom's organisation, back from GitHub with an App; `meanwhile` happens once it is stored. */
+	async function annConnects(meanwhile: (store: ComputeStore, accountId: string) => Promise<unknown>) {
+		const unread = { yes: false, stored: false };
+		/** Its reads fail once the integration is stored, where the test says `unread`. */
+		const failing = <T extends { readonly id: string }>(records: Collection<T>): Collection<T> => ({
+			...records,
+			async get(id) {
+				if (unread.stored && unread.yes) throw new Error("The database is away");
+				return records.get(id);
+			},
+		});
+		const all = await setUp((made) => ({
 			async connectGithubRunners(record, key) {
 				await made.connectGithubRunners(record, key);
-				await made.members.delete(`${record.accountId}:usr_ann`);
+				await meanwhile(made, record.accountId);
+				unread.stored = true;
 			},
+			deletions: failing(made.deletions),
+			accounts: failing(made.accounts),
 		}));
-		const ann = client("ann");
-		const org = await tom.createOrganisation({ name: "Acme" });
-		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "admin" })).code ?? "" });
+		const ann = all.client("ann");
+		const org = await all.tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await all.tom.createInvite(org.id, { role: "admin" })).code ?? "" });
 		const state = stateOf(await ann.startGithubApp({ account: org.id, owner: "octo-org" }));
-		await expect(ann.finishGithubApp({ code: "code-1", state })).rejects.toMatchObject({ code: "forbidden" });
+		return { ...all, unread, finish: () => ann.finishGithubApp({ code: "code-1", state }) };
+	}
+	const annLeaves = (store: ComputeStore, accountId: string) => store.members.delete(`${accountId}:usr_ann`);
+
+	it.each([
+		["left the organisation", annLeaves],
+		[
+			"was in one that closed",
+			(store: ComputeStore, id: string) => store.accounts.update(id, (now) => ({ ...now, closedAt: 1 })),
+		],
+	])("leaves no integration, and no key that works, of someone who %s meanwhile", async (_what, meanwhile) => {
+		const { store, finish } = await annConnects(meanwhile);
+		await expect(finish()).rejects.toMatchObject({ code: "forbidden" });
 		expect(await kept(store)).toEqual([0, 0]);
+	});
+
+	it("keeps the integration when whether they left can't be read, its key good only if they didn't", async () => {
+		for (const left of [false, true]) {
+			const { store, finish, unread } = await annConnects(left ? annLeaves : async () => undefined);
+			unread.yes = true;
+			expect(await finish()).toMatchObject({ appId: 77 });
+			expect(await kept(store)).toEqual([1, 1]);
+			unread.yes = false;
+			const [key] = await store.apiKeys.list();
+			const works = await liveKeyPrincipal(store, key?.id ?? "", Date.now());
+			expect(works === undefined).toBe(left);
+		}
 	});
 
 	it("is an account admin's to begin", async () => {

@@ -1369,8 +1369,8 @@ export interface SandboxBackend {
 	extractArchive?(sandboxId: string, archive: string, target: string): Promise<void>;
 	/**
 	 * The host a sandbox is placed on now, as the backend's scheduler recorded it, even while it is being booted there:
-	 * what a host's fetch of a starting sandbox's mounts' sources is checked against. Absent, a starting sandbox's
-	 * sources go to no host until it is placed.
+	 * what a host's fetch of a starting sandbox's protected values, signing key, env and mounts' sources is checked
+	 * against (`isServedBy`). Absent, they go to no host until its record names one.
 	 */
 	placedOn?(sandboxId: string): Promise<string | undefined>;
 	/**

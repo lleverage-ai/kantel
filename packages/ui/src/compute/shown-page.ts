@@ -23,7 +23,8 @@ export function useChunk<K extends ComputeChunkKey>(key: K | undefined) {
 	const mod = key === undefined ? undefined : computeChunks.get(key);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: turn re-runs chunk loading on a manual retry.
 	useEffect(() => {
-		setFailure((prev) => (prev?.key === key ? undefined : prev));
+		// Of an earlier load, of this chunk or another: asked for again, it is loaded again before it is said to have failed.
+		setFailure(undefined);
 		if (key === undefined || computeChunks.get(key) !== undefined) return;
 		let live = true;
 		void computeChunks.load(key).then(
@@ -90,6 +91,7 @@ export function usePreloadMainPages(ready: boolean, open: ComputeChunkKey, acces
 			"environments",
 			"egress",
 			"organisation",
+			"account-dialogs",
 			...(templates ? (["templates"] as const) : []),
 			...(hosts ? (["hosts"] as const) : []),
 		];

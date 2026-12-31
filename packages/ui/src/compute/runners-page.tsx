@@ -3,14 +3,14 @@
 // one, it shows whether it works (its last webhook, and what GitHub says is wrong), each kind of runner with its queue
 // and why that waits, and the jobs. Every call goes through the `RunnersSource` the host binds.
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { FileField, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormGrid } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
 import { PencilIcon, PlusIcon } from "../primitives/icons.tsx";
-import { useLoad } from "../primitives/load.ts";
+import { gotNoAnswer, useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu } from "../primitives/menu.tsx";
 import { CommandBlock, OneTimeSecret } from "../primitives/one-time-secret.tsx";
@@ -24,6 +24,10 @@ import {
 	type Pool,
 	type SandboxShapes,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
+import { followRunners, type RunnersReads } from "./live-runners.ts";
+import { creates } from "./one-change.ts";
 import { cellSub, computePage, messageOf, None, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import {
 	type GithubReturn,
@@ -64,8 +68,7 @@ export interface RunnersPageProps {
 	readonly initialDialog?: "connect" | "by-hand" | "kind" | "edit" | "secret";
 }
 
-/** How often the queue is read again while the page can be seen. */
-const POLL_MS = 10_000;
+const isStarting = ({ kinds }: RunnersConnection) => kinds.some((kind) => kind.starting > 0);
 
 /** What the page reads together, so a queue and its jobs agree. */
 interface Read {
@@ -73,7 +76,10 @@ interface Read {
 	readonly jobs: ReadonlyMap<string, readonly RunnerJob[]>;
 }
 
-/** The page's read, again every `POLL_MS` while it can be seen. A failed one keeps what the last had, beside its error. */
+/**
+ * The page's read, and again as `followRunners` has it while it can be seen. A failed one keeps what the last had, beside
+ * its error.
+ */
 function useRunners(source: RunnersSource, accountId: string, live: boolean) {
 	const { state, reload, pending } = useLoad(async (): Promise<Read> => {
 		const connections = await source.list(accountId);
@@ -86,19 +92,24 @@ function useRunners(source: RunnersSource, accountId: string, live: boolean) {
 	}, [source, accountId]);
 	const last = useRef<Read>(undefined);
 	if (state.status === "ready") last.current = state.value;
+	const reads = useRef<RunnersReads>(undefined);
 	useEffect(() => {
-		if (!live || pending) return;
-		const again = () => {
+		if (!live) return;
+		const following = followRunners(source, accountId, () => {
 			if (!document.hidden) reload();
-		};
-		const timer = setTimeout(again, POLL_MS);
+		});
+		reads.current = following;
 		// Hidden when the time came: as soon as it is looked at again.
-		document.addEventListener("visibilitychange", again);
+		document.addEventListener("visibilitychange", following.seen);
 		return () => {
-			clearTimeout(timer);
-			document.removeEventListener("visibilitychange", again);
+			following.stop();
+			document.removeEventListener("visibilitychange", following.seen);
 		};
-	}, [live, pending, reload]);
+	}, [live, source, accountId, reload]);
+	useEffect(() => {
+		if (pending) reads.current?.began();
+		else reads.current?.ended(last.current?.connections.some(isStarting) === true);
+	}, [pending]);
 	return { read: last.current, error: state.status === "error" ? state.error : undefined, reload };
 }
 
@@ -124,20 +135,26 @@ export function RunnersPage({
 
 	// GitHub's code works once, so it is traded once, whatever renders the page again.
 	const traded = useRef<GithubReturn>(undefined);
-	useEffect(() => {
-		if (back === undefined || traded.current === back) return;
+	const trade = (back: GithubReturn) => {
 		traded.current = back;
+		setFailure(undefined);
 		source.finishApp(back).then(
 			(made) => {
 				onBackDone?.(made.accountId);
 				reload();
 			},
 			(caught: unknown) => {
+				const said = messageOf(caught, "Kantel couldn't connect the GitHub App.");
+				// It may be connected, or yet to be: the same code finds out.
+				if (gotNoAnswer(caught)) return setFailure(`Kantel didn't say whether the GitHub App is connected: ${said}`);
 				onBackDone?.();
-				setFailure(messageOf(caught, "Kantel couldn't connect the GitHub App. Try again."));
+				setFailure(said);
 			},
 		);
-	}, [back, source, onBackDone, reload]);
+	};
+	useEffect(() => {
+		if (back !== undefined && traded.current !== back) trade(back);
+	});
 
 	const connect = (variant: "primary" | "secondary") => (
 		<Button variant={variant} onClick={() => setConnecting("connect")}>
@@ -169,9 +186,15 @@ export function RunnersPage({
 				<Notice
 					level="error"
 					action={
-						<Button size="xs" variant="ghost" onClick={() => setFailure(undefined)}>
-							Dismiss
-						</Button>
+						back === undefined ? (
+							<Button size="xs" variant="ghost" onClick={() => setFailure(undefined)}>
+								Dismiss
+							</Button>
+						) : (
+							<Button size="sm" onClick={() => trade(back)}>
+								Try again
+							</Button>
+						)
 					}
 				>
 					{failure}
@@ -189,7 +212,7 @@ export function RunnersPage({
 					{messageOf(error, "Kantel couldn't read the runners.")}
 				</Notice>
 			)}
-			{back !== undefined ? (
+			{back !== undefined && failure === undefined ? (
 				<Notice>Connecting the App GitHub made.</Notice>
 			) : read === undefined ? (
 				error === undefined ? (
@@ -231,7 +254,6 @@ export function RunnersPage({
 					onConnect={async (app) => {
 						const made = await source.connect({ accountId: account.id, ...app });
 						setSecret({ secret: made.webhookSecret, webhookUrl: made.connection.webhookUrl });
-						setConnecting(undefined);
 						reload();
 					}}
 				/>
@@ -291,11 +313,6 @@ function Connection({
 		initialDialog === "secret" ? "secret" : undefined,
 	);
 	const [failure, setFailure] = useState<string>();
-	const changed = useCallback(() => {
-		setEditing(undefined);
-		setAsking(undefined);
-		onChanged();
-	}, [onChanged]);
 	const problems = checked?.problems ?? [];
 	const wait = oldestWait(kinds, now);
 	const failed = recentError(connection, now);
@@ -324,7 +341,7 @@ function Connection({
 									label: connection.enabled ? "Pause" : "Resume",
 									onSelect: () => {
 										setFailure(undefined);
-										source.update(id, { enabled: !connection.enabled }).then(changed, (caught: unknown) => {
+										source.update(id, { enabled: !connection.enabled }).then(onChanged, (caught: unknown) => {
 											setFailure(messageOf(caught, "Kantel couldn't change it. Try again."));
 										});
 									},
@@ -390,20 +407,6 @@ function Connection({
 				</Notice>
 			)}
 			<FieldList>
-				<Field label="Last webhook">
-					{connection.lastWebhookAt !== undefined ? (
-						agoText(connection.lastWebhookAt, now)
-					) : (
-						<span className="text-muted">None yet. GitHub sends one when the App is installed and for each job.</span>
-					)}
-				</Field>
-				<Field label="Longest wait">
-					{wait === undefined ? (
-						<span className="text-muted">No jobs waiting</span>
-					) : (
-						<StatusLabel status={wait.stuck ? "approval" : "waiting"}>{wait.text}</StatusLabel>
-					)}
-				</Field>
 				<Field label="GitHub">
 					{check.state.status === "loading" ? (
 						<span className="text-muted">Checking</span>
@@ -412,7 +415,7 @@ function Connection({
 							{check.state.status === "error"
 								? messageOf(check.state.error, "Kantel couldn't ask GitHub.")
 								: problems.length === 0 && checked?.installUrl === undefined
-									? "Nothing wrong"
+									? "Connected"
 									: "Needs attention"}
 							<Button size="xs" busy={check.pending} onClick={check.reload}>
 								Check again
@@ -420,11 +423,25 @@ function Connection({
 						</span>
 					)}
 				</Field>
+				<Field label="Last webhook">
+					{connection.lastWebhookAt !== undefined ? (
+						agoText(connection.lastWebhookAt, now)
+					) : (
+						<span className="text-muted">None yet. GitHub sends one when the App is installed and for each job.</span>
+					)}
+				</Field>
 				{failed === undefined ? null : (
 					<Field label="Last failure">
 						{failed.message} <span className="text-muted">({agoText(failed.at, now)})</span>
 					</Field>
 				)}
+				<Field label="Longest wait">
+					{wait === undefined ? (
+						<span className="text-muted">No jobs waiting</span>
+					) : (
+						<StatusLabel status={wait.stuck ? "approval" : "waiting"}>{wait.text}</StatusLabel>
+					)}
+				</Field>
 			</FieldList>
 			{kinds.length === 0 ? (
 				<EmptyState title="No runners yet" action={add}>
@@ -513,6 +530,7 @@ function Connection({
 			)}
 			{editing === undefined ? null : (
 				<KindDialog
+					connectionId={id}
 					kind={editing === "new" ? undefined : editing}
 					taken={kinds.map((kind) => kind.label)}
 					pools={pools}
@@ -521,10 +539,10 @@ function Connection({
 					templatesHref={templatesHref}
 					onClose={() => setEditing(undefined)}
 					onSave={(label, kind, tried) => {
-						if (editing === "new") return source.addKind(id, label, kind).then(changed);
+						if (editing === "new") return source.addKind(id, label, kind).then(onChanged);
 						const change = kindChange(editing, kind, tried);
 						for (const setting of Object.keys(change)) tried.add(setting);
-						return source.changeKind(id, label, change).then(changed);
+						return source.changeKind(id, label, change).then(onChanged);
 					}}
 				/>
 			)}
@@ -533,47 +551,61 @@ function Connection({
 					connection={connection}
 					check={checked}
 					onClose={() => setAsking(undefined)}
-					onSave={(runnerGroupId) => source.update(id, { runnerGroupId }).then(changed)}
+					onSave={(runnerGroupId) => source.update(id, { runnerGroupId }).then(onChanged)}
 				/>
 			) : null}
 			{removing === undefined ? null : (
-				<AskDialog
+				<ConfirmDialog
 					title="Remove this runner?"
 					action="Remove"
+					what={`remove the runner ${removing.label}`}
+					of={`${id} ${removing.label}`}
 					onClose={() => setAsking(undefined)}
-					onDo={() => source.removeKind(id, removing.label).then(changed)}
+					onConfirm={() => source.removeKind(id, removing.label).then(onChanged)}
 				>
-					Jobs that ask for <strong className="wrap-anywhere">{removing.label}</strong> get no more runners. Those
-					running finish.
-				</AskDialog>
+					<p>
+						Jobs that ask for <strong className="wrap-anywhere">{removing.label}</strong> get no more runners. Those
+						running finish.
+					</p>
+				</ConfirmDialog>
 			)}
 			{asking === "secret" ? (
-				<AskDialog
+				<ConfirmDialog
 					title="New webhook secret?"
 					action="Replace"
+					what={`replace the webhook secret of ${owner}`}
+					of={id}
 					onClose={() => setAsking(undefined)}
-					onDo={() =>
-						source.newSecret(id).then((made) => {
-							onSecret(made);
-							check.reload();
-							changed();
-						})
+					onConfirm={() =>
+						creates
+							.run(`webhook secret ${id}`, () => source.newSecret(id))
+							.then((made) => {
+								onSecret(made);
+								check.reload();
+								onChanged();
+							})
 					}
 				>
-					Kantel refuses GitHub's webhooks from now until you give the App the new secret on GitHub. Runners carry on
-					with the jobs they have.
-				</AskDialog>
+					<p>
+						Kantel refuses GitHub's webhooks from now until you give the App the new secret on GitHub. Runners carry on
+						with the jobs they have.
+					</p>
+				</ConfirmDialog>
 			) : null}
 			{asking === "disconnect" ? (
-				<AskDialog
+				<ConfirmDialog
 					title={`Disconnect ${owner}?`}
 					action="Disconnect"
+					what={`disconnect ${owner}`}
+					of={id}
 					onClose={() => setAsking(undefined)}
-					onDo={() => source.disconnect(id).then(changed)}
+					onConfirm={() => source.disconnect(id).then(onChanged)}
 				>
-					Its runners are deleted now, with the jobs they are running. The App stays on GitHub until you delete it
-					there.
-				</AskDialog>
+					<p>
+						Its runners are deleted now, with the jobs they are running. The App stays on GitHub until you delete it
+						there.
+					</p>
+				</ConfirmDialog>
 			) : null}
 		</section>
 	);
@@ -642,25 +674,6 @@ function Jobs({
 	);
 }
 
-/** Runs a dialog's action: busy while it does, and its refusal in words. */
-function useAction(fallback: string) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const run = (work: () => Promise<unknown>) => {
-		if (busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		work().then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, fallback));
-			},
-		);
-	};
-	return { busy, run, error: failure === undefined ? null : <p className="kt-dialog-error">{failure}</p> };
-}
-
 const fields = "flex w-(--kt-card-width) max-w-full flex-col gap-4 pt-2";
 
 /** Connect GitHub: whose App, then GitHub makes it; or one made by hand. */
@@ -677,7 +690,11 @@ function ConnectDialog({
 	onMake: (owner: string | undefined) => Promise<void>;
 	onConnect: (app: { owner: string; appId: number; privateKey: Blob; runnerGroupId?: number }) => Promise<void>;
 }) {
-	const { busy, run, error } = useAction("Kantel couldn't connect GitHub. Try again.");
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: "connect GitHub",
+		of: undefined,
+	});
 	const [where, setWhere] = useState<"organisation" | "person">("organisation");
 	const [owner, setOwner] = useState("");
 	const [appId, setAppId] = useState("");
@@ -690,7 +707,7 @@ function ConnectDialog({
 		: !organisation || named !== "";
 	const submit = () => {
 		if (!valid) return;
-		run(() =>
+		make(() =>
 			byHand && key !== undefined
 				? onConnect({
 						owner: named,
@@ -772,7 +789,7 @@ function ConnectDialog({
 					</Button>
 				</div>
 			</div>
-			{error}
+			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }
@@ -798,6 +815,7 @@ const templateDocs = (
 
 /** Add runner and Edit: its label, template, size, pool and limit. */
 function KindDialog({
+	connectionId,
 	kind,
 	taken,
 	pools,
@@ -807,6 +825,7 @@ function KindDialog({
 	onClose,
 	onSave,
 }: {
+	connectionId: string;
 	kind: RunnerKind | undefined;
 	taken: readonly string[];
 	pools: readonly Pool[];
@@ -816,7 +835,6 @@ function KindDialog({
 	onClose: () => void;
 	onSave: (label: string, kind: RunnerKindInput, tried: Set<string>) => Promise<void>;
 }) {
-	const { busy, run, error } = useAction("Kantel couldn't save the runner. Try again.");
 	/** The settings a save from here has sent (`kindChange`): the dialog closes with the first that succeeds. */
 	const tried = useRef(new Set<string>()).current;
 	const { state } = useLoad(loadTemplates, []);
@@ -824,6 +842,11 @@ function KindDialog({
 	const offered = useLoad(loadShapes, []).state;
 	const shapes = offered.status === "ready" ? offered.value : DEFAULT_SANDBOX_SHAPES;
 	const [label, setLabel] = useState(kind?.label ?? "");
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `save the runner ${kind?.label ?? label}`,
+		of: `${connectionId} ${kind?.label ?? label}`,
+	});
 	const [picked, setPicked] = useState<string>();
 	const [vcpus, setVcpus] = useState(String(kind?.vcpus ?? 4));
 	const [memory, setMemory] = useState(String((kind?.memoryMb ?? 16 * GB) / GB));
@@ -866,7 +889,7 @@ function KindDialog({
 		Object.values(errors).every((each) => each === undefined);
 	const submit = () => {
 		if (!valid) return;
-		run(() =>
+		make(() =>
 			onSave(
 				label,
 				{
@@ -988,7 +1011,7 @@ function KindDialog({
 					{...errorOf("most")}
 				/>
 			</div>
-			{error}
+			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }
@@ -1005,7 +1028,11 @@ function GroupDialog({
 	onClose: () => void;
 	onSave: (runnerGroupId: number) => Promise<void>;
 }) {
-	const { busy, run, error } = useAction("Kantel couldn't change the runner group. Try again.");
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `change the runner group of ${connection.owner}`,
+		of: connection.id,
+	});
 	const [group, setGroup] = useState(String(connection.runnerGroupId ?? ""));
 	const groups = check?.runnerGroups ?? [];
 	const valid = groups.some((each) => String(each.id) === group);
@@ -1015,7 +1042,7 @@ function GroupDialog({
 			title="Runner group"
 			onClose={onClose}
 			onSubmit={() => {
-				if (valid) run(() => onSave(Number(group)));
+				if (valid) make(() => onSave(Number(group)));
 			}}
 			actions={
 				<>
@@ -1045,42 +1072,7 @@ function GroupDialog({
 					/>
 				)}
 			</div>
-			{error}
-		</Dialog>
-	);
-}
-
-/** Asks before something that can't be undone. */
-function AskDialog({
-	title,
-	action,
-	children,
-	onClose,
-	onDo,
-}: {
-	title: string;
-	action: string;
-	children: ReactNode;
-	onClose: () => void;
-	onDo: () => Promise<void>;
-}) {
-	const { busy, run, error } = useAction(`Kantel couldn't ${action.toLowerCase()} it. Try again.`);
-	return (
-		<Dialog
-			open
-			title={title}
-			onClose={onClose}
-			actions={
-				<>
-					<Button onClick={onClose}>Cancel</Button>
-					<Button variant="danger" busy={busy} onClick={() => run(onDo)}>
-						{action}
-					</Button>
-				</>
-			}
-		>
-			<p>{children}</p>
-			{error}
+			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }

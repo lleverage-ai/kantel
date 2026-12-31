@@ -97,6 +97,38 @@ describe.skipIf(databaseUrl === "")("the gateway on Postgres", () => {
 		for (const schema of schemas) await sql(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
 	});
 
+	test("shares as many connections as it is set to, and says when a call waited for one", {
+		timeout: 60_000,
+	}, async () => {
+		const lines: string[] = [];
+		const schema = `m1sh_pool_${run}`;
+		await withComponents(
+			schema,
+			async ({ computeStore }) => {
+				const blocker = new pg.Client({ connectionString: databaseUrl });
+				await blocker.connect();
+				try {
+					await blocker.query(`BEGIN; LOCK TABLE ${schema}.compute_api_records IN ACCESS EXCLUSIVE MODE`);
+					// Two have the two connections, held up by the lock: the third has none until one of them is done.
+					const reads = ["a", "b", "c"].map((id) => computeStore?.sandboxes.get(id));
+					await pause(1_300);
+					const { rows } = await blocker.query(
+						"SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = $1::regclass",
+						[`${schema}.compute_api_records`],
+					);
+					expect(rows).toEqual([{ n: 2 }]);
+					await blocker.query("COMMIT");
+					await Promise.all(reads);
+				} finally {
+					await blocker.end();
+				}
+			},
+			{ maxConnections: 2, log: (line) => lines.push(line) },
+		);
+		const waited = lines.filter((line) => line.includes("for a Postgres connection"));
+		expect(waited).toEqual([expect.stringMatching(/a call waited 1\.\d s .* calls share at most 2 /)]);
+	});
+
 	test("serves the compute plane and identity end to end, and keeps its deployment across a restart", {
 		timeout: 120_000,
 	}, async () => {

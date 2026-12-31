@@ -17,7 +17,7 @@ export function useSnapshotDelete<T extends { readonly id: string }>(
 		confirm: {
 			open: deleting !== undefined,
 			onClose: () => setDeleting(undefined),
-			onDelete: async () => {
+			onConfirm: async () => {
 				if (deleting === undefined) return;
 				await remove(deleting.id);
 				setRemoved((current) => new Set(current).add(deleting.id));

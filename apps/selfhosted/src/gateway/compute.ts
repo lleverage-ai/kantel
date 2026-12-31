@@ -121,17 +121,16 @@ import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { type Duplex, Readable } from "node:stream";
 import {
-	baseImageIndexReader,
 	baseImageIndexUrl,
 	type ComputeApi,
 	type ComputeStore,
-	createComputeApi,
+	createGatewayApi,
 	createMemoryStore,
-	createRequestTimingLogger,
+	type DeploymentSettings,
 	experimentalSwitch,
+	type GatewaySettings,
 	HOST_LOST_AFTER_SETTING,
 	hostLostAfterSetting,
-	hostSnapshotLinks,
 	type InviteMailing,
 	joinTokenSpender,
 	type LiveRelay,
@@ -143,12 +142,10 @@ import {
 	parseOutboundAllow,
 	parseSealMode,
 	personSignedIn,
-	type RequestTiming,
 	recordHostWait,
 	refusedDestinations,
 	type SandboxBackend,
 	SEAL_STORED_SETTING,
-	type SealMode,
 } from "@kantel/compute";
 import { createDirBundleStore, createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createNodeOutbound } from "@kantel/compute/outbound-node";
@@ -176,6 +173,7 @@ import {
 	HOSTS_RELEASE_CHECK_PATH,
 } from "@kantel/hosts/http";
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
+import { joinCompute } from "@kantel/hosts/join-compute";
 import { openPortWebSocket } from "@kantel/hosts/port-websocket";
 import { createPortRouter, type PortRouter } from "@kantel/hosts/ports";
 import { preOpenBuffer } from "@kantel/hosts/pre-open-buffer";
@@ -230,34 +228,10 @@ export interface ComputeHostsConfig {
 }
 
 /** The compute plane's settings: `hosts` is set when sandboxes run on joined hosts, not the stub. */
-export interface ComputeConfig {
+export interface ComputeConfig extends DeploymentSettings {
 	readonly hosts?: ComputeHostsConfig;
-	/** Image patching (KANTEL_IMAGE_PATCHING=experimental), and where the base image index is read. */
-	readonly imagePatching?: { readonly indexUrl: string };
 	/** Mounts, bundles and signed file URLs (KANTEL_MOUNTS=experimental), on either backend. */
 	readonly mounts?: boolean;
-	/** Templates (KANTEL_TEMPLATES=experimental): versioned microVM profiles and their snapshot cache. */
-	readonly templates?: boolean;
-	/** GitHub Actions runners (KANTEL_GITHUB_RUNNERS=experimental). */
-	readonly githubRunners?: boolean;
-	/** Sticky disks (KANTEL_STICKY_DISKS=experimental). */
-	readonly stickyDisks?: boolean;
-	/**
-	 * Expiry of automatic snapshots (KANTEL_SNAPSHOT_EXPIRY=on). Off by default: a replicated install turns it on only
-	 * once every gateway runs a version that has it.
-	 */
-	readonly snapshotExpiry?: boolean;
-	/** New microVMs only on shared hosts that confine their VMs (KANTEL_REQUIRE_CONFINED_VMS=on). Default off. */
-	readonly requireConfinedVms?: boolean;
-	/** Keys that only open what they sealed, from KANTEL_SECRETS_OTHER_KEYS. Absent, none. */
-	readonly otherSecretsKeys?: readonly string[];
-	/** Whether webhook secrets and header values are kept sealed, from KANTEL_SEAL_STORED_SECRETS. Absent, `off`. */
-	readonly sealStoredSecrets?: SealMode;
-	/**
-	 * How long a host may stay disconnected before it counts as lost, from KANTEL_HOST_LOST_AFTER_MINUTES. Absent, the
-	 * default, 5 minutes.
-	 */
-	readonly hostLostAfterMs?: number;
 	/** Where webhooks and exports may go besides public HTTPS endpoints, from KANTEL_OUTBOUND_ALLOW. Absent, nowhere. */
 	readonly outboundAllow?: OutboundAllow;
 }
@@ -568,8 +542,7 @@ export function computeInvites(
 /** The context `computeInvites` asks identity whether an invite's address can sign in under. */
 const INVITE_MAIL = systemContext("gateway.compute-invites");
 
-/** The compute API over the stub, or over joined hosts with `hosts`, signed in with the gateway's `authenticator`. */
-export async function gatewayCompute(options: {
+export interface GatewayComputeOptions extends GatewaySettings {
 	readonly authenticator: Authenticator;
 	/**
 	 * Who holds which role (an organisation admin who signs in is the compute plane's super-admin) and, with `getUser`,
@@ -579,53 +552,22 @@ export async function gatewayCompute(options: {
 	/** The super-admin key's secret from an earlier start, if any. */
 	readonly superAdminKey?: string;
 	readonly publicUrl?: string;
-	readonly now?: () => number;
 	readonly hosts?: GatewayHostsBackend;
 	/** Where the API's records are kept: Postgres with a database. Default in memory. */
 	readonly store?: ComputeStore;
-	/** Whether a Kantel session (its token's hash) is live: access given under one ends when it does. */
-	readonly sessionLive?: (session: string) => Promise<boolean>;
-	/** Removes a person from sign-in once they delete their account (`ComputeServiceOptions.deletePerson`). */
-	readonly deletePerson?: (userId: string) => Promise<void>;
-	/**
-	 * KANTEL_SECRETS_KEY: 32 bytes, base64, sealing environments' protected values and secret files. Without it, a
-	 * Postgres store refuses them (a memory store seals with a key of its own, lost with the process).
-	 */
-	readonly secretsKey?: string;
-	/** Keys that only open what they sealed, while the key is changed (KANTEL_SECRETS_OTHER_KEYS). Default none. */
-	readonly otherSecretsKeys?: readonly string[];
-	/** Image patching (KANTEL_IMAGE_PATCHING=experimental), from `computeConfig`; absent, off. */
-	readonly imagePatching?: { readonly indexUrl: string };
-	/** The base image index's fetch, for tests; default the global one. */
-	readonly fetch?: typeof fetch;
 	/**
 	 * Mounts, bundles and signed file URLs (KANTEL_MOUNTS=experimental); absent, off. Bundles' tars are kept in
 	 * `bundlesDir`, or in memory without one (gone with the process, though the API's records may outlast it).
 	 */
 	readonly mounts?: { readonly bundlesDir?: string };
-	/** Emails an organisation's invites, with a link to join, where the deployment has mail (KANTEL_SMTP_URL). */
-	readonly invites?: InviteMailing;
-	/** Templates (KANTEL_TEMPLATES=experimental). Default off. */
-	readonly templates?: boolean;
-	/** GitHub Actions runners (KANTEL_GITHUB_RUNNERS=experimental). Default off. */
-	readonly githubRunners?: boolean;
-	/** Sticky disks (KANTEL_STICKY_DISKS=experimental). Default off. */
-	readonly stickyDisks?: boolean;
-	/** Expiry of automatic snapshots (KANTEL_SNAPSHOT_EXPIRY=on). Default off. */
-	readonly snapshotExpiry?: boolean;
-	/** New microVMs only on shared hosts that confine their VMs (KANTEL_REQUIRE_CONFINED_VMS=on). Default off. */
-	readonly requireConfinedVms?: boolean;
 	/** Where webhooks and exports may go besides public HTTPS endpoints (KANTEL_OUTBOUND_ALLOW). Default nowhere. */
 	readonly outboundAllow?: OutboundAllow;
-	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
-	readonly sealStoredSecrets?: SealMode;
-	/** How long a host may stay disconnected before it is lost (KANTEL_HOST_LOST_AFTER_MINUTES). Default 5 minutes. */
-	readonly hostLostAfterMs?: number;
 	/** Sandboxes' live changes from the other replicas over the database (live-relay.ts); absent, this gateway's only. */
 	readonly liveRelay?: LiveRelay;
-	/** Per-request handler timing sink. Default `createRequestTimingLogger()`. */
-	readonly onRequest?: (timing: RequestTiming) => void;
-}): Promise<GatewayCompute> {
+}
+
+/** The compute API over the stub, or over joined hosts with `hosts`, signed in with the gateway's `authenticator`. */
+export async function gatewayCompute(options: GatewayComputeOptions): Promise<GatewayCompute> {
 	const store: ComputeStore = options.store ?? createMemoryStore();
 	const records = options.store === undefined ? "memory" : "postgres";
 	const hosts = options.hosts;
@@ -643,15 +585,6 @@ export async function gatewayCompute(options: {
 	// The API mints and keeps join tokens; the registry spends them when a host registers.
 	hosts?.service.useJoinTokens(joinTokenSpender(store));
 	const publicUrl = hosts?.config.publicUrl ?? options.publicUrl;
-	// One cached read of the index for the API and the hosts' welcome alike.
-	const baseImages =
-		options.imagePatching === undefined
-			? undefined
-			: baseImageIndexReader({
-					url: options.imagePatching.indexUrl,
-					...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-					...(options.now === undefined ? {} : { now: options.now }),
-				});
 	const bundlesDir = options.mounts?.bundlesDir;
 	const bundleStore =
 		options.mounts === undefined
@@ -660,7 +593,7 @@ export async function gatewayCompute(options: {
 				? createMemoryBundleStore()
 				: createDirBundleStore(bundlesDir);
 	const outbound = createNodeOutbound(options.outboundAllow);
-	const api = createComputeApi({
+	const { api, baseImages } = createGatewayApi(options, {
 		store,
 		backend,
 		outbound,
@@ -673,70 +606,31 @@ export async function gatewayCompute(options: {
 				sessionOf: async (bearer) => (isSessionToken(bearer) ? hashSessionToken(bearer) : undefined),
 				onUnavailable: (error) => console.error("[gateway] sign-in couldn't be checked:", error),
 			}),
-		...(options.sessionLive === undefined ? {} : { sessionLive: options.sessionLive }),
-		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
 		// Duties run on a single timer as each falls due, plus a slow check for work another gateway replica left behind.
 		duties: { mode: "timer", reconcileMs: DUTY_RECONCILE_MS },
-		...(publicUrl === undefined ? {} : { publicUrl }),
-		...(hosts?.config.joinCommand === undefined ? {} : { hostJoinCommand: hosts.config.joinCommand }),
+		publicUrl,
+		hostJoinCommand: hosts?.config.joinCommand,
 		// With a ports domain, sandboxes' addresses are under it, and the console names them so.
-		...(hosts?.config.portsDomain === undefined ? {} : { sandboxDomain: hosts.config.portsDomain }),
-		...(hosts?.config.accountHosts === true ? { accountHosts: true } : {}),
-		...(options.templates === true ? { templates: true } : {}),
-		// The broker's passes run in the compute sweep, every few seconds.
-		...(options.githubRunners === true ? { githubRunners: { log: (message: string) => console.log(message) } } : {}),
-		...(options.stickyDisks === true ? { stickyDisks: true } : {}),
-		...(options.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
-		...(options.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
-		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
-		...(options.now === undefined ? {} : { now: options.now }),
-		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
-		...(options.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: options.otherSecretsKeys }),
-		...(options.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.sealStoredSecrets }),
-		...(baseImages === undefined ? {} : { baseImages }),
-		...(bundleStore === undefined ? {} : { mounts: { bundles: bundleStore } }),
-		...(options.invites === undefined ? {} : { invites: options.invites }),
-		...(options.liveRelay === undefined ? {} : { liveRelay: options.liveRelay }),
-		onRequest: options.onRequest ?? createRequestTimingLogger(),
+		sandboxDomain: hosts?.config.portsDomain,
+		accountHosts: hosts?.config.accountHosts,
+		mounts: bundleStore === undefined ? undefined : { bundles: bundleStore },
+		liveRelay: options.liveRelay,
+		mode: "selfhosted",
+		// Everyone here is in the deployment's one organisation: its hosts are theirs, and its admins the ones signed in as.
+		sharedHosts: undefined,
+		deploymentAdmin: undefined,
 	});
-	// Hosts fetch their sandboxes' protected values, bundles and bucket sources, and report what their egress proxies
-	// did, their usage and how their mounts went, over their link. (With mounts off, the service answers nothing for
-	// either source.)
-	hosts?.service.useCompute({
-		secrets: (hostId, sandboxId) => api.service.protectedTable(hostId, sandboxId),
-		env: (hostId, sandboxId) => api.service.sandboxEnv(hostId, sandboxId),
-		signing: (hostId, sandboxId) => api.service.signingKey(hostId, sandboxId),
-		recordEgress: (hostId, records) => api.service.recordEgress(hostId, records),
-		recordSigning: (hostId, records) => api.service.recordSigning(hostId, records),
-		recordUsage: (hostId, usage, how) => api.service.recordUsage(hostId, usage, how),
-		// Snapshot sizes always; the images and bases only with image patching on.
-		...hostSnapshotLinks(api.service, baseImages),
-		bundle: (hostId, sandboxId, digest) => api.service.bundleForHost(hostId, sandboxId, digest),
-		// Relayed streams (SSH, the desktop and browser, hosted ports) are uses of their sandbox, for its idle stop.
-		activity: (sandboxId) => api.service.noteActivity(sandboxId),
-		bucketSource: (hostId, sandboxId, id) => api.service.bucketSourceForHost(hostId, sandboxId, id),
-		reportMounts: (hostId, sandboxId, mounts, mountsAt) =>
-			api.service.reportMounts(hostId, sandboxId, mounts, mountsAt),
-		reportHealth: (hostId, sandboxId, health, reason, healthAt) =>
-			api.service.reportHealth(hostId, sandboxId, health, reason, healthAt),
-		// A microVM its host ended (its memory guard, an OOM kill, a crash) is in error, not left running.
-		reportExit: (...report) => api.service.reportExit(...report),
-		hostConnection: async (hostId, connected) => {
+	if (hosts !== undefined) {
+		joinCompute(hosts.service, api.service, {
+			baseImages,
 			// What it missed while it was away: egress, Git signing, stops that came due.
-			if (connected) void api.service.sweepHost(hostId).catch(() => undefined);
-			await api.service.reportHostConnection(hostId, connected);
-		},
-		sandboxLost: (...report) => api.service.reportSandboxLost(...report),
-		// Which pools' hosts peer in their pool's mesh.
-		poolSync: (poolId) => api.service.poolSync(poolId),
-		poolPlacements: (poolIds) => api.service.poolPlacements(poolIds),
-		// Which hosts hold which disk versions, from their reports, and where a host fetches one from, with a grant.
-		recordHoldings: (hostId, at, holdings) => api.service.recordHoldings(hostId, at, holdings),
-		locateDisk: (hostId, params) => api.service.locateDisk(hostId, params),
-		// A move's export, whose holder the registry knows: a grant for its target.
-		grantFetch: (grant) => api.service.grantFetch(grant),
-		grantKeys: () => api.service.grantKeys(),
-	});
+			onConnection(hostId, connected) {
+				if (connected) void api.service.sweepHost(hostId).catch(() => undefined);
+			},
+			// The exporter always runs here.
+			onUsage: undefined,
+		});
+	}
 	// With several gateways, the one holding a host's connection passes its usage ticks on, so a poll on any has them.
 	if (hosts !== undefined) hosts.cluster?.useUsage((hostId, usage) => hosts.service.recordSharedUsage(hostId, usage));
 	const superAdminKey = await bootstrapSuperAdmin(api.store, options.superAdminKey, (options.now ?? Date.now)());

@@ -22,6 +22,8 @@ import {
 	type SandboxEnvironmentsSource,
 	type SandboxState,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 import { messageOf, SectionHeading } from "./parts.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 
@@ -150,13 +152,13 @@ export function SandboxEnvironments({
 			)}
 			{attaching && available !== undefined ? (
 				<AttachDialog
+					sandboxId={sandboxId}
 					available={available}
 					attached={listed ?? []}
 					stopped={state !== "running"}
 					onClose={() => setAttaching(false)}
 					onAttach={async (environmentId) => {
 						const next = await source.attach(sandboxId, environmentId);
-						setAttaching(false);
 						changed(next);
 						const name = next.find((env) => env.id === environmentId)?.name ?? "The environment";
 						onNotice({
@@ -171,11 +173,11 @@ export function SandboxEnvironments({
 			) : null}
 			{detaching === undefined ? null : (
 				<DetachDialog
+					sandboxId={sandboxId}
 					env={detaching}
 					onClose={() => setDetaching(undefined)}
 					onDetach={async () => {
 						const next = await source.detach(sandboxId, detaching.id);
-						setDetaching(undefined);
 						changed(next);
 						onNotice({ level: "info", text: `${detaching.name} is detached.` });
 					}}
@@ -250,12 +252,14 @@ function EnvironmentRow({
 }
 
 function AttachDialog({
+	sandboxId,
 	available,
 	attached,
 	stopped,
 	onClose,
 	onAttach,
 }: {
+	sandboxId: string;
 	available: () => Promise<readonly Environment[]>;
 	attached: readonly SandboxEnvironment[];
 	stopped: boolean;
@@ -264,21 +268,15 @@ function AttachDialog({
 }) {
 	const { state, reload } = useLoad(available, []);
 	const [chosen, setChosen] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
 	const offered =
 		state.status === "ready" ? state.value.filter((env) => !attached.some((each) => each.id === env.id)) : [];
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `attach ${offered.find((env) => env.id === chosen)?.name}`,
+		of: `${sandboxId} ${chosen}`,
+	});
 	const submit = () => {
-		if (chosen === "" || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onAttach(chosen).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't attach it. Try again."));
-			},
-		);
+		if (chosen !== "") make(() => onAttach(chosen));
 	};
 	return (
 		<Dialog
@@ -343,50 +341,30 @@ function AttachDialog({
 }
 
 function DetachDialog({
+	sandboxId,
 	env,
 	onClose,
 	onDetach,
 }: {
+	sandboxId: string;
 	env: SandboxEnvironment;
 	onClose: () => void;
 	onDetach: () => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
 	return (
-		<Dialog
-			open
+		<ConfirmDialog
 			title="Detach this environment?"
+			action="Detach"
+			what={`detach ${env.name}`}
+			of={`${sandboxId} ${env.id}`}
 			onClose={onClose}
-			actions={
-				<>
-					<Button onClick={onClose}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							setBusy(true);
-							setFailure(undefined);
-							onDetach().then(
-								() => setBusy(false),
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't detach it. Try again."));
-								},
-							);
-						}}
-					>
-						Detach
-					</Button>
-				</>
-			}
+			onConfirm={onDetach}
 		>
 			<p>
 				<strong>{env.name}</strong>'s variables go from new commands, its grants go, and its protected variables stop
 				resolving at once, so requests that use them fail.
 			</p>
 			<p>Files it wrote and repositories it cloned stay. Running processes keep the env they started with.</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }

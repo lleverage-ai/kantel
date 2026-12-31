@@ -219,6 +219,16 @@ which stay in view, with a line at whichever end has more past it. A body with n
 while it scrolls. Closing it gives focus back to what opened it, or, where that has gone (the row it deleted), to the
 next row's first control (`src/primitives/focus.ts`).
 
+A dialog that makes a change makes it with `useDialogChange` (`src/compute/dialog-change.ts`): one at a time, closing
+once it is made and otherwise staying with why it couldn't be. The change belongs to the opening it was made from. Once
+that was closed, its end leaves every dialog alone, and a failure shows over the page, naming what it was about (`what`),
+until it is dismissed (`MissedChanges`, once in the console's shell). So a page's own handler never closes a dialog, and
+only shows what the change did. A create that a second of would make two goes through `creates` (`src/compute/one-change.ts`).
+
+`ConfirmDialog` (`src/compute/confirm-dialog.tsx`) is the dialog that only asks before a change, and `ConfirmDelete` the
+one before a delete. Their states are in the stories of the pages that ask, such as Move sandboxes off's Confirm and
+ConfirmRefused.
+
 **Not for** long forms or anything with its own address (use a page). Put what the form asks everyone first, and fold the
 rest under one `Disclosure` whose summary says what is set in it, as New sandbox does.
 
@@ -662,8 +672,7 @@ A paused sandbox whose chosen host restarts it says its memory is lost.
 Move switches the dialog to the move's progress: its phase from the sandbox's reads (`moving` and its `move`), worded by
 `movePhaseText` (`copying`, `starting`, and a running sandbox's `stopping` and `final-copy`; a phase it doesn't know
 reads as Kantel names it), with the time it has taken. Close leaves it moving: the page shows Moving, and on the sandbox's
-page its phase, and the result comes as the page's notice, also when the dialog went because a list's filter took its
-row away. A failure keeps the dialog open with Kantel's reason and the hosts to try again; the sandbox is where it was.
+page its phase, and the result comes as a notice, also when the dialog went because a list's filter took its row away. A failure keeps the dialog open with Kantel's reason and the hosts to try again; the sandbox is where it was.
 
 **Don't use it for** a host's pool (the Hosts page's Move to pool) or where a new sandbox goes (New sandbox's pickers).
 

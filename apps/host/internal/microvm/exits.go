@@ -7,14 +7,15 @@ import (
 )
 
 // watch marks a sandbox stopped (with an error) when its VM exits without being asked to, and watches its guest
-// agent's health while it runs (watchHealth).
-func (m *Manager) watch(s *sandbox, machine *fc.Machine) {
+// agent's health while it runs (watchHealth). An error is its record's, which couldn't be written: it is watched all the
+// same, until it exits or is let go.
+func (m *Manager) watch(s *sandbox, machine *fc.Machine) error {
 	// Healthy, as of now: a machine's first health has a time too, so Kantel orders it against what it took of the
 	// machine before (an unresponsive report from before a restart of the host, say).
 	s.setUnresponsive("")
 	// Written before the boot answers with it (FeatureExitStamps): Kantel fences this machine's exit by it, so a restart
 	// of the host must never leave the stamp behind it, even if the host's clock has gone back.
-	_ = m.writeMeta(s)
+	err := m.writeMeta(s)
 	m.watchHealth(s, machine)
 	go func() {
 		<-machine.Done()
@@ -59,6 +60,7 @@ func (m *Manager) watch(s *sandbox, machine *fc.Machine) {
 		m.log.Warn("sandbox VM exited", "sandbox", s.meta.ID)
 		m.emit(s)
 	}()
+	return err
 }
 
 // OOMExit is what a microVM's exit is reported with when the kernel's out-of-memory killer ended its VM.

@@ -19,7 +19,8 @@ host ──WebSocket──► Worker ──► KantelHostLink ◄── Worker �
   refusal, a redirect, or the page itself where the stack holds the link. Only a WebSocket over a link the stack holds is
   asked for again, once a session, as none can be handed back over RPC.
 - The way says only what the stack decided, under 1 KB beside the request's own headers (Cloudflare takes 128 KB in all).
-  The object reads the path, cookies and the rest off the request.
+  The object reads the path, cookies and the rest off the request. One whose way it can't read (from a Worker of another
+  version, during a deploy) it answers 503 with `Retry-After`: hosts dial again on it.
 
 **The replicas' seams.** Reused: `HostHub`, `createReliableHub`, `createRelayAccess` and their tests, which run over both
 kinds of link. Not reused: `ClusterStore`'s claims and heartbeats, and signed requests. Replicas are equals that meet

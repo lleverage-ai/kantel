@@ -6,14 +6,16 @@ import { TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { plural } from "../primitives/format.ts";
 import type { Environment } from "./compute-model.ts";
-import { ConfirmDelete, useDialogChange } from "./dialog-change.tsx";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 
 /** A form in a dialog, which closes once its change is made and otherwise stays with why it couldn't be. */
 export function FormDialog({
 	title,
 	submitLabel,
 	disabled,
-	otherwise,
+	what,
+	of,
 	lead,
 	children,
 	onClose,
@@ -22,8 +24,10 @@ export function FormDialog({
 	title: string;
 	submitLabel: string;
 	disabled?: boolean;
-	/** What is said when the change fails without a reason. */
-	otherwise: string;
+	/** The change, naming what it's about, after "Kantel couldn't": "save GITHUB_TOKEN". */
+	what: string;
+	/** Which change it is (`useDialogChange`). */
+	of: string | undefined;
 	/** What it does, over the fields. */
 	lead?: ReactNode;
 	/** The fields. */
@@ -32,19 +36,13 @@ export function FormDialog({
 	/** Makes the change, or undefined where a field is wrong. */
 	onSubmit: () => Promise<void> | undefined;
 }) {
-	const { busy, failure, setFailure, close, make } = useDialogChange(onClose, otherwise);
-	const submit = () => {
-		const change = busy ? undefined : onSubmit();
-		if (change === undefined) return;
-		setFailure(undefined);
-		make(change);
-	};
+	const { busy, failure, close, make } = useDialogChange({ onClose, what, of });
 	return (
 		<Dialog
 			open
 			title={title}
 			onClose={close}
-			onSubmit={submit}
+			onSubmit={() => make(onSubmit)}
 			actions={
 				<>
 					<Button onClick={close}>Cancel</Button>
@@ -86,7 +84,8 @@ export function DetailsDialog({
 			title={title}
 			submitLabel={submitLabel}
 			disabled={name === "" || nameError !== undefined}
-			otherwise="Kantel couldn't save the environment. Try again."
+			what={`save the environment ${environment?.name ?? name}`}
+			of={environment?.id}
 			onClose={onClose}
 			onSubmit={() =>
 				name === "" || nameError !== undefined ? undefined : onSave({ name, description: description.trim() })
@@ -123,7 +122,7 @@ export function DeleteEnvironmentDialog({
 	onDelete: () => Promise<void>;
 }) {
 	return (
-		<ConfirmDelete open title="Delete this environment?" onClose={onClose} onDelete={onDelete}>
+		<ConfirmDelete of={env.id} name={env.name} title="Delete this environment?" onClose={onClose} onConfirm={onDelete}>
 			<p>
 				<strong>{env.name}</strong> and its values go for good.{" "}
 				{env.sandboxCount === 0

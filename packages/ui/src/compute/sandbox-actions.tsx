@@ -3,7 +3,7 @@
 // base) and Delete, and the dialogs they open. The ways in (Browser, Desktop,
 // SSH), its logs, egress and snapshots are on its page, not here.
 
-import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
@@ -13,12 +13,17 @@ import { MoveHostIcon, ReplayIcon, ServerIcon, SnapshotIcon, TrashIcon } from ".
 import type { MenuEntry } from "../primitives/menu.tsx";
 import {
 	canMove,
+	HOST_UNREACHABLE_LABEL,
+	SANDBOX_STATE_LABELS,
 	type Sandbox,
 	type SandboxesSource,
 	type SavedSnapshot,
 	type SaveSnapshotOptions,
 	sandboxActions,
+	UNRESPONSIVE_LABEL,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 import { autoStopChanges, forks, idleStopChanges } from "./one-change.ts";
 import { messageOf } from "./parts.tsx";
 import { noteRunAsked } from "./run-requests.ts";
@@ -116,9 +121,30 @@ export const canUpgrade = (sandbox: Pick<Sandbox, "kind" | "state" | "hostUnreac
 	sandbox.hostUnreachable !== true &&
 	(sandbox.state === "running" || sandbox.state === "stopped");
 
-/** Whether a snapshot of a sandbox can be saved now: it has one to save, and its host (which holds it) is connected. */
-export const canSaveSnapshot = (sandbox: Pick<Sandbox, "snapshot" | "hostUnreachable">): boolean =>
-	sandbox.snapshot !== undefined && sandbox.hostUnreachable !== true;
+const NO_SNAPSHOT = "No snapshot yet";
+
+/** Why a sandbox can't be forked now, in the menu's few words; undefined where it can. */
+export function whyNoFork(
+	sandbox: Pick<Sandbox, "state" | "unresponsive" | "snapshot" | "hostUnreachable">,
+): string | undefined {
+	if (sandbox.hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	const unresponsive = sandbox.state === "running" && sandbox.unresponsive !== undefined;
+	if (unresponsive) return UNRESPONSIVE_LABEL;
+	if (!sandboxActions(sandbox.state).fork) return SANDBOX_STATE_LABELS[sandbox.state];
+	return sandbox.snapshot === undefined ? NO_SNAPSHOT : undefined;
+}
+
+/**
+ * Why a snapshot of a sandbox can't be saved now, undefined where it can: a running one's disk is saved as it is then,
+ * any other's latest snapshot, and either is on its host.
+ */
+export function whyNoSave(sandbox: Pick<Sandbox, "state" | "snapshot" | "hostUnreachable">): string | undefined {
+	if (sandbox.hostUnreachable === true) return HOST_UNREACHABLE_LABEL;
+	return sandbox.state === "running" || sandbox.snapshot !== undefined ? undefined : NO_SNAPSHOT;
+}
+
+/** An item's `disabled`, with why at the row's end. */
+const unless = (why: string | undefined) => (why === undefined ? {} : { disabled: true, detail: why });
 
 /**
  * The menu's items for `sandbox`, and the dialogs they open (render `dialogs` once beside the menu). Each item is
@@ -139,11 +165,6 @@ export function useSandboxMenu(
 		onNotice(undefined);
 		start();
 	};
-	const can = sandboxActions(
-		sandbox?.state ?? "stopped",
-		sandbox?.unresponsive !== undefined,
-		sandbox?.hostUnreachable === true,
-	);
 	const running = sandbox?.state === "running" || sandbox?.state === "starting";
 	const { restartOnLatest, move, moveTargets } = source;
 	const movable = move !== undefined && moveTargets !== undefined;
@@ -158,7 +179,7 @@ export function useSandboxMenu(
 						id: "fork",
 						label: forking ? "Forking" : "Fork",
 						icon: <ForkIcon size="sm" />,
-						disabled: !can.fork || sandbox.snapshot === undefined || forking,
+						...(forking ? { disabled: true } : unless(whyNoFork(sandbox))),
 						onSelect: () => {
 							onNotice({ level: "info", text: `Forking ${sandbox.name}…`, busy: true });
 							forks
@@ -188,7 +209,7 @@ export function useSandboxMenu(
 									id: "save",
 									label: "Save snapshot",
 									icon: <SnapshotIcon />,
-									disabled: !canSaveSnapshot(sandbox),
+									...unless(whyNoSave(sandbox)),
 									onSelect: () => setOpen("save"),
 								},
 							]),
@@ -332,7 +353,6 @@ export function useSandboxMenu(
 							text: `Moved ${box.name}${moved.hostName === undefined ? "" : ` to ${moved.hostName}`}.`,
 						});
 					}}
-					onFailed={(_box, reason) => onNotice({ level: "error", text: reason })}
 				/>
 			)}
 			{restartOnLatest === undefined ? null : (
@@ -361,27 +381,6 @@ export function useSandboxMenu(
 	return { entries: offered, dialogs, ...(restartable ? { restartOnLatest: () => setOpen("restart") } : {}) };
 }
 
-/** A dialog whose one action may fail: it stays open with the reason. */
-function useAttempt(onDone: () => void) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const run = (call: () => Promise<void>, fallback: string) => {
-		setBusy(true);
-		call().then(
-			() => {
-				setBusy(false);
-				setFailure(undefined);
-				onDone();
-			},
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, fallback));
-			},
-		);
-	};
-	return { busy, failure, setFailure, run };
-}
-
 /** Delete permanently, for one sandbox from its menu or several ticked in the list. */
 export function DeleteDialog({
 	sandboxes,
@@ -396,48 +395,15 @@ export function DeleteDialog({
 	onDelete: (boxes: readonly Sandbox[]) => Promise<void>;
 }) {
 	const sandbox = sandboxes?.length === 1 ? sandboxes[0] : undefined;
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	// Which attempt the dialog is showing: one that settles after the dialog closed (or was opened again) leaves it be.
-	const attempt = useRef(0);
-	const close = () => {
-		attempt.current += 1;
-		setBusy(false);
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={sandboxes !== undefined && sandboxes.length > 0}
 			title="Delete permanently?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							if (sandboxes === undefined) return;
-							const mine = ++attempt.current;
-							setBusy(true);
-							setFailure(undefined);
-							onDelete(sandboxes).then(
-								() => {
-									if (attempt.current === mine) close();
-								},
-								(caught: unknown) => {
-									if (attempt.current !== mine) return;
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete it. Try again."));
-								},
-							);
-						}}
-					>
-						{progress ?? "Delete"}
-					</Button>
-				</>
-			}
+			action={progress ?? "Delete"}
+			what={`delete ${sandbox?.name ?? "them"}`}
+			of={`delete ${sandboxes?.map(({ id }) => id)}`}
+			onClose={onClose}
+			onConfirm={() => sandboxes && onDelete(sandboxes)}
 		>
 			{sandbox !== undefined || sandboxes === undefined ? (
 				<p>
@@ -449,8 +415,7 @@ export function DeleteDialog({
 					from them stay.
 				</p>
 			)}
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }
 
@@ -466,21 +431,22 @@ export function SaveSnapshotDialog({
 }) {
 	const [name, setName] = useState("");
 	const [memory, setMemory] = useState(false);
-	const close = () => {
-		setName("");
-		setMemory(false);
-		setFailure(undefined);
-		onClose();
-	};
-	const { busy, failure, setFailure, run } = useAttempt(close);
+	const { busy, failure, close, make } = useDialogChange({
+		open: sandbox !== undefined,
+		onClose: () => {
+			setName("");
+			setMemory(false);
+			onClose();
+		},
+		what: `save ${sandbox?.name} as ${name.trim()}`,
+		of: `save ${sandbox?.id} ${name.trim()}`,
+	});
 	// Only a running microVM has memory to keep: a stopped one is saved as its latest snapshot is.
-	const live = sandbox?.kind === "microvm" && sandbox.state === "running";
+	const running = sandbox?.state === "running";
+	const live = running && sandbox.kind === "microvm";
 	const submit = () => {
 		if (sandbox === undefined || name.trim() === "") return;
-		run(
-			() => onSave(sandbox, name.trim(), live && memory ? { memory: true } : undefined),
-			"Kantel couldn't save it. Try again.",
-		);
+		make(() => onSave(sandbox, name.trim(), live && memory ? { memory: true } : undefined));
 	};
 	return (
 		<Dialog
@@ -501,6 +467,11 @@ export function SaveSnapshotDialog({
 				<p>
 					Keeps <strong>{sandbox?.name}</strong>'s disk as it is now under a name until you delete it. New sandboxes of
 					any size can start from it.
+				</p>
+			) : running ? (
+				<p>
+					Keeps <strong>{sandbox.name}</strong>'s files as they are now under a name until you delete it. New sandboxes
+					can start from it.
 				</p>
 			) : (
 				<p>
@@ -543,11 +514,16 @@ export function UpgradeDialog({
 	onClose: () => void;
 	onUpgrade: (box: Sandbox) => Promise<void>;
 }) {
-	const { busy, failure, setFailure, run } = useAttempt(onClose);
+	const change = useDialogChange({
+		open: sandbox !== undefined,
+		onClose,
+		what: `upgrade ${sandbox?.name}`,
+		of: `upgrade ${sandbox?.id}`,
+		otherwise: "Its isolate is as it was.",
+	});
+	const { busy, failure } = change;
 	const close = () => {
-		if (busy) return;
-		setFailure(undefined);
-		onClose();
+		if (!busy) change.close();
 	};
 	return (
 		<Dialog
@@ -559,14 +535,7 @@ export function UpgradeDialog({
 					<Button onClick={close} disabled={busy}>
 						Cancel
 					</Button>
-					<Button
-						variant="primary"
-						busy={busy}
-						onClick={() => {
-							if (sandbox === undefined) return;
-							run(() => onUpgrade(sandbox), `Kantel couldn't upgrade ${sandbox.name}. Its isolate is as it was.`);
-						}}
-					>
+					<Button variant="primary" busy={busy} onClick={() => change.make(() => sandbox && onUpgrade(sandbox))}>
 						{busy ? "Upgrading" : "Upgrade"}
 					</Button>
 				</>
@@ -596,40 +565,24 @@ function RestartOnLatestDialog({
 	onClose: () => void;
 	onRestart: (box: Sandbox) => Promise<void>;
 }) {
-	const { busy, failure, setFailure, run } = useAttempt(onClose);
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
 	const latest = sandbox?.base?.latest?.version;
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={sandbox !== undefined}
 			title="Restart on the latest base?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="primary"
-						busy={busy}
-						onClick={() => {
-							if (sandbox === undefined) return;
-							run(() => onRestart(sandbox), `Kantel couldn't restart ${sandbox.name}. Try again.`);
-						}}
-					>
-						Restart
-					</Button>
-				</>
-			}
+			action="Restart"
+			variant="primary"
+			what={`restart ${sandbox?.name}`}
+			of={`restart ${sandbox?.id}`}
+			onClose={onClose}
+			onConfirm={() => sandbox && onRestart(sandbox)}
 		>
 			<p>
 				Kantel saves its disk, stops it and starts it again on{" "}
 				{latest === undefined ? "the latest base" : <strong className="font-mono">{latest}</strong>}. Running processes
 				and memory are lost; files on its disk stay. Nothing is patched while it runs.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }
 
@@ -663,29 +616,26 @@ function IdleStopDialog({
 	onSet: (box: Sandbox, minutes: number | undefined) => Promise<void>;
 }) {
 	const [choice, setChoice] = useState<string>();
-	const { busy, failure, setFailure, run } = useAttempt(onClose);
+	const { busy, failure, close, make } = useDialogChange({
+		open: sandbox !== undefined,
+		onClose: () => {
+			setChoice(undefined);
+			onClose();
+		},
+		what: `change the idle stop of ${sandbox?.name}`,
+		of: `idle stop ${sandbox?.id}`,
+	});
 	const changing = useSyncExternalStore(idleStopChanges.subscribe, idleStopChanges.changing);
 	const elsewhere = !busy && sandbox !== undefined && changing.has(sandbox.id);
 	// What it has now, until another is picked.
 	const has = String(sandbox?.idleStopMinutes ?? "never");
 	const shown = choice ?? has;
-	const close = () => {
-		setFailure(undefined);
-		setChoice(undefined);
-		onClose();
-	};
 	return (
 		<Dialog
 			open={sandbox !== undefined}
 			title="Idle stop"
 			onClose={close}
-			onSubmit={() => {
-				if (sandbox === undefined) return;
-				run(async () => {
-					await onSet(sandbox, shown === "never" ? undefined : Number(shown));
-					setChoice(undefined);
-				}, "Kantel couldn't change it. Try again.");
-			}}
+			onSubmit={() => make(() => sandbox && onSet(sandbox, shown === "never" ? undefined : Number(shown)))}
 			actions={
 				<>
 					<Button onClick={close}>Cancel</Button>
@@ -730,12 +680,15 @@ function AutoStopDialog({
 	onSet: (box: Sandbox, minutes: number | undefined) => Promise<void>;
 }) {
 	const [choice, setChoice] = useState("");
-	const close = () => {
-		setFailure(undefined);
-		setChoice("");
-		onClose();
-	};
-	const { busy, failure, setFailure, run } = useAttempt(close);
+	const { busy, failure, close, make } = useDialogChange({
+		open: sandbox !== undefined,
+		onClose: () => {
+			setChoice("");
+			onClose();
+		},
+		what: `change the auto-stop of ${sandbox?.name}`,
+		of: `auto-stop ${sandbox?.id}`,
+	});
 	// A change from another view, or from before this dialog last closed, still on its way.
 	const changing = useSyncExternalStore(autoStopChanges.subscribe, autoStopChanges.changing);
 	const elsewhere = !busy && sandbox !== undefined && changing.has(sandbox.id);
@@ -745,12 +698,8 @@ function AutoStopDialog({
 			title="Auto-stop"
 			onClose={close}
 			onSubmit={() => {
-				if (sandbox === undefined) return;
-				if (choice === "") return close();
-				run(
-					() => onSet(sandbox, choice === "never" ? undefined : Number(choice)),
-					"Kantel couldn't change it. Try again.",
-				);
+				if (choice === "") close();
+				else make(() => sandbox && onSet(sandbox, choice === "never" ? undefined : Number(choice)));
 			}}
 			actions={
 				<>

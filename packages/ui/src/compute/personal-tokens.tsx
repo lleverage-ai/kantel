@@ -28,6 +28,8 @@ import {
 	SCOPE_PRESETS,
 	untilText,
 } from "./compute-model.ts";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 import { MetaPair, messageOf, SectionHeading, table, tableFrame } from "./parts.tsx";
 
 export interface PersonalTokensSectionProps {
@@ -156,7 +158,6 @@ export function PersonalTokensSection({
 					onClose={() => setNewOpen(false)}
 					onCreate={async (input) => {
 						const made = await source.create(input);
-						setNewOpen(false);
 						setCreated(made);
 						keep(made.token);
 					}}
@@ -370,8 +371,11 @@ function NewTokenDialog({
 	const [access, setAccess] = useState("full");
 	const [where, setWhere] = useState("all");
 	const [expiry, setExpiry] = useState("90");
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
+	const { busy, failure, make } = useDialogChange({
+		onClose,
+		what: `make the token ${name.trim()}`,
+		of: undefined,
+	});
 	const preset = SCOPE_PRESETS.find((entry) => entry.id === access);
 	const valid = name.trim() !== "";
 	// Not closed while its token is being made: its answer, and its one-time secret, would land after a newer dialog.
@@ -380,20 +384,14 @@ function NewTokenDialog({
 	};
 
 	const submit = () => {
-		if (!valid || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onCreate({
-			name: name.trim(),
-			...(preset === undefined ? {} : { scopes: preset.scopes }),
-			...(where === "all" ? {} : { accounts: [where] }),
-			expiresInDays: Number(expiry),
-		}).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				setFailure(messageOf(caught, "Kantel couldn't make the token. Try again."));
-			},
+		if (!valid) return;
+		make(() =>
+			onCreate({
+				name: name.trim(),
+				...(preset === undefined ? {} : { scopes: preset.scopes }),
+				...(where === "all" ? {} : { accounts: [where] }),
+				expiresInDays: Number(expiry),
+			}),
 		);
 	};
 
@@ -463,53 +461,20 @@ function RevokeDialog({
 	onClose: () => void;
 	onRevoke: (token: PersonalToken) => Promise<void>;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	// Not closed while the revoke is on its way: its answer would otherwise close another token's confirmation.
-	const close = () => {
-		if (busy) return;
-		setFailure(undefined);
-		onClose();
-	};
 	return (
-		<Dialog
+		<ConfirmDialog
 			open={token !== undefined}
 			title="Revoke this token?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close} disabled={busy}>
-						Cancel
-					</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							if (token === undefined) return;
-							setBusy(true);
-							onRevoke(token).then(
-								() => {
-									setBusy(false);
-									setFailure(undefined);
-									onClose();
-								},
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't revoke it. Try again."));
-								},
-							);
-						}}
-					>
-						Revoke
-					</Button>
-				</>
-			}
+			action="Revoke"
+			what={`revoke ${token?.name}`}
+			of={token?.id}
+			onClose={onClose}
+			onConfirm={() => token && onRevoke(token)}
 		>
 			<p>
 				Anything signed in with <strong>{token?.name}</strong>, such as a terminal's kantel, stops working at once. This
 				can't be undone.
 			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
+		</ConfirmDialog>
 	);
 }

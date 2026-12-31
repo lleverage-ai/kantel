@@ -15,10 +15,10 @@ import type { Attach } from "@kantel/hosts/held-link";
 import { createLinkHolder, type LinkHolder } from "@kantel/hosts/link-holder";
 import { passPort } from "@kantel/hosts/ports";
 import { createRelayAccess } from "@kantel/hosts/relay-access";
-import type { HostWay, StillOpen } from "./compute.ts";
+import type { HostWay, StillOpen } from "./host-ways.ts";
 import { createPortServing } from "./port-serving.ts";
 import { createRelays, type Relays, socketTargetOf } from "./relays.ts";
-import { namedObject, STACK_NAME, wayOf } from "./route.ts";
+import { namedObject, STACK_NAME, tryAgain, wayOf } from "./route.ts";
 import { hostConnection, rawTunnel, relaySocket } from "./sockets.ts";
 import type { Env, KantelStackBase } from "./stack-object.ts";
 
@@ -79,6 +79,7 @@ export class KantelHostLink extends DurableObject<Env> {
 
 	override async fetch(incoming: Request): Promise<Response> {
 		const { way, request } = wayOf<HostWay>(incoming);
+		if (way === undefined) return tryAgain("1");
 		const { holder, relays, page } = this.#serve(way.hostId);
 		switch (way.to) {
 			case "connect":
@@ -91,6 +92,9 @@ export class KantelHostLink extends DurableObject<Env> {
 				);
 			case "page":
 				return page(way, request);
+			default:
+				// A way of another version's.
+				return tryAgain("1");
 		}
 	}
 }

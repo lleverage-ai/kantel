@@ -27,6 +27,7 @@ export type ChunkModules = {
 	readonly images: typeof import("./images-page.tsx");
 	readonly device: typeof import("./device-page.tsx");
 	readonly "first-run": typeof import("./first-run.tsx");
+	readonly "account-dialogs": typeof import("./console-account-dialogs.tsx");
 };
 
 export type ComputeChunkKey = keyof ChunkModules;
@@ -55,6 +56,7 @@ const DEFAULT_LOADERS: ChunkLoaders = {
 	images: () => import("./images-page.tsx"),
 	device: () => import("./device-page.tsx"),
 	"first-run": () => import("./first-run.tsx"),
+	"account-dialogs": () => import("./console-account-dialogs.tsx"),
 };
 
 /** Maps a resolved page and route to the chunk that renders it. */
