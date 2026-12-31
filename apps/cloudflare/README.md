@@ -182,8 +182,8 @@ placeholders the sandbox sees, as a self-hosted install's hosts do. The key is 3
 secret set once by an operator (the deploy never writes it):
 
 ```sh
-# Generate the key and keep a copy in the password manager first: the Worker never shows it again, and losing or
-# changing it loses every value sealed with it.
+# Generate the key and keep a copy in the password manager first: the Worker never shows it again, and losing it
+# loses every value sealed with it.
 openssl rand -base64 32
 
 # From apps/cloudflare, with wrangler signed in to the account (or CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
@@ -196,6 +196,16 @@ variables or secret files"), `GET /v1/whoami` says `protectedValues: false` so t
 anything is written, plain variables still work, and the stack object logs at start that the key is missing. A key
 that isn't 32 bytes of base64 stops the object starting, naming the setting and never its value. The deploy's secrets
 file is additive, so a deploy keeps the key.
+
+To change the key, with a version deployed that has `KANTEL_SECRETS_OTHER_KEYS` and that you wouldn't roll back past:
+
+1. Set the Worker secret `KANTEL_SECRETS_OTHER_KEYS` to the key in use now, from the password manager.
+2. Set `KANTEL_SECRETS_KEY` to the new key. In the other order, values can't be read in between.
+3. The stack object's alarm seals again what the old key sealed. Wait for its log to say `0 stored secrets are left on
+   another key`, then run `wrangler secret delete KANTEL_SECRETS_OTHER_KEYS`.
+
+To roll back to a version without the setting, finish these steps first, or change the keys back the same way. The
+version then reads everything with its one key.
 
 Webhooks' signing secrets, and the header values of telemetry exports and proxies' upstreams, are sealed with the same
 key once the var `KANTEL_SEAL_STORED_SECRETS` is `on` (`wrangler.jsonc`), those stored already included. Every version

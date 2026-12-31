@@ -277,6 +277,8 @@ describe("the compute plane on the gateway", () => {
 			"KANTEL_HOST_LOST_AFTER_MINUTES",
 			"KANTEL_OUTBOUND_ALLOW",
 			"KANTEL_SEAL_STORED_SECRETS",
+			"KANTEL_SECRETS_KEY",
+			"KANTEL_SECRETS_OTHER_KEYS",
 			"KANTEL_TEMPLATES",
 			"KANTEL_MOUNTS",
 			"KANTEL_ACCOUNT_HOSTS",
@@ -299,6 +301,17 @@ describe("the compute plane on the gateway", () => {
 		expect(computeConfig({ KANTEL_REQUIRE_CONFINED_VMS: "off" })).toEqual({});
 		expect(computeConfig({ KANTEL_REQUIRE_CONFINED_VMS: "on" })).toEqual({ requireConfinedVms: true });
 		expect(() => computeConfig({ KANTEL_REQUIRE_CONFINED_VMS: "true" })).toThrow(/KANTEL_REQUIRE_CONFINED_VMS/);
+	});
+
+	it("opens with the keys in KANTEL_SECRETS_OTHER_KEYS, none by default, and stops on one that isn't a key", () => {
+		const [one, two, three] = [1, 2, 3].map((fill) => Buffer.alloc(32, fill).toString("base64"));
+		expect(computeConfig({ KANTEL_SECRETS_KEY: one, KANTEL_SECRETS_OTHER_KEYS: "" })).toEqual({});
+		expect(computeConfig({ KANTEL_SECRETS_KEY: one, KANTEL_SECRETS_OTHER_KEYS: `${two},${three}` })).toEqual({
+			otherSecretsKeys: [two, three],
+		});
+		const wrong = { KANTEL_SECRETS_KEY: one, KANTEL_SECRETS_OTHER_KEYS: "hunter2" };
+		expect(() => computeConfig(wrong)).toThrow(/KANTEL_SECRETS_OTHER_KEYS must be 32 bytes/);
+		expect(() => computeConfig({ KANTEL_SECRETS_OTHER_KEYS: two })).toThrow(/needs KANTEL_SECRETS_KEY/);
 	});
 
 	it("seals stored secrets only for KANTEL_SEAL_STORED_SECRETS=on, off by default, and stops on anything else", () => {

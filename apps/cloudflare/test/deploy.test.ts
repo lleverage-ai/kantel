@@ -267,6 +267,11 @@ describe("deploy config", () => {
 		const key = { KANTEL_SECRETS_KEY: Buffer.alloc(32, 7).toString("base64") };
 		expect(gatewayConfig({ ...access, ...key, KANTEL_SEAL_STORED_SECRETS: "on" }).sealStoredSecrets).toBe("on");
 		expect(() => gatewayConfig({ ...access, KANTEL_SEAL_STORED_SECRETS: "on" })).toThrow("KANTEL_SECRETS_KEY");
+		const other = { KANTEL_SECRETS_OTHER_KEYS: Buffer.alloc(32, 9).toString("base64") };
+		expect(gatewayConfig({ ...access, ...key }).otherSecretsKeys).toBeUndefined();
+		expect(gatewayConfig({ ...access, ...key, ...other }).otherSecretsKeys).toEqual([other.KANTEL_SECRETS_OTHER_KEYS]);
+		expect(() => gatewayConfig({ ...access, ...other })).toThrow("needs KANTEL_SECRETS_KEY");
+		expect(() => gatewayConfig({ ...access, ...key, KANTEL_SECRETS_OTHER_KEYS: "hunter2" })).toThrow("32 bytes");
 		expect(() => gatewayConfig({ ...access, ...key, KANTEL_SEAL_STORED_SECRETS: "yes" })).toThrow("KANTEL_SEAL_STORED");
 	});
 

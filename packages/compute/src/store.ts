@@ -89,6 +89,26 @@ export interface Collection<T extends { readonly id: string }> {
 	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
 }
 
+/**
+ * Writes what `make` makes of the record with this ID as it is when it is written, or of none when there is none: so what
+ * it keeps of the record is never from an earlier read, which another writer may have changed since. `make` may throw to
+ * write nothing, and may run more than once. A record that comes and goes meanwhile, again and again, is a `conflict`.
+ */
+export async function replaceRecord<T extends { readonly id: string }>(
+	collection: Pick<Collection<T>, "insert" | "update">,
+	id: string,
+	what: string,
+	make: (existing: T | undefined) => T,
+): Promise<T> {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const changed = await collection.update(id, make);
+		if (changed !== undefined) return changed;
+		const made = make(undefined);
+		if (await collection.insert(made)) return made;
+	}
+	throw new KantelError("conflict", `${what} keep changing; read them again and redo the change`);
+}
+
 export type Labels = { readonly [key: string]: string };
 
 /** Whether `record` has each of `labels` among its own. */
@@ -1356,7 +1376,8 @@ export interface StoredFileUrl {
 /**
  * A deployment-wide setting, by name: `publicUrl`, where hosts reach the control plane, ahead of the deployment's own,
  * as a super-admin changed it in the console; `bundleStore`, the mark the first gateway to keep a bundle left in its
- * bundle store, which any gateway's must hold for it to keep, serve or remove bundles' bytes (`BundleBlobStore.mark`).
+ * bundle store, which any gateway's must hold for it to keep, serve or remove bundles' bytes (`BundleBlobStore.mark`);
+ * `sealKeys`, the IDs of the secrets keys that may have sealed a stored value (`resealing.ts`).
  */
 export interface StoredSetting {
 	/**
@@ -1366,7 +1387,7 @@ export interface StoredSetting {
 	 * write (`update`); once `next.from` has passed it is the key that signs and the one before it is retired, whether or
 	 * not a later write has moved them into `value` and `retired` yet (`disk-holders.ts`).
 	 */
-	readonly id: "publicUrl" | "bundleStore" | "grantKey";
+	readonly id: "publicUrl" | "bundleStore" | "grantKey" | "sealKeys";
 	readonly value: string;
 	/** A value kept sealed beside `value`: the grant key's private key. */
 	readonly sealed?: SealedValue;

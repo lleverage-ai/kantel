@@ -59,6 +59,15 @@ start until none is left, then all of them again every hour, those that failed i
 (§2) that writes only over the value it read, so it never undoes a rotation and any number of gateways may run it.
 Without a secrets key they stay in the clear.
 
+**The secrets key** (`secrets.ts`, `resealing.ts`). A sealed value names the key that sealed it by an ID (`kid`), and one
+from before keys were named has none and is tried with each. A gateway seals with one key and opens with any it is given
+(`KANTEL_SECRETS_OTHER_KEYS`), so while the key is changed every gateway must open with the new one before any seals with
+it. The same duty seals again what another key sealed, in every collection that holds sealed values (`SEALED_IN`), at
+most a page of a collection a second (100 records, 10 of environments). The `sealKeys` setting holds the IDs of the keys
+that may have sealed a stored value: a gateway adds its own before it looks, and a look that found nothing on another key
+takes the rest out. So a gateway with one key looks only until it is the only one there, and one that lacks a key there
+says so as it starts. A version from before `kid` ignores it, and reads what its one key sealed.
+
 Nothing in the store may be logged.
 
 ## 2. Reads and writes

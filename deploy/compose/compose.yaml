@@ -123,6 +123,9 @@ services:
       # database: 32 random bytes in base64. Left empty, protected values
       # and secret files are refused; plain variables still work.
       KANTEL_SECRETS_KEY: ${KANTEL_SECRETS_KEY:-}
+      # While that key is changed: the other keys, separated by commas. They only
+      # open what they sealed, which is sealed again with KANTEL_SECRETS_KEY.
+      KANTEL_SECRETS_OTHER_KEYS: ${KANTEL_SECRETS_OTHER_KEYS:-}
       # `on` seals webhooks' signing secrets and the header values of telemetry
       # exports and upstream proxies with that key too. Off by default; with
       # several gateways on one database, turn it on only once every gateway

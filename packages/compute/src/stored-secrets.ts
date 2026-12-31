@@ -18,11 +18,22 @@
  * An answer kept for a call's retries (`StoredIdempotency`) may hold a webhook's secret too. With a secrets key such an
  * answer is written sealed whatever the mode, in a form every version reads, so `on` seals only those kept in the clear
  * before there was a key (or by a version from before they were sealed), and `undo` leaves them.
+ *
+ * `pass()` also seals again what an earlier secrets key sealed, whatever the mode and wherever it is kept
+ * (`resealing.ts`).
  */
 
 import { KantelError } from "@kantel/contracts";
 import { ANY_TIME, NEVER } from "./due.ts";
-import { type SealedValue, type Sealer, sameSealedValue, sealedAt } from "./secrets.ts";
+import { answerAad, createResealing, SEALED_COLLECTIONS } from "./resealing.ts";
+import {
+	type SealedCollection,
+	type SealedPlace,
+	type SealedValue,
+	type Sealer,
+	sameSealedValue,
+	sealedAt,
+} from "./secrets.ts";
 import type {
 	Collection,
 	ComputeStore,
@@ -37,6 +48,8 @@ export type SealMode = "on" | "off" | "undo";
 
 /** How many records a pass reads at most, on a store that pages (SQL). */
 export const SEAL_PAGE = 100;
+/** The same for environments, each of which may hold a megabyte of secret files. */
+const SEAL_ENVIRONMENTS_PAGE = 10;
 /** How long after every record has been looked at they are looked at again, for what an older gateway wrote since. */
 const SEAL_AGAIN_MS = 60 * 60_000;
 /** How long a pass whose page couldn't be read waits before it reads it again. */
@@ -49,8 +62,6 @@ export function parseSealMode(raw: string | undefined): SealMode {
 	if (value === "on" || value === "undo") return value;
 	throw new Error(`${SEAL_STORED_SETTING} is \`on\`, \`off\` or \`undo\``);
 }
-
-const answerAad = (id: string) => sealedAt("idempotency", id, "body");
 
 /** What a call's kept answer (`text`, its JSON) holds sealed; `openAnswer` reads its `body`. */
 export async function sealedAnswer(
@@ -92,14 +103,19 @@ export interface StoredSecrets {
 	readonly webhook: StoredSecret<StoredWebhook, string>;
 	readonly telemetry: StoredSecret<StoredTelemetry, HeaderValues>;
 	readonly upstream: StoredSecret<StoredProxy, HeaderValues>;
+	/** Reads which keys the stored values may need, and so whether a page is due: once as the gateway starts. */
+	start(): Promise<void>;
 	/** Converts the next page of stored records, when one is due: a step of the background migration (a `Duty`). */
 	pass(): Promise<void>;
-	/** When the next page is due: a past time while pages are left, `NEVER` with `off`. A restart begins at the first. */
+	/**
+	 * When the next page is due: a past time while pages are left, `NEVER` with `off` and no other key's values to look
+	 * for. A restart begins at the first.
+	 */
 	dueAt(): number;
 }
 
 export interface StoredSecretsOptions {
-	readonly store: Pick<ComputeStore, "webhooks" | "telemetry" | "proxies" | "idempotency">;
+	readonly store: Pick<ComputeStore, SealedCollection> & { readonly persistent?: boolean };
 	/** Absent, the deployment has no secrets key: values are kept in the clear, and `on` and `undo` are refused. */
 	readonly sealer?: Sealer;
 	/** Default `off`. */
@@ -107,12 +123,14 @@ export interface StoredSecretsOptions {
 	readonly now?: () => number;
 	/** Told what the migration did, never a value. Default none. */
 	readonly log?: (message: string) => void;
+	/** Told what needs the operator, never a value. Default none. */
+	readonly warn?: (message: string) => void;
 }
 
 /** Where a record keeps a value, in each form. */
 interface Place<T, V> {
 	readonly collection: Collection<T & { readonly id: string }>;
-	readonly aad: (id: string) => string;
+	readonly aad: (id: string) => SealedPlace;
 	/** The value in the clear, or undefined when there is none. */
 	readonly clear: (record: T) => V | undefined;
 	readonly sealed: (record: T) => SealedValue | undefined;
@@ -250,64 +268,112 @@ export function createStoredSecrets(options: StoredSecretsOptions): StoredSecret
 		},
 	};
 
-	/** Converts one page of a kind's records, newest first; answers where the next begins, when there is one. */
-	async function page<T extends { readonly id: string }>(
-		collection: Collection<T>,
-		secret: Pick<StoredSecret<T, unknown>, "convert">,
-		beforeSeq: number | undefined,
-	): Promise<number | undefined> {
+	/** What the mode converts. */
+	const converted: { readonly [K in SealedCollection]?: { convert(record: never): Promise<Conversion> } } =
+		mode === "off"
+			? {}
+			: { webhooks: webhook, telemetry, proxies: upstream, ...(mode === "on" ? { idempotency: answers } : {}) };
+	const resealing = createResealing({
+		store,
+		sealer,
+		now,
+		log: options.log ?? (() => undefined),
+		warn: options.warn ?? (() => undefined),
+	});
+	/** Whether this look also seals again what another key sealed. Only a store that outlasts the process holds any. */
+	let reseals = false;
+	let started: Promise<void> | undefined;
+	let kind = 0;
+	let before: number | undefined;
+	let counts = { converted: 0, none: 0, left: 0, failed: 0 };
+	let resealed = { resealed: 0, raced: 0, failed: 0 };
+	let dueAt = mode === "off" && store.persistent !== true ? NEVER : ANY_TIME;
+	let passing = false;
+
+	/** Begins a look at every record, unless one is under way. */
+	const start = () => {
+		started ??= (async () => {
+			reseals = store.persistent === true && (await resealing.begin());
+			if (mode === "off" && !reseals) dueAt = NEVER;
+		})().catch((error: unknown) => {
+			started = undefined;
+			throw error;
+		});
+		return started;
+	};
+
+	/** Converts one page of a collection's records, newest first; answers where the next begins, when there is one. */
+	async function page(name: SealedCollection, beforeSeq: number | undefined): Promise<number | undefined> {
+		// Read whole, so what its fields are doesn't matter here.
+		const collection = store[name] as unknown as Collection<{ readonly id: string }>;
 		const { items, nextBeforeSeq } = await collection.listNewest(undefined, {
-			limit: SEAL_PAGE,
+			limit: name === "environments" ? SEAL_ENVIRONMENTS_PAGE : SEAL_PAGE,
 			...(beforeSeq === undefined ? {} : { beforeSeq }),
 		});
 		for (const record of items) {
+			let outcome: Conversion | "failed" | undefined;
 			try {
-				counts[await secret.convert(record)] += 1;
+				outcome = await converted[name]?.convert(record as never);
 			} catch {
-				counts.failed += 1;
+				outcome = "failed";
+			}
+			if (outcome !== undefined) counts[outcome] += 1;
+			// One converted is sealed with this key now, or no longer sealed; one left is looked at again.
+			if (!reseals || outcome === "converted") continue;
+			if (outcome === "left") resealed.raced += 1;
+			else {
+				try {
+					await resealing.reseal(name, record, resealed);
+				} catch {
+					resealed.failed += 1;
+				}
 			}
 		}
 		return nextBeforeSeq;
 	}
-	const kinds = [
-		(beforeSeq?: number) => page(store.webhooks, webhook, beforeSeq),
-		(beforeSeq?: number) => page(store.telemetry, telemetry, beforeSeq),
-		(beforeSeq?: number) => page(store.proxies, upstream, beforeSeq),
-		...(mode === "on" ? [(beforeSeq?: number) => page(store.idempotency, answers, beforeSeq)] : []),
-	];
-	let kind = 0;
-	let before: number | undefined;
-	const counts = { converted: 0, none: 0, left: 0, failed: 0 };
-	let dueAt = mode === "off" ? NEVER : ANY_TIME;
-	let passing = false;
+
+	/** Says what a look at every record came to for the mode, and whether to look again at once. */
+	function modeEnded(): boolean {
+		if (mode === "off") return false;
+		const what = "stored webhook secrets and header values";
+		const { converted, left, failed } = counts;
+		const done = mode === "on" ? "sealed" : "opened";
+		if (converted > 0) options.log?.(`${done} ${converted} ${what}`);
+		if (failed > 0) options.log?.(`${failed} ${what} could not be ${done}`);
+		if (mode === "on" || failed > 0) return false;
+		// Only a look at every record that found none says so. After one that opened some, or met one sealed as it was
+		// being opened, all are looked at again at once.
+		if (converted + left > 0) return true;
+		options.log?.(`none of the ${what} is sealed now: an older version can read them all`);
+		return false;
+	}
 
 	return {
 		webhook,
 		telemetry,
 		upstream,
+		start,
 		async pass() {
 			if (passing || now() < dueAt) return;
 			passing = true;
 			try {
-				before = await kinds[kind]?.(before);
+				await start();
+				const kinds = SEALED_COLLECTIONS.filter((name) => reseals || converted[name] !== undefined);
+				const name = kinds[kind];
+				if (name === undefined) return;
+				before = await page(name, before);
 				if (before !== undefined) return;
 				kind += 1;
 				if (kind < kinds.length) return;
-				const what = "stored webhook secrets and header values";
-				const { converted, left, failed } = counts;
-				const done = mode === "on" ? "sealed" : "opened";
-				if (converted > 0) options.log?.(`${done} ${converted} ${what}`);
-				if (failed > 0) options.log?.(`${failed} ${what} could not be ${done}`);
-				// Only a look at every record that found none says so. After one that opened some, or met one sealed as it was
-				// being opened, all are looked at again at once.
-				const again = mode === "undo" && failed === 0 && converted + left > 0;
-				if (mode === "undo" && failed === 0 && !again) {
-					options.log?.(`none of the ${what} is sealed now: an older version can read them all`);
-				}
-				kind = 0;
-				Object.assign(counts, { converted: 0, none: 0, left: 0, failed: 0 });
 				// Records that couldn't be converted wait with the rest: they never bring the next look forward.
-				dueAt = again ? ANY_TIME : now() + SEAL_AGAIN_MS;
+				const forMode = modeEnded() ? "at once" : mode === "off" ? "never" : "later";
+				const look = resealed;
+				kind = 0;
+				counts = { converted: 0, none: 0, left: 0, failed: 0 };
+				resealed = { resealed: 0, raced: 0, failed: 0 };
+				started = undefined;
+				const again = [forMode, reseals ? await resealing.end(look) : "never"];
+				dueAt = again.includes("at once") ? ANY_TIME : again.includes("later") ? now() + SEAL_AGAIN_MS : NEVER;
 			} catch (error) {
 				dueAt = now() + SEAL_RETRY_MS;
 				throw error;
