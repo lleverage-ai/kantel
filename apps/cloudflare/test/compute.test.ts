@@ -594,6 +594,32 @@ describe("createAlarmCoordinator", () => {
 		expect(fake.current).toBe(clock + 60_000);
 	});
 
+	it("leaves the soonest of the wakes asked for at once armed, in a run and out of one", async () => {
+		const clock = 1_000_000;
+		const [soon, later] = [clock + 5_000, clock + 60_000];
+		for (const asked of [
+			[soon, later],
+			[later, soon],
+		]) {
+			const fake = fakeStorage();
+			const coordinator = createAlarmCoordinator(fake.storage, { now: () => clock, safetyMs: 60_000, log: () => {} });
+			await Promise.all(asked.map((at) => coordinator.wakeAt(at)));
+			expect(fake.current).toBe(soon);
+
+			await fake.storage.deleteAlarm();
+			await coordinator.run(async () => {
+				await Promise.all(asked.map((at) => coordinator.wakeAt(at)));
+				return later;
+			});
+			expect(fake.current).toBe(soon);
+
+			// One asked for as a run begins, which its safety alarm mustn't replace, nor its end forget.
+			await fake.storage.deleteAlarm();
+			await Promise.all([coordinator.wakeAt(soon), coordinator.run(async () => undefined)]);
+			expect(fake.current).toBe(soon);
+		}
+	});
+
 	it("logs and rethrows when setAlarm fails in wakeAt", async () => {
 		const logged: string[] = [];
 		const fake = fakeStorage(true);
