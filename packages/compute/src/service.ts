@@ -629,17 +629,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	// it (a call, the sweep's auto-stop, a host's report), the watchers hear of it (`live.ts`).
 	const live = createLiveFeed({
 		read: (sandboxId) => options.store.sandboxes.get(sandboxId),
+		now,
 		...(options.liveRelay === undefined ? {} : { relay: options.liveRelay }),
 	});
 	const notifySandboxInserted = (record: StoredSandbox) => {
 		wakeForSandbox(record);
-		live.publish({ sandboxId: record.id, accountId: record.accountId, state: record.state, at: now() });
+		live.publish({ sandboxId: record.id, accountId: record.accountId, state: record.state, at: now() }, record);
 		tellRunners(record, undefined);
 	};
 	const watched = (sandboxes: ComputeStore["sandboxes"]) =>
 		watchSandboxes(
 			sandboxes,
-			(change) => live.publish(change),
+			(change, record) => live.publish(change, record),
 			now,
 			(record, before) => tellRunners(record, before),
 			(record) => wakeForSandbox(record),
@@ -1683,13 +1684,16 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		// object restarts, and a runner pool's host has thousands.
 		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LISTED_STATES })) {
 			if (sandbox.state === "deleted") continue;
-			live.publish({
-				sandboxId: sandbox.id,
-				accountId: sandbox.accountId,
-				state: sandbox.state,
-				previousState: sandbox.state,
-				at: now(),
-			});
+			live.publish(
+				{
+					sandboxId: sandbox.id,
+					accountId: sandbox.accountId,
+					state: sandbox.state,
+					previousState: sandbox.state,
+					at: now(),
+				},
+				sandbox,
+			);
 			// A delete that couldn't reach this host while it was away (or was interrupted mid-retry) is finished once the host
 			// reconnects (#967).
 			if (

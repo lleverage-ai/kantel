@@ -4124,8 +4124,9 @@ export const LiveHello = Type.Object(
 	{
 		title: "LiveHello",
 		description:
-			"The stream is open. Read what you show again after each one: changes made while no stream was open (before the " +
-			"first, between a drop and the reconnection) are not sent.",
+			"The stream is open, or, over one that is, changes may have been missed (the gateway lost its own feed for a " +
+			"while, or this stream fell far behind). Read what you show again after each one: changes made while no stream " +
+			"was open are not sent, but for those of the few seconds before it opened, which follow its first.",
 	},
 );
 
@@ -4142,7 +4143,8 @@ export const LiveSandboxChange = Type.Object(
 		title: "LiveSandboxChange",
 		description:
 			"A sandbox moved to `state`, whoever moved it (a call from the console, the CLI, the API or an SDK, its auto-stop, " +
-			"its host). No `previousState`: it was just made. Read the sandbox for the rest.",
+			"its host). Changes that come close together may be sent as one, to the latest state from the one before them all. " +
+			"No `previousState`: it was just made. Read the sandbox for the rest.",
 	},
 );
 

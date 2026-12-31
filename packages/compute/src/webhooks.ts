@@ -209,6 +209,8 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timerAt = NEVER;
 	let activeDrain: Promise<number> | undefined;
+	/** The soonest wake asked for since `activeDrain` began: it may be for what that has not read, so its answer has it. */
+	let askedAt = NEVER;
 
 	const newDelivery = async (webhook: StoredWebhook, event: computeSchema.Event): Promise<StoredDelivery> => ({
 		id: await deliveryId(event.id, webhook.id),
@@ -329,6 +331,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 	/** Once started, has `drain()` run at `at`, or sooner where that was asked for. */
 	function wakeAt(at: number): void {
 		if (!started || at === NEVER) return;
+		askedAt = Math.min(askedAt, at);
 		if (options.wakeAt !== undefined) {
 			Promise.resolve()
 				.then(() => options.wakeAt?.(at))
@@ -608,16 +611,18 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		drain() {
 			// Single-flight: never overlap drains or accumulate an unbounded promise chain when a drain outlasts the tick.
 			if (activeDrain !== undefined) return activeDrain;
-			const run = runDue()
-				.then((next) => {
+			askedAt = NEVER;
+			const run = async () => {
+				try {
+					const next = Math.min(await runDue(), askedAt);
 					if (started) wakeAt(wakeFor(next, DRAIN_AGAIN_MS, now()));
 					return next;
-				})
-				.finally(() => {
-					if (activeDrain === run) activeDrain = undefined;
-				});
-			activeDrain = run;
-			return run;
+				} finally {
+					activeDrain = undefined;
+				}
+			};
+			activeDrain = run();
+			return activeDrain;
 		},
 
 		async dueAt() {

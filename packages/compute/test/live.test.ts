@@ -2,7 +2,18 @@ import { createKantelClient, type KantelClient, type LiveFrame } from "@kantel/a
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { type ComputeApi, type ComputeApiOptions, createComputeApi } from "../src/http.ts";
-import { createLiveFeed, type LiveRelay, type SandboxChange, watchResponse, watchSandboxes } from "../src/live.ts";
+import {
+	createLiveFeed,
+	LIVE_OWED,
+	LIVE_RECENT_MS,
+	LIVE_STALLED_BEATS,
+	type LiveRelay,
+	type PublishedChange,
+	type SandboxChange,
+	type WatchOptions,
+	watchResponse,
+	watchSandboxes,
+} from "../src/live.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -102,27 +113,19 @@ describe("the live feed", () => {
 		await cli.deleteSandbox(sandbox.id);
 		await console.until(() => console.states(sandbox.id).includes("deleted"), "deleted");
 
-		expect(console.states(sandbox.id)).toEqual([
-			"starting",
-			"running",
-			"stopping",
-			"stopped",
-			"starting",
-			"running",
-			"deleting",
-			"deleted",
-		]);
+		// A step it was past by the time it was sent isn't: each is told as the last of what came together.
+		const settled = console.states(sandbox.id).filter((state) => !state.endsWith("ing") || state === "running");
+		expect(settled).toEqual(["running", "stopped", "running", "deleted"]);
 		const created = console.frames.find((frame) => frame.type === "sandbox" && frame.sandboxId === sandbox.id);
-		expect(created).toMatchObject({ type: "sandbox", accountId: sandbox.accountId, state: "starting" });
+		expect(created).toMatchObject({ type: "sandbox", accountId: sandbox.accountId });
 		expect(created).not.toHaveProperty("previousState");
-		expect(console.frames).toContainEqual(
-			expect.objectContaining({ sandboxId: sandbox.id, state: "stopped", previousState: "stopping" }),
-		);
 	});
 
 	it("tells it when a running sandbox's guest agent stops answering, and answers again", async () => {
-		const { api, tom } = setup();
+		let clock = Date.UTC(2026, 10, 5);
+		const { api, tom } = setup({ now: () => clock });
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		clock += LIVE_RECENT_MS;
 		const console = watch(tom);
 		await console.until(() => hellos(console) === 1, "the hello");
 		const host = (await api.store.sandboxes.get(sandbox.id))?.hostId ?? "";
@@ -141,18 +144,41 @@ describe("the live feed", () => {
 		let clock = Date.UTC(2026, 10, 5);
 		const { api, tom } = setup({ now: () => clock });
 		const sandbox = await tom.createSandbox({ autoStopMinutes: 5, wait: true });
+		clock += LIVE_RECENT_MS;
 		const console = watch(tom);
 		await console.until(() => hellos(console) === 1, "the hello");
 		clock += 6 * 60_000;
 		await api.service.sweep();
 		await api.service.idle();
 		await console.until(() => console.states(sandbox.id).includes("stopped"), "the auto-stop");
-		expect(console.states(sandbox.id)).toEqual(["stopping", "stopped"]);
+		expect(console.states(sandbox.id).at(-1)).toBe("stopped");
+	});
+
+	it("tells a new watcher of what changed just before it came, which its list may have been read too early for", async () => {
+		let clock = Date.UTC(2026, 10, 5);
+		const { tom, ann } = setup({ now: () => clock });
+		const org = await tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "member" })).code ?? "" });
+		const old = await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+		clock += LIVE_RECENT_MS;
+		const shared = await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+		const mine = await tom.createSandbox({ account: org.id, visibility: "private", wait: true });
+		await tom.createSandbox({ wait: true });
+		const annWatch = watch(ann, org.id);
+		await annWatch.until(() => annWatch.states(shared.id).length > 0, "the one just made");
+		expect(annWatch.frames[0]).toMatchObject({ type: "hello" });
+		expect(annWatch.states(shared.id)).toEqual(["running"]);
+		// Only what she may see, of this account, and nothing from longer ago.
+		expect(annWatch.states(mine.id)).toEqual([]);
+		expect(annWatch.states(old.id)).toEqual([]);
+		expect(annWatch.frames).toHaveLength(2);
 	});
 
 	it("sends nothing for a write that leaves the state as it was", async () => {
-		const { tom } = setup();
+		let clock = Date.UTC(2026, 10, 5);
+		const { tom } = setup({ now: () => clock });
 		const sandbox = await tom.createSandbox({ wait: true });
+		clock += LIVE_RECENT_MS;
 		const console = watch(tom);
 		await console.until(() => hellos(console) === 1, "the hello");
 		await tom.updateSandbox(sandbox.id, { labels: { team: "infra" }, autoStopMinutes: 30 });
@@ -176,7 +202,7 @@ describe("the live feed", () => {
 		await annWatch.until(() => annWatch.states(shared.id).includes("running"), "the shared one");
 		// Ann, a member, sees the organisation's shared sandbox and not Tom's private one; Tom sees both.
 		expect(annWatch.states(mine.id)).toEqual([]);
-		expect(tomWatch.states(mine.id)).toEqual(["starting", "running"]);
+		expect(tomWatch.states(mine.id).at(-1)).toBe("running");
 		// Another account's watcher hears nothing of the organisation's.
 		expect(tomPersonal.frames.filter((frame) => frame.type === "sandbox")).toEqual([]);
 
@@ -196,24 +222,24 @@ describe("the live feed", () => {
 		expect(limited.states(mine.id)).toEqual([]);
 	});
 
-	it("sends nothing of a sandbox it couldn't read, not even to an admin, and carries on", async () => {
-		// The sandboxes' reads fail from the moment one is stopped, as a database blip would.
+	it("sends nothing of another gateway's sandbox it couldn't read, not even to an admin, then says to read again", async () => {
 		const store = createMemoryStore();
-		const sandboxes = store.sandboxes;
-		let armed = false;
 		let failReads = false;
-		const { api, tom, ann } = setup({
+		let receive: ((change: SandboxChange) => void) | undefined;
+		const { tom, ann } = setup({
 			store: {
 				...store,
 				sandboxes: {
-					...sandboxes,
-					get: (id) => (failReads ? Promise.reject(new Error("the database is away")) : sandboxes.get(id)),
-					async update(id, change, expected) {
-						const written = await sandboxes.update(id, change, expected);
-						if (armed && written?.state === "stopped") failReads = true;
-						return written;
-					},
+					...store.sandboxes,
+					get: (id) => (failReads ? Promise.reject(new Error("the database is away")) : store.sandboxes.get(id)),
 				},
+			},
+			liveRelay: {
+				send: () => undefined,
+				start: (taken) => {
+					receive = taken;
+				},
+				stop: () => undefined,
 			},
 		});
 		const org = await tom.createOrganisation({ name: "Acme" });
@@ -222,16 +248,14 @@ describe("the live feed", () => {
 		const annWatch = watch(ann, org.id);
 		await annWatch.until(() => hellos(annWatch) === 1, "the hello");
 
-		armed = true;
-		await tom.stopSandbox(mine.id, {}).catch(() => undefined);
-		// The stop ends after the call answers.
-		await annWatch.until(() => failReads, "the stop");
-		await api.service.idle();
+		failReads = true;
+		receive?.({ sandboxId: mine.id, accountId: org.id, state: "stopped", at: Date.now() });
 		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(annWatch.frames).toHaveLength(1);
 		failReads = false;
-		armed = false;
-		const shared = await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
-		await annWatch.until(() => annWatch.states(shared.id).includes("running"), "the shared one");
+		await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+		// What it couldn't be told of may have been one she may see: she reads again.
+		await annWatch.until(() => hellos(annWatch) === 2, "the second hello");
 		// Ann, an admin, may not see Tom's private sandbox: a read that failed doesn't let it through.
 		expect(annWatch.states(mine.id)).toEqual([]);
 		expect(annWatch.closed).toBeUndefined();
@@ -380,12 +404,12 @@ describe("watchResponse", () => {
 	}
 
 	it("is server-sent events with keep-alives, and ends after its lifetime and with its request", async () => {
-		const feed = createLiveFeed({ read: async () => undefined });
+		const feed = createLiveFeed({ read: async () => undefined, now: () => 1 });
 		const aborter = new AbortController();
 		const response = watchResponse({
 			feed,
 			accountId: "acc_1",
-			mayWatch: async () => "send",
+			mayWatch: async (changes) => changes,
 			signal: aborter.signal,
 			now: () => 1,
 			keepAliveMs: 10,
@@ -401,7 +425,7 @@ describe("watchResponse", () => {
 		const short = watchResponse({
 			feed,
 			accountId: "acc_1",
-			mayWatch: async () => "send",
+			mayWatch: async (changes) => changes,
 			now: () => 1,
 			lifetimeMs: 20,
 		});
@@ -410,29 +434,100 @@ describe("watchResponse", () => {
 		expect(feed.watchers).toBe(0);
 	});
 
-	it("sends the changes it may, in order, and ends when it may watch no more", async () => {
-		const feed = createLiveFeed({ read: async () => undefined });
-		const verdicts = ["send", "skip", "send", "end"] as const;
-		let asked = 0;
+	const record = (id: string) => ({ id, accountId: "acc_1" }) as StoredSandbox;
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+	/** A feed and a watcher of it whose checks and reads the test does. */
+	function watched(mayWatch: WatchOptions["mayWatch"], keepAliveMs?: number) {
+		const feed = createLiveFeed({ read: async () => undefined, now: () => 1 });
 		const response = watchResponse({
 			feed,
 			accountId: "acc_1",
-			// The first check is the slowest: the frames still go in the order the changes came.
-			mayWatch: async () => {
-				const verdict = verdicts[asked] ?? "end";
-				await new Promise((resolve) => setTimeout(resolve, asked === 0 ? 20 : 0));
-				asked += 1;
-				return verdict;
-			},
+			mayWatch,
 			now: () => 1,
+			...(keepAliveMs === undefined ? {} : { keepAliveMs }),
 		});
-		for (const state of ["starting", "running", "stopping", "stopped"] as const) {
-			feed.publish({ sandboxId: "sbx_1", accountId: "acc_1", state, at: 2 });
-		}
-		feed.publish({ sandboxId: "sbx_2", accountId: "acc_other", state: "running", at: 2 });
-		const text = await read(response, () => false);
-		const states = [...text.matchAll(/"state":"(\w+)"/g)].map((match) => match[1]);
-		expect(states).toEqual(["starting", "stopping"]);
+		const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+		const publish = (sandboxId: string, state: SandboxChange["state"], previousState?: SandboxChange["state"]) =>
+			feed.publish(
+				{ sandboxId, accountId: "acc_1", state, at: 2, ...(previousState === undefined ? {} : { previousState }) },
+				record(sandboxId),
+			);
+		/** The frames of the next chunk; undefined at the end. */
+		const next = async (): Promise<Record<string, unknown>[] | undefined> => {
+			const { done, value } = await reader.read();
+			if (done) return undefined;
+			return [...new TextDecoder().decode(value).matchAll(/^data: (.*)$/gm)].map((line) => JSON.parse(line[1] ?? ""));
+		};
+		return { feed, publish, next };
+	}
+
+	it("checks what changed together once, sends each sandbox's latest, and ends when it may watch no more", async () => {
+		const asked: string[][] = [];
+		let release: (() => void) | undefined;
+		let allowed = true;
+		const { feed, publish, next } = watched(async (changes) => {
+			asked.push(changes.map(({ change }) => `${change.sandboxId} ${change.state}`));
+			if (asked.length === 1)
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			return allowed ? changes.filter(({ change }) => change.sandboxId !== "sbx_hidden") : undefined;
+		});
+		expect(await next()).toEqual([{ type: "hello", at: 1 }]);
+		publish("sbx_1", "starting");
+		// While that is checked, a burst: one check, a change a sandbox, from the state last sent.
+		publish("sbx_1", "running", "starting");
+		publish("sbx_hidden", "running", "starting");
+		publish("sbx_2", "starting");
+		publish("sbx_2", "running", "starting");
+		publish("sbx_1", "stopping", "running");
+		release?.();
+		expect(await next()).toMatchObject([{ sandboxId: "sbx_1", state: "starting" }]);
+		const [one, two, ...rest] = (await next()) ?? [];
+		expect(one).toMatchObject({ sandboxId: "sbx_1", state: "stopping", previousState: "starting" });
+		expect(two).toMatchObject({ sandboxId: "sbx_2", state: "running" });
+		expect(two).not.toHaveProperty("previousState");
+		expect(rest).toEqual([]);
+		expect(asked).toEqual([["sbx_1 starting"], ["sbx_1 stopping", "sbx_hidden running", "sbx_2 running"]]);
+
+		allowed = false;
+		publish("sbx_1", "stopped", "stopping");
+		expect(await next()).toBeUndefined();
 		expect(feed.watchers).toBe(0);
+	});
+
+	it("owes a reader that is behind a change a sandbox, and past the most, one hello, checked as any send is", async () => {
+		const asked: (readonly PublishedChange[])[] = [];
+		const { publish, next } = watched(async (changes) => {
+			asked.push(changes);
+			return changes;
+		});
+		// Nothing is checked, or queued for it, while it hasn't taken the first hello.
+		for (let round = 0; round < 20; round++) for (let at = 0; at < 3; at++) publish(`sbx_${at}`, "running");
+		await settle();
+		expect(asked).toHaveLength(0);
+		expect(await next()).toEqual([{ type: "hello", at: 1 }]);
+		expect(await next()).toHaveLength(3);
+		await settle();
+		publish("sbx_taken", "running");
+		await settle();
+		for (let at = 0; at < LIVE_OWED * 3; at++) publish(`sbx_${at}`, "stopped");
+		expect(await next()).toMatchObject([{ sandboxId: "sbx_taken" }]);
+		expect(await next()).toEqual([{ type: "hello", at: 1 }]);
+		expect(asked.map((changes) => changes.length)).toEqual([3, 1, 0]);
+		// Caught up: changes come one by one again.
+		publish("sbx_1", "running");
+		expect(await next()).toMatchObject([{ sandboxId: "sbx_1" }]);
+	});
+
+	it("closes a reader that has taken nothing for several keep-alives, and no other", async () => {
+		const stalled = watched(async (changes) => changes, 10);
+		const slow = watched(async (changes) => changes, 10);
+		const until = Date.now() + 10 * (LIVE_STALLED_BEATS + 3);
+		while (Date.now() < until) await slow.next();
+		expect(stalled.feed.watchers).toBe(0);
+		expect(slow.feed.watchers).toBe(1);
+		await slow.feed.close();
 	});
 });

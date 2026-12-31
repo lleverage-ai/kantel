@@ -223,6 +223,9 @@ const MAX_PAGES = 20;
  */
 const LIST_PAGE = 500;
 
+/** How many sandboxes are asked for their names at once: what a browser sends one server side by side. */
+const NAMES_AT_ONCE = 6;
+
 /** Reads one page of a list: the one at `cursor`, or the first. */
 type ReadPage<T> = (cursor?: string) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>;
 
@@ -1119,27 +1122,27 @@ const absolute = (path: string): string => `/${path.replace(/^\/+/, "")}`;
 function snapshotsSource({ api }: Context): SnapshotsSource {
 	return {
 		saved: async (accountId, show) => {
-			// The API names a snapshot's sandbox by ID; the account's sandboxes give the names, as far as they are read.
 			const names = new Map<string, string>();
-			const name = (sandboxes: readonly Sandbox[]) => {
-				for (const sandbox of sandboxes) names.set(sandbox.id, sandbox.name);
-			};
 			const view = (snapshot: Snapshot) =>
 				savedSnapshotOf(snapshot, snapshot.sandboxId === undefined ? "" : (names.get(snapshot.sandboxId) ?? ""));
 			const read: Snapshot[] = [];
-			await Promise.all([
-				allPages(
-					(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
-					(page, more) => {
-						read.push(...page);
-						if (more) show?.(read.map(view));
-					},
-				),
-				allPages(
-					(cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }),
-					name,
-				),
-			]);
+			await allPages(
+				(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
+				(page) => {
+					read.push(...page);
+					show?.(read.map(view));
+				},
+			);
+			// The API names a snapshot's sandbox by ID: each is asked for its name, a few at a time, with the snapshots on
+			// screen. One whose name can't be had does without.
+			const unnamed = new Set(read.flatMap(({ sandboxId }) => (sandboxId === undefined ? [] : [sandboxId]))).values();
+			const ask = async () => {
+				for (const id of unnamed) {
+					const sandbox = await api.getSandbox(id).catch(() => undefined);
+					if (sandbox !== undefined) names.set(id, sandbox.name);
+				}
+			};
+			await Promise.all(Array.from({ length: NAMES_AT_ONCE }, ask));
 			return read.map(view);
 		},
 		history: async (sandboxId) => {
