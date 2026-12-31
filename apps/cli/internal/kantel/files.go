@@ -675,7 +675,7 @@ func commandsAndFiles() cli.Section {
 				if local == "-" {
 					return copyRemote(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
 				}
-				filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, func(filePath string) (string, error) {
+				filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, false, func(filePath string) (string, error) {
 					name := filePath
 					if name == "" {
 						name = remote
@@ -1070,15 +1070,15 @@ func runScp(c *cli.Context) error {
 	if isDirectory(local) {
 		here = filepath.Join(local, name)
 	}
-	isDir, err := remoteIsDirectory(c.Ctx, client, source.SandboxID, remote)
+	there, err := remoteEntry(c.Ctx, client, source.SandboxID, remote)
 	if err != nil {
 		return err
 	}
-	if isDir {
+	if there.Kind == api.FileEntryKindDirectory {
 		if !recursive {
 			return cli.Usage(from + " is a directory: add -r to copy it")
 		}
-		done, err := downloadTree(c.Ctx, client, source.SandboxID, remote, here, logPath(c))
+		done, err := downloadTree(c.Ctx, client, source.SandboxID, remote, here, logPath(c), c.Note)
 		if err != nil {
 			return err
 		}
@@ -1087,7 +1087,7 @@ func runScp(c *cli.Context) error {
 		})
 		return nil
 	}
-	_, _, size, err := downloadToFile(c.Ctx, client, source.SandboxID, remote, func(string) (string, error) {
+	_, _, size, err := downloadToFile(c.Ctx, client, source.SandboxID, remote, there.Size > maxFile, func(string) (string, error) {
 		if err := os.MkdirAll(filepath.Dir(here), 0o777); err != nil {
 			return "", err
 		}
