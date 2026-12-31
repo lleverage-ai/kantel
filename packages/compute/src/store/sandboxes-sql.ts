@@ -46,11 +46,7 @@ const SEEN_SANDBOX_FIELDS = [
 	"visibility",
 	"createdBy",
 ] as const satisfies readonly (keyof SeenSandbox)[];
-const READ_SANDBOX_FIELDS = [
-	...SEEN_SANDBOX_FIELDS,
-	"resources",
-	"samples",
-] as const satisfies readonly (keyof ReadSandbox)[];
+const READ_SANDBOX_FIELDS = [...SEEN_SANDBOX_FIELDS, "resources"] as const satisfies readonly (keyof ReadSandbox)[];
 const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
 
 /** Tells `says` of each of `events` once they have landed. */

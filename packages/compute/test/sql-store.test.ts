@@ -588,14 +588,179 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			sRun.id,
 		]);
 		expect(new Map(read.map((sandbox) => [sandbox.id, sandbox])).size).toBe(read.length);
-		for (const { id, accountId, state, ownerUserId, visibility, createdBy, samples, ...rest } of asked) {
-			expect(read.find((sandbox) => sandbox.id === id)).toMatchObject({
-				...{ id, accountId, state, ownerUserId, visibility, createdBy, samples },
+		for (const { id, accountId, state, ownerUserId, visibility, createdBy, ...rest } of asked) {
+			const entry = read.find((sandbox) => sandbox.id === id);
+			expect(entry).not.toHaveProperty("samples");
+			expect(entry).toMatchObject({
+				...{ id, accountId, state, ownerUserId, visibility, createdBy },
 				...(rest.hostId === undefined ? {} : { hostId: rest.hostId }),
 				...(rest.resources === undefined ? {} : { resources: rest.resources }),
 			});
 		}
 		expect(read).toHaveLength(asked.length);
+
+		// listHostSandboxesForUsage: returns oomKills where present, and ignores the literal string inside other fields.
+		const sOom = makeSandbox({
+			id: "sbx_oom",
+			hostId: "host_u",
+			state: "running",
+			oomKills: { count: 3, at: 5000 },
+		});
+		const sMention = makeSandbox({
+			id: "sbx_mention",
+			hostId: "host_u",
+			state: "stopped",
+			env: { NOTE: 'mentions "oomKills" in env' },
+		});
+		const sDeletedOnHost = makeSandbox({
+			id: "sbx_del_host",
+			hostId: "host_u",
+			state: "deleted",
+			oomKills: { count: 1, at: 4000 },
+		});
+		for (const sandbox of [sOom, sMention, sDeletedOnHost]) await store.sandboxes.put(sandbox);
+		const hostUsage = await store.listHostSandboxesForUsage("host_u");
+		expect([...hostUsage].sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+			{ id: "sbx_mention" },
+			{ id: "sbx_oom", oomKills: { count: 3, at: 5000 } },
+		]);
+	});
+
+	it("finds expired automatic snapshots and undeleted sandbox dependents alike in every store", async () => {
+		const { store } = await open();
+		const putSnap = (id: string, fields: Partial<Parameters<typeof store.snapshots.put>[0]> = {}) =>
+			store.snapshots.put({
+				id,
+				accountId: "acc_a",
+				sandboxId: "sbx_1",
+				sandboxType: "microvm",
+				kind: "automatic",
+				state: "ready",
+				memory: false,
+				sizeBytes: 1024,
+				createdAt: 100,
+				expiresAt: 1_000,
+				ref: `host_1/${id}`,
+				...fields,
+			});
+		await putSnap("snap_due_1", { expiresAt: 500 });
+		await putSnap("snap_due_2", { expiresAt: 1_000 });
+		await putSnap("snap_future", { expiresAt: 1_001 });
+		await putSnap("snap_no_expiry", { expiresAt: undefined });
+		await putSnap("snap_saved", { kind: "saved", expiresAt: 100 });
+		await putSnap("snap_deleting", { state: "deleting", expiresAt: 100 });
+		expect(ids(await store.listExpiredAutomaticSnapshots(1_000))).toEqual(["snap_due_1", "snap_due_2"]);
+		expect(ids(await store.listExpiredAutomaticSnapshots(499))).toEqual([]);
+
+		const baseSandbox = (id: string, fields: Partial<StoredSandbox> = {}): StoredSandbox => ({
+			id,
+			accountId: "acc_a",
+			type: "microvm",
+			state: "running",
+			name: id,
+			subdomain: id,
+			ownerUserId: "usr_a",
+			visibility: "private",
+			createdBy: { kind: "user", id: "usr_a" },
+			env: {},
+			labels: {},
+			hostLabels: {},
+			createdAt: 100,
+			runs: [],
+			samples: [],
+			ports: [],
+			autoStopMinutes: 60,
+			idleStopMinutes: null,
+			capabilities: {
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ssh: false,
+				desktop: false,
+				browser: false,
+				ports: true,
+				docker: false,
+				kvm: false,
+				pause: false,
+			},
+			...fields,
+		});
+		// Latest snapshot (including deleting sandbox, which may fail back to error).
+		await store.sandboxes.put(baseSandbox("sbx_latest", { hostId: "h1", latestSnapshotId: "s_latest" }));
+		await store.sandboxes.put(
+			baseSandbox("sbx_deleting", { state: "deleting", hostId: "h1", latestSnapshotId: "s_deleting" }),
+		);
+		// Paused snapshot: counts while paused or starting, not while stopped or running.
+		await store.sandboxes.put(
+			baseSandbox("sbx_paused", { state: "paused", hostId: "h1", pausedSnapshotId: "s_paused" }),
+		);
+		await store.sandboxes.put(
+			baseSandbox("sbx_starting", { state: "starting", hostId: "h1", pausedSnapshotId: "s_starting" }),
+		);
+		await store.sandboxes.put(
+			baseSandbox("sbx_stopped_paused", { state: "stopped", hostId: "h1", pausedSnapshotId: "s_stopped_paused" }),
+		);
+		// Source snapshot: counts only when never placed (hostId and latestSnapshotId both absent).
+		await store.sandboxes.put(
+			baseSandbox("sbx_never_placed", { state: "error", source: { snapshotId: "s_source_new" } }),
+		);
+		await store.sandboxes.put(
+			baseSandbox("sbx_placed_source", { state: "stopped", hostId: "h1", source: { snapshotId: "s_source_placed" } }),
+		);
+		// Upgrading snapshot, and one sandbox holding two dependencies at once (in another account).
+		await store.sandboxes.put(
+			baseSandbox("sbx_upgrading", {
+				accountId: "acc_b",
+				state: "starting",
+				hostId: "h1",
+				latestSnapshotId: "s_both_a",
+				upgrading: {
+					operationId: "op_1",
+					at: 100,
+					heartbeatAt: 100,
+					from: "stopped",
+					before: { runs: [] },
+					snapshotId: "s_both_b",
+				},
+			}),
+		);
+		// Deleted sandbox depends on nothing.
+		await store.sandboxes.put(
+			baseSandbox("sbx_deleted", {
+				state: "deleted",
+				latestSnapshotId: "s_deleted",
+				pausedSnapshotId: "s_deleted_p",
+				source: { snapshotId: "s_deleted_s" },
+			}),
+		);
+
+		expect(await store.snapshotDependents([])).toEqual(new Set());
+		const extra = Array.from({ length: 120 }, (_, i) => `s_unused_${i}`);
+		const deps = await store.snapshotDependents([
+			"s_latest",
+			"s_deleting",
+			"s_paused",
+			"s_starting",
+			"s_stopped_paused",
+			"s_source_new",
+			"s_source_placed",
+			"s_both_a",
+			"s_both_b",
+			"s_deleted",
+			"s_deleted_p",
+			"s_deleted_s",
+			...extra,
+		]);
+		expect([...deps].sort()).toEqual([
+			"s_both_a",
+			"s_both_b",
+			"s_deleting",
+			"s_latest",
+			"s_paused",
+			"s_source_new",
+			"s_starting",
+		]);
 	});
 
 	it("lists only the end of each command's output, in whole characters, and as much as its page may take", async () => {

@@ -439,20 +439,11 @@ export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" |
 /** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
 export type ReadSandbox = Pick<
 	StoredSandbox,
-	| "id"
-	| "name"
-	| "accountId"
-	| "state"
-	| "hostId"
-	| "ownerUserId"
-	| "visibility"
-	| "createdBy"
-	| "resources"
-	| "samples"
+	"id" | "name" | "accountId" | "state" | "hostId" | "ownerUserId" | "visibility" | "createdBy" | "resources"
 >;
 
 /** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
-export type SeenSandbox = Omit<ReadSandbox, "resources" | "samples">;
+export type SeenSandbox = Omit<ReadSandbox, "resources">;
 
 /** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
 export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
@@ -554,6 +545,19 @@ const sandboxRunsOf = (sandbox: StoredSandbox): SandboxRuns => ({
 	...(sandbox.size === undefined ? {} : { size: sandbox.size }),
 });
 
+/** Projects a `StoredSandbox` down to its `ReadSandbox` fields, matching the SQL projection. */
+const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
+	id: sandbox.id,
+	name: sandbox.name,
+	accountId: sandbox.accountId,
+	state: sandbox.state,
+	...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
+	ownerUserId: sandbox.ownerUserId,
+	visibility: sandbox.visibility,
+	createdBy: structuredClone(sandbox.createdBy),
+	...(sandbox.resources === undefined ? {} : { resources: structuredClone(sandbox.resources) }),
+});
+
 /** `SandboxesStore` over a memory table; the events a change says are written with `putEvent`. */
 export function memorySandboxes(
 	sandboxes: MemoryTable<StoredSandbox>,
@@ -598,7 +602,7 @@ export function memorySandboxes(
 		async sandboxesRead(ids) {
 			return [...new Set(ids)].flatMap((id) => {
 				const sandbox = sandboxes.records.get(id);
-				return sandbox === undefined ? [] : [structuredClone(sandbox)];
+				return sandbox === undefined ? [] : [readSandboxOf(sandbox)];
 			});
 		},
 		sandboxesSeen: async (accountId) =>

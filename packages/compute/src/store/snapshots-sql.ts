@@ -1,6 +1,7 @@
 /** Snapshots in SQL (`snapshots.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
+import { UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
 import type { SavedSnapshotDisk, SnapshotsStore, StoredSnapshot } from "./snapshots.ts";
 import { fieldsObject, numberField, parse, snapshotOf, sqlCollection, textField, withoutNulls } from "./sql.ts";
 
@@ -11,9 +12,70 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 	const postgres = driver.dialect === "postgres";
 	const accountIs = `${textField(postgres, "accountId")} = ?`;
 	const snapshotCreated = numberField(postgres, "createdAt");
+	const snapshotExpires = numberField(postgres, "expiresAt");
 	const snapshotNotDeleting = `${textField(postgres, "state")} != 'deleting'`;
 	const snapshotBySandbox = `${textField(postgres, "sandboxId")} = ?`;
 	const snapshotByKind = `${textField(postgres, "kind")} = ?`;
+	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const expiredAutomaticSql = `SELECT data FROM compute_api_records
+		WHERE kind = 'snapshots'
+			AND ${textField(postgres, "kind")} = 'automatic'
+			AND ${textField(postgres, "state")} = 'ready'
+			AND ${snapshotExpires} IS NOT NULL
+			AND ${snapshotExpires} <= ?
+		ORDER BY ${postgres ? "seq" : "+seq"}`;
+	const snapshotDependentsSql = postgres
+		? `WITH wanted AS (
+				SELECT value AS id FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS t(value)
+			),
+			undeleted AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records
+				WHERE kind = 'sandboxes'
+					AND (compute_api_jsonb(data) ->> 'state') IN (${undeletedStateList})
+			)
+			SELECT
+				doc ->> 'state' AS state,
+				doc ->> 'hostId' AS host_id,
+				doc ->> 'latestSnapshotId' AS latest_snapshot_id,
+				doc ->> 'pausedSnapshotId' AS paused_snapshot_id,
+				doc -> 'source' ->> 'snapshotId' AS source_snapshot_id,
+				doc -> 'upgrading' ->> 'snapshotId' AS upgrading_snapshot_id
+			FROM undeleted
+			WHERE (doc ->> 'latestSnapshotId') IN (SELECT id FROM wanted)
+				OR (
+					(doc ->> 'state') IN ('paused', 'starting')
+					AND (doc ->> 'pausedSnapshotId') IN (SELECT id FROM wanted)
+				)
+				OR (
+					(doc ->> 'hostId') IS NULL
+					AND (doc ->> 'latestSnapshotId') IS NULL
+					AND (doc -> 'source' ->> 'snapshotId') IN (SELECT id FROM wanted)
+				)
+				OR (doc -> 'upgrading' ->> 'snapshotId') IN (SELECT id FROM wanted)`
+		: `WITH wanted(id) AS (SELECT value FROM json_each(?))
+			SELECT
+				json_extract(data, '$.state') AS state,
+				json_extract(data, '$.hostId') AS host_id,
+				json_extract(data, '$.latestSnapshotId') AS latest_snapshot_id,
+				json_extract(data, '$.pausedSnapshotId') AS paused_snapshot_id,
+				json_extract(data, '$.source.snapshotId') AS source_snapshot_id,
+				json_extract(data, '$.upgrading.snapshotId') AS upgrading_snapshot_id
+			FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.state') IN (${undeletedStateList})
+				AND (
+					json_extract(data, '$.latestSnapshotId') IN (SELECT id FROM wanted)
+					OR (
+						json_extract(data, '$.state') IN ('paused', 'starting')
+						AND json_extract(data, '$.pausedSnapshotId') IN (SELECT id FROM wanted)
+					)
+					OR (
+						json_extract(data, '$.hostId') IS NULL
+						AND json_extract(data, '$.latestSnapshotId') IS NULL
+						AND json_extract(data, '$.source.snapshotId') IN (SELECT id FROM wanted)
+					)
+					OR json_extract(data, '$.upgrading.snapshotId') IN (SELECT id FROM wanted)
+				)`;
 	return {
 		snapshots: sqlCollection(driver, "snapshots"),
 		async snapshotUses(accountId, snapshotIds) {
@@ -101,6 +163,47 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 				: `SELECT ${fieldsObject(false, SAVED_SNAPSHOT_DISK_FIELDS)} AS data FROM compute_api_records WHERE ${where}`;
 			const rows = await driver.query(sql);
 			return rows.map((row) => withoutNulls(parse<SavedSnapshotDisk>(row)));
+		},
+		async listExpiredAutomaticSnapshots(at) {
+			const rows = await driver.query(expiredAutomaticSql, [at]);
+			const found: StoredSnapshot[] = [];
+			for (const row of rows) {
+				const snapshot = parse<StoredSnapshot>(row);
+				if (
+					snapshot.kind === "automatic" &&
+					snapshot.state === "ready" &&
+					snapshot.expiresAt !== undefined &&
+					snapshot.expiresAt <= at
+				) {
+					found.push(snapshot);
+				}
+			}
+			return found;
+		},
+		async snapshotDependents(snapshotIds) {
+			const needed = new Set<string>();
+			const wanted = new Set(snapshotIds);
+			if (wanted.size === 0) return needed;
+			const rows = await driver.query(snapshotDependentsSql, [JSON.stringify([...wanted])]);
+			for (const row of rows) {
+				const state = typeof row.state === "string" ? row.state : undefined;
+				if (state === "deleted") continue;
+				const hostId = typeof row.host_id === "string" ? row.host_id : undefined;
+				const latest = typeof row.latest_snapshot_id === "string" ? row.latest_snapshot_id : undefined;
+				const paused = typeof row.paused_snapshot_id === "string" ? row.paused_snapshot_id : undefined;
+				const source = typeof row.source_snapshot_id === "string" ? row.source_snapshot_id : undefined;
+				const upgrading = typeof row.upgrading_snapshot_id === "string" ? row.upgrading_snapshot_id : undefined;
+				const neverPlaced = hostId === undefined && latest === undefined;
+				for (const id of [
+					latest,
+					state === "paused" || state === "starting" ? paused : undefined,
+					neverPlaced ? source : undefined,
+					upgrading,
+				]) {
+					if (id !== undefined && wanted.has(id)) needed.add(id);
+				}
+			}
+			return needed;
 		},
 	};
 }

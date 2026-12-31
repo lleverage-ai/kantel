@@ -1910,6 +1910,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.listHostSandboxesForUsage("host_1");
 		await expectIndexed("listHostSandboxesForUsage", captured[0]!, "compute_api_records_sandboxes_by_host_state");
+		expect(captured[0]!.sql).toContain("strpos(data, '\"oomKills\"')");
 
 		captured.splice(0);
 		await tracedStore.countActiveSandboxes("acc_1");
@@ -1938,6 +1939,14 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		captured.splice(0);
 		await tracedStore.listSavedSnapshotsForDisk();
 		await expectIndexed("listSavedSnapshotsForDisk", captured[0]!, "compute_api_records_snapshots_by_kind_state");
+
+		captured.splice(0);
+		await tracedStore.listExpiredAutomaticSnapshots(500);
+		await expectIndexed("listExpiredAutomaticSnapshots", captured[0]!, "compute_api_records_snapshots_by_kind_state");
+
+		captured.splice(0);
+		await tracedStore.snapshotDependents(["snap_1", "snap_2"]);
+		await expectIndexed("snapshotDependents", captured[0]!, "compute_api_records_sandboxes_by_");
 	});
 
 	it("uses covering/partial SQLite indexes for usage projection, active counts and missing ports, and enforces concurrent limits atomically", async () => {
@@ -2047,6 +2056,14 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				captured.splice(0);
 				expect((await tracedStore.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
 				expect(await explain(captured[0]!)).toContain("compute_api_records_sandboxes_loss_recovery");
+
+				captured.splice(0);
+				await tracedStore.listExpiredAutomaticSnapshots(500);
+				expect(await explain(captured[0]!)).toContain("USING INDEX compute_api_records_snapshots_by_kind_state");
+
+				captured.splice(0);
+				await tracedStore.snapshotDependents(["snap_1"]);
+				expect(await explain(captured[0]!)).toContain("USING INDEX compute_api_records_sandboxes_by_state");
 			} else {
 				expect((await store.listSandboxesForLossRecovery()).map((row) => row.id)).toEqual(["sbx_2", "sbx_12"]);
 			}

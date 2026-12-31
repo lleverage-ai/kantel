@@ -172,8 +172,12 @@ export function createUsageReadings(options: UsageReadingsOptions): UsageReading
 	}
 
 	/** A sandbox's kept 5-minute means, and the one under way in this process's memory, if any. */
-	function withPartial(sandbox: ReadSandbox, stored?: readonly StoredSample[]): readonly StoredSample[] {
-		const base = stored === undefined ? sandbox.samples : mergeSampleLists(stored, sandbox.samples);
+	function withPartial(
+		sandbox: Pick<ReadSandbox, "id" | "state"> & { readonly samples?: readonly StoredSample[] },
+		stored?: readonly StoredSample[],
+	): readonly StoredSample[] {
+		const inline = sandbox.samples ?? [];
+		const base = stored === undefined ? inline : mergeSampleLists(stored, inline);
 		const partial = sandbox.state === "deleted" ? undefined : sandboxSeries.partial(sandbox.id);
 		const last = base[base.length - 1];
 		if (partial === undefined || (last !== undefined && partial.at <= last.at)) return base;
@@ -182,7 +186,7 @@ export function createUsageReadings(options: UsageReadingsOptions): UsageReading
 
 	/** A sandbox's readings after `since` as they came, and what they are out of: its memory and its disk. */
 	function readingsView(
-		sandbox: ReadSandbox,
+		sandbox: ReadSandbox & { readonly samples?: readonly StoredSample[] },
 		since: number | undefined,
 		stored?: readonly StoredSample[],
 	): Pick<computeSchema.SandboxReadings, "memLimitBytes" | "diskTotalBytes" | "series"> {

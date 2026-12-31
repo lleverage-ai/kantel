@@ -7,12 +7,14 @@
  * seeded history size so any regression back to an unbounded collection read fails immediately.
  */
 import { createKantelClient } from "@kantel/api/sdk";
+import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type {
 	StoredCommand,
@@ -1570,6 +1572,93 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			const legacyRes = await client.listHosts();
 			// host_1 has saved microvm snapshots on ref `host_1/snap_1` (deduped to 100_000) + legacy `plain_ref` (77_000).
 			expect(legacyRes.items.find((h) => h.id === "host_1")?.diskUsage?.savedSnapshotsBytes).toBe(177_000);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"sandboxesRead omits legacy inline samples and expireSnapshots filters in SQL ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			let clock = NOW;
+			const api = createComputeApi({
+				backend: createStubBackend(),
+				store,
+				now: () => clock,
+				snapshotExpiry: true,
+				snapshotExpiryDelayMs: 0,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const box = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			const daySamples: StoredSample[] = Array.from({ length: 288 }, (_, i) => ({
+				at: NOW - (288 - i) * ROLLUP_MS,
+				cpu: 0.25,
+				memoryMb: 256,
+				readings: 60,
+			}));
+			const bigEnv = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`VAR_${i}`, "x".repeat(100)]));
+			const legacyIds: string[] = [];
+			for (let i = 0; i < 20; i++) {
+				const id = `sbx_leg_${i}`;
+				legacyIds.push(id);
+				await store.sandboxes.put({ ...proto, id, state: "stopped", samples: daySamples, env: bigEnv });
+			}
+			// F3: sandboxesRead must not project legacy inline samples (~450 KB for 20 sandboxes).
+			counter.reset();
+			const read = await store.sandboxesRead(legacyIds);
+			expect(read).toHaveLength(20);
+			expect(counter.stats().bytesRead).toBeLessThan(12_000);
+
+			// F5: 200 ready automatic snapshots (5 expiring soon, 195 far out).
+			const baseSnap: StoredSnapshot = {
+				id: "snap_0",
+				accountId: proto.accountId,
+				sandboxId: box.id,
+				sandboxType: "microvm",
+				kind: "automatic",
+				state: "ready",
+				memory: false,
+				sizeBytes: 1024,
+				createdAt: NOW,
+				expiresAt: NOW + AUTOMATIC_SNAPSHOT_TTL_MS,
+				ref: `${STUB_HOST_ID}/snap_0`,
+				hostId: STUB_HOST_ID,
+			};
+			for (let i = 0; i < 200; i++) {
+				await store.snapshots.put({
+					...baseSnap,
+					id: `snap_auto_${i}`,
+					ref: `${STUB_HOST_ID}/snap_auto_${i}`,
+					expiresAt: i < 5 ? NOW + 1_000 : NOW + AUTOMATIC_SNAPSHOT_TTL_MS,
+				});
+			}
+
+			// Nothing expired yet: 0 automatic snapshot rows cross the wire.
+			counter.reset();
+			await api.service.sweep();
+			await api.service.idle();
+			expect(counter.stats().rowsRead).toBeLessThan(20);
+			expect(counter.stats().bytesRead).toBeLessThan(5_000);
+
+			// Five expire, none depended on: dependents() must not load the 20 ~20 KB sandboxes.
+			clock += SNAPSHOT_EXPIRY_EVERY_MS + 5_000;
+			counter.reset();
+			await api.service.sweep();
+			await api.service.idle();
+			expect(counter.stats().bytesRead).toBeLessThan(30_000);
+			for (let i = 0; i < 5; i++) expect(await store.snapshots.get(`snap_auto_${i}`)).toBeUndefined();
+			expect(await store.snapshots.get("snap_auto_5")).toBeDefined();
 		},
 	);
 });
