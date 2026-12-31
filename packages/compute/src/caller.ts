@@ -37,7 +37,7 @@ export function createCaller(
 
 	return {
 		getCaller: async (principal) => {
-			const [accounts, sharedHosts] = await Promise.all([accountsOf(principal), mayShare(principal)]);
+			const [accounts, sharedHosts] = await Promise.all([accountsOf(principal), mayShare(principal, { fresh: true })]);
 			if (principal.kind === "key") {
 				const key = await store.apiKeys.get(principal.keyId);
 				return {
