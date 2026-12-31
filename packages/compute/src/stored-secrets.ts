@@ -1,7 +1,8 @@
 /**
  * The secrets an account gives (or is given) for what the control plane sends on its behalf: webhooks' signing secrets,
  * and the header values of its telemetry export and of its egress proxy's upstream. They are kept sealed with the
- * deployment's secrets key (`secrets.ts`), each for its own record and field, and opened only to send with.
+ * deployment's secrets key (`secrets.ts`), each for its own record and field, and opened only to send with. An upstream's
+ * include the credentials its URL was given with (`upstream-credentials.ts`).
  *
  * A record holds a value in one of two forms, and both are always read: in the clear, as every version before this one
  * wrote it, or sealed, which those versions can't read. So whether values are written sealed is the deployment's to say,

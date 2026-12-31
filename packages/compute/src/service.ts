@@ -88,6 +88,7 @@ import { createSweep } from "./sweep.ts";
 import { createTemplateChanges } from "./template-changes.ts";
 import { createTemplateService } from "./templates.ts";
 import { createUpgrades } from "./upgrades.ts";
+import { createProxyReader } from "./upstream-credentials.ts";
 import { createUsage, type RateTable } from "./usage.ts";
 import { createWakes } from "./wakes.ts";
 import { createWatchedStore } from "./watched-store.ts";
@@ -376,10 +377,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const { beginStop } = stops;
 
+	// Accounts' proxy settings, to use. A change it makes of them reaches sandboxes as any other (`policy`, below).
+	const readProxy = createProxyReader({
+		store,
+		secrets,
+		policy: { changing: (what, write) => policy.changing(what, write) },
+	});
+
 	// Sandboxes' egress and Git signing (`egress.ts`).
 	const egress = createEgress({
 		...base,
 		secrets,
+		readProxy,
 		requireSealer,
 		records,
 		fence,
@@ -400,6 +409,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const environments = createEnvironments({
 		...base,
 		secrets,
+		readProxy,
 		requireSealer,
 		records,
 		access,

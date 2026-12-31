@@ -25,6 +25,7 @@ import type { SandboxRecords } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
 import type { ComputeStore, StoredEnvironment } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
+import type { ReadProxy } from "./upstream-credentials.ts";
 import type { GatewayWork } from "./work.ts";
 
 type EnvironmentHandlers = ReturnType<typeof createProxyHandlers> &
@@ -39,6 +40,7 @@ export interface EnvironmentsOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly secrets: StoredSecrets;
+	readonly readProxy: ReadProxy;
 	/** The sealer, or a refusal that says the deployment has no secrets key. */
 	readonly requireSealer: () => Sealer;
 	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
