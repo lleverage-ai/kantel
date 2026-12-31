@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
 	"github.com/lleverage-ai/kantel/apps/host/internal/images"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -83,33 +84,51 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	}
 	s.link = &link
 	t.step("network", &start)
-	source, err := m.startStopped(ctx, s, size, p, coldBoot, t, ph, &start)
-	if err != nil {
-		if s.machine != nil {
-			s.machine.Kill()
-			s.machine = nil
-		}
-		m.cfg.Network.Remove(link)
-		s.link = nil
+	// On disk, running, with its slot, before its machine starts: a host that restarts before the start ends finds that
+	// one ran, and ends it (adopt).
+	s.meta.State, s.meta.Slot = proto.StateRunning, link.Slot
+	if err := m.writeMeta(s); err != nil {
+		m.dropLink(s)
+		s.meta.State = proto.StateStopped
 		return proto.SandboxInfo{}, err
 	}
-	m.attach(s, link.Slot)
-	m.listenSigning(s)
-	// A cold boot needs the sandbox's identity like a fresh one, but keeps its SSH host keys.
-	if err := s.guest.SetIdentity(ctx, m.identity(s, false)); err != nil {
-		m.closeSigning(s)
-		s.machine.Kill()
-		m.cfg.Network.Remove(link)
-		s.machine, s.link = nil, nil
-		return proto.SandboxInfo{}, fmt.Errorf("identity: %w", err)
+	t.step("record", &start)
+	disk, err := watchWrites(filepath.Join(s.vmDir(), fc.DiskFile))
+	if err == nil {
+		defer disk.close()
 	}
-	t.step("identity", &start)
-	pending := m.mountAgain(ctx, s, t, &start)
-	if err := m.nowRunning(s, size, pending); err != nil {
-		m.releaseBundles(s, nil)
+	source, err := m.startMachineOf(ctx, s, size, p, coldBoot, t, ph, &start)
+	if err != nil {
+		m.endMachine(s)
+		// What it ran wrote on its disk isn't in the memory it was stopped with, which would go on over the disk it knew.
+		if disk == nil || disk.written() {
+			s.meta.Memory = false
+		}
+		if werr := m.writeMeta(s); werr != nil {
+			m.log.Warn("recording a failed start", "sandbox", s.meta.ID, "error", werr)
+		}
 		return proto.SandboxInfo{}, err
 	}
 	return m.started(s, t, ph, source, began), nil
+}
+
+// startMachineOf starts a stopped sandbox's machine on its link (startStopped), gives it its identity and its mounts, and
+// has it run, recorded and watched. After an error the caller ends what there is of it (endMachine). Called with s.mu
+// held.
+func (m *Manager) startMachineOf(ctx context.Context, s *sandbox, size proto.Size, p proto.ResumeParams, coldBoot bool, t timings, ph *proto.StartPhases, since *time.Time) (source string, err error) {
+	source, err = m.startStopped(ctx, s, size, p, coldBoot, t, ph, since)
+	if err != nil {
+		return "", err
+	}
+	m.attach(s, s.link.Slot)
+	m.listenSigning(s)
+	// A cold boot needs the sandbox's identity like a fresh one, but keeps its SSH host keys.
+	if err := s.guest.SetIdentity(ctx, m.identity(s, false)); err != nil {
+		return "", fmt.Errorf("identity: %w", err)
+	}
+	t.step("identity", since)
+	pending := m.mountAgain(ctx, s, t, since)
+	return source, m.nowRunning(s, size, pending)
 }
 
 // runningAlready answers a start or resume of a sandbox that runs (a retry, say). A rebase is a cold boot on the target
@@ -204,21 +223,21 @@ func (m *Manager) mountAgain(ctx context.Context, s *sandbox, t timings, since *
 
 // nowRunning records that a sandbox's machine runs, on disk before anything answers so, and then watches it, grows its
 // disk where it is still to be (once this call answers, which holds the sandbox's lock until then: growing ext4 online
-// takes a while, and nothing fills the disk it has in that time) and, pending, goes on waiting for its bundles. Called
-// with s.mu held.
+// takes a while, and nothing fills the disk it has in that time) and, pending, goes on waiting for its bundles. An error
+// is a record that couldn't be written: the caller ends the machine, which a restart would otherwise take for one that
+// never ran. Called with s.mu held.
 func (m *Manager) nowRunning(s *sandbox, size proto.Size, pending bool) error {
 	s.meta.State = proto.StateRunning
 	s.meta.Slot = s.link.Slot
 	s.meta.Pid = s.machine.Pid()
 	s.meta.Runtime = s.starting
 	s.meta.Error = ""
-	if err := m.writeMeta(s); err != nil {
+	if err := m.watch(s, s.machine); err != nil {
 		return err
 	}
 	if s.meta.GrowDisk {
 		go m.growDisk(s, size.DiskGiB)
 	}
-	m.watch(s, s.machine)
 	if pending {
 		m.finishBundles(s)
 	}

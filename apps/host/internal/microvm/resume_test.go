@@ -1,0 +1,215 @@
+package microvm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/network"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// unwritable has a sandbox's record take no write, as a full disk would, run in its VM's directory.
+const unwritable = "rm -f ../meta.json && mkdir -p ../meta.json/full"
+
+// pausedSandbox is sbx_1, stopped with its memory.
+func pausedSandbox(t *testing.T, m *Manager) *sandbox {
+	t.Helper()
+	s := &sandbox{dir: filepath.Join(m.cfg.Root, "sandboxes", "sbx_1"), meta: meta{ID: "sbx_1", Size: "default", State: proto.StateStopped, Memory: true}}
+	writeFiles(t, s.vmDir(), map[string]string{"state": "state", "mem": "mem", fc.DiskFile: "disk"})
+	if err := m.writeMeta(s); err != nil {
+		t.Fatal(err)
+	}
+	m.sandboxes[s.meta.ID] = s
+	return s
+}
+
+func recordIn(t *testing.T, path string) (rec meta) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// ended says the Firecracker that last ran in vm has gone.
+func ended(t *testing.T, vm string) bool {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(vm, fc.PidFile))
+	if err != nil {
+		t.Fatal("no machine was started: ", err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return leftoverGone(pid)
+}
+
+// letGo has the host that started s's machine take no more notice of it, as one that has stopped doesn't.
+func letGo(s *sandbox) *fc.Machine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	machine := s.machine
+	s.machine = nil
+	return machine
+}
+
+// A start's record says it runs, and in which slot, before its machine does; the host that restarts before the start ends
+// ends that machine, and has the sandbox stopped without the memory its disk has left behind.
+func TestARestartDuringAStartEndsItsMachine(t *testing.T) {
+	m, _ := standInHost(t, "", "cp ../meta.json ../ran.json")
+	s := pausedSandbox(t, m)
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	slot := s.link.Slot
+	letGo(s)
+	ran := recordIn(t, filepath.Join(s.dir, "ran.json"))
+	if ran.State != proto.StateRunning || ran.Slot != slot {
+		t.Fatalf("the record as its machine ran: %+v", ran)
+	}
+	// As the restart finds it: that record, and the machine.
+	raw, _ := os.ReadFile(filepath.Join(s.dir, "ran.json"))
+	writeFiles(t, s.dir, map[string]string{"meta.json": string(raw)})
+	netm, err := network.New("10.231.0.0/16", 3129, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := New(Config{Root: m.cfg.Root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: netm, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if !ended(t, s.vmDir()) {
+		t.Error("its machine runs on")
+	}
+	if info, err := again.Get("sbx_1"); err != nil || info.State != proto.StateStopped || info.Memory || info.Error == "" {
+		t.Errorf("%+v %v", info, err)
+	}
+}
+
+// A sandbox started from its memory, whose machine is gone when the host starts again (a power cut, say), has none: what it
+// was stopped with is older than its disk.
+func TestMemoryFromBeforeARunThatEndedUnseenIsGone(t *testing.T) {
+	m, _ := standInHost(t, "", "")
+	s := pausedSandbox(t, m)
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	record, err := os.ReadFile(filepath.Join(s.dir, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	letGo(s).Kill()
+	writeFiles(t, s.dir, map[string]string{"meta.json": string(record)})
+	again, err := New(Config{Root: m.cfg.Root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if info, err := again.Get("sbx_1"); err != nil || info.State != proto.StateStopped || info.Memory {
+		t.Errorf("%+v %v", info, err)
+	}
+}
+
+// A start whose record can't be written leaves nothing running: not its machine, nor its link. Its memory is kept only if
+// its machine wrote nothing on the disk, and the next start works.
+func TestAStartThatCantBeRecordedEndsItsMachine(t *testing.T) {
+	for name, c := range map[string]struct {
+		runs   string
+		memory bool
+	}{
+		"its disk as it was": {unwritable, true},
+		"its disk written":   {unwritable + " && echo more >>" + fc.DiskFile, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Once: the next start finds no obstacle.
+			m, netm := standInHost(t, "", "[ -e ../once ] || { touch ../once && "+c.runs+"; }")
+			s := pausedSandbox(t, m)
+			_, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false)
+			var dropped *proto.MemoryDroppedError
+			if err == nil || errors.As(err, &dropped) == c.memory {
+				t.Fatalf("answered %v", err)
+			}
+			if !ended(t, s.vmDir()) || !slices.Contains(netm.Commands, "ip link del kt1") || s.link != nil {
+				t.Errorf("left its machine or its link: %+v", s.link)
+			}
+			if info, err := m.Get("sbx_1"); err != nil || info.State != proto.StateStopped || info.Memory != c.memory {
+				t.Errorf("%+v %v", info, err)
+			}
+			if err := os.RemoveAll(filepath.Join(s.dir, "meta.json")); err != nil {
+				t.Fatal(err)
+			}
+			info, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false)
+			if want := map[bool]string{true: "snapshot", false: "boot"}[c.memory]; err != nil || info.State != proto.StateRunning || info.Source != want {
+				t.Errorf("the next start: %+v %v", info, err)
+			}
+		})
+	}
+	t.Run("before its machine", func(t *testing.T) {
+		m, _ := standInHost(t, "touch ../launched", "")
+		s := pausedSandbox(t, m)
+		if err := os.Remove(filepath.Join(s.dir, "meta.json")); err != nil {
+			t.Fatal(err)
+		}
+		writeFiles(t, s.dir, map[string]string{"meta.json/full": ""})
+		if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false); err == nil {
+			t.Fatal("no error")
+		}
+		if _, err := os.Stat(filepath.Join(s.dir, "launched")); err == nil {
+			t.Error("a machine was launched")
+		}
+		if info, _ := m.Get("sbx_1"); info.State != proto.StateStopped || !info.Memory || s.link != nil {
+			t.Errorf("%+v", info)
+		}
+	})
+}
+
+// What runs is watched: a machine that exits right after its start has its sandbox stopped.
+func TestAStartedMachineIsWatched(t *testing.T) {
+	m, _ := standInHost(t, "", "")
+	s := pausedSandbox(t, m)
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	machine := s.machine
+	s.mu.Unlock()
+	machine.Kill()
+	waitFor(t, "its exit", func() bool { info, _ := m.Get("sbx_1"); return info.State == proto.StateStopped })
+	if rec := recordIn(t, filepath.Join(s.dir, "meta.json")); rec.State != proto.StateStopped {
+		t.Errorf("%+v", rec)
+	}
+}
+
+// A create whose record can't be written as it ends leaves nothing: no machine, link or sandbox, and its ID is free.
+func TestACreateThatCantBeRecordedLeavesNothing(t *testing.T) {
+	m, netm := standInHost(t, "", "cp "+fc.PidFile+" ../../../pid && "+unwritable)
+	savedMemory(t, m, "snap_1")
+	if _, err := m.Create(context.Background(), proto.CreateParams{SandboxID: "sbx_new", Size: "default", From: "snap_1"}); err == nil {
+		t.Fatal("no error")
+	}
+	raw, err := os.ReadFile(filepath.Join(m.cfg.Root, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, _ := strconv.Atoi(strings.TrimSpace(string(raw))); !leftoverGone(pid) {
+		t.Error("its machine runs on")
+	}
+	if _, err := os.Stat(filepath.Join(m.cfg.Root, "sandboxes", "sbx_new")); !os.IsNotExist(err) {
+		t.Errorf("its directory stayed: %v", err)
+	}
+	if !slices.Contains(netm.Commands, "ip link del kt1") || len(m.List()) != 0 {
+		t.Errorf("left %+v, %q", m.List(), netm.Commands)
+	}
+}

@@ -45,6 +45,8 @@ func (m *Manager) adopt() error {
 		if s.meta.State != proto.StateStopped {
 			s.meta.State = proto.StateStopped
 			s.meta.Error = "the host restarted while it ran"
+			// The memory it was last stopped with is from before that run, which its disk isn't.
+			s.meta.Memory = false
 			// The kernel's out-of-memory killer ended it, which, before kantel-host's unit kept running past such a kill
 			// (OOMPolicy=continue), also restarted the host: that is the cause to report.
 			if s.meta.Pid > 0 && m.oomKilled(s.meta.Pid) {
@@ -55,6 +57,8 @@ func (m *Manager) adopt() error {
 			s.healthAt = max(time.Now().UnixMilli(), s.healthAt+1)
 			_ = m.writeMeta(s)
 		}
+		// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
+		fc.KillLeftover(s.vmDir())
 		m.sandboxes[s.meta.ID] = s
 	}
 	return nil
