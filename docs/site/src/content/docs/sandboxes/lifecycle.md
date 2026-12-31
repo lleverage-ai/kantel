@@ -312,8 +312,6 @@ curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/recover" \
   -H "authorization: Bearer $KANTEL_API_KEY"
 ```
 
-A resume also works on a sandbox in `error`, from its newest snapshot.
-
 A running sandbox is recovered too, so a retry would restart it again and end what had started since. Send an `Idempotency-Key` to make a retry answer the first recover instead.
 
 ## Upgrade an isolate
