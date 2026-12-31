@@ -1932,10 +1932,12 @@ export interface ListCommandsQuery {
 	readonly cursor?: string;
 	/** Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none. */
 	readonly outputBytes?: number;
-	/** Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`. */
+	/** Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`, and those that had ended by then in `except`. */
 	readonly since?: number;
 	/** With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas. */
 	readonly also?: string;
+	/** With `since`: not these commands, which the caller has: their output is neither read nor answered. Their IDs, separated by commas. A gateway from before it answers them all the same. */
+	readonly except?: string;
 }
 
 export interface ListEgressQuery {

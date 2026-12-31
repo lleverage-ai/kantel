@@ -1359,6 +1359,19 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(queries.filter((q) => q.sql.includes("kind = 'commands' AND id IN"))).toEqual([]);
 		}
 
+		// Followed with nothing new, the newest command's output is neither read nor sent again; one started in the same
+		// millisecond is.
+		const newest = `/sandboxes/${sandboxId}/commands?since=${NOW}`;
+		const { items } = (await call("GET", newest)).body as { items: { id: string }[] };
+		queries.length = 0;
+		expect((await call("GET", `${newest}&except=${items[0]?.id}`)).body).toEqual({ items: [] });
+		expect(queries.filter((q) => q.sql.includes("kind = 'commands'"))).toHaveLength(1);
+		const { body: second } = await call("POST", `/sandboxes/${sandboxId}/commands`, { command: "echo again" });
+		const { body: found } = await call("GET", `${newest}&except=${items[0]?.id}`);
+		expect((found as typeof second & { items: unknown[] }).items).toMatchObject([
+			{ id: (second as { id: string }).id },
+		]);
+
 		// Forks answer from the records just written; waited for, each is read once more after the last has booted.
 		const sandboxSelects = () =>
 			queries.filter((q) => q.sql.startsWith("SELECT") && q.params[0] === "sandboxes").length;
