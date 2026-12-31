@@ -434,28 +434,38 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 		await building;
 	});
 
-	it("writes one account's entries while another's wait, on Postgres", async () => {
+	it("keeps an account's entries in order while a write waits, and another's not waiting, on Postgres", async () => {
 		const { store, driver } = await sqlStore(kind);
 		if (driver.dialect !== "postgres" || kind.testTimeoutMs !== undefined) return;
-		const slow = [entry("sbx_1", 1, 1)];
-		await store.egressWrites.append(slow);
+		const { egressReads, egressWrites } = store;
+		const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
+		await egressWrites.append([entry("sbx_1", "old", 1)]);
+		const start = await egressReads.arrivals("acc_a");
 		const held = driver.batch([
 			{
 				sql: "UPDATE compute_api_records SET version = version WHERE kind = 'egress' AND id = ?",
-				params: [slow[0]?.id],
+				params: ["egr_sbx_1_old"],
 			},
 			{ sql: "SELECT pg_sleep(2)" },
-		] as Parameters<SqlDriver["batch"]>[0]);
-		await new Promise((resolve) => setTimeout(resolve, 200));
+		]);
+		await pause();
+		// Its first entry has its place, and the second, reported again, waits for the row.
 		let written = false;
-		// Reported again: it has its account's turn, and waits for the row.
-		const waiting = store.egressWrites.append(slow).then(() => {
+		const first = egressWrites.append([entry("sbx_1", "first", 2), entry("sbx_1", "old", 1)]).then(() => {
 			written = true;
 		});
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		await store.egressWrites.append([entry("sbx_2", 1, 1, { accountId: "acc_b" })]);
+		await pause();
+		const second = egressWrites.append([entry("sbx_2", "second", 3)]);
+		await egressWrites.append([entry("sbx_3", "other", 4, { accountId: "acc_b" })]);
+		await pause();
+		const during = await egressReads.arrived("acc_a", start, 100);
 		expect(written).toBe(false);
-		await Promise.all([held, waiting]);
+		await Promise.all([held, first, second]);
+		const after = await egressReads.arrived("acc_a", during?.last ?? "", 100);
+		expect([...(during?.entries ?? []), ...(after?.entries ?? [])].map(({ id }) => id)).toEqual([
+			"egr_sbx_1_first",
+			"egr_sbx_2_second",
+		]);
 	});
 
 	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {
