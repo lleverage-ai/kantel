@@ -29,6 +29,7 @@ function Scenario({
 		<SnapshotsPage
 			source={source.snapshots}
 			sandboxes={source.sandboxes}
+			sandboxHref={(id) => `#${id}/overview`}
 			account={LLEVERAGE}
 			now={FIXTURE_NOW}
 			{...(initialView === undefined ? {} : { initialView })}

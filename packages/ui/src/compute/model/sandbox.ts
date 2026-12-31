@@ -392,8 +392,8 @@ export function sandboxActions(
 		connect: answering,
 		stop,
 		pause: answering,
-		resume: state === "stopped" || state === "paused",
-		fork: answering || state === "stopped" || state === "paused",
+		resume: state === "stopped" || state === "paused" || state === "error",
+		fork: answering || state === "stopped" || state === "paused" || state === "error",
 		recover: state === "error" || (state === "running" && unresponsive),
 	};
 }

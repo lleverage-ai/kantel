@@ -37,7 +37,6 @@ import {
 	IDLE_STOP_CHOICES,
 	stopChoices,
 	useSandboxMenu,
-	whyNoFork,
 	whyNoSave,
 } from "./sandbox-actions.tsx";
 import { filesShown } from "./sandbox-files.tsx";
@@ -56,6 +55,7 @@ import {
 	sandboxesShown,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
+import { whyNoFork, whyNoForkFrom } from "./sandbox-fork.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
 import { countdownText, shortId } from "./sandbox-row-cells.tsx";
@@ -245,10 +245,21 @@ describe("a sandbox whose host isn't connected", () => {
 		expect(whyNoSave({ state: "running" })).toBeUndefined();
 		expect(whyNoSave({ state: "starting" })).toBe("No snapshot yet");
 		expect(whyNoFork({ state: "running", snapshot })).toBeUndefined();
-		expect(whyNoFork({ state: "running" })).toBe("No snapshot yet");
+		// Copied as it is now, so with no snapshot too; any other is copied from its newest.
+		expect(whyNoFork({ state: "running" })).toBeUndefined();
+		for (const state of ["stopped", "paused", "error"] as const) {
+			expect(whyNoFork({ state, snapshot })).toBeUndefined();
+			expect(whyNoFork({ state })).toBe("No snapshot yet");
+		}
 		expect(whyNoFork({ state: "stopping", snapshot })).toBe("Stopping");
 		expect(whyNoFork({ state: "running", snapshot, unresponsive: "It stopped answering." })).toBe("Unresponsive");
 		expect(whyNoFork({ state: "stopped", snapshot, hostUnreachable: true })).toBe("Host unreachable");
+		// From a snapshot in its history, only its host matters.
+		for (const state of ["starting", "running", "stopping", "stopped", "error"] as const) {
+			expect(whyNoForkFrom({ state })).toBeUndefined();
+		}
+		expect(whyNoForkFrom({ state: "running", hostUnreachable: true })).toBe("Host unreachable");
+		expect(whyNoForkFrom({ state: "lost" })).toBe("Lost");
 	});
 
 	it("is read again every 15 seconds, as is any running one, so a missed word of its host is put right", () => {

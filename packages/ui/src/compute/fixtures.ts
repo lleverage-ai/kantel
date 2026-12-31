@@ -2943,7 +2943,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				}),
 			fork: (id) =>
 				answer(`fork ${id}`, () => {
-					const from = find(sandboxes, id, "sandbox");
+					const { snapshot: _, ...from } = find(sandboxes, id, "sandbox");
 					const forkId = nextId("sbx");
 					const name = `${from.name}-fork`;
 					const box: Sandbox = {

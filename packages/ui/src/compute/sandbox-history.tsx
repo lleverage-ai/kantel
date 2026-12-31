@@ -1,7 +1,7 @@
 // A sandbox's own snapshots, on the Snapshots page and its page's Snapshots tab.
 
 import { agoText } from "../primitives/format.ts";
-import { FolderIcon } from "../primitives/icons.tsx";
+import { FolderIcon, ForkIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
@@ -18,6 +18,7 @@ import {
 import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { ShowMore, useHistory } from "./history.tsx";
 import { ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "./parts.tsx";
+import { type ForkCalls, forkSandbox, unless, useForking, whyNoForkFrom } from "./sandbox-fork.ts";
 import { useSnapshotDelete } from "./snapshot-delete.ts";
 
 const SNAPSHOT_REASON_LABELS: Readonly<Record<SnapshotReason, string>> = {
@@ -26,14 +27,14 @@ const SNAPSHOT_REASON_LABELS: Readonly<Record<SnapshotReason, string>> = {
 	periodic: "While running",
 };
 
-/** One sandbox's history: its own snapshots, newest first, each with Browse files and Delete. Its page's Snapshots tab. */
+/** One sandbox's history: its own snapshots, newest first, each with Browse files, Fork from this and Delete. Its page's Snapshots tab. */
 export function SandboxHistory({
 	source,
 	sandbox,
 	now,
 	fill = false,
 	onBrowse,
-	say,
+	fork,
 }: {
 	source: SnapshotsSource;
 	sandbox: Sandbox;
@@ -41,9 +42,10 @@ export function SandboxHistory({
 	/** The table fills the room its page leaves (TableFrame's `fill`): on Snapshots, not on a sandbox's own tab. */
 	fill?: boolean;
 	onBrowse: (snap: SandboxSnapshot) => void;
-	/** Says what was done, over the page. */
-	say: (text: string) => void;
+	/** Forks the sandbox from one, and says over the page what that or a delete came to. */
+	fork: ForkCalls;
 }) {
+	const forking = useForking(sandbox.id);
 	const read = useHistory(() => source.history(sandbox.id, sandbox.accountId), [source, sandbox.id, sandbox.accountId]);
 	const { state, reload } = read;
 	// A stop or a save while it's shown adds a snapshot: read the history again.
@@ -51,7 +53,7 @@ export function SandboxHistory({
 	const { left, deleting, ask, confirm } = useSnapshotDelete<SandboxSnapshot>(
 		(id) => source.removeSnapshot(id),
 		({ takenAt }) => {
-			say(`Deleted ${sandbox.name}'s snapshot from ${agoText(takenAt, now)}.`);
+			fork.onNotice({ level: "info", text: `Deleted ${sandbox.name}'s snapshot from ${agoText(takenAt, now)}.` });
 			reload();
 		},
 	);
@@ -98,6 +100,14 @@ export function SandboxHistory({
 									label: "Browse files",
 									icon: <FolderIcon size="sm" />,
 									onSelect: () => onBrowse(snap),
+								},
+								{
+									kind: "item",
+									id: "fork",
+									label: forking ? "Forking" : "Fork from this",
+									icon: <ForkIcon size="sm" />,
+									...(forking ? { disabled: true } : unless(whyNoForkFrom(sandbox))),
+									onSelect: () => forkSandbox(fork, sandbox, snap.id),
 								},
 								{ kind: "separator", id: "sep-delete" },
 								{

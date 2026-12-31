@@ -492,6 +492,20 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a fork from a snapshot in a sandbox's history leads to it",
+		story: "compute--console--snapshots",
+		run: async (page) => {
+			await page.getByText("By sandbox", { exact: true }).click();
+			await page
+				.getByRole("button", { name: /^Actions for the snapshot/ })
+				.last()
+				.click();
+			await page.getByRole("menuitem", { name: "Fork from this" }).click();
+			await page.getByRole("link", { name: /^Open .*-fork$/ }).click();
+			await until(page, "the fork is open", () => document.title.endsWith("-fork – Kantel"));
+		},
+	},
+	{
 		name: "Fork says so while it runs, and a second waits for it",
 		story: "compute--sandbox-page--answering-slowly",
 		run: async (page) => {
