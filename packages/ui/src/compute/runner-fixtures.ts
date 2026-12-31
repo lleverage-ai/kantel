@@ -1,8 +1,15 @@
 // Sample GitHub runners for the Runners page's stories and the console's recorded mode.
 
 import { HOUR, MINUTE } from "../primitives/format.ts";
-import type { Pool, Template } from "./compute-model.ts";
-import type { RunnerJob, RunnerKind, RunnersCheck, RunnersConnection, RunnersSource } from "./runners.ts";
+import type { Pool, SandboxShapes } from "./compute-model.ts";
+import type {
+	RunnerJob,
+	RunnerKind,
+	RunnersCheck,
+	RunnersConnection,
+	RunnersSource,
+	RunnerTemplate,
+} from "./runners.ts";
 
 export type RunnerScenario = "working" | "not-installed" | "no-kinds" | "broken" | "long-names";
 
@@ -120,7 +127,8 @@ export function createRunnerFixtures(options: {
 	readonly accountId: string;
 	readonly gate: <T>(make: () => T | Promise<T>) => Promise<T>;
 	readonly pools: () => readonly Pool[];
-	readonly templates: () => Promise<readonly Pick<Template, "id" | "name" | "spec">[]>;
+	readonly templates: () => Promise<readonly RunnerTemplate[]>;
+	readonly shapes: () => SandboxShapes;
 }): RunnersSource {
 	const { scenario, gate, now } = options;
 	const start = now();
@@ -180,19 +188,19 @@ export function createRunnerFixtures(options: {
 			gate(() => {
 				connections.delete(id);
 			}),
-		setKind: (id, label, input) =>
+		addKind: (id, label, input) =>
 			gate(() =>
-				change(id, (current) => {
-					const known = current.kinds.find((kind) => kind.label === label);
-					const kind = { label, queued: 0, starting: 0, idle: 0, busy: 0, ...known, ...input };
-					return {
-						...current,
-						kinds:
-							known === undefined
-								? [...current.kinds, kind]
-								: current.kinds.map((each) => (each.label === label ? kind : each)),
-					};
-				}),
+				change(id, (current) => ({
+					...current,
+					kinds: [...current.kinds, { label, queued: 0, starting: 0, idle: 0, busy: 0, ...input }],
+				})),
+			),
+		changeKind: (id, label, { size, ...rest }) =>
+			gate(() =>
+				change(id, (current) => ({
+					...current,
+					kinds: current.kinds.map((kind) => (kind.label === label ? { ...kind, ...rest, ...size } : kind)),
+				})),
 			),
 		removeKind: (id, label) =>
 			gate(() =>
@@ -200,5 +208,6 @@ export function createRunnerFixtures(options: {
 			),
 		pools: () => gate(options.pools),
 		templates: options.templates,
+		shapes: () => gate(options.shapes),
 	};
 }

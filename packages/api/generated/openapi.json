@@ -11838,6 +11838,115 @@
 					}
 				}
 			},
+			"patch": {
+				"operationId": "updateGithubRunnerKind",
+				"summary": "Change some of a runner kind's settings",
+				"description": "Changes the settings it names and leaves the kind's others as they are, whoever set them; `null` removes one. Runners already made finish as they were made. A key needs `account:admin`.",
+				"tags": ["github-runners"],
+				"parameters": [
+					{
+						"name": "githubRunnersId",
+						"in": "path",
+						"required": true,
+						"description": "The runner integration's ID.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "label",
+						"in": "path",
+						"required": true,
+						"description": "The `runs-on` label that picks this pool, such as `kantel-8vcpu`. Lower case.",
+						"schema": {
+							"type": "string",
+							"pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+						}
+					}
+				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/UpdateGithubRunnerKindBody"
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "The integration.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/GithubRunners"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"409": {
+						"description": "`conflict`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			},
 			"delete": {
 				"operationId": "deleteGithubRunnerKind",
 				"summary": "Remove one runner kind",
@@ -25151,6 +25260,125 @@
 					}
 				},
 				"title": "UpdateEnvironmentBody"
+			},
+			"UpdateGithubRunnerKindBody": {
+				"type": "object",
+				"properties": {
+					"pool": {
+						"type": "string",
+						"description": "The account's pool to move it to, by ID or name. Absent: it stays in the pool it is in."
+					},
+					"template": {
+						"type": "string",
+						"minLength": 1,
+						"description": "The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path."
+					},
+					"resources": {
+						"$ref": "#/components/schemas/GithubRunnerResources"
+					},
+					"hostLabels": {
+						"anyOf": [
+							{
+								"type": "object",
+								"patternProperties": {
+									"^.*$": {
+										"type": "string"
+									}
+								},
+								"description": "Run only on hosts with each of these labels, among the hosts of the pool the kind is in. A new kind goes in the pool whose hosts they select."
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"environments": {
+						"anyOf": [
+							{
+								"type": "array",
+								"items": {
+									"type": "string"
+								},
+								"maxItems": 10,
+								"description": "Environments each runner starts with, IDs or names in the account, such as one holding a cache token."
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"maxRunners": {
+						"anyOf": [
+							{
+								"type": "integer",
+								"minimum": 1,
+								"maximum": 500,
+								"description": "The most runners the pool has at once, starting or running. Default 20."
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"timeoutMinutes": {
+						"anyOf": [
+							{
+								"type": "integer",
+								"minimum": 5,
+								"maximum": 4320,
+								"description": "How long a runner may live, start to finish, before it is deleted whatever it is doing. Default 360."
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"stickyDisks": {
+						"anyOf": [
+							{
+								"type": "array",
+								"items": {
+									"$ref": "#/components/schemas/GithubRunnerStickyDisk"
+								},
+								"maxItems": 2,
+								"description": "Sticky disks each runner gets a copy of (`KANTEL_STICKY_DISKS`)."
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"runnerCommand": {
+						"anyOf": [
+							{
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 4096,
+								"description": "The shell command that starts the runner, run as the sandbox's default user (`user`, not root) with the just-in-time configuration in `KANTEL_RUNNER_JITCONFIG` and the egress proxy's variables. Default `sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy,NODE_USE_ENV_PROXY runuser -u runner -- /home/runner/actions-runner/run.sh --jitconfig \"$KANTEL_RUNNER_JITCONFIG\"`."
+							},
+							{
+								"type": "null"
+							}
+						]
+					},
+					"repositories": {
+						"anyOf": [
+							{
+								"type": "array",
+								"items": {
+									"type": "string",
+									"pattern": "^[^/\\s]+/[^/\\s]+$"
+								},
+								"maxItems": 500,
+								"description": "Only jobs of these repositories (`owner/name`) get this pool's runners; a job of any other that asks for its label is `ignored`. Absent: any the integration serves. It keeps one repository's jobs off another's runners only with `scope: repository`: a runner registered on the organization may take any job with its labels."
+							},
+							{
+								"type": "null"
+							}
+						]
+					}
+				},
+				"title": "UpdateGithubRunnerKindBody"
 			},
 			"UpdateGithubRunnersBody": {
 				"type": "object",

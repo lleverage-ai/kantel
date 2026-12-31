@@ -185,8 +185,8 @@ describe("apiCompute", () => {
 		const hidden = { runnerCommand: "./run.sh", repositories: ["octo-org/app"] };
 		const resources = { vcpus: 2, memoryMb: 4096 };
 		await ada.putGithubRunnerKind(connection.id, "small", { template: "ci", resources, ...hidden });
-		await runners.setKind(connection.id, "large", { template: "ci", vcpus: 4, memoryMb: 8192, maxRunners: 2 });
-		await runners.setKind(connection.id, "small", { template: "ci", ...resources, maxRunners: 5 });
+		await runners.addKind(connection.id, "large", { template: "ci", vcpus: 4, memoryMb: 8192, maxRunners: 2 });
+		await runners.changeKind(connection.id, "small", { maxRunners: 5 });
 
 		const [read] = await runners.list(account.id);
 		expect(read?.kinds.map((kind) => [kind.label, kind.vcpus, kind.maxRunners])).toEqual([

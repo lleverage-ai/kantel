@@ -3662,7 +3662,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						accountId: LLEVERAGE.id,
 						gate,
 						pools: () => [...pools.values()].map(poolView),
-						templates: async () => (await templates?.list(LLEVERAGE.id)) ?? [],
+						// The sample's, and the one its runners are made from.
+						templates: async () => [
+							...((await templates?.list(LLEVERAGE.id)) ?? []),
+							{ id: "tpl_runner", name: "github-runner" },
+						],
+						shapes: () => DEFAULT_SANDBOX_SHAPES,
 					}),
 				}),
 		...(options.notSuperAdmin === true

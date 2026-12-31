@@ -191,6 +191,7 @@ import {
 	TemplateVersionList,
 	UpdateAccountBody,
 	UpdateEnvironmentBody,
+	UpdateGithubRunnerKindBody,
 	UpdateGithubRunnersBody,
 	UpdateHostBody,
 	UpdateMemberBody,
@@ -2546,6 +2547,23 @@ export const putGithubRunnerKind = defineRoute({
 	errors: [...changeErrors, "not_supported"],
 });
 
+export const updateGithubRunnerKind = defineRoute({
+	operationId: "updateGithubRunnerKind",
+	method: "PATCH",
+	path: "/github-runners/{githubRunnersId}/kinds/{label}",
+	tag: "github-runners",
+	summary: "Change some of a runner kind's settings",
+	description: describe(
+		"Changes the settings it names and leaves the kind's others as they are, whoever set them; `null` removes one.",
+		"Runners already made finish as they were made.",
+		scope("account:admin"),
+	),
+	params: GithubRunnerKindPath,
+	body: UpdateGithubRunnerKindBody,
+	answer: { status: 200, description: "The integration.", schema: GithubRunners },
+	errors: [...changeErrors, "not_supported"],
+});
+
 export const deleteGithubRunnerKind = defineRoute({
 	operationId: "deleteGithubRunnerKind",
 	method: "DELETE",
@@ -2570,6 +2588,7 @@ export const githubRunnerRoutes = {
 	checkGithubRunners,
 	rotateGithubRunnersSecret,
 	putGithubRunnerKind,
+	updateGithubRunnerKind,
 	deleteGithubRunnerKind,
 } as const;
 

@@ -2,6 +2,7 @@ import { createKantelClient, type KantelClient } from "@kantel/api/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANIFEST_TTL_MS } from "../src/github-manifest.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
 // Setting runners up: the App made from a manifest, what GitHub says of it, and its kinds one at a time. GitHub is a
@@ -37,7 +38,9 @@ async function signedPing(secret: string): Promise<RequestInit> {
 	return { method: "POST", headers: { "x-github-event": "ping", "x-hub-signature-256": signature }, body };
 }
 
-async function setUp() {
+async function setUp(over: (store: ComputeStore) => Partial<ComputeStore> = () => ({})) {
+	const made = createMemoryStore();
+	const store: ComputeStore = { ...made, ...over(made) };
 	const pem = await testPem();
 	/** What GitHub answers a path (its query left out); `undefined` is a 404, a number that status. */
 	const github: { [path: string]: unknown } = {
@@ -51,6 +54,9 @@ async function setUp() {
 	const asked: string[] = [];
 	const logged: string[] = [];
 	const api = createComputeApi({
+		store,
+		// A store of the test's own seals the App's key only with a secrets key.
+		secretsKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))),
 		backend: createStubBackend(),
 		templates: true,
 		accountHosts: true,
@@ -84,7 +90,7 @@ async function setUp() {
 		});
 	const tom = client("tom");
 	await tom.createTemplate({ name: "ci", spec: { setup: "true" } });
-	return { api, tom, client, github, asked, logged, answers, pem };
+	return { api, store, tom, client, github, asked, logged, answers, pem };
 }
 
 /** The `state` GitHub would send back from a form. */
@@ -144,9 +150,71 @@ describe("making a GitHub App from a manifest", () => {
 		vi.useRealTimers();
 		// None of those spent GitHub's code, which works once.
 		expect(asked).toEqual([]);
-		await tom.finishGithubApp({ code: "code-1", state });
-		await expect(tom.finishGithubApp({ code: "code-1", state })).rejects.toMatchObject({ code: "conflict" });
+		const made = await tom.finishGithubApp({ code: "code-1", state });
+		// Asked again, as when its answer was lost: what it made, and GitHub isn't asked. Another App's code isn't that.
+		expect(await tom.finishGithubApp({ code: "code-1", state })).toEqual(made);
+		await expect(tom.finishGithubApp({ code: "code-2", state })).rejects.toMatchObject({ code: "conflict" });
+		await expect(client("eve").finishGithubApp({ code: "code-1", state })).rejects.toMatchObject({ code: "forbidden" });
+		expect(asked).toEqual(["POST /app-manifests/code-1/conversions"]);
 		expect((await tom.listGithubRunners()).items).toHaveLength(1);
+	});
+
+	/** The integrations and unrevoked keys kept. */
+	const kept = async (store: ComputeStore) => [
+		(await store.githubRunners.list()).length,
+		(await store.apiKeys.list()).filter((key) => key.revokedAt === undefined).length,
+	];
+
+	it("keeps nothing of an exchange GitHub or the store failed, and takes one GitHub failed again", async () => {
+		const down = { store: true };
+		const { tom, store, github } = await setUp((made) => ({
+			async connectGithubRunners(record, key) {
+				if (down.store) throw new Error("The database is away");
+				await made.connectGithubRunners(record, key);
+			},
+		}));
+		const answer = github["POST /app-manifests/code-1/conversions"];
+		const state = stateOf(await tom.startGithubApp({ owner: "octo-org" }));
+		const finish = () => tom.finishGithubApp({ code: "code-1", state });
+		github["POST /app-manifests/code-1/conversions"] = 503;
+		await expect(finish()).rejects.toMatchObject({ code: "unavailable" });
+		expect(await kept(store)).toEqual([0, 0]);
+		github["POST /app-manifests/code-1/conversions"] = answer;
+		await expect(finish()).rejects.toThrow();
+		expect(await kept(store)).toEqual([0, 0]);
+		down.store = false;
+		await finish();
+		expect(await kept(store)).toEqual([1, 1]);
+	});
+
+	it("answers a retry with what it made when all was stored and the answer lost", async () => {
+		const lost = { yet: false };
+		const { tom, store, asked } = await setUp((made) => ({
+			async connectGithubRunners(record, key) {
+				await made.connectGithubRunners(record, key);
+				if (!lost.yet) throw new Error("The connection dropped");
+			},
+		}));
+		const state = stateOf(await tom.startGithubApp({ owner: "octo-org" }));
+		await expect(tom.finishGithubApp({ code: "code-1", state })).rejects.toThrow();
+		expect(await tom.finishGithubApp({ code: "code-1", state })).toMatchObject({ appId: 77, owner: "octo-org" });
+		expect(asked).toHaveLength(1);
+		expect(await kept(store)).toEqual([1, 1]);
+	});
+
+	it("leaves no integration, and no key that works, of someone who left the organisation meanwhile", async () => {
+		const { tom, client, store } = await setUp((made) => ({
+			async connectGithubRunners(record, key) {
+				await made.connectGithubRunners(record, key);
+				await made.members.delete(`${record.accountId}:usr_ann`);
+			},
+		}));
+		const ann = client("ann");
+		const org = await tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "admin" })).code ?? "" });
+		const state = stateOf(await ann.startGithubApp({ account: org.id, owner: "octo-org" }));
+		await expect(ann.finishGithubApp({ code: "code-1", state })).rejects.toMatchObject({ code: "forbidden" });
+		expect(await kept(store)).toEqual([0, 0]);
 	});
 
 	it("is an account admin's to begin", async () => {
@@ -294,6 +362,36 @@ describe("an integration's kinds, one at a time", () => {
 		await tom.deleteGithubRunnerKind(integration.id, "large");
 		expect(await kinds()).toEqual({ small: before.small });
 		await expect(tom.deleteGithubRunnerKind(integration.id, "large")).rejects.toMatchObject({ code: "not_found" });
+	});
+
+	it("changes only the settings a change names, and removes those it says are null", async () => {
+		const { tom, integration } = await connected();
+		const change = (body: Parameters<KantelClient["updateGithubRunnerKind"]>[2], label = "small") =>
+			tom.updateGithubRunnerKind(integration.id, label, body);
+		const hidden = { runnerCommand: "./run.sh", repositories: ["octo-org/app"] };
+		await tom.putGithubRunnerKind(integration.id, "small", { ...KIND, ...hidden, timeoutMinutes: 30 });
+		await tom.putGithubRunnerKind(integration.id, "large", KIND);
+		// Several people's at once, each of another setting: all are kept.
+		await Promise.all([
+			change({ maxRunners: 3 }),
+			change({ resources: { vcpus: 4, memoryMb: 8192 } }),
+			change({ repositories: ["octo-org/other"] }),
+			change({ timeoutMinutes: null }),
+		]);
+		expect((await tom.getGithubRunners(integration.id)).pools).toEqual([
+			{
+				label: "small",
+				template: "ci",
+				resources: { vcpus: 4, memoryMb: 8192 },
+				runnerCommand: "./run.sh",
+				repositories: ["octo-org/other"],
+				maxRunners: 3,
+			},
+			{ label: "large", ...KIND },
+		]);
+		await expect(change({ maxRunners: 1 }, "gone")).rejects.toMatchObject({ code: "not_found" });
+		await expect(change({ template: "gone" })).rejects.toMatchObject({ code: "not_found" });
+		await expect(change({ resources: { vcpus: 4, memoryMb: 1000 } })).rejects.toMatchObject({ code: "invalid" });
 	});
 
 	it("refuses one whose template is gone, or a twenty-first", async () => {

@@ -1472,6 +1472,15 @@ func (c *Client) DeleteGithubRunnerKind(ctx context.Context, githubRunnersID str
 	return c.Do(ctx, Call{Method: "DELETE", Path: fmt.Sprintf("/github-runners/%s/kinds/%s", url.PathEscape(githubRunnersID), url.PathEscape(label)), Query: nil}, opts...)
 }
 
+// UpdateGithubRunnerKind PATCH /github-runners/{githubRunnersId}/kinds/{label}: Change some of a runner kind's settings. Changes the settings it names and leaves the kind's others as they are, whoever set them; `null` removes one. Runners already made finish as they were made. A key needs `account:admin`.
+func (c *Client) UpdateGithubRunnerKind(ctx context.Context, githubRunnersID string, label string, body UpdateGithubRunnerKindBody, opts ...CallOption) (*GithubRunners, error) {
+	var out GithubRunners
+	if err := c.Do(ctx, Call{Method: "PATCH", Path: fmt.Sprintf("/github-runners/%s/kinds/%s", url.PathEscape(githubRunnersID), url.PathEscape(label)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PutGithubRunnerKind PUT /github-runners/{githubRunnersId}/kinds/{label}: Add or change one runner kind. Sets the kind with this `runs-on` label, whole, and leaves the integration's others as they are. Runners already made finish as they were made. A key needs `account:admin`.
 func (c *Client) PutGithubRunnerKind(ctx context.Context, githubRunnersID string, label string, body PutGithubRunnerKindBody, opts ...CallOption) (*GithubRunners, error) {
 	var out GithubRunners

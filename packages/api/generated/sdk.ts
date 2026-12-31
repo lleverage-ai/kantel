@@ -3524,6 +3524,24 @@ export interface UpdateEnvironmentBody {
 	readonly description?: string;
 }
 
+export interface UpdateGithubRunnerKindBody {
+	/** The account's pool to move it to, by ID or name. Absent: it stays in the pool it is in. */
+	readonly pool?: string;
+	/** The template each runner's microVM is made from, an ID or name in the account. Its image must have the GitHub Actions runner at `runnerCommand`'s path. */
+	readonly template?: string;
+	/** A microVM's shape, held to what a create takes (`SandboxShapeInput`): memory in its steps and per-vCPU range. */
+	readonly resources?: GithubRunnerResources;
+	readonly hostLabels?: {
+		readonly [key: string]: string;
+	} | null;
+	readonly environments?: readonly string[] | null;
+	readonly maxRunners?: number | null;
+	readonly timeoutMinutes?: number | null;
+	readonly stickyDisks?: readonly GithubRunnerStickyDisk[] | null;
+	readonly runnerCommand?: string | null;
+	readonly repositories?: readonly string[] | null;
+}
+
 export interface UpdateGithubRunnersBody {
 	readonly name?: string;
 	readonly appId?: number;
@@ -4468,6 +4486,13 @@ export interface KantelClient {
 		body: PutGithubRunnerKindBody,
 		options?: CallOptions,
 	): Promise<GithubRunners>;
+	/** Change some of a runner kind's settings. Changes the settings it names and leaves the kind's others as they are, whoever set them; `null` removes one. Runners already made finish as they were made. A key needs `account:admin`. `PATCH /github-runners/{githubRunnersId}/kinds/{label}` */
+	updateGithubRunnerKind(
+		githubRunnersId: string,
+		label: string,
+		body?: UpdateGithubRunnerKindBody,
+		options?: CallOptions,
+	): Promise<GithubRunners>;
 	/** Remove one runner kind. Its runners finish the jobs they have; its queued jobs get none. A key needs `account:admin`. `DELETE /github-runners/{githubRunnersId}/kinds/{label}` */
 	deleteGithubRunnerKind(githubRunnersId: string, label: string, options?: CallOptions): Promise<void>;
 	/** List sticky disks. `not_supported` while sticky disks are off (`KANTEL_STICKY_DISKS=experimental`). A key needs `account:read`. `GET /sticky-disks` */
@@ -5072,6 +5097,16 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 				options,
 				{
 					method: "PUT",
+					path: `/github-runners/${encodeURIComponent(githubRunnersId)}/kinds/${encodeURIComponent(label)}`,
+					body,
+				},
+				callOptions,
+			),
+		updateGithubRunnerKind: (githubRunnersId, label, body = {}, callOptions) =>
+			send(
+				options,
+				{
+					method: "PATCH",
 					path: `/github-runners/${encodeURIComponent(githubRunnersId)}/kinds/${encodeURIComponent(label)}`,
 					body,
 				},
