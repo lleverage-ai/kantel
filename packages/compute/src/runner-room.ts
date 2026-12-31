@@ -16,7 +16,7 @@
  * Rounds are counted, not timed: a runner carries the turn it was made on, so a refusal that is only recorded after a
  * sign came, on whichever gateway, is known to be older than the sign and doesn't undo it.
  */
-import type { RunnerPool } from "./github-runners.ts";
+import type { RunnerPool } from "./runner-records.ts";
 
 /** How long until a runner is made to look for room when nothing says there is any, first and at the longest. */
 export const ROOM_PROBE_MS = 60_000;
