@@ -13,6 +13,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore, type PlacementRecord } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { answeredByHost, sentToHost } from "./protocol-samples.ts";
 
 const BOTH = ["microvm", "isolate"] as const;
 
@@ -177,7 +178,11 @@ class Host {
 		if (message.type !== "call") return;
 		const p = message.params as { [key: string]: unknown };
 		this.calls.push({ method: message.method ?? "", params: p });
-		const answer = (result: unknown) => this.receive(JSON.stringify({ type: "result", id: message.id, result }));
+		sentToHost(message);
+		const answer = (result: unknown) => {
+			answeredByHost(message.method, result);
+			this.receive(JSON.stringify({ type: "result", id: message.id, result }));
+		};
 		const fail = (error: { code: string; message: string }) =>
 			this.receive(JSON.stringify({ type: "result", id: message.id, error }));
 		const id = String(p.sandboxId);
@@ -598,6 +603,25 @@ describe("upgrading an isolate on kantel-host hosts", () => {
 		// Its commands go to the microVM now.
 		await root.runCommand(sandbox.id, { command: "ls" });
 		expect(vms.calls.filter((call) => call.method === "sandbox.exec")).toHaveLength(2);
+	});
+
+	it("sends its host the sandbox's egress, signing key and custom shape", async () => {
+		const features = [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateUpgrade, HOST_FEATURES.customShapes];
+		const { root, service, hosts } = await setup([
+			{ name: "both", facts: factsOf(BOTH, [...features, HOST_FEATURES.gitSigning]) },
+		]);
+		const { id } = await root.createSandbox({ type: "isolate", wait: true });
+		const shape = { vcpus: 3, memoryMiB: 3072, diskGiB: 30 };
+		const own = {
+			egress: { mode: "none" },
+			gitSigning: { format: "ssh", keyId: "key_1", fingerprint: "SHA256:abc", publicKey: "ssh-ed25519", version: 1 },
+			signingVersion: 1,
+		} as const;
+		await service.sandboxes.upgrade(id, { operationId: "upg_1", shape, ...own });
+		expect(hosts[0]?.calls.find((call) => call.method === "sandbox.upgrade")?.params).toMatchObject({
+			...shape,
+			...own,
+		});
 	});
 
 	it("is refused on a placement a lost host's fence holds, leaving the fence its loss needs", async () => {

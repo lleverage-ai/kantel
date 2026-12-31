@@ -435,6 +435,7 @@ func TestPoolsAndHostMove(t *testing.T) {
 	eq(t, "default", out("pool", "default", "ci"), "pool_ci builds is the default")
 	eq(t, "sync", out("pool", "sync", "ci", "on"), "pool_ci builds syncs: its hosts join its mesh")
 	eq(t, "unsync", out("pool", "sync", "ci", "off"), "pool_ci builds doesn't sync")
+	eq(t, "wrong sync", tt.run([]string{"pool", "sync", "ci", "yes"}, opts{routes: r}).Code, 2)
 	eq(t, "rm", out("pool", "rm", "ci"), "deleted ci")
 	eq(t, "move", out("host", "move", "host_6t5r4e", "ci"), "host_6t5r4e in pool_ci draining")
 	eq(t, "calls", strings.Join(calls, ", "),

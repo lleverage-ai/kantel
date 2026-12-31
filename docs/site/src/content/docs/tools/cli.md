@@ -217,6 +217,8 @@ kantel kill sbx_g2yy5jhyqr "$cmd"
 
 `kantel ps --json` has the end of each command's output, with `outputCut` where there is more; `attach` prints it from the start.
 
+A kill can't arrive while the sandbox's host is out of reach, or while the sandbox is paused. `kantel kill` then says the command may still be running, and `kantel ps` shows it: kill it again once the host is back. On a paused sandbox, the kill goes as it resumes.
+
 `logs` and `attach` exit with the command's exit code once it ends. They print all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
 
 `kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
@@ -277,15 +279,15 @@ Both push and scp go through Kantel's files API, so they work on isolates as wel
 ## Ports, SSH, desktop and browser
 
 ```sh
-kantel host sbx_g2yy5jhyqr 3000          # an HTTPS URL for port 3000, with a token in it
-kantel host sbx_g2yy5jhyqr 3000 --public # one anyone can open
-kantel ssh sbx_g2yy5jhyqr                # a shell: SSH in a microVM, a pseudo-shell in an isolate
-kantel ssh sbx_g2yy5jhyqr -- uname -a    # one command, with its exit code
-kantel desktop sbx_g2yy5jhyqr            # opens its desktop in your browser
-kantel browser sbx_g2yy5jhyqr            # starts Chromium: opens its live view, prints its CDP URL
+kantel port expose sbx_g2yy5jhyqr 3000          # an HTTPS URL for port 3000, with a token in it
+kantel port expose sbx_g2yy5jhyqr 3000 --public # one anyone can open
+kantel ssh sbx_g2yy5jhyqr                       # a shell: SSH in a microVM, a pseudo-shell in an isolate
+kantel ssh sbx_g2yy5jhyqr -- uname -a           # one command, with its exit code
+kantel desktop sbx_g2yy5jhyqr                   # opens its desktop in your browser
+kantel browser sbx_g2yy5jhyqr                   # starts Chromium: opens its live view, prints its CDP URL
 ```
 
-- `host` prints the port's [URL](/sandboxes/public-ports/). Unless `--public`, it carries a token: anyone with the whole URL can open it. `kantel port list <sandbox>` shows a sandbox's ports and `kantel port hide <sandbox> <port>` stops one working.
+- `port expose` prints the port's [URL](/sandboxes/public-ports/). Unless `--public`, it carries a token: anyone with the whole URL can open it. `kantel port list <sandbox>` shows a sandbox's ports and `kantel port hide <sandbox> <port>` stops one working.
 - `ssh` makes a key pair the first time and keeps it under `~/.config/kantel/ssh/`. After `--` it runs that command instead of a shell; `--print` prints the `ssh` command that connects instead of running it. `--public-key ~/.ssh/id_ed25519.pub` lets in your own key. An isolate has no SSH, so there `ssh` is a pseudo-shell over the commands API that upgrades to a microVM and SSH when a command needs one. See [SSH](/sandboxes/ssh/).
 - `desktop` and `browser` open their page when you're at a terminal, and only print it otherwise or with `--print`. The URLs carry short-lived tokens. Drive the browser with [Playwright](/sandboxes/desktop-and-browser/#drive-it-with-playwright) and the CDP URL `browser` prints.
 

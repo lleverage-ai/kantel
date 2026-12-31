@@ -392,7 +392,7 @@ func TestNewKeepsTheSandboxWhenAPortFails(t *testing.T) {
 	contains(t, "the sandbox", r.Stdout, "Created sbx_test1 (brisk-otter)")
 	contains(t, "the port that worked", r.Stdout, "https://p8080.kantel.test")
 	contains(t, "why", r.Stderr, "unavailable: The tunnel isn't up")
-	contains(t, "again", r.Stderr, "Try again with: kantel host sbx_test1 3000 --public\n")
+	contains(t, "again", r.Stderr, "Try again with: kantel port expose sbx_test1 3000 --public\n")
 
 	r = run(t, append(argv, "--json"), opts{routes: made("running")})
 	eq(t, "json exit", r.Code, 1)
@@ -410,14 +410,14 @@ func TestNewKeepsTheSandboxWhenAPortFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, "json code", failed.Error.Code, "unavailable")
-	contains(t, "json again", failed.Error.Hint, "kantel host sbx_test1 3000 --public")
+	contains(t, "json again", failed.Error.Hint, "kantel port expose sbx_test1 3000 --public")
 
 	// Still starting once its wait ran out: its ports were skipped without a word.
 	r = run(t, argv, opts{routes: made("starting")})
 	eq(t, "starting exit", r.Code, 1)
 	contains(t, "starting", r.Stdout, "Created sbx_test1")
 	contains(t, "starting why", r.Stderr, "sbx_test1 is still starting")
-	contains(t, "starting again", r.Stderr, "kantel host sbx_test1 3000 --public; kantel host sbx_test1 8080")
+	contains(t, "starting again", r.Stderr, "kantel port expose sbx_test1 3000 --public; kantel port expose sbx_test1 8080")
 }
 
 // Starting a paused sandbox drops its memory, so it takes saying so. Kantel decides, on the state it starts it from.

@@ -1,16 +1,19 @@
 package kantel
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
 // Sandboxes by name. An argument or flag called sandbox is a sandbox's ID or its name; nameSandboxes makes each an ID
-// before the command runs (Program.Prepare), so a command only ever has an ID. scp's <sandbox>:<path> asks for itself.
+// before the command runs (Program.Prepare), so a command only ever has an ID. scp's <sandbox>:<path> asks for itself, and
+// the MCP server for each tool call (mcp.go).
 
 // sandboxWord is what an argument or flag that is a sandbox is called.
 const sandboxWord = "sandbox"
@@ -49,12 +52,15 @@ func nameSandboxes(c *cli.Context) error {
 	return nil
 }
 
+// isSandboxID is whether ref is an ID, not a name.
+func isSandboxID(ref string) bool { return strings.HasPrefix(ref, "sbx_") }
+
 // sandboxIDs is the ID of the sandbox each of refs names: ref itself where it is an ID, which always wins and asks Kantel
 // nothing, else its name looked up, each name once and several side by side. Of names that fail, the first's error.
 func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
 	var names []string
 	for _, ref := range refs {
-		if !strings.HasPrefix(ref, "sbx_") && !slices.Contains(names, ref) {
+		if !isSandboxID(ref) && !slices.Contains(names, ref) {
 			names = append(names, ref)
 		}
 	}
@@ -70,7 +76,7 @@ func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
 		return nil, err
 	}
 	found, errs := make([]string, len(names)), make([]error, len(names))
-	sideBySide(len(names), func(i int) { found[i], errs[i] = sandboxNamed(c, client, account, names[i]) })
+	sideBySide(len(names), func(i int) { found[i], errs[i] = sandboxNamed(c.Ctx, client, account, names[i], now(c)) })
 	for _, err := range errs {
 		if err != nil {
 			return nil, err
@@ -87,11 +93,11 @@ func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
 
 // sandboxNamed is the ID of the one sandbox called name in the account, stopped ones too. Several are listed, for the
 // caller to choose from.
-func sandboxNamed(c *cli.Context, client *api.Client, account *string, name string) (string, error) {
+func sandboxNamed(ctx context.Context, client *api.Client, account *string, name string, at time.Time) (string, error) {
 	var found []api.Sandbox
 	query := &api.ListSandboxesQuery{Account: account, All: api.Ptr(true), Name: &name, Limit: api.Ptr(int64(100))}
 	for {
-		page, err := client.ListSandboxes(c.Ctx, query)
+		page, err := client.ListSandboxes(ctx, query)
 		if err != nil {
 			return "", err
 		}
@@ -115,7 +121,7 @@ func sandboxNamed(c *cli.Context, client *api.Client, account *string, name stri
 	}
 	lines := []string{fmt.Sprintf(`%d sandboxes are called "%s": give the ID of the one you mean`, len(found), name)}
 	for _, s := range found {
-		lines = append(lines, fmt.Sprintf("  %s  %s, %s, made %s", s.ID, KindOf(s), s.State, cli.Ago(s.CreatedAt, now(c))))
+		lines = append(lines, fmt.Sprintf("  %s  %s, %s, made %s", s.ID, KindOf(s), s.State, cli.Ago(s.CreatedAt, at)))
 	}
 	return "", cli.Fail(strings.Join(lines, "\n"))
 }

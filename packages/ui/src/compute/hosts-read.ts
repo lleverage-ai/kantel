@@ -1,7 +1,8 @@
 // Reading the hosts and their pools for the Hosts page, with what the page changed shown until a read has it.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
+import { usePageShown } from "../primitives/page-shown.ts";
 import type { HostsSource, Pool } from "./compute-model.ts";
 import type { HostsRead } from "./console-access.ts";
 
@@ -54,13 +55,21 @@ export function useHosts({ state, reload: reloadHosts, pending }: HostsRead, rel
 	// Read again a while after each read settles: every few seconds while a host is updating, so it shows its new version
 	// once it's back, or has its sandboxes moving off, so its row's count moves on, and otherwise every minute, so a host
 	// that falls out of date (or a release the control plane read after this page's first read) shows without a reload.
-	// Never while a read is under way, so a slow one isn't dropped.
+	// Never while a read is under way, so a slow one isn't dropped, nor while the page is off screen: it is read as it is
+	// shown again, where it would have been since.
 	const awaiting = hosts?.some((host) => host.updating !== undefined || host.evacuation?.state === "running") ?? false;
+	const shown = usePageShown();
+	const readAt = useRef(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `state` is that there was another read.
 	useEffect(() => {
-		if (!poll || pending || state.status !== "ready") return;
-		const timer = setTimeout(reload, awaiting ? UPDATE_POLL_MS : REFRESH_MS);
+		readAt.current = Date.now();
+	}, [state]);
+	useEffect(() => {
+		if (!poll || !shown || pending || state.status !== "ready") return;
+		const due = readAt.current + (awaiting ? UPDATE_POLL_MS : REFRESH_MS);
+		const timer = setTimeout(reload, Math.max(0, due - Date.now()));
 		return () => clearTimeout(timer);
-	}, [awaiting, poll, pending, reload, state]);
+	}, [awaiting, poll, shown, pending, reload, state]);
 
 	return { hosts, failed: state.status === "error" ? state : undefined, reload, change };
 }

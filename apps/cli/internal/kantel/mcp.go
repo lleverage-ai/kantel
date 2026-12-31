@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
 // protocolVersions are the protocol revisions this server speaks, newest first.
@@ -311,6 +312,10 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 				finished <- outcome{err: fmt.Errorf("%v", r)}
 			}
 		}()
+		if err := s.nameSandbox(ctx, args); err != nil {
+			finished <- outcome{err: err}
+			return
+		}
 		result, err := tool.call(ctx, toolContext{client: s.client, account: s.account, poll: s.pollEvery}, args)
 		finished <- outcome{result, err}
 	}()
@@ -337,6 +342,26 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 	}
 	s.log(fmt.Sprintf("kantel mcp: %s failed: %s", name, o.err))
 	return success(id, errorResult(o.err.Error()))
+}
+
+// nameSandbox makes a call's sandboxId an ID where it is a name, as nameSandboxes does for a command, so a tool only ever
+// has an ID. An ID asks Kantel nothing.
+func (s *mcpServer) nameSandbox(ctx context.Context, args toolArgs) error {
+	ref := Deref(args.optText("sandboxId"))
+	if ref == "" || isSandboxID(ref) {
+		return nil
+	}
+	id, err := sandboxNamed(ctx, s.client, accountPtr(s.account), ref, time.Now())
+	var unnamed *cli.Error
+	if errors.As(err, &unnamed) {
+		// In place of its hint, which names a command.
+		return &argumentError{unnamed.Message + "\nsandbox_list with all lists the account's sandboxes."}
+	}
+	if err != nil {
+		return err
+	}
+	args["sandboxId"] = id
+	return nil
 }
 
 // serveMCP serves s on stdio: one JSON-RPC message a line in, one answer (or notification) a line out. Requests are

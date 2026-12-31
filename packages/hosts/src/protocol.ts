@@ -1,6 +1,6 @@
 /**
  * The protocol between Kantel and `kantel-host`, the agent on a machine that runs sandboxes. The Go side is
- * apps/host/internal/proto/proto.go; keep the two in step.
+ * apps/host/internal/proto/proto.go. Both are tested against testdata/samples.json there: a change starts with its sample.
  *
  * A host registers once (`POST /v1/hosts/register` with a one-time join token, `kth_…`) and gets a host credential
  * (`khc_…`), stored hashed. It then keeps one WebSocket open to `GET /v1/hosts/connect` with

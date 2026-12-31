@@ -27,7 +27,7 @@ func Program() *cli.Program {
 		Version:     Version,
 		Tagline:     "Kantel's sandboxes from a terminal or a coding agent.",
 		GlobalFlags: GlobalFlags,
-		Everyday: []string{"login", "new", "list", "info", "exec", "logs", "ssh", "push", "scp", "sync", "host", "desktop", "stop", "resume",
+		Everyday: []string{"login", "new", "list", "info", "exec", "logs", "ssh", "push", "scp", "sync", "port expose", "desktop", "stop", "resume",
 			"recover", "fork", "delete", "update"},
 		Groups: []cli.Group{
 			{Name: "sandbox", Summary: "Create, inspect, stop and delete sandboxes (the same as kantel new, list, info, stop…)"},
@@ -56,6 +56,8 @@ func Program() *cli.Program {
 			"sandbox fork": "fork", "sandbox delete": "delete", "sandbox rm": "delete", "sandbox extend": "extend",
 			"sandbox usage": "usage", "sandbox start": "start", "sandbox recover": "recover", "sandbox upgrade": "upgrade",
 			"sandbox move": "move", "put": "files put",
+			// Its name before port expose, a letter from hosts: kept for scripts, and named only as its alias.
+			"host": "port expose",
 		},
 		Deprecated: map[string]string{
 			"put": "kantel files put <sandbox> <local> <remote> (a file of up to 1 MiB), or kantel scp <local> <sandbox>:<remote> for bigger files and directories",

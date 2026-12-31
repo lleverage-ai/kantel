@@ -167,7 +167,8 @@ func TestPoolsAndHostsMove(t *testing.T) {
 	jsonEq(t, "unsync", unsynced.Calls[0].Body, `{"sync":false}`)
 	eq(t, "unsync out", unsynced.Stdout, "builds (pool_ci) doesn't sync.\n")
 	wrong := run(t, []string{"pools", "sync", "pool_ci", "yes"}, opts{routes: r})
-	eq(t, "wrong exit", wrong.Code, 1)
+	eq(t, "wrong exit", wrong.Code, 2)
+	contains(t, "wrong usage", wrong.Stderr, "kantel pools sync <pool> <on|off>")
 	eq(t, "wrong calls", len(wrong.Calls), 0)
 	balanced := run(t, []string{"pools", "placement", "pool_ci", "balanced"}, opts{routes: r})
 	jsonEq(t, "placement", balanced.Calls[0].Body, `{"placement":"balanced"}`)
@@ -176,7 +177,7 @@ func TestPoolsAndHostsMove(t *testing.T) {
 	jsonEq(t, "placement warm", warm.Calls[0].Body, `{"placement":"warm"}`)
 	eq(t, "placement warm out", warm.Stdout, "builds (pool_ci) prefers hosts that already hold what a sandbox needs.\n")
 	wrongMode := run(t, []string{"pools", "placement", "pool_ci", "spread"}, opts{routes: r})
-	eq(t, "placement wrong", wrongMode.Code, 1)
+	eq(t, "placement wrong", wrongMode.Code, 2)
 	eq(t, "placement wrong calls", len(wrongMode.Calls), 0)
 	capped := run(t, []string{"pools", "vcpus", "pool_ci", "1.5"}, opts{routes: r})
 	jsonEq(t, "vcpus", capped.Calls[0].Body, `{"vcpusPerCpu":1.5}`)
@@ -184,9 +185,9 @@ func TestPoolsAndHostsMove(t *testing.T) {
 	uncapped := run(t, []string{"pools", "vcpus", "pool_ci", "off"}, opts{routes: r})
 	jsonEq(t, "vcpus off", uncapped.Calls[0].Body, `{"vcpusPerCpu":null}`)
 	eq(t, "vcpus off out", uncapped.Stdout, "builds (pool_ci) has no vCPU cap.\n")
-	for _, bad := range []string{"0.1", "17", "lots"} {
+	for _, bad := range []string{"0.1", "17", "lots", "NaN"} {
 		refused := run(t, []string{"pools", "vcpus", "pool_ci", bad}, opts{routes: r})
-		eq(t, "vcpus "+bad+" exit", refused.Code, 1)
+		eq(t, "vcpus "+bad+" exit", refused.Code, 2)
 		eq(t, "vcpus "+bad+" calls", len(refused.Calls), 0)
 	}
 	removed := run(t, []string{"pools", "rm", "pool_ci"}, opts{routes: r})

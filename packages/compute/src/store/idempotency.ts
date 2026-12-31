@@ -23,8 +23,8 @@ export interface StoredIdempotency {
 	/** While it is working: who holds the claim (a random ID), so only the holder renews it. */
 	readonly claim?: string;
 	/**
-	 * While it is working: when the claim lapses unless the holder renews it, so a gateway that died mid-call doesn't
-	 * hold the key for ever; another call may then take the claim over.
+	 * While it is working: when the claim lapses unless the holder renews it, so a retry of a call whose gateway died is
+	 * told that it didn't finish. No call takes the claim over.
 	 */
 	readonly claimExpiresAt?: number;
 }

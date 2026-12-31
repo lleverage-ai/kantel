@@ -27,7 +27,10 @@ function using(store: ComputeStore) {
 	return { expiry: store.expiry, put, ids };
 }
 
-async function open(kind: typeof nodeSqliteDatabase = nodeSqliteDatabase) {
+async function open(
+	kind: typeof nodeSqliteDatabase = nodeSqliteDatabase,
+	before: (sql: string) => Promise<void> = async () => {},
+) {
 	const database = await kind.open();
 	closers.push(() => database.close());
 	await migrateComputeStore(database.driver);
@@ -35,7 +38,8 @@ async function open(kind: typeof nodeSqliteDatabase = nodeSqliteDatabase) {
 	let flushes = 0;
 	const driver: SqlDriver = {
 		...database.driver,
-		query: (sql, params = []) => {
+		query: async (sql, params = []) => {
+			await before(sql);
 			seen.push({ sql, params });
 			return database.driver.query(sql, params);
 		},
@@ -137,6 +141,41 @@ describe("what a store removes past its time", () => {
 		seen.length = 0;
 		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 1_000))).toEqual([0]);
 		expect(seen).toHaveLength(1);
+	});
+
+	it.each(STORES)("keeps the key of a call still at work, however old (%s)", async (_name, make) => {
+		const { expiry, put, ids } = await make();
+		await put("idempotency", [
+			{ id: "failed", createdAt: 1, claim: "a", claimExpiresAt: 0 },
+			{ id: "at_work", createdAt: 2, claim: "b", claimExpiresAt: 150 },
+			{ id: "answered", createdAt: 3, body: "{}" },
+		]);
+		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 100))).toEqual([2]);
+		expect(await ids("idempotency")).toEqual(["at_work"]);
+	});
+
+	it.each([
+		["SQLite", nodeSqliteDatabase],
+		["Postgres", pgliteDatabase],
+	] as const)("leaves what took an old one's place as it was being removed (%s)", async (_name, kind) => {
+		let meanwhile: (() => Promise<void>) | undefined;
+		const { expiry, put, ids } = await open(kind, async (sql) => {
+			if (!sql.startsWith("DELETE")) return;
+			const now = meanwhile;
+			meanwhile = undefined;
+			await now?.();
+		});
+		await put("idempotency", [
+			{ id: "old", createdAt: 1, body: "{}" },
+			{ id: "again", createdAt: 2, body: "{}" },
+		]);
+		meanwhile = () => put("idempotency", [{ id: "again", createdAt: 150, claim: "a", claimExpiresAt: 160 }]);
+		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 100))).toEqual([1]);
+		expect(await ids("idempotency")).toEqual(["again"]);
+		await put("deliveries", [{ id: "dlv_a", createdAt: 1, state: "failed" }]);
+		meanwhile = () => put("deliveries", [{ id: "dlv_a", createdAt: 1, state: "pending" }]);
+		expect(await all(0, (at) => expiry.pruneOldest("deliveries", at, 100))).toEqual([0]);
+		expect(await ids("deliveries")).toEqual(["dlv_a"]);
 	});
 
 	it.each(STORES)("keeps a delivery still pending, however old, and goes on past it (%s)", async (_name, make) => {
