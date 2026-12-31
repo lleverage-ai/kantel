@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -125,6 +126,34 @@ func TestNewSaysWhatItMadeAndWhatToTypeNext(t *testing.T) {
 	contains(t, "next", isolate, "kantel exec sbx_test1 -- echo hello")
 	contains(t, "more", isolate, "An isolate has no SSH, Docker or git: kantel upgrade sbx_test1 makes it a microVM")
 	contains(t, "shell", made("microvm"), "kantel ssh sbx_test1")
+}
+
+// One that couldn't start isn't said to be made and ready: only what helps is offered. JSON is Kantel's answer as before.
+func TestSaysWhenANewSandboxCouldntStart(t *testing.T) {
+	full := func(id string) map[string]any {
+		return sandbox(map[string]any{"id": id, "type": "microvm", "state": "error", "placementReason": "insufficient_capacity",
+			"reason": "No host has room for it"})
+	}
+	notMade := routes{"POST /v1/sandboxes": func(call) any { return full("sbx_test1") }}
+	r := run(t, []string{"new"}, opts{routes: notMade, tty: true})
+	eq(t, "exit", r.Code, 1)
+	said := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(r.Stdout, "")
+	eq(t, "says", said, "Couldn't start sbx_test1 (brisk-otter): microvm, error (insufficient_capacity): No host has room for it.\n"+
+		"  Try again:  kantel start sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n")
+	r = run(t, []string{"new", "--json"}, opts{routes: notMade})
+	eq(t, "json exit", r.Code, 1)
+	contains(t, "json", r.Stdout, `"state": "error"`)
+
+	forks := routes{"POST /v1/sandboxes/sbx_test1/fork": func(call) any {
+		return map[string]any{"items": []any{sandbox(map[string]any{"id": "sbx_a"}), full("sbx_b"), full("sbx_c")}}
+	}}
+	r = run(t, []string{"fork", "sbx_test1", "--count", "3"}, opts{routes: forks})
+	eq(t, "fork exit", r.Code, 1)
+	contains(t, "every copy", r.Stdout, "sbx_a")
+	contains(t, "fork next", r.Stdout, "\n  Try again:  kantel start sbx_b sbx_c\n  Delete:     kantel delete sbx_b sbx_c --yes\n")
+	r = run(t, []string{"fork", "sbx_test1", "--json"}, opts{routes: forks})
+	eq(t, "fork json exit", r.Code, 1)
+	notContains(t, "fork json", r.Stdout, "Try again")
 }
 
 func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {

@@ -317,6 +317,14 @@ func TestMCPCreatesASandboxAndRunsACommand(t *testing.T) {
 	eq(t, "from body", string(f.fake.Calls()[2].Raw), `{"from":"base","wait":true}`)
 }
 
+// What sandbox_create labels, sandbox_list finds by it.
+func TestMCPListsByLabel(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	f.handle(t, toolCall(1, "sandbox_list", map[string]any{"labels": map[string]any{"task": "T-1", "team": "web"}}), nil)
+	query := f.fake.Calls()[0].Query
+	eq(t, "query", strings.Join(append(query["label.task"], query["label.team"]...), " "), "T-1 web")
+}
+
 func TestMCPSendsANewIdempotencyKeyForEachExec(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	for i := 1; i <= 2; i++ {

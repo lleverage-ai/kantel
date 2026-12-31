@@ -210,6 +210,7 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			boolean("all", "Include stopped, paused and errored ones."),
 			boolean("mine", "Only the key's person's own, not ones others share in an organisation."),
+			stringsProp("labels", "Only those with all of these labels, such as { task: 'PROJ-12' }."),
 			limitProp,
 			cursorProp,
 		}),
@@ -217,7 +218,7 @@ var mcpTools = []mcpTool{
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			var raw json.RawMessage
 			page, err := t.client.ListSandboxes(ctx, &api.ListSandboxesQuery{Account: accountPtr(t.account), All: a.optBool("all"),
-				Mine: a.optBool("mine"), Limit: a.optInt("limit"), Cursor: a.optText("cursor")}, api.Raw(&raw))
+				Mine: a.optBool("mine"), Label: a.optStrings("labels"), Limit: a.optInt("limit"), Cursor: a.optText("cursor")}, api.Raw(&raw))
 			if err != nil {
 				return toolResult{}, err
 			}
