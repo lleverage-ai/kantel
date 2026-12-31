@@ -42,9 +42,10 @@ export interface CommandsPageOptions {
 	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
 	readonly after?: NewestCursor;
 	readonly offset?: number;
-	/** Only those started at or after this, and those of these IDs. */
+	/** Only those started at or after this, and those of these IDs, but not those of `except`. */
 	readonly since?: number;
 	readonly also?: readonly string[];
+	readonly except?: readonly string[];
 	readonly outputBytes: number;
 	/** Stops after the command that takes the page to this many bytes of JSON: one at least is answered. */
 	readonly maxBytes: number;
@@ -81,13 +82,17 @@ export interface CommandsStore {
 export function memoryCommands(commands: MemoryTable<StoredCommand>): CommandsStore {
 	return {
 		commands: commands.collection,
-		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
+		async listCommandsPage(
+			sandboxId,
+			{ limit, after, offset = 0, since, also = [], except = [], outputBytes, maxBytes },
+		) {
 			const sorted = commands
 				.entries()
 				.filter(
 					({ seq, record }) =>
 						record.sandboxId === sandboxId &&
-						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
+						(since === undefined ||
+							((record.startedAt >= since || also.includes(record.id)) && !except.includes(record.id))) &&
 						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq < after.seq)),
 				)
 				.sort((a, b) => b.record.startedAt - a.record.startedAt || b.seq - a.seq)
