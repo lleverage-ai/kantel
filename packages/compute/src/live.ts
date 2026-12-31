@@ -69,8 +69,11 @@ export interface LiveWatcher {
 export interface LiveRelay {
 	/** Passes a change made here to the other gateways. It must not come back here. */
 	send(change: SandboxChange): void;
-	/** Starts bringing theirs here: `receive` each, and `resync` whenever it missed some, or can't know that it didn't. */
-	start(receive: (change: SandboxChange) => void, resync: () => void): void;
+	/**
+	 * Starts bringing theirs here: `receive` each, and `resync` whenever it missed some, or can't know that it didn't.
+	 * `watching`, when given, reports whether any watcher is currently listening on this gateway.
+	 */
+	start(receive: (change: SandboxChange) => void, resync: () => void, watching?: () => boolean): void;
 	stop(): Promise<void> | void;
 }
 
@@ -145,7 +148,11 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 		resyncedAt = tick();
 		for (const watchers of byAccount.values()) for (const watcher of watchers) watcher.resync();
 	};
-	options.relay?.start((change) => deliver({ change }), resync);
+	options.relay?.start(
+		(change) => deliver({ change }),
+		resync,
+		() => count > 0,
+	);
 	return {
 		publish(change, sandbox) {
 			deliver({ change, last: sandbox });

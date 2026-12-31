@@ -240,4 +240,14 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 		await expect(other.usage?.(peerA, hostId, usage)).rejects.toThrow(/409/);
 		expect(recorded.a).toHaveBeenCalledTimes(1);
 	});
+
+	it("wake a quiet single replica immediately when a second replica starts", async () => {
+		const driver = await sharedDatabase(cleanups);
+		const a = await startReplica(driver, cleanups);
+		expect(a.cluster.cluster.hasPeers()).toBe(false);
+		// With staleMs = 30 s, A's solo tick is 15 s away; B starting wakes A over HTTP right away.
+		const b = await startReplica(driver, cleanups);
+		await eventually(() => expect(a.cluster.cluster.hasPeers()).toBe(true));
+		expect(b.cluster.cluster.hasPeers()).toBe(true);
+	});
 });
