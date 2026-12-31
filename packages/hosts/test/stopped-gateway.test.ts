@@ -450,10 +450,46 @@ describe("the clean-ups of an attempt given up on", () => {
 		later(1_000);
 		host.hold = undefined;
 		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		host.refuse = (method) =>
+			method === "sandbox.create" ? { code: "conflict", message: "already exists on this host" } : undefined;
 		creates.letGo();
-		await expect(first).rejects.toThrow();
+		await expect(first).rejects.toThrow(/already exists on this host/);
 		expect(host.sandboxes.get(id)?.state).toBe("running");
 		expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
+	});
+
+	it.each(["running", "lost"])(
+		"find a later attempt's placement standing, %s, where it was read before",
+		async (state) => {
+			const { service, store, host } = await setup();
+			const id = "sbx-overtaken";
+			const admissions = holding("admit");
+			const admit = store.placeOnTakingHost.bind(store);
+			vi.spyOn(store, "placeOnTakingHost").mockImplementationOnce(async (...args) => {
+				await admissions.hold("admit");
+				return admit(...args);
+			});
+			const first = service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+			await admissions.held();
+			await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+			await store.updatePlacement(id, (latest) => ({ ...latest, state }));
+			admissions.letGo();
+			await expect(first).rejects.toThrow("The sandbox has been made again since");
+			expect(host.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(1);
+			expect(await service.sandboxes.placement(id)).toMatchObject({ state, attempt: 2 });
+		},
+	);
+
+	it("keep its place while a lost host's fence is deleting it there", async () => {
+		const { service, store, host, id, deletes, again, stands } = await leftOver();
+		await store.updatePlacement(id, (latest) => ({ ...latest, state: "lost", fenced: 1 }));
+		const fencing = service.sandboxes.fence(host.hostId, [], undefined);
+		await deletes.held();
+		await expect(again()).rejects.toThrow(/still being deleted/);
+		deletes.letGo();
+		await fencing;
+		await again();
+		await stands();
 	});
 
 	it("are waited for by the start that takes the attempt's place", async () => {
