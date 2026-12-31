@@ -1725,6 +1725,10 @@ for (const kind of testDatabaseKinds()) {
 			expect(await remove("snap_2")).toBe(true);
 			await put("snap_3", "deleting");
 			expect(await name("snap_3")).toBeUndefined();
+			// One expiry was at as it was looked at, and puts back before the write, isn't held, so it isn't named either.
+			const [marked] = await Promise.all([name("snap_3"), soon(() => put("snap_3"))]);
+			expect(marked).toBeUndefined();
+			expect(await name("snap_3")).toMatchObject({ latestSnapshotId: "snap_3" });
 		});
 
 		it("leaves one saved snapshot ready where saves, and a change of the one replaced, meet as they write", async () => {
