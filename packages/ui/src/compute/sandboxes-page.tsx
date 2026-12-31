@@ -975,7 +975,7 @@ function useNearGroups(): readonly [
 			const { skipped } = event as Event & { readonly skipped?: boolean };
 			const key = Number((event.target as HTMLElement).dataset.group);
 			if (skipped === true) {
-				setNear((current) => new Set([...current].filter((other) => other !== key)));
+				setNear((current) => (current.has(key) ? new Set([...current].filter((other) => other !== key)) : current));
 				return;
 			}
 			const withKey = (current: ReadonlySet<number>) => (current.has(key) ? current : new Set(current).add(key));
