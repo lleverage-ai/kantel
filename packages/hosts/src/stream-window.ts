@@ -129,7 +129,7 @@ export function createPortWriter(
 ): PortWriter {
 	const window = link.open(PORT_LEAST_BYTES, PORT_WINDOW_BYTES);
 	/** What waits, from `head`, whose first `gone` bytes are sent: it counts whole until all of it is, as it is held whole. */
-	let queue: Uint8Array[] = [];
+	let queue: (Uint8Array | undefined)[] = [];
 	let head = 0;
 	let gone = 0;
 	let waiting = 0;
@@ -165,9 +165,9 @@ export function createPortWriter(
 		// Its client gone, there is only its host to tell.
 		stop: () => (closing ? abandon() : full()),
 	};
-	/** Ends the ports with more waiting than this one until the link's may take another message; false if it has most. */
-	const makeRoom = (): boolean => {
-		while (link.waiting >= LINK_WAITING_BYTES) {
+	/** Ends the ports with more waiting than this one until there is room for `bytes`; false if it has most itself. */
+	const makeRoom = (bytes: number): boolean => {
+		while (link.waiting > 0 && link.waiting + bytes > LINK_WAITING_BYTES) {
 			let most: Held = self;
 			for (const port of link.held) if (port.waiting() > most.waiting()) most = port;
 			if (most === self) return false;
@@ -201,6 +201,7 @@ export function createPortWriter(
 			gone += part.byteLength;
 			if (gone === next.byteLength) {
 				gone = 0;
+				queue[head] = undefined;
 				head += 1;
 				wait(-next.byteLength - MESSAGE_OVERHEAD);
 				if (head === queue.length || head >= 1024) {
@@ -224,11 +225,12 @@ export function createPortWriter(
 	return {
 		write(bytes) {
 			if (over || closing) return true;
-			// One that can go now needs no room here. Any other is taken whatever its size, once there is some.
+			const size = bytes.byteLength + MESSAGE_OVERHEAD;
+			// One that can go now needs no room here. One bigger than all there is waits alone.
 			const goes = waiting === 0 && bytes.byteLength <= window.room();
-			if (!goes && (waiting >= PORT_WAITING_BYTES || !makeRoom())) return false;
+			if (!goes && ((waiting > 0 && waiting + size > PORT_WAITING_BYTES) || !makeRoom(size))) return false;
 			queue.push(bytes);
-			wait(bytes.byteLength + MESSAGE_OVERHEAD);
+			wait(size);
 			if (unhook === undefined) pump();
 			return true;
 		},
