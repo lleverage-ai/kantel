@@ -140,8 +140,9 @@ export const DAY_MS = 24 * 3_600_000;
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 export const notFound = (what: string) => new KantelError("not_found", `No such ${what}`);
 export const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
+/** Newest first, of items in the order they were recorded (a store's `list`): of two of one millisecond, the later. */
 export const newestFirst = <T extends { readonly createdAt: number }>(items: readonly T[]): T[] =>
-	[...items].sort((a, b) => b.createdAt - a.createdAt);
+	[...items].reverse().sort((a, b) => b.createdAt - a.createdAt);
 
 /** `work` on each item, `atOnce` at a time, answered in the items' order. */
 export async function inTurns<T, R>(items: readonly T[], atOnce: number, work: (item: T) => Promise<R>): Promise<R[]> {

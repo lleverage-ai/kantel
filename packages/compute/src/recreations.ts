@@ -22,7 +22,7 @@ import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { Stops } from "./stops.ts";
 import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
-import { messageOf } from "./util.ts";
+import { messageOf, newestFirst } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /**
@@ -109,10 +109,10 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 		if (sandbox.hostPin !== undefined) return NOT_RECREATED.pinned;
 		// Their leaving stops what of theirs runs, which a lost one doesn't.
 		if (sandbox.visibility === "private" && !(await ownerRemains(store, sandbox))) return NOT_RECREATED.left;
-		const saved = (await store.snapshots.list({ sandboxId: sandbox.id, kind: "saved", state: "ready" }))
-			.filter((snapshot) => snapshot.ref !== undefined && (snapshot.sandboxType ?? "microvm") === "microvm")
-			.sort((a, b) => b.createdAt - a.createdAt);
-		const snapshot = saved[0];
+		const saved = await store.snapshots.list({ sandboxId: sandbox.id, kind: "saved", state: "ready" });
+		const [snapshot] = newestFirst(
+			saved.filter(({ ref, sandboxType }) => ref !== undefined && (sandboxType ?? "microvm") === "microvm"),
+		);
 		if (snapshot === undefined) return NOT_RECREATED.snapshot;
 		const hosts = await ensureHosts();
 		// Shared hosts as its owner may use them (`mayShare`).
