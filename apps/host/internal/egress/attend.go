@@ -1,0 +1,216 @@
+package egress
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// bodyWait is how long the far end may take none of a request that is being sent to it. A server may be slow to begin on
+// a body (it queues it, say), so it is several times the minute common servers allow. One that takes any of it, however
+// slowly, has as long again.
+const bodyWait = 5 * time.Minute
+
+// lookEvery is how often a request under way is looked at (attended.look).
+const lookEvery = 5 * time.Second
+
+// attended is a request the proxy passes on, whose ctx ends as nobody is left at one of its ends: its sandbox's
+// connection has closed, or, until its answer begins, the far end has taken none of what waits to be sent to it for
+// Proxy.bodyWait. Both are asked of the kernel now and then, beside the bytes: a write waiting for the far end sees
+// neither, nor does it say when only part of it has gone. How long the sandbox takes over a body, or either end over
+// what comes after the answer has begun, has no limit.
+type attended struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	client net.Conn
+	wait   time.Duration
+	every  time.Duration
+
+	mu    sync.Mutex
+	timer *time.Timer
+	// server is the connection the request goes out on, until its answer begins; acked is how much the far end had taken
+	// of what was sent on it when that last changed, or nothing waited, at moved.
+	server net.Conn
+	acked  uint64
+	moved  time.Time
+	// left says the far end closed that connection with the answer not begun.
+	left  bool
+	ended bool
+}
+
+// attend watches a request from client until end.
+func (p *Proxy) attend(ctx context.Context, client net.Conn) *attended {
+	a := &attended{client: client, wait: p.bodyWait, every: p.lookEvery}
+	a.ctx, a.cancel = context.WithCancelCause(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.timer = time.AfterFunc(a.every, a.look)
+	return a
+}
+
+// roundTrip is tr's, with the connection it sends req on watched until the answer begins.
+func (a *attended) roundTrip(tr http.RoundTripper, req *http.Request) (*http.Response, error) {
+	res, err := tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(a.ctx, &httptrace.ClientTrace{
+		GotConn: func(got httptrace.GotConnInfo) { a.sending(got.Conn) },
+	})))
+	a.answered()
+	return res, a.why(err)
+}
+
+// sending says the request goes out on server from now.
+func (a *attended) sending(server net.Conn) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.server, a.acked, a.moved = server, 0, time.Now()
+}
+
+// answered says the answer has begun, or won't.
+func (a *attended) answered() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.server = nil
+}
+
+// why is err, or why the request was ended if it was.
+func (a *attended) why(err error) error {
+	a.mu.Lock()
+	left := a.left
+	a.mu.Unlock()
+	switch {
+	case err == nil:
+		return nil
+	case a.ctx.Err() != nil:
+		return context.Cause(a.ctx)
+	case left && errors.Is(err, os.ErrDeadlineExceeded):
+		// The read of the body that look ended.
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+// unwatch leaves the request to go on by itself.
+func (a *attended) unwatch() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ended = true
+	a.timer.Stop()
+}
+
+// end is the request's: nothing of it goes on.
+func (a *attended) end() {
+	a.unwatch()
+	a.cancel(nil)
+}
+
+// upload is a request's body as its sandbox sends it. Closing it leaves what is unread for the connection's owner, where
+// a body of net/http's reads itself to the end: giving up on a request would wait for the sandbox to send the rest.
+type upload struct{ io.ReadCloser }
+
+func (upload) Close() error { return nil }
+
+// takeUpload has req's body be an upload, before anything reads it, and answers the wait for its end once the request has
+// been answered in full: what is left is read and dropped, as closing on a sandbox that is still sending could lose it the
+// answer, and another request on the connection begins after it. False is one that didn't end within wait.
+func takeUpload(req *http.Request, conn net.Conn, wait time.Duration) (ended func() bool) {
+	body := req.Body
+	if body == nil || body == http.NoBody {
+		return func() bool { return true }
+	}
+	req.Body = upload{body}
+	return func() bool {
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		_, err := io.Copy(io.Discard, body)
+		return err == nil
+	}
+}
+
+// closeWrite says to conn's other end that nothing more comes, where conn can.
+func closeWrite(conn net.Conn) {
+	if c, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = c.CloseWrite()
+	}
+}
+
+func (a *attended) look() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ended {
+		return
+	}
+	if closed(a.client) {
+		a.cancel(context.Canceled)
+		return
+	}
+	if a.server != nil && closed(a.server) {
+		// Its transport may be waiting for more of the body from the sandbox, for nobody: that ends, and it sees to the rest.
+		a.left = true
+		_ = a.client.SetReadDeadline(time.Unix(1, 0))
+	} else if a.server != nil {
+		// What can't be asked (not a TCP connection) is left to go on.
+		if acked, waiting, ok := sent(a.server); !ok || !waiting || acked != a.acked {
+			a.acked, a.moved = acked, time.Now()
+		} else if time.Since(a.moved) >= a.wait {
+			a.cancel(os.ErrDeadlineExceeded)
+			return
+		}
+	}
+	a.timer.Reset(a.every)
+}
+
+// control runs ask on conn's socket, or that of the connection it is made over (TLS). One with none is asked nothing;
+// one closed here already is net.ErrClosed.
+func control(conn net.Conn, ask func(fd int)) error {
+	for {
+		if c, ok := conn.(syscall.Conn); ok {
+			raw, err := c.SyscallConn()
+			if err != nil {
+				return err
+			}
+			return raw.Control(func(fd uintptr) { ask(int(fd)) })
+		}
+		over, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return nil
+		}
+		conn = over.NetConn()
+	}
+}
+
+// closed is whether conn is closed, or its other end has closed it or stopped sending, though what that sent before may be
+// unread.
+func closed(conn net.Conn) bool {
+	var events int16
+	err := control(conn, func(fd int) {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}}
+		if _, err := unix.Poll(fds, 0); err == nil {
+			events = fds[0].Revents
+		}
+	})
+	return errors.Is(err, net.ErrClosed) || events&(unix.POLLRDHUP|unix.POLLHUP|unix.POLLERR) != 0
+}
+
+// sent is how many bytes conn's other end has acknowledged, and whether any wait for it to; ok is false where that
+// can't be told.
+func sent(conn net.Conn) (acked uint64, waiting, ok bool) {
+	_ = control(conn, func(fd int) {
+		info, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
+		if err != nil {
+			return
+		}
+		queued, err := unix.IoctlGetInt(fd, unix.SIOCOUTQ)
+		if err != nil {
+			return
+		}
+		acked, waiting, ok = info.Bytes_acked, queued > 0, true
+	})
+	return acked, waiting, ok
+}
