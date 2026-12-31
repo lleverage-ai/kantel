@@ -10137,7 +10137,7 @@
 			"get": {
 				"operationId": "watchEvents",
 				"summary": "Watch sandboxes live",
-				"description": "Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open. The server ends it after 10 minutes, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`.",
+				"description": "Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open: when nothing has come for a minute, it is dead. The server ends it after 10 minutes, with an `end` frame, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, with the `end`'s `position` if it had one, and read what you show again on each `hello` that isn't `resumed`. A key needs `sandboxes:read`.",
 				"tags": ["events"],
 				"parameters": [
 					{
@@ -10145,6 +10145,15 @@
 						"in": "query",
 						"required": false,
 						"description": "The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "position",
+						"in": "query",
+						"required": false,
+						"description": "The last stream's, from its `end`: this one goes on from there where Kantel still holds every change since, a few seconds' worth, and its first `hello` then says `resumed`.",
 						"schema": {
 							"type": "string"
 						}
@@ -21400,6 +21409,22 @@
 				},
 				"title": "JoinOrganisationBody"
 			},
+			"LiveEnd": {
+				"type": "object",
+				"required": ["type", "position"],
+				"properties": {
+					"type": {
+						"type": "string",
+						"const": "end"
+					},
+					"position": {
+						"type": "string",
+						"description": "Where the stream got to: `position` of the next one."
+					}
+				},
+				"title": "LiveEnd",
+				"description": "The server is ending the stream, at the end of its 10 minutes, with everything until now sent. Open the next one at once with this `position`, and its `hello` says whether it `resumed` from there."
+			},
 			"LiveFrame": {
 				"anyOf": [
 					{
@@ -21407,6 +21432,9 @@
 					},
 					{
 						"$ref": "#/components/schemas/LiveSandboxChange"
+					},
+					{
+						"$ref": "#/components/schemas/LiveEnd"
 					}
 				],
 				"title": "LiveFrame",
@@ -21423,6 +21451,10 @@
 					"at": {
 						"type": "integer",
 						"description": "Epoch milliseconds, UTC."
+					},
+					"resumed": {
+						"type": "boolean",
+						"description": "True when the stream goes on from the `position` it was opened with: nothing was missed, and what changed since follows, so there is nothing to read again."
 					}
 				},
 				"title": "LiveHello",

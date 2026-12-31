@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Sandbox, SandboxesSource } from "./compute-model.ts";
+import { FOLLOWED_POLL_MS, HOST_CHECK_POLL_MS, type Sandbox, type SandboxesSource } from "./compute-model.ts";
 import {
 	followSandboxes,
 	forgetSandbox,
@@ -10,6 +10,7 @@ import {
 	localLeft,
 	READ_AGAIN_MS,
 	READ_EACH,
+	readOnTimer,
 	WATCH_SETTLE_MS,
 } from "./live-sandboxes.ts";
 
@@ -128,6 +129,51 @@ describe("followSandboxes", () => {
 		const stop = followSandboxes({}, "acc_1", reload);
 		vi.advanceTimersByTime(WATCH_SETTLE_MS);
 		stop();
+		expect(reload).not.toHaveBeenCalled();
+	});
+});
+
+describe("readOnTimer", () => {
+	/** How long until it reads, with a feed as `following` has it. */
+	const readsAfter = (
+		following: (() => boolean) | undefined,
+		options: { answered?: boolean; readAt?: number } = {},
+	) => {
+		const reload = vi.fn();
+		const start = Date.now();
+		const stop = readOnTimer(following === undefined ? {} : { following }, "acc_1", reload, {
+			wait: HOST_CHECK_POLL_MS,
+			readAt: options.readAt ?? start,
+			answered: options.answered === true,
+		});
+		while (reload.mock.calls.length === 0) vi.advanceTimersByTime(1_000);
+		stop();
+		return Date.now() - start;
+	};
+
+	it("reads rarely while the feed is alive, and as often as ever without one, or with a dead one", () => {
+		expect(readsAfter(() => true)).toBe(FOLLOWED_POLL_MS);
+		expect(readsAfter(() => false)).toBe(HOST_CHECK_POLL_MS);
+		expect(readsAfter(undefined)).toBe(HOST_CHECK_POLL_MS);
+	});
+
+	it("notices a feed that dies", () => {
+		const diesAt = Date.now() + 40_000;
+		expect(readsAfter(() => Date.now() < diesAt)).toBe(45_000);
+	});
+
+	it("reads soon what a call answered between states, which the feed may have been ahead of", () => {
+		expect(readsAfter(() => true, { answered: true })).toBe(HOST_CHECK_POLL_MS);
+	});
+
+	it("counts from the last read, however often the timer is started again", () => {
+		expect(readsAfter(() => true, { readAt: Date.now() - FOLLOWED_POLL_MS + 20_000 })).toBe(30_000);
+	});
+
+	it("reads nothing once stopped", () => {
+		const reload = vi.fn();
+		readOnTimer({ following: () => true }, "acc_1", reload, { wait: 1_000, readAt: Date.now(), answered: false })();
+		vi.advanceTimersByTime(FOLLOWED_POLL_MS * 2);
 		expect(reload).not.toHaveBeenCalled();
 	});
 });

@@ -466,6 +466,23 @@ describe("watchSandboxes", () => {
 			["running", "running"],
 		]);
 	});
+
+	it("publishes a move's host as it is chosen, though its phase is the same, and not its heartbeat", async () => {
+		const changes: SandboxChange[] = [];
+		const sandboxes = watchSandboxes(
+			createMemoryStore().sandboxes,
+			(change) => void changes.push(change),
+			() => 7,
+		);
+		const moving = { operationId: "op_1", phase: "copying" } as NonNullable<StoredSandbox["moving"]>;
+		await sandboxes.insert({ ...record("starting"), moving });
+		await sandboxes.update("sbx_1", (current) => ({ ...current, moving: { ...moving, to: "hst_2" } }));
+		await sandboxes.update("sbx_1", (current) => ({
+			...current,
+			moving: { ...moving, to: "hst_2", heartbeatAt: 8 },
+		}));
+		expect(changes).toHaveLength(2);
+	});
 });
 
 describe("watchResponse", () => {
@@ -598,6 +615,108 @@ describe("watchResponse", () => {
 		// Caught up: changes come one by one again.
 		publish("sbx_1", "running");
 		expect(await next()).toMatchObject([{ sandboxId: "sbx_1" }]);
+	});
+
+	describe("at the end of its lifetime", () => {
+		/** A feed on a clock and a relay the test drives, and streams of it that live for 20 ms. */
+		function timed() {
+			let time = 1_000;
+			let resync = () => {};
+			const feed = createLiveFeed({
+				now: () => time,
+				relay: {
+					send: () => {},
+					start: (_receive, gap) => {
+						resync = gap;
+					},
+					stop: () => {},
+				},
+			});
+			const publish = (sandboxId: string) =>
+				feed.publish({ sandboxId, accountId: "acc_1", state: "stopped", at: time }, record(sandboxId));
+			/** Every frame of a stream, to its end. */
+			const stream = async (position?: string, mayWatch: WatchOptions["mayWatch"] = async (changes) => changes) => {
+				const text = await read(
+					watchResponse({
+						feed,
+						accountId: "acc_1",
+						mayWatch,
+						now: () => time,
+						lifetimeMs: 20,
+						...(position === undefined ? {} : { position }),
+					}),
+					() => false,
+				);
+				return [...text.matchAll(/^data: (.*)$/gm)].map((line) => JSON.parse(line[1] ?? "")) as LiveFrame[];
+			};
+			const endOf = (frames: readonly LiveFrame[]) => {
+				const last = frames.at(-1);
+				return last?.type === "end" ? last.position : undefined;
+			};
+			const passes = (ms: number) => {
+				time += ms;
+			};
+			return { publish, stream, endOf, passes, resync: () => resync() };
+		}
+
+		it("says where it got to, and the next goes on from there with what changed since, and that alone", async () => {
+			const { publish, stream, endOf, passes } = timed();
+			publish("sbx_before");
+			passes(1);
+			const first = await stream();
+			expect(first.map((frame) => frame.type)).toEqual(["hello", "sandbox", "end"]);
+			expect(first[0]).not.toHaveProperty("resumed");
+			passes(1);
+			publish("sbx_between");
+			const second = await stream(endOf(first));
+			expect(second).toMatchObject([
+				{ type: "hello", resumed: true },
+				{ type: "sandbox", sandboxId: "sbx_between" },
+				{ type: "end" },
+			]);
+			// One made in the very millisecond a stream ended is sent again, rather than maybe not at all.
+			passes(1);
+			const third = await stream(endOf(second));
+			expect(third.map((frame) => frame.type)).toEqual(["hello", "sandbox", "end"]);
+			passes(1);
+			expect(await stream(endOf(third))).toMatchObject([{ type: "hello", resumed: true }, { type: "end" }]);
+		});
+
+		it("doesn't resume where it can't know: too late, another feed's, after a gap in the relay, or nonsense", async () => {
+			const { stream, endOf, passes, resync } = timed();
+			const position = endOf(await stream());
+			const resumes = async (from: string | undefined, by = stream) => {
+				const [hello] = await by(from);
+				return hello?.type === "hello" && hello.resumed === true;
+			};
+			passes(LIVE_RECENT_MS - 1);
+			expect(await resumes(position)).toBe(true);
+			expect(await resumes(position, timed().stream)).toBe(false);
+			for (const other of ["", "nonsense", `${position?.split("_")[0]}_x`]) expect(await resumes(other)).toBe(false);
+			passes(1);
+			expect(await resumes(position)).toBe(false);
+
+			const later = endOf(await stream());
+			passes(1);
+			resync();
+			expect(await resumes(later)).toBe(false);
+		});
+
+		it("tells one that comes just after a gap in the relay to read again: its list may be from before it", async () => {
+			const { stream, passes, resync } = timed();
+			resync();
+			passes(1);
+			expect((await stream()).map((frame) => frame.type)).toEqual(["hello", "hello", "end"]);
+			passes(LIVE_RECENT_MS);
+			expect((await stream()).map((frame) => frame.type)).toEqual(["hello", "end"]);
+		});
+
+		it("doesn't say where it got to while it still owes a change", async () => {
+			const { publish, stream } = timed();
+			publish("sbx_1");
+			const frames = await stream(undefined, () => new Promise(() => {}));
+			expect(frames.map((frame) => frame.type)).toEqual(["hello"]);
+		});
 	});
 
 	it("closes a reader that has taken nothing for several keep-alives, and no other", async () => {

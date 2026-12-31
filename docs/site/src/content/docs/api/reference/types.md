@@ -1640,11 +1640,20 @@ A way into an organisation: whoever joins with its code becomes a member.
 | --- | --- | --- | --- |
 | `code` | string | yes | An invite's join code. |
 
+### LiveEnd
+
+The server is ending the stream, at the end of its 10 minutes, with everything until now sent. Open the next one at once with this `position`, and its `hello` says whether it `resumed` from there.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `type` | `"end"` | yes |  |
+| `position` | string | yes | Where the stream got to: `position` of the next one. |
+
 ### LiveFrame
 
 One frame of the account's live stream.
 
-One of: [LiveHello](/api/reference/types/#livehello) or [LiveSandboxChange](/api/reference/types/#livesandboxchange).
+One of: [LiveHello](/api/reference/types/#livehello) or [LiveSandboxChange](/api/reference/types/#livesandboxchange) or [LiveEnd](/api/reference/types/#liveend).
 
 ### LiveHello
 
@@ -1654,6 +1663,7 @@ The stream is open, or, over one that is, changes may have been missed (the gate
 | --- | --- | --- | --- |
 | `type` | `"hello"` | yes |  |
 | `at` | integer | yes | Epoch milliseconds, UTC. |
+| `resumed` | boolean | no | True when the stream goes on from the `position` it was opened with: nothing was missed, and what changed since follows, so there is nothing to read again. |
 
 ### LiveSandboxChange
 

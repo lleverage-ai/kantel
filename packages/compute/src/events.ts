@@ -254,6 +254,7 @@ export function createEvents(options: EventsOptions): Events {
 				feed: live,
 				accountId: account.id,
 				now,
+				...(query.position === undefined ? {} : { position: query.position }),
 				signal: request.signal,
 				// What changed is checked as `listSandboxes` and `listEvents` check what they answer, against the caller as they
 				// are now: one whose key or sign-in has ended, or who has left the account, watches no more.

@@ -740,6 +740,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
 	return {
 		watch: (accountId, changed) => context.live.watch(accountId, changed),
+		following: (accountId) => context.live.following(accountId),
 		list: async (accountId, show, signal) => {
 			// Each page is shown as it comes, and its names are asked for while the next is read: only where some were is the
 			// list mapped again, once they are known.

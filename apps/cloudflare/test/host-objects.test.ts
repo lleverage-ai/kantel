@@ -144,6 +144,8 @@ describe("a host's link in an object of its own", { timeout: 60_000 }, () => {
 				headers: { ...headers, "sec-fetch-site": "cross-site" },
 			});
 			expect(page.status).toBe(200);
+			// Read before anything else is opened: a body left waiting can be let go of.
+			const text = await page.text();
 			const live = await client(worker, url, headers);
 			live.socket.send("hot");
 			await eventually(() => expect(live.got).toEqual(["hot"]));
@@ -151,7 +153,7 @@ describe("a host's link in an object of its own", { timeout: 60_000 }, () => {
 			// What differs by the run: the sandbox's name, and the handshake's key.
 			const same = (head: string) =>
 				head.replaceAll(new URL(port.url).host, "HOST").replace(/(sec-websocket-key: ).*/i, "$1KEY");
-			seen.push([same(await page.text()), same(handshake)]);
+			seen.push([same(text), same(handshake)]);
 			if (objects === "on") expect(await worker.mostAdded(hostId)).toBeLessThan(1_000);
 		}
 		const [apart, stacks] = seen;

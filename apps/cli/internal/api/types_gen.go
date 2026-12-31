@@ -2127,14 +2127,29 @@ const (
 	ListEgressQueryDecisionDenied  ListEgressQueryDecision = "denied"
 )
 
+// The server is ending the stream, at the end of its 10 minutes, with everything until now sent. Open the next one at once with this `position`, and its `hello` says whether it `resumed` from there.
+type LiveEnd struct {
+	// Where the stream got to: `position` of the next one.
+	Position string      `json:"position"`
+	Type     LiveEndType `json:"type"`
+}
+
+type LiveEndType string
+
+const (
+	LiveEndTypeEnd LiveEndType = "end"
+)
+
 // One frame of the account's live stream.
 type LiveFrame = json.RawMessage
 
 // The stream is open, or, over one that is, changes may have been missed (the gateway lost its own feed for a while, or this stream fell far behind). Read what you show again after each one: changes made while no stream was open are not sent, but for those of the few seconds before it opened, which follow its first.
 type LiveHello struct {
 	// Epoch milliseconds, UTC.
-	At   int64         `json:"at"`
-	Type LiveHelloType `json:"type"`
+	At int64 `json:"at"`
+	// True when the stream goes on from the `position` it was opened with: nothing was missed, and what changed since follows, so there is nothing to read again.
+	Resumed *bool         `json:"resumed,omitempty"`
+	Type    LiveHelloType `json:"type"`
 }
 
 type LiveHelloType string

@@ -41,6 +41,11 @@ export interface StreamHandlers<Frame> {
 	onFrames(frames: readonly Frame[]): void;
 	onOpen?(): void;
 	/**
+	 * Something came over a server-sent events stream, a keep-alive between frames too. One silent for longer than its
+	 * keep-alives take is dead, though nothing closed it.
+	 */
+	onHeard?(): void;
+	/**
 	 * The socket closed, by either side. Reconnect with `{ after: handle.cursor }` to resume. A server-sent events stream
 	 * that Kantel refused closes with 4000 and the HTTP status (4401 for a sign-in that ended), one that ended with 1000,
 	 * and one that failed with 1006.
@@ -319,6 +324,7 @@ function openEvents<Frame>(
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) break;
+			if (!closed) handlers.onHeard?.();
 			buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
 			for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
 				const frame = eventFrame(buffer.slice(0, end));
