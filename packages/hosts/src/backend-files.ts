@@ -107,6 +107,7 @@ export type BackendFiles = Pick<
 	| "listFiles"
 	| "readFile"
 	| "readFileStream"
+	| "streamsFiles"
 	| "writeFile"
 	| "writeFilePart"
 	| "writeFileStream"
@@ -115,15 +116,16 @@ export type BackendFiles = Pick<
 export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): BackendFiles {
 	const { call, featuresOf, tierOf } = calls;
 
-	/**
-	 * Refuses a file stream with `not_supported` unless the sandbox's host can stream files, so the compute service falls
-	 * back to `readFile` and `writeFile`, returning its host ID so callers don't look it up again.
-	 */
-	async function streamingHost(sandboxId: string): Promise<string> {
-		const { hostId } = await tierOf(sandboxId);
-		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams)) {
-			throw new KantelError("not_supported", "This sandbox's host can't stream files");
-		}
+	/** The sandbox's host, where it streams the sandbox's files: a microVM's, on a host that can. */
+	async function streamingHost(sandboxId: string): Promise<string | undefined> {
+		const { tier, hostId } = await tierOf(sandboxId);
+		return tier === "microvm" && (await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams) ? hostId : undefined;
+	}
+
+	/** `streamingHost`, refused with `not_supported` where there is none, so callers don't look it up again. */
+	async function requireStreamingHost(sandboxId: string): Promise<string> {
+		const hostId = await streamingHost(sandboxId);
+		if (hostId === undefined) throw new KantelError("not_supported", "This sandbox's host can't stream its files");
 		return hostId;
 	}
 
@@ -185,8 +187,9 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				...(answer?.fenced === true ? { fenced: true } : {}),
 			};
 		},
+		streamsFiles: async (sandboxId) => (await streamingHost(sandboxId)) !== undefined,
 		async readFileStream(sandboxId, path): Promise<FileStream> {
-			const hostId = await streamingHost(sandboxId);
+			const hostId = await requireStreamingHost(sandboxId);
 			// The sink is made before the stream is opened: the host may send a small file whole before `openFile`
 			// resolves. What arrives waits here until the reader takes it, and the reader's takings go back to the host
 			// (`stream.ack`), which sends no more than FILE_STREAM_WINDOW_BYTES past them: a slow client holds the host
@@ -322,7 +325,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, hostId });
 		},
 		async writeFileStream(sandboxId, path, body, mode) {
-			const hostId = await streamingHost(sandboxId);
+			const hostId = await requireStreamingHost(sandboxId);
 			let settle: (reason: string) => void = () => undefined;
 			const ended = new Promise<string>((resolve) => {
 				settle = resolve;

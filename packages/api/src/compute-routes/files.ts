@@ -1,6 +1,6 @@
 /**
- * Files, whole and in parts (any size, without base64), and signed file URLs and archives, with mounts (experimental,
- * behind the deployment's KANTEL_MOUNTS switch).
+ * Files, whole and in parts (any size, without base64), and by signed URL; and archives, with mounts (experimental, behind
+ * the deployment's KANTEL_MOUNTS switch).
  */
 import {
 	CompleteFilePartsBody,
@@ -22,6 +22,10 @@ import {
 } from "../compute-schema.ts";
 import { defineRoute } from "../route.ts";
 import { describe, MOUNTS, scope } from "./common.ts";
+
+/** Where file URLs are refused. */
+const STREAMED =
+	"microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files.";
 
 export const readFile = defineRoute({
 	operationId: "readFile",
@@ -90,9 +94,10 @@ export const createUploadUrl = defineRoute({
 		"A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request",
 		"body, of any size, with no `Authorization` header; the answer is `{ path, size }`. Missing directories are made, and a file already there is replaced only once the upload",
 		"is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only",
-		"mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret.",
+		"mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in",
+		"front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then.",
+		STREAMED,
 		scope("files"),
-		MOUNTS,
 	),
 	params: SandboxPath,
 	body: FileUrlBody,
@@ -110,8 +115,8 @@ export const createDownloadUrl = defineRoute({
 		"A short-lived URL on the API, streamed straight from the sandbox's host: `GET` it, with no `Authorization`",
 		"header, for the file's bytes as they are when it is fetched, whatever its size (`HEAD` for its size alone). The URL is bound to this sandbox and path, and expires",
 		"after `ttlSeconds`. The sandbox must be running when the URL is used. Treat it as a secret.",
+		STREAMED,
 		scope("files"),
-		MOUNTS,
 	),
 	params: SandboxPath,
 	body: FileUrlBody,

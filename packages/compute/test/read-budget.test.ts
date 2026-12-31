@@ -30,6 +30,7 @@ import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
 import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";
+import { streaming } from "./streaming.ts";
 
 interface ReadStats {
 	readonly statements: number;
@@ -180,9 +181,10 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		const counter = countingDriver(database.driver);
 		const store = createSqlComputeStore(counter.driver);
 		let clock = NOW;
+		const stub = createStubBackend();
 		const api: ComputeApi = createComputeApi({
 			// Its readings are taken on a timer, whose reads would count as whichever call they fell in.
-			backend: { ...createStubBackend(), usageReports: undefined },
+			backend: { ...stub, ...streaming(stub), usageReports: undefined },
 			store,
 			mounts: { bundles: createMemoryBundleStore() },
 			now: () => clock,

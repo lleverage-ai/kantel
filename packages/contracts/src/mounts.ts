@@ -25,7 +25,7 @@ export function mountsEnabled(value: string | undefined): boolean {
 }
 
 /** What a create that names `mounts`, or a route of theirs, is told with the switch off. */
-export const MOUNTS_OFF = "Mounts and file URLs are off on this deployment (KANTEL_MOUNTS)";
+export const MOUNTS_OFF = "Mounts are off on this deployment (KANTEL_MOUNTS)";
 
 /** The most mounts one sandbox may have. */
 export const MAX_MOUNTS = 16;

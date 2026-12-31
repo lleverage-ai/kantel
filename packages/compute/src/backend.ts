@@ -1071,9 +1071,6 @@ export interface FileStream {
 	readonly body: ReadableStream<Uint8Array>;
 }
 
-/** The largest body the service collects to write with `writeFile`, for a backend without `writeFileStream`. */
-export const MAX_UNSTREAMED_WRITE_BYTES = 64 * 1024 * 1024;
-
 /** A part of a file: at most `length` bytes from `offset`. */
 export interface FileRange {
 	readonly offset: number;
@@ -1367,14 +1364,15 @@ export interface SandboxBackend {
 	 */
 	planMove?(sandboxId: string, spec: MovePlanSpec): Promise<readonly MoveOption[] | undefined>;
 	/**
-	 * Streams a file out of a running sandbox, whatever its size (signed download URLs). Absent, or refusing with
-	 * `not_supported` (the sandbox's host can't), the service reads it with `readFile` a part at a time.
+	 * Whether a sandbox's files can be streamed, as it is placed now (signed file URLs). Absent, none can: a backend with
+	 * `readFileStream` and `writeFileStream` has it.
 	 */
+	streamsFiles?(sandboxId: string): Promise<boolean>;
+	/** Streams a file out of a running sandbox, whatever its size. `not_supported` where the sandbox's host can't. */
 	readFileStream?(sandboxId: string, path: string): Promise<FileStream>;
 	/**
 	 * Streams `body` into a file, making its directories, replacing what was there only once the whole body has arrived
-	 * (signed upload URLs, archives). Absent, or refusing with `not_supported` before it reads any of `body`, the service
-	 * collects the body (up to `MAX_UNSTREAMED_WRITE_BYTES`) and uses `writeFile`.
+	 * (signed upload URLs, archives). `not_supported`, with none of `body` read, where the sandbox's host can't.
 	 */
 	writeFileStream?(
 		sandboxId: string,

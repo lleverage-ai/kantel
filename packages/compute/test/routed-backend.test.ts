@@ -424,6 +424,7 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 		const stub = createStubBackend();
 		const primary: SandboxBackend = {
 			...stub,
+			streamsFiles: async () => true,
 			readFileStream: async (id, path) => {
 				calls.push(`readFileStream ${id} ${path}`);
 				return { size: 0, body: emptyStream() };
@@ -447,6 +448,8 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			holdsSnapshot: () => false,
 		});
 
+		expect(await routed.streamsFiles?.("sbx_p1")).toBe(true);
+		expect(await routed.streamsFiles?.("sbx_f1")).toBe(false);
 		expect((await routed.readFileStream?.("sbx_p1", "/a"))?.size).toBe(0);
 		expect(await routed.writeFileStream?.("sbx_p1", "/a", emptyStream(), 0o644)).toEqual({ size: 3 });
 		await routed.extractArchive?.("sbx_p1", "/tmp/a.tar", "/out");

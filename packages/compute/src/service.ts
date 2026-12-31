@@ -51,6 +51,7 @@ import { createEvacuations } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
 import { createExpiry } from "./expiry.ts";
 import { createFailures } from "./failures.ts";
+import { createFileUrls } from "./file-urls.ts";
 import { createGuestCalls } from "./guest-calls.ts";
 import { createHostAdmin } from "./host-admin.ts";
 import { createHostAnswers } from "./host-answers.ts";
@@ -234,7 +235,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		hosts: hostRegistry,
 		activity,
 	});
-	const { granteePrincipal, sandboxFor, requireRunning, requireRunningByToken, stillAllowed } = access;
+	const { sandboxFor, requireRunning, stillAllowed } = access;
 
 	// Events, and where they are sent (`events.ts`).
 	const events = createEvents({
@@ -296,7 +297,17 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const fence = createAccountFence({ store, now, records, snapshotBytes });
 	const { takesNew } = fence;
 
-	/** Mounts, bundles, bucket sources, file URLs and archives, when the deployment turned them on. */
+	// Signed file URLs (`file-urls.ts`).
+	const fileUrls = createFileUrls({
+		store,
+		backend,
+		now,
+		publicUrl: (request) => (options.publicUrl ?? new URL(request.url).origin).replace(/\/+$/, ""),
+		apiBasePath,
+		access,
+	});
+
+	/** Mounts, bundles, bucket sources and archives, when the deployment turned them on. */
 	const mounts =
 		options.mounts === undefined
 			? undefined
@@ -309,12 +320,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 						if (sealer === undefined) throw new KantelError("not_supported", BUCKET_CREDENTIALS_UNSUPPORTED);
 						return sealer;
 					},
-					publicUrl: (request) => (options.publicUrl ?? new URL(request.url).origin).replace(/\/+$/, ""),
-					apiBasePath,
 					sandboxFor,
 					requireRunning,
-					requireRunningByToken,
-					granteePrincipal,
 					accountOpen: takesNew,
 					once,
 				});
@@ -829,6 +836,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		...moves.handlers,
 		...commands.handlers(upgrades.upgradeIsolate),
 		...guestCalls.handlers,
+		...fileUrls.handlers,
 		...snapshots.handlers,
 		...environments.handlers,
 		...events.handlers,
@@ -887,7 +895,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 		reportSandboxLost,
 
-		serveFileUrl: servedMounts.serveFileUrl,
+		serveFileUrl: fileUrls.serveFileUrl,
 
 		idle,
 	};

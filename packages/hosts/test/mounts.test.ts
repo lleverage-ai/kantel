@@ -730,14 +730,22 @@ describe("the backend's file streams", () => {
 		return backend.writeFileStream(sandboxId, path, body, 0o640);
 	};
 
-	it("are not_supported on a host without file-streams, so the service falls back", async () => {
+	it("are not_supported on a host without file-streams, and for an isolate on one with them", async () => {
 		const { host, hostId, backend, connect } = await setup();
 		await connect();
 		await backend.create(spec("sbx_one", hostId));
 		host.files.set("/home/user/a.txt", encode("hello"));
 		expect((await failure(read(backend, "sbx_one", "/home/user/a.txt"))).code).toBe("not_supported");
 		expect((await failure(write(backend, "sbx_one", "/home/user/b.txt", streamOf("x")))).code).toBe("not_supported");
+		expect(await backend.streamsFiles?.("sbx_one")).toBe(false);
 		expect(host.calls.some((call) => call.method === "sandbox.files.open")).toBe(false);
+
+		const other = await setup([HOST_FEATURES.fileStreams]);
+		await other.connect();
+		await other.backend.create(spec("sbx_vm", other.hostId));
+		await other.backend.create({ ...spec("sbx_isolate", other.hostId), type: "isolate" });
+		expect(await other.backend.streamsFiles?.("sbx_vm")).toBe(true);
+		expect(await other.backend.streamsFiles?.("sbx_isolate")).toBe(false);
 	});
 
 	it("leave a write the host's message limit can't hold unsent, refused, and send one that fits", async () => {

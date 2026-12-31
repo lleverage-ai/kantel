@@ -1,6 +1,5 @@
 // A signed file URL takes no credential: the compute API hands it to the service before anyone is signed in, whatever
-// its method's body. With mounts off the service refuses it, so it answers 501 not_supported, not 401.
-import { MOUNTS_OFF } from "@kantel/contracts";
+// its method's body. An unknown one is 404 not_found, not 401.
 import { afterEach, describe, expect, it } from "vitest";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
@@ -25,8 +24,10 @@ describe("signed file URLs over HTTP", () => {
 			{ method: "PUT", body: new Uint8Array([1, 2, 3]) },
 		] as const) {
 			const response = await compute.fetch(new Request("http://compute.test/v1/file-urls/kfu_abc-DEF_123", init));
-			expect(response?.status).toBe(501);
-			expect(await response?.json()).toEqual({ error: { code: "not_supported", message: MOUNTS_OFF } });
+			expect(response?.status).toBe(404);
+			expect(await response?.json()).toEqual({
+				error: { code: "not_found", message: "This file URL is unknown or has expired" },
+			});
 		}
 	});
 

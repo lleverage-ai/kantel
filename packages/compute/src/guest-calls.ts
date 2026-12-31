@@ -46,7 +46,7 @@ function atMost(limit: number): TransformStream<Uint8Array, Uint8Array> {
 }
 
 /** Refuses a write into one of the sandbox's mounts, which are read-only. */
-function refuseInMount(sandbox: StoredSandbox, path: string): void {
+export function refuseInMount(sandbox: StoredSandbox, path: string): void {
 	const mount = mountCovering(sandbox.mounts, path);
 	if (mount !== undefined) throw new KantelError("conflict", `${path} is in the read-only mount at ${mount.path}`);
 }
