@@ -17,6 +17,8 @@ export class HostCallError extends Error {
 	readonly unanswered: boolean;
 	/** The host said its failed boot let go of the sandbox's memory (`HostError.memoryDropped`). */
 	readonly memoryDropped: boolean;
+	/** What the host said its failed stop left, its machine down (`HostError.left`). */
+	readonly left?: HostError["left"];
 	/**
 	 * For an operation (`CallOptions.operationId`) whose link dropped: the run of the host it was sent to, which can be
 	 * asked again what came of it. Absent from a host that keeps no operations.
@@ -29,6 +31,7 @@ export class HostCallError extends Error {
 		this.disconnected = how.disconnected === true;
 		this.unanswered = error.unanswered === true;
 		this.memoryDropped = error.memoryDropped === true;
+		if (error.left !== undefined) this.left = error.left;
 		if (how.run !== undefined) this.run = how.run;
 	}
 }
@@ -36,10 +39,11 @@ export class HostCallError extends Error {
 /** A host error as it came, made safe to throw: its code and message strings, or plain ones in their place. */
 export function hostError(error: unknown): HostError {
 	if (!isObject(error)) return { code: "internal", message: `The host's call failed: ${typeof error}` };
-	const { code, message, memoryDropped } = error as { code?: unknown; message?: unknown; memoryDropped?: unknown };
+	const { code, message, memoryDropped, left } = error as { readonly [key in keyof HostError]?: unknown };
 	return {
 		code: typeof code === "string" ? code : "internal",
 		message: typeof message === "string" ? message : "The host's call failed",
 		...(memoryDropped === true ? { memoryDropped: true } : {}),
+		...(left === "stopped" || left === "paused" ? { left } : {}),
 	};
 }

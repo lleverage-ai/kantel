@@ -1,7 +1,7 @@
 import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
-import type { SandboxBackend } from "./backend.ts";
+import { leftByStop, type SandboxBackend } from "./backend.ts";
 import type { SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
 import type { Events } from "./events.ts";
@@ -14,12 +14,16 @@ import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { madeOnOf, type Snapshots } from "./snapshots.ts";
 import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
-import { randomId } from "./util.ts";
+import { messageOf, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** Why a pause's commands were killed when its host stopped the sandbox instead, without its memory. */
 const PAUSE_STOPPED_COLD =
 	"kantel: killed: the sandbox's host couldn't pause it keeping its memory, so it stopped it, which ended its processes\n";
+
+/** Why a sandbox has no snapshot of its stop, which its host carried out all the same. */
+const unsavedReason = (error: unknown): string =>
+	`It was stopped, its disk kept on its host, but the stop couldn't be finished: ${messageOf(error)}`;
 
 /** What a stop adds to the commands it ends: nothing, as whoever asked for it knows. */
 const STOPPED_WITH_IT = "";
@@ -259,15 +263,22 @@ export function createStops(options: StopsOptions): Stops {
 				// Held up from here on, it may reach its host after another gateway has stopped the sandbox and started it again:
 				// its revision, older than that start's, has the host refuse it.
 				const { egressRevision } = began.moved;
-				const taken = await backend.stop(sandbox.id, {
-					keepMemory,
-					waitForHost: !handBack,
-					...(egressRevision === undefined ? {} : { egressRevision }),
-				});
+				const taken = await backend
+					.stop(sandbox.id, {
+						keepMemory,
+						waitForHost: !handBack,
+						...(egressRevision === undefined ? {} : { egressRevision }),
+					})
+					.catch((error: unknown) => {
+						// Failed with its machine down: stopped all the same, with no snapshot of it.
+						const left = leftByStop(error);
+						if (left === undefined) throw error;
+						return { memoryKept: left === "paused", memory: false, unsaved: error };
+					});
 				at = "taken";
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
-				const kept = keepMemory && taken.memory !== false;
+				const kept = keepMemory && (taken.memory !== false || taken.memoryKept === true);
 				// Its commands' processes went with its memory, so they are killed now, and not before: a stop that fails leaves
 				// them running, as they are. A pause keeps them in its memory, followed by their IDs once it runs again.
 				const why =
@@ -279,39 +290,45 @@ export function createStops(options: StopsOptions): Stops {
 						() => false,
 					));
 				const stoppedAt = now();
-				const snapshot: StoredSnapshot = {
-					id: randomId("snap"),
-					accountId: sandbox.accountId,
-					kind: "automatic",
-					sandboxId: sandbox.id,
-					sandboxType: was.type,
-					state: "ready",
-					trigger: "stop",
-					memory: kept,
-					...recordedMachine(was),
-					sizeBytes: taken.sizeBytes,
-					createdAt: stoppedAt,
-					expiresAt: stoppedAt + AUTOMATIC_SNAPSHOT_TTL_MS,
-					ref: taken.ref,
-					...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
-					...(taken.base === undefined ? {} : { base: taken.base }),
-					...madeOnOf(taken),
-					...pooled(await poolOfTaken(was, taken.ref)),
-				};
-				await store.snapshots.put(snapshot);
-				await holdSnapshot(snapshot);
+				const snapshot: StoredSnapshot | undefined =
+					"unsaved" in taken
+						? undefined
+						: {
+								id: randomId("snap"),
+								accountId: sandbox.accountId,
+								kind: "automatic",
+								sandboxId: sandbox.id,
+								sandboxType: was.type,
+								state: "ready",
+								trigger: "stop",
+								memory: kept && taken.memory !== false,
+								...recordedMachine(was),
+								sizeBytes: taken.sizeBytes,
+								createdAt: stoppedAt,
+								expiresAt: stoppedAt + AUTOMATIC_SNAPSHOT_TTL_MS,
+								ref: taken.ref,
+								...(taken.hostId === undefined ? {} : { hostId: taken.hostId }),
+								...(taken.base === undefined ? {} : { base: taken.base }),
+								...madeOnOf(taken),
+								...pooled(await poolOfTaken(was, taken.ref)),
+							};
+				if (snapshot !== undefined) {
+					await store.snapshots.put(snapshot);
+					await holdSnapshot(snapshot);
+				}
 				const finished = (current: StoredSandbox) =>
 					withState(current, kept ? "paused" : "stopped", {
 						// Commands the kill above couldn't write: its memory recorded gone with the stop, so that a later read of one,
 						// or the sweep, kills it (`endedWithMemory`).
 						...(ended ? {} : droppedMemory(current, why)),
-						latestSnapshotId: snapshot.id,
-						latestSnapshotAt: snapshot.createdAt,
+						// None where it couldn't be saved: an earlier one isn't its disk as it is, which its host keeps.
+						latestSnapshotId: snapshot?.id,
+						latestSnapshotAt: snapshot?.createdAt,
 						// Its ports are kept: their exposures outlast the stop (a request is told it is stopped), and its start or
 						// resume keeps them as they were, the same URL and token (`BootOptions.ports`).
-						pausedSnapshotId: kept ? snapshot.id : undefined,
+						pausedSnapshotId: kept ? snapshot?.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
-						reason,
+						reason: reason ?? ("unsaved" in taken ? unsavedReason(taken.unsaved) : undefined),
 					});
 				const said = saying(() => [
 					{
@@ -324,6 +341,8 @@ export function createStops(options: StopsOptions): Stops {
 					},
 				]);
 				await transition(sandbox.id, "stopping", finished, ours, said);
+				// Recorded as it is, and still a failure to whoever asked, such as a restart that needs its disk saved first.
+				if ("unsaved" in taken) throw taken.unsaved;
 			} catch (error) {
 				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
 				// isn't.

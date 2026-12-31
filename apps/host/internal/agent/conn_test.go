@@ -122,6 +122,24 @@ func TestAFailedUpdateIsReportedUntilTheNext(t *testing.T) {
 	}
 }
 
+// A stop's error once the machine is down is sent with what it left; any other says nothing of it.
+func TestAStopsErrorSaysWhatItLeft(t *testing.T) {
+	full := errors.New("no space left on device")
+	for want, err := range map[string]error{
+		"":                full,
+		proto.LeftStopped: &proto.StoppedError{Err: full},
+		proto.LeftPaused:  fmt.Errorf("stop: %w", &proto.StoppedError{Err: full, Memory: true}),
+	} {
+		got := toError(err)
+		if got.Left != want || got.Code != proto.ErrInternal || !strings.Contains(got.Message, full.Error()) {
+			t.Errorf("%q: %+v", want, got)
+		}
+		if raw, _ := json.Marshal(got); strings.Contains(string(raw), `"left"`) != (want != "") {
+			t.Errorf("%q: sent %s", want, raw)
+		}
+	}
+}
+
 // A start's error once its tier let go of the sandbox's memory is sent with memoryDropped (FeatureStartMemoryDropped,
 // which a host with the microVM tier reports); any other error is sent as before, without it.
 func TestAStartsErrorSaysItsMemoryWentOnlyWhenItDid(t *testing.T) {
