@@ -118,8 +118,10 @@ func (m *Manager) validateCreate(p proto.CreateParams) (proto.Size, error) {
 // abandonCreate removes all there is of a sandbox whose create failed. Called with s.mu held.
 func (m *Manager) abandonCreate(s *sandbox) {
 	m.releaseBundles(s, nil)
-	if s.machine != nil {
-		s.machine.Kill()
+	if machine := s.machine; machine != nil {
+		// Let go first, so its watch, if it got that far, doesn't take the exit for the VM's own.
+		s.machine = nil
+		machine.Kill()
 	}
 	if m.cfg.Mounts != nil {
 		m.cfg.Mounts.Forget(s.meta.ID)
@@ -127,9 +129,7 @@ func (m *Manager) abandonCreate(s *sandbox) {
 	if m.cfg.Signing != nil {
 		m.cfg.Signing.Forget(s.meta.ID)
 	}
-	if s.link != nil {
-		m.cfg.Network.Remove(*s.link)
-	}
+	m.dropLink(s)
 	_ = os.RemoveAll(s.dir)
 	m.unregister(s.meta.ID)
 }
