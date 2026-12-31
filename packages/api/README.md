@@ -18,8 +18,8 @@ providers) were removed in TASK-4721; they are on the `agent-plane-archive` bran
 
 ## The compute plane
 
-The compute plane's routes are in `src/compute-routes.ts` over `src/compute-schema.ts`, and in `routes` like every
-other: accounts and organisations (`/whoami`, `/accounts`), sandboxes (`/sandboxes`, isolates and microVMs behind one
+The compute plane's routes are in `src/compute-routes.ts` over `src/compute-schema.ts` (each a directory of the same
+name, a module per subject), and in `routes` like every other: accounts and organisations (`/whoami`, `/accounts`), sandboxes (`/sandboxes`, isolates and microVMs behind one
 API) with their commands, files, ports, SSH, desktop and browser, snapshots (`/snapshots`, a sandbox's automatic history
 and named saved ones), scoped API keys (`/api-keys`), the egress proxy's settings (`/proxy`), events, webhooks and
 OpenTelemetry export (`/events`, `/webhooks`, `/telemetry`), and the super-admin's hosts (`/admin/hosts`). A self-hosted
