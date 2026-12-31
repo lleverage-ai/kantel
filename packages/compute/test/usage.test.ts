@@ -85,7 +85,7 @@ describe("a usage series", () => {
 		expect(series.add("s", point(start + 5000, 0.4, 300), { intervalMs: 5000 })).toBeUndefined();
 		expect(series.partial("s")).toEqual({
 			at: start,
-			cpu: 0.30000000000000004,
+			cpu: 0.3,
 			memUsedBytes: 200,
 			cpuMax: 0.4,
 			memMaxBytes: 300,
@@ -104,6 +104,24 @@ describe("a usage series", () => {
 			series.add("s", point(start + step * ROLLUP_MS), { intervalMs: 5000 });
 		}
 		expect(series.rollups("s", 10_000)).toHaveLength(ROLLUP_POINTS + 1);
+	});
+
+	it("counts each point for as long as it covers, so a host's busy seconds aren't made more of than its idle minutes", () => {
+		const series = createUsageSeries();
+		const start = ROLLUP_MS * 1000;
+		const busy = { cpu: 1, memUsedBytes: 1000, diskUsedBytes: 1000, ioPressure: 1 };
+		const idle = { cpu: 0, memUsedBytes: 0, diskUsedBytes: 0, ioPressure: 0 };
+		// A minute at work, a reading each 5 s; then four idle ones, a reading a minute.
+		for (let at = 5_000; at <= 60_000; at += 5_000) series.add("h", { at: start + at, ...busy }, { intervalMs: 5_000 });
+		for (let at = 120_000; at < 300_000; at += 60_000)
+			series.add("h", { at: start + at, ...idle }, { intervalMs: 60_000 });
+		series.add("h", { at: start + 299_999, ...idle }, { intervalMs: 59_999 });
+		const mean = series.partial("h");
+		expect(mean?.cpu).toBeCloseTo(0.2, 4);
+		expect(mean?.memUsedBytes).toBe(200);
+		expect(mean?.diskUsedBytes).toBe(200);
+		expect(mean?.ioPressure).toBeCloseTo(0.2, 4);
+		expect(mean).toMatchObject({ cpuMax: 1, memMaxBytes: 1000, readings: 16 });
 	});
 
 	it("closes the mean of a series that stopped, and forgets it after a day", () => {
