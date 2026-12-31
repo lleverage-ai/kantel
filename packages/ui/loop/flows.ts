@@ -735,6 +735,31 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a pool being renamed isn't saved under another name, or the one it had, until that ends",
+		story: "compute--hosts-page--rename-pool",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const dialog = page.getByRole("dialog", { name: "Rename pool" });
+			const rename = dialog.getByRole("button", { name: "Rename" });
+			await dialog.waitFor();
+			await held(page, async () => {
+				await dialog.getByLabel("Name").fill("workers");
+				await rename.click();
+				await dialog.getByRole("button", { name: "Cancel" }).click();
+				await page.getByRole("button", { name: "Actions for pool ci" }).click();
+				await page.getByRole("menuitem", { name: "Rename" }).click();
+				is("the name it had", await dialog.getByLabel("Name").inputValue(), "ci");
+				await rename.click();
+				await dialog.getByText("The last one is still on its way. Try again in a moment.").waitFor();
+			});
+			await page.getByText("Renamed ci to workers.").waitFor();
+			is("the dialog opened since", await dialog.count(), 1);
+			// What it is called now is saved already, so this has nothing to wait for.
+			await rename.click();
+			await dialog.waitFor({ state: "detached" });
+		},
+	},
+	{
 		name: "a snapshot saved after its dialog was closed leaves the name typed since",
 		story: "compute--sandbox-page--overview",
 		before: (page) => page.clock.install(),

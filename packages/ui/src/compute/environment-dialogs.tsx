@@ -15,6 +15,7 @@ export function FormDialog({
 	submitLabel,
 	disabled,
 	what,
+	of,
 	lead,
 	children,
 	onClose,
@@ -25,6 +26,8 @@ export function FormDialog({
 	disabled?: boolean;
 	/** The change, naming what it's about, after "Kantel couldn't": "save GITHUB_TOKEN". */
 	what: string;
+	/** The record it changes, where that can change its name (`useDialogChange`). */
+	of?: string | undefined;
 	/** What it does, over the fields. */
 	lead?: ReactNode;
 	/** The fields. */
@@ -33,7 +36,7 @@ export function FormDialog({
 	/** Makes the change, or undefined where a field is wrong. */
 	onSubmit: () => Promise<void> | undefined;
 }) {
-	const { busy, failure, close, make } = useDialogChange({ onClose, what });
+	const { busy, failure, close, make } = useDialogChange({ onClose, what, of });
 	return (
 		<Dialog
 			open
@@ -82,6 +85,7 @@ export function DetailsDialog({
 			submitLabel={submitLabel}
 			disabled={name === "" || nameError !== undefined}
 			what={`save the environment ${environment?.name ?? name}`}
+			of={environment?.id}
 			onClose={onClose}
 			onSubmit={() =>
 				name === "" || nameError !== undefined ? undefined : onSave({ name, description: description.trim() })

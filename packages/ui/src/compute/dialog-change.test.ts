@@ -28,12 +28,15 @@ let root: Root;
 /** The dialog that's open, as its page keeps it, and what the hook gives each. */
 let opened: string | undefined;
 let dialogs: Record<string, Change>;
+/** What "one" is called now, which a rename changes under the dialog. */
+let called: string | undefined;
 
 function Dialog({ name, open, onClose }: { name: string; open?: boolean; onClose: () => void }) {
 	dialogs[name] = useDialogChange({
 		...(open === undefined ? {} : { open }),
 		onClose,
-		what: `save ${name}`,
+		what: `save ${(name === "one" ? called : undefined) ?? name}`,
+		...(called === undefined ? {} : { of: `id of ${name}` }),
 	});
 	return null;
 }
@@ -66,6 +69,7 @@ beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
 	dialogs = {};
+	called = undefined;
 });
 afterEach(async () => {
 	await act(async () => root.unmount());
@@ -175,6 +179,25 @@ describe.each(Object.entries(kinds))("a dialog %s", (_kind, drawn) => {
 			expect(opened).toBeUndefined();
 		},
 	);
+
+	it("knows a thing whose name the change has changed by its ID, before the change has answered", async () => {
+		called = "ci";
+		await open("one");
+		const [first, second] = [underWay(), underWay()];
+		const next = vi.fn(second.make);
+		await make("one", first.make);
+		await open(undefined);
+		// The page has read it again since.
+		called = "workers";
+		await open("one");
+		await make("one", next);
+		expect(next).not.toHaveBeenCalled();
+		await first.done();
+		await make("one", next);
+		expect(next).toHaveBeenCalledOnce();
+		await second.done();
+		expect(opened).toBeUndefined();
+	});
 
 	it("says nothing of an earlier failure when it's opened again", async () => {
 		await open("one");

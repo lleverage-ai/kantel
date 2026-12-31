@@ -26,22 +26,22 @@ export const sayMissed = (text: string): void => set([...missed.filter((other) =
 /** Takes what was said away: someone has read it. */
 export const forgetMissed = (text: string): void => set(missed.filter((other) => other !== text));
 
-/** The session changes are made in now, with those on their way, by what each is. */
+/** The session changes are made in now, with those on their way, by which each is. */
 let session = { underWay: new Set<string>() };
 
 /**
- * Begins a change, `what` saying which it is; undefined while the same one is on its way, wherever it was made: a dialog
+ * Begins a change, `of` saying which it is; undefined while the same one is on its way, wherever it was made: a dialog
  * can be closed and opened again before a change ends, and of two at once the earlier may land last. `end` lets the
  * next be made, and `say` says why this one wasn't (`sayMissed`), unless the session it was made in is over.
  */
 export function beginChange(
-	what: string,
+	of: string,
 ): { readonly end: () => void; readonly say: (text: string) => void } | undefined {
 	const mine = session;
-	if (mine.underWay.has(what)) return undefined;
-	mine.underWay.add(what);
+	if (mine.underWay.has(of)) return undefined;
+	mine.underWay.add(of);
 	return {
-		end: () => void mine.underWay.delete(what),
+		end: () => void mine.underWay.delete(of),
 		say: (text) => {
 			if (session === mine) sayMissed(text);
 		},

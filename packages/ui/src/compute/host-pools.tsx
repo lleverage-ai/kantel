@@ -216,13 +216,14 @@ export function PoolNameDialog({
 			onClose();
 		},
 		what: pool === undefined ? `make the pool ${(text ?? "").trim()}` : `rename the pool ${pool.name}`,
+		of: pool?.id,
 	});
 	const name = (text ?? pool?.name ?? "").trim();
 	const invalid = poolNameError(name);
 	const save = () => {
 		if (name === "" || invalid !== undefined) return;
-		if (pool !== undefined && name === pool.name) close();
-		else make(() => onSave(name));
+		// The name it has is saved already, once no other is on its way.
+		make(() => (pool !== undefined && name === pool.name ? Promise.resolve() : onSave(name)));
 	};
 	return (
 		<Dialog
