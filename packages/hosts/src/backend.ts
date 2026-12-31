@@ -15,31 +15,21 @@
  * (`mountHandoff`); the others are answered `failed`. Large files stream over `sandbox.files.open` on a host that
  * reports `file-streams`; on one that doesn't, `not_supported` sends the compute service back to `readFile` and
  * `writeFile`.
+ *
+ * Its parts, each a subject's calls: `backend-settings.ts` (what a sandbox runs with), `backend-commands.ts`,
+ * `backend-files.ts` and `backend-access.ts` (its use). They ask hosts through `backend-calls.ts`, and placements are
+ * answered through `backend-placements.ts`.
  */
 import {
 	type BackendCapabilities,
 	type BackendDiskUsage,
-	type BackendEgress,
-	type BackendFileEntry,
-	type BackendGitSigning,
 	type BackendHost,
-	type BackendMount,
-	type BackendMountRefresh,
-	type BackendProcessList,
 	type BackendSize,
-	type BackendStickyDiskStatus,
 	type BootOptions,
 	type BuiltTemplate,
 	bootDroppedMemory,
-	type CommandProgress,
 	type CreateOutcome,
 	createOutcomeUnknown,
-	DetachedWaitEnded,
-	type ExecRequest,
-	type ExecResult,
-	type FileStream,
-	hostNotConnected,
-	isDetachedWaitEnded,
 	type Placement,
 	type SandboxBackend,
 	type SandboxSpec,
@@ -52,83 +42,49 @@ import {
 	type TemplateRuntime,
 	type UpgradedPlacement,
 } from "@kantel/compute";
-import { type ErrorCode, isKantelError, KantelError, placementError } from "@kantel/contracts";
+import { isKantelError, KantelError, placementError } from "@kantel/contracts";
+import { createBackendAccess } from "./backend-access.ts";
+import { createBackendCalls, fromBase64, mayUse, pause } from "./backend-calls.ts";
+import { createBackendCommands } from "./backend-commands.ts";
+import { createBackendFiles, fileEntry, type HostFileEntry } from "./backend-files.ts";
+import { createBackendPlacements } from "./backend-placements.ts";
+import { createBackendSettings, mountsOf } from "./backend-settings.ts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
-import { BROWSER_STREAM_PORT, DESKTOP_PORT, desktopPath } from "./desktop.ts";
-import {
-	cpuFingerprint,
-	isMapDigest,
-	isolateRuntime,
-	parseMountStatuses,
-	parseMountsAt,
-	parseStartPhases,
-	withoutAdmission,
-} from "./facts.ts";
-import { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, suspendedOnHost, unanswered } from "./host-errors.ts";
-import { type FileStreamHandle, HOST_DISCONNECTED, type PortSink } from "./hub.ts";
+import { cpuFingerprint, isMapDigest, withoutAdmission } from "./facts.ts";
+import { hostWasAway, kantelErrorFromHost, memoryDroppedOnHost, unanswered } from "./host-errors.ts";
 import { mountHandoff } from "./mount-handoff.ts";
-import type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
+import type { CreateSandboxInput } from "./placing.ts";
 import type { PortRouter } from "./ports.ts";
 import {
-	FILE_PART_CALL_MAX_BYTES,
-	FILE_STREAM_ACK_BYTES,
-	FILE_STREAM_FRAME_MAX_BYTES,
-	FILE_STREAM_WINDOW_BYTES,
-	HOST_EVENT_EXEC_MORE,
-	HOST_EXEC_OUTPUT_MAX_READ,
 	HOST_FEATURES,
-	HOST_WRITE_FILE_MAX_BYTES,
 	type HostDiskUsage,
-	type HostEgress,
-	type HostEnvParams,
-	type HostEvent,
-	type HostExecOutput,
-	type HostExecOutputParams,
-	type HostExecParams,
-	type HostExecRef,
-	type HostExecResult,
-	type HostExecStatus,
-	type HostFilePart,
-	type HostGitSigning,
-	type HostGuest,
-	type HostIsolateRuntime,
 	HostMethods,
-	type HostMount,
-	type HostMountStatus,
-	type HostMountsRefresh,
-	type HostProcessList,
 	type HostSandbox,
 	type HostSandboxMemory,
-	type HostSigningParams,
 	type HostSnapshotKeep,
 	type HostStickyCommitResult,
-	type HostStickyDiskStatus,
 	type HostTemplateBoot,
 	type SandboxTier,
 	SNAPSHOT_VERSIONS,
 } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 import { parseSnapshotRef, savedSnapshotId, snapshotRef } from "./snapshot-refs.ts";
-import { type DesktopMode, HOSTS_TUNNEL_PATH, MAX_TUNNEL_MINUTES, type TunnelTickets } from "./tunnel.ts";
+import type { TunnelTickets } from "./tunnel.ts";
 
+export { BROWSER_DISPLAY_RECORD, BROWSER_PORT, BROWSER_SURFACE_MARK, SSH_PORT } from "./backend-access.ts";
+export {
+	EXEC_WAIT_MS,
+	FOREGROUND_RECONNECT_GRACE_MS,
+	OLD_HOST_DETACHED,
+	OLD_HOST_KILL,
+	OLD_HOST_RECONNECT,
+	SUSPENDED_COMMAND,
+	SUSPENDED_COMMAND_LOST,
+} from "./backend-commands.ts";
+export { fileStreamEnd } from "./backend-files.ts";
+export { capabilitiesOf } from "./backend-placements.ts";
+export { hostEgress, hostMount } from "./backend-settings.ts";
 export { BROWSER_STREAM_PORT, DESKTOP_PORT } from "./desktop.ts";
-/** Where the guest image's Chromium (CDP) and sshd listen; its desktop stream is `DESKTOP_PORT`. */
-export const BROWSER_PORT = 9222;
-export const SSH_PORT = 22;
-/**
- * Printed before Chromium's DevTools version by `openBrowser`'s command when the machine runs Chromium on its own
- * display now, with that display up. The image's `kantel-browser` records where it started Chromium in its unit's
- * runtime directory (BROWSER_DISPLAY_RECORD): gone when the unit stops and on a cold boot, kept in memory. That one
- * record is the answer whatever made it so: the host's boot argument, `desktop.env`, a template's setup, a pause under
- * an older host; an image from before it has none, and its Chromium is on the desktop.
- */
-export const BROWSER_SURFACE_MARK = "kantel-browser-surface\n";
-export const BROWSER_DISPLAY_RECORD = "/run/kantel-browser/display";
-const BROWSER_SURFACE_CHECK = `[ "$(cat ${BROWSER_DISPLAY_RECORD} 2>/dev/null)" = :2 ] && [ -S /tmp/.X11-unix/X2 ] && printf 'kantel-browser-surface\\n'; `;
-
-const PUBLIC_KEY =
-	/^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/=]+( [^\r\n]*)?$/;
-const FINGERPRINT_MARK = "--kantel-host-key--";
 
 /** What a create whose answer was lost is failed with once its host reconnects without it (`settleCreate`). */
 export const CREATE_LOST =
@@ -139,8 +95,6 @@ const CREATE_ENDED =
 /** What a start whose gateway went quiet begins with when its host has it ended (`settleStart`). */
 export const START_ENDED = "Its start was never seen through (its gateway went, or its host's answer was lost)";
 
-/** How long each `sandbox.exec.get` of a detached command asks the host to hold its answer for the command to end. */
-export const EXEC_WAIT_MS = 30_000;
 /** How long a stop whose host is away waits for it to connect again before it fails (`whileHostAway`). */
 export const STOP_RECONNECT_WAIT_MS = 120_000;
 /** How many times a stop may reach its host (sent, and never answered) while the host comes and goes. */
@@ -162,105 +116,6 @@ export const SNAPSHOT_FETCH_TIMEOUT_MS = 15 * 60_000;
 const SNAPSHOT_FETCH_TRIES = 3;
 /** How often a create waiting for a snapshot's fetch reads whether its host has reported it. */
 const SNAPSHOT_FETCH_POLL_MS = 1_000;
-/** A detached command's host out of reach is asked again after this, doubling to `EXEC_RETRY_MAX_MS`. */
-const EXEC_RETRY_MIN_MS = 1_000;
-const EXEC_RETRY_MAX_MS = 30_000;
-
-/** Added to a detached command's stderr when a host from before detached commands stopped it at its own limit. */
-export const OLD_HOST_DETACHED =
-	"Kantel: this sandbox's host runs a kantel-host from before detached commands, which stops one at its own time limit (2 minutes on a microVM); upgrade its kantel-host to run them with no limit\n";
-/** A detached command whose start its sandbox never confirmed, and which its host then didn't know: it never ran. */
-const UNCONFIRMED_START =
-	"The sandbox didn't confirm this command's start, and its host doesn't know it, so it never ran: run it again";
-/**
- * Added to the error a command ends with when its host's connection went while it ran (a reconnect, or a newer
- * connection taking over) on a host that can't keep it running past that: its command ended with the connection.
- */
-export const OLD_HOST_RECONNECT =
-	"this sandbox's host runs a kantel-host from before commands kept by ID, which ends a command when its connection to Kantel goes, so the command was stopped; upgrade its kantel-host to keep commands running across reconnects";
-/**
- * How long past a foreground command's own limit Kantel waits for a host whose connection went while it ran to come
- * back and say how it ended.
- */
-export const FOREGROUND_RECONNECT_GRACE_MS = 120_000;
-/**
- * Why a foreground command's call ended early when its host said its sandbox was stopped keeping its memory as it ran
- * (`suspendedOnHost`): the command carries on in that memory, and is followed by its ID wherever the sandbox runs next.
- */
-export const SUSPENDED_COMMAND =
-	"The sandbox was paused or moved to another host keeping its memory as this command ran";
-/** A command followed so, that the sandbox's guest then doesn't know: one from before carrying commands on ended it. */
-export const SUSPENDED_COMMAND_LOST = `${SUSPENDED_COMMAND}, and its guest agent ended it then (its image is from before commands carried on across a pause or a move), so its result is lost`;
-/** A foreground command's limit when it gave none: the guest's default. */
-const GUEST_DEFAULT_LIMIT_MS = 120_000;
-/** Why a kill can't reach the process on a host from before kills. */
-export const OLD_HOST_KILL =
-	"this sandbox's host runs a kantel-host from before kills, which can't stop a command; upgrade its kantel-host";
-
-/** A host's `sandbox.exec` answer as the compute API takes it. */
-function execResult(result: HostExecResult): ExecResult {
-	const needs = result.needsMicrovm;
-	const terminated = result.terminated;
-	return {
-		exitCode: result.exitCode,
-		stdout: result.stdout,
-		stderr: result.stderr,
-		timedOut: result.timedOut === true,
-		// The host's guest cut a stream: kept as cut, though what is left fits the compute API's own cap.
-		...(result.truncated === true ? { truncated: true } : {}),
-		// From an isolate, as its host said: what it needed a microVM for, and why its runtime stopped it. One the host only
-		// inferred from the shell's answer stays inferred: a hint, which autoUpgrade never acts on.
-		...(needs !== undefined && typeof needs.command === "string" && typeof needs.reason === "string"
-			? {
-					needsMicrovm: {
-						command: needs.command,
-						reason: needs.reason,
-						...(needs.inferred === true ? { inferred: true as const } : {}),
-					},
-				}
-			: {}),
-		...(terminated === "cpu" || terminated === "memory" || terminated === "wall" ? { terminated } : {}),
-	};
-}
-
-/** Waits `ms`, or until `signal` aborts. */
-function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-	return new Promise((resolve) => {
-		if (signal?.aborted) {
-			resolve();
-			return;
-		}
-		const done = () => {
-			clearTimeout(timer);
-			signal?.removeEventListener("abort", done);
-			resolve();
-		};
-		const timer = setTimeout(done, ms);
-		signal?.addEventListener("abort", done, { once: true });
-	});
-}
-
-/** Lets a key in for `user` (making a pair when none is given), and prints the private key and the host key's SHA256. */
-const SSH_ACCESS_SCRIPT = [
-	"set -e",
-	"umask 077",
-	"mkdir -p ~/.ssh",
-	'if [ -z "$KANTEL_PUBLIC_KEY" ]; then',
-	"  d=$(mktemp -d)",
-	'  ssh-keygen -q -t ed25519 -N "" -C kantel-access -f "$d/key"',
-	'  cat "$d/key.pub" >> ~/.ssh/authorized_keys',
-	'  cat "$d/key"',
-	'  rm -rf "$d"',
-	"else",
-	// Once: a ProxyCommand asks again for each connection with the same key.
-	'  grep -qxF "$KANTEL_PUBLIC_KEY" ~/.ssh/authorized_keys 2>/dev/null || printf "%s\\n" "$KANTEL_PUBLIC_KEY" >> ~/.ssh/authorized_keys',
-	"fi",
-	`echo ${FINGERPRINT_MARK}`,
-	"ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2",
-].join("\n");
-
-/** Where Kantel's initramfs puts the guest agent in an image (apps/host/internal/guest.InjectedBin). */
-const INJECTED_AGENT = "/.kantel/bin/kantel-guest";
 
 const SIZE_NAMES = new Set(["small", "default", "large", "xlarge"]);
 
@@ -282,42 +137,6 @@ export interface HostBackendOptions {
 	readonly log?: (message: string) => void;
 	/** How long a create waits for a snapshot's fetch (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
 	readonly snapshotFetchTimeoutMs?: number;
-}
-
-/**
- * An account's proxy settings as a host's egress: its traffic goes through the host's proxy, which applies the rules,
- * then on to the upstream with the account's headers (held by the host, never the sandbox). Hosts pass traffic to the
- * upstream only with their data-path switch on (`--proxy-data-path`); the rules apply either way.
- */
-export function hostEgress(egress: BackendEgress | undefined, attributionKey?: string): HostEgress | undefined {
-	if (egress === undefined) return undefined;
-	return {
-		mode: "proxy",
-		allow: [...egress.allow],
-		deny: [...egress.deny],
-		defaultDeny: egress.defaultAction === "deny",
-		...(egress.upstream === undefined
-			? {}
-			: { upstream: egress.upstream.url, headers: { ...egress.upstream.headers } }),
-		...(egress.attribution && attributionKey !== undefined ? { attributionKey } : {}),
-		// The hosts to intercept and the version only: the host fetches the values itself (secrets.fetch), so they never
-		// ride a create's params, which the host keeps on disk.
-		...(egress.protected === undefined
-			? {}
-			: { protected: { version: egress.protected.version, intercept: [...egress.protected.intercept] } }),
-		...(egress.grants === undefined || egress.grants.length === 0
-			? {}
-			: {
-					grants: egress.grants.map((grant) => ({
-						action: grant.action,
-						host: grant.host,
-						...(grant.methods === undefined ? {} : { methods: [...grant.methods] }),
-						...(grant.paths === undefined ? {} : { paths: [...grant.paths] }),
-						rule: grant.rule,
-					})),
-				}),
-		...(egress.revision === undefined ? {} : { revision: egress.revision }),
-	};
 }
 
 interface HostSnapshot {
@@ -382,14 +201,6 @@ const takenOn = (hostId: string, snap: HostSnapshot): TakenSnapshot => ({
 			}
 		: {}),
 });
-
-interface HostFileEntry {
-	readonly name: string;
-	readonly path: string;
-	readonly type: string;
-	readonly size: number;
-	readonly modTimeMs?: number;
-}
 
 const snapshotId = () =>
 	`snap_${[...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
@@ -459,144 +270,16 @@ function hostTemplateBoot(
 	};
 }
 
-const fromBase64 = (data: string) => Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
-}
-
-function fileEntry(entry: HostFileEntry): BackendFileEntry {
-	return {
-		name: entry.name,
-		path: entry.path,
-		kind: entry.type === "dir" ? "directory" : entry.type === "symlink" ? "symlink" : "file",
-		size: entry.size,
-		...(entry.modTimeMs === undefined ? {} : { modifiedAt: entry.modTimeMs }),
-	};
-}
-
-/** A mount as a host is given it: its source by name only (a digest, a bucket source's ID), never a credential. */
-export function hostMount(mount: BackendMount): HostMount {
-	const { source } = mount;
-	if (source.kind === "bundle") return { path: mount.path, kind: "bundle", digest: source.digest };
-	if (source.kind === "manifest") {
-		return {
-			path: mount.path,
-			kind: "manifest",
-			bucketSourceId: source.bucketSourceId,
-			manifestKey: source.manifestKey,
-			digest: source.manifestDigest,
-		};
-	}
-	if (source.kind === "bucket") {
-		return {
-			path: mount.path,
-			kind: "bucket",
-			bucketSourceId: source.bucketSourceId,
-			prefix: source.prefix,
-			...(source.refreshTtlSeconds === undefined ? {} : { refreshTtlSeconds: source.refreshTtlSeconds }),
-		};
-	}
-	// A kind a later release stored, which this one can't hand on as it is: never as another kind.
-	const unknown: { readonly kind: string } = source;
-	throw new KantelError("not_supported", `This gateway can't mount ${unknown.kind} sources yet`);
-}
-
-/** A spec's or boot's mounts for the hosts service; absent when there are none. */
-const mountsOf = (mounts: readonly BackendMount[] | undefined): HostMount[] | undefined =>
-	mounts === undefined || mounts.length === 0 ? undefined : mounts.map(hostMount);
-
-const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
-	"invalid",
-	"not_found",
-	"forbidden",
-	"conflict",
-	"expired",
-	"refused",
-	"exhausted",
-	"unavailable",
-	"aborted",
-	"not_supported",
-]);
-
-/**
- * How a file stream ended, from the host's `stream.close` reason: `ok <size>`, the size; `error <code>: <message>`, the
- * error, with its code when it is one of Kantel's, else `unavailable`. Any other end (the host gone, the stream cut
- * short) is `unavailable`: the bytes didn't all arrive.
- */
-export function fileStreamEnd(reason: string): { readonly size: number } | KantelError {
-	const ok = /^ok (\d+)$/.exec(reason);
-	if (ok?.[1] !== undefined) return { size: Number(ok[1]) };
-	const failed = /^error ([^:\s]+): ?([\s\S]*)$/.exec(reason);
-	if (failed?.[1] !== undefined) {
-		const code = ERROR_CODES.has(failed[1]) ? (failed[1] as ErrorCode) : "unavailable";
-		return new KantelError(code, failed[2] || "The sandbox's host couldn't stream the file");
-	}
-	return new KantelError("unavailable", `The file stream ended before it was done: ${reason}`);
-}
-
-/**
- * What a sandbox can do. A microVM's guest report, where its host sent one, says what its image has: an image without
- * a desktop, a browser or Docker can't offer them, and `/dev/kvm` must open inside for nesting. With no report (a host
- * from before the guest agent said), a microVM is Kantel's own image, which has them all. The browser alone
- * (`browserSurface`) only where the report says so: images from before it show the browser on the desktop. A microVM
- * runs JavaScript and Python (Node and Python are in Kantel's image, and any image can install them); an isolate only
- * where its runtime says its shell has `node` and `python` (`HostIsolateRuntime`), none from a host from before.
- */
-export function capabilitiesOf(
-	tier: SandboxTier,
-	nested: boolean,
-	ports: boolean,
-	guest?: HostGuest,
-	isolate?: HostIsolateRuntime,
-) {
-	const vm = tier === "microvm";
-	const report = vm ? guest : undefined;
-	const runtime = vm ? undefined : isolateRuntime(isolate);
-	return {
-		exec: true,
-		files: true,
-		javascript: vm || runtime?.javascript === true,
-		python: vm || runtime?.python === true,
-		ssh: vm,
-		desktop: vm && (report?.desktop.available ?? true),
-		browser: vm && (report?.browser.available ?? true),
-		browserSurface: vm && report?.browserSurface?.available === true,
-		ports: vm && ports,
-		docker: vm && (report?.docker.available ?? true),
-		kvm: vm && nested && (report?.docker.kvm ?? true),
-		pause: vm,
-		...(report === undefined ? {} : { guest: report }),
-	};
-}
-
 export function createHostBackend(options: HostBackendOptions): SandboxBackend {
-	const { hosts } = options;
+	const { hosts, publicUrl, tickets, attributionKey } = options;
 	const now = options.now ?? Date.now;
-	const httpBase = options.publicUrl.replace(/\/+$/, "");
-	const wsBase = httpBase.replace(/^http/, "ws");
+	const ports = options.ports === undefined ? {} : { ports: options.ports };
 
-	const call = <T>(
-		sandboxId: string,
-		method: string,
-		params: object = {},
-		signal?: AbortSignal,
-		timeoutMs?: number,
-		onEvent?: (event: HostEvent) => void,
-	) =>
-		hosts.sandboxes.call<T>(sandboxId, method, params, {
-			...(signal === undefined ? {} : { signal }),
-			...(timeoutMs === undefined ? {} : { timeoutMs }),
-			...(onEvent === undefined ? {} : { onEvent }),
-		});
-
-	async function tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }> {
-		const placement = await hosts.sandboxes.placement(sandboxId);
-		if (placement === undefined) throw new KantelError("not_found", "No such sandbox on any host");
-		return { tier: placement.tier, hostId: placement.hostId };
-	}
+	const calls = createBackendCalls({ hosts });
+	const { call, featuresOf, tierOf } = calls;
+	const settings = createBackendSettings({ ...(attributionKey === undefined ? {} : { attributionKey }), calls });
+	const { egressOf } = settings;
+	const { placed, reportedRunning } = createBackendPlacements({ hosts, ...ports });
 
 	/**
 	 * `attempt`, sent again while it fails because its host isn't there (#737): not connected, or its connection gone
@@ -637,94 +320,6 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 	}
 
 	/**
-	 * The placement the compute API records. What the registry answered with the sandbox (its placement as written, and
-	 * whether the host nests virtualisation) is taken as it is, so neither is read back; what it didn't answer is read,
-	 * both at once.
-	 */
-	async function placed(
-		sandboxId: string,
-		sandbox: HostSandbox,
-		hostId: string,
-		known: Omit<SandboxPlacement, "sandbox" | "hostId"> = {},
-	): Promise<Placement> {
-		const stamped =
-			typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0;
-		// The host is read for its nested virtualisation, when not known, and for whether it stamps exits.
-		const readsHost = known.nestedVirtualisation === undefined || (sandbox.state === "running" && stamped);
-		const [placement, host] = await Promise.all([
-			known.placement ?? hosts.sandboxes.placement(sandboxId),
-			readsHost ? hosts.get(hostId).catch(() => undefined) : undefined,
-		]);
-		const nested = known.nestedVirtualisation ?? host?.nestedVirtualisation;
-		const tier = placement?.tier ?? (sandbox.tier as SandboxTier);
-		const startup = parseStartPhases(sandbox.phases);
-		return {
-			hostId,
-			...(placement === undefined || tier === "isolate"
-				? {}
-				: {
-						resources: {
-							vcpus: placement.vcpus,
-							memoryMb: placement.memoryMiB,
-							diskGb: placement.diskGiB,
-						},
-					}),
-			capabilities: capabilitiesOf(tier, nested === true, options.ports !== undefined, sandbox.guest, sandbox.isolate),
-			...(sandbox.base === undefined || sandbox.base === ""
-				? {}
-				: {
-						base: sandbox.base,
-						...(typeof sandbox.baseAt === "number" && sandbox.baseAt > 0 ? { baseAt: sandbox.baseAt } : {}),
-					}),
-			...(known.mounts === undefined ? {} : { mounts: known.mounts }),
-			...(sandbox.stickyDisks === undefined ? {} : { stickyDisks: stickyStatuses(sandbox.stickyDisks) }),
-			// A running machine's health stamp names it, from a host that stamps every exit too (`HOST_FEATURES.exitStamps`);
-			// one that stamps only its health (`guestHealth`) doesn't stamp its exits, so its boots name no machine.
-			...(sandbox.state === "running" && stamped && host?.features.includes(HOST_FEATURES.exitStamps) === true
-				? { machineAt: sandbox.healthAt }
-				: {}),
-			...(known.mounts === undefined || parseMountsAt(sandbox.mountsAt) === undefined
-				? {}
-				: { mountsAt: parseMountsAt(sandbox.mountsAt) }),
-			...(startup === undefined ? {} : { startup }),
-			// The pool its host was in as it admitted it (a create's or fork's), which the sandbox is in.
-			...(known.poolId === undefined ? {} : { poolId: known.poolId }),
-		};
-	}
-
-	/**
-	 * A machine its host reports running, which no boot's answer published (a create or start settled from what the host
-	 * has): placed as a boot's answer is, with its mounts and its guest's health as the host has them. An unresponsive
-	 * guest stays so, stamped, rather than taken for a fresh boot's.
-	 */
-	async function reportedRunning(
-		sandboxId: string,
-		sandbox: HostSandbox,
-		placement: NonNullable<SandboxPlacement["placement"]>,
-	): Promise<Placement> {
-		const mounts = parseMountStatuses(sandbox.mounts);
-		const healthAt =
-			typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0
-				? sandbox.healthAt
-				: undefined;
-		const reason =
-			typeof sandbox.healthReason === "string" && sandbox.healthReason !== ""
-				? sandbox.healthReason.slice(0, 1000)
-				: undefined;
-		return {
-			...(await placed(sandboxId, sandbox, placement.hostId, {
-				placement,
-				...(mounts === undefined ? {} : { mounts }),
-			})),
-			reportedHealth: {
-				unresponsive: sandbox.health === "unresponsive",
-				...(reason === undefined ? {} : { reason }),
-				...(healthAt === undefined ? {} : { healthAt }),
-			},
-		};
-	}
-
-	/**
 	 * Whether a stopped sandbox's host holds the memory image it was paused with, there to resume, as the host checks it
 	 * (`sandbox.memory`, `HOST_FEATURES.sandboxMoveMemory`): `unknown` where the host can't check it.
 	 */
@@ -740,199 +335,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		}
 	}
 
-	/** A host's sticky disk statuses, those shaped as statuses. */
-	const stickyStatuses = (statuses: readonly HostStickyDiskStatus[]): BackendStickyDiskStatus[] =>
-		statuses
-			.filter((status) => typeof status.diskId === "string" && typeof status.path === "string")
-			.map((status) => ({
-				diskId: status.diskId,
-				path: status.path,
-				...(typeof status.version === "string" && status.version !== "" ? { version: status.version } : {}),
-				state: status.state === "mounted" ? "mounted" : "failed",
-				...(typeof status.reason === "string" ? { reason: status.reason } : {}),
-			}));
-
-	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
-	const featuresOf = async (hostId: string): Promise<readonly string[]> => (await hosts.get(hostId)).features;
 	const warn = options.log ?? ((message: string) => console.warn(message));
-
-	/** The host the sandbox is placed on now, if any. */
-	const placedOn = async (sandboxId: string): Promise<string | undefined> =>
-		(await hosts.sandboxes.placement(sandboxId).catch(() => undefined))?.hostId;
-
-	/**
-	 * Asks the sandbox's host about one of its commands by its ID (`sandbox.exec.get`, `sandbox.exec.kill`). A host that
-	 * doesn't know it answers `not_found`; one asked as the sandbox moved to another host (it read its placement, and
-	 * the move switched it before the call came) is no longer its host, so that is `unavailable` instead, to ask again
-	 * where it runs now: a sandbox that moved with its memory has its commands there.
-	 */
-	async function callForCommand<T>(
-		sandboxId: string,
-		method: string,
-		params: HostExecRef | HostExecOutputParams,
-		signal?: AbortSignal,
-		timeoutMs?: number,
-		onEvent?: (event: HostEvent) => void,
-	): Promise<T> {
-		const asked = await placedOn(sandboxId);
-		try {
-			return await call<T>(sandboxId, method, params, signal, timeoutMs, onEvent);
-		} catch (error) {
-			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId)) !== asked) {
-				throw new KantelError("unavailable", `${error.message}; the sandbox moved to another host meanwhile`);
-			}
-			throw error;
-		}
-	}
-
-	/** Whether the sandbox's host runs commands by Kantel's ID (`execControl`): detached ones, and kills. */
-	async function controlsCommands(sandboxId: string): Promise<boolean> {
-		const { hostId } = await tierOf(sandboxId);
-		return (await featuresOf(hostId)).includes(HOST_FEATURES.execControl);
-	}
-
-	/**
-	 * A detached command's end, from its host (`sandbox.exec.get`, each held up to `EXEC_WAIT_MS` for it to end): not one
-	 * call, so it survives the host's connection dropping and coming back, a gateway taking the host over, and however
-	 * long the command runs, or the sandbox moving to another host with its memory (it is asked of the host the sandbox
-	 * is on as it asks). A host out of reach is asked again, from 1 s doubling to 30 s apart; one that no longer
-	 * knows the command (it, or the sandbox, restarted) ends it with that said, or, after a start that went unanswered
-	 * (`unanswered`), with that start's error: it never started. `signal` ends the wait, not the command
-	 * (`DetachedWaitEnded`).
-	 */
-	async function commandEnd(
-		sandboxId: string,
-		commandId: string,
-		signal: AbortSignal | undefined,
-		unanswered?: unknown,
-		/** Told each time its host answers that the sandbox isn't running there (`conflict`: paused, stopping, starting). */
-		notRunning?: () => void,
-	): Promise<ExecResult> {
-		let backoff = EXEC_RETRY_MIN_MS;
-		for (;;) {
-			if (signal?.aborted) throw new DetachedWaitEnded();
-			let status: HostExecStatus | undefined;
-			const asked = Date.now();
-			try {
-				status = await callForCommand<HostExecStatus>(
-					sandboxId,
-					HostMethods.execGet,
-					{ commandId, waitMs: EXEC_WAIT_MS },
-					signal,
-					EXEC_WAIT_MS + 15_000,
-				);
-			} catch (error) {
-				if (signal?.aborted) throw new DetachedWaitEnded();
-				if (isKantelError(error) && error.code === "not_found") {
-					if (unanswered !== undefined) throw unanswered;
-					return {
-						exitCode: 1,
-						stdout: "",
-						stderr:
-							"The sandbox's host no longer knows this command (it or the sandbox restarted), so its result is lost\n",
-						timedOut: false,
-						unknown: true,
-					};
-				}
-				// Asked again only while the host is out of reach (`unavailable`), or busy with the sandbox (`conflict`),
-				// or for a peer replica's plain error: any other refusal (`not_supported`, `forbidden`,
-				// `invalid`) is final, and ends the command with it rather than leave it running.
-				if (isKantelError(error) && error.code !== "unavailable" && error.code !== "conflict") throw error;
-				if (isKantelError(error) && error.code === "conflict") notRunning?.();
-				await pause(backoff, signal);
-				backoff = Math.min(backoff * 2, EXEC_RETRY_MAX_MS);
-				continue;
-			}
-			backoff = EXEC_RETRY_MIN_MS;
-			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
-			// Still running: the host held the answer for its wait, so it is asked again at once, or an end in between would
-			// be seen late; one that answered without holding is asked after a moment.
-			if (Date.now() - asked < EXEC_RETRY_MIN_MS) await pause(EXEC_RETRY_MIN_MS, signal);
-		}
-	}
-
-	/**
-	 * A foreground command's end after its host's connection went while it ran, or its sandbox was stopped keeping its
-	 * memory (`lost`, why its call ended): followed by its ID as a detached one is, until its own limit and
-	 * `FOREGROUND_RECONNECT_GRACE_MS` more have passed since its host last said the sandbox isn't running (a pause, or
-	 * a move, holds the command, and its limit, for as long as it lasts). A host that doesn't come back by then ends it
-	 * with `lost`, said so; one that no longer knows the command (one from before keeping a foreground command past its
-	 * connection, or a guest from before keeping it past a pause or move) with `forgotten`.
-	 */
-	async function foregroundEnd(
-		sandboxId: string,
-		commandId: string,
-		request: ExecRequest,
-		lost: KantelError,
-		forgotten: KantelError = lost,
-	): Promise<ExecResult> {
-		const deadline = new AbortController();
-		const waitMs = (request.timeoutMs ?? GUEST_DEFAULT_LIMIT_MS) + FOREGROUND_RECONNECT_GRACE_MS;
-		let timer = setTimeout(() => deadline.abort(), waitMs);
-		const held = () => {
-			clearTimeout(timer);
-			timer = setTimeout(() => deadline.abort(), waitMs);
-		};
-		const signal = request.signal === undefined ? deadline.signal : AbortSignal.any([request.signal, deadline.signal]);
-		try {
-			return await commandEnd(sandboxId, commandId, signal, forgotten, held);
-		} catch (error) {
-			// Stopped waiting by the caller (a kill, the gateway closing): as any aborted call.
-			if (request.signal?.aborted) throw error;
-			if (isDetachedWaitEnded(error)) {
-				throw new KantelError(
-					"unavailable",
-					`${lost.message}, and didn't come back to say how the command ended before its time limit was up`,
-				);
-			}
-			throw error;
-		} finally {
-			clearTimeout(timer);
-		}
-	}
-
-	/**
-	 * Refuses a file stream with `not_supported` unless the sandbox's host can stream files, so the compute service falls
-	 * back to `readFile` and `writeFile`.
-	 */
-	async function streamingHost(sandboxId: string): Promise<void> {
-		const { hostId } = await tierOf(sandboxId);
-		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams)) {
-			throw new KantelError("not_supported", "This sandbox's host can't stream files");
-		}
-	}
-
-	/** Refuses a sandbox whose host doesn't take files in parts: an older kantel-host would answer an unknown method. */
-	async function partsHost(sandboxId: string): Promise<void> {
-		const { hostId } = await tierOf(sandboxId);
-		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileParts)) {
-			throw new KantelError("not_supported", "This sandbox's host can't take files in parts; upgrade kantel-host");
-		}
-	}
-
-	/** A read's bytes queued for its reader: kept at most `FILE_STREAM_WINDOW_BYTES` by the host's window. */
-	interface ReadQueue {
-		readonly chunks: Uint8Array[];
-		end?: { readonly error?: Error };
-		wake?: () => void;
-	}
-
-	const egressOf = (egress: BackendEgress | undefined) => {
-		const out = hostEgress(egress, options.attributionKey);
-		return out === undefined ? {} : { egress: out };
-	};
-
-	/**
-	 * A disk is where it is: a sandbox runs again only on its own host, and a fork or upgrade from a snapshot only on the
-	 * host its ref names, and only when that host is one the service named eligible (online or draining, the account's
-	 * own or shared, the type and labels). A create from a snapshot goes on any host holding it, or fetching it
-	 * (`createFromSnapshot`).
-	 */
-	const mayUse = (hostId: string, eligible: readonly string[]) => {
-		if (!eligible.includes(hostId)) {
-			throw placementError("unavailable", "host_unavailable", `The host its disk is on (${hostId}) can't take it now`);
-		}
-	};
 
 	async function boot(
 		sandboxId: string,
@@ -992,45 +395,6 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		}
 		const statuses = mounts.status(sandbox);
 		return placed(sandboxId, sandbox, hostId, statuses === undefined ? {} : { mounts: statuses });
-	}
-
-	async function ticketFor(
-		sandboxId: string,
-		port: number,
-		ttlMinutes: number,
-		grantee?: string,
-		desktop?: DesktopMode,
-	): Promise<string> {
-		const { hostId } = await tierOf(sandboxId);
-		// A ticket is used later, through the gateway, which reaches the machine only through its host: refused now rather
-		// than handed out to fail when it's opened.
-		if (!(await hosts.hub.reached(hostId))) throw hostNotConnected();
-		return options.tickets.issue({
-			sandboxId,
-			port,
-			expiresAt: now() + Math.max(1, Math.min(ttlMinutes, MAX_TUNNEL_MINUTES)) * 60_000,
-			...(grantee === undefined ? {} : { grantee }),
-			...(desktop === undefined ? {} : { desktop }),
-		});
-	}
-
-	/**
-	 * A Selkies page (desktop.ts): the desktop's, or with `port` the browser's alone. View-only is the ticket's, kept in
-	 * its row, so the gateway enforces it; so is the stream it opens.
-	 */
-	async function desktopPage(
-		sandboxId: string,
-		ttlMinutes: number,
-		viewOnly: boolean,
-		grantee: string | undefined,
-		port: number = DESKTOP_PORT,
-	): Promise<string> {
-		const mode: DesktopMode = viewOnly ? "view" : "control";
-		return `${httpBase}${desktopPath(await ticketFor(sandboxId, port, ttlMinutes, grantee, mode), mode)}`;
-	}
-
-	async function tunnel(sandboxId: string, port: number, ttlMinutes: number, grantee: string | undefined) {
-		return `${wsBase}${HOSTS_TUNNEL_PATH}/${await ticketFor(sandboxId, port, ttlMinutes, grantee)}`;
 	}
 
 	/**
@@ -1543,38 +907,6 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 		// Recovering clears the sandbox's recorded ports (the compute API), so their exposures end with them, as with every
 		// boot (`boot`).
 		recover: (sandboxId, how) => boot(sandboxId, "sandbox.start", how, true),
-		async updateEgress(sandboxId, egress, revision) {
-			await call(sandboxId, "sandbox.egress", {
-				egress: hostEgress(egress, options.attributionKey) ?? null,
-				// A null egress is ordered too: the host ignores one older than the egress it has.
-				...(revision === undefined ? {} : { revision }),
-			});
-		},
-		async updateSecrets(sandboxId, version) {
-			// The host drops its copy; its next request that needs one fetches the new values.
-			await call(sandboxId, HostMethods.secrets, { sandboxId, version });
-		},
-		async updateEnv(sandboxId, env) {
-			// A host from before it could has the sandbox take its new env with its next boot, which sends it.
-			const { hostId } = await tierOf(sandboxId);
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.sandboxEnv)) return;
-			const params: HostEnvParams = { sandboxId, env: { ...env } };
-			await call(sandboxId, HostMethods.env, params);
-		},
-		async updateSigning(sandboxId, signing: BackendGitSigning | null, version: number) {
-			const { hostId, tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") return;
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.gitSigning)) {
-				if (signing === null) return;
-				throw new KantelError(
-					"not_supported",
-					"This sandbox's host doesn't support host-side Git signing; upgrade its kantel-host first",
-				);
-			}
-			const hostSigning: HostGitSigning | null = signing === null ? null : { ...signing };
-			const params: HostSigningParams = { sandboxId, signing: hostSigning, version };
-			await call(sandboxId, HostMethods.signing, params);
-		},
 		async stop(sandboxId, { keepMemory, waitForHost }): Promise<TakenSnapshot> {
 			const { tier, hostId } = await tierOf(sandboxId);
 			if (keepMemory && tier !== "microvm") throw new KantelError("not_supported", "An isolate can't pause");
@@ -1736,312 +1068,6 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				if (!(error instanceof KantelError && error.code === "not_found")) throw error;
 			}
 		},
-		async exec(sandboxId, request): Promise<ExecResult> {
-			const controls = request.commandId !== undefined && (await controlsCommands(sandboxId));
-			const params: HostExecParams = {
-				command: request.command,
-				...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-				...(request.env === undefined ? {} : { env: request.env }),
-				...(request.stdin === undefined ? {} : { stdin: toBase64(new TextEncoder().encode(request.stdin)) }),
-				...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
-				// Only to a host that takes them: an older one would run a "detached" command as a foreground one anyway.
-				...(controls ? { commandId: request.commandId } : {}),
-				...(request.asRoot === true ? { user: "root" } : {}),
-			};
-			if (controls && request.detached === true && request.commandId !== undefined) {
-				let started: HostExecStatus;
-				try {
-					started = await call<HostExecStatus>(
-						sandboxId,
-						HostMethods.exec,
-						{ ...params, detached: true },
-						request.signal,
-					);
-				} catch (error) {
-					if (request.signal?.aborted) throw new DetachedWaitEnded();
-					// Sent and never answered (`unanswered`: the connection dropped, or the call timed out), or a peer replica's
-					// response cut off as a plain error: the host may have started it all the same, so it is followed by its
-					// ID, and only a host that never heard of it makes this the command's end. The host's own refusals, and a
-					// call never sent (its host not connected), are answers.
-					if (isKantelError(error) && !unanswered(error)) throw error;
-					return commandEnd(sandboxId, request.commandId, request.signal, error);
-				}
-				// The sandbox didn't confirm it started: followed as any, and a host that then doesn't know it says so.
-				const unconfirmed =
-					started?.unconfirmed === true ? new KantelError("unavailable", UNCONFIRMED_START) : undefined;
-				return commandEnd(sandboxId, request.commandId, request.signal, unconfirmed);
-			}
-			let result: HostExecResult;
-			try {
-				result = await call<HostExecResult>(
-					sandboxId,
-					HostMethods.exec,
-					params,
-					request.signal,
-					// The command's own limit, and some for the answer to come back; with none, an hour.
-					request.timeoutMs === undefined ? 3_600_000 : request.timeoutMs + 10_000,
-				);
-			} catch (error) {
-				// Only the wait ended (the gateway closing, or a kill already recorded): a host that runs commands by ID runs it on
-				// past this call, and its end is fetched by its ID, as a detached one's is.
-				if (request.signal?.aborted && controls && request.commandId !== undefined) throw new DetachedWaitEnded();
-				// Its sandbox was stopped keeping its memory as it ran (a pause, or a move to another host that keeps it): the
-				// command carries on in that memory, and is followed by its ID wherever the sandbox runs next.
-				if (!request.signal?.aborted && controls && request.commandId !== undefined && suspendedOnHost(error)) {
-					return foregroundEnd(
-						sandboxId,
-						request.commandId,
-						request,
-						new KantelError("unavailable", SUSPENDED_COMMAND),
-						new KantelError("unavailable", SUSPENDED_COMMAND_LOST),
-					);
-				}
-				if (request.signal?.aborted || !isKantelError(error) || !unanswered(error) || error.code !== "unavailable") {
-					throw error;
-				}
-				// Its host's connection went while it ran (a reconnect, a newer connection taking over, the replica holding the
-				// host losing it). A host that runs commands by ID keeps it running past that, and keeps its end: followed by
-				// its ID until then, to its own limit and some. One from before ended it with the connection.
-				if (!controls) throw new KantelError("unavailable", `${error.message}; ${OLD_HOST_RECONNECT}`);
-				if (request.commandId === undefined) throw error;
-				return foregroundEnd(sandboxId, request.commandId, request, error);
-			}
-			const ended = execResult(result);
-			// A host from before detached commands ran this one as a foreground one, which its guest stops at its default.
-			if (request.detached === true && !controls && ended.timedOut) {
-				return { ...ended, stderr: `${ended.stderr}${OLD_HOST_DETACHED}` };
-			}
-			return ended;
-		},
-		async killCommand(sandboxId, commandId) {
-			if (!(await controlsCommands(sandboxId))) throw new KantelError("not_supported", OLD_HOST_KILL);
-			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId });
-		},
-		async commandResult(sandboxId, commandId, how) {
-			if (!(await controlsCommands(sandboxId))) {
-				throw new KantelError("not_supported", "This sandbox's host keeps no command results");
-			}
-			const waitMs = how?.waitMs;
-			const onOutput = how?.onOutput;
-			const status = await callForCommand<HostExecStatus>(
-				sandboxId,
-				HostMethods.execGet,
-				{ commandId, ...(waitMs === undefined ? {} : { waitMs }), ...(onOutput === undefined ? {} : { tell: true }) },
-				how?.signal,
-				waitMs === undefined ? undefined : waitMs + 15_000,
-				onOutput === undefined
-					? undefined
-					: ({ kind, stdoutBytes: stdout = 0, stderrBytes: stderr = 0 }) => {
-							if (kind !== HOST_EVENT_EXEC_MORE || !Number.isSafeInteger(stdout) || !Number.isSafeInteger(stderr))
-								return;
-							onOutput({ stdout, stderr });
-						},
-			);
-			if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
-			// A host that reports a running command's output so far (`HostExecStatus.stdout`): what attach shows.
-			if (status.stdout === undefined && status.stderr === undefined) return undefined;
-			return {
-				running: true,
-				stdout: status.stdout ?? "",
-				stderr: status.stderr ?? "",
-				...(status.truncated === true ? { truncated: true } : {}),
-			} satisfies CommandProgress;
-		},
-		async commandOutput(sandboxId, commandId, stream, range, signal) {
-			const { hostId } = await tierOf(sandboxId);
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
-				throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
-			}
-			const answer = await callForCommand<HostExecOutput>(
-				sandboxId,
-				HostMethods.execOutput,
-				{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
-				signal,
-			);
-			return {
-				bytes: fromBase64(answer.data),
-				offset: answer.offset,
-				size: answer.size,
-				ended: answer.ended === true,
-				truncated: answer.truncated === true,
-				limit: answer.limit,
-			};
-		},
-		async readFile(sandboxId, path, range) {
-			const answer = await call<{ data: string; fileSize?: number }>(
-				sandboxId,
-				"sandbox.files.read",
-				range === undefined ? { path } : { path, offset: range.offset, length: range.length },
-			);
-			const bytes = fromBase64(answer.data);
-			// A kantel-host from before ranged reads answers the whole file, without its fileSize.
-			if (answer.fileSize === undefined) {
-				const size = bytes.byteLength;
-				if (range === undefined) return { bytes, size };
-				const start = Math.min(range.offset, size);
-				return { bytes: bytes.subarray(start, Math.min(start + range.length, size)), size };
-			}
-			return { bytes, size: answer.fileSize };
-		},
-		async writeFile(sandboxId, path, content, mode, options) {
-			// Past the host's message limit the host would drop its whole link, every sandbox's calls and streams on it.
-			if (content.length > HOST_WRITE_FILE_MAX_BYTES) {
-				throw new KantelError(
-					"invalid",
-					`This sandbox's host takes files of at most ${HOST_WRITE_FILE_MAX_BYTES} bytes in one write; it can't stream larger ones`,
-				);
-			}
-			const answer = await call<{ readonly fenced?: boolean } | null>(sandboxId, "sandbox.files.write", {
-				path,
-				data: toBase64(content),
-				...(mode === undefined ? {} : { mode }),
-				...(options?.fence === undefined ? {} : { fence: options.fence }),
-			});
-			return {
-				name: path.split("/").pop() ?? path,
-				path,
-				kind: "file",
-				size: content.length,
-				modifiedAt: now(),
-				...(answer?.fenced === true ? { fenced: true } : {}),
-			};
-		},
-		async readFileStream(sandboxId, path): Promise<FileStream> {
-			await streamingHost(sandboxId);
-			// The sink is made before the stream is opened: the host may send a small file whole before `openFile`
-			// resolves. What arrives waits here until the reader takes it, and the reader's takings go back to the host
-			// (`stream.ack`), which sends no more than FILE_STREAM_WINDOW_BYTES past them: a slow client holds the host
-			// back, not the gateway's memory. That isn't left to the host, an account's own machine: a frame it sends once
-			// the window is full, or one larger than FILE_STREAM_FRAME_MAX_BYTES, ends the read and frees what it holds, so
-			// at most the window and one frame are ever kept.
-			const queue: ReadQueue = { chunks: [] };
-			let handle: FileStreamHandle | undefined;
-			let cancelled = false;
-			let received = 0;
-			let taken = 0;
-			let acked = 0;
-			const ack = () => {
-				if (handle === undefined || taken - acked < FILE_STREAM_ACK_BYTES) return;
-				acked = taken;
-				handle.ack(taken);
-			};
-			const body = new ReadableStream<Uint8Array>(
-				{
-					async pull(controller) {
-						while (queue.chunks.length === 0 && queue.end === undefined) {
-							await new Promise<void>((resolve) => {
-								queue.wake = resolve;
-							});
-						}
-						const chunk = queue.chunks.shift();
-						if (chunk !== undefined) {
-							taken += chunk.byteLength;
-							controller.enqueue(chunk);
-							ack();
-							return;
-						}
-						if (queue.end?.error !== undefined) controller.error(queue.end.error);
-						else controller.close();
-					},
-					cancel() {
-						cancelled = true;
-						queue.chunks.length = 0;
-						handle?.close();
-					},
-				},
-				// Nothing pulled ahead of the reader, so what it has taken is what was handed to it.
-				{ highWaterMark: 0 },
-			);
-			let overran = false;
-			let size: number | undefined;
-			/**
-			 * The host's link dropped before the reader had any of the file: read again from its start on the host's next one,
-			 * as long as it is the size its reader was told. Once some of it is taken it can't be, as it may have changed.
-			 */
-			const readAgain = async (reason: string) => {
-				queue.chunks.length = 0;
-				received = 0;
-				// What comes of it reaches the reader only once its size is known to be the one the reader was told.
-				let early: ((to: PortSink) => void)[] | undefined = [];
-				const pass = (deliver: (to: PortSink) => void) => {
-					if (early === undefined) deliver(sink);
-					else early.push(deliver);
-				};
-				try {
-					const again = await hosts.sandboxes.openFile(
-						sandboxId,
-						{ path, op: "read" },
-						{ data: (bytes) => pass((to) => to.data(bytes)), end: (why) => pass((to) => to.end(why)) },
-					);
-					if (again.size === size && !cancelled) {
-						handle = again.stream;
-						const waiting = early;
-						early = undefined;
-						for (const deliver of waiting) deliver(sink);
-						return;
-					}
-					early = [];
-					again.stream.close();
-				} catch {
-					// The host isn't back: it ends as its link did.
-				}
-				queue.end ??= { error: fileStreamEnd(reason) as KantelError };
-				queue.wake?.();
-			};
-			const sink: PortSink = {
-				data(bytes) {
-					if (cancelled || queue.end !== undefined) return;
-					// The host sends a frame only while less than its window is unacked: `acked` is the most it can know of.
-					if (received - acked >= FILE_STREAM_WINDOW_BYTES || bytes.byteLength > FILE_STREAM_FRAME_MAX_BYTES) {
-						overran = true;
-						queue.chunks.length = 0;
-						queue.end = {
-							error: new KantelError("unavailable", "The sandbox's host sent more of the file than it was asked for"),
-						};
-						handle?.close();
-						queue.wake?.();
-						return;
-					}
-					received += bytes.byteLength;
-					queue.chunks.push(bytes);
-					queue.wake?.();
-				},
-				end(reason) {
-					if (cancelled || queue.end !== undefined) return;
-					if (reason === HOST_DISCONNECTED && taken === 0 && handle !== undefined) {
-						handle = undefined;
-						void readAgain(reason);
-						return;
-					}
-					const end = fileStreamEnd(reason);
-					if (end instanceof KantelError) queue.end = { error: end };
-					else if (end.size !== received) {
-						queue.end = {
-							error: new KantelError(
-								"unavailable",
-								`The host sent ${received} bytes of a file it says has ${end.size}`,
-							),
-						};
-					} else queue.end = {};
-					queue.wake?.();
-				},
-			};
-			const opened = await hosts.sandboxes.openFile(sandboxId, { path, op: "read" }, sink);
-			handle = opened.stream;
-			size = opened.size;
-			if (overran) handle.close();
-			// What was taken before the handle came (nothing yet: no one had the body).
-			ack();
-			return { ...(size === undefined ? {} : { size }), body };
-		},
-		async extractArchive(sandboxId, archive, target) {
-			const { hostId } = await tierOf(sandboxId);
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.filesExtract)) {
-				throw new KantelError("not_supported", "This sandbox's host can't extract archives; upgrade kantel-host");
-			}
-			// As long as a large archive takes to write out.
-			await call(sandboxId, HostMethods.fileExtract, { archive, target }, undefined, 30 * 60_000);
-		},
 		async placedOn(sandboxId) {
 			const placement = await hosts.sandboxes.placement(sandboxId);
 			// A lost one is an earlier attempt its host said it doesn't have: not where it is placed now.
@@ -2051,166 +1077,6 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			const move = placement.move;
 			if (move?.phase === "start" && move.rollingBack !== true && move.settling === undefined) return move.target;
 			return placement.hostId;
-		},
-		async writeFileStream(sandboxId, path, body, mode) {
-			await streamingHost(sandboxId);
-			let settle: (reason: string) => void = () => undefined;
-			const ended = new Promise<string>((resolve) => {
-				settle = resolve;
-			});
-			let finished = false;
-			// The host may end the stream first (an error): then the rest of the body isn't waited for. Its one end
-			// handler cancels the body, which ends a read waiting on it, rather than each read racing the end: a race per
-			// chunk would keep every chunk's reaction on `ended` until the transfer is over.
-			let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-			let hostEnded = false;
-			const { stream: handle } = await hosts.sandboxes.openFile(
-				sandboxId,
-				{ path, op: "write", ...(mode === undefined ? {} : { mode }) },
-				{
-					data: () => undefined,
-					end: (reason) => {
-						hostEnded = true;
-						settle(reason);
-						if (!finished) reader?.cancel().catch(() => undefined);
-					},
-				},
-			);
-			reader = body.getReader();
-			try {
-				for (;;) {
-					const next = hostEnded ? undefined : await reader.read();
-					// Ended by the host (its end cancelled the read): not the body's own end, so nothing is finished.
-					if (next === undefined || hostEnded) {
-						reader.cancel().catch(() => undefined);
-						break;
-					}
-					if (next.done) {
-						handle.finish();
-						finished = true;
-						break;
-					}
-					// Not more than the socket's buffer ahead of the host: a 500 MB body isn't held in memory.
-					await handle.drained();
-					handle.write(next.value);
-				}
-			} catch (error) {
-				// The body failed (its client went away): nothing is moved into place.
-				handle.close();
-				throw error;
-			}
-			const end = fileStreamEnd(await ended);
-			if (end instanceof KantelError) throw end;
-			if (!finished)
-				throw new KantelError("unavailable", "The sandbox's host ended the write before all of it arrived");
-			return { size: end.size };
-		},
-		async writeFilePart(sandboxId, path, upload, offset, body) {
-			await partsHost(sandboxId);
-			// The body goes to the host in calls of at most FILE_PART_CALL_MAX_BYTES at their own offsets, one at a time:
-			// each is relayed between replicas as any call is, and no more than one is held here.
-			const buffer = new Uint8Array(FILE_PART_CALL_MAX_BYTES);
-			let filled = 0;
-			let written = 0;
-			const flush = async () => {
-				const params: HostFilePart = {
-					sandboxId,
-					path,
-					upload,
-					offset: offset + written,
-					data: toBase64(buffer.subarray(0, filled)),
-				};
-				const answer = await call<{ readonly size: number }>(sandboxId, HostMethods.filePart, params);
-				if (answer.size !== filled) {
-					throw new KantelError(
-						"unavailable",
-						`The sandbox's host wrote ${answer.size} bytes of a ${filled}-byte part`,
-					);
-				}
-				written += filled;
-				filled = 0;
-			};
-			const reader = body.getReader();
-			try {
-				for (;;) {
-					const { value, done } = await reader.read();
-					if (done) break;
-					let at = 0;
-					while (at < value.byteLength) {
-						const take = Math.min(value.byteLength - at, buffer.byteLength - filled);
-						buffer.set(value.subarray(at, at + take), filled);
-						filled += take;
-						at += take;
-						if (filled === buffer.byteLength) await flush();
-					}
-				}
-				// An empty part still makes the upload (an empty file).
-				if (filled > 0 || written === 0) await flush();
-			} catch (error) {
-				reader.cancel().catch(() => undefined);
-				throw error;
-			}
-			return { size: written };
-		},
-		async completeFileParts(sandboxId, path, upload, size, sha256, mode) {
-			await partsHost(sandboxId);
-			const params: HostFilePart = { sandboxId, path, upload, size, sha256, ...(mode === undefined ? {} : { mode }) };
-			// As long as reading a large file through for its SHA-256 takes.
-			const answer = await call<{ readonly size: number }>(
-				sandboxId,
-				HostMethods.fileComplete,
-				params,
-				undefined,
-				30 * 60_000,
-			);
-			return { name: path.split("/").pop() ?? path, path, kind: "file", size: answer.size, modifiedAt: now() };
-		},
-		async abortFileParts(sandboxId, path, upload) {
-			await partsHost(sandboxId);
-			const params: HostFilePart = { sandboxId, path, upload };
-			await call(sandboxId, HostMethods.fileAbort, params);
-		},
-		async deleteFile(sandboxId, path) {
-			await call(sandboxId, "sandbox.files.delete", { path, recursive: true });
-		},
-		async listFiles(sandboxId, path) {
-			const { entries } = await call<{ entries: HostFileEntry[] | null }>(sandboxId, "sandbox.files.list", { path });
-			return (entries ?? []).map(fileEntry);
-		},
-		// Asked of a host that says it lists them; one from before it could isn't asked. An isolate's, and a sandbox's
-		// whose guest agent is older, are the host's `unsupported`, so `not_supported` here too.
-		async processes(sandboxId, limit): Promise<BackendProcessList> {
-			const { hostId } = await tierOf(sandboxId);
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.processes)) {
-				throw new KantelError("not_supported", "This sandbox's host can't list its processes");
-			}
-			const list = await call<HostProcessList>(sandboxId, HostMethods.processes, { limit });
-			return {
-				processes: (list.processes ?? []).map(({ pid, command, cpuPercent, memoryBytes }) => ({
-					pid,
-					command,
-					cpuPercent,
-					memoryBytes,
-				})),
-				total: list.total,
-			};
-		},
-		// Asked only of a host that promises a refresh is current when it answers (`mountsSync`): one with bucket mounts
-		// from before it would answer with whatever listing it had from the last few seconds.
-		async refreshMounts(sandboxId, path): Promise<BackendMountRefresh[]> {
-			const { hostId } = await tierOf(sandboxId);
-			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.mountsSync)) {
-				throw new KantelError("not_supported", "This sandbox's host can't refresh its mounts: update kantel-host");
-			}
-			const params: HostMountsRefresh = { sandboxId, ...(path === undefined ? {} : { path }), sync: true };
-			const statuses = await call<HostMountStatus[] | null>(sandboxId, HostMethods.mountsRefresh, params);
-			return (statuses ?? []).map(({ path, status, error, objects, listedAt }) => ({
-				path,
-				status,
-				...(error === undefined || error === "" ? {} : { error }),
-				...(typeof objects === "number" ? { objects } : {}),
-				...(typeof listedAt === "number" && listedAt > 0 ? { listedAt } : {}),
-			}));
 		},
 		async takeSnapshot(sandboxId, options): Promise<TakenSnapshot> {
 			const { hostId } = await tierOf(sandboxId);
@@ -2326,92 +1192,6 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				bytes.ref === undefined ? { hostId: bytes.hostId, snapshotId: bytes.snapshotId } : onHostRef(bytes.ref);
 			await hosts.templates.delete(hostId, id);
 		},
-		async exposePort(sandboxId, port, { public: isPublic, subdomain, grantee, ifAbsent }) {
-			const { tier } = await tierOf(sandboxId);
-			if (options.ports === undefined || tier !== "microvm") {
-				throw new KantelError("not_supported", "This control plane has no name for exposed ports");
-			}
-			return options.ports.expose(sandboxId, port, {
-				public: isPublic,
-				subdomain,
-				...(grantee === undefined ? {} : { grantee }),
-				...(ifAbsent === true ? { ifAbsent } : {}),
-			});
-		},
-		async hidePort(sandboxId, port) {
-			await options.ports?.hide(sandboxId, port);
-		},
-		async openSsh(sandboxId, { publicKey, ttlMinutes, grantee }) {
-			const { tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no SSH");
-			const key = publicKey?.trim();
-			if (key !== undefined && !PUBLIC_KEY.test(key))
-				throw new KantelError("invalid", "publicKey is one OpenSSH public key");
-			const env = { KANTEL_PUBLIC_KEY: key ?? "" };
-			type Run = { exitCode: number; stdout: string; stderr: string };
-			// An injected agent serves SSH itself, with its own host key, and needs neither a shell nor ssh-keygen: its
-			// ssh-access step first. An image that ships its agent (and sshd) has no /.kantel, so the script runs.
-			const injected = await call<Run>(sandboxId, "sandbox.exec", { argv: [INJECTED_AGENT, "ssh-access"], env }).catch(
-				() => undefined,
-			);
-			const run =
-				injected?.exitCode === 0
-					? injected
-					: await call<Run>(sandboxId, "sandbox.exec", { command: SSH_ACCESS_SCRIPT, env });
-			if (run.exitCode !== 0)
-				throw new KantelError("unavailable", `The sandbox could not let the key in: ${run.stderr}`);
-			const [privateKey = "", fingerprint = ""] = run.stdout.split(`${FINGERPRINT_MARK}\n`);
-			const url = await tunnel(sandboxId, SSH_PORT, ttlMinutes, grantee);
-			const gateway = new URL(options.publicUrl);
-			const port = Number(gateway.port || (gateway.protocol === "https:" ? 443 : 80));
-			return {
-				host: gateway.hostname,
-				port,
-				user: "user",
-				// Any WebSocket client that pipes stdin and stdout as binary frames does; websocat is one.
-				command: `ssh -o ProxyCommand='websocat --binary ${url}' user@${sandboxId}`,
-				proxyUrl: url,
-				...(key === undefined && privateKey.trim() !== "" ? { privateKey: `${privateKey.trim()}\n` } : {}),
-				...(fingerprint.trim() === "" ? {} : { hostKeyFingerprint: fingerprint.trim() }),
-			};
-		},
-		async openDesktop(sandboxId, { ttlMinutes, viewOnly, grantee }) {
-			const { tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no desktop");
-			// Selkies' page (desktop.ts), whose stream goes through the gateway with the same ticket.
-			const url = await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee);
-			return { url, embedUrl: url };
-		},
-		async openBrowser(sandboxId, { ttlMinutes, viewOnly, grantee }) {
-			const { tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no browser");
-			// Chromium's browser-wide DevTools target, passed through the tunnel with its path. The same command says where
-			// this machine's Chromium runs now (BROWSER_SURFACE_CHECK): the image's report is from one boot of it, and this
-			// machine's display follows its own boot, its memory's and its setup.
-			const version = await call<{ exitCode: number; stdout: string }>(sandboxId, "sandbox.exec", {
-				command: `${BROWSER_SURFACE_CHECK}curl -fsS --max-time 5 http://127.0.0.1:9222/json/version`,
-			});
-			const ownDisplay = version.stdout.startsWith(BROWSER_SURFACE_MARK);
-			let target: string | undefined;
-			try {
-				const json = ownDisplay ? version.stdout.slice(BROWSER_SURFACE_MARK.length) : version.stdout;
-				const parsed = JSON.parse(json) as { webSocketDebuggerUrl?: unknown };
-				if (typeof parsed.webSocketDebuggerUrl === "string") target = new URL(parsed.webSocketDebuggerUrl).pathname;
-			} catch {
-				target = undefined;
-			}
-			if (version.exitCode !== 0 || target === undefined || !target.startsWith("/devtools/browser/")) {
-				throw new KantelError("unavailable", "The sandbox's browser isn't up yet");
-			}
-			const cdpUrl = `${await tunnel(sandboxId, BROWSER_PORT, ttlMinutes, grantee)}${target}`;
-			// People watch and drive Chromium where it runs: on its own display, whose stream the guest starts for the first
-			// viewer, or, in an image without one, on the desktop.
-			if (ownDisplay) {
-				const url = await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee, BROWSER_STREAM_PORT);
-				return { url, cdpUrl, surface: "browser" };
-			}
-			return { url: await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee), cdpUrl, surface: "desktop" };
-		},
 		async commitStickyDisk(sandboxId, diskId, version) {
 			const { hostId } = await tierOf(sandboxId);
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.stickyDisks)) {
@@ -2514,20 +1294,9 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 				if (!(error instanceof KantelError && error.code === "not_found")) throw error;
 			});
 		},
-		async usage(sandboxId) {
-			const { tier } = await tierOf(sandboxId);
-			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate reports no usage");
-			const { stdout } = await call<{ stdout: string }>(sandboxId, "sandbox.exec", {
-				command: "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo",
-			});
-			const lines = stdout.trim().split("\n");
-			const load = Number(lines[0]?.split(" ")[0] ?? 0);
-			const cpus = Math.max(1, Number(lines[1] ?? 1));
-			const kb = (name: string) => Number(/(\d+)/.exec(lines.find((line) => line.startsWith(name)) ?? "")?.[1] ?? 0);
-			return {
-				cpu: Math.min(1, Math.max(0, load / cpus)),
-				memoryBytes: Math.max(0, kb("MemTotal") - kb("MemAvailable")) * 1024,
-			};
-		},
+		...settings.methods,
+		...createBackendCommands({ calls }),
+		...createBackendFiles({ hosts, now, calls }),
+		...createBackendAccess({ hosts, now, publicUrl, tickets, ...ports, calls }),
 	};
 }
