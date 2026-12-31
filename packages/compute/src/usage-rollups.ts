@@ -35,8 +35,8 @@ export interface UsageRollupsOptions {
 export interface UsageRollups {
 	/** Has closed 5-minute means written, and answers once each has been tried. */
 	queueRollups(closed: readonly ClosedRollup[]): Promise<void>;
-	/** Resolves once those queued by now have been tried. */
-	rollupsTried(): Promise<void>;
+	/** Resolves once those queued by now have been tried, or at once where none of them is this sandbox's. */
+	rollupsTried(sandboxId: string): Promise<void>;
 	/** The 5-minute means waiting to be written (`ComputeService.waitingSummaries`). */
 	waitingSummaries(): WaitingSummaries;
 }
@@ -179,7 +179,10 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 
 	return {
 		queueRollups,
-		rollupsTried: () => rollupQueue,
+		rollupsTried: (sandboxId) =>
+			writingRollups.has(sandboxId) || waitingRollups.some(({ key }) => key === sandboxId)
+				? rollupQueue
+				: Promise.resolve(),
 		waitingSummaries() {
 			const waiting = [...writingRollups.values(), ...waitingRollups];
 			if (waiting.length === 0) return { count: 0 };

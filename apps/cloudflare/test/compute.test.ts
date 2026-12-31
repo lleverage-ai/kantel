@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { RequestTiming } from "@kantel/compute";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "@kantel/compute/sql";
 import { type Authenticator, authenticationError } from "@kantel/contracts";
+import { createSqlHostStore } from "@kantel/hosts/store";
 import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
 import { describe, expect, it, vi } from "vitest";
@@ -520,6 +521,115 @@ describe("the compute records in the stack object's SQLite", () => {
 		expect(stats.sandboxWrites).toBe(0);
 		expect(stats.rowsRead).toBe(0);
 		db.close();
+	});
+
+	it("reads listMicrovmsMissingPorts only once during cold start when granting ports to legacy account-host microVMs", async () => {
+		const db = new DatabaseSync(":memory:");
+		const baseDriver = objectSql(db);
+		const auth = {
+			authenticator: {
+				authenticate: async () => ({
+					method: "cloudflare_access" as const,
+					actor: { kind: "human" as const, userId: "usr_tom" },
+					organisationId: "org_1",
+				}),
+			},
+			identity: {
+				authorize: async () => undefined,
+				getUser: async () => ({
+					id: "usr_tom",
+					organisationId: "org_1",
+					email: ADMIN,
+					name: "Tom",
+					createdAt: 1,
+				}),
+			},
+			adminOrganisationId: "org_1",
+			accountHosts: { publicUrl: BASE },
+		};
+		// First boot runs migrations and seeds a legacy microVM on an account host lacking `capabilities.ports`.
+		const first = await createStackCompute({ ...auth, sql: baseDriver });
+		const hostStore = createSqlHostStore(baseDriver);
+		await hostStore.insertHost({
+			id: "hst_legacy",
+			name: "legacy",
+			credentialHash: "hash",
+			revoked: false,
+			draining: false,
+			joinedAt: 1,
+			labels: {},
+			accountId: "acc_1",
+		});
+		await hostStore.putPlacement({
+			sandboxId: "sbx_legacy",
+			hostId: "hst_legacy",
+			tier: "microvm",
+			size: "default",
+			vcpus: 1,
+			memoryMiB: 1024,
+			diskGiB: 10,
+			state: "running",
+			createdAt: 1,
+			updatedAt: 1,
+		});
+		await first.api.store.sandboxes.put({
+			id: "sbx_legacy",
+			accountId: "acc_1",
+			ownerUserId: "usr_tom",
+			visibility: "organisation",
+			name: "legacy",
+			subdomain: "legacy",
+			type: "microvm",
+			state: "running",
+			image: "kantel/base:1",
+			hostId: "hst_legacy",
+			capabilities: {
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ssh: true,
+				desktop: false,
+				browser: false,
+				ports: false,
+				docker: false,
+				kvm: false,
+				pause: true,
+			},
+			env: {},
+			labels: {},
+			hostLabels: {},
+			ports: [],
+			runs: [{ from: 1 }],
+			samples: [],
+			autoStopMinutes: null,
+			idleStopMinutes: null,
+			createdBy: { kind: "user", id: "usr_tom", name: "Tom" },
+			createdAt: 1,
+		});
+		await first.close();
+
+		// Cold start over the same SQLite DB: count `listMicrovmsMissingPorts` statements.
+		const missingPortsQueries: string[] = [];
+		const watchedDriver = {
+			dialect: baseDriver.dialect,
+			async query<Row extends Record<string, unknown>>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				if (sql.includes("capabilities.ports")) missingPortsQueries.push(sql);
+				return baseDriver.query<Row>(sql, params);
+			},
+			batch: baseDriver.batch.bind(baseDriver),
+		};
+		const second = await createStackCompute({ ...auth, sql: watchedDriver });
+		try {
+			expect(
+				missingPortsQueries.length,
+				`listMicrovmsMissingPorts queries on cold start: ${missingPortsQueries.length}`,
+			).toBe(1);
+			expect((await second.api.store.sandboxes.get("sbx_legacy"))?.capabilities.ports).toBe(true);
+		} finally {
+			await second.close();
+			db.close();
+		}
 	});
 });
 

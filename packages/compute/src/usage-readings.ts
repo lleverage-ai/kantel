@@ -302,9 +302,10 @@ export function createUsageReadings(options: UsageReadingsOptions): UsageReading
 
 		getSandboxUsage: async (principal, { params, query }) => {
 			await catchUpUsage();
-			// The 5 minutes just closed, once they are written, but not for long: other hosts' are in the same queue.
+			// The 5 minutes just closed, once they are written, but not for long: other hosts' are in the same queue. With none
+			// of its own there, not at all.
 			const over = delay(ROLLUP_WAIT_MS);
-			await Promise.race([rollupsTried(), over.done]).finally(over.cancel);
+			await Promise.race([rollupsTried(params.sandboxId), over.done]).finally(over.cancel);
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
 			// Its record moves only when the fallback's reading closed a 5-minute mean, which is kept in it.
 			const read = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;

@@ -660,6 +660,39 @@ describe("a host's usage ticks, when things happen in between", () => {
 			);
 	});
 
+	it("answers a sandbox's usage at once while only others' rollups wait to be written", async () => {
+		let clock = T0 - USAGE_INTERVAL_MS;
+		const base = createMemoryStore();
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let stalled = "";
+		const store: ComputeStore = {
+			...base,
+			sandboxSamples: {
+				...base.sandboxSamples,
+				get: async (id) => {
+					if (id === stalled) await gate;
+					return base.sandboxSamples.get(id);
+				},
+			},
+		};
+		const { backend } = hostless(() => clock);
+		const { api, tom } = setup(backend, () => clock, store);
+		const slow = await tom.createSandbox({ wait: true });
+		const quiet = await tom.createSandbox({ wait: true });
+		stalled = slow.id;
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(slow.id, 0.2)]));
+		clock = T0;
+		await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(slow.id, 0.4)]));
+		const began = performance.now();
+		await tom.getSandboxUsage(quiet.id);
+		expect(performance.now() - began).toBeLessThan(500);
+		release();
+		await api.service.idle();
+	});
+
 	it("are exported though more summaries are queued as fast as they are written", async () => {
 		let clock = T0;
 		const base = createMemoryStore();

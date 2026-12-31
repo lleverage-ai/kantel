@@ -270,7 +270,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		if (missing.length > 0) {
 			const missingSet = new Set(missing);
 			const toGrant = (await own.microvms()).filter((id) => missingSet.has(id));
-			if (toGrant.length > 0) await grantPorts(store, toGrant);
+			if (toGrant.length > 0) await grantPorts(store, toGrant, missingSet);
 		}
 	}
 	own?.service.useJoinTokens(joinTokenSpender(store));
@@ -358,9 +358,13 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
  * before the API answers anything; a record that has it already, or isn't a live microVM, is left as it is, and nothing
  * else about any record changes.
  */
-export async function grantPorts(store: ComputeStore, sandboxIds: readonly string[]): Promise<void> {
+export async function grantPorts(
+	store: ComputeStore,
+	sandboxIds: readonly string[],
+	knownMissing?: ReadonlySet<string>,
+): Promise<void> {
 	if (sandboxIds.length === 0) return;
-	const missing = new Set(await store.listMicrovmsMissingPorts());
+	const missing = knownMissing ?? new Set(await store.listMicrovmsMissingPorts());
 	for (const sandboxId of sandboxIds) {
 		if (!missing.has(sandboxId)) continue;
 		await store.sandboxes.update(sandboxId, (current) =>
