@@ -205,7 +205,7 @@ func TestExecTimeoutZeroIsNoLimitAsWithout(t *testing.T) {
 
 const killOne = "DELETE /v1/sandboxes/sbx_test1/commands/cmd_1"
 
-// brokenPipe is a stdout whose reader has gone.
+// brokenPipe is an output whose reader has gone.
 type brokenPipe struct{}
 
 func (brokenPipe) Write([]byte) (int, error) { return 0, syscall.EPIPE }
@@ -218,7 +218,7 @@ func TestExecEndsItsCommandWhenKantelIsEnded(t *testing.T) {
 	for name, tc := range map[string]struct {
 		// starting and following happen as the command starts, and once it is followed.
 		starting, following func()
-		stdout              io.Writer
+		stdout, stderr      io.Writer
 		kill                any
 		exit                int
 		says                string
@@ -227,7 +227,8 @@ func TestExecEndsItsCommandWhenKantelIsEnded(t *testing.T) {
 		"Ctrl+C before its ID":     {starting: func() { kill(syscall.SIGINT); time.Sleep(100 * time.Millisecond) }, exit: 130},
 		"a termination signal":     {following: func() { kill(syscall.SIGTERM) }, exit: 143},
 		"its terminal closed":      {following: func() { kill(syscall.SIGHUP) }, exit: 129},
-		"its output's reader gone": {stdout: brokenPipe{}, exit: 141},
+		"its stdout's reader gone": {stdout: brokenPipe{}, exit: 141},
+		"its stderr's reader gone": {stderr: brokenPipe{}, exit: 141},
 		"a kill refused": {following: func() { kill(syscall.SIGINT) }, kill: kantelError(403, "forbidden", "No"), exit: 130,
 			says: "couldn't end the command (forbidden: No): kantel kill sbx_test1 cmd_1 tries again"},
 		"a kill its host didn't take": {following: func() { kill(syscall.SIGINT) },
@@ -237,7 +238,7 @@ func TestExecEndsItsCommandWhenKantelIsEnded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			killed := make(chan struct{})
 			var once sync.Once
-			r := run(t, []string{"exec", "sbx_test1", "--", "make"}, opts{stdout: tc.stdout, routes: routes{
+			r := run(t, []string{"exec", "sbx_test1", "--", "make"}, opts{stdout: tc.stdout, stderr: tc.stderr, routes: routes{
 				commands: func(call) any {
 					if tc.starting != nil {
 						tc.starting()
@@ -252,8 +253,11 @@ func TestExecEndsItsCommandWhenKantelIsEnded(t *testing.T) {
 					case <-killed:
 					case <-time.After(50 * time.Millisecond):
 					}
-					return map[string]any{"command": running(nil), "stdout": map[string]any{"commandId": "cmd_1", "stream": "stdout",
-						"content": base64.StdEncoding.EncodeToString([]byte("a")), "encoding": "base64", "offset": 0, "size": 1, "limit": maxFile}}
+					wrote := func(stream string) any {
+						return map[string]any{"commandId": "cmd_1", "stream": stream, "content": base64.StdEncoding.EncodeToString([]byte("a")),
+							"encoding": "base64", "offset": 0, "size": 1, "limit": maxFile}
+					}
+					return map[string]any{"command": running(nil), "stdout": wrote("stdout"), "stderr": wrote("stderr")}
 				},
 				killOne: func(call) any {
 					close(killed)
