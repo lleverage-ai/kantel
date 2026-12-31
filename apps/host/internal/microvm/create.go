@@ -75,9 +75,6 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		m.keepAskedGuest(s, p.Template != nil, origin, caps)
 		t.step("capabilities", &start)
 	}
-	if err := m.cfg.Network.SetEgress(s.link, egressMode(p.Egress)); err != nil {
-		return fail(err)
-	}
 	m.attach(s, s.link.Slot)
 	t.step("attach", &start)
 	if err := m.settleNew(ctx, s, size, origin.reshape, t, &start); err != nil {

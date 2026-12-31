@@ -24,6 +24,11 @@ func (m *Manager) adopt() error {
 	if err != nil {
 		return err
 	}
+	type running struct {
+		s       *sandbox
+		machine *fc.Machine
+	}
+	var adopted []running
 	for _, e := range entries {
 		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
 		raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
@@ -38,7 +43,7 @@ func (m *Manager) adopt() error {
 		s.healthAt = s.meta.HealthAt
 		if s.meta.State == proto.StateRunning {
 			if machine, err := fc.Attach(s.vmDir(), s.meta.Pid); err == nil {
-				m.adoptRunning(s, machine)
+				adopted = append(adopted, running{s, machine})
 				continue
 			}
 		}
@@ -57,26 +62,42 @@ func (m *Manager) adopt() error {
 		}
 		m.sandboxes[s.meta.ID] = s
 	}
+	if m.cfg.Network == nil {
+		return nil
+	}
+	// The network of them all, before anything else is done for any of them.
+	var links []network.Link
+	for _, r := range adopted {
+		link := m.cfg.Network.LinkFor(r.s.meta.Slot, egressMode(r.s.meta.Egress))
+		r.s.link = &link
+		links = append(links, link)
+	}
+	off := m.cfg.Network.Adopt(links)
+	for _, r := range adopted {
+		if err := off[r.s.link.Slot]; err != nil {
+			r.s.networkOff = true
+			m.log.Error("a running sandbox's network couldn't be put back; it is off until that works", "sandbox", r.s.meta.ID, "error", err)
+		}
+		m.adoptRunning(r.s, r.machine)
+	}
 	return nil
 }
 
-// adoptRunning takes a sandbox whose VM a previous run of the host left running: its network, its guest and what the host
-// serves it, as they were.
+// adoptRunning takes a sandbox whose VM a previous run of the host left running, its link taken over already: its guest and
+// what the host serves it, as they were.
 func (m *Manager) adoptRunning(s *sandbox, machine *fc.Machine) {
-	// Its API asked once, for the log: one that doesn't answer can't be paused, so the VM runs on as it is and its
-	// stop ends it cold (its disk kept, its memory lost), as Stop does for any VM that won't pause.
-	actx, cancel := context.WithTimeout(context.Background(), adoptAPITimeout)
-	if err := machine.Barrier(actx); err != nil {
-		m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer; its stop will be cold", "sandbox", s.meta.ID, "pid", s.meta.Pid, "error", err)
-	}
-	cancel()
-	link := m.cfg.Network.LinkFor(s.meta.Slot, egressMode(s.meta.Egress))
-	if err := m.cfg.Network.Adopt(link); err != nil {
-		m.log.Warn("adopted sandbox's network rules", "sandbox", s.meta.ID, "error", err)
-	}
-	s.machine, s.link = machine, &link
+	// Its API asked once, for the log, which nothing waits for: one that doesn't answer can't be paused, so the VM runs on
+	// as it is and its stop ends it cold (its disk kept, its memory lost), as Stop does for any VM that won't pause.
+	go func(id string, pid int) {
+		actx, cancel := context.WithTimeout(context.Background(), adoptAPITimeout)
+		defer cancel()
+		if err := machine.Barrier(actx); err != nil {
+			m.log.Warn("adopted a running sandbox whose Firecracker API doesn't answer; its stop will be cold", "sandbox", id, "pid", pid, "error", err)
+		}
+	}(s.meta.ID, s.meta.Pid)
+	s.machine = machine
 	s.guest = guest.NewClient(filepath.Join(s.vmDir(), fc.VsockSocket))
-	m.attach(s, link.Slot)
+	m.attach(s, s.link.Slot)
 	m.watch(s, machine)
 	if m.cfg.Signing != nil {
 		if v := s.signingVersion(); v > 0 {
