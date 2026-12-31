@@ -1815,6 +1815,8 @@ export interface HostReadingsQuery {
 	readonly since: {
 		readonly [key: string]: number;
 	};
+	/** The account the hosts are in, for a quicker answer. One in another account is answered all the same. */
+	readonly account?: string;
 }
 
 export interface HostReleaseCheck {
@@ -2780,6 +2782,8 @@ export interface SandboxReadingsQuery {
 	readonly since: {
 		readonly [key: string]: number;
 	};
+	/** The account the sandboxes are in, for a quicker answer. One in another account is answered all the same. */
+	readonly account?: string;
 }
 
 export interface SandboxResources {

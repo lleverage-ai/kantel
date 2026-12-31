@@ -284,7 +284,18 @@ const usageSince = (what: string) =>
 			`\`since.<id>=<time>\`. At most ${MAX_USAGE_READ}.`,
 	});
 
-export const SandboxReadingsQuery = Type.Object({ since: usageSince("sandbox") }, { title: "SandboxReadingsQuery" });
+/** Unlike `accountQuery`, it narrows nothing: signing the caller in reads their place in it, which saves reading it apart. */
+const usageAccount = (what: string) =>
+	Type.Optional(
+		Type.String({
+			description: `The account the ${what} are in, for a quicker answer. One in another account is answered all the same.`,
+		}),
+	);
+
+export const SandboxReadingsQuery = Type.Object(
+	{ since: usageSince("sandbox"), account: usageAccount("sandboxes") },
+	{ title: "SandboxReadingsQuery" },
+);
 
 export const SandboxReadings = Type.Object(
 	{
@@ -411,7 +422,10 @@ export const HostUsageQuery = Type.Object(
 	{ title: "HostUsageQuery" },
 );
 
-export const HostReadingsQuery = Type.Object({ since: usageSince("host") }, { title: "HostReadingsQuery" });
+export const HostReadingsQuery = Type.Object(
+	{ since: usageSince("host"), account: usageAccount("hosts") },
+	{ title: "HostReadingsQuery" },
+);
 
 export const HostUsageList = Type.Object({ items: Type.Array(HostUsage) }, { title: "HostUsageList" });
 

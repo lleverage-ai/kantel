@@ -1955,11 +1955,13 @@ describe("hosts", () => {
 	it("reads every graph's usage in one call, and each alone from a gateway without it", async () => {
 		const { api, fetchApi } = setup({ accountHosts: true });
 		const paths: string[] = [];
+		const accounts: (string | null)[] = [];
 		const gateway =
 			(older: boolean): typeof fetch =>
 			async (input, init) => {
-				const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+				const { pathname, searchParams } = new URL(input instanceof Request ? input.url : input, ORIGIN);
 				if (/usage/.test(pathname)) paths.push(pathname);
+				if (/-usage$/.test(pathname)) accounts.push(searchParams.get("account"));
 				return older && /^\/v1\/(sandbox|host)-usage$/.test(pathname) ? notFound() : fetchApi(input, init);
 			};
 		const now = await open(gateway(false));
@@ -1977,6 +1979,13 @@ describe("hosts", () => {
 		expect(paths.sort()).toEqual(["/v1/host-usage", "/v1/sandbox-usage"]);
 		expect(together.every((series) => series !== undefined)).toBe(true);
 		await expect(now.sandboxes.usageSeries?.("sbx_gone", 0)).rejects.toThrow("no readings");
+		// With the account they are in, where the page says: an account's own hosts are always in it.
+		accounts.length = 0;
+		await Promise.all(ids.map((id) => now.sandboxes.usageSeries?.(id, 0, accountId)));
+		const bob = await open(gateway(false), "person-bob");
+		const bobs = await personalAccount(bob);
+		await expect(bob.ownHosts?.(bobs).usage?.(STUB_HOST_ID, 0)).rejects.toThrow("no readings");
+		expect(accounts).toEqual([accountId, bobs]);
 
 		const older = await open(gateway(true));
 		paths.length = 0;
@@ -2481,10 +2490,33 @@ describe("pools", () => {
 		expect((await bob.sandboxes.create({ accountId, kind: "isolate" })).kind).toBe("isolate");
 	});
 
-	it("gives New sandbox no pools where the deployment has account hosts off, so it shows no picker", async () => {
+	it("gives New sandbox no pools or hosts where the deployment has account hosts off, without asking a gateway that says so", async () => {
 		const { fetchApi } = setup();
-		const bob = await open(fetchApi, "person-bob");
-		expect(await bob.sandboxes.pools?.(await personalAccount(bob))).toEqual([]);
+		const refused: string[] = [];
+		const gateway =
+			(older: boolean): typeof fetch =>
+			async (input, init) => {
+				const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+				const response = await fetchApi(input, init);
+				if (response.status === 501) refused.push(pathname);
+				if (!older || pathname !== "/v1/whoami") return response;
+				const { features: _omitted, ...withoutFeatures } = (await response.json()) as Record<string, unknown>;
+				return Response.json(withoutFeatures);
+			};
+		const choices = async (source: ComputeSource) => {
+			const accountId = await personalAccount(source);
+			refused.length = 0;
+			expect(await source.sandboxes.pools?.(accountId)).toEqual([]);
+			return source.sandboxes.hosts?.(accountId);
+		};
+		expect(await choices(await open(gateway(false), "person-bob"))).toEqual([]);
+		expect(refused).toEqual([]);
+		// A super-admin's hosts are the deployment's, which are there all the same.
+		expect(await choices(await open(gateway(false)))).toHaveLength(1);
+		expect(refused).toEqual([]);
+		// One from before it said is asked, and refuses.
+		expect(await choices(await open(gateway(true), "person-bob"))).toEqual([]);
+		expect(refused).toEqual(["/v1/pools", "/v1/hosts"]);
 	});
 });
 

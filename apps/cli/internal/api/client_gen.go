@@ -503,6 +503,8 @@ func (q *ListGithubRunnersQuery) values() url.Values {
 type ListHostUsageQuery struct {
 	// Each host to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100.
 	Since map[string]int64
+	// The account the hosts are in, for a quicker answer. One in another account is answered all the same.
+	Account *string
 }
 
 func (q *ListHostUsageQuery) values() url.Values {
@@ -511,6 +513,7 @@ func (q *ListHostUsageQuery) values() url.Values {
 		return v
 	}
 	setQuery(v, "since", q.Since)
+	setQuery(v, "account", q.Account)
 	return v
 }
 
@@ -533,6 +536,8 @@ func (q *ListSandboxProcessesQuery) values() url.Values {
 type ListSandboxUsageQuery struct {
 	// Each sandbox to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100.
 	Since map[string]int64
+	// The account the sandboxes are in, for a quicker answer. One in another account is answered all the same.
+	Account *string
 }
 
 func (q *ListSandboxUsageQuery) values() url.Values {
@@ -541,6 +546,7 @@ func (q *ListSandboxUsageQuery) values() url.Values {
 		return v
 	}
 	setQuery(v, "since", q.Since)
+	setQuery(v, "account", q.Account)
 	return v
 }
 

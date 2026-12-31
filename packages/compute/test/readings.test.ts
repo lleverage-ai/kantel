@@ -180,6 +180,11 @@ describe("several sandboxes' readings", () => {
 		expect(items.map((item) => item.sandboxId)).toEqual(made.map(({ id }) => id));
 		// Of their own account it was read as they signed in.
 		expect(roles).toEqual([`${org.id}:usr_tom`]);
+		// Told the account they are in, it is read as they sign in too.
+		roles.length = 0;
+		const since = { [made[1]?.id ?? ""]: 0, [made[3]?.id ?? ""]: 0 };
+		expect((await tom.listSandboxUsage({ since, account: org.id })).items).toHaveLength(2);
+		expect(roles).toEqual([]);
 	});
 });
 

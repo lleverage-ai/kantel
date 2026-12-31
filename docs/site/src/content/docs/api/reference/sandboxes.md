@@ -384,6 +384,7 @@ The `series` of `getSandboxUsage` for each sandbox named, in one call: for live 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `since` | Record&lt;string, integer&gt; | yes | Each sandbox to read, by ID, with the time (epoch milliseconds) its points are wanted after: `since.<id>=<time>`. At most 100. |
+| `account` | string | no | The account the sandboxes are in, for a quicker answer. One in another account is answered all the same. |
 
 **Answers**
 

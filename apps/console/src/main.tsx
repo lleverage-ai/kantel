@@ -103,7 +103,7 @@ function SignInScreenLoader(props: SignInScreenProps) {
 // webhooks, OpenTelemetry, organisations and, for a super-admin, hosts, on the gateway's compute API under /v1.
 //
 // It asks `GET /v1/me` (api/identity.ts) in parallel with a speculative `GET /v1/whoami` so the console shell paints
-// immediately and lands on the first page in one fewer round trip. A 401 on `/v1/me` discards the speculative call and
+// immediately and lands on the first page in one fewer round trip, unless the page can tell nobody is signed in. A 401 on `/v1/me` discards the speculative call and
 // shows Kantel's own sign-in (an email code, and GitHub and Google where they are on) where the deployment signs people
 // in that way, or asks for a reload where Access does it at the edge.
 //
@@ -247,7 +247,8 @@ function startBoot(allowSpeculative: boolean): BootRun {
 
 // Started here, not in render: a component that suspends before it mounts loses its state, so a promise made in
 // render would be made again on every retry.
-const firstBoot: BootRun | undefined = source === "recorded" ? undefined : startBoot(!providerFailed);
+const firstBoot: BootRun | undefined =
+	source === "recorded" ? undefined : startBoot(!providerFailed && !identity.lapsed);
 
 /** The app's ground while the console settles a sign-out or a sign-in that failed: no spinner on a reload. */
 const Ground = () => <div className="kt-app h-dvh" aria-busy="true" />;
