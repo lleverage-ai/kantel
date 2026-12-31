@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1904,5 +1906,347 @@ func TestDownloadRefusesALinkInTheTarget(t *testing.T) {
 	}
 	if err := noLinkBelow(target, filepath.Join(target, "fresh", "file")); err != nil {
 		t.Errorf("a new path: %v", err)
+	}
+}
+
+func TestScpStreamsALargeFileToASignedUploadURL(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(2*1024*1024 + 513)
+	_ = os.WriteFile(filepath.Join(dir, "big.bin"), big, 0o644)
+	var authSeen string
+	var gotBody []byte
+	var hits atomic.Int32
+	r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+		"POST /v1/sandboxes/sbx_test1/files/upload-url": func(c call) any {
+			eq[any](t, "upload-url path", c.Body["path"], "/srv/big.bin")
+			return map[string]any{
+				"url": signedOrigin + "/v1/file-urls/kfu_up1", "method": "PUT", "path": "/srv/big.bin",
+				"expiresAt": time.Now().Add(time.Hour).UnixMilli(),
+			}
+		},
+		"PUT /v1/file-urls/kfu_up1": func(c call) any {
+			hits.Add(1)
+			authSeen = c.Auth
+			gotBody = append([]byte(nil), c.Raw...)
+			return map[string]any{"path": "/srv/big.bin", "size": len(c.Raw)}
+		},
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "stream hits", hits.Load(), int32(1))
+	eq(t, "no auth on signed url", authSeen, "")
+	eq(t, "body matches", bytes.Equal(gotBody, big), true)
+	for _, c := range r.Calls {
+		if strings.HasSuffix(c.Path, "/files/parts") || (c.Method == "PUT" && strings.HasSuffix(c.Path, "/files")) {
+			t.Errorf("unexpected fallback call %s %s", c.Method, c.Path)
+		}
+	}
+
+	// An executable large file keeps its mode via parts rather than losing it to a signed URL.
+	_ = os.WriteFile(filepath.Join(dir, "run.bin"), big, 0o755)
+	var completedMode any
+	execRun := run(t, []string{"scp", "run.bin", "sbx_test1:/srv/run.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+		"POST /v1/sandboxes/sbx_test1/files/upload-url": func(call) any {
+			t.Error("executable file shouldn't use signed upload URL")
+			return kantelError(501, "not_supported", "no")
+		},
+		"PUT /v1/sandboxes/sbx_test1/files/parts": func(c call) any {
+			return map[string]any{"path": "/srv/run.bin", "upload": "u", "offset": 0, "size": len(c.Raw)}
+		},
+		"POST /v1/sandboxes/sbx_test1/files/parts/complete": func(c call) any {
+			completedMode = c.Body["mode"]
+			return map[string]any{"name": "run.bin", "path": "/srv/run.bin", "kind": "file", "size": len(big)}
+		},
+	}})
+	eq(t, "exec exit", execRun.Code, 0)
+	eq[any](t, "exec mode", completedMode, "0755")
+}
+
+func TestScpFallsBackToPartsWhenUploadURLIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(2*1024*1024 + 37)
+	_ = os.WriteFile(filepath.Join(dir, "big.bin"), big, 0o644)
+	cases := map[string]struct {
+		mint   func(call) any
+		putURL func(call) any
+	}{
+		"not_supported": {
+			mint: func(call) any { return kantelError(501, "not_supported", "no streams") },
+		},
+		"older gateway 404": {
+			mint: func(call) any { return kantelError(404, "not_found", "No route") },
+		},
+		"mint 429": {
+			mint: func(call) any { return kantelError(429, "exhausted", "Too many requests") },
+		},
+		"put 429 stream budget": {
+			mint: func(call) any {
+				return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_busy", "method": "PUT", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			},
+			putURL: func(call) any { return kantelError(429, "exhausted", "Too many files are being streamed at once") },
+		},
+		"put 413 proxy limit": {
+			mint: func(call) any {
+				return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_big", "method": "PUT", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			},
+			putURL: func(call) any { return reply{Status: 413, Text: "<html>413 Request Entity Too Large</html>"} },
+		},
+		"redirect not followed": {
+			mint: func(call) any {
+				return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_redir", "method": "PUT", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+			},
+			putURL: answeredBy(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "https://elsewhere.invalid/leak", http.StatusFound)
+			}),
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			got := make([]byte, len(big))
+			rs := routes{
+				"GET /v1/sandboxes/sbx_test1/files/list":        func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+				"POST /v1/sandboxes/sbx_test1/files/upload-url": tc.mint,
+				"PUT /v1/sandboxes/sbx_test1/files/parts": func(c call) any {
+					offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+					mu.Lock()
+					copy(got[offset:], c.Raw)
+					mu.Unlock()
+					return map[string]any{"path": "/srv/big.bin", "upload": "u", "offset": offset, "size": len(c.Raw)}
+				},
+				"POST /v1/sandboxes/sbx_test1/files/parts/complete": func(call) any {
+					return map[string]any{"name": "big.bin", "path": "/srv/big.bin", "kind": "file", "size": len(big)}
+				},
+			}
+			if tc.putURL != nil {
+				rs["PUT /v1/file-urls/kfu_busy"] = tc.putURL
+				rs["PUT /v1/file-urls/kfu_big"] = tc.putURL
+				rs["PUT /v1/file-urls/kfu_redir"] = tc.putURL
+			}
+			r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: rs})
+			eq(t, "exit", r.Code, 0)
+			eq(t, "fell back to parts cleanly", bytes.Equal(got, big), true)
+		})
+	}
+}
+
+// A proxy enforcing Content-Length via Expect: 100-continue rejects 413 on the headers before the body is sent, so the
+// file isn't transmitted twice when falling back to parts.
+func TestSignedUpload413FallsBackWithoutSendingBody(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(2*1024*1024 + 99)
+	local := filepath.Join(dir, "big.bin")
+	_ = os.WriteFile(local, big, 0o644)
+	var mu sync.Mutex
+	got := make([]byte, len(big))
+	var sawExpect string
+	var sawLength int64
+	var readOn413 atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/sandboxes/sbx_test1/files/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"path":"/srv","items":[]}`))
+		case "POST /v1/sandboxes/sbx_test1/files/upload-url":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"url":"https://kantel.invalid/v1/file-urls/kfu_proxy","method":"PUT","path":"/srv/big.bin","expiresAt":9999999999999}`))
+		case "PUT /v1/file-urls/kfu_proxy":
+			// Reject on headers without reading r.Body, as a proxy enforcing Content-Length does on Expect: 100-continue.
+			sawExpect = r.Header.Get("Expect")
+			sawLength = r.ContentLength
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte("413 Payload Too Large"))
+		case "PUT /v1/sandboxes/sbx_test1/files/parts":
+			body, _ := io.ReadAll(r.Body)
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			mu.Lock()
+			copy(got[offset:], body)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"path":"/srv/big.bin","upload":"u","offset":%d,"size":%d}`, offset, len(body))
+		case "POST /v1/sandboxes/sbx_test1/files/parts/complete":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"big.bin","path":"/srv/big.bin","kind":"file","size":%d}`, len(big))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	// Exercise putBySignedURL directly with a checkedFileReader to verify zero bytes were read before 413.
+	client := &api.Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client()}
+	f, err := os.Open(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := f.Stat()
+	reader := newCheckedFileReader(context.Background(), f, info.Size(), info.ModTime())
+	_, err = putSignedURL(context.Background(), client, srv.URL+"/v1/file-urls/kfu_proxy", reader, info.Size(), reader.Error, reader.ReadBytes, true)
+	reader.close()
+	f.Close()
+	if !errors.Is(err, errUploadURLUnsupported) {
+		t.Fatalf("expected errUploadURLUnsupported, got %v", err)
+	}
+	if reader.ReadBytes() != 0 {
+		readOn413.Store(true)
+	}
+	eq(t, "sent Expect: 100-continue", sawExpect, "100-continue")
+	eq(t, "sent Content-Length", sawLength, int64(len(big)))
+	eq(t, "zero bytes read before 413", readOn413.Load(), false)
+
+	// And uploadFile end-to-end falls back to parts and delivers the whole file.
+	n, err := uploadFile(context.Background(), client, "sbx_test1", local, "/srv/big.bin")
+	if err != nil {
+		t.Fatalf("uploadFile: %v", err)
+	}
+	eq(t, "size", n, int64(len(big)))
+	eq(t, "file matches", bytes.Equal(got, big), true)
+}
+
+// mutatingReader triggers mutate once after at least triggerAt bytes have been read from inner, so a test can mutate
+// the local file deterministically mid-upload regardless of kernel TCP socket buffer sizes.
+type mutatingReader struct {
+	inner     io.Reader
+	triggerAt int64
+	read      int64
+	done      bool
+	mutate    func()
+}
+
+func (m *mutatingReader) Read(p []byte) (int, error) {
+	n, err := m.inner.Read(p)
+	m.read += int64(n)
+	if !m.done && m.read >= m.triggerAt {
+		m.done = true
+		m.mutate()
+	}
+	return n, err
+}
+
+// If the local file changes in place or changes size while streaming to a signed upload URL, Read fails before EOF so
+// the server never sees a complete body and the signed URL token is never leaked in the error.
+func TestSignedUploadAbortsWhenLocalFileChangesDuringRead(t *testing.T) {
+	for name, mutate := range map[string]struct {
+		change func(path string, orig []byte)
+		want   string
+	}{
+		"overwritten in place": {
+			change: func(p string, orig []byte) {
+				// Write without O_TRUNC so the file keeps its exact size while its bytes change underneath the read.
+				f, _ := os.OpenFile(p, os.O_WRONLY, 0)
+				_, _ = f.WriteAt(bytes.Repeat([]byte{9}, len(orig)), 0)
+				_ = f.Close()
+			},
+			want: "changed while it was uploaded",
+		},
+		"shrunk": {
+			change: func(p string, orig []byte) {
+				_ = os.Truncate(p, int64(len(orig)/2))
+			},
+			want: "changed size while it was uploaded",
+		},
+		"grown": {
+			change: func(p string, orig []byte) {
+				f, _ := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+				_, _ = f.Write([]byte("extra"))
+				_ = f.Close()
+			},
+			want: "changed size while it was uploaded",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			local := filepath.Join(dir, "big.bin")
+			orig := bytes.Repeat([]byte{7}, 2*1024*1024+123)
+			_ = os.WriteFile(local, orig, 0o644)
+			var serverCompleted atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut && r.URL.Path == "/v1/file-urls/kfu_secret_tok" {
+					if _, err := io.Copy(io.Discard, r.Body); err == nil {
+						serverCompleted.Store(true)
+						w.Header().Set("Content-Type", "application/json")
+						fmt.Fprintf(w, `{"path":"/srv/big.bin","size":%d}`, len(orig))
+					}
+					return
+				}
+				w.WriteHeader(404)
+			}))
+			defer srv.Close()
+
+			f, err := os.Open(local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := newCheckedFileReader(context.Background(), f, info.Size(), info.ModTime())
+			defer reader.close()
+			wrapped := &mutatingReader{
+				inner:     reader,
+				triggerAt: 64 * 1024,
+				mutate:    func() { mutate.change(local, orig) },
+			}
+			client := &api.Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client()}
+			_, err = putSignedURL(context.Background(), client, srv.URL+"/v1/file-urls/kfu_secret_tok", wrapped, info.Size(), reader.Error, reader.ReadBytes, true)
+			if err == nil {
+				t.Fatal("expected upload to fail when file changed")
+			}
+			contains(t, "error", err.Error(), mutate.want)
+			if strings.Contains(err.Error(), "kfu_secret_tok") {
+				t.Errorf("leaked signed URL token: %v", err)
+			}
+			eq(t, "server never saw complete body", serverCompleted.Load(), false)
+		})
+	}
+}
+
+// Non-fallback errors on a signed upload URL (such as a read-only mount conflict, a short reported size, or a dropped
+// connection) fail directly without falling back or leaking the secret URL token.
+func TestSignedUploadReportsFailureWithoutLeakingToken(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(maxFile + 1024)
+	_ = os.WriteFile(filepath.Join(dir, "big.bin"), big, 0o644)
+	mint := func(call) any {
+		return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_secret99", "method": "PUT", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+	}
+	for name, put := range map[string]struct {
+		handler func(call) any
+		want    string
+	}{
+		"conflict": {
+			handler: func(call) any { return kantelError(409, "conflict", "path is in a read-only mount") },
+			want:    "read-only mount",
+		},
+		"short size": {
+			handler: func(c call) any { return map[string]any{"path": "/srv/big.bin", "size": len(c.Raw) - 10} },
+			want:    "uploaded",
+		},
+		"dropped connection": {
+			handler: answeredBy(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }),
+			want:    "couldn't reach Kantel",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list":        func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+				"POST /v1/sandboxes/sbx_test1/files/upload-url": mint,
+				"PUT /v1/file-urls/kfu_secret99":                put.handler,
+				"PUT /v1/sandboxes/sbx_test1/files/parts": func(call) any {
+					t.Error("shouldn't fall back to parts on a hard failure")
+					return nil
+				},
+			}})
+			eq(t, "exit", r.Code, 1)
+			contains(t, "stderr", r.Stderr, put.want)
+			if strings.Contains(r.Stderr+r.Stdout, "kfu_secret99") {
+				t.Errorf("leaked signed URL token: %s", r.Stderr)
+			}
+		})
 	}
 }

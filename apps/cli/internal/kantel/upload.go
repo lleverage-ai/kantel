@@ -8,14 +8,20 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -56,6 +62,322 @@ const (
 
 // errPartsUnsupported is putParts' answer when the sandbox, its host or Kantel doesn't take files in parts.
 var errPartsUnsupported = errors.New("files in parts aren't supported here")
+
+// errUploadURLUnsupported is putBySignedURL's answer when the sandbox, its host, Kantel or a proxy in front won't take
+// the upload as one signed stream, so the caller goes on in parts.
+var errUploadURLUnsupported = errors.New("signed upload URLs aren't supported here")
+
+// signedURLTarget is the URL of a signed file URL on the address this CLI already talks to, not the origin the URL
+// itself names (the deployment's public address, which may not be reachable from here).
+func signedURLTarget(client *api.Client, raw string) (string, bool) {
+	_, token, ok := strings.Cut(raw, "/file-urls/")
+	if !ok || token == "" {
+		return "", false
+	}
+	return strings.TrimRight(client.BaseURL, "/") + "/file-urls/" + token, true
+}
+
+// uploadURLOrigin is BaseURL's scheme and host, for unreachable errors without naming a signed URL's secret token.
+func uploadURLOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// uploadURLFallbackStatus says whether an HTTP status on CreateUploadURL or the signed PUT means the caller should
+// fall back to parts: older gateways (404/405/501), too many concurrent streams (429), or a proxy body limit (413).
+func uploadURLFallbackStatus(status int) bool {
+	switch status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge,
+		http.StatusTooManyRequests, http.StatusNotImplemented:
+		return true
+	}
+	return false
+}
+
+// createUploadURL mints a signed upload URL for p and returns the target on client.BaseURL, or errUploadURLUnsupported
+// where signed streams aren't available.
+func createUploadURL(ctx context.Context, client *api.Client, sandboxID, p string) (string, error) {
+	signed, err := client.CreateUploadURL(ctx, sandboxID, api.FileURLBody{Path: p})
+	if err != nil {
+		var apiErr *api.Error
+		if errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || uploadURLFallbackStatus(apiErr.Status)) {
+			return "", errUploadURLUnsupported
+		}
+		return "", err
+	}
+	target, ok := signedURLTarget(client, signed.URL)
+	if !ok {
+		return "", errUploadURLUnsupported
+	}
+	return target, nil
+}
+
+// parseUploadError turns a non-2xx signed upload response into an api.Error without revealing the signed URL.
+func parseUploadError(status int, contentType string, answer []byte) *api.Error {
+	e := &api.Error{Status: status}
+	if strings.Contains(contentType, "application/json") {
+		var body struct {
+			Error *struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(answer, &body) == nil && body.Error != nil {
+			e.Code, e.Message, e.Details = body.Error.Code, body.Error.Message, body.Error.Details
+		}
+	}
+	if e.Code == "" {
+		if status == http.StatusUnauthorized {
+			e.Code = "unauthenticated"
+		} else {
+			e.Code = "unavailable"
+		}
+	}
+	if e.Message == "" {
+		e.Message = fmt.Sprintf("Kantel answered %d", status)
+	}
+	return e
+}
+
+// putSignedURL streams body to a signed upload URL and answers the byte count the server wrote. Expect: 100-continue
+// lets a proxy that enforces a request body limit (413) or a busy gateway (429) refuse on the headers before the body
+// is sent. No redirect is followed (which would forward the secret token), and no error ever names the signed URL.
+// When rewindable is false (a non-seekable archive pipe), fallback statuses only return errUploadURLUnsupported if no
+// bytes of body were consumed.
+func putSignedURL(ctx context.Context, client *api.Client, target string, body io.Reader, contentLength int64, bodyErr func() error, readBytes func() int64, rewindable bool) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
+	if err != nil {
+		return 0, errUploadURLUnsupported
+	}
+	req.ContentLength = contentLength
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Expect", "100-continue")
+	if client.UserAgent != "" {
+		req.Header.Set("User-Agent", client.UserAgent)
+	}
+	var hc http.Client
+	if client.HTTP != nil {
+		hc = *client.HTTP
+	}
+	// Go's Transport only waits on Expect: 100-continue when ExpectContinueTimeout > 0 (http.DefaultTransport sets 1s,
+	// but a custom Transport may leave it 0 and send the body before a proxy's 413 or gateway's 429 arrives).
+	if tr, ok := hc.Transport.(*http.Transport); ok && tr.ExpectContinueTimeout == 0 {
+		cloned := tr.Clone()
+		cloned.ExpectContinueTimeout = time.Second
+		defer cloned.CloseIdleConnections()
+		hc.Transport = cloned
+	}
+	// Never follow a redirect, which would send the signed URL on as a referrer or leak the body elsewhere.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := hc.Do(req)
+	if err != nil {
+		if bodyErr != nil {
+			if berr := bodyErr(); berr != nil {
+				return 0, berr
+			}
+		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return 0, &api.UnreachableError{Origin: uploadURLOrigin(client.BaseURL), Err: err}
+	}
+	defer res.Body.Close()
+	answer, rerr := io.ReadAll(io.LimitReader(res.Body, 64*1024))
+	if res.StatusCode >= 300 {
+		apiErr := parseUploadError(res.StatusCode, res.Header.Get("Content-Type"), answer)
+		canFallback := rewindable || readBytes == nil || readBytes() == 0
+		isRedirect := res.StatusCode >= 300 && res.StatusCode < 400
+		if canFallback && (isRedirect || uploadURLFallbackStatus(res.StatusCode) || apiErr.Code == "not_supported") {
+			return 0, errUploadURLUnsupported
+		}
+		return 0, apiErr
+	}
+	if bodyErr != nil {
+		if berr := bodyErr(); berr != nil {
+			return 0, berr
+		}
+	}
+	if rerr != nil {
+		return 0, &api.UnreachableError{Origin: uploadURLOrigin(client.BaseURL), Err: rerr}
+	}
+	var out struct {
+		Path string `json:"path"`
+		Size *int64 `json:"size"`
+	}
+	if err := json.Unmarshal(answer, &out); err != nil || out.Size == nil {
+		return 0, fmt.Errorf("Kantel's answer to a file upload isn't what this kantel expects")
+	}
+	return *out.Size, nil
+}
+
+type fileDigest struct {
+	sum string
+	err error
+}
+
+// checkedFileReader streams size bytes of f from offset 0 while hashing what it sends, and holds back the final byte
+// until a concurrent hash of f and a stat check confirm f hasn't changed while it was read. If f changed, Read fails
+// before the HTTP body reaches EOF so the gateway aborts the stream and the sandbox leaves the old file untouched.
+type checkedFileReader struct {
+	f          *os.File
+	size       int64
+	modTime    time.Time
+	hashCtx    context.Context
+	hashCancel context.CancelFunc
+	startOnce  sync.Once
+	hashWG     sync.WaitGroup
+	hashed     chan fileDigest
+
+	mu      sync.Mutex
+	offset  int64
+	sent    hash.Hash
+	checked bool
+	err     error
+	read    atomic.Int64
+}
+
+func newCheckedFileReader(ctx context.Context, f *os.File, size int64, modTime time.Time) *checkedFileReader {
+	hctx, cancel := context.WithCancel(ctx)
+	return &checkedFileReader{
+		f:          f,
+		size:       size,
+		modTime:    modTime,
+		hashCtx:    hctx,
+		hashCancel: cancel,
+		hashed:     make(chan fileDigest, 1),
+		sent:       sha256.New(),
+	}
+}
+
+func (r *checkedFileReader) startHash() {
+	r.startOnce.Do(func() {
+		r.hashWG.Add(1)
+		go func() {
+			defer r.hashWG.Done()
+			sum, err := hashFileCtx(r.hashCtx, r.f, r.size)
+			r.hashed <- fileDigest{sum, err}
+		}()
+	})
+}
+
+func (r *checkedFileReader) close() {
+	r.hashCancel()
+	// Hold mu briefly so any in-flight startHash inside Read finishes hashWG.Add before Wait.
+	r.mu.Lock()
+	r.mu.Unlock()
+	r.hashWG.Wait()
+}
+
+func (r *checkedFileReader) Error() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+func (r *checkedFileReader) ReadBytes() int64 { return r.read.Load() }
+
+func (r *checkedFileReader) fail(err error) (int, error) {
+	if r.err == nil {
+		r.err = err
+	}
+	return 0, r.err
+}
+
+func (r *checkedFileReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return 0, r.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.offset >= r.size {
+		return 0, io.EOF
+	}
+	r.startHash()
+	// Stream everything up to the last byte so the server cannot commit the upload until we verify f is unchanged.
+	if r.offset < r.size-1 {
+		want := min(int64(len(p)), r.size-1-r.offset)
+		n, err := r.f.ReadAt(p[:want], r.offset)
+		if n > 0 {
+			r.sent.Write(p[:n])
+			r.offset += int64(n)
+			r.read.Add(int64(n))
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && r.offset < r.size-1 {
+				return r.fail(cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", r.f.Name(), r.offset, r.size)))
+			}
+			if !errors.Is(err, io.EOF) {
+				return r.fail(err)
+			}
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+	// At the final byte: verify size, mtime and content hash before releasing it.
+	var last [1]byte
+	n, err := r.f.ReadAt(last[:], r.offset)
+	if n != 1 {
+		if err == nil || errors.Is(err, io.EOF) {
+			return r.fail(cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", r.f.Name(), r.offset, r.size)))
+		}
+		return r.fail(err)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return r.fail(err)
+	}
+	r.sent.Write(last[:])
+	info, err := r.f.Stat()
+	if err != nil {
+		return r.fail(err)
+	}
+	if info.Size() != r.size {
+		return r.fail(cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", r.f.Name(), info.Size(), r.size)))
+	}
+	d := <-r.hashed
+	if d.err != nil {
+		return r.fail(d.err)
+	}
+	if d.sum != hex.EncodeToString(r.sent.Sum(nil)) || (!r.modTime.IsZero() && !info.ModTime().Equal(r.modTime)) {
+		return r.fail(cli.Fail(fmt.Sprintf("%s changed while it was uploaded", r.f.Name())))
+	}
+	r.checked = true
+	r.offset = r.size
+	r.read.Add(1)
+	p[0] = last[0]
+	return 1, io.EOF
+}
+
+// putBySignedURL streams size bytes from f to p via a signed upload URL, checking that f didn't change while read and
+// that the server wrote all size bytes. Returns errUploadURLUnsupported when signed uploads aren't supported or a proxy
+// refuses the body size, so the caller can fall back to parts.
+func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, modTime time.Time) error {
+	target, err := createUploadURL(ctx, client, sandboxID, p)
+	if err != nil {
+		return err
+	}
+	reader := newCheckedFileReader(ctx, f, size, modTime)
+	defer reader.close()
+	written, err := putSignedURL(ctx, client, target, reader, size, reader.Error, reader.ReadBytes, true)
+	if err != nil {
+		return err
+	}
+	if written != size {
+		return cli.Fail(fmt.Sprintf("uploaded %d of %d bytes to %s", written, size, p))
+	}
+	return nil
+}
 
 // partsUpload is one file going up in raw parts (files/parts) to p.
 type partsUpload struct {
@@ -143,12 +465,34 @@ func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, 
 
 // hashFile is the SHA-256 of f's first size bytes, read 32 KiB at a time.
 func hashFile(f *os.File, size int64) (string, error) {
+	return hashFileCtx(context.Background(), f, size)
+}
+
+func hashFileCtx(ctx context.Context, f *os.File, size int64) (string, error) {
 	h := sha256.New()
-	n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
-	if err == nil && n != size {
-		err = cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", f.Name(), n, size))
+	buf := make([]byte, 32*1024)
+	var off int64
+	for off < size {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		want := int(min(int64(len(buf)), size-off))
+		n, err := f.ReadAt(buf[:want], off)
+		if n > 0 {
+			h.Write(buf[:n])
+			off += int64(n)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return "", err
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), err
+	if off != size {
+		return "", cli.Fail(fmt.Sprintf("%s changed size while it was uploaded (%d of %d bytes)", f.Name(), off, size))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts, which one command in the sandbox joins in
@@ -238,6 +582,7 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 	}
 	size := info.Size()
 	mode := modeFromInfo(info)
+	modTime := info.ModTime()
 	if size <= maxFile {
 		content, err := untilStopped(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(f, maxFile+1)) })
 		if err != nil {
@@ -257,6 +602,17 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 		}
 		defer kept.discard()
 		f, size = kept.File, kept.size
+		if spooledInfo, err := f.Stat(); err == nil {
+			modTime = spooledInfo.ModTime()
+		} else {
+			modTime = time.Time{}
+		}
+	}
+	// A signed upload URL writes with the sandbox's default mode (0644); an executable file goes in parts, which carry mode.
+	if mode == "" {
+		if err := putBySignedURL(ctx, client, sandboxID, remote, f, size, modTime); !errors.Is(err, errUploadURLUnsupported) {
+			return size, err
+		}
 	}
 	if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
 		return size, err

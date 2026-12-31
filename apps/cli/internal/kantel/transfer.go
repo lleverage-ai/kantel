@@ -3,10 +3,10 @@ package kantel
 // Copying files between this computer and a sandbox for kantel scp and kantel push, over the files API only (no SSH,
 // so it works on isolates as well as microVMs). The API reads and writes at most 1 MiB a call. A larger file comes
 // down in one stream from a signed URL, or in 1 MiB ranged reads, and is at its path here only once whole. It goes up
-// read from disk as it is sent, in raw parts (files/parts) checked by their SHA-256 on the way in, or where those
-// aren't taken, in 768 KiB base64 parts that one command joins, which needs a shell. A directory is copied file by
-// file, a few at a time, to and from an isolate; to a microVM it goes as one gzipped tar, and from one its files of up to
-// 1 MiB come as one.
+// read from disk as it is sent: in one stream to a signed upload URL where supported, else in raw parts (files/parts)
+// checked by their SHA-256 on the way in, or where those aren't taken, in 768 KiB base64 parts that one command joins,
+// which needs a shell. A directory is copied file by file, a few at a time, to and from an isolate; to a microVM it
+// goes as one gzipped tar, and from one its files of up to 1 MiB come as one.
 
 import (
 	"context"

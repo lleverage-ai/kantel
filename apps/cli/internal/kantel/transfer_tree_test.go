@@ -12,6 +12,8 @@ import (
 	"io"
 	"io/fs"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -25,6 +27,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 )
 
 // realMicrovm is a microVM whose files are this machine's own and whose commands a real shell runs, so what a transfer
@@ -248,6 +252,138 @@ func TestPushSendsALongArchiveAsSeveralFiles(t *testing.T) {
 	}
 	eq(t, "the rest, named after them", strings.HasSuffix(last, "-000003-000000"), true)
 	nothingStaged(t, r.Calls)
+}
+
+func TestPushStreamsItsArchiveViaSignedUploadURLs(t *testing.T) {
+	was := archiveStreamSize
+	archiveStreamSize = 2 * 1024 * 1024
+	t.Cleanup(func() { archiveStreamSize = was })
+
+	dir, there := t.TempDir(), filepath.Join(t.TempDir(), "app")
+	files(t, filepath.Join(dir, "app"), "src/a.ts")
+	// Larger than archiveStreamSize so the archive splits into multiple signed upload streams.
+	big := noise(7, 5*1024*1024+1234)
+	_ = os.WriteFile(filepath.Join(dir, "app", "big.bin"), big, 0o755)
+
+	var mu sync.Mutex
+	tokens := map[string]string{}
+	seq := 0
+	var streamCount int
+
+	overrides := routes{
+		"POST /v1/sandboxes/sbx_test1/files/upload-url": func(c call) any {
+			mu.Lock()
+			seq++
+			tok := "kfu_arc" + strconv.Itoa(seq)
+			p := c.Body["path"].(string)
+			tokens[tok] = p
+			mu.Unlock()
+			return map[string]any{
+				"url": signedOrigin + "/v1/file-urls/" + tok, "method": "PUT", "path": p,
+				"expiresAt": time.Now().Add(time.Hour).UnixMilli(),
+			}
+		},
+		"PUT /v1/sandboxes/sbx_test1/files/parts": func(call) any {
+			t.Error("shouldn't fall back to raw parts when signed upload URLs work")
+			return kantelError(501, "not_supported", "no")
+		},
+	}
+	for i := 1; i <= 6; i++ {
+		tok := "kfu_arc" + strconv.Itoa(i)
+		overrides["PUT /v1/file-urls/"+tok] = func(c call) any {
+			mu.Lock()
+			p := tokens[tok]
+			streamCount++
+			mu.Unlock()
+			_ = os.MkdirAll(filepath.Dir(p), 0o755)
+			if err := os.WriteFile(p, c.Raw, 0o644); err != nil {
+				return kantelError(500, "internal", err.Error())
+			}
+			return map[string]any{"path": p, "size": len(c.Raw)}
+		}
+	}
+
+	r := run(t, []string{"push", "sbx_test1", "app", "--to", there}, opts{configDir: t.TempDir(), cwd: dir, routes: realMicrovm(t, overrides)})
+	eq(t, "exit", r.Code, 0)
+	eqTree(t, treeOf(t, there), map[string]string{"src": "dir", "src/a.ts": "src/a.ts\n", "big.bin": string(big)})
+	info, _ := os.Stat(filepath.Join(there, "big.bin"))
+	eq(t, "mode", info.Mode().Perm(), 0o755)
+	if streamCount < 2 {
+		t.Errorf("expected multiple archive streams, got %d", streamCount)
+	}
+	nothingStaged(t, r.Calls)
+}
+
+func TestPushFallsBackFromUploadURLToRawParts(t *testing.T) {
+	dir, there := t.TempDir(), filepath.Join(t.TempDir(), "app")
+	big := noise(9, firstRawPartSize+512*1024)
+	_ = os.MkdirAll(filepath.Join(dir, "app"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "app", "big.bin"), big, 0o644)
+
+	r := run(t, []string{"push", "sbx_test1", "app", "--to", there}, opts{configDir: t.TempDir(), cwd: dir, routes: realMicrovm(t, routes{
+		"POST /v1/sandboxes/sbx_test1/files/upload-url": func(call) any {
+			return kantelError(429, "exhausted", "Too many files are being streamed at once")
+		},
+	})})
+	eq(t, "exit", r.Code, 0)
+	eqTree(t, treeOf(t, there), map[string]string{"big.bin": string(big)})
+	nothingStaged(t, r.Calls)
+
+	// When PUT /file-urls/... returns 429 on Expect: 100-continue before reading r.Body, sendArchive falls back to
+	// raw parts without losing any bytes from the non-seekable pipe.
+	payload := noise(10, firstRawPartSize+256*1024)
+	var mu sync.Mutex
+	parts := map[string][]byte{}
+	var completed []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/sandboxes/sbx_test1/files/upload-url":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"url":"https://kantel.invalid/v1/file-urls/kfu_busy_arc","method":"PUT","path":"/tmp/arc-000000","expiresAt":9999999999999}`))
+		case "PUT /v1/file-urls/kfu_busy_arc":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"exhausted","message":"Too many files are being streamed at once"}}`))
+		case "PUT /v1/sandboxes/sbx_test1/files/parts":
+			body, _ := io.ReadAll(r.Body)
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			u := r.URL.Query().Get("upload")
+			mu.Lock()
+			got := parts[u]
+			if short := offset + len(body) - len(got); short > 0 {
+				got = append(got, make([]byte, short)...)
+			}
+			copy(got[offset:], body)
+			parts[u] = got
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"path":"/tmp/arc-000000","upload":"` + u + `","offset":` + strconv.Itoa(offset) + `,"size":` + strconv.Itoa(len(body)) + `}`))
+		case "POST /v1/sandboxes/sbx_test1/files/parts/complete":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			for _, v := range parts {
+				completed = v
+			}
+			mu.Unlock()
+			_ = body
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"arc-000000","path":"/tmp/arc-000000","kind":"file","size":` + strconv.Itoa(len(payload)) + `}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write(payload)
+		_ = pw.Close()
+	}()
+	client := &api.Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client()}
+	if err := sendArchive(context.Background(), client, "sbx_test1", "/tmp/arc", pr); err != nil {
+		t.Fatalf("sendArchive fallback: %v", err)
+	}
+	eq(t, "pipe bytes intact after 429 fallback", bytes.Equal(completed, payload), true)
 }
 
 func TestPushAbortsItsArchiveWhenStoppedOrRefused(t *testing.T) {

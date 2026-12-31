@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -132,17 +133,86 @@ func eachChunk(r io.Reader, size, limit int, send func(at int, chunk []byte) err
 // archiveFileSize is the most of an archive sent as one file in raw parts, which are of at most 64 GiB.
 var archiveFileSize = int64(32 * 1024 * 1024 * 1024)
 
+// archiveStreamSize is the most of an archive sent in one signed upload URL: under a hosted proxy's 100 MB request
+// body limit, since an archive's total size isn't known before packing finishes.
+var archiveStreamSize = int64(64 * 1024 * 1024)
+
+// countingReader wraps an archive reader to count bytes read and remember any non-EOF read error from packing.
+type countingReader struct {
+	r    io.Reader
+	read atomic.Int64
+	mu   sync.Mutex
+	err  error
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		c.read.Add(int64(n))
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		c.mu.Lock()
+		if c.err == nil {
+			c.err = err
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *countingReader) ReadBytes() int64 { return c.read.Load() }
+
+func (c *countingReader) Error() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// putArchiveBySignedURL streams one chunk of a packed archive to p via a signed upload URL.
+func putArchiveBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string, r io.Reader) error {
+	target, err := createUploadURL(ctx, client, sandboxID, p)
+	if err != nil {
+		return err
+	}
+	cr := &countingReader{r: r}
+	written, err := putSignedURL(ctx, client, target, cr, -1, cr.Error, cr.ReadBytes, false)
+	if err != nil {
+		return err
+	}
+	if got := cr.ReadBytes(); written != got {
+		return cli.Fail(fmt.Sprintf("uploaded %d of %d bytes to %s", written, got, p))
+	}
+	return nil
+}
+
 // sendArchive puts what it reads from archive in the sandbox, in files named after name whose names sort in the order
-// they join: in raw parts, or where what is left is small or those aren't taken, in base64.
+// they join: in signed upload streams where supported, else in raw parts, or where what is left is small or those
+// aren't taken, in base64.
 func sendArchive(ctx context.Context, client *api.Client, sandboxID, name string, archive io.Reader) error {
 	first := make([]byte, firstRawPartSize)
+	stream := true
 	for file := 0; ; file++ {
 		n, err := io.ReadFull(archive, first)
 		small := err == io.EOF || err == io.ErrUnexpectedEOF
 		if err != nil && !small {
 			return err
 		}
-		upload := &partsUpload{client, sandboxID, fmt.Sprintf("%s-%06d", name, file), randomID()}
+		if n == 0 && small {
+			return nil
+		}
+		p := fmt.Sprintf("%s-%06d", name, file)
+		if !small && stream {
+			err = putArchiveBySignedURL(ctx, client, sandboxID, p,
+				io.MultiReader(bytes.NewReader(first), io.LimitReader(archive, archiveStreamSize-firstRawPartSize)))
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, errUploadURLUnsupported) {
+				return err
+			}
+			stream = false
+		}
+		upload := &partsUpload{client, sandboxID, p, randomID()}
 		if !small {
 			err = upload.begin(ctx, bytes.NewReader(first))
 		}
