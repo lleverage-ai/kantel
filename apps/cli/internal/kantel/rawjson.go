@@ -3,6 +3,7 @@ package kantel
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
@@ -118,6 +119,24 @@ func memberOf(raw json.RawMessage, key string) json.RawMessage {
 		}
 	}
 	return nil
+}
+
+// withoutCost is a sandbox, or a list of them, less what each has cost.
+func withoutCost(raw json.RawMessage) json.RawMessage {
+	members, ok := objectMembers(raw)
+	if !ok {
+		return raw
+	}
+	members = slices.DeleteFunc(members, func(m member) bool { return m.Key == "cost" })
+	for i, m := range members {
+		if items, ok := arrayItems(m.Value); ok && m.Key == "items" {
+			for at := range items {
+				items[at] = withoutCost(items[at])
+			}
+			members[i].Value = joinArray(items)
+		}
+	}
+	return joinObject(members)
 }
 
 // WithoutProtectedValues is raw with the value of anything marked "protected": true left out, at any depth. Kantel

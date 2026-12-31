@@ -80,20 +80,23 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 
 | Tool | What it does |
 | --- | --- |
-| `sandbox_create` | Make a sandbox and wait until it runs. The agent chooses `type`, `isolate` or `microvm`, and the tool's description says when each fits; `from` starts it from a snapshot, whose type it takes |
-| `sandbox_list`, `sandbox_get` | The account's sandboxes, a page at a time with `cursor`, or one with its state, capabilities and cost |
-| `sandbox_stop`, `sandbox_resume` | Stop one, keeping its disk (`pause` keeps a microVM's memory too), and bring it back |
+| `sandbox_create` | Make a sandbox and wait until it runs. The agent chooses `type`, `isolate` or `microvm`, and the tool's description says when each fits; `from` starts it from a snapshot, whose type it takes, and `environments` with some of the account's environments |
+| `sandbox_list`, `sandbox_get` | The account's sandboxes, a page at a time with `cursor`, or one with its state, capabilities and stop time |
+| `sandbox_stop`, `sandbox_resume` | Stop one, keeping its disk (`pause` keeps a microVM's memory too), and bring it back. `recover` on `sandbox_resume` restarts the machine of one that is stuck or in error |
+| `sandbox_extend` | Have a running sandbox stop so many minutes from now, instead of when it was going to |
 | `sandbox_upgrade` | Turn an isolate into a microVM with the same ID, files (in `/home/user/workspace`, `/workspace` linked there), env and grants, and wait until it runs. The tool's description tells the agent to use it when a command needs a microVM, and `autoUpgrade` on `sandbox_create` has an isolate do it by itself. `from` (and `autoUpgradeFrom` on `sandbox_create`) starts the microVM from a snapshot of one, such as the project's prepared one |
 | `sandbox_fork` | Copies of a sandbox, `count` at a time |
 | `sandbox_delete` | Delete one for good. An `agent` key isn't allowed to |
 | `sandbox_exec` | Run a command line and wait for it: its exit code, stdout and stderr, each cut to about 64 KiB. With `detached`, start it and answer its ID at once |
-| `command_get`, `command_list`, `command_kill` | A command's state and output, waiting up to `waitMs` for it to end; a sandbox's commands, a page at a time with `cursor`; mark one killed |
+| `command_get`, `command_list`, `command_kill` | A command's state and output, waiting up to `waitMs` for it to end, or the part of its stdout or stderr from an `offset`; a sandbox's commands, a page at a time with `cursor`; mark one killed |
 | `file_read`, `file_write`, `file_list` | A sandbox's files, as text or base64: a read answers 64 KiB, or `length` bytes from `offset`, and says when there is more; a write is up to 1 MiB; a directory's entries come a page at a time with `cursor` |
 | `port_expose` | An HTTPS URL for a port in the sandbox |
 | `snapshot_save`, `snapshot_list` | Save a sandbox's state under a name, and list saved snapshots or one sandbox's history, a page at a time with `cursor` |
 | `browser_open`, `desktop_open` | URLs to watch and drive a microVM's browser or desktop, and the browser's CDP URL |
 
 When Kantel refuses a call, such as `sandbox_delete` with an `agent` key or `browser_open` on an isolate, the tool answers with Kantel's error code and message rather than failing, so the agent can read what went wrong and try something else.
+
+The tools leave out what a sandbox costs: where a deployment has set no prices, the API's figures aren't real ones. `kantel usage` shows the cost where it has.
 
 ## Long calls
 

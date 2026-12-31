@@ -354,6 +354,16 @@ func sandboxes() cli.Section {
 	}}
 }
 
+// startWith has a sandbox start with environments: one goes as environment, which every Kantel takes; several as
+// environments, in order.
+func startWith(body *api.CreateSandboxBody, environments []string) {
+	if len(environments) == 1 {
+		body.Environment = &environments[0]
+	} else {
+		body.Environments = environments
+	}
+}
+
 func newCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "new",
@@ -489,13 +499,7 @@ func runNew(c *cli.Context) error {
 			environments = append(environments, e)
 		}
 	}
-	// One goes as environment, which every Kantel takes; several as environments, in order.
-	switch {
-	case len(environments) == 1:
-		body.Environment = &environments[0]
-	case len(environments) > 1:
-		body.Environments = environments
-	}
+	startWith(&body, environments)
 	if body.AutoStopMinutes, err = MinutesOrNever(c, "auto-stop"); err != nil {
 		return err
 	}
