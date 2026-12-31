@@ -201,6 +201,7 @@ export function AccountEgressPage({
 	/** Runs one of the editor's changes from the page, saying on the page what went wrong. */
 	const change = async (run: () => Promise<ChangeResult>, done?: string): Promise<boolean> => {
 		setNotice(undefined);
+		if (pending) return report({ status: "busy" });
 		try {
 			return report(await run(), done);
 		} catch (caught) {
@@ -230,7 +231,7 @@ export function AccountEgressPage({
 
 	/** A dialog's change: what went wrong stays in the dialog, which stays open. */
 	const fromDialog = async (run: () => Promise<ChangeResult>): Promise<void> => {
-		const result = await run();
+		const result: ChangeResult = pending ? { status: "busy" } : await run();
 		if (result.status === "busy") throw new Error(BUSY_TEXT);
 		report(result);
 		setDialog(undefined);
@@ -288,6 +289,7 @@ export function AccountEgressPage({
 						<Button
 							size="sm"
 							busy={busy === "enabled"}
+							disabled={busy !== undefined}
 							onClick={() => void updateProxy("enabled", { enabled: true }, "The proxy is on.")}
 						>
 							Turn on
@@ -331,7 +333,7 @@ export function AccountEgressPage({
 							variables={variables}
 							now={now}
 							narrow={narrow}
-							onAllow={allowFrom}
+							{...(pending ? {} : { onAllow: allowFrom })}
 							{...(filters === undefined ? {} : { filters })}
 							{...(onFilters === undefined ? {} : { onFilters })}
 							emptyText={
@@ -556,8 +558,10 @@ export function SettingsView({
 	const changed = Object.keys(update).length > 0;
 	const invalid = urlError !== undefined || authError !== undefined;
 	const saving = busy === "settings";
+	// Nor while the settings are read again: what they turn out to be starts the form again.
+	const held = saving || busy === "read";
 	// Read-only rather than disabled, so the field keeps the focus it has.
-	const locked = saving ? { readOnly: true, "aria-readonly": true } : {};
+	const locked = held ? { readOnly: true, "aria-readonly": true } : {};
 	const discard = () => {
 		setUrl(proxy.upstream?.url ?? "");
 		setAuthEditing(proxy.upstream?.authSet !== true);
@@ -571,7 +575,7 @@ export function SettingsView({
 			<form
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (changed && !invalid && !saving) void onSave(update);
+					if (changed && !invalid && !held) void onSave(update);
 				}}
 			>
 				<FormLayout>
@@ -605,7 +609,7 @@ export function SettingsView({
 												<Button
 													size="xs"
 													variant="ghost"
-													disabled={saving}
+													disabled={held}
 													onClick={() => {
 														setAuthEditing(false);
 														setAuth("");
@@ -626,14 +630,14 @@ export function SettingsView({
 								<span className="flex flex-wrap items-center gap-2">
 									{authRemoved ? <Badge tone="error">Removed</Badge> : <Badge tone="done">Set</Badge>}
 									{authRemoved ? (
-										<Button size="xs" variant="ghost" disabled={saving} onClick={() => setAuthRemoved(false)}>
+										<Button size="xs" variant="ghost" disabled={held} onClick={() => setAuthRemoved(false)}>
 											Undo
 										</Button>
 									) : (
 										<>
 											<Button
 												size="xs"
-												disabled={saving}
+												disabled={held}
 												onClick={() => {
 													setAuthEditing(true);
 													setAuth("");
@@ -641,7 +645,7 @@ export function SettingsView({
 											>
 												Replace
 											</Button>
-											<Button size="xs" variant="ghost" disabled={saving} onClick={() => setAuthRemoved(true)}>
+											<Button size="xs" variant="ghost" disabled={held} onClick={() => setAuthRemoved(true)}>
 												Remove
 											</Button>
 										</>
@@ -657,17 +661,17 @@ export function SettingsView({
 							<Switch
 								label="Log every request"
 								checked={logRequests}
-								disabled={saving}
+								disabled={held}
 								onChange={setLogRequests}
 								hint="The host, method, status and size of each request, on the Log tab."
 							/>
 						)}
 					</FormSection>
 					<FormActions>
-						<Button type="submit" variant="primary" busy={saving} disabled={!changed || invalid}>
+						<Button type="submit" variant="primary" busy={saving} disabled={!changed || invalid || held}>
 							Save
 						</Button>
-						<Button variant="ghost" disabled={!changed || saving} onClick={discard}>
+						<Button variant="ghost" disabled={!changed || held} onClick={discard}>
 							Discard
 						</Button>
 					</FormActions>

@@ -35,15 +35,15 @@ const inputs = (html: string) => html.match(/<input[^>]*>/g) ?? [];
 const DISABLED = /\sdisabled=""/;
 const READ_ONLY = /\sreadOnly=""/i;
 
-describe("Egress's settings while a save runs", () => {
-	it("can't be changed, so starting the form again from what was saved drops nothing", () => {
-		const set = render(proxy(true), "settings");
+describe("Egress's settings while they are saved, or read again", () => {
+	it.each(["settings", "read"])("can't be changed (%s), so starting the form again drops nothing", (busy) => {
+		const set = render(proxy(true), busy);
 		for (const input of inputs(set)) expect(input).toMatch(READ_ONLY);
 		expect(buttonTag(set, "Replace")).toMatch(DISABLED);
 		expect(buttonTag(set, "Remove")).toMatch(DISABLED);
 		expect(set).toMatch(/<button[^>]*role="switch"[^>]*\sdisabled=""/);
 
-		const unset = render(proxy(false), "settings");
+		const unset = render(proxy(false), busy);
 		expect(inputs(unset)).toHaveLength(2);
 		for (const input of inputs(unset)) expect(input).toMatch(READ_ONLY);
 	});
