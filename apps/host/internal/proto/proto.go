@@ -109,6 +109,11 @@ func (e *MemoryDroppedError) Unwrap() error { return e.Err }
 // (Hello.Run). A control plane asks again only a host that reports it.
 const FeatureOperations = "operations"
 
+// FeatureMaking (HOST_FEATURES.making): sandbox.get, sandbox.list and the hello name a sandbox a create or fork under
+// way is still to make, as starting (and with no tier), before its tier has it. So a host with it that says it has none
+// has none coming.
+const FeatureMaking = "making"
+
 // Event is a sandbox's change of state, or a streamed command's output.
 type Event struct {
 	Kind    string       `json:"kind"`

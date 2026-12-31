@@ -61,6 +61,10 @@ export class FakeHost {
 	readonly calls: { readonly method: string; readonly params: { readonly [key: string]: unknown } }[] = [];
 	/** For a test: a call of a method it answers a promise for is answered once that settles (a slow host). */
 	hold?: (method: string, params: { readonly [key: string]: unknown }) => Promise<void> | undefined;
+	/** For a test: a call of a method it answers true for never reaches it. */
+	loses?: (method: string) => boolean;
+	/** What its creates and forks held (`hold`) are to make, which it names with `HOST_FEATURES.making`. */
+	private readonly making = new Set<string>();
 	/** For a test: `sandbox.delete` of one it has none of answers ok, not `not_found` as kantel-host does. */
 	deletesMissing = false;
 	/** Files `sandbox.files.open` streams, by path; a write lands here once all of it has arrived. */
@@ -192,7 +196,12 @@ export class FakeHost {
 			hello: {
 				hostId: this.hostId,
 				facts: { ...facts({}, this.features), ...this.moreFacts },
-				sandboxes: [...this.sandboxes.values()],
+				sandboxes: [
+					...this.sandboxes.values(),
+					...(this.features?.includes(HOST_FEATURES.making) === true
+						? [...this.making].map((id) => ({ id, tier: "", size: "", state: "starting", createdAt: 0 }) as const)
+						: []),
+				] as HostSandbox[],
 				capacity: {
 					freeMemoryMiB: this.freeMemoryMiB,
 					freeDiskGiB: 400,
@@ -274,7 +283,7 @@ export class FakeHost {
 			}
 			return;
 		}
-		if (message.type !== "call") return;
+		if (message.type !== "call" || this.loses?.(message.method ?? "") === true) return;
 		const cut = this.cut?.(message);
 		if (cut !== undefined) queueMicrotask(() => this.drop());
 		if (cut === "unsent") return;
@@ -315,7 +324,14 @@ export class FakeHost {
 	private carryOut(message: HostMessage, reply: (answer: object) => void) {
 		const wait = this.hold?.(message.method ?? "", message.params as { [key: string]: unknown });
 		if (wait !== undefined) {
-			void wait.then(() => this.answerCall(message, reply));
+			const { sandboxId, newId } = message.params as { readonly sandboxId: string; readonly newId?: string };
+			const makes =
+				message.method === "sandbox.create" ? sandboxId : message.method === "sandbox.fork" ? newId : undefined;
+			if (makes !== undefined) this.making.add(makes);
+			void wait.then(() => {
+				if (makes !== undefined) this.making.delete(makes);
+				this.answerCall(message, reply);
+			});
 			return;
 		}
 		this.answerCall(message, reply);
@@ -529,7 +545,10 @@ export class FakeHost {
 				return answer({ ok: true });
 			case "sandbox.get": {
 				const sandbox = this.sandboxes.get(params.sandboxId);
-				return sandbox === undefined ? fail("not_found", "no such sandbox") : answer(sandbox);
+				if (sandbox !== undefined) return answer(sandbox);
+				return this.features?.includes(HOST_FEATURES.making) === true && this.making.has(params.sandboxId)
+					? answer({ id: params.sandboxId, tier: "", size: "", state: "starting", createdAt: 0 })
+					: fail("not_found", "no such sandbox");
 			}
 			case "sandbox.export": {
 				const { version, live, memory } = message.params as { version: string; live?: boolean; memory?: boolean };

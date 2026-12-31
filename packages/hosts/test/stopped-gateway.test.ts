@@ -2,9 +2,16 @@
 // create, a fork, live or from a snapshot, a start, one of a sandbox never placed) and wherever it had got to, another
 // gateway's sweep finds the sandbox, and it runs or is in `error`, saying why, once the lost gateway's lease is over.
 import { createKantelClient } from "@kantel/api/sdk";
-import { createComputeApi, joinTokenSpender, type SandboxBackend, UPGRADE_STALE_MS } from "@kantel/compute";
+import {
+	CREATE_SETTLE_GRACE_MS,
+	createComputeApi,
+	joinTokenSpender,
+	type SandboxBackend,
+	UPGRADE_STALE_MS,
+} from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import { HOST_FEATURES, HOST_UNASKED_MS } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
@@ -22,10 +29,21 @@ afterEach(async () => {
 const never = <T>() => new Promise<T>(() => undefined);
 const BOOTS: readonly string[] = ["sandbox.create", "sandbox.fork", "sandbox.start"];
 
-/** Where a gateway stops: before its backend places the sandbox, once it is placed but not made, or once it is made. */
+/** Where a gateway stops: before its backend places the sandbox, once it is placed but its host never got the call, or once it is made. */
 type Stop = "unplaced" | "placed" | "made";
 
-async function setup() {
+/** Lets a test hold calls of a method, each until it is let go. */
+function holding(method: string) {
+	const waiting: (() => void)[] = [];
+	return {
+		hold: (asked: string) =>
+			asked === method ? new Promise<void>((resolve) => void waiting.push(resolve)) : undefined,
+		held: (count = 1) => vi.waitFor(() => expect(waiting).toHaveLength(count)),
+		letGo: () => waiting.shift()?.(),
+	};
+}
+
+async function setup(features: readonly string[] | undefined = [HOST_FEATURES.making]) {
 	let skew = 0;
 	const now = () => Date.now() + skew;
 	const service = createHostsService({
@@ -63,7 +81,7 @@ async function setup() {
 	service.useJoinTokens(joinTokenSpender(api.store));
 	service.useCompute({ secrets: async () => undefined, recordEgress: async () => undefined });
 	const { hostId } = await service.register({ token: (await root.createHostJoinToken({ name: "box" })).token });
-	const host = new FakeHost(service, hostId);
+	const host = new FakeHost(service, hostId, features);
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 
@@ -76,14 +94,14 @@ async function setup() {
 				if (at === "made") await call(...args);
 				if (at === "placed") {
 					await new Promise<void>((asked) => {
-						host.hold = (method) => {
-							if (!BOOTS.includes(method)) return undefined;
+						host.loses = (method) => {
+							if (!BOOTS.includes(method)) return false;
 							asked();
-							return never<void>();
+							return true;
 						};
 						void call(...args).catch(() => undefined);
 					});
-					host.hold = undefined;
+					host.loses = undefined;
 				}
 				stopped = true;
 				return never<T>();
@@ -100,7 +118,7 @@ async function setup() {
 		await api.service.sweep();
 		await api.service.idle();
 	};
-	return { api, root, service, hosts, gateway, host, stopping, sweep };
+	return { api, root, service, hosts, gateway, host, stopping, sweep, now };
 }
 
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -215,6 +233,173 @@ describe("a create given up on", () => {
 		expect(host.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(1);
 		expect(host.sandboxes.has(id)).toBe(false);
 		expect((await root.startSandbox(id, { wait: true })).state).toBe("running");
+	});
+});
+
+describe("a create started again before its first gateway comes back", () => {
+	/** A create given up on, whose first gateway's call of its backend waits, and started again by the other. */
+	async function startedAgain(made: Setup, before: (backend: SandboxBackend) => SandboxBackend["create"]) {
+		const { api, root, hosts, gateway, sweep } = made;
+		const slow = gateway({ ...hosts, create: before(hosts) }, api.store);
+		closers.push(() => slow.api.close());
+		const { id } = await slow.root.createSandbox({ type: "microvm" });
+		await sweep(1.5 * UPGRADE_STALE_MS);
+		expect((await root.getSandbox(id)).state).toBe("error");
+		return { id, slow };
+	}
+
+	it("leaves the start as it is where its host refuses the first one's create", async () => {
+		const made = await setup();
+		const { api, root, host } = made;
+		let comeBack: () => void = () => undefined;
+		const away = new Promise<void>((resolve) => {
+			comeBack = resolve;
+		});
+		const { id, slow } = await startedAgain(made, (hosts) => async (spec) => away.then(() => hosts.create(spec)));
+		const create = holding("sandbox.create");
+		host.hold = create.hold;
+		await root.startSandbox(id);
+		await create.held();
+		comeBack();
+		await slow.api.service.idle();
+		expect((await root.getSandbox(id)).state).toBe("starting");
+		create.letGo();
+		await api.service.idle();
+		expect((await root.getSandbox(id)).state).toBe("running");
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+		expect(host.calls.filter((call) => call.method === "sandbox.delete")).toHaveLength(0);
+	});
+
+	it("lets the first one's machine go, never the start's, where it is made late", async () => {
+		const made = await setup();
+		const { api, hosts, gateway, host } = made;
+		let comeBack: () => void = () => undefined;
+		const away = new Promise<void>((resolve) => {
+			comeBack = resolve;
+		});
+		const { id, slow } = await startedAgain(made, (backend) => async (spec) => away.then(() => backend.create(spec)));
+		let place: () => void = () => undefined;
+		const placing = new Promise<void>((resolve) => {
+			place = resolve;
+		});
+		// The start is under way on its gateway, its host not asked yet.
+		const other = gateway({ ...hosts, create: async (spec) => placing.then(() => hosts.create(spec)) }, api.store);
+		closers.push(() => other.api.close());
+		await other.root.startSandbox(id);
+		comeBack();
+		await slow.api.service.idle();
+		expect((await other.root.getSandbox(id)).state).toBe("starting");
+		expect(host.sandboxes.has(id)).toBe(false);
+		place();
+		await other.api.service.idle();
+		expect((await other.root.getSandbox(id)).state).toBe("running");
+		// What is there now is the start's: letting the first attempt's go again leaves it.
+		await hosts.destroy(id, { attempt: 0 });
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+	});
+});
+
+describe("a fork its host is still making, whose gateway stopped", () => {
+	/** Its source's snapshot still being taken, so the host has nothing of the fork's to show for it. */
+	async function forking(features?: readonly string[]) {
+		const made = await setup(features);
+		const { root, host, stopping } = made;
+		const source = await root.createSandbox({ type: "microvm", wait: true });
+		const fork = holding("sandbox.fork");
+		host.hold = fork.hold;
+		const doomed = stopping("made");
+		const id = (await doomed.root.forkSandbox(source.id, {})).items[0]?.id ?? "";
+		await fork.held();
+		const state = async () => (await root.getSandbox(id)).state;
+		return { ...made, id, fork, state };
+	}
+
+	it("is waited for where the host says so, however long it takes, and runs", async () => {
+		const { host, fork, state, sweep, id } = await forking([HOST_FEATURES.making, HOST_FEATURES.operations]);
+		await sweep(1.5 * UPGRADE_STALE_MS);
+		expect(await state()).toBe("starting");
+		// The host's link drops meanwhile: its hello names it too.
+		host.sent.length = 0;
+		host.drop();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		await sweep(2 * HOST_UNASKED_MS);
+		expect(await state()).toBe("starting");
+		fork.letGo();
+		await vi.waitFor(() => expect(host.sandboxes.has(id)).toBe(true));
+		await sweep(UPGRADE_STALE_MS);
+		expect(await state()).toBe("running");
+	});
+
+	it("is waited for on a host that can't say, for as long as it may still be at it, and runs", async () => {
+		const { fork, state, sweep } = await forking([]);
+		await sweep(1.5 * UPGRADE_STALE_MS);
+		expect(await state()).toBe("starting");
+		await sweep(HOST_UNASKED_MS - 2 * UPGRADE_STALE_MS);
+		expect(await state()).toBe("starting");
+		fork.letGo();
+		await sweep(0);
+		expect(await state()).toBe("running");
+	});
+
+	it("ends in error on a host that can't say, once it can't be at it any more", async () => {
+		const { state, sweep } = await forking([]);
+		await sweep(HOST_UNASKED_MS + 1_000);
+		expect(await state()).toBe("error");
+	});
+});
+
+describe("a create whose gateway comes back to it as its host is asked", () => {
+	it("isn't failed by what the host said before, then or later", async () => {
+		const made = await setup();
+		const { api, root, hosts, gateway, host, sweep, now } = made;
+		// Placed, and paused before its host is sent it.
+		host.loses = (method) => method === "sandbox.create";
+		const paused: SandboxBackend["create"] = async (spec) => {
+			hosts.create(spec).catch(() => undefined);
+			return never();
+		};
+		const slow = gateway({ ...hosts, create: paused }, api.store);
+		const { id } = await slow.root.createSandbox({ type: "microvm" });
+		await vi.waitFor(async () =>
+			expect(await hosts.settleCreate?.(id, 0, { lastAt: now(), gone: false })).toEqual({ state: "pending" }),
+		);
+		host.loses = undefined;
+		const get = holding("sandbox.get");
+		host.hold = get.hold;
+		const sweeping = sweep(1.5 * UPGRADE_STALE_MS);
+		await get.held();
+		// Back: it says it is at it, and its host has the create.
+		await api.store.sandboxes.update(id, (current) => ({ ...current, booting: { heartbeatAt: now() } }));
+		get.letGo();
+		await sweeping;
+		expect((await root.getSandbox(id)).state).toBe("starting");
+		host.hold = undefined;
+		host.sandboxes.set(id, { id, tier: "microvm", size: "default", state: "starting", createdAt: 1 });
+		await sweep(CREATE_SETTLE_GRACE_MS + 1_000);
+		expect((await root.getSandbox(id)).state).toBe("starting");
+		host.sandboxes.set(id, { id, tier: "microvm", size: "default", state: "running", createdAt: 1 });
+		await sweep(1.5 * UPGRADE_STALE_MS);
+		expect((await root.getSandbox(id)).state).toBe("running");
+	});
+});
+
+describe("a host asked what came of a sandbox", () => {
+	it("is not believed over what it has said since", async () => {
+		const { root, service, host } = await setup();
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const placement = await service.sandboxes.placement(id);
+		if (placement === undefined) throw new Error("not placed");
+		const get = holding("sandbox.get");
+		host.hold = get.hold;
+		const asked = service.sandboxes.ask(placement);
+		await get.held();
+		const stopped = { id, tier: "microvm", size: "default", state: "stopped", createdAt: 1 } as const;
+		host.send({ type: "event", event: { kind: "sandbox", sandbox: stopped } });
+		await vi.waitFor(async () => expect((await service.sandboxes.placement(id))?.state).toBe("stopped"));
+		// It answers as it had it before: running.
+		get.letGo();
+		expect(await asked).toBe("unsure");
+		expect((await service.sandboxes.placement(id))?.state).toBe("stopped");
 	});
 });
 

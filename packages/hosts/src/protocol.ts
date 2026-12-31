@@ -530,6 +530,12 @@ export const HOST_FEATURES = {
 	 */
 	operations: "operations",
 	/**
+	 * `sandbox.get`, `sandbox.list` and the hello name a sandbox a create or fork under way is still to make, `starting`
+	 * and with no tier, before the host has it (a live fork's, while its source's snapshot is taken). So one that says it
+	 * has none has none coming, and is believed at once; one without it may have one coming (`HOST_UNASKED_MS`).
+	 */
+	making: "making",
+	/**
 	 * The host acks what a port's sandbox has taken of what Kantel sends it (`stream.ack`), as it does a file write's:
 	 * each `FILE_STREAM_ACK_BYTES` or so, and once it has nothing left to hand on. So Kantel keeps within a window of
 	 * what the sandbox takes (stream-window.ts), and a slow port holds up none of the host's calls. Without it, a port's
@@ -543,6 +549,13 @@ export const HOST_FEATURES = {
 	 */
 	liveForks: "live-forks",
 } as const;
+
+/**
+ * How long after a gateway was last at a call to a host that call may still be under way there: a host carries one on
+ * for ten minutes with no connection asking for it (`operationGrace`, apps/host/internal/agent/operations.go), from when
+ * it finds the connection gone.
+ */
+export const HOST_UNASKED_MS = 12 * 60_000;
 
 /** A moved sandbox's parts (`HOST_FEATURES.sandboxMove`), in its manifest's order: its disk and its two sticky drives. */
 export const SANDBOX_PARTS = ["disk", "sticky0", "sticky1"] as const;

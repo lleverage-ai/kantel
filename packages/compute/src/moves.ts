@@ -579,7 +579,7 @@ export function createMoves(options: MovesOptions): Moves {
 		const resumes = again.moving?.keepMemory === true;
 		const egress = await bootEgressFor(again.accountId, again);
 		await boot(
-			sandboxId,
+			again,
 			async () => {
 				if (hostId === undefined) throw new KantelError("unavailable", "The sandbox has no host to start on again");
 				const placement = await (resumes ? backend.resume : backend.start).call(backend, sandboxId, {
@@ -635,7 +635,7 @@ export function createMoves(options: MovesOptions): Moves {
 			await sendPendingKills(sandboxId).catch(() => undefined);
 		const sentSigningVersion = signingVersion ?? moving.signingVersion;
 		const committed = await boot(
-			sandboxId,
+			latest,
 			async () => placement,
 			undefined,
 			{

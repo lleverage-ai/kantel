@@ -226,8 +226,8 @@ describe("createRoutedBackend", () => {
 			holds: async (id) => id === "sbx_p1",
 			holdsSnapshot: () => false,
 		});
-		expect(await routed.settleCreate?.("sbx_p1", 0, true)).toEqual({ state: "pending" });
-		expect(await routed.settleCreate?.("sbx_f1", 0, true)).toEqual({ state: "unplaced" });
+		expect(await routed.settleCreate?.("sbx_p1", 0, { lastAt: 0, gone: true })).toEqual({ state: "pending" });
+		expect(await routed.settleCreate?.("sbx_f1", 0, { lastAt: 0, gone: true })).toEqual({ state: "unplaced" });
 	});
 
 	it("puts a sandbox made from a template snapshot on the backend holding the snapshot", async () => {

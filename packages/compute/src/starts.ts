@@ -165,7 +165,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done.
 				const resumes = how === "resume";
 				return bootProvisioned(
-					current.id,
+					starting,
 					async () => {
 						const placement = await bootAgain(starting, { ...bootOptions, ...egress.spec() }, (options) =>
 							how === "start" ? backend.start(current.id, options) : backend.resume(current.id, options),
@@ -243,7 +243,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					claim.over(() =>
 						track([current.id], () =>
 							bootProvisioned(
-								current.id,
+								starting,
 								() =>
 									bootAgain(
 										starting,
@@ -392,7 +392,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					claim.over(() =>
 						track([stopped.id], () =>
 							bootProvisioned(
-								stopped.id,
+								starting,
 								() =>
 									bootAgain(
 										starting,

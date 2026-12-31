@@ -270,8 +270,8 @@ describe("work its gateway renews between a sweep's two reads of it", () => {
 					settled();
 					return { state: "ended", hostState: "error", memory: "unknown", reason: "It isn't there" };
 				},
-				settleCreate: async (_sandboxId, _attempt, abandoned) => {
-					if (abandoned) settled();
+				settleCreate: async (_sandboxId, _attempt, { gone }) => {
+					if (gone) settled();
 					return { state: "unplaced" };
 				},
 			},
@@ -293,6 +293,45 @@ describe("work its gateway renews between a sweep's two reads of it", () => {
 		clock.at += UPGRADE_STALE_MS;
 		await sweep();
 		expect(settled).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("a create its host says it has none of", () => {
+	it.each([
+		{ name: "an ordinary create", marker: undefined, ends: "error" },
+		{
+			name: "one being made again on another host",
+			marker: { eventId: "evt_lost", hostId: "host_lost", previousState: "running" as const, snapshotId: "snp_1" },
+			ends: "lost",
+		},
+	])("ends only while its gateway hasn't said it is at it since it was asked: $name", async ({ marker, ends }) => {
+		const { clock, store, gateway, stored } = gateways();
+		const first = gateway();
+		const { id } = await first.tom.createSandbox({ wait: true, autoStopMinutes: null });
+		const saidAt = (at: number) =>
+			marker === undefined ? { booting: { heartbeatAt: at } } : { recreating: { ...marker, heartbeatAt: at } };
+		const begun = clock.at;
+		await store.sandboxes.update(id, (current) => ({
+			...current,
+			state: "starting" as const,
+			hostId: undefined,
+			runs: [],
+			...saidAt(begun),
+		}));
+		clock.at += UPGRADE_STALE_MS;
+		let comesBack = true;
+		const { sweep } = gateway({
+			settleCreate: async () => {
+				if (comesBack) await store.sandboxes.update(id, (current) => ({ ...current, ...saidAt(clock.at) }));
+				return { state: "lost", reason: "It isn't there", reportedAt: begun };
+			},
+		});
+		await sweep();
+		expect((await stored(id)).state).toBe("starting");
+		comesBack = false;
+		clock.at += UPGRADE_STALE_MS;
+		await sweep();
+		expect((await stored(id)).state).toBe(ends);
 	});
 });
 

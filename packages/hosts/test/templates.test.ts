@@ -449,7 +449,7 @@ describe("host backend templates", () => {
 		expect(savedC?.templateImage).toBe("kantel/sandbox@sha256:old");
 		await store.updatePlacement("sbx_mixed_c", (current) => ({ ...current, attempt: 0, state: "running" }));
 		await store.updateHost("host_c", (current) => ({ ...current, lastSeenAt: Date.now() }));
-		const settled = await backend.settleCreate?.("sbx_mixed_c", 0, false);
+		const settled = await backend.settleCreate?.("sbx_mixed_c", 0, { lastAt: 0, gone: false });
 		expect(settled).toMatchObject({
 			state: "running",
 			placement: { hostId: "host_c", templateSnapshotId: "tsn_old", templateImage: "kantel/sandbox@sha256:old" },
@@ -457,7 +457,7 @@ describe("host backend templates", () => {
 		// Even when the machine exited before settlement, ended outcome still carries secondary snapshot provenance.
 		const cSandbox = hostC.sandboxes.get("sbx_mixed_c");
 		if (cSandbox !== undefined) hostC.sandboxes.set("sbx_mixed_c", { ...cSandbox, state: "stopped" });
-		const settledEnded = await backend.settleCreate?.("sbx_mixed_c", 0, false);
+		const settledEnded = await backend.settleCreate?.("sbx_mixed_c", 0, { lastAt: 0, gone: false });
 		expect(settledEnded).toMatchObject({
 			state: "ended",
 			placement: { hostId: "host_c", templateSnapshotId: "tsn_old", templateImage: "kantel/sandbox@sha256:old" },

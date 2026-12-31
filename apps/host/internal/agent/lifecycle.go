@@ -27,6 +27,7 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 	if _, ok := t.(StickyDisks); len(p.StickyDisks) > 0 && !ok {
 		return nil, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("the %s tier on this host has no sticky disks", h.tierName(p.Tier))}
 	}
+	defer h.making.begin(p.SandboxID)()
 	defer h.lifecycle.lock(p.SandboxID)()
 	if _, err := h.tierOf(p.SandboxID); err == nil {
 		// Before any CA is made: a new one would replace the CA the running sandbox of that ID trusts.
@@ -181,6 +182,7 @@ func (h *Host) bootSigning(t Tier, p proto.ResumeParams) proto.ResumeParams {
 
 // forkSandbox is sandbox.fork.
 func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error) {
+	defer h.making.begin(p.NewID)()
 	defer h.lifecycle.lock(p.SandboxID, p.NewID)()
 	t, name, err := h.tierOfNamed(p.SandboxID)
 	if err != nil {

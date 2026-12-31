@@ -161,6 +161,12 @@ writes only while the sandbox is still in the state the call read it in:
   making again on another host) says when, and its gateway says so again every 20 s until the boot ends. One quiet for 2
   minutes is a boot whose gateway died: any gateway's sweep takes what its host has, asking it, and ends as `error` one no
   host was given. A host that is away settles it as it comes back, or is lost.
+- **A boot ends only the lifecycle it began.** Its success, its failure and its clean-up are conditional on that
+  `lifecycle`: a sandbox given up on and started again is the later start's, whatever comes of the first. What it made
+  late is let go by its attempt (`DestroyOptions.attempt`), never by the sandbox's ID alone.
+- **"It isn't there" is the weakest evidence.** It counts only where the host was asked after the boot's gateway last said
+  it was at it, that lease is unchanged as it is written, and the host has nothing under way that could still make it: it
+  says so (`HOST_FEATURES.making`), or as long has passed as it may carry on unasked (`HOST_UNASKED_MS`).
 - **What is owed, and when, is one table** (`src/due.ts`). The sweep acts on what it says is due, and each gateway is
   woken (by its own timer, or `wakeAt` where it sleeps between requests) for the soonest of the rest, armed on every
   write of a sandbox. No sweep runs every few seconds: a self-hosted gateway otherwise looks once a minute, for what

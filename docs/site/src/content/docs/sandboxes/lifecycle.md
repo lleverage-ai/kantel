@@ -236,7 +236,7 @@ The sandbox's gateway keeps it marked as being worked on from the moment it beco
 
 While the host is away or still booting it, the sandbox stays `starting`, and Kantel asks again later.
 
-A create or fork is settled the same way. The sandbox is `running` if its host made it, and `error` if no host did, with `reason` saying what to do: start it to make it again, or, for a fork of a running sandbox, fork that sandbox again.
+A create or fork is settled the same way. The sandbox is `running` if its host made it, and `error` if no host did, with `reason` saying what to do: start it to make it again, or, for a fork of a running sandbox, fork that sandbox again. A host that is still making it is waited for. One too old to say so is waited for until it can't be, about 12 minutes.
 
 ## Auto-stop and extending
 
