@@ -94,7 +94,7 @@ const SCHEMA = /^[a-z_][a-z0-9_]{0,62}$/;
 /**
  * The advisory lock `CREATE SCHEMA` takes, so gateways starting together on an empty database don't race to create it:
  * two `CREATE SCHEMA IF NOT EXISTS` at once can both try, and one fail. Each component's migration takes a lock of its
- * own (audit 7316102022, identity 7316102023, compute 7316102020, hosts 7316102024, relay 7316102021).
+ * own (audit 7316102022, identity 7316102023, compute 7316102020, hosts 7316102024, relay 7316102021, index builds 7316102027).
  */
 const SCHEMA_LOCK = 7316102025;
 

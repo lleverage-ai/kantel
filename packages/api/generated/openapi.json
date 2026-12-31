@@ -8654,6 +8654,151 @@
 				}
 			}
 		},
+		"/egress": {
+			"get": {
+				"operationId": "listEgress",
+				"summary": "List an account's egress log",
+				"description": "What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the caller could read one by one. Kantel keeps each sandbox's newest 1000. A key needs `account:read`.",
+				"tags": ["environments"],
+				"parameters": [
+					{
+						"name": "account",
+						"in": "query",
+						"required": false,
+						"description": "The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "sandboxId",
+						"in": "query",
+						"required": false,
+						"description": "Only this sandbox's, a deleted one's too while kept.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "decision",
+						"in": "query",
+						"required": false,
+						"schema": {
+							"anyOf": [
+								{
+									"type": "string",
+									"const": "allowed"
+								},
+								{
+									"type": "string",
+									"const": "denied"
+								}
+							]
+						}
+					},
+					{
+						"name": "swapped",
+						"in": "query",
+						"required": false,
+						"description": "Only requests a protected variable's value was put into (or, `false`, wasn't).",
+						"schema": {
+							"type": "boolean"
+						}
+					},
+					{
+						"name": "search",
+						"in": "query",
+						"required": false,
+						"description": "Only those with this in their host, port (but 80 and 443) and path, in any case.",
+						"schema": {
+							"type": "string",
+							"maxLength": 253
+						}
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"required": false,
+						"description": "At most this many; default 50.",
+						"schema": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 500
+						}
+					},
+					{
+						"name": "cursor",
+						"in": "query",
+						"required": false,
+						"description": "A previous page's `nextCursor`.",
+						"schema": {
+							"type": "string"
+						}
+					},
+					{
+						"name": "follow",
+						"in": "query",
+						"required": false,
+						"description": "An earlier answer's `followCursor`: only the entries that arrived since, whenever they were made. One may come twice, so go by its `id`. Takes the place of `cursor` and `limit`.",
+						"schema": {
+							"type": "string"
+						}
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "A page of the log.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/EgressLog"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
 		"/sandboxes/{sandboxId}/egress": {
 			"get": {
 				"operationId": "getSandboxEgress",
@@ -18441,6 +18586,122 @@
 				},
 				"title": "EgressGrantInput"
 			},
+			"EgressLog": {
+				"type": "object",
+				"required": ["items"],
+				"properties": {
+					"items": {
+						"type": "array",
+						"items": {
+							"$ref": "#/components/schemas/EgressLogEntry"
+						}
+					},
+					"nextCursor": {
+						"type": "string",
+						"description": "Present when more may follow. With a filter a page can have few items, or none, and still have one: it looks through a bounded number of entries."
+					},
+					"followCursor": {
+						"type": "string",
+						"description": "Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, or where it had got to is gone, so read the newest page again."
+					}
+				},
+				"title": "EgressLog",
+				"description": "A page of an account's egress log, newest first."
+			},
+			"EgressLogEntry": {
+				"type": "object",
+				"required": [
+					"id",
+					"at",
+					"method",
+					"host",
+					"port",
+					"decision",
+					"swapped",
+					"inspected",
+					"bytesUp",
+					"bytesDown",
+					"sandboxId",
+					"sandboxName"
+				],
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The entry's ID."
+					},
+					"at": {
+						"type": "integer",
+						"description": "Epoch milliseconds, UTC."
+					},
+					"method": {
+						"type": "string",
+						"description": "`CONNECT` for a tunnel the proxy didn't look inside."
+					},
+					"host": {
+						"type": "string"
+					},
+					"port": {
+						"type": "integer"
+					},
+					"path": {
+						"type": "string",
+						"description": "The path, when the proxy saw it (plain HTTP or inspected HTTPS); never the query."
+					},
+					"decision": {
+						"anyOf": [
+							{
+								"type": "string",
+								"const": "allowed"
+							},
+							{
+								"type": "string",
+								"const": "denied"
+							}
+						]
+					},
+					"reason": {
+						"type": "string",
+						"description": "Why it was denied, or what failed, in words."
+					},
+					"rule": {
+						"type": "string",
+						"description": "The rule that decided it, such as `deny DELETE api.github.com /repos/*`."
+					},
+					"code": {
+						"type": "string",
+						"description": "A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`."
+					},
+					"swapped": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"description": "The protected variables whose values the proxy put in, by name."
+					},
+					"inspected": {
+						"type": "boolean",
+						"description": "Whether the proxy looked inside the HTTPS."
+					},
+					"status": {
+						"type": "integer",
+						"description": "The answer's status, when the proxy saw one."
+					},
+					"bytesUp": {
+						"type": "integer"
+					},
+					"bytesDown": {
+						"type": "integer"
+					},
+					"sandboxId": {
+						"type": "string"
+					},
+					"sandboxName": {
+						"type": "string"
+					}
+				},
+				"title": "EgressLogEntry",
+				"description": "One entry of an account's egress log, with the sandbox it came from."
+			},
 			"EmbedBrowserBody": {
 				"type": "object",
 				"required": ["mode"],
@@ -22442,6 +22703,10 @@
 							"$ref": "#/components/schemas/EgressEntry"
 						},
 						"description": "Newest first; Kantel keeps the newest 1000."
+					},
+					"followCursor": {
+						"type": "string",
+						"description": "For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this."
 					}
 				},
 				"title": "SandboxEgress",

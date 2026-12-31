@@ -898,6 +898,46 @@ export interface EgressGrantInput {
 	readonly paths?: readonly string[];
 }
 
+/** A page of an account's egress log, newest first. */
+export interface EgressLog {
+	readonly items: readonly EgressLogEntry[];
+	/** Present when more may follow. With a filter a page can have few items, or none, and still have one: it looks through a bounded number of entries. */
+	readonly nextCursor?: string;
+	/** Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, or where it had got to is gone, so read the newest page again. */
+	readonly followCursor?: string;
+}
+
+/** One entry of an account's egress log, with the sandbox it came from. */
+export interface EgressLogEntry {
+	/** The entry's ID. */
+	readonly id: string;
+	/** Epoch milliseconds, UTC. */
+	readonly at: number;
+	/** `CONNECT` for a tunnel the proxy didn't look inside. */
+	readonly method: string;
+	readonly host: string;
+	readonly port: number;
+	/** The path, when the proxy saw it (plain HTTP or inspected HTTPS); never the query. */
+	readonly path?: string;
+	readonly decision: "allowed" | "denied";
+	/** Why it was denied, or what failed, in words. */
+	readonly reason?: string;
+	/** The rule that decided it, such as `deny DELETE api.github.com /repos/*`. */
+	readonly rule?: string;
+	/** A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`. */
+	readonly code?: string;
+	/** The protected variables whose values the proxy put in, by name. */
+	readonly swapped: readonly string[];
+	/** Whether the proxy looked inside the HTTPS. */
+	readonly inspected: boolean;
+	/** The answer's status, when the proxy saw one. */
+	readonly status?: number;
+	readonly bytesUp: number;
+	readonly bytesDown: number;
+	readonly sandboxId: string;
+	readonly sandboxName: string;
+}
+
 export interface EmbedBrowserBody {
 	/** `live`: the open browser as it is now, watch-only. `replay`: its recording. */
 	readonly mode: "live" | "replay";
@@ -1890,6 +1930,24 @@ export interface ListCommandsQuery {
 	readonly also?: string;
 }
 
+export interface ListEgressQuery {
+	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
+	readonly account?: string;
+	/** Only this sandbox's, a deleted one's too while kept. */
+	readonly sandboxId?: string;
+	readonly decision?: "allowed" | "denied";
+	/** Only requests a protected variable's value was put into (or, `false`, wasn't). */
+	readonly swapped?: boolean;
+	/** Only those with this in their host, port (but 80 and 443) and path, in any case. */
+	readonly search?: string;
+	/** At most this many; default 50. */
+	readonly limit?: number;
+	/** A previous page's `nextCursor`. */
+	readonly cursor?: string;
+	/** An earlier answer's `followCursor`: only the entries that arrived since, whenever they were made. One may come twice, so go by its `id`. Takes the place of `cursor` and `limit`. */
+	readonly follow?: string;
+}
+
 export interface ListEventsQuery {
 	/** The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. */
 	readonly account?: string;
@@ -2501,6 +2559,8 @@ export interface SandboxEgress {
 	readonly grants: readonly EgressGrant[];
 	/** Newest first; Kantel keeps the newest 1000. */
 	readonly entries: readonly EgressEntry[];
+	/** For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this. */
+	readonly followCursor?: string;
 }
 
 /** Its first environment. Deprecated: read `environments`. */
@@ -4311,6 +4371,8 @@ export interface KantelClient {
 	): Promise<Environment>;
 	/** Remove an environment's host-side Git signing key. Removes the environment's Git signing key and clears it from running sandboxes immediately. A key needs `account:admin`. `DELETE /environments/{environmentId}/git-signing` */
 	deleteEnvironmentGitSigning(environmentId: string, options?: CallOptions): Promise<Environment>;
+	/** List an account's egress log. What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the caller could read one by one. Kantel keeps each sandbox's newest 1000. A key needs `account:read`. `GET /egress` */
+	listEgress(query?: ListEgressQuery, options?: CallOptions): Promise<EgressLog>;
 	/** Get a sandbox's egress. Its environment, its protected variables (each placeholder's first 8 characters, never a value), its grants and the newest of its egress log: what its host's proxy let through or refused. A key needs `account:read`. `GET /sandboxes/{sandboxId}/egress` */
 	getSandboxEgress(sandboxId: string, query?: SandboxEgressQuery, options?: CallOptions): Promise<SandboxEgress>;
 	/** Set a sandbox's egress grants. Replaces its own grants, on top of its environment's. A running sandbox picks them up at once. A key needs `account:admin`. `PUT /sandboxes/{sandboxId}/grants` */
@@ -4897,6 +4959,7 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 				{ method: "DELETE", path: `/environments/${encodeURIComponent(environmentId)}/git-signing` },
 				callOptions,
 			),
+		listEgress: (query, callOptions) => send(options, { method: "GET", path: "/egress", query }, callOptions),
 		getSandboxEgress: (sandboxId, query, callOptions) =>
 			send(options, { method: "GET", path: `/sandboxes/${encodeURIComponent(sandboxId)}/egress`, query }, callOptions),
 		putSandboxGrants: (sandboxId, body, callOptions) =>

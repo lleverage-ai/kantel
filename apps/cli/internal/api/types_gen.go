@@ -986,6 +986,53 @@ const (
 	EgressGrantInputActionDeny  EgressGrantInputAction = "deny"
 )
 
+// A page of an account's egress log, newest first.
+type EgressLog struct {
+	// Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, or where it had got to is gone, so read the newest page again.
+	FollowCursor *string          `json:"followCursor,omitempty"`
+	Items        []EgressLogEntry `json:"items"`
+	// Present when more may follow. With a filter a page can have few items, or none, and still have one: it looks through a bounded number of entries.
+	NextCursor *string `json:"nextCursor,omitempty"`
+}
+
+// One entry of an account's egress log, with the sandbox it came from.
+type EgressLogEntry struct {
+	// Epoch milliseconds, UTC.
+	At        int64 `json:"at"`
+	BytesDown int64 `json:"bytesDown"`
+	BytesUp   int64 `json:"bytesUp"`
+	// A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`.
+	Code     *string                `json:"code,omitempty"`
+	Decision EgressLogEntryDecision `json:"decision"`
+	Host     string                 `json:"host"`
+	// The entry's ID.
+	ID string `json:"id"`
+	// Whether the proxy looked inside the HTTPS.
+	Inspected bool `json:"inspected"`
+	// `CONNECT` for a tunnel the proxy didn't look inside.
+	Method string `json:"method"`
+	// The path, when the proxy saw it (plain HTTP or inspected HTTPS); never the query.
+	Path *string `json:"path,omitempty"`
+	Port int64   `json:"port"`
+	// Why it was denied, or what failed, in words.
+	Reason *string `json:"reason,omitempty"`
+	// The rule that decided it, such as `deny DELETE api.github.com /repos/*`.
+	Rule        *string `json:"rule,omitempty"`
+	SandboxID   string  `json:"sandboxId"`
+	SandboxName string  `json:"sandboxName"`
+	// The answer's status, when the proxy saw one.
+	Status *int64 `json:"status,omitempty"`
+	// The protected variables whose values the proxy put in, by name.
+	Swapped []string `json:"swapped"`
+}
+
+type EgressLogEntryDecision string
+
+const (
+	EgressLogEntryDecisionAllowed EgressLogEntryDecision = "allowed"
+	EgressLogEntryDecisionDenied  EgressLogEntryDecision = "denied"
+)
+
 type EmbedBrowserBody struct {
 	// How long the link lasts. Default 15.
 	Minutes *int64 `json:"minutes,omitempty"`
@@ -2071,6 +2118,13 @@ type JoinOrganisationBody struct {
 	Code string `json:"code"`
 }
 
+type ListEgressQueryDecision string
+
+const (
+	ListEgressQueryDecisionAllowed ListEgressQueryDecision = "allowed"
+	ListEgressQueryDecisionDenied  ListEgressQueryDecision = "denied"
+)
+
 // One frame of the account's live stream.
 type LiveFrame = json.RawMessage
 
@@ -2660,6 +2714,8 @@ type SandboxEgress struct {
 	EnvironmentGrants []EgressGrant `json:"environmentGrants"`
 	// Its environments, in order.
 	Environments []SandboxEgressEnvironmentRef `json:"environments"`
+	// For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this.
+	FollowCursor *string `json:"followCursor,omitempty"`
 	// Its own grants, on top of its environments'.
 	Grants             []EgressGrant              `json:"grants"`
 	ProtectedVariables []SandboxProtectedVariable `json:"protectedVariables"`

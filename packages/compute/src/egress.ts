@@ -16,6 +16,7 @@ import type {
 	SandboxBackend,
 } from "./backend.ts";
 import { placedBase } from "./base-status.ts";
+import { egressPage, encodeArrivals } from "./egress-log.ts";
 import {
 	clonePath,
 	copyBinding,
@@ -151,7 +152,8 @@ function egressEntryFrom(record: ReportedEgress, sandbox: StoredSandbox, at: num
 		id: randomId("egr", 12),
 		sandboxId: sandbox.id,
 		accountId: sandbox.accountId,
-		at: typeof record.at === "number" && Number.isFinite(record.at) ? record.at : at,
+		// Whole, as a page's cursor has it.
+		at: typeof record.at === "number" && Number.isFinite(record.at) ? Math.floor(record.at) : at,
 		method: text(record.method, 16)?.toUpperCase() ?? "CONNECT",
 		host: text(record.host, 253) ?? "",
 		port: whole(record.port),
@@ -267,6 +269,7 @@ export interface Egress {
 	): Promise<StoredSandbox | undefined>;
 
 	sandboxEgressView(sandbox: StoredSandbox, limit: number): Promise<computeSchema.SandboxEgress>;
+	egressEntryView(entry: StoredEgressEntry): computeSchema.EgressEntry;
 	sweepDeletedEgress(): void;
 
 	// What a host asks for or reports over its link: each is `ComputeService`'s method of its name.
@@ -823,18 +826,13 @@ export function createEgress(options: EgressOptions): Egress {
 		bytesDown: entry.bytesDown,
 	});
 
-	/** A sandbox's egress log, newest first. */
-	async function egressLog(sandboxId: string): Promise<StoredEgressEntry[]> {
-		const entries = await store.egress.list({ sandboxId });
-		// Oldest first by arrival from the store; newest first by time, and the later arrival first of two at one time.
-		return entries
-			.map((entry, index) => ({ entry, index }))
-			.sort((a, b) => b.entry.at - a.entry.at || b.index - a.index)
-			.map(({ entry }) => entry);
-	}
-
 	async function sandboxEgressView(sandbox: StoredSandbox, limit: number): Promise<computeSchema.SandboxEgress> {
-		const [environments, log] = await Promise.all([environmentsOf(sandbox), egressLog(sandbox.id)]);
+		// Where to follow from first: what arrives as the log is read is then in it or in what follows.
+		const arrivals = await store.egressReads.arrivals();
+		const [environments, log] = await Promise.all([
+			environmentsOf(sandbox),
+			egressPage(store.egressReads, [sandbox.id], { size: limit }),
+		]);
 		const resolution = resolved(environments);
 		// One whose variable is gone, plain now or shadowed no longer resolves: it isn't protected any more.
 		const protectedVariables: computeSchema.SandboxProtectedVariable[] = protectedWinners(sandbox, resolution).map(
@@ -855,7 +853,8 @@ export function createEgress(options: EgressOptions): Egress {
 			protectedVariables,
 			environmentGrants: resolution.grants.map(copyGrant),
 			grants: (sandbox.grants ?? []).map(copyGrant),
-			entries: log.slice(0, limit).map(egressEntryView),
+			entries: log.items.map(egressEntryView),
+			followCursor: encodeArrivals(arrivals),
 		};
 	}
 
@@ -920,6 +919,7 @@ export function createEgress(options: EgressOptions): Egress {
 		signingStateToken,
 		markSigningApplied,
 		sandboxEgressView,
+		egressEntryView,
 		sweepDeletedEgress,
 
 		async protectedTable(hostId, sandboxId) {

@@ -800,6 +800,40 @@ An egress rule on top of the account's proxy settings: let a sandbox reach a hos
 | `methods` | string[] | no | Only these methods. Absent or empty: every method. (at most 16 items) |
 | `paths` | string[] | no | Path patterns, `*` one segment and `**` the rest, such as `/repos/lleverage-ai/*`. Absent or empty: every path. (at most 32 items) |
 
+### EgressLog
+
+A page of an account's egress log, newest first.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | [EgressLogEntry](/api/reference/types/#egresslogentry)[] | yes |  |
+| `nextCursor` | string | no | Present when more may follow. With a filter a page can have few items, or none, and still have one: it looks through a bounded number of entries. |
+| `followCursor` | string | no | Pass it back as `follow` for only what has arrived since. Absent from an answer to `follow`: too much arrived to say, or where it had got to is gone, so read the newest page again. |
+
+### EgressLogEntry
+
+One entry of an account's egress log, with the sandbox it came from.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The entry's ID. |
+| `at` | integer | yes | Epoch milliseconds, UTC. |
+| `method` | string | yes | `CONNECT` for a tunnel the proxy didn't look inside. |
+| `host` | string | yes |  |
+| `port` | integer | yes |  |
+| `path` | string | no | The path, when the proxy saw it (plain HTTP or inspected HTTPS); never the query. |
+| `decision` | `"allowed"` or `"denied"` | yes |  |
+| `reason` | string | no | Why it was denied, or what failed, in words. |
+| `rule` | string | no | The rule that decided it, such as `deny DELETE api.github.com /repos/*`. |
+| `code` | string | no | A refusal's `X-Kantel-Proxy-Error` code, such as `placeholder-unbound`. |
+| `swapped` | string[] | yes | The protected variables whose values the proxy put in, by name. |
+| `inspected` | boolean | yes | Whether the proxy looked inside the HTTPS. |
+| `status` | integer | no | The answer's status, when the proxy saw one. |
+| `bytesUp` | integer | yes |  |
+| `bytesDown` | integer | yes |  |
+| `sandboxId` | string | yes |  |
+| `sandboxName` | string | yes |  |
+
 ### Environment
 
 What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, grants and the Git signing key, which reach running ones at once.
@@ -2043,6 +2077,7 @@ A sandbox's egress: what it was made with, its own grants and its log.
 | `environmentGrants` | [EgressGrant](/api/reference/types/#egressgrant)[] | yes | Its environments' grants, which it has too. |
 | `grants` | [EgressGrant](/api/reference/types/#egressgrant)[] | yes | Its own grants, on top of its environments'. |
 | `entries` | [EgressEntry](/api/reference/types/#egressentry)[] | yes | Newest first; Kantel keeps the newest 1000. |
+| `followCursor` | string | no | For `GET /egress` with this `sandboxId`: its `follow`, for what arrives after this. |
 
 ### SandboxEgressEnvironment
 

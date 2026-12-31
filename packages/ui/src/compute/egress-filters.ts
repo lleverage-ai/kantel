@@ -1,4 +1,6 @@
-// The egress log's filters, and their place in the address.
+// The egress log's filters, what they leave, and their place in the address.
+
+import type { EgressLogEntry } from "./compute-model.ts";
 
 export type EgressLogFilter = "all" | "denied" | "swapped";
 
@@ -16,6 +18,26 @@ export interface EgressLogFilters {
 	readonly sandbox: string;
 	readonly search: string;
 }
+
+/** No filter at all. */
+export const ALL_EGRESS: EgressLogFilters = { show: "all", sandbox: ALL_SANDBOXES, search: "" };
+
+/** An entry's host, with its port unless that is the scheme's own. */
+export const egressHost = ({ host, port }: Pick<EgressLogEntry, "host" | "port">): string =>
+	port === 443 || port === 80 ? host : `${host}:${port}`;
+
+/** Whether the filters leave an entry, as Kantel's API decides it. */
+export function egressShown(entry: EgressLogEntry, { show, sandbox, search }: EgressLogFilters): boolean {
+	return (
+		(show === "all" || (show === "denied" ? entry.decision === "denied" : entry.swapped.length > 0)) &&
+		(sandbox === ALL_SANDBOXES || entry.sandboxId === sandbox) &&
+		`${egressHost(entry)}${entry.path ?? ""}`.toLowerCase().includes(search.trim().toLowerCase())
+	);
+}
+
+/** Whether two sets of filters leave the same. */
+export const sameEgressFilters = (a: EgressLogFilters, b: EgressLogFilters): boolean =>
+	a.show === b.show && a.sandbox === b.sandbox && a.search.trim() === b.search.trim();
 
 /** Each one's name in the address. */
 export const EGRESS_LOG_PARAMS: readonly string[] = ["show", "sandbox", "q"];

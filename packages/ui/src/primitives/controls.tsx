@@ -393,7 +393,8 @@ export function CheckboxField({
 export type SegmentOption<T extends string> = {
 	value: T;
 	label: string;
-	count?: number;
+	/** `12`, or `12+` where there may be more. */
+	count?: number | string;
 	/** Its count is something to look at (sandboxes in error): the count in the error colour, so it's found from here. */
 	alert?: boolean;
 	disabled?: boolean;

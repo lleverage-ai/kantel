@@ -1,18 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { EgressEditor } from "./egress-editor.ts";
 import {
 	denialFixes,
 	type EgressOverview,
 	type LoggedEntry,
-	loadEgressOverview,
-	logOf,
 	methodsAndPaths,
 	protectedVariablesOf,
 	rulesOf,
 } from "./egress-overview.ts";
-import { createComputeFixtures, DEV_STACK, LLEVERAGE, SCRATCH } from "./fixtures.ts";
+import { createComputeFixtures, DEV_STACK, LLEVERAGE } from "./fixtures.ts";
 
-const read = (options?: Parameters<typeof createComputeFixtures>[0]) =>
-	loadEgressOverview(createComputeFixtures(options), LLEVERAGE.id);
+async function read(): Promise<EgressOverview> {
+	const editor = new EgressEditor({ source: createComputeFixtures(), accountId: LLEVERAGE.id, publish: () => {} });
+	await editor.read();
+	return editor.current;
+}
 
 describe("the account's egress", () => {
 	it("puts every level's rules in one list, the account's first", async () => {
@@ -39,34 +41,16 @@ describe("the account's egress", () => {
 
 	it("allows nothing for every sandbox when the policy is closed", async () => {
 		const overview = await read();
+		if (overview.proxy === undefined) throw new Error("No proxy");
 		const closed: EgressOverview = { ...overview, proxy: { ...overview.proxy, policy: "closed" } };
 		expect(rulesOf(closed).filter((rule) => rule.scope.kind === "account" && rule.action === "allow")).toEqual([]);
 	});
 
-	it("reads every sandbox's log as one, newest first, with where each came from", async () => {
-		const log = logOf(await read());
-		expect(log.length).toBeGreaterThan(9);
-		expect(log.map((entry) => entry.at)).toEqual([...log.map((entry) => entry.at)].sort((a, b) => b - a));
-		expect(new Set(log.map((entry) => entry.sandboxName))).toEqual(new Set(["dev-stack", "scratch", "eval-runner-12"]));
-		expect(log.find((entry) => entry.sandboxId === DEV_STACK.id)?.environments?.map((env) => env.name)).toEqual([
-			"backend-dev",
-		]);
-		expect(log.find((entry) => entry.sandboxId === SCRATCH.id)?.environments).toBeUndefined();
-	});
-
-	it("leaves out a sandbox it can't read, and says which", async () => {
-		const source = createComputeFixtures();
-		const broken = {
-			...source,
-			egress: {
-				...source.egress,
-				get: (id: string) => (id === SCRATCH.id ? Promise.reject(new Error("down")) : source.egress.get(id)),
-			},
-		};
-		const overview = await loadEgressOverview(broken, LLEVERAGE.id);
-		expect(overview.unread).toEqual(["scratch"]);
-		expect(overview.unreadIds).toEqual([SCRATCH.id]);
-		expect(logOf(overview).some((entry) => entry.sandboxId === SCRATCH.id)).toBe(false);
+	it("lists the rules there are while the rest is read", async () => {
+		const { proxy } = await read();
+		expect(rulesOf({})).toEqual([]);
+		expect(rulesOf(proxy === undefined ? {} : { proxy }).every((rule) => rule.scope.kind === "account")).toBe(true);
+		expect(protectedVariablesOf({})).toEqual([]);
 	});
 
 	it("lists protected variables with their environment", async () => {
@@ -124,10 +108,6 @@ describe("a denial's fixes", () => {
 		};
 		// The later one has it, so its value is the one sent.
 		expect(denialFixes(entry, variables)).toEqual([{ kind: "bind", variable: "GH_TOKEN", environment: other }]);
-		// As the sandbox says, where it does.
-		expect(denialFixes({ ...entry, protectedFrom: { GH_TOKEN: backend.id } }, variables)).toEqual([
-			{ kind: "bind", variable: "GH_TOKEN", environment: backend },
-		]);
 		// No name, and several: no saying which.
 		expect(denialFixes({ ...entry, reason: "placeholder-unbound" }, variables)).toEqual([]);
 	});

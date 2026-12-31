@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ComputeSource, EgressGrant, ProxySettings, ProxySettingsChange } from "./compute-model.ts";
 import { EgressEditor } from "./egress-editor.ts";
-import { type EgressOverview, loadEgressOverview, type RuleScope, rulesOf } from "./egress-overview.ts";
+import { type EgressOverview, type RuleScope, rulesOf } from "./egress-overview.ts";
 import { accountHostProblem, hostProblem } from "./egress-rules.ts";
 import { createComputeFixtures, DEV_STACK, LLEVERAGE } from "./fixtures.ts";
 
@@ -16,9 +16,16 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 	return { promise, resolve };
 }
 
+/** What an editor has, once all of it is read. */
+function has(editor: EgressEditor): Required<EgressOverview> {
+	const { proxy, environments, sandboxes } = editor.current;
+	if (proxy === undefined || environments === undefined || sandboxes === undefined) throw new Error("Not all read");
+	return { proxy, environments, sandboxes };
+}
+
 /**
- * Sample data, with a hold on environment grant writes, a switch that fails reading environments, and a write someone
- * else makes once, just before the next proxy write.
+ * Sample data, with a hold on environment grant writes, a count of reads, and a write someone else makes once, just
+ * before the next proxy write.
  */
 function harness() {
 	const source = createComputeFixtures();
@@ -29,21 +36,29 @@ function harness() {
 	const proxyExpected: (ProxySettings | undefined)[] = [];
 	let meanwhile: (() => Promise<unknown>) | undefined;
 	let hold: Promise<void> | undefined;
-	let failReads = false;
+	let reads = 0;
+	const counted =
+		<A extends readonly unknown[], T>(read: (...args: A) => Promise<T>) =>
+		(...args: A): Promise<T> => {
+			reads += 1;
+			return read(...args);
+		};
 	const wrapped: ComputeSource = {
 		...source,
 		environments: {
 			...source.environments,
-			list: (accountId) =>
-				failReads ? Promise.reject(new Error("Kantel can't be reached.")) : source.environments.list(accountId),
+			list: counted(source.environments.list),
+			get: counted(source.environments.get),
 			setGrants: async (id, grants, expected) => {
 				sent.push(grants);
 				if (hold !== undefined) await hold;
 				return source.environments.setGrants(id, grants, expected);
 			},
 		},
+		sandboxes: { ...source.sandboxes, list: counted(source.sandboxes.list) },
+		egress: { ...source.egress, get: counted(source.egress.get), log: counted(source.egress.log) },
 		proxy: {
-			...source.proxy,
+			get: counted(source.proxy.get),
 			update: async (accountId, change) => {
 				const { expected, ...rest } = change;
 				proxyChanges.push(rest);
@@ -56,15 +71,19 @@ function harness() {
 		},
 	};
 	const published: EgressOverview[] = [];
-	const make = async () =>
-		new EgressEditor({
+	const make = async () => {
+		const editor = new EgressEditor({
 			source: wrapped,
 			accountId: LLEVERAGE.id,
-			initial: await loadEgressOverview(wrapped, LLEVERAGE.id),
 			publish: (overview) => published.push(overview),
 		});
+		await editor.read();
+		return editor;
+	};
 	return {
 		make,
+		wrapped,
+		reads: () => reads,
 		sent,
 		source,
 		proxyChanges,
@@ -81,14 +100,11 @@ function harness() {
 				gate.resolve();
 			};
 		},
-		failReads: (on: boolean) => {
-			failReads = on;
-		},
 	};
 }
 
 const backendGrants = (overview: EgressOverview) =>
-	overview.environments.find((env) => env.id === "env_backend")?.grants.map((grant) => grant.id) ?? [];
+	overview.environments?.find((env) => env.id === "env_backend")?.grants.map((grant) => grant.id) ?? [];
 
 const backendRule = (overview: EgressOverview, grantId: string) => {
 	const rule = rulesOf(overview).find((each) => each.grant?.id === grantId);
@@ -114,7 +130,7 @@ describe("the Egress page's changes", () => {
 		expect(await editor.addRule({ action: "allow", host: "pypi.org", methods: [], paths: [], scope: BACKEND })).toEqual(
 			{ status: "saved" },
 		);
-		const grants = editor.current.environments.find((env) => env.id === "env_backend")?.grants ?? [];
+		const grants = has(editor).environments.find((env) => env.id === "env_backend")?.grants ?? [];
 		expect(grants.map((grant) => grant.host)).toEqual([
 			"api.github.com",
 			"registry.npmjs.org",
@@ -124,49 +140,124 @@ describe("the Egress page's changes", () => {
 		expect(grants.some((grant) => grant.id === "grt_gh")).toBe(false);
 	});
 
-	it("keeps a change Kantel accepted when reading the rest again fails", async () => {
+	it("reads nothing again for a change: the page has what its write answered", async () => {
 		const h = harness();
 		const editor = await h.make();
-		h.failReads(true);
-		const first = await editor.removeRule(backendRule(editor.current, "grt_gh"));
-		expect(first.status).toBe("saved-unrefreshed");
+		const read = h.reads();
+		await editor.removeRule(backendRule(editor.current, "grt_gh"));
 		expect(backendGrants(editor.current)).toEqual(["grt_gh_delete", "grt_npm", "grt_tracker"]);
 		expect(h.published.at(-1)).toBe(editor.current);
-
-		// The next change is written from what the first answered, so it doesn't bring grt_gh back.
-		await editor.removeRule(backendRule(editor.current, "grt_npm"));
-		expect(h.sent.at(-1)?.map((grant) => grant.id)).toEqual(["grt_gh_delete", "grt_tracker"]);
+		const scope: RuleScope = { kind: "sandbox", id: DEV_STACK.id, name: DEV_STACK.name };
+		await editor.addRule({ action: "allow", host: "crates.io", methods: [], paths: [], scope });
+		await editor.addRule({ action: "deny", host: "*.ru", methods: [], paths: [], scope: { kind: "account" } });
+		await editor.updateProxy("enabled", { enabled: false });
+		expect(h.reads()).toBe(read);
+		// Every rule on the page is as Kantel has it.
+		const fresh = await h.make();
+		const texts = (each: EgressEditor) =>
+			rulesOf(each.current).map((rule) => `${rule.key} ${rule.action} ${rule.host}`);
+		expect(texts(editor)).toEqual(texts(fresh));
+		expect(has(editor).proxy.enabled).toBe(false);
 	});
 
-	it("keeps a sandbox's written grants when only that sandbox can't be read again", async () => {
-		const source = createComputeFixtures();
-		let failDevStack = false;
-		const wrapped: ComputeSource = {
-			...source,
-			egress: {
-				...source.egress,
-				get: (id) => (failDevStack && id === DEV_STACK.id ? Promise.reject(new Error("down")) : source.egress.get(id)),
-			},
-		};
+	it("keeps what was written while the settings were being read, whichever answers first", async () => {
+		const h = harness();
+		const before = await h.make();
+		// A read that began before any of the writes, and answers after them all.
+		const gate = deferred();
+		const late =
+			<A extends readonly unknown[], T>(read: (...args: A) => Promise<T>) =>
+			async (...args: A) => {
+				const answer = await read(...args);
+				await gate.promise;
+				return answer;
+			};
 		const editor = new EgressEditor({
-			source: wrapped,
+			source: {
+				...h.source,
+				proxy: { ...h.source.proxy, get: late(h.source.proxy.get) },
+				environments: { ...h.source.environments, list: late(h.source.environments.list) },
+				sandboxes: { ...h.source.sandboxes, list: late(h.source.sandboxes.list) },
+			},
 			accountId: LLEVERAGE.id,
-			initial: await loadEgressOverview(wrapped, LLEVERAGE.id),
+			// What the last visit read: a change needs no more.
+			initial: before.current,
 			publish: () => {},
 		});
-		failDevStack = true;
+		const reading = editor.read();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(editor.proxyRead).toBe(false);
+		await editor.removeRule(backendRule(editor.current, "grt_gh"));
 		const scope: RuleScope = { kind: "sandbox", id: DEV_STACK.id, name: DEV_STACK.name };
-		expect((await editor.addRule({ action: "allow", host: "crates.io", methods: [], paths: [], scope })).status).toBe(
-			"saved",
-		);
-		const devStack = editor.current.sandboxes.find((box) => box.sandboxId === DEV_STACK.id);
-		expect(devStack?.grants.map((grant) => grant.host)).toEqual(["pypi.org", "crates.io"]);
-		expect(editor.current.unread).toEqual([DEV_STACK.name]);
-		expect(
-			rulesOf(editor.current)
-				.filter((rule) => rule.scope.kind === "sandbox")
-				.map((rule) => rule.host),
-		).toEqual(["pypi.org", "crates.io"]);
+		await editor.addRule({ action: "allow", host: "crates.io", methods: [], paths: [], scope });
+		await editor.updateProxy("policy", { policy: "open" });
+		const written = has(editor);
+		gate.resolve();
+		await reading;
+		expect(editor.proxyRead).toBe(true);
+		expect(has(editor).proxy).toEqual(written.proxy);
+		expect(has(editor).proxy.policy).toBe("open");
+		expect(backendGrants(editor.current)).not.toContain("grt_gh");
+		const devStack = has(editor).sandboxes.find((box) => box.id === DEV_STACK.id);
+		expect(devStack?.grants?.map((grant) => grant.host)).toEqual(["pypi.org", "crates.io"]);
+		// A read that begins after them has the last word again.
+		await h.source.proxy.update(LLEVERAGE.id, { policy: "closed" });
+		await editor.read();
+		expect(has(editor).proxy.policy).toBe("closed");
+	});
+
+	it("keeps a part that is read while a change is being written", async () => {
+		const h = harness();
+		const others = deferred();
+		const writing = deferred();
+		h.meanwhile(() => writing.promise);
+		const editor = new EgressEditor({
+			source: {
+				...h.wrapped,
+				environments: {
+					...h.source.environments,
+					list: (id) => others.promise.then(() => h.source.environments.list(id)),
+				},
+				sandboxes: { ...h.source.sandboxes, list: (id) => others.promise.then(() => h.source.sandboxes.list(id)) },
+			},
+			accountId: LLEVERAGE.id,
+			publish: () => {},
+		});
+		const reading = editor.read();
+		await vi.waitFor(() => expect(editor.proxyRead).toBe(true));
+		const adding = editor.addRule({ action: "deny", host: "*.ru", methods: [], paths: [], scope: { kind: "account" } });
+		await vi.waitFor(() => expect(h.proxyChanges).toHaveLength(1));
+		others.resolve();
+		await reading;
+		writing.resolve();
+		expect(await adding).toEqual({ status: "saved" });
+		expect(has(editor).environments.length).toBeGreaterThan(0);
+		expect(has(editor).sandboxes.length).toBeGreaterThan(0);
+		expect(rulesOf(editor.current).some((rule) => rule.host === "*.ru")).toBe(true);
+	});
+
+	it("shows each part as it is read, and the rest though one can't be", async () => {
+		const source = createComputeFixtures();
+		const published: EgressOverview[] = [];
+		const editor = new EgressEditor({
+			source: { ...source, sandboxes: { ...source.sandboxes, list: () => Promise.reject(new Error("down")) } },
+			accountId: LLEVERAGE.id,
+			publish: (overview) => published.push(overview),
+		});
+		await expect(editor.read()).rejects.toThrow("down");
+		expect(editor.current.proxy).toBeDefined();
+		expect(editor.current.sandboxes).toBeUndefined();
+		expect(published.length).toBeGreaterThan(0);
+	});
+
+	it("adds an account's rule someone else removed since it was read", async () => {
+		const h = harness();
+		const mine = await h.make();
+		const [first, ...rest] = has(mine).proxy.allow;
+		if (first === undefined) throw new Error("No host allowed for every sandbox");
+		await h.source.proxy.update(LLEVERAGE.id, { allow: rest });
+		await mine.addRule({ action: "allow", host: first, methods: [], paths: [], scope: { kind: "account" } });
+		expect(has(mine).proxy.allow).toEqual([...rest, first]);
 	});
 
 	it("leaves the snapshot as it was when a write fails", async () => {
@@ -194,12 +285,12 @@ describe("the Egress page's changes", () => {
 		const h = harness();
 		const editor = await h.make();
 		await editor.updateProxy("policy", { policy: "closed" });
-		expect(editor.current.proxy).toMatchObject({ policy: "closed", allow: [] });
+		expect(has(editor).proxy).toMatchObject({ policy: "closed", allow: [] });
 
 		h.proxyChanges.length = 0;
 		await editor.choosePolicy("allowlist", "pypi.org");
 		expect(h.proxyChanges).toEqual([{ policy: "allowlist", allow: ["pypi.org"] }]);
-		expect(editor.current.proxy).toMatchObject({ policy: "allowlist", allow: ["pypi.org"] });
+		expect(has(editor).proxy).toMatchObject({ policy: "allowlist", allow: ["pypi.org"] });
 	});
 
 	it("makes a rule allowing a host for every sandbox while closed Allowed hosts, in one write", async () => {
@@ -209,7 +300,7 @@ describe("the Egress page's changes", () => {
 		h.proxyChanges.length = 0;
 		await editor.addRule({ action: "allow", host: "1.1.1.1", methods: [], paths: [], scope: { kind: "account" } });
 		expect(h.proxyChanges).toEqual([{ policy: "allowlist", allow: ["1.1.1.1"] }]);
-		expect(editor.current.proxy).toMatchObject({ policy: "allowlist", allow: ["1.1.1.1"] });
+		expect(has(editor).proxy).toMatchObject({ policy: "allowlist", allow: ["1.1.1.1"] });
 	});
 
 	it("reads Allowed hosts with no host as Nothing, as Kantel's API does", async () => {
@@ -219,7 +310,7 @@ describe("the Egress page's changes", () => {
 		)) {
 			await editor.removeRule(rule);
 		}
-		expect(editor.current.proxy).toMatchObject({ policy: "closed", allow: [] });
+		expect(has(editor).proxy).toMatchObject({ policy: "closed", allow: [] });
 	});
 
 	it("shows the policy the write answered with, not the one asked for", async () => {
@@ -227,23 +318,20 @@ describe("the Egress page's changes", () => {
 		// As Kantel's API reads it with no host allowed for every sandbox.
 		const asApi = (next: ProxySettings): ProxySettings =>
 			next.allow.length === 0 && next.policy === "allowlist" ? { ...next, policy: "closed" } : next;
-		const initial = await loadEgressOverview(source, LLEVERAGE.id);
 		const editor = new EgressEditor({
 			source: {
 				...source,
-				// The read after the write fails: the write's own answer is what the page shows.
-				environments: { ...source.environments, list: () => Promise.reject(new Error("down")) },
 				proxy: {
 					get: async (accountId) => asApi(await source.proxy.get(accountId)),
 					update: async (accountId, change) => asApi(await source.proxy.update(accountId, change)),
 				},
 			},
 			accountId: LLEVERAGE.id,
-			initial,
 			publish: () => {},
 		});
-		expect((await editor.updateProxy("allow", { allow: [] })).status).toBe("saved-unrefreshed");
-		expect(editor.current.proxy.policy).toBe("closed");
+		await editor.read();
+		expect((await editor.updateProxy("allow", { allow: [] })).status).toBe("saved");
+		expect(has(editor).proxy.policy).toBe("closed");
 	});
 });
 
@@ -258,7 +346,9 @@ describe("changes made somewhere else meanwhile", () => {
 		expect(backendGrants(mine.current)).toContain("grt_gh");
 		const added = await mine.addRule({ action: "allow", host: "pypi.org", methods: [], paths: [], scope: BACKEND });
 		expect(added.status).toBe("saved");
-		const hosts = mine.current.environments.find((env) => env.id === "env_backend")?.grants.map((g) => g.host);
+		const hosts = has(mine)
+			.environments.find((env) => env.id === "env_backend")
+			?.grants.map((g) => g.host);
 		expect(hosts).toEqual(["api.github.com", "registry.npmjs.org", "*.example-tracker.io", "pypi.org"]);
 		expect(backendGrants(mine.current)).not.toContain("grt_gh");
 		expect(h.sent).toHaveLength(3);
@@ -278,8 +368,8 @@ describe("changes made somewhere else meanwhile", () => {
 		expect((await mine.addRule({ action: "allow", host: "crates.io", methods: [], paths: [], scope })).status).toBe(
 			"saved",
 		);
-		const devStack = mine.current.sandboxes.find((box) => box.sandboxId === DEV_STACK.id);
-		expect(devStack?.grants.map((grant) => grant.host)).toEqual(["crates.io"]);
+		const devStack = has(mine).sandboxes.find((box) => box.id === DEV_STACK.id);
+		expect(devStack?.grants?.map((grant) => grant.host)).toEqual(["crates.io"]);
 	});
 
 	it("keeps an account rule another page added: the list is changed as read just before writing", async () => {
@@ -287,17 +377,17 @@ describe("changes made somewhere else meanwhile", () => {
 		const mine = await h.make();
 		const theirs = await h.make();
 		const every: RuleScope = { kind: "account" };
-		const denyBefore = mine.current.proxy.deny;
+		const denyBefore = has(mine).proxy.deny;
 		await theirs.addRule({ action: "deny", host: "*.ru", methods: [], paths: [], scope: every });
 		await mine.addRule({ action: "deny", host: "registry", methods: [], paths: [], scope: every });
-		expect(mine.current.proxy.deny).toEqual([...denyBefore, "*.ru", "registry"]);
+		expect(has(mine).proxy.deny).toEqual([...denyBefore, "*.ru", "registry"]);
 	});
 
 	it("keeps an account rule added between its read and its write: the stale write is refused and made again", async () => {
 		const h = harness();
 		const mine = await h.make();
 		const every: RuleScope = { kind: "account" };
-		const denyBefore = mine.current.proxy.deny;
+		const denyBefore = has(mine).proxy.deny;
 		h.meanwhile(async () => {
 			const theirs = await h.source.proxy.get(LLEVERAGE.id);
 			await h.source.proxy.update(LLEVERAGE.id, { deny: [...theirs.deny, "*.ru"] });
@@ -305,7 +395,7 @@ describe("changes made somewhere else meanwhile", () => {
 		expect(
 			(await mine.addRule({ action: "deny", host: "registry", methods: [], paths: [], scope: every })).status,
 		).toBe("saved");
-		expect(mine.current.proxy.deny).toEqual([...denyBefore, "*.ru", "registry"]);
+		expect(has(mine).proxy.deny).toEqual([...denyBefore, "*.ru", "registry"]);
 		// The first write was made from the read before *.ru, and refused; the second from the read after it.
 		expect(h.proxyChanges).toEqual([
 			{ deny: [...denyBefore, "registry"] },
@@ -318,11 +408,11 @@ describe("changes made somewhere else meanwhile", () => {
 		const h = harness();
 		const mine = await h.make();
 		const every: RuleScope = { kind: "account" };
-		const [first, ...rest] = mine.current.proxy.allow;
+		const [first, ...rest] = has(mine).proxy.allow;
 		if (first === undefined) throw new Error("No host allowed for every sandbox");
 		h.meanwhile(() => h.source.proxy.update(LLEVERAGE.id, { allow: rest }));
 		await mine.addRule({ action: "allow", host: "crates.io", methods: [], paths: [], scope: every });
-		expect(mine.current.proxy.allow).toEqual([...rest, "crates.io"]);
+		expect(has(mine).proxy.allow).toEqual([...rest, "crates.io"]);
 	});
 
 	it("gives up after three refusals, with the conflict, and writes nothing", async () => {

@@ -22,7 +22,7 @@ import type { HostRegistry } from "./host-registry.ts";
 import { personName } from "./names.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { ComputeStore, ReadSandbox, StoredSandbox } from "./store.ts";
+import type { ComputeStore, ReadSandbox, SeenSandbox, StoredSandbox } from "./store.ts";
 import { notFound } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -62,7 +62,7 @@ export interface SandboxAccess {
 		principal: Principal,
 		accountId: string,
 	): Promise<{ readonly principal: Principal; readonly role: MemberRole } | undefined>;
-	canSee(principal: Principal, sandbox: ReadSandbox, role: MemberRole): Promise<boolean>;
+	canSee(principal: Principal, sandbox: SeenSandbox, role: MemberRole): Promise<boolean>;
 	sandboxFor(
 		principal: Principal,
 		sandboxId: string,
@@ -78,8 +78,18 @@ export interface SandboxAccess {
 		held: Pick<StoredSandbox, "id" | "accountId">,
 		scope: computeSchema.ApiKeyScope,
 	): Promise<{ principal: Principal; sandbox: StoredSandbox; role: MemberRole }>;
-	/** Each of the sandboxes named that the caller may read, as `sandboxFor` decides it, by ID. */
-	readableOf(principal: Principal, sandboxIds: readonly string[]): Promise<Map<string, ReadSandbox>>;
+	/** Each of the sandboxes named that the caller may read with `scope`, as `sandboxFor` decides it, by ID. */
+	readableOf(
+		principal: Principal,
+		sandboxIds: readonly string[],
+		scope: computeSchema.ApiKeyScope,
+	): Promise<Map<string, ReadSandbox>>;
+	/** `readableOf` every sandbox an account has. */
+	readableIn(
+		principal: Principal,
+		accountId: string,
+		scope: computeSchema.ApiKeyScope,
+	): Promise<Map<string, SeenSandbox>>;
 	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
 	requireRunning(principal: Principal, read: StoredSandbox): Promise<StoredSandbox>;
 	requireRunningByToken(sandboxId: string): Promise<StoredSandbox>;
@@ -184,7 +194,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	}
 
 	/** Whether the caller may see a sandbox in an account where they have `role`. */
-	async function canSee(principal: Principal, sandbox: ReadSandbox, role: MemberRole): Promise<boolean> {
+	async function canSee(principal: Principal, sandbox: SeenSandbox, role: MemberRole): Promise<boolean> {
 		if (principal.kind === "key" && principal.limits.sandboxIds !== undefined) {
 			const madeByKey = sandbox.createdBy.kind === "api_key" && sandbox.createdBy.id === principal.keyId;
 			if (!principal.limits.sandboxIds.includes(sandbox.id) && !madeByKey) return false;
@@ -238,7 +248,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	/** The caller's `role` in a sandbox's account, once it is checked that it lets them reach the sandbox with `scope`. */
 	async function mayReach(
 		principal: Principal,
-		sandbox: ReadSandbox,
+		sandbox: SeenSandbox,
 		scope: computeSchema.ApiKeyScope,
 		role: MemberRole | undefined,
 	): Promise<MemberRole> {
@@ -249,25 +259,39 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	}
 
 	/** Several sandboxes read together, and the caller's membership of each account they are in once. */
-	async function readableOf(principal: Principal, sandboxIds: readonly string[]): Promise<Map<string, ReadSandbox>> {
-		const found = (await store.sandboxesRead(sandboxIds)).filter((sandbox) => sandbox.state !== "deleted");
+	const readableOf = async (
+		principal: Principal,
+		sandboxIds: readonly string[],
+		scope: computeSchema.ApiKeyScope,
+	): Promise<Map<string, ReadSandbox>> => readable(principal, await store.sandboxesRead(sandboxIds), scope);
+
+	const readableIn = async (principal: Principal, accountId: string, scope: computeSchema.ApiKeyScope) =>
+		readable(principal, await store.sandboxesSeen(accountId), scope);
+
+	/** Those of `sandboxes` the caller may read with `scope`, by ID; never a deleted one. */
+	async function readable<T extends SeenSandbox>(
+		principal: Principal,
+		sandboxes: readonly T[],
+		scope: computeSchema.ApiKeyScope,
+	): Promise<Map<string, T>> {
+		const found = sandboxes.filter((sandbox) => sandbox.state !== "deleted");
 		const accountIds = [...new Set(found.map((sandbox) => sandbox.accountId))];
 		const roles = new Map(
 			await Promise.all(accountIds.map(async (id) => [id, await roleIn(store, principal, id)] as const)),
 		);
-		const readable = new Map<string, ReadSandbox>();
+		const allowed = new Map<string, T>();
 		await Promise.all(
 			found.map(async (sandbox) => {
 				try {
-					await mayReach(principal, sandbox, "sandboxes:read", roles.get(sandbox.accountId));
-					readable.set(sandbox.id, sandbox);
+					await mayReach(principal, sandbox, scope, roles.get(sandbox.accountId));
+					allowed.set(sandbox.id, sandbox);
 				} catch (error) {
 					if (!(error instanceof KantelError && (error.code === "not_found" || error.code === "forbidden")))
 						throw error;
 				}
 			}),
 		);
-		return readable;
+		return allowed;
 	}
 
 	/**
@@ -275,7 +299,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	 * sandbox with no host yet passes, so whatever then waits on it checks again once it is placed (`settledFor`): a
 	 * create or start under way may put it on a shared host before the caller's call reaches it.
 	 */
-	async function refuseShared(principal: Principal, sandbox: ReadSandbox): Promise<void> {
+	async function refuseShared(principal: Principal, sandbox: Pick<SeenSandbox, "hostId">): Promise<void> {
 		if (sandbox.hostId === undefined || (await mayShare(principal))) return;
 		const host = (await ensureHosts()).find((known) => known.id === sandbox.hostId);
 		if (host?.accountId === undefined) throw new KantelError("forbidden", SHARED_HOSTS_REFUSED);
@@ -391,6 +415,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		sandboxFor,
 		sandboxStillFor,
 		readableOf,
+		readableIn,
 		settledFor,
 		requireRunning,
 		requireRunningByToken,

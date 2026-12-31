@@ -19,6 +19,7 @@ import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
 import { CommandOutput } from "./command-output-view.tsx";
 import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
+import { FOLLOWED_MAX, useFollow } from "./follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "./history.tsx";
 import { messageOf, table, tableFrame } from "./parts.tsx";
 
@@ -35,10 +36,6 @@ const FILTERS: readonly { value: LogFilter; label: string }[] = [
 	{ value: "events", label: "Events" },
 ];
 
-/** How often Follow reads the commands again, in milliseconds. */
-const FOLLOW_MS = 5000;
-/** Follow starts again from the newest page once it has added this many, so a tab left open doesn't grow for ever. */
-const FOLLOWED_MAX = 200;
 /** How many open commands are followed at once, newest first: each holds one of the few connections a browser makes. */
 const OPEN_FOLLOWED = 3;
 
@@ -153,7 +150,7 @@ export const newerThan = (commands: readonly SandboxCommand[]) =>
 				also: commands.filter(({ state }) => state === "running").map(({ id }) => id),
 			};
 
-/** A sandbox's commands, read as far as someone looks, and while `following` brought up to date every `FOLLOW_MS`. */
+/** A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. */
 function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean) {
 	const ran = useHistory(() => source.history(sandboxId), [source, sandboxId]);
 	const [since, setSince] = useState<ReadonlyMap<string, SandboxCommand>>(new Map());
@@ -161,7 +158,6 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	const commands = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
 	const latest = useRef(commands);
 	latest.current = commands;
-	const readAt = useRef(0);
 	const take = useCallback((items: readonly SandboxCommand[]) => {
 		setSince((current) => withRead(current, items));
 	}, []);
@@ -173,32 +169,19 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	// Not while the whole is being read, or couldn't be: `useLoad` tries that again itself, and says so.
 	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
 	const shown = usePageShown();
-	useEffect(() => {
-		if (!following || !ready || !shown) return;
-		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const next = () => {
-			timer = setTimeout(tick, Math.max(0, readAt.current + FOLLOW_MS - Date.now()));
-		};
-		const tick = async () => {
-			readAt.current = Date.now();
-			try {
+	useFollow(
+		following && ready,
+		{
+			// None to have when it is more at once than a page holds.
+			read: async () => {
 				const newer = await source.history(sandboxId, newerThan(latest.current ?? []));
-				if (!live) return;
-				// More at once than a page holds.
-				if (newer.more !== undefined) return again();
-				take(newer.items);
-				next();
-			} catch {
-				if (live) again();
-			}
-		};
-		next();
-		return () => {
-			live = false;
-			clearTimeout(timer);
-		};
-	}, [following, ready, shown, source, sandboxId, take, again]);
+				return newer.more === undefined ? newer.items : undefined;
+			},
+			take,
+			again,
+		},
+		[source, sandboxId],
+	);
 	useEffect(() => {
 		if (since.size > FOLLOWED_MAX) again();
 	}, [since.size, again]);
@@ -347,9 +330,7 @@ export function SandboxLogs({
 		<div className="flex min-w-0 flex-col gap-3">
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<SegmentedControl label="Show" options={FILTERS} value={filter} onChange={setFilter} />
-				{narrow ? null : (
-					<Switch label="Follow" checked={follow} onChange={setFollow} disabled={sandbox.state !== "running"} />
-				)}
+				<Switch label="Follow" checked={follow} onChange={setFollow} disabled={sandbox.state !== "running"} />
 			</div>
 			{unread !== undefined ? (
 				<Notice

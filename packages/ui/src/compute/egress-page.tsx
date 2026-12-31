@@ -12,6 +12,7 @@ import { BackIcon } from "../primitives/lucide.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
+import { Switch } from "../primitives/switch.tsx";
 import { bytesText, type EgressEntry, type EgressSource, type SandboxEgress } from "./compute-model.ts";
 import { bindingText } from "./egress-rules.ts";
 import { GrantsSection } from "./grants-section.tsx";
@@ -27,6 +28,7 @@ import {
 	td,
 	th,
 } from "./parts.tsx";
+import { joinedLog, useNewerEgress } from "./use-egress-log.ts";
 
 type LogFilter = "all" | "denied" | "swapped";
 
@@ -60,6 +62,8 @@ export interface EgressPageProps {
 	readonly navigate?: (path: string) => void;
 	/** Show this filter first, for a story. */
 	readonly initialFilter?: LogFilter;
+	/** Whether it runs: one that doesn't logs nothing new to follow. */
+	readonly running?: boolean;
 	/** Under the sandbox page's Egress tab: no way back and no heading, which the page has. */
 	readonly embedded?: boolean;
 }
@@ -73,12 +77,21 @@ export function EgressPage({
 	environmentHref,
 	navigate,
 	initialFilter = "all",
+	running = true,
 	embedded = false,
 }: EgressPageProps) {
-	const { state, reload } = useLoad(() => source.get(sandboxId), [source, sandboxId]);
+	const [follow, setFollow] = useState(false);
 	const [saved, setSaved] = useState<SandboxEgress>();
+	const { state, reload, pending } = useLoad(async () => {
+		const read = await source.get(sandboxId);
+		// Newer than what was saved before it was asked for; anything saved since stands.
+		setSaved((now) => (now === saved ? undefined : now));
+		return read;
+	}, [source, sandboxId]);
 	const [filter, setFilter] = useState<LogFilter>(initialFilter);
 	const egress = saved ?? (state.status === "ready" ? state.value : undefined);
+	const settled = !pending && (state.status !== "ready" || state.stale === undefined);
+	const newer = useNewerEgress(egress, follow && running && settled, reload);
 	const back = embedded ? null : (
 		<a
 			className="inline-flex items-center gap-1 text-sm text-muted no-underline hover:text-fg"
@@ -122,11 +135,12 @@ export function EgressPage({
 			</div>
 		);
 	}
-	const entries = egress.entries.filter((entry) => shown(entry, filter));
+	const logged: readonly EgressEntry[] = joinedLog<EgressEntry>(newer, egress.entries);
+	const entries = logged.filter((entry) => shown(entry, filter));
 	const counts: Record<LogFilter, number> = {
-		all: egress.entries.length,
-		denied: egress.entries.filter((entry) => shown(entry, "denied")).length,
-		swapped: egress.entries.filter((entry) => shown(entry, "swapped")).length,
+		all: logged.length,
+		denied: logged.filter((entry) => shown(entry, "denied")).length,
+		swapped: logged.filter((entry) => shown(entry, "swapped")).length,
 	};
 	const envs = egress.environments;
 	const envName = (id: string | undefined) => envs.find((env) => env.id === id)?.name;
@@ -167,17 +181,22 @@ export function EgressPage({
 					id="egress-log-title"
 					title="Log"
 					actions={
-						<SegmentedControl
-							label="Show"
-							options={FILTERS.map((option) => ({ ...option, count: counts[option.value] }))}
-							value={filter}
-							onChange={setFilter}
-						/>
+						<>
+							<SegmentedControl
+								label="Show"
+								options={FILTERS.map((option) => ({ ...option, count: counts[option.value] }))}
+								value={filter}
+								onChange={setFilter}
+							/>
+							{egress.newer === undefined ? null : (
+								<Switch label="Follow" checked={follow} onChange={setFollow} disabled={!running} />
+							)}
+						</>
 					}
 				/>
 				{entries.length === 0 ? (
 					<p className="m-0 text-sm text-muted">
-						{egress.entries.length === 0 ? "Nothing has left this sandbox yet." : "Nothing matches."}
+						{logged.length === 0 ? "Nothing has left this sandbox yet." : "Nothing matches."}
 					</p>
 				) : (
 					// Nothing in it takes focus, so the frame does: in a narrow window it scrolls sideways, and the keyboard must

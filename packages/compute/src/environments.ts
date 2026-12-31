@@ -8,6 +8,7 @@ import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { type Egress, SIGNING_LIVE_STATES } from "./egress.ts";
+import { EGRESS_LOOKED_THROUGH, egressPage, egressWanted, encodeArrivals, parseArrivals } from "./egress-log.ts";
 import {
 	checkUrl,
 	checkVariableName,
@@ -45,6 +46,7 @@ import {
 import type { Events } from "./events.ts";
 import { normaliseAllowedEmails, parseGitSigningKey } from "./git-signing.ts";
 import type { Idempotency } from "./idempotency.ts";
+import { encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { type SealedValue, type Sealer, sameSealedValue } from "./secrets.ts";
@@ -52,6 +54,7 @@ import {
 	type ComputeStore,
 	type ProvisionWork,
 	type StoredAccount,
+	type StoredEgressEntry,
 	type StoredEnvironment,
 	type StoredEnvironmentFile,
 	type StoredEnvironmentGitSigning,
@@ -61,7 +64,7 @@ import {
 	UniqueViolation,
 } from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
-import { base64ToBytes, messageOf, notFound, randomId } from "./util.ts";
+import { base64ToBytes, messageOf, notFound, randomId, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** Whether two lists of IDs are the same, in the same order. */
@@ -113,6 +116,7 @@ type EnvironmentRoutes =
 	| "putEnvironmentGrants"
 	| "setEnvironmentGitSigning"
 	| "deleteEnvironmentGitSigning"
+	| "listEgress"
 	| "getSandboxEgress"
 	| "putSandboxGrants"
 	| "listSandboxEnvironments"
@@ -130,7 +134,7 @@ export interface EnvironmentsOptions {
 	readonly requireSealer: () => Sealer;
 	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
-	readonly access: Pick<SandboxAccess, "sandboxFor">;
+	readonly access: Pick<SandboxAccess, "readableIn" | "readableOf" | "sandboxFor">;
 	readonly egress: Egress;
 	readonly once: Idempotency["once"];
 	readonly emit: Events["emit"];
@@ -159,9 +163,10 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 	const { store, backend, now, secrets, requireSealer, once, emit, provision } = options;
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox, undeleted } = options.records;
-	const { sandboxFor } = options.access;
+	const { readableIn, readableOf, sandboxFor } = options.access;
 	const {
 		bumpEgress,
+		egressEntryView,
 		environmentsOf,
 		liveFrom,
 		pushEgress,
@@ -1033,6 +1038,56 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 			});
 			await pushEnvironmentSigning(changed);
 			return environmentView(changed);
+		},
+
+		listEgress: async (principal, { query }) => {
+			// One sandbox's is read as `getSandboxEgress` reads it.
+			const one =
+				query.sandboxId === undefined
+					? undefined
+					: (await sandboxFor(principal, query.sandboxId, "account:read", true)).sandbox;
+			if (one !== undefined && query.account !== undefined && one.accountId !== query.account)
+				throw notFound("sandbox");
+			let accountId = one?.accountId;
+			if (accountId === undefined) {
+				const { account, role } = await actingAccount(store, principal, query.account);
+				requireScope(principal, "account:read", role);
+				accountId = account.id;
+			}
+			const wanted = egressWanted(query);
+			const answer = (
+				entries: readonly StoredEgressEntry[],
+				sandboxes: ReadonlyMap<string, { readonly name: string }>,
+			): computeSchema.EgressLogEntry[] =>
+				entries.map((entry) => ({
+					...egressEntryView(entry),
+					sandboxId: entry.sandboxId,
+					sandboxName: sandboxes.get(entry.sandboxId)?.name ?? entry.sandboxId,
+				}));
+			if (query.follow !== undefined) {
+				const arrived = await store.egressReads.arrived(accountId, parseArrivals(query.follow), EGRESS_LOOKED_THROUGH);
+				if (arrived === undefined) return { items: [] };
+				const entries = arrived.entries.filter(
+					(entry) => wanted(entry) && (one === undefined || entry.sandboxId === one.id),
+				);
+				const readable =
+					one === undefined
+						? await readableOf(principal, unique(entries.map((entry) => entry.sandboxId)), "account:read")
+						: new Map([[one.id, one]]);
+				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
+				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.next) };
+			}
+			const { size, after } = parseNewestCursor(query.limit, query.cursor);
+			// Before the page is read, so what arrives meanwhile is in it or in what follows.
+			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals() : undefined;
+			const readable =
+				one === undefined ? await readableIn(principal, accountId, "account:read") : new Map([[one.id, one]]);
+			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted });
+			return {
+				items: answer(page.items, readable),
+				...(page.next === undefined ? {} : { nextCursor: encodeNewestCursor(page.next) }),
+				...(arrivals === undefined ? {} : { followCursor: encodeArrivals(arrivals) }),
+			};
 		},
 
 		getSandboxEgress: async (principal, { params, query }) => {

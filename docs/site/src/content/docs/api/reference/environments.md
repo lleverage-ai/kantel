@@ -265,6 +265,31 @@ Removes the environment's Git signing key and clears it from running sandboxes i
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found. Each is an [ErrorBody](/api/reference/types/#errorbody).
 
+## List an account's egress log
+
+`GET /v1/egress` (SDK method `listEgress`)
+
+What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the caller could read one by one. Kantel keeps each sandbox's newest 1000. A key needs `account:read`.
+
+**Query parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
+| `sandboxId` | string | no | Only this sandbox's, a deleted one's too while kept. |
+| `decision` | `"allowed"` or `"denied"` | no |  |
+| `swapped` | boolean | no | Only requests a protected variable's value was put into (or, `false`, wasn't). |
+| `search` | string | no | Only those with this in their host, port (but 80 and 443) and path, in any case. (at most 253 characters) |
+| `limit` | integer | no | At most this many; default 50. (minimum 1, maximum 500) |
+| `cursor` | string | no | A previous page's `nextCursor`. |
+| `follow` | string | no | An earlier answer's `followCursor`: only the entries that arrived since, whenever they were made. One may come twice, so go by its `id`. Takes the place of `cursor` and `limit`. |
+
+**Answers**
+
+- `200`: [EgressLog](/api/reference/types/#egresslog) (`application/json`). A page of the log.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
 ## Get a sandbox's egress
 
 `GET /v1/sandboxes/{sandboxId}/egress` (SDK method `getSandboxEgress`)

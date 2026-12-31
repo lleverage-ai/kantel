@@ -379,6 +379,41 @@ func (q *ListCommandsQuery) values() url.Values {
 	return v
 }
 
+// ListEgressQuery is ListEgress's query.
+type ListEgressQuery struct {
+	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
+	Account *string
+	// Only this sandbox's, a deleted one's too while kept.
+	SandboxID *string
+	Decision  *ListEgressQueryDecision
+	// Only requests a protected variable's value was put into (or, `false`, wasn't).
+	Swapped *bool
+	// Only those with this in their host, port (but 80 and 443) and path, in any case.
+	Search *string
+	// At most this many; default 50.
+	Limit *int64
+	// A previous page's `nextCursor`.
+	Cursor *string
+	// An earlier answer's `followCursor`: only the entries that arrived since, whenever they were made. One may come twice, so go by its `id`. Takes the place of `cursor` and `limit`.
+	Follow *string
+}
+
+func (q *ListEgressQuery) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setQuery(v, "account", q.Account)
+	setQuery(v, "sandboxId", q.SandboxID)
+	setQuery(v, "decision", q.Decision)
+	setQuery(v, "swapped", q.Swapped)
+	setQuery(v, "search", q.Search)
+	setQuery(v, "limit", q.Limit)
+	setQuery(v, "cursor", q.Cursor)
+	setQuery(v, "follow", q.Follow)
+	return v
+}
+
 // ListEnvironmentsQuery is ListEnvironments's query.
 type ListEnvironmentsQuery struct {
 	// The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`.
@@ -1219,6 +1254,15 @@ func (c *Client) DeleteBundle(ctx context.Context, digest string, query *DeleteB
 func (c *Client) GetBundle(ctx context.Context, digest string, query *GetBundleQuery, opts ...CallOption) (*Bundle, error) {
 	var out Bundle
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/bundles/%s", url.PathEscape(digest)), Query: query.values(), Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListEgress GET /egress: List an account's egress log. What the hosts' proxies let through or refused, newest first, for every sandbox the account has now that the caller could read one by one. Kantel keeps each sandbox's newest 1000. A key needs `account:read`.
+func (c *Client) ListEgress(ctx context.Context, query *ListEgressQuery, opts ...CallOption) (*EgressLog, error) {
+	var out EgressLog
+	if err := c.Do(ctx, Call{Method: "GET", Path: "/egress", Query: query.values(), Out: &out}, opts...); err != nil {
 		return nil, err
 	}
 	return &out, nil

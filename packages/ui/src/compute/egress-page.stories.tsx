@@ -18,11 +18,13 @@ function Scenario({
 	sandboxId = DEV_STACK.id,
 	initialFilter,
 	accountId = LLEVERAGE.id,
+	running = true,
 }: {
 	options?: ComputeFixtureOptions;
 	sandboxId?: string;
 	initialFilter?: "all" | "denied" | "swapped";
 	accountId?: string;
+	running?: boolean;
 }) {
 	const [source] = useState(() => createComputeFixtures(options));
 	return (
@@ -30,6 +32,7 @@ function Scenario({
 			source={source.egress}
 			sandboxId={sandboxId}
 			accountId={accountId}
+			running={running}
 			sandboxesHref="#sandboxes"
 			environmentHref={(id) => `#${id}`}
 			{...(initialFilter === undefined ? {} : { initialFilter })}
@@ -45,6 +48,15 @@ export const Denied: Story = () => <Scenario initialFilter="denied" />;
 
 /** A sandbox made from an environment that hasn't sent anything yet. */
 export const Quiet: Story = () => <Scenario sandboxId={API_SERVER.id} />;
+
+/** A log to follow: with Follow on, another request every few seconds. */
+export const Busy: Story = () => <Scenario options={{ egress: "busy", now: Date.now() }} />;
+
+/** One that isn't running logs nothing new. */
+export const Stopped: Story = () => <Scenario running={false} />;
+
+/** An older Kantel, whose log can't be followed. */
+export const OlderKantel: Story = () => <Scenario options={{ egress: "older-kantel" }} />;
 
 /** While it loads. */
 export const Loading: Story = () => <Scenario options={{ hang: true }} />;

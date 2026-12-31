@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { AccountEgressPage, type EgressTab } from "./account-egress-page.tsx";
-import type { ComputeAccount } from "./compute-model.ts";
+import type { ComputeAccount, ComputeSource } from "./compute-model.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW, LLEVERAGE, PERSONAL } from "./fixtures.ts";
 
 export default { title: "Compute/Egress (account)" } satisfies StoryDefault;
@@ -12,13 +12,32 @@ function Scenario({
 	account = LLEVERAGE,
 	tab,
 	narrow = false,
+	live = false,
+	slowly,
+	failing,
 }: {
 	options?: ComputeFixtureOptions;
 	account?: ComputeAccount;
 	tab?: EgressTab;
 	narrow?: boolean;
+	/** On the browser's own time, for what comes in. */
+	live?: boolean;
+	/** The part that is never answered, or that fails. */
+	slowly?: "log" | "settings";
+	failing?: "log" | "sandboxes";
 }) {
-	const [source] = useState(() => createComputeFixtures(options));
+	const [source] = useState((): ComputeSource => {
+		const whole = createComputeFixtures(options);
+		const never = () => new Promise<never>(() => {});
+		const down = () => Promise.reject(new Error("Kantel can't be reached."));
+		const log = slowly === "log" ? never : failing === "log" ? down : whole.egress.log;
+		return {
+			...whole,
+			egress: { ...whole.egress, log },
+			...(slowly === "settings" ? { proxy: { ...whole.proxy, get: never } } : {}),
+			...(failing === "sandboxes" ? { sandboxes: { ...whole.sandboxes, list: down } } : {}),
+		};
+	});
 	return (
 		<AccountEgressPage
 			source={source}
@@ -28,7 +47,7 @@ function Scenario({
 			environmentHref={(id) => `#${id}`}
 			sandboxHref={(id) => `#${id}`}
 			narrow={narrow}
-			now={FIXTURE_NOW}
+			{...(live ? {} : { now: FIXTURE_NOW })}
 		/>
 	);
 }
@@ -57,9 +76,34 @@ export const Loading: Story = () => <Scenario options={{ hang: true }} />;
 /** When Kantel can't be reached. */
 export const Failed: Story = () => <Scenario options={{ fail: true }} />;
 
+/** More of a log than a page: Show more reads further back. */
+export const LongLog: Story = () => <Scenario options={{ egress: "long" }} />;
+
+/** A log to follow: with Follow on, another request every few seconds. */
+export const Busy: Story = () => <Scenario options={{ egress: "busy", now: Date.now() }} live />;
+
+/** An older Kantel, asked for each sandbox's log: nothing to follow, and one it couldn't read. */
+export const OlderKantel: Story = () => <Scenario options={{ egress: "older-kantel" }} />;
+
+/** The settings are read and the log is on its way: a rule can be added already. */
+export const LogLoading: Story = () => <Scenario slowly="log" />;
+
+/** The log is read and the settings are on their way. */
+export const SettingsLoading: Story = () => <Scenario slowly="settings" />;
+
+/** The log can't be read; the rest can. */
+export const LogFailed: Story = () => <Scenario failing="log" />;
+
+/** The sandboxes' own rules can't be read; the rest can. */
+export const RulesPartly: Story = () => <Scenario tab="rules" failing="sandboxes" />;
+
 /** On a phone: the log as two-line rows. */
 export const Mobile: Story = () => <Scenario narrow />;
 Mobile.meta = { width: 390 };
+
+/** A long log on a phone, followed. */
+export const MobileLongLog: Story = () => <Scenario options={{ egress: "long" }} narrow />;
+MobileLongLog.meta = { width: 390 };
 
 /** The rules on a phone. */
 export const MobileRules: Story = () => <Scenario tab="rules" narrow />;

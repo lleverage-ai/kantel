@@ -11,18 +11,10 @@ const OVERVIEW: EgressOverview = {
 	environments: ENVIRONMENTS,
 	sandboxes: [
 		{
-			sandboxId: DEV_STACK.id,
-			sandboxName: DEV_STACK.name,
-			accountId: DEV_STACK.accountId,
-			environments: [],
-			protectedVariables: [],
-			environmentGrants: [],
+			...DEV_STACK,
 			grants: [{ id: "grt_dev_pypi", action: "allow", host: "pypi.org", methods: [], paths: [] }],
-			entries: [],
 		},
 	],
-	unread: [],
-	unreadIds: [],
 };
 
 const RULES = rulesOf(OVERVIEW);
