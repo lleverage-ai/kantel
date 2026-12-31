@@ -9,12 +9,11 @@ import type { SandboxBackend } from "./backend.ts";
 import type { Egress } from "./egress.ts";
 import { clonePath, fileAad, gitCredentialArgs, repoCredential, shellWord } from "./environment-forms.ts";
 import { protectedWinners } from "./environment-resolution.ts";
-import { workFor } from "./environments.ts";
 import type { Events } from "./events.ts";
 import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
-import type { StoredEnvironment, StoredEnvironmentFile, StoredSandbox } from "./store.ts";
-import { clip, messageOf } from "./util.ts";
+import type { ProvisionWork, StoredEnvironment, StoredEnvironmentFile, StoredSandbox } from "./store.ts";
+import { clip, messageOf, randomId } from "./util.ts";
 
 type MemberRole = computeSchema.MemberRole;
 
@@ -24,6 +23,25 @@ export interface Provisioning {
 }
 /** How long a repository's clone may take when a sandbox starts. */
 const CLONE_TIMEOUT_MS = 10 * 60_000;
+
+/** `pendingProvision` without an environment's own set-up (its files and repositories). */
+export const pendingWithout = (
+	sandbox: Pick<StoredSandbox, "pendingProvision">,
+	environmentId: string,
+): Pick<StoredSandbox, "pendingProvision"> => {
+	const pending = (sandbox.pendingProvision ?? []).filter((work) => work.environmentId !== environmentId);
+	return { pendingProvision: pending.length === 0 ? undefined : pending };
+};
+
+/** The set-up an environment a sandbox has just been given needs: its files, and its repositories. */
+export const workFor = (environment: StoredEnvironment): ProvisionWork[] => [
+	...(environment.files.length > 0
+		? [{ id: randomId("pw", 8), kind: "files" as const, environmentId: environment.id }]
+		: []),
+	...(environment.repos.length > 0
+		? [{ id: randomId("pw", 8), kind: "repos" as const, environmentId: environment.id }]
+		: []),
+];
 
 export interface EnvironmentSetupOptions {
 	readonly backend: SandboxBackend;

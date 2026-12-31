@@ -1,0 +1,353 @@
+/**
+ * The environments a sandbox has: those a create names, those it is given or loses later, and what follows from a change
+ * in the sandbox: its env worked out again, its versions moved past what its host holds, and its host told.
+ */
+import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
+import { KantelError } from "@kantel/contracts";
+import { type Principal, requireScope } from "./auth.ts";
+import type { SandboxBackend } from "./backend.ts";
+import type { Egress } from "./egress.ts";
+import { SIGNING_LIVE_STATES } from "./egress-delivery.ts";
+import { clonePath, newPlaceholder, nextSecretsVersion } from "./environment-forms.ts";
+import type { EnvironmentRecords } from "./environment-records.ts";
+import {
+	composeEnv,
+	type EnvironmentResolution,
+	environmentFields,
+	environmentIdsOf,
+	envLayersOf,
+	MAX_SANDBOX_ENVIRONMENTS,
+	protectedClashes,
+	secretsVersionOf,
+	shadowedOf,
+	signingVersionOf,
+} from "./environment-resolution.ts";
+import { pendingWithout, workFor } from "./environment-setup.ts";
+import type { Events } from "./events.ts";
+import type { SandboxAccess } from "./sandbox-access.ts";
+import type { SandboxRecords } from "./sandbox-records.ts";
+import { isServedBy } from "./serving-host.ts";
+import type { ComputeStore, ProvisionWork, StoredEnvironment, StoredSandbox } from "./store.ts";
+import { messageOf, notFound, randomId } from "./util.ts";
+import type { GatewayWork } from "./work.ts";
+
+/** Whether two lists of IDs are the same, in the same order. */
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+	a.length === b.length && a.every((id, index) => id === b[index]);
+
+/** The secret file paths whose winning environment differs between two resolutions, and that one of `after` wins. */
+const changedWinners = (before: EnvironmentResolution, after: EnvironmentResolution): string[] =>
+	[...after.files.entries()]
+		.filter(([path, winner]) => before.files.get(path)?.environment.id !== winner.environment.id)
+		.map(([path]) => path);
+
+type SandboxEnvironmentRoutes = "listSandboxEnvironments" | "attachSandboxEnvironment" | "detachSandboxEnvironment";
+
+export interface SandboxEnvironmentsOptions {
+	readonly store: ComputeStore;
+	readonly backend: SandboxBackend;
+	readonly now: () => number;
+	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
+	readonly records: Pick<SandboxRecords, "later" | "patchSandbox">;
+	readonly access: Pick<SandboxAccess, "sandboxFor">;
+	readonly egress: Pick<
+		Egress,
+		"environmentsOf" | "pushEgress" | "pushSigning" | "requireEnforcing" | "requireSigningCapable" | "resolved"
+	>;
+	readonly emit: Events["emit"];
+	/** Puts the files and repositories a running sandbox has just been given in place. */
+	readonly provision: (sandboxId: string, authorised: readonly StoredEnvironment[]) => Promise<void>;
+	readonly environments: Pick<EnvironmentRecords, "environmentIn">;
+}
+
+export interface SandboxEnvironments {
+	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, SandboxEnvironmentRoutes>;
+	/** The environments a create names, one or several, in order: `not_found` for one the account hasn't. */
+	environmentsNamed(
+		accountId: string,
+		one: string | undefined,
+		many: readonly string[] | undefined,
+	): Promise<StoredEnvironment[]>;
+	refuseProtectedClashes(
+		own: { readonly [name: string]: string },
+		resolution: EnvironmentResolution,
+		count: number,
+	): void;
+	/** A sandbox's env, for its host (`ComputeService.sandboxEnv`). */
+	sandboxEnv(hostId: string, sandboxId: string): Promise<{ env: { [name: string]: string } } | undefined>;
+}
+
+export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): SandboxEnvironments {
+	const { store, backend, now, emit, provision } = options;
+	const { keepGoing, track } = options.work;
+	const { later, patchSandbox } = options.records;
+	const { sandboxFor } = options.access;
+	const { environmentsOf, pushEgress, pushSigning, requireEnforcing, requireSigningCapable, resolved } = options.egress;
+	const { environmentIn } = options.environments;
+
+	/** The environments a create names, `environment` or `environments`, in order; each once. */
+	async function environmentsNamed(
+		accountId: string,
+		one: string | undefined,
+		many: readonly string[] | undefined,
+	): Promise<StoredEnvironment[]> {
+		if (one !== undefined && many !== undefined) {
+			throw new KantelError("invalid", "Give environment or environments, not both");
+		}
+		const refs = many ?? (one === undefined ? [] : [one]);
+		if (refs.length > MAX_SANDBOX_ENVIRONMENTS) {
+			throw new KantelError("invalid", `A sandbox has at most ${MAX_SANDBOX_ENVIRONMENTS} environments`);
+		}
+		const environments = await Promise.all(refs.map((ref) => environmentIn(accountId, ref)));
+		const seen = new Set<string>();
+		for (const environment of environments) {
+			if (seen.has(environment.id))
+				throw new KantelError("invalid", `The environment ${environment.name} is named twice`);
+			seen.add(environment.id);
+		}
+		return environments;
+	}
+
+	/** Refuses a sandbox's own variable that would hide a protected variable of its environments. */
+	function refuseProtectedClashes(
+		own: { readonly [name: string]: string },
+		resolution: EnvironmentResolution,
+		count: number,
+	): void {
+		const [name] = protectedClashes(own, resolution);
+		if (name === undefined) return;
+		const of =
+			count > 1 ? `of the environment ${resolution.variables.get(name)?.environment.name}` : "of the environment";
+		throw new KantelError("invalid", `${name} is a protected variable ${of}; leave it out of env`);
+	}
+
+	/** A sandbox's environments, in order, with what each gives it and whether its files and repositories are to come. */
+	async function sandboxEnvironmentsView(sandbox: StoredSandbox): Promise<computeSchema.SandboxEnvironments> {
+		const environments = await environmentsOf(sandbox);
+		const resolution = resolved(environments);
+		const { own } = envLayersOf(sandbox);
+		// Pending: its own files or repositories, or a path a move gave it whose file isn't written yet.
+		const pending = new Set(
+			(sandbox.pendingProvision ?? []).flatMap((work) =>
+				work.kind === "paths"
+					? (work.paths ?? []).map((path) => resolution.files.get(path)?.environment.id)
+					: [work.environmentId],
+			),
+		);
+		return {
+			sandboxId: sandbox.id,
+			environments: environments.map((environment) => ({
+				id: environment.id,
+				name: environment.name,
+				shadowed: shadowedOf(environment, resolution, own, clonePath),
+				pending: pending.has(environment.id),
+			})),
+			...(resolution.gitSigning === undefined
+				? {}
+				: {
+						gitSigning: {
+							environmentId: resolution.gitSigning.environment.id,
+							format: resolution.gitSigning.item.format,
+							keyId: resolution.gitSigning.item.keyId,
+							fingerprint: resolution.gitSigning.item.fingerprint,
+							allowedEmails: [...resolution.gitSigning.item.allowedEmails],
+						},
+					}),
+		};
+	}
+
+	/**
+	 * Gives a sandbox the environments `change` makes of its own, then works its env out again from them as they are now
+	 * (its own variables over them), and moves its egress and its protected values' version on. A running sandbox takes
+	 * the change at once: its egress and protected values, its env (for new shells, where its host can), and an attached
+	 * environment's secret files and repositories, set up in the background. A stopped one gets those when it next runs.
+	 */
+	async function changeSandboxEnvironments(
+		sandbox: StoredSandbox,
+		change: (ids: string[]) => string[],
+		how: { attached: StoredEnvironment } | { detached: string },
+	): Promise<computeSchema.SandboxEnvironments> {
+		const before = environmentIdsOf(sandbox);
+		const ids = change([...before]);
+		if (ids.length > MAX_SANDBOX_ENVIRONMENTS) {
+			throw new KantelError("invalid", `A sandbox has at most ${MAX_SANDBOX_ENVIRONMENTS} environments`);
+		}
+		const settled = ["running", "stopped", "paused", "error"];
+		if (!settled.includes(sandbox.state)) throw new KantelError("conflict", `The sandbox is ${sandbox.state}`);
+		const read = await Promise.all(ids.map((id) => store.environments.get(id)));
+		const environments = read.filter((environment): environment is StoredEnvironment => environment !== undefined);
+		// The version its host was last given: the new floor goes past it, so no fetch answers below what it holds.
+		const had = await environmentsOf(sandbox);
+		const given = secretsVersionOf(had, sandbox.secretsFloor) ?? 0;
+		const hadSigning = signingVersionOf(had, sandbox.signingFloor);
+		const resolution = resolved(environments);
+		const signingTouched =
+			hadSigning !== undefined ||
+			had.some((environment) => environment.gitSigning !== undefined) ||
+			resolution.gitSigning !== undefined;
+		const attached = "attached" in how ? how.attached : undefined;
+		const moved = attached !== undefined && before.includes(attached.id);
+		// The set-up it needs, recorded with the change: a newly attached environment's files and repositories, and the
+		// paths whose winning file another environment now has (a move). A detach needs none: what it wrote stays.
+		const newly = attached !== undefined && !moved ? workFor(attached) : [];
+		const repaths = changedWinners(resolved(had), resolution).filter(
+			(path) => moved || resolution.files.get(path)?.environment.id !== attached?.id,
+		);
+		const work: ProvisionWork[] = [
+			...newly,
+			...(attached !== undefined && repaths.length > 0
+				? [{ id: randomId("pw", 8), kind: "paths" as const, paths: repaths }]
+				: []),
+		];
+		if (attached !== undefined) {
+			refuseProtectedClashes(envLayersOf(sandbox).own, resolution, environments.length);
+			const enforced = attached.grants.length > 0 || attached.variables.some((variable) => variable.protected);
+			if (enforced) await requireEnforcing([sandbox]);
+			if (attached.gitSigning !== undefined) await requireSigningCapable([sandbox]);
+		}
+		let changed = await patchSandbox(sandbox.id, (current) => {
+			if (!sameIds(environmentIdsOf(current), before)) {
+				throw new KantelError("conflict", "The sandbox's environments changed meanwhile; try again");
+			}
+			if (!settled.includes(current.state)) throw new KantelError("conflict", `The sandbox is ${current.state}`);
+			const envLayers = envLayersOf(current);
+			const { env, placeholders } = composeEnv(envLayers, resolution, current.placeholders ?? {}, newPlaceholder);
+			// Pending until a set-up has done it, running or not: if a stop gets there first, its next start does it.
+			const kept =
+				"detached" in how ? pendingWithout(current, how.detached).pendingProvision : current.pendingProvision;
+			const pending = [...(kept ?? []), ...work];
+			return {
+				...current,
+				...environmentFields(environments.map((environment) => environment.id)),
+				pendingProvision: pending.length === 0 ? undefined : pending,
+				env,
+				envLayers,
+				placeholders,
+				// Past any version its host was given: it drops what it held, and fetches them again as they are now.
+				secretsFloor: nextSecretsVersion(Math.max(given, current.secretsFloor ?? 0), now()),
+				...(signingTouched
+					? { signingFloor: nextSecretsVersion(Math.max(hadSigning ?? 0, current.signingFloor ?? 0), now()) }
+					: {}),
+				egressRevision: later(current.egressRevision),
+			};
+		});
+		if (changed === undefined) throw notFound("sandbox");
+		// Deleted while it was being attached, after the delete looked for its sandboxes: taken off again here, as the
+		// delete would have, with the floor moved past what it may have given.
+		let gone = false;
+		if (attached !== undefined && (await store.environments.get(attached.id)) === undefined) {
+			gone = true;
+			const floor = nextSecretsVersion(Math.max(given, attached.secretsVersion, changed.secretsFloor ?? 0), now());
+			changed = await patchSandbox(sandbox.id, (current) => ({
+				...current,
+				...environmentFields(environmentIdsOf(current).filter((id) => id !== attached.id)),
+				...pendingWithout(current, attached.id),
+				secretsFloor: Math.max(floor, current.secretsFloor ?? 0),
+				...(signingTouched
+					? {
+							signingFloor: nextSecretsVersion(
+								Math.max(hadSigning ?? 0, attached.signingVersion ?? 0, current.signingFloor ?? 0),
+								now(),
+							),
+						}
+					: {}),
+				egressRevision: later(current.egressRevision),
+			}));
+			if (changed === undefined) throw notFound("sandbox");
+		}
+		const done = changed;
+		await emit("sandbox.environments_changed", done.accountId, {
+			sandbox: done,
+			data: {
+				...("attached" in how ? { attached: how.attached.id } : { detached: how.detached }),
+				environmentIds: [...environmentIdsOf(done)],
+			},
+		}).catch(() => undefined);
+		if (done.state === "running") {
+			pushEgress([done]);
+			const updateSecrets = backend.updateSecrets?.bind(backend);
+			if (updateSecrets !== undefined && done.secretsFloor !== undefined) {
+				keepGoing(updateSecrets(done.id, done.secretsFloor), "secrets-delivery");
+			}
+			if (signingTouched) pushSigning([done]);
+			keepGoing(deliverEnv(done), "env-delivery");
+			if (!gone && work.length > 0) {
+				// Its repositories as this call read them, which the caller (who may run commands) authorised.
+				keepGoing(
+					track([done.id], () => provision(done.id, attached === undefined ? [] : [attached])),
+					"provision",
+				);
+			}
+		} else if (signingTouched && SIGNING_LIVE_STATES.has(done.state)) {
+			pushSigning([done]);
+		}
+		return sandboxEnvironmentsView(done);
+	}
+
+	/**
+	 * Tells a running sandbox's host its env changed (`updateEnv`). The host applies the env Kantel has when it takes
+	 * the notification (`sandboxEnv`, over its link), not the one sent, so however late one lands it never puts an older
+	 * env back. A failure is an event; its next boot has the env anyway.
+	 */
+	async function deliverEnv(sandbox: StoredSandbox): Promise<void> {
+		const updateEnv = backend.updateEnv?.bind(backend);
+		if (updateEnv === undefined) return;
+		try {
+			await updateEnv(sandbox.id, sandbox.env);
+		} catch (error) {
+			await emit("sandbox.degraded", sandbox.accountId, {
+				sandbox,
+				data: {
+					reason: `New commands have its environments' variables, but its env file (/etc/kantel/env) won't until it restarts: ${messageOf(error)}`,
+				},
+			}).catch(() => undefined);
+		}
+	}
+
+	const handlers: SandboxEnvironments["handlers"] = {
+		listSandboxEnvironments: async (principal, { params }) => {
+			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read");
+			return sandboxEnvironmentsView(sandbox);
+		},
+
+		attachSandboxEnvironment: async (principal, { params, body }) => {
+			// An environment's variables reach every command it runs, and its repositories are cloned with its env: as a
+			// command it runs, so only for a caller that may run commands.
+			const { sandbox } = await sandboxFor(principal, params.sandboxId, "exec");
+			const environment = await environmentIn(sandbox.accountId, body.environment);
+			return changeSandboxEnvironments(
+				sandbox,
+				(ids) => {
+					const others = ids.filter((id) => id !== environment.id);
+					others.splice(Math.min(body.position ?? others.length, others.length), 0, environment.id);
+					return others;
+				},
+				{ attached: environment },
+			);
+		},
+
+		detachSandboxEnvironment: async (principal, { params }) => {
+			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
+			if (!environmentIdsOf(sandbox).includes(params.environmentId)) throw notFound("environment on the sandbox");
+			// Its deny grants are egress rules only an admin may change (as its grants and the sandbox's own are): taking
+			// them off the sandbox needs that too.
+			const environment = await store.environments.get(params.environmentId);
+			if (environment?.grants.some((grant) => grant.action === "deny")) requireScope(principal, "account:admin", role);
+			return changeSandboxEnvironments(sandbox, (ids) => ids.filter((id) => id !== params.environmentId), {
+				detached: params.environmentId,
+			});
+		},
+	};
+
+	return {
+		handlers,
+		environmentsNamed,
+		refuseProtectedClashes,
+
+		async sandboxEnv(hostId, sandboxId) {
+			const sandbox = await store.sandboxes.get(sandboxId);
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
+			return { env: { ...sandbox.env } };
+		},
+	};
+}

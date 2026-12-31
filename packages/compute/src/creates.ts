@@ -20,8 +20,7 @@ import {
 import type { Egress } from "./egress.ts";
 import { copyGrant, newPlaceholder } from "./environment-forms.ts";
 import { environmentFields, environmentIdsOf } from "./environment-resolution.ts";
-import type { EnvironmentSetup } from "./environment-setup.ts";
-import { pendingWithout, workFor } from "./environments.ts";
+import { type EnvironmentSetup, pendingWithout, workFor } from "./environment-setup.ts";
 import type { Events } from "./events.ts";
 import type { GuestCalls } from "./guest-calls.ts";
 import type { Idempotency } from "./idempotency.ts";
