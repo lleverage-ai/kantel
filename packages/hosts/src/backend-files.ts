@@ -11,6 +11,7 @@ import {
 	FILE_PART_CALL_MAX_BYTES,
 	FILE_STREAM_ACK_BYTES,
 	FILE_STREAM_FRAME_MAX_BYTES,
+	FILE_STREAM_FRAMES_MAX,
 	FILE_STREAM_WINDOW_BYTES,
 	HOST_FEATURES,
 	HOST_WRITE_FILE_MAX_BYTES,
@@ -194,8 +195,8 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			// resolves. What arrives waits here until the reader takes it, and the reader's takings go back to the host
 			// (`stream.ack`), which sends no more than FILE_STREAM_WINDOW_BYTES past them: a slow client holds the host
 			// back, not the gateway's memory. That isn't left to the host, an account's own machine: a frame it sends once
-			// the window is full, or one larger than FILE_STREAM_FRAME_MAX_BYTES, ends the read and frees what it holds, so
-			// at most the window and one frame are ever kept.
+			// the window is full, one larger than FILE_STREAM_FRAME_MAX_BYTES, or one more than FILE_STREAM_FRAMES_MAX waiting
+			// ends the read and frees what it holds, so at most the window and one frame are ever kept.
 			const queue: ReadQueue = { chunks: [] };
 			let handle: FileStreamHandle | undefined;
 			let cancelled = false;
@@ -274,7 +275,11 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				data(bytes) {
 					if (cancelled || queue.end !== undefined) return;
 					// The host sends a frame only while less than its window is unacked: `acked` is the most it can know of.
-					if (received - acked >= FILE_STREAM_WINDOW_BYTES || bytes.byteLength > FILE_STREAM_FRAME_MAX_BYTES) {
+					if (
+						received - acked >= FILE_STREAM_WINDOW_BYTES ||
+						bytes.byteLength > FILE_STREAM_FRAME_MAX_BYTES ||
+						queue.chunks.length >= FILE_STREAM_FRAMES_MAX
+					) {
 						overran = true;
 						queue.chunks.length = 0;
 						queue.end = {

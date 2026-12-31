@@ -874,6 +874,11 @@ export const FILE_STREAM_ACK_BYTES = 1024 * 1024;
  * frame past this, or one sent once `FILE_STREAM_WINDOW_BYTES` are unacked, ends the read rather than being kept.
  */
 export const FILE_STREAM_FRAME_MAX_BYTES = 1024 * 1024;
+/**
+ * The most frames of a read kept for its reader. Each costs memory of its own however few bytes it carries, so a window
+ * of tiny ones would hold many times its size; a host's window is 128 frames.
+ */
+export const FILE_STREAM_FRAMES_MAX = 16 * 1024;
 
 /** A file part call's (`sandbox.files.part`) most bytes, decoded: well inside a replica's relayed call (4 MiB). */
 export const FILE_PART_CALL_MAX_BYTES = 2 * 1024 * 1024;

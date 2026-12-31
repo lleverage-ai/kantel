@@ -17,6 +17,7 @@ import {
 	FILE_PART_CALL_MAX_BYTES,
 	FILE_STREAM_ACK_BYTES,
 	FILE_STREAM_FRAME_MAX_BYTES,
+	FILE_STREAM_FRAMES_MAX,
 	FILE_STREAM_WINDOW_BYTES,
 	HOST_FEATURES,
 	HOST_MESSAGE_LIMIT_BYTES,
@@ -838,6 +839,38 @@ describe("the backend's file streams", () => {
 		host.chunkBytes = FILE_STREAM_FRAME_MAX_BYTES;
 		const third = await read(backend, "sbx_one", "/home/user/big");
 		expect((await new Response(third.body).arrayBuffer()).byteLength).toBe(FILE_STREAM_WINDOW_BYTES * 4);
+	});
+
+	it("end a read whose host turns to tiny frames once it is open, keeping no more than so many", async () => {
+		const { host, hostId, backend, connect } = await setup([HOST_FEATURES.fileStreams]);
+		await connect();
+		await backend.create(spec("sbx_one", hostId));
+		const size = FILE_STREAM_WINDOW_BYTES + FILE_STREAM_ACK_BYTES;
+		host.files.set("/home/user/big", new Uint8Array(size));
+		// Opened on a full window, unread; the room the reader's first part makes is filled in frames this small.
+		const readOn = async (frameBytes: number) => {
+			host.chunkBytes = FILE_STREAM_ACK_BYTES;
+			const { body } = await read(backend, "sbx_one", "/home/user/big");
+			const [stream = 0] = [...host.reads.keys()];
+			const sent = () => host.reads.get(stream)?.sent;
+			expect(sent()).toBe(FILE_STREAM_WINDOW_BYTES);
+			const reader = body.getReader();
+			host.chunkBytes = frameBytes;
+			await reader.read();
+			return { reader, stream };
+		};
+		const tiny = await readOn(1);
+		expect(host.aborted).toContain(tiny.stream);
+		const refused = await tiny.reader.read().catch((error: unknown) => error);
+		expect((refused as KantelError).code).toBe("unavailable");
+
+		// Small ones, but no more than are kept, with the three frames still waiting: whole.
+		const small = await readOn(FILE_STREAM_ACK_BYTES / (FILE_STREAM_FRAMES_MAX / 2));
+		let got = FILE_STREAM_ACK_BYTES;
+		for (let next = await small.reader.read(); !next.done; next = await small.reader.read()) {
+			got += next.value.byteLength;
+		}
+		expect(got).toBe(size);
 	});
 
 	it("cancel a read the reader drops, and pass on a host's error", async () => {
