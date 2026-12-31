@@ -182,7 +182,10 @@ export interface Boots {
 	 * it running; undefined where it isn't, whatever became of it.
 	 */
 	boot(began: StoredSandbox, run: () => Promise<Placement>, how: BootPublishing): Promise<StoredSandbox | undefined>;
-	/** `boot`, with the environments' set-up a start or recovery may do once it runs. */
+	/**
+	 * `boot`, with the environments' set-up a start or recovery may do once it runs. `began` is the record as this gateway
+	 * last wrote it.
+	 */
 	bootProvisioned(
 		began: StoredSandbox,
 		run: () => Promise<Placement>,
@@ -378,7 +381,7 @@ export function createBoots(options: BootsOptions): Boots {
 		provisioning: Provisioning | undefined,
 		sent: SentConfig,
 	): Promise<StoredSandbox | undefined> {
-		const booted = await boot(began, run, { sent });
+		const booted = await boot(began, run, { sent, written: began });
 		if (booted?.state === "running" && provisioning !== undefined)
 			await provision(booted.id, provisioning.environments).catch(() => undefined);
 		return booted;
