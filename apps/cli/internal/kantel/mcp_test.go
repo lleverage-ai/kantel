@@ -934,7 +934,7 @@ func TestMCPReadsACommandsOutputFromAnOffset(t *testing.T) {
 			// Cut inside é, which the next read has whole.
 			text, note := read(map[string]any{"offset": 2, "length": 9})
 			eq(t, "part", text, "23456789")
-			contains(t, "part note", note, "bytes 2 to 10 of the 12 of its stderr; there is more: call command_get again with offset 10")
+			contains(t, "part note", note, "bytes 2 to 10 of the 12 of its stderr; there is more: call command_get again with stream stderr and offset 10")
 			text, note = read(map[string]any{"offset": 10})
 			eq(t, "rest", text, "é")
 			contains(t, "rest note", note, "the end of it")
@@ -942,7 +942,7 @@ func TestMCPReadsACommandsOutputFromAnOffset(t *testing.T) {
 			eq(t, "past it", text, "")
 			ended = false
 			_, note = read(map[string]any{})
-			contains(t, "running", note, "it is still running: call command_get again with offset 12")
+			contains(t, "running", note, "it is still running: call command_get again with stream stderr and offset 12")
 		})
 	}
 	f := newMCPFixture(t, 5*time.Millisecond)

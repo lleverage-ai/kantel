@@ -548,9 +548,9 @@ func outputResult(part *api.CommandOutput, data []byte) toolResult {
 	note := ""
 	switch {
 	case next < part.Size:
-		note = fmt.Sprintf("[kantel: %s; there is more: call command_get again with offset %d]", which, next)
+		note = fmt.Sprintf("[kantel: %s; there is more: call command_get again with stream %s and offset %d]", which, part.Stream, next)
 	case !part.Ended:
-		note = fmt.Sprintf("[kantel: %s so far; it is still running: call command_get again with offset %d, and waitMs to wait for its end]", which, next)
+		note = fmt.Sprintf("[kantel: %s so far; it is still running: call command_get again with stream %s and offset %d, and waitMs to wait for its end]", which, part.Stream, next)
 	case part.Truncated:
 		note = fmt.Sprintf("[kantel: %s, all Kantel kept: it may have written more]", which)
 	default:
@@ -900,7 +900,7 @@ var mcpTools = []mcpTool{
 			sandboxIDProp,
 			boolean("recover", "Restart its machine, for one that is running or in error: its disk is kept and its programs end."),
 		}, "sandboxId"),
-		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
+		Annotations: toolAnnotations{Title: "Resume a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(false)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			id, err := a.text("sandboxId")
 			if err != nil {
