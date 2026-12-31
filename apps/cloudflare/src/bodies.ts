@@ -38,8 +38,8 @@ export async function withinLimit(request: Request, next: (request: Request) => 
 		return whole instanceof Response ? whole : next(whole);
 	}
 	const declared = request.headers.get("content-length");
-	if (declared !== null) {
-		// HTTP holds a body to the length it declares.
+	if (declared !== null && /^\d+$/.test(declared)) {
+		// HTTP holds a body to the length it declares; one that isn't a length declares none.
 		if (Number(declared) <= limit) return next(request);
 		await request.body?.cancel().catch(() => undefined);
 		return tooLarge(limit);
