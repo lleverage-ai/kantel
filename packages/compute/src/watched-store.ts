@@ -53,6 +53,16 @@ export function createWatchedStore(options: WatchedStoreOptions): WatchedStore {
 			const updated = await watched({ ...options.store.sandboxes, update }).update(sandboxId, change);
 			return full ? "full" : updated;
 		},
+		putSnapshotOf: (snapshot, change) =>
+			watched({
+				...options.store.sandboxes,
+				update: (_id, by) => options.store.putSnapshotOf(snapshot, by),
+			}).update(snapshot.sandboxId, change),
+		nameSnapshot: (sandboxId, snapshotId, change) =>
+			watched({
+				...options.store.sandboxes,
+				update: (id, by) => options.store.nameSnapshot(id, snapshotId, by),
+			}).update(sandboxId, change),
 		async insertSandboxesWithinLimit(records, accountId, limit) {
 			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit);
 			if (inserted) for (const record of records) notifySandboxInserted(record);

@@ -12,12 +12,15 @@ import {
 } from "./snapshots.ts";
 import {
 	fieldsObject,
+	nextSeq,
 	numberField,
 	parse,
+	SELECT_VERSIONED,
 	snapshotOf,
 	sqlCollection,
 	textField,
 	UPDATE_ATTEMPTS,
+	UPDATE_VERSIONED,
 	withoutNulls,
 } from "./sql.ts";
 
@@ -81,8 +84,82 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		: `WITH wanted(id) AS (SELECT value FROM json_each(?))
 			SELECT ${fieldsObject(false, SNAPSHOT_DEPENDENT_FIELDS)} AS data FROM compute_api_records
 			WHERE ${undeleted} AND (${named})`;
+	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
+	// `nameSnapshot` and `deleteUnnamed` each begin with this read, which on Postgres holds the snapshot's record, in
+	// whatever state it is: so they take turns, and what follows it finds what the other wrote. SQLite has one writer at a
+	// time.
+	const heldSql = `SELECT ${textField(postgres, "state")} AS state FROM compute_api_records
+		WHERE kind = 'snapshots' AND id = ?${postgres ? " FOR UPDATE" : ""}`;
 	return {
-		snapshots: sqlCollection(driver, "snapshots"),
+		snapshots,
+		async putSnapshotOf(snapshot, change) {
+			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
+			const { sandboxId } = snapshot;
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [row] = await driver.query(SELECT_VERSIONED, ["sandboxes", sandboxId]);
+				const next = row === undefined ? undefined : change(parse<StoredSandbox>(row));
+				if (row === undefined || next === undefined) {
+					await snapshots.put(snapshot);
+					return undefined;
+				}
+				const data = JSON.stringify(next);
+				const version = sqlNumber(row.version);
+				const [written] = await driver.batchQuery([
+					{ sql: UPDATE_VERSIONED, params: [data, "sandboxes", sandboxId, version, String(row.data)] },
+					// Only with that write, which this transaction then finds.
+					{
+						sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+							SELECT 'snapshots', CAST(? AS text), ${nextSeq(postgres, "snapshots")}, 1, CAST(? AS text)
+							WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ? AND version = ? AND data = ?)`,
+						params: [snapshot.id, JSON.stringify(snapshot), sandboxId, version + 1, data],
+					},
+				]);
+				if ((written?.length ?? 0) > 0) return JSON.parse(data) as StoredSandbox;
+			}
+			throw new Error(
+				`The sandbox ${sandboxId} kept changing as its snapshot was stored; gave up after ${UPDATE_ATTEMPTS} tries`,
+			);
+		},
+		async nameSnapshot(sandboxId, snapshotId, change) {
+			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [row] = await driver.query(SELECT_VERSIONED, ["sandboxes", sandboxId]);
+				const next = row === undefined ? undefined : change(parse<StoredSandbox>(row));
+				if (row === undefined || next === undefined) return undefined;
+				const data = JSON.stringify(next);
+				const [held, written] = await driver.batchQuery([
+					{ sql: heldSql, params: [snapshotId] },
+					{
+						sql: `UPDATE compute_api_records SET data = ?, version = version + 1
+							WHERE kind = 'sandboxes' AND id = ? AND version = ? AND data = ?
+								AND EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'snapshots' AND id = ? AND ${isReady})
+							RETURNING id`,
+						params: [data, sandboxId, sqlNumber(row.version), String(row.data), snapshotId],
+					},
+				]);
+				if ((written?.length ?? 0) > 0) return JSON.parse(data) as StoredSandbox;
+				if (held?.[0]?.state !== "ready") return undefined;
+			}
+			throw new Error(
+				`The sandbox ${sandboxId} kept changing as it was to name a snapshot; gave up after ${UPDATE_ATTEMPTS} tries`,
+			);
+		},
+		async deleteUnnamed({ id, sandboxId = "" }) {
+			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
+			const [there, deleted] = await driver.batchQuery([
+				{ sql: heldSql, params: [id] },
+				{
+					sql: `DELETE FROM compute_api_records WHERE kind = 'snapshots' AND id = ?
+						AND NOT EXISTS (
+							SELECT 1 FROM compute_api_records
+							WHERE kind = 'sandboxes' AND id = ? AND ${textField(postgres, "latestSnapshotId")} = ?
+						)
+						RETURNING id`,
+					params: [id, sandboxId, id],
+				},
+			]);
+			return (there?.length ?? 0) === 0 || (deleted?.length ?? 0) > 0;
+		},
 		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();
 			const wanted = new Set(snapshotIds);
