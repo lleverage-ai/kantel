@@ -10,7 +10,7 @@ import {
 } from "@kantel/ui";
 import { absolute, contentBytes, folderPages, refusedPath } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
-import { actorName, after, allPages, type Context, historyPage, isCode } from "./shared.ts";
+import { actorName, after, allPages, type Context, historyPage, isCode, LIST_PAGE } from "./shared.ts";
 
 type UiSandboxSnapshot = Awaited<ReturnType<SnapshotsSource["history"]>>["items"][number];
 type UiSnapshotReason = UiSandboxSnapshot["reason"];
@@ -69,7 +69,7 @@ function savedSnapshotOf(snapshot: Snapshot, sandboxName: string): UiSavedSnapsh
 	};
 }
 
-export function snapshotsSource({ api }: Context): SnapshotsSource {
+export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource {
 	return {
 		saved: async (accountId, show) => {
 			const names = new Map<string, string>();
@@ -77,7 +77,7 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 				savedSnapshotOf(snapshot, snapshot.sandboxName ?? names.get(snapshot.sandboxId ?? "") ?? "");
 			const read: Snapshot[] = [];
 			await allPages(
-				(cursor) => api.listSnapshots({ account: accountId, kind: "saved", ...after(cursor) }),
+				(cursor) => api.listSnapshots({ account: accountId, kind: "saved", limit: LIST_PAGE, ...after(cursor) }),
 				(page) => {
 					read.push(...page);
 					show?.(read.map(view));
@@ -122,17 +122,23 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 			// A list defaults to the person's own account, so it names the sandbox's.
 			const account = accountId ?? (await api.getSandbox(sandboxId)).accountId;
 			return historyPage(
-				(cursor) => api.listSnapshots({ account, sandboxId, kind: "automatic", ...after(cursor) }),
+				(cursor) => api.listSnapshots({ account, sandboxId, kind: "automatic", limit: LIST_PAGE, ...after(cursor) }),
 				(snapshot) => sandboxSnapshotOf(snapshot, sandboxId),
 			);
 		},
 		save: async (sandboxId, name, options) => {
-			const [snapshot, sandbox] = await Promise.all([
-				api.saveSnapshot({ name, sandboxId, ...(options?.memory === true ? { memory: true } : {}) }),
-				// Only for its name: it is saved without.
-				api.getSandbox(sandboxId).catch(() => undefined),
-			]);
-			return savedSnapshotOf(snapshot, sandbox?.name ?? "");
+			const snapshot = await api.saveSnapshot({
+				name,
+				sandboxId,
+				...(options?.memory === true ? { memory: true } : {}),
+			});
+			// Prefer what the gateway answered or what the console already read of the sandbox, falling back to a lookup.
+			const sandboxName =
+				snapshot.sandboxName ??
+				sandboxNames.get(sandboxId) ??
+				(await api.getSandbox(sandboxId).catch(() => undefined))?.name ??
+				"";
+			return savedSnapshotOf(snapshot, sandboxName);
 		},
 		removeSaved: (id) => api.deleteSnapshot(id),
 		removeSnapshot: (id) => api.deleteSnapshot(id),

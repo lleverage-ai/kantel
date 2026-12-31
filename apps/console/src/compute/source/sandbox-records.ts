@@ -238,6 +238,7 @@ function moveOf(sandbox: Sandbox, context: Context): { readonly move?: UiSandbox
 }
 
 export function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
+	context.sandboxNames.set(sandbox.id, sandbox.name);
 	return {
 		id: sandbox.id,
 		name: sandbox.name,
