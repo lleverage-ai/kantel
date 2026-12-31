@@ -176,8 +176,8 @@ export function memoryHosts(
 	accounts: MemoryTable<StoredAccount>,
 	members: MemoryTable<StoredMember>,
 	deletions: MemoryTable<StoredDeletion>,
+	joinTokens: MemoryTable<StoredJoinToken> = memoryTable<StoredJoinToken>(),
 ): HostsStore {
-	const joinTokens = memoryTable<StoredJoinToken>();
 	return {
 		hosts: memoryCollection(),
 		joinTokens: joinTokens.collection,

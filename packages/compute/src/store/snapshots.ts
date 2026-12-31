@@ -80,6 +80,11 @@ export interface SnapshotsStore {
 	 * or its `upgrading.snapshotId`. Only a `deleted` sandbox depends on nothing.
 	 */
 	snapshotDependents(snapshotIds: readonly string[]): Promise<Set<string>>;
+	/**
+	 * Counts how many snapshot records name each of `refs`, regardless of state or account, so expiry never deletes
+	 * bytes another record still references and never falls back to scanning every snapshot in the store.
+	 */
+	snapshotRefCounts(refs: readonly string[]): Promise<Map<string, number>>;
 }
 
 /** The fields of a sandbox that name snapshots it still depends on (`sandboxSnapshotDependencies`). */
@@ -189,6 +194,17 @@ export function memorySnapshots(
 				}
 			}
 			return needed;
+		},
+		async snapshotRefCounts(refs) {
+			const counts = new Map<string, number>();
+			const wanted = new Set(refs);
+			if (wanted.size === 0) return counts;
+			for (const snapshot of snapshots.records.values()) {
+				if (snapshot.ref !== undefined && wanted.has(snapshot.ref)) {
+					counts.set(snapshot.ref, (counts.get(snapshot.ref) ?? 0) + 1);
+				}
+			}
+			return counts;
 		},
 	};
 }
