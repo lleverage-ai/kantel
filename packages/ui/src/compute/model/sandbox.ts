@@ -290,12 +290,6 @@ export const SANDBOX_STATE_STATUS: Readonly<Record<SandboxState, Status>> = {
 	lost: "error",
 };
 
-/**
- * Every state but an error keeps its words quiet beside the coloured dot (a change under way has the dot's pulse), so
- * colour in words means one thing: something failed.
- */
-export const quietState = (state: SandboxState): boolean => state !== "error";
-
 export const SANDBOX_KIND_LABELS: Readonly<Record<SandboxKind, string>> = {
 	isolate: "Isolate",
 	microvm: "MicroVM",
@@ -373,12 +367,6 @@ export function stoppedByText(sandbox: Pick<Sandbox, "state" | "stopReason" | "i
 	return `${verb}: ${sandbox.stopReason}`;
 }
 
-/** A sandbox's id, shortened for a table: the prefix and its first characters. */
-export const shortId = (id: string): string => {
-	const at = id.indexOf("_");
-	return at === -1 ? id.slice(0, 10) : id.slice(0, at + 9);
-};
-
 /**
  * What a state lets a person do, in the order the actions menu lists them. A running sandbox whose guest agent doesn't
  * answer (`unresponsive`) can't be connected to or forked, only stopped or recovered. One whose host isn't connected
@@ -404,7 +392,7 @@ export function sandboxActions(
 		connect: answering,
 		stop,
 		pause: answering,
-		resume: state === "stopped" || state === "paused" || state === "error",
+		resume: state === "stopped" || state === "paused",
 		fork: answering || state === "stopped" || state === "paused",
 		recover: state === "error" || (state === "running" && unresponsive),
 	};
