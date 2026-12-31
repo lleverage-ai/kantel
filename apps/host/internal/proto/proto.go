@@ -1,5 +1,5 @@
 // Package proto is the protocol between kantel-host and Kantel's control plane. The TypeScript side is
-// packages/hosts/src/protocol.ts; keep the two in step.
+// packages/hosts/src/protocol.ts. Both are tested against testdata/samples.json: a change starts with its sample.
 //
 // A host registers once (POST /v1/hosts/register with a one-time registration token, kth_…) and gets a host
 // credential (khc_…), stored hashed by Kantel. It then keeps one WebSocket open to GET /v1/hosts/connect with

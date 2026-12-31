@@ -133,14 +133,14 @@ describe.each(POINTS)("a link that drops with a call %s", (point) => {
 	});
 
 	it.each([
-		["a write", HostMethods.fileWrite],
-		["a save", HostMethods.snapshotSave],
-	])("does %s once", async (_name, method) => {
+		["a write", HostMethods.fileWrite, { path: "/a", data: "" }, { ok: true }],
+		["a save", HostMethods.snapshotSave, { snapshotId: "snap_1" }, { id: "snap_1", sizeBytes: 1 }],
+	])("does %s once", async (_name, method, params, answer) => {
 		const { service, root, host } = await setup();
 		const { id } = await root.createSandbox({ type: "microvm", wait: true });
-		host.answer = (each) => (each === method ? { ok: true } : undefined);
+		host.answer = (each) => (each === method ? answer : undefined);
 		cutOnce(host, method, point);
-		await expect(service.sandboxes.call(id, method, { path: "/a", data: "" })).resolves.toEqual({ ok: true });
+		await expect(service.sandboxes.call(id, method, params)).resolves.toEqual(answer);
 		expect(doneOf(host, method)).toBe(1);
 	});
 
