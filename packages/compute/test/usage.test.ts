@@ -1498,6 +1498,39 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		return { store: () => createSqlComputeStore(driver), state };
 	}
 
+	it("gathered by an export the store then failed are all in the next, once", async () => {
+		let clock = T0;
+		const inner = createMemoryStore();
+		let down = false;
+		const store: ComputeStore = {
+			...inner,
+			sandboxes: {
+				...inner.sandboxes,
+				get: async (id) => {
+					if (down) throw new Error("store down");
+					return inner.sandboxes.get(id);
+				},
+			},
+		};
+		const { api, tom } = setup(hostless(() => clock).backend, () => clock, store);
+		const [first, stopped] = [await tom.createSandbox({ wait: true }), await tom.createSandbox({ wait: true })];
+		clock = T0 + USAGE_INTERVAL_MS;
+		await api.service.recordUsage(STUB_HOST_ID, {
+			...tick(clock, [reading(first.id, 0.1), reading(stopped.id, 0.2)]),
+			seq: 1,
+			run: RUN,
+		});
+		// One that stopped is looked up by itself, after the running one's readings were gathered.
+		await tom.stopSandbox(stopped.id, { wait: true });
+		down = true;
+		await expect(api.service.sampleUsage()).rejects.toThrow("store down");
+		down = false;
+		expect((await api.service.sampleUsage()).map((each) => each.sandboxId).sort()).toEqual(
+			[first.id, stopped.id].sort(),
+		);
+		expect(await api.service.sampleUsage()).toEqual([]);
+	});
+
 	it("whose claim was written but its answer lost are still exported once, by the replica that claimed them", {
 		...(pgliteDatabase.testTimeoutMs === undefined ? {} : { timeout: pgliteDatabase.testTimeoutMs }),
 	}, async () => {

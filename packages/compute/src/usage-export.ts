@@ -107,6 +107,9 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 				return [];
 			}
 			const samples: TelemetryUsageSample[] = [];
+			// How far this takes each, kept only once the samples are handed over: cut short by the store failing, the next
+			// export takes them all again, and the claims made to them are still this process's.
+			const until = new Map<string, number>();
 			const running =
 				accountIds === undefined
 					? await store.sandboxes.list({ state: "running" })
@@ -132,32 +135,32 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 				// each its own points to send, and a newer passed-on point doesn't skip an older one taken here.
 				const taken = points.filter((point) => point.shared !== true);
 				if (taken.length === 0) {
-					exportedUntil.set(id, last.at);
+					until.set(id, last.at);
 					continue;
 				}
 				const cachedAccount = byId.get(id)?.accountId ?? sandboxAccount.get(id);
 				if (accountIds !== undefined && cachedAccount !== undefined && !accountIds.has(cachedAccount)) {
-					exportedUntil.set(id, last.at);
+					until.set(id, last.at);
 					continue;
 				}
 				const sandbox = byId.get(id) ?? (await store.sandboxes.get(id));
 				if (sandbox === undefined) {
-					exportedUntil.set(id, last.at);
+					until.set(id, last.at);
 					continue;
 				}
 				sandboxAccount.set(id, sandbox.accountId);
 				if (accountIds !== undefined && !accountIds.has(sandbox.accountId)) {
-					exportedUntil.set(id, last.at);
+					until.set(id, last.at);
 					continue;
 				}
-				let until = last.at;
+				let upTo = last.at;
 				for (const point of taken) {
 					if (point.claim !== undefined) {
 						// Not known whose it is, as the store failed: it and what follows are left for the next export.
 						const mine =
 							claimedInPass.get(point.claim.id) ?? (await claimUsageTick(point.claim).catch(() => undefined));
 						if (mine === undefined) {
-							until = point.at - 1;
+							upTo = point.at - 1;
 							break;
 						}
 						claimedInPass.set(point.claim.id, mine);
@@ -174,10 +177,11 @@ export function createUsageExport(options: UsageExportOptions): UsageExport {
 						startedAt: sandbox.startedAt,
 					});
 				}
-				exportedUntil.set(id, until);
+				until.set(id, upTo);
 			}
 			await settleUsage();
 			if (claimedInPass.size > 0) sweepUsageClaims();
+			for (const [id, at] of until) exportedUntil.set(id, at);
 			// A cursor lasts as long as its series' points, so a sandbox resumed within the hour doesn't send them again.
 			const kept = new Set(sandboxSeries.keys());
 			for (const id of exportedUntil.keys()) if (!kept.has(id)) exportedUntil.delete(id);
