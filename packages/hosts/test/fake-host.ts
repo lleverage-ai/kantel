@@ -87,6 +87,8 @@ export class FakeHost {
 	buffered?: () => number;
 	/** For a test: a write's bytes aren't acked (`stream.ack`) as they arrive, as from a sandbox that takes none. */
 	holdAcks = false;
+	/** For a test: a write whose bytes have all arrived is never said to have ended. */
+	holdWriteEnds = false;
 	/** For a test: a read sends all of its file at once, past its window, as a host that ignores acks would. */
 	ignoreWindow = false;
 	/** Reads under way, by stream: what is still to send, and how much Kantel's reader has acked. */
@@ -245,6 +247,7 @@ export class FakeHost {
 				return;
 			}
 			// The empty frame: all of it has arrived.
+			if (this.holdWriteEnds) return;
 			this.writes.delete(frame.stream);
 			if (this.writeFailure !== undefined) {
 				this.send({ type: "stream.close", stream: frame.stream, reason: `error ${this.writeFailure}` });

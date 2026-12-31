@@ -6,7 +6,7 @@ import type { BackendFileEntry, BackendFileList, FileStream, SandboxBackend } fr
 import { type ErrorCode, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
-import type { FileStreamHandle, PortSink } from "./hub-streams.ts";
+import { CLOSED_BY_CLIENT, type FileStreamHandle, type PortSink } from "./hub-streams.ts";
 import {
 	FILE_PART_CALL_MAX_BYTES,
 	FILE_STREAM_ACK_BYTES,
@@ -324,7 +324,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			// As long as a large archive takes to write out.
 			await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, hostId });
 		},
-		async writeFileStream(sandboxId, path, body, mode) {
+		async writeFileStream(sandboxId, path, body, mode, signal) {
 			const hostId = await requireStreamingHost(sandboxId);
 			let settle: (reason: string) => void = () => undefined;
 			const ended = new Promise<string>((resolve) => {
@@ -349,34 +349,56 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 				},
 				hostId,
 			);
-			reader = body.getReader();
-			try {
-				for (;;) {
-					const next = hostEnded ? undefined : await reader.read();
-					// Ended by the host (its end cancelled the read): not the body's own end, so nothing is finished.
-					if (next === undefined || hostEnded) {
-						reader.cancel().catch(() => undefined);
-						break;
+			const source = body.getReader();
+			reader = source;
+			const send = async () => {
+				try {
+					for (;;) {
+						const next = hostEnded ? undefined : await source.read();
+						// Ended by the host (its end cancelled the read): not the body's own end, so nothing is finished.
+						if (next === undefined || hostEnded) {
+							source.cancel().catch(() => undefined);
+							break;
+						}
+						if (next.done) {
+							handle.finish();
+							finished = true;
+							break;
+						}
+						// Not more than the socket's buffer ahead of the host: a 500 MB body isn't held in memory.
+						await handle.drained();
+						handle.write(next.value);
 					}
-					if (next.done) {
-						handle.finish();
-						finished = true;
-						break;
-					}
-					// Not more than the socket's buffer ahead of the host: a 500 MB body isn't held in memory.
-					await handle.drained();
-					handle.write(next.value);
+				} catch (error) {
+					// The body failed (its client went away): nothing is moved into place.
+					handle.close();
+					throw error;
 				}
-			} catch (error) {
-				// The body failed (its client went away): nothing is moved into place.
-				handle.close();
-				throw error;
+				const end = fileStreamEnd(await ended);
+				if (end instanceof KantelError) throw end;
+				if (!finished)
+					throw new KantelError("unavailable", "The sandbox's host ended the write before all of it arrived");
+				return { size: end.size };
+			};
+			if (signal === undefined) return send();
+			// Given up on: the host is told, and `send`, waiting on the host's window or its last word, ends too.
+			let stop = (): void => undefined;
+			const stopped = new Promise<never>((_, reject) => {
+				stop = () => {
+					handle.close();
+					hostEnded = true;
+					settle(CLOSED_BY_CLIENT);
+					source.cancel(signal.reason).catch(() => undefined);
+					reject(signal.reason);
+				};
+			});
+			signal.addEventListener("abort", stop);
+			if (signal.aborted) stop();
+			try {
+				return await Promise.race([send(), stopped]);
+			} finally {
+				signal.removeEventListener("abort", stop);
 			}
-			const end = fileStreamEnd(await ended);
-			if (end instanceof KantelError) throw end;
-			if (!finished)
-				throw new KantelError("unavailable", "The sandbox's host ended the write before all of it arrived");
-			return { size: end.size };
 		},
 		async writeFilePart(sandboxId, path, upload, offset, body) {
 			const hostId = await partsHost(sandboxId);

@@ -384,12 +384,18 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		...(primary.writeFileStream === undefined && fallback.writeFileStream === undefined
 			? {}
 			: {
-					async writeFileStream(id: string, path: string, body: ReadableStream<Uint8Array>, mode?: number) {
+					async writeFileStream(
+						id: string,
+						path: string,
+						body: ReadableStream<Uint8Array>,
+						mode?: number,
+						signal?: AbortSignal,
+					) {
 						const backend = await on(id);
 						if (backend.writeFileStream === undefined) {
 							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
 						}
-						return backend.writeFileStream(id, path, body, mode);
+						return backend.writeFileStream(id, path, body, mode, signal);
 					},
 				}),
 		...(primary.extractArchive === undefined && fallback.extractArchive === undefined

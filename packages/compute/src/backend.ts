@@ -1372,13 +1372,15 @@ export interface SandboxBackend {
 	readFileStream?(sandboxId: string, path: string): Promise<FileStream>;
 	/**
 	 * Streams `body` into a file, making its directories, replacing what was there only once the whole body has arrived
-	 * (signed upload URLs, archives). `not_supported`, with none of `body` read, where the sandbox's host can't.
+	 * (signed upload URLs, archives). `not_supported`, with none of `body` read, where the sandbox's host can't. Once
+	 * `signal` aborts it rejects with the signal's reason, whatever it was waiting for, and what was there stays.
 	 */
 	writeFileStream?(
 		sandboxId: string,
 		path: string,
 		body: ReadableStream<Uint8Array>,
 		mode?: number,
+		signal?: AbortSignal,
 	): Promise<{ readonly size: number }>;
 	/**
 	 * Writes `body` at `offset` into the staged file of upload `upload` of `path` (a file written in parts), making its

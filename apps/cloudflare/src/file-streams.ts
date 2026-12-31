@@ -10,7 +10,7 @@ import { createFairBudget } from "@kantel/hosts/fair-budget";
 
 /** How many files are streamed at once: 24 MiB of windows, as exposed ports' answers may hold. */
 export const FILE_STREAMS = 6;
-/** How long a stream may go with nothing taken from it. */
+/** How long a stream may go with nothing taken from it, and a write with no word of its end once all of it is sent. */
 const FILE_STREAM_IDLE_MS = 60_000;
 
 /** `backend`, its file streams within `FILE_STREAMS`. `accountOf` says whose part a sandbox's count in. */
@@ -39,7 +39,12 @@ export function boundedFileStreams(
 			const leave = await place(sandboxId);
 			try {
 				const file = await readFileStream(sandboxId, path);
-				return { ...file, body: moving(file.body, idleMs, leave) };
+				const watch = watched(idleMs);
+				const over = () => {
+					watch.stop();
+					leave();
+				};
+				return { ...file, body: moving(file.body, watch, over) };
 			} catch (error) {
 				leave();
 				throw error;
@@ -47,41 +52,67 @@ export function boundedFileStreams(
 		},
 		async writeFileStream(sandboxId, path, body, mode) {
 			const leave = await place(sandboxId);
+			// Until the host has said how it ended: it may stop taking the file, or never say it has all of it.
+			const watch = watched(idleMs);
 			try {
-				return await writeFileStream(sandboxId, path, moving(body, idleMs), mode);
+				return await writeFileStream(sandboxId, path, moving(body, watch), mode, watch.signal);
 			} finally {
+				watch.stop();
 				leave();
 			}
 		},
 	};
 }
 
-/** `source`, failed once nothing has been taken from it for `idleMs`. `over` is told when it ends, however it does. */
-function moving(source: ReadableStream<Uint8Array>, idleMs: number, over?: () => void): ReadableStream<Uint8Array> {
+/** Aborts its signal once `moved` hasn't been called for `idleMs`, until it is stopped. */
+function watched(idleMs: number) {
+	const stalled = new AbortController();
+	const stall = () => stalled.abort(new KantelError("unavailable", "The file stopped moving"));
+	let idle: ReturnType<typeof setTimeout> | undefined = setTimeout(stall, idleMs);
+	return {
+		signal: stalled.signal,
+		moved() {
+			if (idle === undefined) return;
+			clearTimeout(idle);
+			idle = setTimeout(stall, idleMs);
+		},
+		stop() {
+			clearTimeout(idle);
+			idle = undefined;
+		},
+	};
+}
+
+/** `source`, telling `watch` as it is taken and failed once that aborts. `over` is told when it ends, however it does. */
+function moving(
+	source: ReadableStream<Uint8Array>,
+	watch: ReturnType<typeof watched>,
+	over?: () => void,
+): ReadableStream<Uint8Array> {
 	const reader = source.getReader();
-	let idle: ReturnType<typeof setTimeout> | undefined;
 	let ended = false;
 	const end = () => {
 		ended = true;
-		if (idle !== undefined) clearTimeout(idle);
 		over?.();
 	};
 	return new ReadableStream<Uint8Array>(
 		{
 			start(controller) {
-				idle = setTimeout(stalled, idleMs, controller);
+				watch.signal.addEventListener("abort", () => {
+					if (ended) return;
+					end();
+					controller.error(watch.signal.reason);
+					reader.cancel(watch.signal.reason).catch(() => undefined);
+				});
 			},
 			async pull(controller) {
 				try {
 					const { done, value } = await reader.read();
 					if (ended) return;
-					if (done) {
-						end();
-						return controller.close();
-					}
-					if (idle !== undefined) clearTimeout(idle);
-					idle = setTimeout(stalled, idleMs, controller);
-					controller.enqueue(value);
+					watch.moved();
+					if (!done) return controller.enqueue(value);
+					end();
+					controller.close();
 				} catch (error) {
 					if (ended) return;
 					end();
@@ -96,11 +127,4 @@ function moving(source: ReadableStream<Uint8Array>, idleMs: number, over?: () =>
 		// Nothing taken ahead of the reader.
 		{ highWaterMark: 0 },
 	);
-
-	function stalled(controller: ReadableStreamDefaultController<Uint8Array>) {
-		const error = new KantelError("unavailable", "The file stopped moving");
-		end();
-		controller.error(error);
-		reader.cancel(error).catch(() => undefined);
-	}
 }
