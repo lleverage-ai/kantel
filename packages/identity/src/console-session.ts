@@ -104,6 +104,23 @@ const cookieNameOf = (cookie: string): string => `${SESSION_COOKIE}_${cookie.sli
 export const setSessionCookie = (cookie: string, options: { secure: boolean; maxAgeSeconds: number }): string =>
 	setConsoleCookie(cookieNameOf(cookie), cookie, { ...options, sameSite: "Strict" });
 
+/**
+ * `token`'s key, and its cookie half as a `Set-Cookie`, for the page `request` is from. Undefined when no page asked, or
+ * for a token that can't be split.
+ */
+export async function sessionForPage(
+	request: Request,
+	token: string,
+	secondsLeft: number,
+): Promise<{ readonly key: string; readonly setCookie: string } | undefined> {
+	const origin = request.headers.get("origin");
+	const halves = origin === null ? undefined : await splitSession(token);
+	if (origin === null || halves === undefined) return undefined;
+	// The page's own scheme, whatever proxies are between: a browser keeps no `Secure` cookie over plain http.
+	const secure = origin.startsWith("https:");
+	return { key: halves.key, setCookie: setSessionCookie(halves.cookie, { secure, maxAgeSeconds: secondsLeft }) };
+}
+
 /** `Set-Cookie` values that remove the cookie half of `token`'s session, over https and plain http, and no other's. */
 export async function clearSessionCookies(token: string): Promise<string[]> {
 	const halves = await splitSession(token);

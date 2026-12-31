@@ -1,6 +1,6 @@
 // First: settings this browser stored under harbour.* keys before the rename move to kantel.*.
 import "./legacy-storage.ts";
-import { OAUTH_DONE_PARAM, OAUTH_ERROR_PARAM, type ThemePreference } from "@kantel/contracts";
+import { OAUTH_ERROR_PARAM, type ThemePreference } from "@kantel/contracts";
 import {
 	Button,
 	type ComputeSource,
@@ -129,9 +129,9 @@ if (joinLink.take(location.hash)) history.replaceState(null, "", `${location.pat
 preloadComputePath(location.pathname, COMPUTE_BASE);
 
 const params = new URLSearchParams(location.search);
-// Check OAuth landing params before `createConsoleIdentity` strips them: a provider callback must exchange its
-// short-lived cookie before `/v1/whoami` can run.
-const hasOAuthLanding = params.has(OAUTH_DONE_PARAM) || params.has(OAUTH_ERROR_PARAM);
+// Read before `createConsoleIdentity` strips it: back from a provider that signed nobody in, there's only the sign-in
+// screen to show.
+const providerFailed = params.has(OAUTH_ERROR_PARAM);
 const asked = params.get("source");
 if (asked === "api" || asked === "recorded") sessionStorage.setItem(SOURCE_KEY, asked);
 const source =
@@ -171,11 +171,14 @@ function startSpeculativeApi(headers: () => Record<string, string>, hosting: Hos
 	const controller = new AbortController();
 	let onUnauthenticated: (() => void) | undefined;
 	let sawUnauthenticated = false;
-	// Fire `/v1/whoami` right away so it travels in the same round trip as `/v1/me` while `api-source.js` downloads.
-	const whoamiResponse = fetch("/v1/whoami", {
-		headers: { accept: "application/json", ...headers() },
-		signal: controller.signal,
-	});
+	// Fire `/v1/whoami` right away, or once a provider's sign-in is picked up, so it travels in the same round trip as
+	// `/v1/me` while `api-source.js` downloads.
+	const whoamiResponse = identity.landed().then(() =>
+		fetch("/v1/whoami", {
+			headers: { accept: "application/json", ...headers() },
+			signal: controller.signal,
+		}),
+	);
 	// Prevent unhandled rejections if `/v1/me` decides to show sign-in or organisation choice and aborts this call.
 	whoamiResponse.catch(() => {});
 
@@ -244,9 +247,9 @@ function startBoot(allowSpeculative: boolean): BootRun {
 
 // Started here, not in render: a component that suspends before it mounts loses its state, so a promise made in
 // render would be made again on every retry.
-const firstBoot: BootRun | undefined = source === "recorded" ? undefined : startBoot(!hasOAuthLanding);
+const firstBoot: BootRun | undefined = source === "recorded" ? undefined : startBoot(!providerFailed);
 
-/** The app's ground while the console settles a sign-out or OAuth callback: no spinner on a reload. */
+/** The app's ground while the console settles a sign-out or a sign-in that failed: no spinner on a reload. */
 const Ground = () => <div className="kt-app h-dvh" aria-busy="true" />;
 
 const Stopped = () => (

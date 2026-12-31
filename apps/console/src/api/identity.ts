@@ -6,8 +6,9 @@
 //   A 401 means that cookie has lapsed; reloading the page goes back through Access.
 // - `email_otp` (self-hosted): the console signs in with `POST /auth/otp/start` and `/auth/otp/verify` and gets a
 //   session token back. The next boot trades it (`POST /auth/session/cookie`) for an HttpOnly cookie, which no script
-//   can read, and a key that is worth nothing without it. The key is kept in localStorage and sent on every call, so a
-//   reload or another tab stays signed in, until the session expires (12 hours) or the person signs out.
+//   can read, and a key that is worth nothing without it; a newer gateway answers with both as it signs them in, which
+//   saves the trade. The key is kept in localStorage and sent on every call, so a reload or another tab stays signed in,
+//   until the session expires (12 hours) or the person signs out.
 //   The token stays the credential, a bearer kept in localStorage, wherever the trade can't be made or doesn't work: a
 //   gateway from before it, a browser that keeps no cookies, a proxy that hides the console's own address. A token an
 //   older console kept is traded the same way.
@@ -22,7 +23,13 @@
 // (`GET /v1/organisations`), keeps the one they choose in localStorage beside the session, and sends it as
 // `Kantel-Organisation` on every call. Signing out forgets it.
 
-import type { MeResponse, SignInMethod, UserPreferences, UserPreferencesChange } from "@kantel/contracts";
+import type {
+	MeResponse,
+	OtpVerifyResponse,
+	SignInMethod,
+	UserPreferences,
+	UserPreferencesChange,
+} from "@kantel/contracts";
 import {
 	authenticationFailureOf,
 	isOAuthProvider,
@@ -259,6 +266,8 @@ export interface ConsoleIdentity {
 	readonly client: IdentityClient;
 	/** The current session and chosen-organisation headers, for parallel calls made alongside `boot()`. */
 	readonly headers: () => Record<string, string>;
+	/** Resolves once a sign-in with GitHub or Google the page came back from is picked up, for a call alongside `boot()`. */
+	landed(): Promise<void>;
 	/** Asks `/v1/me`, and what to show for the answer. Rejects only when Kantel can't be reached or fails. */
 	boot(signal?: AbortSignal): Promise<ConsoleBoot>;
 	/**
@@ -317,9 +326,14 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 			return change();
 		}
 	}
+	/** The session someone has just signed in with here. With a `key`, its cookie came too: it is traded already. */
+	let fresh: Pick<OtpVerifyResponse, "token" | "expiresAt" | "key"> | undefined;
 	/** Keeps the session someone has just signed in with. */
-	const keep = (session: { readonly token: string; readonly expiresAt: number }) =>
-		inTurn(async () => tokens.set(session.token, session.expiresAt));
+	const keep = (session: OtpVerifyResponse) =>
+		inTurn(async () => {
+			tokens.set(session.token, session.expiresAt);
+			fresh = session;
+		});
 
 	/**
 	 * Trades the token for the cookie and its key, and forgets it once the key has signed a call in. Answers as that call
@@ -330,6 +344,8 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 		return tokens.get() === undefined ? undefined : inTurn(() => trade(signal));
 	}
 	async function trade(signal?: AbortSignal): Promise<MeResponse | undefined> {
+		const given = fresh;
+		fresh = undefined;
 		// Another tab may have traded it meanwhile, or signed out, or someone else in.
 		const token = tokens.get();
 		if (token === undefined) return undefined;
@@ -337,7 +353,10 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 		keys.clear();
 		if (cookieRefused) return undefined;
 		try {
-			const { key, expiresAt } = await clientWith(() => ({ authorization: `Bearer ${token}` })).tradeSession(signal);
+			const { key, expiresAt } =
+				given?.key !== undefined && given.token === token
+					? { key: given.key, expiresAt: given.expiresAt }
+					: await clientWith(() => ({ authorization: `Bearer ${token}` })).tradeSession(signal);
 			const me = clientWith(() => inChosen({ [SESSION_KEY_HEADER]: key })).me(signal);
 			await me.catch((error: unknown) => {
 				// Signed in, with an organisation still to choose.
@@ -379,8 +398,10 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 	// The sign-in the last boot found. Signing out, forgetting the session or booting again ends it.
 	let current: { ended: boolean; readonly signed: Record<string, string> } | undefined;
 
-	// What the page came back from a provider with: read once, on the first boot.
-	let landing = options.landing === undefined ? undefined : takeProviderLanding(options.landing);
+	// What the page came back from a provider with.
+	const landing = options.landing === undefined ? undefined : takeProviderLanding(options.landing);
+	/** What there was to pick up, once asked for, and the problem to show instead: the first boot's alone. */
+	let landed: Promise<ProviderSignInProblem | undefined> | undefined;
 	const providerLinks = (methods: readonly SignInMethod[]): SignInProviderLink[] =>
 		OAUTH_PROVIDERS.filter((provider) => methods.includes(provider)).map((provider) => ({
 			provider,
@@ -406,19 +427,23 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 		current = undefined;
 	};
 
+	const land = (signal?: AbortSignal) => {
+		landed ??=
+			landing?.kind === "signed-in"
+				? pickUp(landing.provider, signal)
+				: Promise.resolve(landing?.kind === "failed" ? landing.problem : undefined);
+		return landed;
+	};
+
 	const identity: ConsoleIdentity = {
 		client,
 		headers,
+		landed: async () => void (await land()),
 		async boot(signal) {
 			end();
-			const landed = landing;
-			landing = undefined;
-			const providerProblem =
-				landed?.kind === "signed-in"
-					? await pickUp(landed.provider, signal)
-					: landed?.kind === "failed"
-						? landed.problem
-						: undefined;
+			const providerProblem = await land(signal).finally(() => {
+				landed = Promise.resolve(undefined);
+			});
 			let me: MeResponse;
 			let asked = credential();
 			try {

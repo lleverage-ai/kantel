@@ -251,7 +251,8 @@ describe("the console's session, out of reach of scripts", () => {
 			browser.cookie = "kantel_session_another-port=its-own";
 			if (learnt === "from another call") page.forget();
 			await signInOn(page);
-			await vi.waitFor(() => expect(browser.cookie, learnt).toBe("kantel_session_another-port=its-own"));
+			await vi.waitFor(() => expect(browser.cookie, learnt).not.toContain(ended));
+			expect(browser.cookie, learnt).toContain("kantel_session_another-port=its-own");
 			expectKind(await page.boot(), "signed-in");
 		}
 	});
@@ -279,7 +280,7 @@ describe("the console's session, out of reach of scripts", () => {
 		expectKind(await openPage().boot(), "sign-in");
 	});
 
-	it("asks who is signed in once as it trades the token, in the organisation they chose", async () => {
+	it("asks only who is signed in after a sign-in that came with its cookie, in the organisation they chose", async () => {
 		const { signInOn, openPage, requests, fetch, tokens, keys } = await world();
 		await signInOn(openPage());
 		const choice = memoryChoice();
@@ -290,8 +291,27 @@ describe("the console's session, out of reach of scripts", () => {
 		choice.set(organisationId);
 		requests.length = 0;
 		expect(expectKind(await page.boot(), "signed-in").me.organisationId).toBe(organisationId);
+		expect(requests.map((request) => new URL(request.url).pathname)).toEqual(["/v1/me"]);
+		expect(requests[0]?.headers.get("kantel-organisation")).toBe(organisationId);
+		expect(requests[0]?.headers.has("authorization")).toBe(false);
+		expect(tokens.get()).toBeUndefined();
+	});
+
+	it("trades the session of a gateway that signs in without a key", async () => {
+		const { signInOn, openPage, requests, fetch, tokens, keys } = await world();
+		const keyless = async (input: RequestInfo | URL, init?: RequestInit) => {
+			const answer = await fetch(input, init);
+			if (!String(input).endsWith("/auth/otp/verify")) return answer;
+			const { key: _key, ...body } = (await answer.json()) as Record<string, unknown>;
+			return Response.json(body);
+		};
+		const page = createConsoleIdentity({ baseUrl: ORIGIN, fetch: keyless, tokens, keys });
+		await signInOn(page);
+		requests.length = 0;
+		expectKind(await page.boot(), "signed-in");
 		expect(requests.map((request) => new URL(request.url).pathname)).toEqual([SESSION_COOKIE_PATH, "/v1/me"]);
-		expect(requests[1]?.headers.get("kantel-organisation")).toBe(organisationId);
+		expect(tokens.get()).toBeUndefined();
+		expectKind(await openPage().boot(), "signed-in");
 	});
 
 	it("never falls back to the last person's session once another's token is refused", async () => {
@@ -368,6 +388,7 @@ describe("two tabs changing the session at once", () => {
 		const locks = locksOf();
 		const { api } = expectKind(await openPage(locks).boot(), "sign-in");
 		await signInOn(openPage(locks));
+		// Another page than the one signed in on, so it has the token alone, and trades it.
 		const older = hold(SESSION_COOKIE_PATH);
 		const trading = openPage(locks).boot();
 		await older.sent();
@@ -688,6 +709,9 @@ describe("the console's sign-in with GitHub and Google", () => {
 		});
 		// The browser: its cookies go with each request to the origin, and what the gateway sets is kept.
 		const jar = new MockCookieJar();
+		/** Whether the gateway gives a page its session's key as it signs it in, and takes it. */
+		const keyed = { on: true };
+		const paths: string[] = [];
 		const gateway = async (request: Request) => {
 			const path = new URL(request.url).pathname;
 			if (providers.handles(path)) return providers.fetch(request);
@@ -696,13 +720,18 @@ describe("the console's sign-in with GitHub and Google", () => {
 		};
 		const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 			const request = new Request(input, init);
+			paths.push(new URL(request.url).pathname);
+			const headers = new Headers(request.headers);
 			const cookie = jar.header();
-			if (cookie !== undefined) request.headers.set("cookie", cookie);
-			const response = await gateway(request);
+			if (cookie !== undefined) headers.set("cookie", cookie);
+			if (keyed.on && request.method !== "GET") headers.set("origin", ORIGIN);
+			const sent = new Request(request, { headers });
+			const admitted = keyed.on ? admitConsole(sent) : sent;
+			const response = admitted instanceof Response ? admitted : await gateway(admitted);
 			jar.take(response);
 			return response;
 		};
-		return { oauth, jar, gateway, fetch };
+		return { oauth, jar, gateway, fetch, keyed, paths };
 	}
 
 	it("offers each provider the 401 names, as a link to its start", async () => {
@@ -732,8 +761,12 @@ describe("the console's sign-in with GitHub and Google", () => {
 		expect(signIn.providers.map((link) => link.provider)).toEqual(["github"]);
 	});
 
-	it("picks up the session the provider's sign-in left, once, and takes the parameters off the address", async () => {
-		const { oauth, jar, gateway, fetch } = await providerWorld();
+	it.each([
+		["with its cookie", true],
+		["as a bearer from an older gateway", false],
+	])("picks up the session the provider's sign-in left, once, %s", async (_, withKey) => {
+		const { oauth, jar, gateway, fetch, keyed, paths } = await providerWorld();
+		keyed.on = withKey;
 		const { landing } = await mockOAuthSignIn(gateway, {
 			origin: ORIGIN,
 			provider: "github",
@@ -742,21 +775,25 @@ describe("the console's sign-in with GitHub and Google", () => {
 			jar,
 		});
 		const page = landingAt(`${landing.search}&tab=keys`);
-		const tokens = memoryTokens();
-		const consoleIdentity = createConsoleIdentity({
-			baseUrl: ORIGIN,
-			fetch,
-			tokens,
-			keys: memoryTokens(),
-			landing: page,
-		});
+		const [tokens, keys] = [memoryTokens(), memoryTokens()];
+		const consoleIdentity = createConsoleIdentity({ baseUrl: ORIGIN, fetch, tokens, keys, landing: page });
 		expect(page.current()).toBe("?tab=keys");
+		// What goes beside the boot has the session to go with.
+		const beside = consoleIdentity.landed().then(consoleIdentity.headers);
 		const booted = expectKind(await consoleIdentity.boot(), "signed-in");
 		expect(booted.actor).toMatchObject({ name: "Ada Lovelace", email: ADA });
-		expect(tokens.get()).toMatch(/^kts_/);
-		expect(jar.header()).toBeUndefined();
+		expect((await beside).authorization).toMatch(/^Bearer kts_/);
+		if (withKey) {
+			expect(paths).toEqual(["/auth/oauth/session", "/v1/me"]);
+			expect(tokens.get()).toBeUndefined();
+			expect(booted.headers()).toEqual({ [SESSION_KEY_HEADER]: keys.get() });
+		} else {
+			expect(tokens.get()).toMatch(/^kts_/);
+			expect(jar.header()).toBeUndefined();
+		}
 		// A reload doesn't ask again.
 		expect(expectKind(await consoleIdentity.boot(), "signed-in").actor.email).toBe(ADA);
+		expect(paths.filter((path) => path === "/auth/oauth/session")).toHaveLength(1);
 	});
 
 	it("says the sign-in lapsed when there is no session to pick up", async () => {
