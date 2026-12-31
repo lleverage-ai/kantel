@@ -163,13 +163,13 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	}
 
 	/**
-	 * Records a command and checks it may still run: `runs`, with the memory it runs in on its record, or not, as it was
-	 * killed meanwhile. Throws, its record forgotten, where its account or sandbox no longer takes it.
+	 * Records a command and checks it may still run: `runs`, with the memory it runs in on its record and the run that
+	 * memory is of (`machineAt`), or not, as it was killed meanwhile. Throws, its record forgotten, where its account or sandbox no longer takes it.
 	 */
 	async function admit(
 		principal: Principal,
 		command: StoredCommand,
-	): Promise<{ readonly runs: boolean; readonly command: StoredCommand }> {
+	): Promise<{ readonly runs: boolean; readonly command: StoredCommand; readonly machineAt?: number }> {
 		await store.commands.put(command);
 		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
 		// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
@@ -205,7 +205,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		const latest = written ?? (await store.commands.get(command.id));
 		// Its record went with its sandbox's since: it isn't run, as nothing would record its end.
 		if (latest === undefined) throw notFound("sandbox");
-		return { runs: latest.state === "running", command: latest };
+		return { runs: latest.state === "running", command: latest, machineAt: running.machineAt };
 	}
 
 	/**
@@ -360,6 +360,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 				commandId: command.id,
 				...(detached ? { detached: true } : {}),
 				...(how.asRoot === true ? { asRoot: true } : {}),
+				...(admitted.machineAt === undefined ? {} : { machineAt: admitted.machineAt }),
 			})
 			.then(
 				(result) => finish(run, result),

@@ -9,12 +9,14 @@ import (
 )
 
 func (m *Manager) running(id string) (*guest.Client, error) {
-	client, _, err := m.runningSince(id)
+	client, _, err := m.runningSince(id, 0)
 	return client, err
 }
 
 // runningSince is a running sandbox's guest, and how many of its stops kept its memory so far (sandbox.suspends).
-func (m *Manager) runningSince(id string) (*guest.Client, int, error) {
+// machineAt is the run a command is for (proto.ExecParams.MachineAt; 0: not said): a sandbox booted from its disk since
+// has another memory, which the command must never run in.
+func (m *Manager) runningSince(id string, machineAt int64) (*guest.Client, int, error) {
 	s, err := m.get(id)
 	if err != nil {
 		return nil, 0, err
@@ -23,6 +25,9 @@ func (m *Manager) runningSince(id string) (*guest.Client, int, error) {
 	defer s.mu.Unlock()
 	if s.meta.State != proto.StateRunning || s.guest == nil {
 		return nil, 0, conflict("sandbox %s is %s, not running", id, s.meta.State)
+	}
+	if machineAt != 0 && s.meta.BootedAt > machineAt {
+		return nil, 0, conflict("sandbox %s was started afresh from its disk before the command began", id)
 	}
 	return s.guest, s.suspends, nil
 }

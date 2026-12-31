@@ -775,6 +775,11 @@ export interface HostExecParams {
 	 * the first): absent, the sandbox's default user, `user` where its image has one, else root.
 	 */
 	readonly user?: string;
+	/**
+	 * The run it was admitted to (`Placement.machineAt`): a microVM booted from its disk since (`HostSandbox.bootedAt`)
+	 * refuses it (`conflict`), as Kantel ends the commands of the memory that boot replaced. An older host ignores it.
+	 */
+	readonly machineAt?: number;
 }
 
 /** What a command ended with: `sandbox.exec`'s answer, and an ended `HostExecStatus`'s `result`. */

@@ -250,6 +250,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				// Only to a host that takes them: an older one would run a "detached" command as a foreground one anyway.
 				...(controls ? { commandId: request.commandId } : {}),
 				...(request.asRoot === true ? { user: "root" } : {}),
+				...(request.machineAt === undefined ? {} : { machineAt: request.machineAt }),
 			};
 			if (controls && request.detached === true && request.commandId !== undefined) {
 				let started: HostExecStatus;

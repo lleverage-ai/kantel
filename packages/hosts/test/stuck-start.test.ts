@@ -685,6 +685,39 @@ describe("a recovery its host answered", () => {
 		await api.service.idle();
 	});
 
+	it.each([false, true])(
+		"never has a command sent before it run on the machine it boots (detached: %s)",
+		async (detached) => {
+			const { api, root, host, id } = await setup(
+				[HOST_FEATURES.guestHealth, HOST_FEATURES.exitStamps, HOST_FEATURES.execControl],
+				true,
+			);
+			host.keepsCommands = true;
+			// Sent, and waiting on its host behind the recovery.
+			let release: () => void = () => undefined;
+			const behind = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			host.hold = (method) => (method === "sandbox.exec" ? behind : undefined);
+			const run = root.runCommand(id, { command: "./serve", detached });
+			await vi.waitFor(() => expect(host.calls.some((call) => call.method === "sandbox.exec")).toBe(true));
+			await root.recoverSandbox(id, { wait: true });
+			host.hold = undefined;
+			release();
+			const { id: commandId } = await run;
+			await vi.waitFor(async () => expect((await root.getCommand(id, commandId)).state).toBe("killed"));
+			expect((await root.getCommand(id, commandId)).stderr).toContain("started afresh from its disk");
+			expect(FakeHost.guestCommands.has(`${id}/${commandId}`)).toBe(false);
+			// One sent once it runs is that machine's, and stays so.
+			const next = await root.runCommand(id, { command: "./serve", detached: true });
+			await vi.waitFor(() => expect(FakeHost.guestCommands.has(`${id}/${next.id}`)).toBe(true));
+			await api.service.sweep();
+			expect((await root.getCommand(id, next.id)).state).toBe("running");
+			await root.killCommand(id, next.id);
+			await api.service.idle();
+		},
+	);
+
 	it("ends nothing on a host that resets none", async () => {
 		const { api, root, id, stored, keptCommand } = await setup();
 		await keptCommand("cmd_kept");

@@ -990,6 +990,11 @@ export interface ExecRequest {
 	 * may ignore it.
 	 */
 	readonly asRoot?: boolean;
+	/**
+	 * The run it was admitted to (`Placement.machineAt`). A backend that knows refuses it once the sandbox has been booted
+	 * from its disk since: its record ends with the memory that boot replaced, so it must never run in the new one.
+	 */
+	readonly machineAt?: number;
 }
 
 /**

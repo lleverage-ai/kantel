@@ -540,7 +540,11 @@ export class FakeHost {
 				return answer({});
 			}
 			case "sandbox.exec": {
-				const exec = message.params as { commandId?: string; detached?: boolean };
+				const exec = message.params as { commandId?: string; detached?: boolean; machineAt?: number };
+				// As kantel-host does: never run in a memory booted since it was admitted.
+				if ((this.sandboxes.get(params.sandboxId)?.bootedAt ?? 0) > (exec.machineAt ?? Number.POSITIVE_INFINITY)) {
+					return fail("conflict", "started afresh from its disk before the command began");
+				}
 				if (this.keepsCommands && exec.commandId !== undefined) {
 					const key = `${params.sandboxId}/${exec.commandId}`;
 					FakeHost.guestCommands.set(key, { commandId: exec.commandId, state: "running", stdout: "so far\n" });
