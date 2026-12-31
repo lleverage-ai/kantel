@@ -3,27 +3,25 @@
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
-import type { SandboxBackend } from "./backend.ts";
-import type { Egress } from "./egress.ts";
 import { checkUrl, proxyKey, requireUnchanged, unsetProxy } from "./environment-forms.ts";
-import { type ComputeStore, replaceRecord, type StoredProxy, type StoredSandbox } from "./store.ts";
+import type { PolicyChanges } from "./policy-changes.ts";
+import { type ComputeStore, replaceRecord, type StoredProxy } from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
 
 type ProxyRoutes = "getProxySettings" | "putProxySettings";
 
 export interface ProxyHandlersOptions {
 	readonly store: ComputeStore;
-	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly secrets: StoredSecrets;
-	readonly egress: Pick<Egress, "bumpEgress" | "pushEgress">;
+	readonly policy: Pick<PolicyChanges, "changing">;
 }
 
 export function createProxyHandlers(
 	options: ProxyHandlersOptions,
 ): Pick<RouteHandlers<SignedInComputeRoutes, Principal>, ProxyRoutes> {
-	const { store, backend, now, secrets } = options;
-	const { bumpEgress, pushEgress } = options.egress;
+	const { store, now, secrets } = options;
+	const { changing } = options.policy;
 
 	const proxyView = (proxy: StoredProxy): computeSchema.ProxySettings => ({
 		accountId: proxy.accountId,
@@ -90,24 +88,26 @@ export function createProxyHandlers(
 			};
 			const what = "The proxy settings";
 			const expected = body.expected && proxyKey(body.expected);
-			const settings = await replaceRecord(store.proxies, account.id, what, (existing) => {
-				// Settings never written read as `unsetProxy`'s.
-				requireUnchanged(expected, proxyKey(proxyView(existing ?? unsetProxy(account))), what);
-				if (body.upstream) requireSameOrigin(existing?.upstream, body.upstream, "The upstream");
-				return replacing(existing);
-			});
-			// Header values kept from before may be in the clear.
-			await secrets.upstream.convert(settings);
 			// Running sandboxes take them now where the backend can; the rest when they next boot. Each with its own
 			// protected hosts and grants.
-			if (backend.updateEgress !== undefined) {
-				// Each one's revision moves on first, so a boot under way reconciles, and an egress read before is ignored.
-				const live = await store.sandboxes.list({ accountId: account.id }, { state: ["running", "starting"] });
-				const bumped = await Promise.all(live.map((sandbox) => bumpEgress(sandbox.id)));
-				pushEgress(
-					bumped.filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined && sandbox.state === "running"),
-				);
-			}
+			const settings = await changing({ accountId: account.id }, (owe) =>
+				replaceRecord<StoredProxy>(
+					{
+						insert: (record) => store.proxies.insert(record, owe()),
+						update: (id, change) => store.proxies.update(id, change, undefined, () => owe()),
+					},
+					account.id,
+					what,
+					(existing) => {
+						// Settings never written read as `unsetProxy`'s.
+						requireUnchanged(expected, proxyKey(proxyView(existing ?? unsetProxy(account))), what);
+						if (body.upstream) requireSameOrigin(existing?.upstream, body.upstream, "The upstream");
+						return replacing(existing);
+					},
+				),
+			);
+			// Header values kept from before may be in the clear.
+			await secrets.upstream.convert(settings);
 			return proxyView(settings);
 		},
 	};

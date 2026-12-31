@@ -17,6 +17,7 @@ import type { Expiry } from "./expiry.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { LostHosts } from "./lost-hosts.ts";
 import type { Moves } from "./moves.ts";
+import type { PolicyChanges } from "./policy-changes.ts";
 import type { Recreations } from "./recreations.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeService } from "./service-types.ts";
@@ -66,6 +67,7 @@ export interface SweepOptions {
 		| "signingStateToken"
 		| "sweepDeletedEgress"
 	>;
+	readonly policy: Pick<PolicyChanges, "carryOutLeft">;
 	readonly commands: Pick<Commands, "killDroppedOf">;
 	readonly boots: Pick<Boots, "leaseStart" | "settleStuckStart">;
 	readonly stops: Pick<Stops, "beginStop" | "finishOwedDelete">;
@@ -96,6 +98,7 @@ export function createSweep(options: SweepOptions): Sweep {
 	const { delivering, deliveringSigning, hasPendingSigning, markSigningApplied, pushEgress, pushSigning } =
 		options.egress;
 	const { signingStateToken, sweepDeletedEgress } = options.egress;
+	const { carryOutLeft } = options.policy;
 	const { killDroppedOf } = options.commands;
 	const { leaseStart, settleStuckStart } = options.boots;
 	const { beginStop, finishOwedDelete } = options.stops;
@@ -211,6 +214,8 @@ export function createSweep(options: SweepOptions): Sweep {
 						"evacuation",
 					);
 				}
+				// Changes to policies whose gateway went before their sandboxes were marked with them (`policy-changes.ts`).
+				const policyDue = await carryOutLeft(at);
 				// The use this gateway held back goes in first, so the single sandbox read below sees it and never stops a
 				// sandbox that was just used.
 				await flushActivity();
@@ -484,7 +489,7 @@ export function createSweep(options: SweepOptions): Sweep {
 					}
 				}
 				const owed = [...latestSummaries.values()].flatMap((summary) => Object.values(dueOf(summary)));
-				return soonestWake([...owed, ...evacuations.map(evacuationDue)], SWEEP_AGAIN_MS, now());
+				return soonestWake([...owed, ...evacuations.map(evacuationDue), policyDue], SWEEP_AGAIN_MS, now());
 			};
 			if (sweeping !== undefined) return sweeping;
 			const pass = run().finally(() => {

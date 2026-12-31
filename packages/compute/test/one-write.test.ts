@@ -21,6 +21,8 @@ import {
 	type StoredDeletion,
 	type StoredEvent,
 	type StoredMember,
+	type StoredPolicyChange,
+	type StoredProxy,
 	type StoredSandbox,
 	type StoredWebhook,
 } from "../src/store.ts";
@@ -317,6 +319,76 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		await store.apiKeys.delete("key_1");
 		await store.disconnectGithubRunners("ghr_1", revoked);
 		expect(await store.apiKeys.list()).toEqual([]);
+	});
+
+	it("stores a policy's change with the note of what its sandboxes are owed, or neither", timed, async () => {
+		const store = await open();
+		const proxy = (over: Partial<StoredProxy> = {}): StoredProxy => ({
+			id: "acc_1",
+			accountId: "acc_1",
+			enabled: true,
+			defaultAction: "allow",
+			allow: [],
+			deny: [],
+			attribution: false,
+			updatedAt: 1,
+			...over,
+		});
+		const note = (id: string): StoredPolicyChange => ({ id, accountId: "acc_1", createdAt: 1 });
+		const bad = { ...note(UNWRITABLE), createdAt: (() => 1) as unknown as number };
+		const noted = async () => (await store.policyChanges.list()).map(({ id }) => id);
+
+		await store.proxies.insert(proxy(), note("pch_1"));
+		expect(await store.proxies.insert(proxy({ enabled: false }), note("pch_2"))).toBe(false);
+		const off = (current: StoredProxy): StoredProxy => ({ ...current, enabled: false });
+		expect(await store.proxies.update("acc_none", off, undefined, () => note("pch_3"))).toBeUndefined();
+		expect(
+			await store.proxies.update(
+				"acc_1",
+				() => undefined,
+				undefined,
+				() => note("pch_4"),
+			),
+		).toBeUndefined();
+		expect(await store.proxies.delete("acc_none", note("pch_5"))).toBe(false);
+		expect(await store.proxies.get("acc_1")).toEqual(proxy());
+		expect(await noted()).toEqual(["pch_1"]);
+
+		const written = proxy({ enabled: false });
+		expect(await store.proxies.update("acc_1", off, undefined, (now) => note(`pch_${now.enabled}`))).toEqual(written);
+		expect(await store.proxies.get("acc_1")).toEqual(written);
+		expect(await noted()).toEqual(["pch_1", "pch_false"]);
+		// Of several at once, each is made over the last, with its own note.
+		await Promise.all(
+			[1, 2, 3].map((at) =>
+				store.proxies.update(
+					"acc_1",
+					(current) => ({ ...current, deny: [...current.deny, `${at}.example`] }),
+					undefined,
+					({ deny }) => note(`pch_many_${deny.length}`),
+				),
+			),
+		);
+		expect((await store.proxies.get("acc_1"))?.deny).toHaveLength(3);
+		expect((await noted()).slice(2)).toEqual(["pch_many_1", "pch_many_2", "pch_many_3"]);
+
+		if (store.persistent) {
+			const before = await store.proxies.get("acc_1");
+			await expect(
+				store.proxies.update(
+					"acc_1",
+					(now) => ({ ...now, enabled: true }),
+					undefined,
+					() => bad,
+				),
+			).rejects.toThrow();
+			await expect(store.proxies.delete("acc_1", bad)).rejects.toThrow();
+			await expect(store.proxies.insert(proxy({ id: "acc_2" }), bad)).rejects.toThrow();
+			expect(await store.proxies.list()).toEqual([before]);
+		}
+		expect(await store.proxies.delete("acc_1", note("pch_6"))).toBe(true);
+		expect(await store.proxies.list()).toEqual([]);
+		expect((await noted()).at(-1)).toBe("pch_6");
 	});
 
 	it("never leaves an organisation without an owner made as its person's deletion is recorded", timed, async () => {

@@ -22,9 +22,10 @@ import {
 	variableAad,
 } from "./environment-forms.ts";
 import type { EnvironmentRecords } from "./environment-records.ts";
+import type { PolicyChanges } from "./policy-changes.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SealedValue, Sealer } from "./secrets.ts";
-import type { StoredEnvironmentFile, StoredEnvironmentVariable } from "./store.ts";
+import type { StoredEnvironment, StoredEnvironmentFile, StoredEnvironmentVariable } from "./store.ts";
 import { base64ToBytes, notFound } from "./util.ts";
 
 /** An environment's limits: its variables, its secret files, and their bytes in all (one record must hold them). */
@@ -45,7 +46,8 @@ export interface EnvironmentContentHandlersOptions {
 	/** The sealer, or a refusal that says the deployment has no secrets key. */
 	readonly requireSealer: () => Sealer;
 	readonly records: Pick<SandboxRecords, "later">;
-	readonly egress: Pick<Egress, "liveFrom" | "pushEnvironment" | "requireEnforcing" | "shadowsProtected">;
+	readonly egress: Pick<Egress, "liveFrom" | "requireEnforcing" | "shadowsProtected">;
+	readonly policy: Pick<PolicyChanges, "changing">;
 	readonly environments: Pick<EnvironmentRecords, "changeEnvironment" | "environmentFor" | "environmentView">;
 }
 
@@ -54,8 +56,22 @@ export function createEnvironmentContentHandlers(
 ): Pick<RouteHandlers<SignedInComputeRoutes, Principal>, EnvironmentContentRoutes> {
 	const { now, requireSealer } = options;
 	const { later } = options.records;
-	const { liveFrom, pushEnvironment, requireEnforcing, shadowsProtected } = options.egress;
+	const { liveFrom, requireEnforcing, shadowsProtected } = options.egress;
+	const { changing } = options.policy;
 	const { environmentView, environmentFor, changeEnvironment } = options.environments;
+
+	/** `changeEnvironment`, for a change its sandboxes take now: `owing` is what they need of it, none for one they don't. */
+	const changePolicy = (
+		{ id, accountId }: StoredEnvironment,
+		owing: (written: StoredEnvironment) => { readonly secretsVersion?: number } | undefined,
+		change: (current: StoredEnvironment) => StoredEnvironment,
+	) =>
+		changing({ accountId, environmentId: id }, (owe) =>
+			changeEnvironment(id, change, (written) => {
+				const what = owing(written);
+				return what === undefined ? undefined : owe(what);
+			}),
+		);
 
 	return {
 		setEnvironmentVariable: async (principal, { params, body }) => {
@@ -83,9 +99,10 @@ export function createEnvironmentContentHandlers(
 			// environments, which this one, later, now shadows or no longer does: its host must fetch them again.
 			const shadowing = await shadowsProtected(environment, name);
 			let touchesSecrets = false;
+			const owing = ({ secretsVersion }: StoredEnvironment) => (touchesSecrets ? { secretsVersion } : undefined);
 			// Built from the variable as the store has it, each time the change runs: a field left out is kept as it is now,
 			// never as an earlier read had it (a bindings edit doesn't undo a rotation that landed meanwhile).
-			const changed = await changeEnvironment(environment.id, (current) => {
+			const changed = await changePolicy(environment, owing, (current) => {
 				const existing = current.variables.find((variable) => variable.name === name);
 				if (existing === undefined && current.variables.length >= MAX_ENVIRONMENT_VARIABLES) {
 					throw new KantelError("invalid", `An environment has at most ${MAX_ENVIRONMENT_VARIABLES} variables`);
@@ -132,7 +149,6 @@ export function createEnvironmentContentHandlers(
 					updatedAt: later(current.updatedAt),
 				};
 			});
-			if (touchesSecrets) await pushEnvironment(changed, changed.secretsVersion);
 			return environmentView(changed);
 		},
 
@@ -142,13 +158,13 @@ export function createEnvironmentContentHandlers(
 			if (existing === undefined) throw notFound("variable");
 			const at = now();
 			const touchesSecrets = existing.protected || (await shadowsProtected(environment, params.name));
-			const changed = await changeEnvironment(environment.id, (current) => ({
+			const owing = ({ secretsVersion }: StoredEnvironment) => (touchesSecrets ? { secretsVersion } : undefined);
+			const changed = await changePolicy(environment, owing, (current) => ({
 				...current,
 				variables: current.variables.filter((variable) => variable.name !== params.name),
 				secretsVersion: touchesSecrets ? nextSecretsVersion(current.secretsVersion, at) : current.secretsVersion,
 				updatedAt: at,
 			}));
-			if (touchesSecrets) await pushEnvironment(changed, changed.secretsVersion);
 			return environmentView(changed);
 		},
 
@@ -235,11 +251,11 @@ export function createEnvironmentContentHandlers(
 			const grants = normaliseGrants(body.grants);
 			if (grants.length > 0) await requireEnforcing(await liveFrom(environment));
 			const expected = body.expected === undefined ? undefined : grantsKey(body.expected);
-			const changed = await changeEnvironment(environment.id, (current) => {
+			const owing = () => ({});
+			const changed = await changePolicy(environment, owing, (current) => {
 				requireUnchanged(expected, grantsKey(current.grants), "The environment's grants");
 				return { ...current, grants, updatedAt: later(current.updatedAt) };
 			});
-			await pushEnvironment(changed, undefined);
 			return environmentView(changed);
 		},
 	};

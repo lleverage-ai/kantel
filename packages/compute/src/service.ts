@@ -65,6 +65,7 @@ import { createMakers } from "./makers.ts";
 import { createMounts, NO_MOUNTS } from "./mounts-service.ts";
 import { createMoves } from "./moves.ts";
 import { START_HOLD_MS, START_POLL_MS } from "./not-running.ts";
+import { createPolicyChanges } from "./policy-changes.ts";
 import { createPoolHandlers, createPoolRecords } from "./pools.ts";
 import { createRecreations } from "./recreations.ts";
 import { createRunnerAdapter } from "./runner-adapter.ts";
@@ -388,6 +389,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const { egressFor, protectedTable, signingKey, recordEgress, recordSigning } = egress;
 
+	// Changes to what sandboxes' egress is made of, and that each reaches them (`policy-changes.ts`).
+	const policy = createPolicyChanges({ ...base, records, egress, wake });
+
 	// Environments' set-up in a sandbox that runs (`environment-setup.ts`).
 	const environmentSetup = createEnvironmentSetup({ backend, requireSealer, records, egress, emit });
 	const { provision } = environmentSetup;
@@ -400,6 +404,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		records,
 		access,
 		egress,
+		policy,
 		once,
 		emit,
 		provision,
@@ -770,6 +775,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		wakes,
 		hosts: hostRegistry,
 		egress,
+		policy,
 		commands,
 		boots,
 		stops,
