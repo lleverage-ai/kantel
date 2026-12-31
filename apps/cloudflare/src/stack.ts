@@ -312,7 +312,10 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 					};
 				})();
 
+	// All of the config that isn't sign-in's is the compute API's.
+	const { access: _access, adminEmail: _email, adminName: _name, emailSignIn: _signIn, ...settings } = options.config;
 	const compute = await createStackCompute({
+		...settings,
 		authenticator,
 		identity,
 		adminOrganisationId: organisation.id,
@@ -330,9 +333,6 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 			await storage.signUps?.delete(userId);
 		},
 		...(storage.compute === undefined ? {} : { sql: storage.compute }),
-		...(options.config.portsDomain === undefined ? {} : { portsDomain: options.config.portsDomain }),
-		...(options.config.accountHosts === undefined ? {} : { accountHosts: options.config.accountHosts }),
-		...(options.config.imagePatching === undefined ? {} : { imagePatching: options.config.imagePatching }),
 		...(mail === undefined || emailConfig === undefined
 			? {}
 			: {
@@ -346,17 +346,8 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 							),
 					},
 				}),
-		...(options.config.templates === true ? { templates: true } : {}),
-		...(options.config.githubRunners === true ? { githubRunners: true } : {}),
-		...(options.config.stickyDisks === true ? { stickyDisks: true } : {}),
-		...(options.config.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
-		...(options.config.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
-		...(options.config.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.config.hostLostAfterMs }),
-		...(options.config.secretsKey === undefined ? {} : { secretsKey: options.config.secretsKey }),
-		...(options.config.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: options.config.otherSecretsKeys }),
 		onRequest,
 		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
-		...(options.config.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: options.config.sealStoredSecrets }),
 		now: () => clock.now(),
 	});
 	phase("compute");
