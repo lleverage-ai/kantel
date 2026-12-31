@@ -117,7 +117,7 @@ export const RestUnread: Story = () => (
 	/>
 );
 
-/** One that ended as it was followed, its last output not in the answer and not to be read since: what came stays, with why. */
+/** One that ended as it was followed, its answer without stderr, which can't be read since: what came stays, the last with it, with why. */
 export const EndUnread: Story = () => (
 	<Scenario
 		open={["cmd_6"]}
@@ -133,7 +133,12 @@ export const EndUnread: Story = () => (
 					follow: async (...call) => {
 						await source.commandOutput.follow(...call);
 						ended = true;
-						return { end: { state: "killed", durationMs: 60_000 } };
+						const bytes = new TextEncoder().encode("\nthe last line\n");
+						const offset = call[2].stdout;
+						return {
+							end: { state: "killed", durationMs: 60_000 },
+							stdout: { bytes, offset, size: offset + bytes.length, truncated: false },
+						};
 					},
 				},
 			};
@@ -182,6 +187,14 @@ export const HistoriesApart: Story = () => (
 		}}
 	/>
 );
+
+const unread = () => Promise.reject(new Error("Kantel can't be reached right now."));
+
+/** Its snapshots can't be read: All says so, and Commands shows what ran all the same. */
+export const EventsUnread: Story = () => <Scenario snapshots={unread} />;
+
+/** Its commands can't be read: All says so, and Events shows what happened all the same. */
+export const CommandsUnread: Story = () => <Scenario change={(source) => ({ ...source, history: unread })} />;
 
 /** One that printed nothing. */
 export const NoOutput: Story = () => <Scenario open={["cmd_4a"]} />;

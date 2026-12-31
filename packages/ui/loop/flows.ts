@@ -243,6 +243,39 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "Logs shows the history it has when the other can't be read",
+		story: "compute--sandbox-logs--events-unread",
+		run: async (page) => {
+			const failure = page.getByRole("alert").filter({ hasText: "Kantel can't be reached" });
+			await failure.waitFor();
+			await page.getByRole("radio", { name: "Commands" }).click();
+			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			is("failures over the commands", await failure.count(), 0);
+			await page.getByRole("radio", { name: "Events" }).click();
+			await failure.waitFor();
+		},
+	},
+	{
+		name: "and the other way round",
+		story: "compute--sandbox-logs--commands-unread",
+		run: async (page) => {
+			const failure = page.getByRole("alert").filter({ hasText: "Kantel can't be reached" });
+			await failure.waitFor();
+			await page.getByRole("radio", { name: "Events" }).click();
+			await page.locator("[data-log]").first().waitFor();
+			is("failures over the events", await failure.count(), 0);
+		},
+	},
+	{
+		name: "a command's last output stays when the rest of it can't be read",
+		story: "compute--sandbox-logs--end-unread",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Try again" }).waitFor();
+			const output = (await page.getByRole("region", { name: "stdout" }).textContent()) ?? "";
+			is("its last line is there", output.includes("the last line"), true);
+		},
+	},
+	{
 		name: "each of Logs' filters shows what its own history has, however recent the other's",
 		story: "compute--sandbox-logs--histories-apart",
 		run: async (page) => {

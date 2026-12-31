@@ -58,6 +58,8 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 			if (running && live) {
 				const ended = await followOutput(source, sandboxId, command.id, setPages, signal);
 				if (ended === undefined) return;
+				// Kept here too, for as long as what is missing can't be read.
+				setPages(ended.pages);
 				const { stdout, stderr } = ended.pages;
 				latest.current.onEnded({
 					...latest.current.command,

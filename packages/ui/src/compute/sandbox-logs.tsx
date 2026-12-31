@@ -301,31 +301,23 @@ export function SandboxLogs({
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
 
-	const unread = ran.state.status === "error" ? ran.state : taken.state.status === "error" ? taken.state : undefined;
-	if (unread !== undefined) {
-		return (
-			<Notice
-				level="error"
-				action={
-					<Button size="sm" onClick={reload}>
-						Try again
-					</Button>
-				}
-			>
-				{messageOf(unread.error, `Kantel couldn't read ${sandbox.name}'s logs.`)}
-			</Notice>
-		);
-	}
-	if (ran.state.status !== "ready" || commands === undefined || taken.state.status !== "ready")
-		return <Skeleton lines={5} />;
+	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
+	const needed = [...(filter === "events" ? [] : [ran.state]), ...(filter === "commands" ? [] : [taken.state])];
+	const unread = needed.find((state) => state.status === "error");
+	const loading = needed.some((state) => state.status === "loading") || (filter !== "events" && commands === undefined);
 	const { from, ...further } = historiesShown(filter, ran, taken);
-	const timeline = sandboxTimeline(sandbox, commands, taken.state.value, from);
+	const timeline = sandboxTimeline(
+		sandbox,
+		commands ?? [],
+		taken.state.status === "ready" ? taken.state.value : [],
+		from,
+	);
 	const entries = timeline.filter((entry) => shownIn(entry, filter));
 	// The same one whatever is shown.
 	const open =
 		opened ??
 		new Set(
-			sandboxTimeline(sandbox, commands, [])
+			sandboxTimeline(sandbox, commands ?? [], [])
 				.filter(failed)
 				.slice(0, 1)
 				.map((entry) => entry.id),
@@ -359,7 +351,20 @@ export function SandboxLogs({
 					<Switch label="Follow" checked={follow} onChange={setFollow} disabled={sandbox.state !== "running"} />
 				)}
 			</div>
-			{entries.length === 0 ? (
+			{unread !== undefined ? (
+				<Notice
+					level="error"
+					action={
+						<Button size="sm" onClick={reload}>
+							Try again
+						</Button>
+					}
+				>
+					{messageOf(unread.error, `Kantel couldn't read ${sandbox.name}'s logs.`)}
+				</Notice>
+			) : loading ? (
+				<Skeleton lines={5} />
+			) : entries.length === 0 ? (
 				<p className="m-0 text-sm text-muted">
 					{filter === "commands" ? "No commands have run in it yet." : "Nothing yet."}
 				</p>
@@ -486,7 +491,7 @@ export function SandboxLogs({
 					</table>
 				</SideScroll>
 			)}
-			<ShowMore of={further} />
+			{unread !== undefined || loading ? null : <ShowMore of={further} />}
 		</div>
 	);
 }
