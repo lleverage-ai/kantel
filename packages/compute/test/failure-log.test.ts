@@ -1,5 +1,5 @@
+import { failureKind, failurePlace } from "@kantel/contracts/failure-log";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { failureKind, failurePlace } from "../src/failure-log.ts";
 import { createComputeApi } from "../src/http.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 

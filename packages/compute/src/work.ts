@@ -1,4 +1,4 @@
-import { failureKind, failurePlace } from "./failure-log.ts";
+import { failureKind, failurePlace } from "@kantel/contracts/failure-log";
 
 /** At most one logged failure per background work name within this window. */
 export const BACKGROUND_ERROR_LOG_MS = 60_000;

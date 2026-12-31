@@ -1,7 +1,7 @@
 // What a log line says of a failure nobody expected: its kind, and where in the code it was thrown. Never its message,
 // which can hold what a request or a record did.
 
-import { isKantelError } from "@kantel/contracts";
+import { isKantelError } from "./common.ts";
 
 /** How many of a failure's frames are logged, from where it was thrown. */
 const FRAMES = 6;
@@ -26,4 +26,11 @@ export function failurePlace(error: unknown): string {
 		.flatMap((frame) => (frame === null ? [] : [frame[1] === undefined ? frame[2] : `${frame[1]} (${frame[2]})`]))
 		.slice(0, FRAMES);
 	return frames.length === 0 ? "" : ` at ${frames.join(" < ")}`;
+}
+
+/** Logs a failure of `what` that nobody expected, and answers the reference it is logged under, for its caller. */
+export function logFailure(what: string, error: unknown): string {
+	const reference = `err_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+	console.error(`kantel: ${what} failed, ${reference}: ${failureKind(error)}${failurePlace(error)}`);
+	return reference;
 }

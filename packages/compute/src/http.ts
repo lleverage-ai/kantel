@@ -19,9 +19,9 @@ import {
 	STATUS_BY_CODE,
 } from "@kantel/api";
 import { isKantelError } from "@kantel/contracts";
+import { logFailure } from "@kantel/contracts/failure-log";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
 import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due.ts";
-import { failureKind, failurePlace } from "./failure-log.ts";
 import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
@@ -126,9 +126,8 @@ function errorResponse(route: string, error: unknown): Response {
 			STATUS_BY_CODE[error.code],
 		);
 	}
-	const reference = `err_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
-	console.error(`kantel: ${route} failed, ${reference}: ${failureKind(error)}${failurePlace(error)}`);
-	return json({ error: { code: "unavailable", message: `The compute API failed (${reference})` } }, 500);
+	const message = `The compute API failed (${logFailure(route, error)})`;
+	return json({ error: { code: "unavailable", message } }, 500);
 }
 
 /** The compute plane's API over a backend, with its webhook dispatcher and telemetry exporter. */
