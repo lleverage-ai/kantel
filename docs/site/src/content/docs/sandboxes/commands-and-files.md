@@ -255,6 +255,30 @@ How it behaves:
 
 Isolates, a deployment's stand-in sandboxes (with no host of their own), an image made before this feature and a host whose kantel-host predates it answer `not_supported`. `kantel scp` writes a file over 1 MiB this way, and falls back to joining smaller base64 parts with a command where parts aren't taken (an isolate, an older host, image or Kantel).
 
+## Move a file with a signed URL
+
+On a microVM, a signed URL carries a file of any size as raw bytes in one request, with no API key: hand it to a script, or to `curl`. Ask for one to download from or to upload to, then `GET` it, or `PUT` the file to it:
+
+```sh
+url=$(curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/files/download-url" \
+  -H "authorization: Bearer $KANTEL_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"path": "out/report.pdf"}' | jq -r .url)
+curl -s -o report.pdf "$url"
+```
+
+```ts
+const { url } = await kantel.createUploadUrl("sbx_4kq9x2mt", { path: "data.csv", ttlSeconds: 300 });
+await fetch(url, { method: "PUT", body });
+```
+
+- **Treat it as a secret.** Anyone with the URL can use it, for that one file and that way only, until it expires: after 15 minutes unless you set `ttlSeconds`, at most an hour. It stops working sooner if whoever made it loses their access, such as when their key is revoked.
+- **It always downloads.** A browser saves the file and never shows it as a page.
+- **An upload lands whole or not at all.** A proxy in front of Kantel may limit how much one request carries; write a larger file in parts.
+- **Try again on `429` `exhausted`.** The hosted service streams a few files at a time for each account. Read the file in ranges, or write it in parts, meanwhile.
+
+An isolate, a deployment's stand-in sandboxes and a host whose kantel-host predates it answer `not_supported`. `kantel scp` downloads a file over 1 MiB this way, and in ranged reads where it can't.
+
 ## List a directory
 
 ```sh

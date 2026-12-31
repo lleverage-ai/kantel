@@ -143,9 +143,9 @@ A self-hosted control plane runs sandboxes on hosts unless `KANTEL_COMPUTE_BACKE
 kantel-admin compute enable --public-url https://kantel.example.com --apply
 ```
 
-That sets `KANTEL_PUBLIC_URL`. The same URL goes into every join command and every desktop, browser and SSH link, so your users' browsers need to reach it as well as your hosts. Behind a TLS proxy it is `https://`, and the relay links are then `wss://`. To give hosts a different address from the console's, set `KANTEL_COMPUTE_PUBLIC_URL` instead.
+That sets `KANTEL_PUBLIC_URL`. The same URL goes into every join command and every desktop, browser, SSH and signed file link, so your users' browsers need to reach it as well as your hosts. Behind a TLS proxy it is `https://`, and the relay links are then `wss://`. To give hosts a different address from the console's, set `KANTEL_COMPUTE_PUBLIC_URL` instead.
 
-A super-admin can also set the address hosts join at in the console, under **Admin**, **Install**, or in **Add host** when its command shows the loopback address, or with [`PUT /v1/admin/public-url`](/api/reference/hosts/). It goes ahead of the deployment's own for the join commands made from then on, with no restart, and clearing it goes back to the deployment's. It changes only join commands: desktop, browser and SSH links still use `KANTEL_PUBLIC_URL`.
+A super-admin can also set the address hosts join at in the console, under **Admin**, **Install**, or in **Add host** when its command shows the loopback address, or with [`PUT /v1/admin/public-url`](/api/reference/hosts/). It goes ahead of the deployment's own for the join commands made from then on, with no restart, and clearing it goes back to the deployment's. It changes only join commands: desktop, browser, SSH and signed file links still use `KANTEL_PUBLIC_URL`.
 
 Then make a join token, with [`kantel-admin`](/self-hosting/admin-cli/), on the console's **Hosts** page (shown to a deployment's admins) or with [`POST /v1/admin/hosts/join-tokens`](/api/reference/hosts/):
 
@@ -175,7 +175,7 @@ Check it from another machine on the tailnet: `curl https://kantel.your-tailnet.
 kantel-admin compute enable --public-url https://kantel.your-tailnet.ts.net --apply
 ```
 
-Join commands then carry that address, and hosts connect to it over the tailnet. Your browser needs to reach it too, for desktop, browser and SSH links. To keep the console on another address and give only hosts the tailnet one, set `KANTEL_COMPUTE_PUBLIC_URL` to it instead.
+Join commands then carry that address, and hosts connect to it over the tailnet. Your browser needs to reach it too, for desktop, browser, SSH and signed file links. To keep the console on another address and give only hosts the tailnet one, set `KANTEL_COMPUTE_PUBLIC_URL` to it instead.
 
 ### What the installer does
 

@@ -150,7 +150,10 @@ async function write(
 			}
 		}
 	} catch {
-		// The client went away.
+		// The client went away, or the body failed part way: ended as if whole, one short of its declared length would leave
+		// the client waiting for the rest.
+		outgoing.destroy();
+		return;
 	}
 	outgoing.end();
 }

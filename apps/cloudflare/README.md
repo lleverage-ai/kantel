@@ -55,6 +55,9 @@ works here as it does there (`src/compute.ts`):
   between sandboxes. Account hosts' microVMs' ports are served there over HTTP (see "Exposed ports" below); the stub
   only names its URLs. `GET /v1/whoami` names the domain (`sandboxDomain`), and the console shows each sandbox's
   address under it (`keen-newt-a8gdig.kantel.run`), not under its own host.
+- Signed file URLs (`/v1/file-urls/{token}`) stream a file of an account host's microVM through `KantelStack`, a few at a
+  time (`src/file-streams.ts`): each holds at most its 4 MiB window there, however slow its client. Cloudflare's own limit
+  on a request's body bounds an upload.
 - Account hosts (experimental, `KANTEL_ACCOUNT_HOSTS=experimental` with `KANTEL_PUBLIC_URL`; off by default, and the
   deploy sets it from the repository variable of the same name): people add machines of their own (`POST /v1/hosts/join-tokens`). A host registers at
   `POST /v1/hosts/register` and keeps a WebSocket to `GET /v1/hosts/connect` open on `KantelStack`, which holds the
