@@ -1293,6 +1293,15 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "Download gives the CLI's command for a file too big to read in parts, once it's known to have no link",
+		story: "compute--sandbox-page--file-unlinked",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Download backup.tar.gz" }).click();
+			await page.getByText("Too big to download here. Copy it with the CLI:").waitFor();
+			is("Download is gone", await page.getByRole("button", { name: "Download backup.tar.gz" }).count(), 0);
+		},
+	},
+	{
 		name: "a list row keeps its actions while a menu is open from them, wherever the pointer goes",
 		story: "primitives--list-rows",
 		run: async (page) => {

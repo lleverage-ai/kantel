@@ -181,19 +181,17 @@ export const FileLarge: Story = () => <Log />;
 /** A large file whose next part can't be read: press Load more for why, and Try again. */
 export const FileMoreFailed: Story = () => <Log refuses />;
 
-/** A file whose download fails the first time: press Download for why, and Try again, which downloads it. */
+/** A file whose download fails the first time: press Download for why, and Try again, which reads it, with no link. */
 export const FileDownloadFailed: Story = () => {
 	const [source] = useState(() => {
 		const { snapshots } = createComputeFixtures();
 		let refusing = true;
 		return {
 			...snapshots,
-			downloadLink: async (_id: string, path: string) => {
-				if (refusing) {
-					refusing = false;
-					throw new Error("The gateway didn't answer.");
-				}
-				return `data:text/plain,${path}`;
+			downloadLink: async () => {
+				if (!refusing) return undefined;
+				refusing = false;
+				throw new Error("The gateway didn't answer.");
 			},
 		};
 	});

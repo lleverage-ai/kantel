@@ -12,7 +12,6 @@ import {
 	type PersonIdentity,
 	type SandboxBackend,
 } from "@kantel/compute";
-import { createMemoryBundleStore } from "@kantel/compute/bundles";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
 import { type ComputeSource, FilesRefusedError, FileTooLargeError, sandboxActions } from "@kantel/ui";
@@ -992,23 +991,39 @@ describe("templates", () => {
 });
 
 describe("a running sandbox's downloads", () => {
-	it("have a link on this page's own gateway where the deployment signs file URLs, and none elsewhere", async () => {
-		const bundles = createMemoryBundleStore();
-		// The public address isn't the one the page is on.
-		const { api, fetchApi } = setup({ mounts: { bundles }, publicUrl: "https://elsewhere.test" });
-		const source = await open(fetchApi);
-		const sandbox = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "isolate" });
+	it("have a link on this page's own gateway, and none where the host or the gateway has no file URLs", async () => {
+		const { api, fetchApi } = setup();
+		let answer = () => Response.json({}, { status: 500 });
+		const source = await open(async (input, init) =>
+			String(input instanceof Request ? input.url : input).endsWith("/files/download-url")
+				? answer()
+				: fetchApi(input, init),
+		);
+		const sandbox = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
 		await api.service.idle();
-		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
-		await sdk.writeFile(sandbox.id, { path: "my notes.txt", content: "Hello" });
-		const link = await source.sandboxes.files?.downloadLink?.(sandbox.id, "workspace/my notes.txt");
-		expect(link).toMatch(/^\/v1\/file-urls\/kfu_/);
-		const answer = await fetchApi(link as string);
-		expect([answer.status, await answer.text()]).toEqual([200, "Hello"]);
-
-		const without = await open(setup().fetchApi);
-		expect(without.sandboxes.files?.read).toBeDefined();
-		expect(without.sandboxes.files?.downloadLink).toBeUndefined();
+		const link = async () => source.sandboxes.files?.downloadLink?.(sandbox.id, "home/user/my notes.txt");
+		// The public address isn't the one the page is on.
+		const url = "https://elsewhere.test/v1/file-urls/kfu_1";
+		answer = () => Response.json({ url, method: "GET", path: "/home/user/my notes.txt", expiresAt: 1 });
+		const opened = vi.fn(async (_link: string, _init: RequestInit) => new Response(null, { status: opens }));
+		vi.stubGlobal("fetch", opened);
+		let opens = 200;
+		expect(await link()).toBe("/v1/file-urls/kfu_1");
+		expect(opened).toHaveBeenCalledWith("/v1/file-urls/kfu_1", { method: "HEAD" });
+		// One that wouldn't open is found out here: the browser would only show a download that failed.
+		opens = 429;
+		await expect(link()).rejects.toThrow("Too many files");
+		opens = 503;
+		expect(await link()).toBeUndefined();
+		vi.unstubAllGlobals();
+		const refusal = (status: number, code: string) => () =>
+			Response.json({ error: { code, message: "No" } }, { status });
+		answer = refusal(501, "not_supported");
+		expect(await link()).toBeUndefined();
+		answer = notFound;
+		expect(await link()).toBeUndefined();
+		answer = refusal(409, "conflict");
+		await expect(link()).rejects.toMatchObject({ code: "conflict" });
 	});
 });
 

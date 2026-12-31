@@ -148,7 +148,7 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		},
 		accounts: accountsSource(context),
 		sandboxes: {
-			...withUsage(sandboxesSource(context, offered.mounts), "usageSeries", usage.sandbox),
+			...withUsage(sandboxesSource(context), "usageSeries", usage.sandbox),
 			usageHistory: usage.history,
 		},
 		snapshots: snapshotsSource(context),
