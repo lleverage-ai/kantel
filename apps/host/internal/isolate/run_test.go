@@ -1,0 +1,177 @@
+package isolate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// commandsManager is upgradeManager with a runtime whose commands each say they have begun and then run until the test
+// lets them go, leaving one file, late.txt.
+func commandsManager(t *testing.T) (m *Manager, begun <-chan string, finish chan<- struct{}) {
+	t.Helper()
+	m, _ = upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	began, let := make(chan string, 8), make(chan struct{})
+	r := runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Command string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.URL.Path == "/exec" {
+			began <- body.Command
+			select {
+			case <-let:
+			case <-r.Context().Done():
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"manifest": Manifest{"late.txt": {Kind: "dir"}}})
+	}))
+	t.Cleanup(func() { close(let) }) // Before the runtime's own, which waits for its commands.
+	m.runtimes = map[string]*runtime{"acct": r}
+	return m, began, let
+}
+
+type execEnd struct {
+	res proto.ExecResult
+	err error
+}
+
+func startCommand(m *Manager, command string) <-chan execEnd {
+	ended := make(chan execEnd, 1)
+	go func() {
+		res, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: command, TimeoutMs: 60_000}, nil)
+		ended <- execEnd{res, err}
+	}()
+	return ended
+}
+
+func soon[T any](t *testing.T, what string, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: nothing after 5 s", what)
+		panic("unreachable")
+	}
+}
+
+func filesOf(t *testing.T, m *Manager, dir string) string {
+	t.Helper()
+	man, err := readManifest(filepath.Join(m.cfg.Root, dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, name := range []string{"a.txt", "b.txt", "late.txt"} {
+		if _, ok := man[name]; ok {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, " ")
+}
+
+// A stop ends the command under way and those waiting their turn, at once: none is run, or leaves its files, in the
+// stopped sandbox or once it has been started again, so it holds what its snapshot does.
+func TestAStopEndsTheCommandsOfItsRun(t *testing.T) {
+	m, begun, _ := commandsManager(t)
+	first := startCommand(m, "first")
+	soon(t, "the first command", begun)
+	second := startCommand(m, "second")
+	written := make(chan error, 1)
+	go func() {
+		written <- m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"}, []byte("b"))
+	}()
+	time.Sleep(50 * time.Millisecond) // Both wait for the first now.
+	if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: "iso_1", SnapshotID: "snap_stop"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "iso_1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if end := soon(t, "the first command", first); end.err == nil || !strings.Contains(end.err.Error(), "stopped") {
+		t.Errorf("the first command ended %+v", end)
+	}
+	// Refused, as a command that was never begun is.
+	var refused *proto.Error
+	if end := soon(t, "the second", second); !errors.As(end.err, &refused) || refused.Code != proto.ErrConflict {
+		t.Errorf("the second command ended %+v", end)
+	}
+	if err := soon(t, "the write", written); err == nil {
+		t.Error("a write from before the stop landed after it")
+	}
+	if got, snap := filesOf(t, m, "sandboxes/iso_1"), filesOf(t, m, "snapshots/snap_stop"); got != "a.txt" || snap != "a.txt" {
+		t.Errorf("it holds %q, and its snapshot %q", got, snap)
+	}
+}
+
+// An answer that comes as its sandbox stops, before the command has kept its files, is dropped with them.
+func TestAnAnswerAfterItsRunEndedIsDropped(t *testing.T) {
+	m, begun, finish := commandsManager(t)
+	s := m.sandboxes["iso_1"]
+	ended := startCommand(m, "first")
+	soon(t, "the command", begun)
+	// Held, as the stop holds it, until the runtime's answer is in and the command waits to keep its files.
+	s.mu.Lock()
+	finish <- struct{}{}
+	time.Sleep(100 * time.Millisecond)
+	s.endCommands("stopped")
+	s.mu.Unlock()
+	if end := soon(t, "the command", ended); end.err == nil {
+		t.Errorf("it ended %+v", end)
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "a.txt" {
+		t.Errorf("the stopped sandbox holds %q", got)
+	}
+}
+
+// A sandbox made again under a deleted one's ID never gets the files of the deleted one's command.
+func TestADeletedSandboxsCommandLeavesTheNextOneAlone(t *testing.T) {
+	m, begun, finish := commandsManager(t)
+	ended := startCommand(m, "first")
+	soon(t, "the command", begun)
+	if err := m.Delete(context.Background(), "iso_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(context.Background(), proto.CreateParams{SandboxID: "iso_1", Owner: "acct"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case finish <- struct{}{}:
+	case <-time.After(200 * time.Millisecond): // Its call has been let go already.
+	}
+	if end := soon(t, "the command", ended); end.err == nil {
+		t.Errorf("it ended %+v", end)
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "" {
+		t.Errorf("the new sandbox holds %q", got)
+	}
+}
+
+// A fork, or a saved snapshot, of an isolate whose command runs holds its files as the last command left them, whole,
+// and the command runs on to keep its own.
+func TestAForkLeavesTheSourcesCommandRunning(t *testing.T) {
+	m, begun, finish := commandsManager(t)
+	ended := startCommand(m, "first")
+	soon(t, "the command", begun)
+	if _, err := m.Fork(context.Background(), proto.ForkParams{SandboxID: "iso_1", NewID: "iso_2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SaveSnapshot(context.Background(), proto.SnapshotParams{SandboxID: "iso_1", SnapshotID: "snap_saved"}); err != nil {
+		t.Fatal(err)
+	}
+	finish <- struct{}{}
+	if end := soon(t, "the command", ended); end.err != nil {
+		t.Fatal(end.err)
+	}
+	for dir, want := range map[string]string{"sandboxes/iso_1": "late.txt", "sandboxes/iso_2": "a.txt", "snapshots/snap_saved": "a.txt"} {
+		if got := filesOf(t, m, dir); got != want {
+			t.Errorf("%s holds %q, want %q", dir, got, want)
+		}
+	}
+}
