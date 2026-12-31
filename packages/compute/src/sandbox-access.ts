@@ -201,16 +201,33 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		return role === undefined ? undefined : { principal, role };
 	}
 
-	/** Whether the caller may see a sandbox in an account where they have `role`. */
-	async function canSee(principal: Principal, sandbox: SeenSandbox, role: MemberRole): Promise<boolean> {
+	/**
+	 * Whether the caller may see a sandbox in an account where they have `role`; `left`: only once its person has left the
+	 * account.
+	 */
+	function sees(principal: Principal, sandbox: SeenSandbox, role: MemberRole): boolean | "left" {
 		if (principal.kind === "key" && principal.limits.sandboxIds !== undefined) {
 			const madeByKey = sandbox.createdBy.kind === "api_key" && sandbox.createdBy.id === principal.keyId;
 			if (!principal.limits.sandboxIds.includes(sandbox.id) && !madeByKey) return false;
 		}
 		if (sandbox.visibility === "organisation" || sandbox.ownerUserId === principal.userId) return true;
 		// A private sandbox whose person has left its organisation is left for an admin to delete or share.
-		if (role === "member") return false;
-		return (await store.members.get(memberId(sandbox.accountId, sandbox.ownerUserId))) === undefined;
+		return role === "member" ? false : "left";
+	}
+
+	const ownerMembership = (sandbox: SeenSandbox) => memberId(sandbox.accountId, sandbox.ownerUserId);
+	type HasLeft = (sandbox: SeenSandbox) => boolean | Promise<boolean>;
+	const ownerLeft: HasLeft = async (sandbox) => (await store.members.get(ownerMembership(sandbox))) === undefined;
+
+	/** `sees`, with whether its person has left read here, or as `hasLeft` has it. */
+	async function canSee(
+		principal: Principal,
+		sandbox: SeenSandbox,
+		role: MemberRole,
+		hasLeft = ownerLeft,
+	): Promise<boolean> {
+		const seen = sees(principal, sandbox, role);
+		return seen === "left" ? hasLeft(sandbox) : seen;
 	}
 
 	/** A sandbox the caller may see, checked for `scope`; `not_found` when it is deleted, unless `deleted` allows it. */
@@ -272,8 +289,9 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		sandbox: SeenSandbox,
 		scope: computeSchema.ApiKeyScope,
 		role: MemberRole | undefined,
+		hasLeft?: HasLeft,
 	): Promise<MemberRole> {
-		if (role === undefined || !(await canSee(principal, sandbox, role))) throw notFound("sandbox");
+		if (role === undefined || !(await canSee(principal, sandbox, role, hasLeft))) throw notFound("sandbox");
 		requireScope(principal, scope, role);
 		await refuseShared(principal, sandbox);
 		return role;
@@ -300,11 +318,18 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		const roles = new Map(
 			await Promise.all(accountIds.map(async (id) => [id, await roleIn(store, principal, id)] as const)),
 		);
+		// Their people's memberships together, each once, however many sandboxes are whose.
+		const asked = found.filter((sandbox) => {
+			const role = roles.get(sandbox.accountId);
+			return role !== undefined && sees(principal, sandbox, role) === "left";
+		});
+		const there = new Set((await store.members.list({}, { id: asked.map(ownerMembership) })).map(({ id }) => id));
+		const hasLeft: HasLeft = (sandbox) => !there.has(ownerMembership(sandbox));
 		const allowed = new Map<string, T>();
 		await Promise.all(
 			found.map(async (sandbox) => {
 				try {
-					await mayReach(principal, sandbox, scope, roles.get(sandbox.accountId));
+					await mayReach(principal, sandbox, scope, roles.get(sandbox.accountId), hasLeft);
 					allowed.set(sandbox.id, sandbox);
 				} catch (error) {
 					if (!(error instanceof KantelError && (error.code === "not_found" || error.code === "forbidden")))
