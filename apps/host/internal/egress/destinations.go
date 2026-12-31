@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"syscall"
+	"time"
 )
 
 // ErrDestination is a connection the proxy won't make for a sandbox: to an address that isn't on the public
@@ -23,8 +25,7 @@ type Destinations struct {
 	// Denied is refused too, read at each check, even when Allow names it: the pool mesh's prefix while the host is in
 	// one (package mesh), so a sandbox can't reach another host's mesh address through the proxy.
 	Denied func() []netip.Prefix
-	// Local lists the host's own addresses and the networks they are on; default the host's interfaces, read at each
-	// check.
+	// Local lists the host's own addresses and the networks they are on; default the host's interfaces (hostNetworks).
 	Local func() []netip.Prefix
 }
 
@@ -46,11 +47,44 @@ var reserved = []netip.Prefix{
 
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
+// networksAge is how old the proxy's list of the host's own networks may be. Reading it takes longer the more
+// interfaces there are, and a host has one for each sandbox. Only a network of public addresses the host has just joined
+// can be missed for that long: private ones are refused by their range.
+const networksAge = time.Second
+
+// hostNetworks is the host's own networks, for every check of the proxy's.
+var hostNetworks = networks{read: interfaceNetworks}
+
+// networks keeps what read answered for networksAge.
+type networks struct {
+	read  func() ([]netip.Prefix, error)
+	mu    sync.Mutex
+	at    time.Time
+	known []netip.Prefix
+}
+
+// everyAddress is what is taken for the host's own while its networks can't be read, so that none is let through.
+var everyAddress = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+
+func (n *networks) list() []netip.Prefix {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now()
+	if n.at.IsZero() || now.Sub(n.at) >= networksAge {
+		known, err := n.read()
+		if err != nil {
+			return everyAddress
+		}
+		n.at, n.known = now, known
+	}
+	return n.known
+}
+
 // interfaceNetworks are the host's own addresses, as the prefixes of the networks they are on.
-func interfaceNetworks() []netip.Prefix {
+func interfaceNetworks() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]netip.Prefix, 0, len(addrs))
 	for _, a := range addrs {
@@ -63,7 +97,7 @@ func interfaceNetworks() []netip.Prefix {
 			out = append(out, netip.PrefixFrom(ip.Unmap(), bits).Masked())
 		}
 	}
-	return out
+	return out, nil
 }
 
 // Check says whether the proxy may connect to ip.
@@ -106,7 +140,7 @@ func (d Destinations) Check(ip netip.Addr) error {
 	}
 	local := d.Local
 	if local == nil {
-		local = interfaceNetworks
+		local = hostNetworks.list
 	}
 	for _, p := range local() {
 		if p.Contains(ip) {
