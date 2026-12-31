@@ -155,6 +155,14 @@ takes it away as it starts (`onNotice(undefined)`), so a retry that works leaves
 itself after 10 seconds; it stays while the pointer or focus is on it, while its tab is hidden, or with something in it
 to press, such as a fork's Open.
 
+### ErrorBoundary
+
+**For** keeping an error thrown while drawing something to its own place on screen, with a way to draw it afresh. The
+console has one around the page it shows, which goes with the page's address (`at`), and one around everything
+(`apps/console/src/main.tsx`): a page doesn't need its own.
+
+**Not for** a call that failed (`useLoad`), or code that didn't load (the page's chunk says so).
+
 ### useLoad and OutOfDate
 
 **For** one read a page shows: loading, its value or its error, and `reload`. When a reload gets no answer (the network,
