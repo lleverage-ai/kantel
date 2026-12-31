@@ -262,7 +262,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		emit,
 		hosts: hostRegistry,
 	});
-	const { recordUsage, sampleUsage } = usage;
+	const { recordUsage, sampleUsage, waitingSummaries } = usage;
 
 	// Sandboxes as the API answers them (`sandbox-view.ts`).
 	const views = createSandboxViews({ now, rates, hosts: hostRegistry, usage, baseView });
@@ -846,6 +846,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		publishTemplateBase: (input) => templates.publishTemplateBase(input),
 		sampleUsage,
 		recordUsage,
+		waitingSummaries,
 		sandboxEnv,
 		protectedTable,
 		signingKey,

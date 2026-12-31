@@ -11,7 +11,14 @@ import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type AnyOf, type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID, stubReading } from "../src/stub-backend.ts";
-import { FALLBACK_INTERVAL_MS, HOURLY_SAMPLES, keptSamples, MAX_SAMPLES, spanMean } from "../src/usage.ts";
+import {
+	FALLBACK_INTERVAL_MS,
+	HOURLY_SAMPLES,
+	keptSamples,
+	MAX_SAMPLES,
+	ROLLUPS_WAITING_MAX,
+	spanMean,
+} from "../src/usage.ts";
 import {
 	createUsageSeries,
 	MAX_RAW_POINTS,
@@ -606,6 +613,78 @@ describe("a host's usage ticks, when things happen in between", () => {
 				{ at: T0 - ROLLUP_MS, cpu: 0.1, memoryMb: 1, cpuMax: 0.1, memoryMbMax: 1, readings: 1 },
 			]);
 		}
+	});
+
+	it("keep the newest summaries behind writes that hang, never touching cost, and write them all as it closes", async () => {
+		let clock = T0;
+		const base = createMemoryStore();
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { api, tom } = setup(hostless(() => clock).backend, () => clock, {
+			...base,
+			sandboxSamples: { ...base.sandboxSamples, get: (id) => gate.then(() => base.sandboxSamples.get(id)) },
+		});
+		const boxes = await Promise.all(Array.from({ length: 250 }, () => tom.createSandbox({ wait: true })));
+		expect(api.service.waitingSummaries()).toEqual({ count: 0 });
+		// Some of the first 5 minutes are being written when the writes hang; those after fill the queue, and 5 more.
+		const given = 5;
+		const closed = 1 + ROLLUPS_WAITING_MAX / boxes.length + given;
+		for (let n = 0; n <= closed; n++) {
+			clock = T0 + n * ROLLUP_MS;
+			await api.service.recordUsage(
+				STUB_HOST_ID,
+				tick(
+					clock,
+					boxes.map(({ id }) => one(id, 0.1)),
+				),
+			);
+		}
+		const waiting = api.service.waitingSummaries();
+		const writing = waiting.count - ROLLUPS_WAITING_MAX;
+		expect(waiting.oldestAt).toBe(T0);
+		expect(writing).toBeGreaterThan(0);
+		expect(writing).toBeLessThan(boxes.length);
+		const account = (await tom.getSandbox(boxes[0]?.id ?? "")).accountId;
+		const cost = await tom.getAccountUsage(account, { since: T0 });
+		expect(cost.runningSeconds).toBe((boxes.length * closed * ROLLUP_MS) / 1000);
+
+		release();
+		await api.close();
+		expect(api.service.waitingSummaries()).toEqual({ count: 0 });
+		const newest = Array.from({ length: closed - given - 1 }, (_, n) => given + 1 + n);
+		for (const [index, { id }] of boxes.entries())
+			expect((await base.sandboxSamples.get(id))?.samples.map(({ at }) => (at - T0) / ROLLUP_MS)).toEqual(
+				index < writing ? [0, ...newest] : newest,
+			);
+	});
+
+	it("are exported though more summaries are queued as fast as they are written", async () => {
+		let clock = T0;
+		const base = createMemoryStore();
+		let more: (() => Promise<void>) | undefined;
+		const { api, tom } = setup(hostless(() => clock).backend, () => clock, {
+			...base,
+			sandboxSamples: {
+				...base.sandboxSamples,
+				get: async (id) => {
+					await more?.();
+					return base.sandboxSamples.get(id);
+				},
+			},
+		});
+		const { id } = await tom.createSandbox({ wait: true });
+		const next = async () => {
+			clock += ROLLUP_MS;
+			await api.service.recordUsage(STUB_HOST_ID, tick(clock, [one(id, 0.1)]));
+		};
+		await next();
+		more = next;
+		await next();
+		expect((await api.service.sampleUsage()).length).toBeGreaterThan(0);
+		more = undefined;
+		await api.service.idle();
 	});
 
 	it("count the 5 minutes under way in CPU seconds", async () => {
