@@ -291,18 +291,27 @@ func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p st
 
 var largerThan = regexp.MustCompile(`larger than`)
 
-// openTempBeside opens a new temporary file beside target with 0666 (subject to umask), never following links.
-func openTempBeside(target string) (*os.File, error) {
+// openTempBeside opens a new temporary file beside target, never following links. When target already exists as a
+// regular file, the temporary file is created 0600 so downloaded bytes are never exposed under broader permissions and
+// its existing mode is returned to apply before commit; otherwise it uses 0666 (subject to umask).
+func openTempBeside(target string) (*os.File, *fs.FileMode, error) {
+	createMode := fs.FileMode(0o666)
+	var commitMode *fs.FileMode
+	if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
+		perm := info.Mode().Perm()
+		commitMode = &perm
+		createMode = 0o600
+	}
 	dir, base := filepath.Dir(target), filepath.Base(target)
 	for range 16 {
 		name := filepath.Join(dir, "."+base+".kantel-"+randomSuffix())
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, createMode)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
-		return f, err
+		return f, commitMode, err
 	}
-	return nil, cli.Fail("couldn't create a temporary file beside " + target)
+	return nil, nil, cli.Fail("couldn't create a temporary file beside " + target)
 }
 
 // downloadByURL streams p from sandboxID into dst through a signed download URL (no Authorization header, refusing
@@ -328,8 +337,9 @@ func downloadByURL(ctx context.Context, client *api.Client, sandboxID, p string,
 		base = http.DefaultClient
 	}
 	httpClient := *base
+	from := "Kantel"
 	if parsed, err := url.Parse(signed.URL); err == nil && parsed.Host != "" {
-		from := parsed.Scheme + "://" + parsed.Host
+		from = parsed.Scheme + "://" + parsed.Host
 		httpClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 			to := next.URL.Scheme + "://" + next.URL.Host
 			if to != from {
@@ -353,7 +363,12 @@ func downloadByURL(ctx context.Context, client *api.Client, sandboxID, p string,
 		if errors.As(err, &redirect) {
 			return 0, redirect
 		}
-		return 0, err
+		// Strip *url.Error so the signed download URL capability never leaks into diagnostics.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return 0, &api.UnreachableError{Origin: from, Err: err}
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 400 {
@@ -372,6 +387,13 @@ func downloadByURL(ctx context.Context, client *api.Client, sandboxID, p string,
 	}
 	n, err := io.Copy(dst, res.Body)
 	if err != nil {
+		if ctx.Err() != nil {
+			return n, ctx.Err()
+		}
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return n, &api.UnreachableError{Origin: from, Err: urlErr.Err}
+		}
 		return n, err
 	}
 	if res.ContentLength >= 0 && n != res.ContentLength {
@@ -381,8 +403,10 @@ func downloadByURL(ctx context.Context, client *api.Client, sandboxID, p string,
 }
 
 // downloadRanged finishes reading a file over 1 MiB whose first bytes are head, fetching the rest in parallel 1 MiB
-// ranged reads into dst without holding the whole file in memory.
-func downloadRanged(ctx context.Context, client *api.Client, sandboxID, p string, head []byte, size int64, dst io.Writer) (int64, error) {
+// ranged reads without holding the whole file in memory. When positional is non-nil (an owned temporary file), workers
+// write ranges straight at their offsets; otherwise bytes go sequentially to dst (safe for pipes, terminals and
+// redirected stdout with an existing file offset).
+func downloadRanged(ctx context.Context, client *api.Client, sandboxID, p string, head []byte, size int64, dst io.Writer, positional io.WriterAt) (int64, error) {
 	readSlice := func(rctx context.Context, start, end int64) ([]byte, error) {
 		out := make([]byte, 0, end-start)
 		for at := start; at < end; {
@@ -416,10 +440,10 @@ func downloadRanged(ctx context.Context, client *api.Client, sandboxID, p string
 		offsets = append(offsets, offset)
 	}
 
-	// Into a file: workers write their ranges straight at their offsets, keeping memory to one chunk per worker.
-	if wa, ok := dst.(io.WriterAt); ok {
+	// Into an owned temporary file: workers write their ranges straight at their offsets.
+	if positional != nil {
 		if len(head) > 0 {
-			if _, err := wa.WriteAt(head, 0); err != nil {
+			if _, err := positional.WriteAt(head, 0); err != nil {
 				return 0, err
 			}
 		}
@@ -432,7 +456,7 @@ func downloadRanged(ctx context.Context, client *api.Client, sandboxID, p string
 				cancel()
 				return err
 			}
-			if _, err := wa.WriteAt(chunk, offset); err != nil {
+			if _, err := positional.WriteAt(chunk, offset); err != nil {
 				cancel()
 				return err
 			}
@@ -560,7 +584,7 @@ func downloadToWriter(ctx context.Context, client *api.Client, sandboxID, p stri
 	if n, err := downloadByURL(ctx, client, sandboxID, filePath, dst); !errors.Is(err, errDownloadURLUnsupported) {
 		return filePath, n, err
 	}
-	n, err := downloadRanged(ctx, client, sandboxID, p, head, first.Size, dst)
+	n, err := downloadRanged(ctx, client, sandboxID, p, head, first.Size, dst, nil)
 	return filePath, n, err
 }
 
@@ -595,7 +619,7 @@ func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string
 	if err != nil {
 		return "", "", 0, err
 	}
-	tmp, err := openTempBeside(target)
+	tmp, commitMode, err := openTempBeside(target)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -617,11 +641,16 @@ func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string
 	default:
 		n, err = downloadByURL(ctx, client, sandboxID, filePath, tmp)
 		if errors.Is(err, errDownloadURLUnsupported) {
-			n, err = downloadRanged(ctx, client, sandboxID, p, head, first.Size, tmp)
+			n, err = downloadRanged(ctx, client, sandboxID, p, head, first.Size, tmp, tmp)
 		}
 	}
 	if err != nil {
 		return "", "", 0, err
+	}
+	if commitMode != nil {
+		if err := tmp.Chmod(*commitMode); err != nil {
+			return "", "", 0, err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return "", "", 0, err

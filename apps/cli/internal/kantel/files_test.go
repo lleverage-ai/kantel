@@ -2,11 +2,13 @@ package kantel
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 )
 
 // command is a command as Kantel answers it, with fields changed; a nil value leaves the field out.
@@ -962,6 +966,141 @@ func TestFilesGetStreamsParallelRangedReadsToStdout(t *testing.T) {
 	if maxInFlight.Load() < 2 {
 		t.Errorf("expected parallel ranged reads, max in-flight was %d", maxInFlight.Load())
 	}
+}
+
+func TestDownloadToWriterStreamsToPipeAndPreservesFileOffset(t *testing.T) {
+	big := bigPattern(2*1024*1024 + 123)
+	f := newFake(t, routes{
+		"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+			offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+			length, _ := strconv.Atoi(url.Values(c.Query).Get("length"))
+			return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": offset,
+				"content": base64.StdEncoding.EncodeToString(big[offset:min(offset+length, len(big))])}
+		},
+		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+			return kantelError(501, "not_supported", "mounts off")
+		},
+	})
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client()}
+
+	// Real pipe (*os.File implements io.WriterAt, which would fail with ESPIPE on a pipe).
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotPipe []byte
+	var readErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gotPipe, readErr = io.ReadAll(pr)
+	}()
+	if _, _, err := downloadToWriter(context.Background(), client, "sbx_test1", "/srv/big.bin", pw); err != nil {
+		t.Fatalf("download to pipe: %v", err)
+	}
+	_ = pw.Close()
+	<-done
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	eq(t, "pipe bytes", bytes.Equal(gotPipe, big), true)
+
+	// Redirected regular file with an existing prefix and trailing footer: WriteAt would overwrite offset 0.
+	outPath := filepath.Join(t.TempDir(), "redirected.bin")
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := []byte("HEADER:")
+	footer := []byte(":FOOTER")
+	if _, err := outFile.Write(prefix); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := downloadToWriter(context.Background(), client, "sbx_test1", "/srv/big.bin", outFile); err != nil {
+		t.Fatalf("download to redirected file: %v", err)
+	}
+	if _, err := outFile.Write(footer); err != nil {
+		t.Fatal(err)
+	}
+	_ = outFile.Close()
+	gotFile, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(append(append([]byte(nil), prefix...), big...), footer...)
+	eq(t, "redirected file preserves prefix and position", bytes.Equal(gotFile, want), true)
+}
+
+func TestDownloadPreservesExistingPermissionsWithoutBroadTempFile(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(1024*1024 + 64)
+	for _, wantMode := range []os.FileMode{0o600, 0o640, 0o755} {
+		name := fmt.Sprintf("file-%04o", wantMode)
+		target := filepath.Join(dir, name)
+		if err := os.WriteFile(target, []byte("old"), wantMode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(target, wantMode); err != nil {
+			t.Fatal(err)
+		}
+		var tempPermSeen os.FileMode
+		r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", name}, opts{configDir: dir, routes: routes{
+			"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+				offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+				length, _ := strconv.Atoi(url.Values(c.Query).Get("length"))
+				if offset > 0 {
+					// Inspect temporary file permissions mid-transfer.
+					entries, _ := os.ReadDir(dir)
+					for _, e := range entries {
+						if strings.HasPrefix(e.Name(), "."+name+".kantel-") {
+							if info, err := e.Info(); err == nil {
+								tempPermSeen = info.Mode().Perm()
+							}
+						}
+					}
+				}
+				return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": offset,
+					"content": base64.StdEncoding.EncodeToString(big[offset:min(offset+length, len(big))])}
+			},
+			"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+				return kantelError(501, "not_supported", "mounts off")
+			},
+		}})
+		eq(t, fmt.Sprintf("exit %04o", wantMode), r.Code, 0)
+		eq(t, fmt.Sprintf("temp mode %04o", wantMode), tempPermSeen, os.FileMode(0o600))
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eq(t, fmt.Sprintf("committed mode %04o", wantMode), info.Mode().Perm(), wantMode)
+	}
+}
+
+func TestSignedDownloadTransportErrorDoesNotLeakCapability(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(1024*1024 + 64)
+	// Start and immediately close a server so requests to its URL fail at transport level.
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+
+	secretToken := "kfu_super_secret_download_capability_12345"
+	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "out.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+			return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": 0,
+				"content": base64.StdEncoding.EncodeToString(big[:maxFile])}
+		},
+		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
+			return map[string]any{"url": deadURL + "/v1/files/" + secretToken, "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+		},
+	}})
+	if r.Code == 0 {
+		t.Fatal("expected failure against closed download server")
+	}
+	if strings.Contains(r.Stderr, secretToken) || strings.Contains(r.Stdout, secretToken) {
+		t.Fatalf("signed download token leaked in diagnostics:\nstderr=%s\nstdout=%s", r.Stderr, r.Stdout)
+	}
+	contains(t, "reports origin", r.Stderr, deadURL)
 }
 
 func TestFilesGetStopsWhenAFileChangesSize(t *testing.T) {
