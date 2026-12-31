@@ -207,9 +207,10 @@ export function otlpMetrics(accountId: string, samples: readonly TelemetryUsageS
 
 /**
  * Records of one signal waiting for the next flush, by account, so a busy account never pushes out another's: at most
- * `each` of an account's and `all` together. Those of an account that exports nothing wait too, and go unsent.
+ * `each` of an account's and `all` together, by when each is of (`at`). Those of an account that exports nothing wait
+ * too, and go unsent.
  */
-function createQueues<T>(each: number, all: number) {
+function createQueues<T>(each: number, all: number, at: (item: T) => number) {
 	let queues = new Map<string, T[]>();
 	let total = 0;
 	return {
@@ -233,14 +234,29 @@ function createQueues<T>(each: number, all: number) {
 			total = 0;
 			return taken;
 		},
-		/** What couldn't be sent, ahead of what came since: the newest of it that there is room for. */
+		/**
+		 * Queues again what couldn't be sent: of it and what came since, an account's newest. With too much in all, the
+		 * accounts with the most lose their oldest until all fit, so when each is put back makes no difference.
+		 */
 		putBack(accountId: string, items: readonly T[]): void {
-			const since = queues.get(accountId) ?? [];
-			const room = Math.min(each - since.length, all - total);
-			if (room <= 0) return;
-			const kept = items.slice(-room);
-			queues.set(accountId, [...kept, ...since]);
-			total += kept.length;
+			const queue = [...(queues.get(accountId) ?? []), ...items].sort((a, b) => at(a) - at(b));
+			queues.set(accountId, queue);
+			let most = each;
+			let left = all;
+			const lengths = [...queues.values()].map(({ length }) => Math.min(length, each)).sort((a, b) => a - b);
+			for (const [index, length] of lengths.entries()) {
+				const share = Math.floor(left / (lengths.length - index));
+				if (length > share) {
+					most = share;
+					break;
+				}
+				left -= length;
+			}
+			total = 0;
+			for (const waiting of queues.values()) {
+				if (waiting.length > most) waiting.splice(0, waiting.length - most);
+				total += waiting.length;
+			}
 		},
 	};
 }
@@ -258,9 +274,13 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	const now = options.now ?? (() => Date.now());
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? 10_000;
-	const logs = createQueues<TelemetryLogEntry>(MAX_QUEUED_PER_ACCOUNT, MAX_QUEUED_TOTAL);
+	const logs = createQueues<TelemetryLogEntry>(
+		MAX_QUEUED_PER_ACCOUNT,
+		MAX_QUEUED_TOTAL,
+		({ event }) => event.createdAt,
+	);
 	/** Readings a collector couldn't take. Fresh ones don't queue: `collect` answers all there are at a flush. */
-	const unsent = createQueues<TelemetryUsageSample>(MAX_KEPT_READINGS, MAX_KEPT_READINGS_TOTAL);
+	const unsent = createQueues<TelemetryUsageSample>(MAX_KEPT_READINGS, MAX_KEPT_READINGS_TOTAL, ({ at }) => at);
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	/**

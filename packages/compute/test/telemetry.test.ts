@@ -557,6 +557,71 @@ describe("the exporter", () => {
 		expect(points).toEqual(Array.from({ length: 5_000 }, (_, i) => i));
 	});
 
+	it("keeps every account's newest readings while no collector answers, however they come and whoever fails first", async () => {
+		const store = createMemoryStore();
+		const busy = ["acc_1", "acc_2", "acc_3", "acc_4", "acc_5", "acc_6"];
+		for (const accountId of [...busy, "acc_quiet"]) {
+			await store.telemetry.put({
+				id: accountId,
+				accountId,
+				endpoint: `https://${accountId.replace("_", "-")}.example`,
+				headerNames: [],
+				headers: {},
+				signals: ["metrics"],
+				updatedAt: 0,
+			});
+		}
+		let up = false;
+		const got = new Map<string, number[]>();
+		const reading = (accountId: string, sandbox: number, at: number) => ({
+			accountId,
+			sandboxId: `sbx_${sandbox}`,
+			sandboxType: "isolate" as const,
+			cpu: at,
+			memoryBytes: 1,
+			runningSeconds: 1,
+			at,
+		});
+		let fresh = [
+			// A sandbox's all together, as they are collected: 1,200 sandboxes', 10 each.
+			...busy.flatMap((accountId) =>
+				Array.from({ length: 12_000 }, (_, i) => reading(accountId, Math.floor(i / 10), i % 10)),
+			),
+			...Array.from({ length: 5 }, (_, i) => reading("acc_quiet", 0, i)),
+		];
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (input, init) => {
+				const host = new URL(String(input)).hostname;
+				// The quiet account's fails last.
+				if (!up && host.startsWith("acc-quiet")) await new Promise((resolve) => setTimeout(resolve, 20));
+				if (!up) return new Response("{}", { status: 503 });
+				const body = JSON.parse(String(init?.body)) as {
+					resourceMetrics: { scopeMetrics: { metrics: MetricShape[] }[] }[];
+				};
+				const points = body.resourceMetrics[0]?.scopeMetrics[0]?.metrics[0]?.gauge?.dataPoints ?? [];
+				got.set(host, [...(got.get(host) ?? []), ...points.map(({ asDouble }) => asDouble ?? -1)]);
+				return new Response("{}", { status: 200 });
+			},
+			collect: async () => {
+				const taken = fresh;
+				fresh = [];
+				return taken;
+			},
+		});
+		await exporter.flush();
+		up = true;
+		await exporter.flush();
+		expect(got.get("acc-quiet.example")).toEqual([0, 1, 2, 3, 4]);
+		const lengths = busy.map((id) => got.get(`${id.replace("_", "-")}.example`)?.length ?? 0);
+		expect(new Set(lengths).size).toBe(1);
+		expect(lengths[0]).toBe(Math.floor((50_000 - 5) / 6));
+		// The oldest of every sandbox went, none of the newest: 8,332 of the 12,000, 1,200 to a time.
+		const kept = got.get("acc-1.example") ?? [];
+		expect(kept.filter((at) => at >= 4)).toHaveLength(6 * 1_200);
+		expect(Math.min(...kept)).toBe(3);
+	});
+
 	it("sends nothing more to an export removed or changed since the flush began", async () => {
 		const store = createMemoryStore();
 		const taking = { id: "acc_1", accountId: "acc_1", headerNames: [], headers: {}, updatedAt: 0 };
