@@ -27,7 +27,7 @@ const (
 	InstallerURL = "https://kantel.dev/install.sh"
 	// HostInstallerURL is the host installer host join runs, from Kantel's latest GitHub Release;
 	// KANTEL_HOST_INSTALLER_URL changes it.
-	HostInstallerURL = "https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh"
+	HostInstallerURL = "https://kantel.dev/host.sh"
 	// defaultPort is the control plane's port on 127.0.0.1 unless KANTEL_GATEWAY_PORT says otherwise.
 	defaultPort = "58090"
 )

@@ -853,7 +853,7 @@ export interface HostsServiceOptions {
 	readonly publicUrl: string;
 	/**
 	 * The join command, with `{url}` and `{token}`. Default: the host installer from Kantel's latest GitHub Release,
-	 * `curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}`.
+	 * `curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url {url} --token {token}`.
 	 */
 	readonly joinCommand?: string;
 	/**
@@ -1185,8 +1185,7 @@ export async function hashSecret(value: string): Promise<string> {
 	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const DEFAULT_JOIN_COMMAND =
-	"curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url {url} --token {token}";
+const DEFAULT_JOIN_COMMAND = "curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url {url} --token {token}";
 const LABEL_KEY = /^[a-z0-9][a-z0-9._/-]{0,62}$/i;
 /** How many times a create places itself when creates at once take the vCPUs its pool lets the host chosen book. */
 const VCPU_PLACE_ATTEMPTS = 3;

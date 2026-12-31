@@ -36,7 +36,7 @@ kantel-admin host list
 | `bootstrap-key [--save]` | Prints the deployment's first compute key (it has `hosts:admin`), or saves it in `kantel`'s config. |
 | `host list`, `host info <id>` | The machines that have joined. |
 | `host add [--name] [--label k=v] [--expires-minutes n] [--ssh user@machine]` | A one-use join token and its command; `--ssh` runs it on the machine for you. |
-| `host join --url URL --token kth_…` | On the new machine, as root: runs the host installer (`install.sh`) from Kantel's latest release, which downloads `kantel-host`, checks its SHA-256 and runs `kantel-host install`. `KANTEL_HOST_INSTALLER_URL` runs another copy. |
+| `host join --url URL --token kth_…` | On the new machine, as root: runs the host installer (`https://kantel.dev/host.sh`), which downloads `kantel-host`, checks who built it and runs `kantel-host install`. `KANTEL_HOST_INSTALLER_URL` runs another copy. |
 | `host run -- doctor` | Any other `kantel-host` command on this machine. |
 | `host drain <id> [--undo]`, `host revoke <id> --yes` | Stop new sandboxes on a host, or revoke its credential. |
 
