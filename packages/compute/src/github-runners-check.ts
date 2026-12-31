@@ -6,7 +6,7 @@
 import type { computeSchema } from "@kantel/api";
 import { isKantelError } from "@kantel/contracts";
 import type { AppRegistration, GithubApp } from "./github-app.ts";
-import type { StoredGithubRunners } from "./github-runners.ts";
+import type { StoredGithubRunners } from "./runner-records.ts";
 
 /** The permissions an App needs for its runners, by where they are registered: GitHub's names, and its page's. */
 export const RUNNER_PERMISSIONS = {
