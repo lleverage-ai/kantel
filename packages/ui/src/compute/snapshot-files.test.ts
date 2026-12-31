@@ -13,6 +13,7 @@ import {
 	MICROVM_ROOT,
 	PREVIEW_PART_BYTES,
 	parentOf,
+	readStart,
 	readWhole,
 	sortEntries,
 	textOf,
@@ -240,5 +241,40 @@ describe("the file preview", () => {
 		await new Promise((resolve) => setTimeout(resolve, 60));
 		// The first part, then one or two reads for each of the four on their way, and none after.
 		expect(reads).toBeLessThanOrEqual(1 + 4 * 2 + 3);
+	});
+});
+
+describe("an open file read again", () => {
+	const content = (size: number) => new Uint8Array(size).map((_, at) => at % 251);
+	const reading = (whole: () => Uint8Array) => ({
+		read: async (_id: string, _path: string, { offset, length }: FileRange) => ({
+			bytes: whole().subarray(offset, offset + length),
+			size: whole().byteLength,
+		}),
+	});
+
+	it("reads as far as was shown and no further, or all of a shorter file", async () => {
+		const file = content(3 * PREVIEW_PART_BYTES);
+		const shown = await readStart(
+			reading(() => file),
+			"sbx",
+			"log",
+			() => PREVIEW_PART_BYTES + 1,
+		);
+		expect([shown.bytes.byteLength, shown.size]).toEqual([2 * PREVIEW_PART_BYTES, file.byteLength]);
+		expect(shown.bytes).toEqual(file.subarray(0, 2 * PREVIEW_PART_BYTES));
+		const short = await readStart(
+			reading(() => content(5)),
+			"sbx",
+			"log",
+			() => PREVIEW_PART_BYTES,
+		);
+		expect(short).toEqual({ bytes: content(5), size: 5 });
+	});
+
+	it("refuses to join parts of a file that shrank between them", async () => {
+		let reads = 0;
+		const shrinks = reading(() => content(reads++ < 2 ? 3 * PREVIEW_PART_BYTES : 10));
+		await expect(readStart(shrinks, "sbx", "log", () => 3 * PREVIEW_PART_BYTES)).rejects.toThrow("changed while");
 	});
 });

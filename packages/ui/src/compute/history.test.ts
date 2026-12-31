@@ -76,6 +76,81 @@ describe("a folder read in parts", () => {
 	});
 });
 
+function Live({ load }: { load: () => Promise<HistoryPage<SnapshotEntry>> }) {
+	folderShown = useFolder(load, [load]);
+	return null;
+}
+
+describe("a folder read again", () => {
+	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+	beforeEach(() => {
+		const document = { ...listens, nodeType: 9, activeElement: null };
+		vi.stubGlobal("window", { ...listens, document, HTMLIFrameElement: class {} });
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	/** A folder of `names`, two a part, as it is at each part's read; `gate` holds a part back. */
+	function folder(names: { now: string }, gate: (from: number) => Promise<unknown> = async () => {}) {
+		const part = async (from: number): Promise<HistoryPage<SnapshotEntry>> => {
+			await gate(from);
+			const items = [...names.now].slice(from, from + 2).map((name) => ({ name, path: name, kind: "file" as const }));
+			return { items, ...(from + 2 < names.now.length ? { more: () => part(from + 2) } : {}) };
+		};
+		return () => part(0);
+	}
+	const shown = () =>
+		folderShown?.state.status === "ready" ? folderShown.state.value.map(({ name }) => name).join("") : undefined;
+	async function open(load: () => Promise<HistoryPage<SnapshotEntry>>) {
+		const { document } = window;
+		const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
+		await act(async () => root.render(createElement(Live, { load })));
+		return () => act(async () => root.unmount());
+	}
+
+	it("reads as many parts as were shown, taking in what's new and dropping what has gone, and goes on from there", async () => {
+		const names = { now: "abcdefgh" };
+		const close = await open(folder(names));
+		await act(async () => folderShown?.more?.());
+		expect(shown()).toBe("abcd");
+		names.now = "aXcdefgh";
+		await act(async () => folderShown?.reload());
+		expect(shown()).toBe("aXcd");
+		await act(async () => folderShown?.more?.());
+		expect(shown()).toBe("aXcdef");
+		// Shorter than was shown: all there is.
+		names.now = "aX";
+		await act(async () => folderShown?.reload());
+		expect(shown()).toBe("aX");
+		expect(folderShown?.more).toBeUndefined();
+		await close();
+	});
+
+	it("has the part that was asked for as it was read again, whichever of the two comes first", async () => {
+		const names = { now: "abcdef" };
+		let letGo = () => {};
+		let held = false;
+		const close = await open(
+			folder(names, async (from) => {
+				// Only the first ask for the second part: the read again has its own.
+				if (from !== 2 || held) return;
+				held = true;
+				await new Promise<void>((resolve) => {
+					letGo = resolve;
+				});
+			}),
+		);
+		await act(async () => folderShown?.more?.());
+		names.now = "Xbcdef";
+		await act(async () => folderShown?.reload());
+		expect(shown()).toBe("Xbcd");
+		await act(async () => letGo());
+		expect(shown()).toBe("Xbcd");
+		expect(folderShown?.reading).toBe(false);
+		await close();
+	});
+});
+
 describe("a sandbox's timeline read in parts", () => {
 	it("shows nothing from before the time both its commands and its snapshots are read back to", () => {
 		const command = (at: number) => ({

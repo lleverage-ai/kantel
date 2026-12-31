@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { HostingMode } from "./compute-model.ts";
+import type { FileRange, HistoryPage, HostingMode, SandboxEntry, SandboxesSource } from "./compute-model.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 import { SandboxPage, type SandboxView } from "./sandbox-page.tsx";
 import type { FilesAt } from "./snapshot-files.tsx";
@@ -22,6 +22,7 @@ function Scenario({
 	uncheckable = false,
 	unsaved = false,
 	fileLinks,
+	files: given,
 }: {
 	sandboxId?: string;
 	/** Where the Files tab opens, as the address would say. */
@@ -43,6 +44,8 @@ function Scenario({
 	unsaved?: boolean;
 	/** Files have links to download them from, or its host answers that it has none. */
 	fileLinks?: "given" | "none";
+	/** Its files, in place of the sample's. */
+	files?: NonNullable<SandboxesSource["files"]>;
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures({ hosting, ...options });
@@ -54,10 +57,13 @@ function Scenario({
 		};
 	});
 	const [sandboxes] = useState(() => {
-		if (unavailable === undefined && !unshaped && !unsaved && fileLinks === undefined) return source.sandboxes;
-		const { files } = source.sandboxes;
+		if (unavailable === undefined && !unshaped && !unsaved && fileLinks === undefined && given === undefined) {
+			return source.sandboxes;
+		}
+		const files = given ?? source.sandboxes.files;
 		return {
 			...source.sandboxes,
+			...(files === undefined ? {} : { files }),
 			...(fileLinks !== undefined && files !== undefined
 				? {
 						files: {
@@ -188,6 +194,42 @@ export const FileLinked: Story = () => (
 export const FileUnlinked: Story = () => (
 	<Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} fileLinks="none" />
 );
+
+/** A folder that something in the sandbox is writing to: each read of it finds a longer log, a new file and one gone. */
+export const FilesChanging: Story = () => {
+	const [reads, setReads] = useState(0);
+	const [files] = useState(() => {
+		let count = 0;
+		const log = () =>
+			new TextEncoder().encode(Array.from({ length: count * 50 }, (_, at) => `line ${at + 1}\n`).join(""));
+		const file = (name: string, sizeBytes = 120): SandboxEntry => ({
+			...{ name, path: `home/user/${name}`, kind: "file", sizeBytes },
+			modifiedAt: FIXTURE_NOW - 60_000 + count,
+		});
+		const part = (names: readonly string[]): HistoryPage<SandboxEntry> => ({
+			items: names.slice(0, 20).map((name) => file(name, name === "app.log" ? log().byteLength : undefined)),
+			...(names.length <= 20 ? {} : { more: async () => part(names.slice(20)) }),
+		});
+		return {
+			list: async () => {
+				count += 1;
+				setReads(count);
+				const names = Array.from({ length: 60 }, (_, at) => `run-${String(at + 1).padStart(2, "0")}.json`);
+				return part(["app.log", ...(count > 1 ? [`made-${count}.txt`] : []), ...names.slice(count - 1)]);
+			},
+			read: async (_id: string, _path: string, { offset, length }: FileRange) => {
+				const bytes = log();
+				return { bytes: bytes.subarray(offset, offset + length), size: bytes.byteLength };
+			},
+		};
+	});
+	return (
+		<>
+			<p className="text-sm text-muted">Reads of the folder: {reads}</p>
+			<Scenario view="files" files={files} />
+		</>
+	);
+};
 
 /** Its desktop, full size in the console. */
 export const Desktop: Story = () => <Scenario view="desktop" />;

@@ -107,7 +107,7 @@ export function FilesTab({
 	if (shown === "live" && files !== undefined) {
 		return (
 			<div className="flex min-w-0 flex-col gap-3">
-				<SnapshotFiles source={files} snapshotId={sandbox.id} {...browse} />
+				<SnapshotFiles source={files} snapshotId={sandbox.id} live {...browse} />
 			</div>
 		);
 	}

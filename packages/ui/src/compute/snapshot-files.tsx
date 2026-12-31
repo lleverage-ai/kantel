@@ -7,6 +7,9 @@
 // Show more, and a file's first part only when it's picked, the next on Load more. Nothing is read ahead, and a file the
 // preview can't show (a binary, by its name or its bytes) is read no further. Stories bind the source to fixtures.
 //
+// A running sandbox's files change (`live`): Refresh, and coming back to the tab, read the folder again, as much of it as
+// was shown, and the open file where the folder says it has changed.
+//
 // Where it may go depends on the sandbox (`filesRoot`): an isolate has only /workspace, so the browser starts there and
 // never goes above it; a microVM's opens at its person's home, /home/user, and may go up to /.
 
@@ -17,8 +20,10 @@ import { Button, IconButton } from "../primitives/button.tsx";
 import { fileTypeIcon } from "../primitives/file-icons.ts";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
-import { FolderUpIcon, LucideFolderIcon } from "../primitives/lucide.tsx";
+import { useReloadOn } from "../primitives/load.ts";
+import { FolderUpIcon, LucideFolderIcon, ReconnectIcon } from "../primitives/lucide.tsx";
 import { CommandBlock } from "../primitives/one-time-secret.tsx";
+import { usePageShown } from "../primitives/page-shown.ts";
 import { plainClick } from "../primitives/plain-click.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
@@ -125,6 +130,8 @@ export interface SnapshotFilesProps {
 	/** Says where the back button goes: "Back to saved snapshots". No back button without `onBack`. */
 	readonly backLabel?: string;
 	readonly onBack?: () => void;
+	/** They can change, as a running sandbox's do and a snapshot's don't: Refresh, and read again as the tab is shown. */
+	readonly live?: boolean;
 	/** Opens a folder, or a file in the preview, or closes it. */
 	readonly onNavigate: (at: FilesAt) => void;
 	/** The address of a place in the browser, so its folders and files are links. */
@@ -201,6 +208,7 @@ export function SnapshotFiles({
 	now,
 	backLabel,
 	onBack,
+	live = false,
 	onNavigate,
 	href,
 }: SnapshotFilesProps) {
@@ -231,6 +239,10 @@ export function SnapshotFiles({
 		});
 	}, [source, snapshotId, path, readingStart]);
 	const { state, reload } = read;
+	const onScreen = usePageShown();
+	useReloadOn(onScreen, () => {
+		if (live && onScreen) reload();
+	});
 	const listed = state.status === "ready" ? state.value : undefined;
 	const entries = useMemo(() => (listed === undefined ? undefined : sortEntries(listed)), [listed]);
 	const openEntry =
@@ -283,6 +295,16 @@ export function SnapshotFiles({
 							onClick={() => onNavigate({ path: parentOf(path) })}
 							className="-ml-1"
 						/>
+						{live ? (
+							<IconButton
+								variant="ghost"
+								size="sm"
+								label="Refresh"
+								icon={<ReconnectIcon />}
+								busy={read.pending && entries !== undefined}
+								onClick={reload}
+							/>
+						) : null}
 						<Breadcrumbs
 							label="Folder"
 							parents={parents}
@@ -459,7 +481,7 @@ type Reading =
 export function useFileReading(
 	source: Pick<FilesSource, "read" | "maxFileBytes">,
 	id: string,
-	entry: Pick<SnapshotEntry, "name" | "path" | "sizeBytes">,
+	entry: Pick<SnapshotEntry, "name" | "path" | "sizeBytes" | "modifiedAt">,
 ) {
 	const [reading, setReading] = useState<Reading>({ status: "loading" });
 	const [attempt, setAttempt] = useState(0);
@@ -497,6 +519,36 @@ export function useFileReading(
 		};
 	}, [source, id, entry.path, entry.name, attempt]);
 
+	// What its folder says of it, once that is read: a change means that what shows is of an older one.
+	const said = entry.sizeBytes === undefined ? undefined : `${entry.sizeBytes} ${entry.modifiedAt}`;
+	const readAs = useRef(said);
+	useEffect(() => {
+		const before = readAs.current;
+		readAs.current = said ?? before;
+		if (said === undefined || before === undefined || said === before) return;
+		if (latest.current.status !== "text") {
+			setAttempt((value) => value + 1);
+			return;
+		}
+		let current = true;
+		// In place of what shows, all at once and as far as it did, so the preview stays where it was scrolled to.
+		const shown = () => {
+			const now = latest.current;
+			return now.status !== "text" ? 0 : now.bytes.byteLength + (now.more === "loading" ? PREVIEW_PART_BYTES : 0);
+		};
+		readStart(source, id, entry.path, shown).then(
+			({ bytes, size }) => {
+				if (current) setReading(readingOf(bytes, size));
+			},
+			(error: unknown) => {
+				if (current) setReading({ status: "error", error });
+			},
+		);
+		return () => {
+			current = false;
+		};
+	}, [source, id, entry.path, said]);
+
 	const more = useCallback(() => {
 		const now = latest.current;
 		if (now.status !== "text" || now.more !== "idle") return;
@@ -510,10 +562,7 @@ export function useFileReading(
 					setReading({ status: "error", error: new Error(FILE_CHANGED) });
 					return;
 				}
-				const bytes = new Uint8Array(now.bytes.byteLength + part.bytes.byteLength);
-				bytes.set(now.bytes);
-				bytes.set(part.bytes, now.bytes.byteLength);
-				const next = readingOf(bytes, part.size);
+				const next = readingOf(joinBytes(now.bytes, part.bytes), part.size);
 				// Text that stops being text further on: what was shown stays, and no more is read.
 				setReading(next.status === "text" ? next : { ...now, more: "done" });
 			},
@@ -524,6 +573,30 @@ export function useFileReading(
 	}, [source, id, entry.path]);
 
 	return { reading, more, retry: () => setAttempt((value) => value + 1) };
+}
+
+function joinBytes(first: Uint8Array, rest: Uint8Array): Uint8Array {
+	const bytes = new Uint8Array(first.byteLength + rest.byteLength);
+	bytes.set(first);
+	bytes.set(rest, first.byteLength);
+	return bytes;
+}
+
+/** A file from its start, a part at a time, until `enough` bytes of it are read, or all of it. */
+export async function readStart(
+	source: Pick<FilesSource, "read">,
+	id: string,
+	path: string,
+	enough: () => number,
+): Promise<FilePart> {
+	let { bytes, size } = await source.read(id, path, { offset: 0, length: PREVIEW_PART_BYTES });
+	while (bytes.byteLength < size && bytes.byteLength < enough()) {
+		const part = await source.read(id, path, { offset: bytes.byteLength, length: PREVIEW_PART_BYTES });
+		if (changedUnder(bytes.byteLength, size, part)) throw new Error(FILE_CHANGED);
+		bytes = joinBytes(bytes, part.bytes);
+		size = part.size;
+	}
+	return { bytes, size };
 }
 
 const FILE_CHANGED = "This file changed while Kantel was reading it.";
