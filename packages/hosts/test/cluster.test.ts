@@ -21,7 +21,7 @@ import {
 import { HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
-import { createMemoryHostStore, type HostStore } from "../src/store.ts";
+import { createMemoryHostStore, type HostRecord, type HostStore } from "../src/store.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const opened: { close(): void }[] = [];
@@ -143,6 +143,39 @@ describe("gateway replicas", () => {
 		await a.service.sandboxes.call<HostSandbox>("sbx-far", "sandbox.stop");
 		expect(forwarded).toHaveLength(3);
 	});
+
+	it.each([
+		["a newer one has an older one send", "older", "newer"],
+		["an older one has a newer one send", "newer", "older"],
+		["a newer one has a newer one send", "newer", "newer"],
+	] as const)(
+		"send a host an upstream's credentials unless the replica it would ask answers for them: %s",
+		async (_, holding, asking) => {
+			const { hosts, replica, join } = cluster();
+			// One from before hosts fetched them knows of no host that does: it sends what it is given as it is, and says
+			// nothing of it when asked.
+			const asBefore = <T extends HostRecord | undefined>(host: T): T =>
+				host?.facts === undefined ? host : { ...host, facts: { ...host.facts, features: [] } };
+			const older: HostStore = {
+				...hosts,
+				getHost: async (hostId) => asBefore(await hosts.getHost(hostId)),
+				listHosts: async () => (await hosts.listHosts()).map(asBefore),
+			};
+			const registry = { older, newer: hosts };
+			const holder = await replica("rep_holder", registry[holding]);
+			const asker = await replica("rep_asker", registry[asking]);
+			const hostId = await join(holder.service);
+			const host = new FakeHost(holder.service, hostId, [HOST_FEATURES.upstreamFetch]);
+			host.connect();
+			await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+			await asker.node.tick();
+			const upstream = "https://proxy.test";
+			const headers = { "x-account-secret": "s3cret" };
+			await asker.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-far", egress: { upstream, headers } });
+			const sent = host.calls.find(({ method }) => method === "sandbox.create")?.params.egress;
+			expect(sent).toEqual(holding === "older" ? { upstream, headers } : { upstream, upstreamCredentials: true });
+		},
+	);
 
 	it("hear that a sandbox is deleted once its host's word of it is taken by the replica holding the host", async () => {
 		const { hosts, replica, join, forwarded } = cluster();
