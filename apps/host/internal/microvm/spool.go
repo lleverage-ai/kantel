@@ -3,19 +3,27 @@ package microvm
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 )
 
 // spool makes memory snapshots fast: Firecracker writes a VM's memory to a file in RAM (tmpfs), which takes about a
 // second for 2 GiB where a busy disk can take fifteen, and the stop or fork returns. A worker then copies the file
 // to disk (sparsely: zero pages take no space) and swaps it in where the symlinks were. A VM restored from a spooled
 // file maps it privately, so it keeps working when the file moves; the RAM is freed when the last VM using it stops.
+// A file the disk can't take yet (a full one) stays in RAM, and counted, until each of its symlinks has a file of its own
+// or is gone.
 //
 // After a reboot the spool is empty and its symlinks dangle: a sandbox whose memory hadn't reached the disk yet
 // boots from its disk instead (its processes restart; its files are kept).
@@ -37,9 +45,18 @@ type spool struct {
 	// it. It is cancelled as the last lets go.
 	held  map[string]int
 	queue chan string
+	// waits is how long each file the disk didn't take was last left before its next try; retry is the first.
+	waits map[string]time.Duration
+	retry time.Duration
 
 	beforeRename func(target string) // tests: called after the copy, before the lock is taken to rename
 }
+
+// A file the disk didn't take is tried again after spoolRetry, doubling to spoolRetryMost.
+const (
+	spoolRetry     = time.Second
+	spoolRetryMost = time.Minute
+)
 
 func newSpool(dir string, maxBytes int64, log *slog.Logger) *spool {
 	if dir == "" || maxBytes <= 0 {
@@ -49,7 +66,7 @@ func newSpool(dir string, maxBytes int64, log *slog.Logger) *spool {
 		log.Warn("no memory spool", "dir", dir, "error", err)
 		return nil
 	}
-	sp := &spool{dir: dir, max: maxBytes, log: log, targets: map[string][]string{}, charged: map[string]int64{}, held: map[string]int{}, queue: make(chan string, 1024)}
+	sp := &spool{dir: dir, max: maxBytes, log: log, targets: map[string][]string{}, charged: map[string]int64{}, held: map[string]int{}, queue: make(chan string, 1024), waits: map[string]time.Duration{}, retry: spoolRetry}
 	go sp.worker()
 	return sp
 }
@@ -111,6 +128,7 @@ func (sp *spool) letGo(path string) {
 func (sp *spool) release(path string) {
 	sp.used -= sp.charged[path]
 	delete(sp.charged, path)
+	delete(sp.waits, path)
 }
 
 // place points target at the spooled file and queues the file for the disk. Call it once per spooled file, after
@@ -129,9 +147,9 @@ func (sp *spool) place(path, target string) error {
 }
 
 // link makes dst the same memory file as src: a hard link once on disk, another symlink while it's spooled. A src
-// that is neither a file on disk nor a spool file still to be moved there (a symlink into a spool a reboot emptied, or
-// one whose move gave up) has no memory to link: that is an error, not a link to the dangling symlink, so the snapshot
-// keeps its disk alone and a sandbox made from it boots rather than failing to restore.
+// that is neither a file on disk nor a spool file still to be moved there (a symlink into a spool a reboot emptied) has
+// no memory to link: that is an error, not a link to the dangling symlink, so the snapshot keeps its disk alone and a
+// sandbox made from it boots rather than failing to restore.
 func (sp *spool) link(src, dst string) error {
 	if sp != nil {
 		// Held through the check and the link: a flush renames the file on disk over src under it.
@@ -165,7 +183,7 @@ func (sp *spool) worker() {
 }
 
 // flush copies one spooled file to disk once (beside the first of its targets still pointing at it), hard-links
-// that copy over each such target, and frees the RAM.
+// that copy over each such target, and frees the RAM. While a target still needs the file, it is kept and tried again.
 func (sp *spool) flush(path string) {
 	var copied string // the disk copy, a hidden file the targets are hard-linked to
 	defer func() {
@@ -176,16 +194,23 @@ func (sp *spool) flush(path string) {
 	for {
 		sp.mu.Lock()
 		targets := sp.targets[path]
+		again := sp.waits[path] > 0
 		sp.mu.Unlock()
+		var failed error
 		for _, target := range targets {
-			if dest, err := os.Readlink(target); err != nil || dest != path {
+			if !pointsAt(target, path) {
 				continue // deleted or replaced meanwhile
 			}
 			tmp := target + ".spool"
 			if copied == "" {
 				dst := filepath.Join(filepath.Dir(target), "."+filepath.Base(path)+".copy")
+				if again && !roomFor(path, filepath.Dir(target)) {
+					// Not begun: each try would fill what is left of the disk the running machines write to.
+					failed = syscall.ENOSPC
+					continue
+				}
 				if err := copySparse(path, dst); err != nil {
-					sp.log.Warn("memory spool: couldn't copy to disk", "file", path, "error", err)
+					failed = err
 					_ = os.Remove(dst)
 					continue
 				}
@@ -193,7 +218,8 @@ func (sp *spool) flush(path string) {
 			}
 			_ = os.Remove(tmp)
 			if err := os.Link(copied, tmp); err != nil {
-				if copySparse(path, tmp) != nil {
+				if err := copySparse(path, tmp); err != nil {
+					failed = err
 					_ = os.Remove(tmp)
 					continue
 				}
@@ -203,27 +229,50 @@ func (sp *spool) flush(path string) {
 			}
 			// The copy took seconds: the target may have moved on to a newer stop's memory meanwhile.
 			sp.mu.Lock()
-			if dest, err := os.Readlink(target); err != nil || dest != path {
+			if !pointsAt(target, path) {
 				sp.mu.Unlock()
 				_ = os.Remove(tmp)
 				continue
 			}
 			if err := os.Rename(tmp, target); err != nil {
+				failed = err
 				_ = os.Remove(tmp)
 			}
 			sp.mu.Unlock()
 		}
-		// A link made while copying is another symlink to place: go round again for it.
 		sp.mu.Lock()
-		if len(sp.targets[path]) == len(targets) {
+		left := slices.DeleteFunc(slices.Clone(sp.targets[path]), func(target string) bool { return !pointsAt(target, path) })
+		if _, err := os.Stat(path); len(left) == 0 || errors.Is(err, fs.ErrNotExist) {
 			delete(sp.targets, path)
 			sp.release(path)
 			sp.mu.Unlock()
 			break
 		}
+		sp.targets[path] = left
+		if failed != nil {
+			wait := min(max(2*sp.waits[path], sp.retry), spoolRetryMost)
+			sp.waits[path] = wait
+			sp.mu.Unlock()
+			sp.log.Warn("memory spool: the disk didn't take a stopped VM's memory; it is kept in RAM", "file", path, "error", failed, "retryIn", wait)
+			time.AfterFunc(wait, func() { sp.queue <- path })
+			return
+		}
 		sp.mu.Unlock()
+		// A link made while copying is another symlink to place: go round again for it.
 	}
 	_ = os.Remove(path)
+}
+
+// pointsAt says whether target is still a symlink to the spooled file at path.
+func pointsAt(target, path string) bool {
+	dest, err := os.Readlink(target)
+	return err == nil && dest == path
+}
+
+// roomFor says whether dir's file system has free what the file at path takes; one that can't be measured does.
+func roomFor(path, dir string) bool {
+	var st syscall.Statfs_t
+	return syscall.Statfs(dir, &st) != nil || int64(st.Bavail)*st.Bsize >= fsutil.Allocated(path, nil)
 }
 
 // adopt re-queues the spooled files the symlinks under root point at, after the daemon restarts (not the
