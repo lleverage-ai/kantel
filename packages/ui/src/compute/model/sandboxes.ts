@@ -242,7 +242,6 @@ export interface SandboxesSource {
 	/** Stops its machine and keeps its memory, for `resume` to carry on from. */
 	pause(id: string): Promise<Sandbox>;
 	resume(id: string): Promise<Sandbox>;
-	/** A new sandbox from this one's latest snapshot. */
 	/** A copy of it: as it is now while it runs, else from its newest snapshot, or from the one of its own given. */
 	fork(id: string, snapshotId?: string): Promise<Sandbox>;
 	/** Restarts a sandbox's machine that doesn't answer; the disk is kept. */

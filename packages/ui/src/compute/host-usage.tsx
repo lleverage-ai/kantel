@@ -79,6 +79,19 @@ export function HostMemory({ host, live }: { host: Host; live: LiveUsage }) {
 	);
 }
 
+/** A graph's latest figure, and quietly the most in its span: undefined with no reading. */
+function figure(latest: string | undefined, values: readonly number[], text: (value: number) => string) {
+	if (latest === undefined) return {};
+	return {
+		value: (
+			<>
+				{latest}
+				{values.length === 0 ? null : <span className="text-muted">, peak {text(Math.max(...values))}</span>}
+			</>
+		),
+	};
+}
+
 /**
  * An opened row: the host's CPU, memory and disk over the last 10 minutes, side by side, or one under another on a
  * phone, and what's given to its sandboxes under them.
@@ -98,7 +111,7 @@ export function HostGraphs({ host, live, narrow = false }: { host: Host; live: L
 			<div className={`grid min-w-0 gap-4 ${narrow ? "grid-cols-1" : "grid-cols-3"}`}>
 				<UsageGraph
 					title="CPU"
-					{...(last === undefined ? {} : { value: `${percent(last.cpu)} of ${host.vcpus} vCPU` })}
+					{...figure(last && `${percent(last.cpu)} of ${host.vcpus} vCPU`, cpu.values, percent)}
 					values={cpu.values}
 					timed={cpu.timed}
 					tone="cpu"
@@ -107,13 +120,13 @@ export function HostGraphs({ host, live, narrow = false }: { host: Host; live: L
 				/>
 				<UsageGraph
 					title="Memory"
-					{...(last === undefined ? {} : { value: `${gbText(last.memUsedBytes)} of ${gbText(memTotal)} GB` })}
+					{...figure(last && `${gbText(last.memUsedBytes)} of ${gbText(memTotal)} GB`, memory.values, gbText)}
 					values={memory.values}
 					max={memTotal}
 					timed={memory.timed}
 					tone="memory"
 					loading={loading}
-					label={`${host.name}'s memory over the last 10 minutes`}
+					label={`${host.name}'s memory over the last 10 minutes, peak ${gbText(Math.max(0, ...memory.values))} GB`}
 				/>
 				<UsageGraph
 					title="Disk"

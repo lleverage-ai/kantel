@@ -1,9 +1,9 @@
 // A sandbox's ports with an HTTPS URL of their own, on its Overview: each private (only with the token from when it
 // was exposed) or public (anyone with the URL). Expose gives a port a URL; a private port's link carries its token and
 // is shown once, to copy. A private port's listed address has no token, so it's shown as an address, not a link: New
-// link gives it another, which ends the one before, and asks first. One change to a port at a time, so a later Hide can't be undone by an earlier change landing
-// after it; the guard belongs to the sandbox, not to this view, so leaving the tab mid-change doesn't drop it. Every
-// call goes through the `SandboxesSource` the host binds.
+// link gives it another, which ends the one before, and asks first. One change to a port at a time, so a later Hide
+// can't be undone by an earlier change landing after it; the guard belongs to the sandbox, not to this view, so leaving
+// the tab mid-change doesn't drop it. Every call goes through the `SandboxesSource` the host binds.
 
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
