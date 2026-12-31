@@ -240,15 +240,59 @@ func credentialLine(caller api.Caller) string {
 	return ""
 }
 
-// revokeOwnToken revokes the personal token s signs in with, as logout and a new login do; answers whether it did.
-func revokeOwnToken(c *cli.Context, s cli.Settings) bool {
-	client := ClientFor(c, s)
-	caller, err := client.GetCaller(c.Ctx)
-	if err != nil || caller.PersonalToken == nil {
-		return false
+// unrevoked is a saved personal token that couldn't be revoked, so it still works: why, and what is known of it.
+type unrevoked struct {
+	Why string `json:"why"`
+	// Absent where Kantel couldn't say which token it is.
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+}
+
+// note is what to tell its owner: that it still works, until when, and how to revoke it.
+func (u unrevoked) note() string {
+	what, until, how := "the saved personal token", "it expires", "<id> (kantel token list shows it)"
+	if u.ID != "" {
+		what = "the personal token " + u.Name + " (" + u.ID + ")"
+		until = cli.Timestamp(u.ExpiresAt)
+		how = u.ID
 	}
-	_, err = client.RevokePersonalToken(c.Ctx, caller.PersonalToken.ID)
-	return err == nil
+	return "kantel: couldn't revoke " + what + ": " + u.Why + ". It still works until " + until +
+		". Revoke it under Profile in Kantel's console or, signed in, with kantel token revoke " + how
+}
+
+// revokeStored revokes the personal token stored signs in with, as logout and a new login do, asking the server it was
+// saved for and no other. It answers whether the token is of no more use, revoked now or no longer known to Kantel, and if
+// not, what is left. Both are empty for an API key, which others may use too, and for no key.
+func revokeStored(c *cli.Context, stored cli.Stored) (revoked bool, left *unrevoked) {
+	if !strings.HasPrefix(stored.APIKey, "kpt_") {
+		return false, nil
+	}
+	if stored.URL == "" {
+		return false, &unrevoked{Why: "the saved settings don't say which Kantel it is for"}
+	}
+	left = &unrevoked{}
+	client := ClientFor(c, cli.Settings{URL: stored.URL, APIKey: stored.APIKey})
+	caller, err := client.GetCaller(c.Ctx)
+	if err == nil && caller.PersonalToken == nil {
+		left.Why = "Kantel didn't say which token it is"
+		return false, left
+	}
+	if err == nil {
+		t := caller.PersonalToken
+		left.ID, left.Name, left.ExpiresAt = t.ID, t.Name, t.ExpiresAt
+		if _, err = client.RevokePersonalToken(c.Ctx, t.ID); err == nil {
+			return true, nil
+		}
+	}
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) && apiErr.Code == "unauthenticated" {
+		return true, nil
+	}
+	if left.Why = transient(err); left.Why == "" {
+		left.Why = err.Error()
+	}
+	return false, left
 }
 
 func signingIn() cli.Section {
@@ -283,6 +327,8 @@ func signingIn() cli.Section {
 		{
 			Name:    "logout",
 			Summary: "Forget the saved token or API key, revoking a personal token",
+			Details: "Where the token can't be revoked, as when Kantel can't be reached, it is forgotten here but still works: logout\n" +
+				"says until when and how to revoke it, and exits 1.",
 			Run: func(c *cli.Context) error {
 				stored, err := cli.ReadStored(c.IO.ConfigDir)
 				if err != nil {
@@ -290,8 +336,7 @@ func signingIn() cli.Section {
 				}
 				path := filepath.Join(c.IO.ConfigDir, "config.json")
 				// A personal token is the CLI's own: signing out revokes it, so a copy of the file is no use.
-				revoked := strings.HasPrefix(stored.APIKey, "kpt_") && stored.URL != "" &&
-					revokeOwnToken(c, cli.Settings{URL: stored.URL, APIKey: stored.APIKey})
+				revoked, left := revokeStored(c, stored)
 				if stored.APIKey != "" {
 					if _, err := cli.WriteStored(c.IO.ConfigDir, cli.Stored{URL: stored.URL, Account: stored.Account}); err != nil {
 						return err
@@ -300,15 +345,25 @@ func signingIn() cli.Section {
 				if c.IO.Env.Get("KANTEL_API_KEY") != "" {
 					c.Note("kantel: KANTEL_API_KEY is still set in your environment.")
 				}
-				c.Emit(nil, map[string]any{"signedOut": stored.APIKey != "", "revoked": revoked, "path": path}, func() string {
+				answer := map[string]any{"signedOut": stored.APIKey != "", "revoked": revoked, "path": path}
+				if left != nil {
+					answer["unrevoked"] = left
+				}
+				c.Emit(nil, answer, func() string {
 					switch {
 					case stored.APIKey == "":
 						return "No key was saved."
 					case revoked:
 						return "Revoked the saved personal token and removed it from " + path + "."
+					case left != nil:
+						return "Removed the saved personal token from " + path + ", without revoking it."
 					}
 					return "Removed the saved key from " + path + "."
 				})
+				if left != nil {
+					c.Note(left.note())
+					return cli.ExitCode(cli.ExitFailed)
+				}
 				return nil
 			},
 		},
@@ -442,8 +497,10 @@ func runLogin(c *cli.Context) error {
 	}
 	// Signing in again replaces the saved token: the one it replaces is revoked, so it doesn't linger. It goes to the
 	// server it was saved for, never the new one, wherever this sign-in is.
-	if stored.APIKey != "" && stored.APIKey != key && strings.HasPrefix(stored.APIKey, "kpt_") && stored.URL != "" {
-		revokeOwnToken(c, cli.Settings{URL: stored.URL, APIKey: stored.APIKey})
+	if stored.APIKey != key {
+		if _, left := revokeStored(c, stored); left != nil {
+			c.Note(left.note())
+		}
 	}
 	acting := account
 	if acting == "" {

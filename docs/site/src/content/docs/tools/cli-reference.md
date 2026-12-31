@@ -93,6 +93,8 @@ Forget the saved token or API key, revoking a personal token.
 kantel logout [flags]
 ```
 
+Where the token can't be revoked, as when Kantel can't be reached, it is forgotten here but still works: logout says until when and how to revoke it, and exits 1.
+
 ### kantel whoami
 
 Who you are signed in as, and the accounts you may act in.

@@ -108,7 +108,7 @@ mode         selfhosted
 super-admin  yes
 ```
 
-Either way it checks the key and saves it, with the address, in `~/.config/kantel/config.json` (under `$XDG_CONFIG_HOME` if you set it), which only you can read. `kantel logout` removes the saved key.
+Either way it checks the key and saves it, with the address, in `~/.config/kantel/config.json` (under `$XDG_CONFIG_HOME` if you set it), which only you can read. `kantel logout` removes it, and revokes it if it's a personal access token. If the token can't be revoked, such as when you're offline, `logout` still removes it, says until when it works and how to revoke it, and exits `1`. Signing in again revokes the token it replaces, and says so if it can't.
 
 Each setting comes from the first place that has it:
 
