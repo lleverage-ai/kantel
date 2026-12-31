@@ -98,7 +98,7 @@ export function createEgressHandlers(
 				return { ...current, grants, egressRevision: later(current.egressRevision) };
 			});
 			if (changed === undefined) throw notFound("sandbox");
-			if (changed.state === "running") pushEgress([changed]);
+			pushEgress([changed]);
 			return sandboxEgressView(changed, 100);
 		},
 	};
