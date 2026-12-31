@@ -75,9 +75,15 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 
 	/**
 	 * What a boot needs once its sandbox is `starting` (moved there from `was`), and its lease, kept fresh from here to the
-	 * boot's end. Where any of it fails the sandbox is put back as it was: no boot is coming to end its start.
+	 * boot's end. Where any of it fails the sandbox is put back as it was: no boot is coming to end its start. One whose
+	 * boot ends its ports (`endsPorts`) keeps them until all of it is ready, so one exposed or hidden meanwhile stays so.
 	 */
-	async function prepareBoot(principal: Principal, role: MemberRole, was: StoredSandbox, starting: StoredSandbox) {
+	async function prepareBoot(
+		principal: Principal,
+		role: MemberRole,
+		{ was, moved: starting }: { readonly was: StoredSandbox; readonly moved: StoredSandbox },
+		{ endsPorts = false } = {},
+	) {
 		let claim: SandboxClaim | undefined;
 		try {
 			await holdStart(principal, was, starting);
@@ -86,7 +92,17 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			const provisioning = await provisionedAgain(principal, role, starting, true);
 			// As written now it is starting: a change from here on moves its revision on, and its boot reconciles.
 			const egress = await bootEgressFor(starting.accountId, starting);
-			return { claim, provisioning, egress };
+			if (!endsPorts) return { starting, claim, provisioning, egress };
+			await transition(
+				starting.id,
+				"starting",
+				(latest) => ({ ...latest, ports: [] }),
+				(latest) => latest.lifecycle === starting.lifecycle,
+				undefined,
+				starting,
+			);
+			// Otherwise as this call moved it: its egress revision is the one `egress` was read for.
+			return { starting: { ...starting, ports: [] }, claim, provisioning, egress };
 		} catch (error) {
 			claim?.end();
 			await putBack(was, starting).catch(() => undefined);
@@ -157,8 +173,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			if (began.lost.state === "running" || began.lost.state === "starting") return sandboxView(began.lost, principal);
 			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 		}
-		const starting = began.moved;
-		const { claim, provisioning, egress } = await prepareBoot(principal, role, began.was, starting);
+		const { starting, claim, provisioning, egress } = await prepareBoot(principal, role, began);
 		const bootOptions: BootOptions = {
 			fromSnapshot,
 			...sizingOf(starting),
@@ -223,7 +238,6 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					current.state,
 					(latest) =>
 						withState(latest, "starting", {
-							ports: [],
 							egressRevision: later(latest.egressRevision),
 							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
 							...bootLease(latest),
@@ -234,8 +248,9 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					if (began.lost.moving !== undefined) throw movingConflict();
 					throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
 				}
-				const starting = began.moved;
-				const { claim, provisioning, egress } = await prepareBoot(principal, role, began.was, starting);
+				const { starting, claim, provisioning, egress } = await prepareBoot(principal, role, began, {
+					endsPorts: true,
+				});
 				keepGoing(
 					claim.over(() =>
 						track([current.id], () =>
@@ -354,7 +369,6 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					current.state,
 					(latest) =>
 						withState(latest, "starting", {
-							ports: [],
 							pausedSnapshotId: undefined,
 							egressRevision: later(latest.egressRevision),
 							// Its mounts go with it, as a start's do, each pending until the boot says.
@@ -370,11 +384,10 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				).catch(keptStopped);
 				if (!("moved" in began))
 					throw new KantelError(stoppedIt ? "aborted" : "conflict", `The sandbox is ${began.lost.state}`);
-				const starting = began.moved;
 				const stopped = current;
-				const { claim, provisioning, egress } = await prepareBoot(principal, role, began.was, starting).catch(
-					keptStopped,
-				);
+				const { starting, claim, provisioning, egress } = await prepareBoot(principal, role, began, {
+					endsPorts: true,
+				}).catch(keptStopped);
 				keepGoing(
 					claim.over(() =>
 						track([stopped.id], () =>

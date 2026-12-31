@@ -125,15 +125,6 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 				...Object.fromEntries(
 					written.filter((field) => same(latest[field], starting[field])).map((field) => [field, was[field]]),
 				),
-				// Its machine was asked for nothing, so the ports the start let go of are exposed still, beside any since.
-				...(written.includes("ports")
-					? {
-							ports: [
-								...was.ports.filter(({ port }) => !latest.ports.some((each) => each.port === port)),
-								...latest.ports,
-							],
-						}
-					: {}),
 				lifecycle: (latest.lifecycle ?? 0) + 1,
 				egressRevision: latest.egressRevision,
 			}),

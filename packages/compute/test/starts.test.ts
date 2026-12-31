@@ -341,26 +341,68 @@ describe("a start whose preparation fails", () => {
 		expect((await store.sandboxes.get(id))?.state).toBe("stopped");
 	});
 
-	it("keeps a port exposed as a recovery was prepared, beside those it had", async () => {
+	it.each([
+		["exposed", [3000, 8080], (tom: Tom, id: string) => tom.exposePort(id, { port: 8080 })],
+		["hidden", [], (tom: Tom, id: string) => tom.hidePort(id, "3000")],
+	] as const)("keeps a port %s as a recovery is prepared so", async (_what, left, change) => {
 		const { store, hook } = preparing();
-		const { tom } = setup(createStubBackend(), { store });
+		const backend = createStubBackend();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let asked = () => {};
+		const reached = new Promise<void>((resolve) => {
+			asked = resolve;
+		});
+		let holding = false;
+		const hold = async () => {
+			if (!holding) return;
+			asked();
+			await held;
+		};
+		const { tom } = setup(
+			{
+				...backend,
+				exposePort: async (...args: Parameters<SandboxBackend["exposePort"]>) => {
+					await hold();
+					return backend.exposePort(...args);
+				},
+				hidePort: async (...args: Parameters<SandboxBackend["hidePort"]>) => {
+					await hold();
+					return backend.hidePort(...args);
+				},
+			},
+			{ store },
+		);
 		const { id } = await make(tom);
 		await tom.exposePort(id, { port: 3000 });
-		const [first] = (await store.sandboxes.get(id))?.ports ?? [];
-		if (first === undefined) expect.fail("no port");
-		hook.reading = async (starting) => {
+		// Asked for while it runs, and done once the recovery has moved it.
+		holding = true;
+		const changing = change(tom, id);
+		await reached;
+		hook.reading = async () => {
 			hook.reading = undefined;
-			// As one asked for while it ran is recorded.
-			await store.sandboxes.update(starting.id, (current) => ({
-				...current,
-				ports: [...current.ports, { ...first, port: 8080 }],
-			}));
+			release();
+			await changing;
 			await refused();
 		};
 		expect((await failure(tom.recoverSandbox(id))).code).toBe("unavailable");
 		const now = await store.sandboxes.get(id);
 		expect(now?.state).toBe("running");
-		expect(now?.ports.map(({ port }) => port)).toEqual([3000, 8080]);
+		expect(now?.ports.map(({ port }) => port)).toEqual(left);
+	});
+
+	it("ends a recovered sandbox's ports once its boot is ready to go", async () => {
+		const { store } = preparing();
+		const { api, tom } = setup(createStubBackend(), { store });
+		const { id } = await make(tom);
+		await tom.exposePort(id, { port: 3000 });
+		await tom.recoverSandbox(id);
+		await api.service.idle();
+		const now = await store.sandboxes.get(id);
+		expect(now?.state).toBe("running");
+		expect(now?.ports).toEqual([]);
 	});
 
 	it("leaves one deleted meanwhile deleted", async () => {
