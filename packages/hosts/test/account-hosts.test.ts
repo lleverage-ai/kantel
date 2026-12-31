@@ -25,7 +25,8 @@ afterEach(async () => {
 });
 
 function setup(options: { accountHosts?: boolean } = {}) {
-	const service = createHostsService({ store: createMemoryHostStore(), publicUrl: "https://kantel.test" });
+	const hosts = createMemoryHostStore();
+	const service = createHostsService({ store: hosts, publicUrl: "https://kantel.test" });
 	const api: ComputeApi = createComputeApi({
 		backend: createHostBackend({
 			hosts: service,
@@ -57,7 +58,16 @@ function setup(options: { accountHosts?: boolean } = {}) {
 		host.connect();
 		return host;
 	};
-	return { service, api, join, root: client("root"), tom: client("tom"), ann: client("ann"), bob: client("bob") };
+	return {
+		service,
+		api,
+		hosts,
+		join,
+		root: client("root"),
+		tom: client("tom"),
+		ann: client("ann"),
+		bob: client("bob"),
+	};
 }
 
 async function failure(call: Promise<unknown>): Promise<KantelApiError> {
@@ -133,6 +143,46 @@ describe("Account hosts", () => {
 		expect((await api.store.joinTokens.get(id))?.usedAt).toBeUndefined();
 		const again = await ann.createAccountJoinToken({ account: org.id });
 		expect(await service.register({ token: again.token, facts: facts() })).toBeDefined();
+	});
+
+	it("keeps no host whose token's maker lost their place, or began deleting their account, as it was being stored", async () => {
+		const { api, service, hosts, tom, ann } = setup();
+		const org = await tom.createOrganisation({ name: "Acme" });
+		const { code } = await tom.createInvite(org.id, { role: "admin" });
+		await ann.joinOrganisation({ code: code ?? "" });
+		const insertHost = hosts.insertHost.bind(hosts);
+		const ways: readonly [string, string, () => Promise<unknown>][] = [
+			["demoted", org.id, () => tom.updateMember(org.id, "usr_ann", { role: "member" })],
+			["removed", org.id, () => tom.removeMember(org.id, "usr_ann")],
+			[
+				"their account's deletion begun",
+				(await ann.getCaller()).accountId,
+				async () => {
+					const user = await api.store.users.get("usr_ann");
+					await api.store.deletions.put({
+						id: "usr_ann",
+						stage: "running",
+						personalAccountId: user?.personalAccountId ?? "",
+						name: "Ann",
+						startedAt: 1,
+						dueAt: Date.now() + 60_000,
+						attempts: 0,
+					});
+				},
+			],
+		];
+		for (const [what, account, lose] of ways) {
+			if (what === "removed") await tom.updateMember(org.id, "usr_ann", { role: "admin" });
+			const { token } = await ann.createAccountJoinToken({ account });
+			// Between the token's use and the host's record.
+			hosts.insertHost = async (host) => {
+				await lose();
+				await insertHost(host);
+			};
+			await expect(service.register({ token, facts: facts() }), what).rejects.toMatchObject({ code: "forbidden" });
+		}
+		hosts.insertHost = insertHost;
+		expect((await hosts.listHosts()).map((host) => host.revoked)).toEqual([true, true, true]);
 	});
 
 	it("adds a host to a person's own account, which alone runs its sandboxes there", async () => {

@@ -241,8 +241,8 @@ describe("image patching on", () => {
 		const sandboxes = api.store.sandboxes;
 		const update = sandboxes.update.bind(sandboxes);
 		let moved = false;
-		(sandboxes as { update: typeof update }).update = async (id, change, expected) => {
-			const result = await update(id, change, expected);
+		(sandboxes as { update: typeof update }).update = async (id, change, ...rest) => {
+			const result = await update(id, change, ...rest);
 			if (!moved && result?.state === "stopped") {
 				moved = true;
 				await update(id, (current) => ({ ...current, state: "running", lifecycle: (current.lifecycle ?? 0) + 1 }));

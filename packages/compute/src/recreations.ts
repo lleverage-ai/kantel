@@ -64,6 +64,7 @@ export interface RecreationsOptions {
 	readonly boots: Pick<Boots, "boot" | "fail">;
 	readonly stops: Pick<Stops, "beginStop">;
 	readonly environmentSetup: Pick<EnvironmentSetup, "provision">;
+	readonly saying: Events["saying"];
 	readonly emit: Events["emit"];
 }
 
@@ -79,7 +80,7 @@ export interface Recreations {
 }
 
 export function createRecreations(options: RecreationsOptions): Recreations {
-	const { store, backend, now, claims, emit } = options;
+	const { store, backend, now, claims, saying, emit } = options;
 	const { keepGoing, pending, track } = options.work;
 	const { droppedMemory, later, transition, withState } = options.records;
 	const { ensureHosts, poolOfSandbox, requireHostsOrNone } = options.hosts;
@@ -436,7 +437,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				return;
 			}
 			const { placement, reason } = outcome;
-			const result = await transition(
+			await transition(
 				sandboxId,
 				"starting",
 				(current) =>
@@ -452,12 +453,8 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 						...placedBase(placement),
 					}),
 				attempt,
+				saying(() => [{ type: "sandbox.error", data: { previousState: "starting", reason } }]),
 			);
-			if (!("moved" in result)) return;
-			await emit("sandbox.error", result.moved.accountId, {
-				sandbox: result.moved,
-				data: { previousState: "starting", reason },
-			});
 		});
 	}
 

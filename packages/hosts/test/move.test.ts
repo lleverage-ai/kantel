@@ -2387,14 +2387,20 @@ describe("pausing a sandbox keeps its commands running", () => {
 		const doomed = await root.runCommand(sandbox.id, { command: "./watch", detached: true });
 		await root.stopSandbox(sandbox.id, { keepMemory: true, wait: true });
 		expect(await root.killCommand(sandbox.id, doomed.id)).toMatchObject({ state: "killed" });
-		// Its running event can't be stored: the resume fails once it is running.
-		const put = api.store.eventWrites.put.bind(api.store.eventWrites);
-		api.store.eventWrites.put = async (event) => {
-			if (event.type === "sandbox.running") throw new Error("the store went away");
-			return put(event);
-		};
+		// That it runs can't be stored: the resume fails once its machine is running.
+		const update = api.store.sandboxes.update.bind(api.store.sandboxes);
+		api.store.sandboxes.update = (id, change, ...rest) =>
+			update(
+				id,
+				(current) => {
+					const next = change(current);
+					if (current.state === "starting" && next?.state === "running") throw new Error("the store went away");
+					return next;
+				},
+				...rest,
+			);
 		await root.resumeSandbox(sandbox.id, { wait: true }).catch(() => undefined);
-		api.store.eventWrites.put = put;
+		api.store.sandboxes.update = update;
 		expect(FakeHost.guestCommands.get(`${sandbox.id}/${doomed.id}`)?.result?.exitCode).toBe(137);
 		expect((await api.store.commands.get(doomed.id))?.killPending).toBeUndefined();
 	}, 20_000);
@@ -2485,12 +2491,14 @@ describe("pausing a sandbox keeps its commands running", () => {
 		// Its publication held after it is running: meanwhile another gateway starts a command on its new machine.
 		const other = gateway();
 		let started: string | undefined;
-		const put = api.store.eventWrites.put.bind(api.store.eventWrites);
-		api.store.eventWrites.put = async (event) => {
-			if (event.type === "sandbox.running" && event.sandboxId === sandbox.id && started === undefined) {
+		const update = api.store.sandboxes.update.bind(api.store.sandboxes);
+		api.store.sandboxes.update = async (...args) => {
+			const written = await update(...args);
+			if (written?.id === sandbox.id && written.state === "running" && started === undefined) {
+				started = "starting";
 				started = (await other.root.runCommand(sandbox.id, { command: "./serve", detached: true })).id;
 			}
-			return put(event);
+			return written;
 		};
 		const moved = await root.moveSandbox(sandbox.id, { keepMemory: false });
 		expect(moved).toMatchObject({ state: "running", hostId: b.hostId, moved: { keptMemory: false } });
@@ -2627,13 +2635,16 @@ describe("pausing a sandbox keeps its commands running", () => {
 			}
 			return list(filter);
 		};
-		const put = api.store.eventWrites.put.bind(api.store.eventWrites);
-		api.store.eventWrites.put = async (event) => {
-			if (event.type === "sandbox.running" && event.sandboxId === sandbox.id && started === undefined) {
+		const update = api.store.sandboxes.update.bind(api.store.sandboxes);
+		api.store.sandboxes.update = async (...args) => {
+			const written = await update(...args);
+			// Once it has stopped: the move's first copy is made as it still runs.
+			if (stopped && written?.id === sandbox.id && written.state === "running" && started === undefined) {
+				started = "starting";
 				started = (await other.root.runCommand(sandbox.id, { command: "./serve", detached: true })).id;
 				published();
 			}
-			return put(event);
+			return written;
 		};
 		const moved = await root.moveSandbox(sandbox.id, { keepMemory: false });
 		expect(moved).toMatchObject({ state: "running", hostId: b.hostId, moved: { keptMemory: false } });

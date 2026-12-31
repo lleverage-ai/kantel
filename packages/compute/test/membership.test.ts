@@ -738,7 +738,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 		const slow = gateway({
 			sandboxes: {
 				...store.sandboxes,
-				update: async (id, change, expected) => {
+				update: async (id, change, ...rest) => {
 					if (!stalled && id === theirs.id) {
 						stalled = true;
 						await store.sandboxes.update(id, (current) => ({
@@ -749,7 +749,7 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 						await join();
 						await ann.startSandbox(id, { wait: true });
 					}
-					return store.sandboxes.update(id, change, expected);
+					return store.sandboxes.update(id, change, ...rest);
 				},
 			},
 		});
@@ -777,14 +777,11 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 			};
 			const racing = gateway(
 				{
-					sandboxes: {
-						...store.sandboxes,
-						// The removal, start to finish, between the call's checks and its write.
-						put: async (sandbox) => {
-							if (!gone) await tom.removeMember(org.id, "usr_ann");
-							gone = true;
-							await store.sandboxes.put(sandbox);
-						},
+					// The removal, start to finish, between the call's checks and its write.
+					insertSandboxesWithinLimit: async (...args) => {
+						if (!gone) await tom.removeMember(org.id, "usr_ann");
+						gone = true;
+						return store.insertSandboxesWithinLimit(...args);
 					},
 				},
 				{ create: boots(backend.create), fork: boots(backend.fork) },
@@ -803,6 +800,9 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 			expect(gone).toBe(true);
 			expect(booted).toBe(0);
 			expect((await store.sandboxes.list()).map((sandbox) => sandbox.id)).toEqual([shared.id]);
+			// Nor of its being made, which was stored with it.
+			const made = await store.events.list({ type: "sandbox.created" });
+			expect(made.map((event) => event.sandboxId)).toEqual([shared.id]);
 		},
 	);
 
@@ -826,13 +826,13 @@ describe.each(STORES)("a key and its person's membership, stored $name", sqlTime
 				{
 					sandboxes: {
 						...store.sandboxes,
-						update: async (id, change, expected) => {
+						update: async (id, change, ...rest) => {
 							const current = await store.sandboxes.get(id);
 							if (!gone && current !== undefined && change(current)?.state === "starting") {
 								gone = true;
 								await tom.removeMember(org.id, "usr_ann");
 							}
-							return store.sandboxes.update(id, change, expected);
+							return store.sandboxes.update(id, change, ...rest);
 						},
 					},
 				},

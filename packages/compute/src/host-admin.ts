@@ -27,8 +27,6 @@ import type { Usage } from "./usage.ts";
 import { randomId, randomSecret, sha256Hex } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
-type SandboxState = computeSchema.SandboxState;
-
 /** A sandbox's reason once its host is revoked (`strandOn`). */
 export const HOST_REVOKED_REASON = "Its host was revoked, so it can't be reached; delete it to write it off";
 /** A host whose credential no running backend holds (an account's own, account hosts off) can't be revoked. */
@@ -141,7 +139,7 @@ export interface HostAdminOptions {
 	readonly usage: Pick<Usage, "catchUpUsage" | "hostSparklines">;
 	readonly once: Idempotency["once"];
 	readonly fence: Pick<AccountFence, "boundTo">;
-	readonly emit: Events["emit"];
+	readonly saying: Events["saying"];
 	/** Tells the GitHub runner broker a host takes sandboxes again. */
 	readonly tellRunnersOfHost: (hostId: string) => Promise<void>;
 }
@@ -165,7 +163,7 @@ export interface HostAdmin {
 
 export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	const { boundTo } = options.fence;
-	const { store, backend, now, pools, templates, diskHolders, once, emit, tellRunnersOfHost } = options;
+	const { store, backend, now, pools, templates, diskHolders, once, saying, tellRunnersOfHost } = options;
 	const { keepGoing } = options.work;
 	const { withState } = options.records;
 	const {
@@ -464,9 +462,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		}
 		for (const sandbox of [...(await store.sandboxes.list({ hostId }, { state: LISTED_STATES })), ...placedHere]) {
 			// From whatever it is when written, not as listed: a boot or stop that lands in between is still caught.
-			let previous: SandboxState | undefined;
-			await store.sandboxes.update(sandbox.id, (current) => {
-				previous = undefined;
+			const strand = (current: StoredSandbox): StoredSandbox | undefined => {
 				// A move under way stays as it is, for its gateway or the sweep to settle: its outcome (a copy running on
 				// another host, perhaps) is known only from its hosts, and settlement allows for its source being revoked.
 				if (current.moving !== undefined && (current.state === "starting" || current.state === "running")) {
@@ -479,8 +475,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
 				}
 				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {
-					previous = current.state;
-					return withState(current, "error", { reason: HOST_REVOKED_REASON, ports: [] });
+					return withState(current, "error", { reason: HOST_REVOKED_REASON, ports: [], createdOwed: undefined });
 				}
 				if (current.hostId === undefined && current.state === "starting") {
 					if (current.strandedOn?.includes(hostId) === true) return undefined;
@@ -488,13 +483,13 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				}
 				// Moved on since (deleted, being deleted, on another host now): left.
 				return undefined;
-			});
-			const stranded = previous === undefined ? undefined : await store.sandboxes.get(sandbox.id);
-			if (stranded === undefined || previous === undefined) continue;
-			await emit("sandbox.error", stranded.accountId, {
-				sandbox: stranded,
-				data: { previousState: previous, reason: HOST_REVOKED_REASON },
-			});
+			};
+			const says = saying((written, was) =>
+				written.state === was.state
+					? []
+					: [{ type: "sandbox.error", data: { previousState: was.state, reason: HOST_REVOKED_REASON } }],
+			);
+			await store.sandboxes.update(sandbox.id, strand, undefined, says);
 		}
 	}
 

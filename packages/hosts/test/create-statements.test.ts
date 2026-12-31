@@ -18,16 +18,11 @@ import { FakeHost } from "./fake-host.ts";
 /** A driver that records each statement, and how many rounds they took. */
 function counting(inner: SqlDriver) {
 	const statements: string[] = [];
-	// Each statement's first parameter (the record's kind, for the compute store's) and the round it started in.
-	const kinds: unknown[] = [];
-	const roundOf: number[] = [];
 	let inFlight = 0;
 	let rounds = 0;
-	const begin = (sql: string, first?: unknown) => {
+	const begin = (sql: string) => {
 		statements.push(sql.replace(/\s+/g, " ").trim());
-		kinds.push(first);
 		if (inFlight === 0) rounds++;
-		roundOf.push(rounds);
 		inFlight++;
 	};
 	const end = () => {
@@ -36,20 +31,22 @@ function counting(inner: SqlDriver) {
 	const driver: SqlDriver = {
 		dialect: inner.dialect,
 		query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]) {
-			begin(sql, params?.[0]);
+			begin(sql);
 			return inner.query<Row>(sql, params).finally(end);
 		},
 		batch(batch) {
-			begin(batch.map((statement) => statement.sql).join("; "), batch[0]?.params?.[0]);
+			begin(batch.map((statement) => statement.sql).join("; "));
 			return inner.batch(batch).finally(end);
+		},
+		async batchQuery(batch) {
+			begin(batch.map((statement) => statement.sql).join("; "));
+			return (inner.batchQuery?.(batch) ?? Promise.reject(new Error("no batchQuery"))).finally(end);
 		},
 	};
 	return {
 		driver,
 		reset() {
 			statements.length = 0;
-			kinds.length = 0;
-			roundOf.length = 0;
 			rounds = 0;
 		},
 		get statements() {
@@ -57,12 +54,6 @@ function counting(inner: SqlDriver) {
 		},
 		get rounds() {
 			return rounds;
-		},
-		get kinds() {
-			return [...kinds];
-		},
-		get roundOf() {
-			return [...roundOf];
 		},
 	};
 }
@@ -75,19 +66,17 @@ afterEach(async () => {
 
 describe("a create on a gateway with shared state", () => {
 	// 28 statements, each its own round, before TASK-4754 cut them.
-	// The sandbox's record is written before its `sandbox.created` event (who may see an event is decided by its sandbox),
-	// so they take two rounds, not one. Four statements and four rounds are account deletion's fences (#757): the key's
-	// person checked against deletions once the key is found (and, two statements more in the same round, against the
-	// account's members, and the account against its own deletion, `ownerRemains`), and the account checked once the
-	// sandbox is stored
-	// (`holdAccount`, with whoever asked's membership of it, one statement more in the same round), each a round the create waits on as each needs what comes before it; and each event's account,
-	// checked behind its write (`fenceClosedAccounts`), two rounds counted here that the create doesn't wait for. One
-	// statement and one round are placement's read of every candidate host's placements, for the vCPUs booked there: one
-	// read for all of them however many hosts, after the hosts' own read, which names them. Each event's write carries its
-	// outbox record's insert (LLE-19603), conditional on a webhook that wants the event, in one request: a batch here (D1
-	// sends one as one request), one statement in Postgres (`webhooks.test.ts` counts both). This account has no webhook,
-	// so nothing clears a record afterwards.
-	it("answers a wait: true create in 25 statements and 15 rounds", async () => {
+	// That nothing can refuse the sandbox any more is written with its `sandbox.created` event, and that it runs with
+	// `sandbox.running`, each with its outbox record's insert (LLE-19603), conditional on a webhook that wants the event:
+	// one request, a batch here (D1 sends one as one request) and one statement in Postgres (`webhooks.test.ts` counts
+	// both). This account has no
+	// webhook, so nothing clears a record afterwards. Two rounds are account deletion's fences (#757): the key's person,
+	// account and membership, read with the key, and the account and whoever asked's membership of it, once the sandbox is
+	// stored (`holdAccount`). Each event's account is checked behind its write (`fenceClosedAccounts`), counted here though
+	// the create doesn't wait for it. One statement and one round are placement's read of every candidate host's
+	// placements, for the vCPUs booked there: one read for all of them however many hosts, after the hosts' own read, which
+	// names them.
+	it("answers a wait: true create in 17 statements and 13 rounds", async () => {
 		const database = await nodeSqliteDatabase.open();
 		closers.push(async () => {
 			// The host's disconnect is recorded after the service closes: let it land first.
@@ -143,20 +132,12 @@ describe("a create on a gateway with shared state", () => {
 		// The trace, when the budget is broken.
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
 		// The hosts' pools are read beside their records (`ensureHosts`), in the same round.
-		expect(statements.length, trace).toBeLessThanOrEqual(25);
-		expect(rounds, trace).toBeLessThanOrEqual(15);
-		// The record, then its event: the event's write starts only once the record's has finished.
-		const kinds = sql.kinds;
-		const roundOf = sql.roundOf;
-		const written = (kind: string) =>
-			statements.findIndex(
-				(statement, index) => statement.startsWith("INSERT INTO compute_api_records") && kinds[index] === kind,
-			);
-		const record = written("sandboxes");
-		const event = written("events");
-		expect(record, trace).toBeGreaterThanOrEqual(0);
-		expect(event, trace).toBeGreaterThanOrEqual(0);
-		expect(roundOf[event], trace).toBeGreaterThan(roundOf[record] ?? Number.POSITIVE_INFINITY);
+		expect(statements.length, trace).toBeLessThanOrEqual(17);
+		expect(rounds, trace).toBeLessThanOrEqual(13);
+		// That it stands and its event, then that it runs and that event: each pair in one write.
+		const says = statements.filter((statement) => statement.includes("SELECT 'events'"));
+		expect(says, trace).toHaveLength(2);
+		for (const said of says) expect(said, trace).toContain("UPDATE compute_api_records");
 		// Nothing written is read straight back.
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),

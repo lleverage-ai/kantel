@@ -277,6 +277,46 @@ function behaves(open: () => Promise<HostStore>) {
 		expect(await on("host_a")).toEqual(["s1", "s2"]);
 	});
 
+	it("keeps a moving sandbox its source's until the one write that makes it its target's", async () => {
+		const store = await open();
+		const size = { name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 };
+		const move = { operationId: "mov1", target: "host_b", phase: "start" as const, size };
+		const before = { ...placement("s1", "host_a", 1), move };
+		await store.putPlacement(before);
+		const owned = async () => {
+			const byHost = await store.placementsOnHosts(["host_a", "host_b"]);
+			return [...byHost.keys()];
+		};
+		const held = async () =>
+			(await Promise.all(["host_a", "host_b"].map((id) => store.occupying(id)))).map((on) => on.length);
+		expect([await owned(), await held()]).toEqual([["host_a"], [1, 1]]);
+		// Switched by several gateways at once (its own, and one settling it): one does.
+		const switches = await Promise.all(
+			["gw_1", "gw_2", "gw_3"].map(() =>
+				store.updatePlacement("s1", ({ move: moving, ...rest }) =>
+					moving?.operationId === "mov1" && rest.hostId === "host_a"
+						? {
+								...rest,
+								hostId: "host_b",
+								cleanup: { hostId: "host_a", operationId: "mov1", tier: "microvm" },
+								moved: { operationId: "mov1", from: "host_a" },
+							}
+						: undefined,
+				),
+			),
+		);
+		expect(switches.filter((switched) => switched !== undefined)).toHaveLength(1);
+		expect([await owned(), await held()]).toEqual([["host_b"], [1, 1]]);
+		// Its source's late word on it, from before the switch, never takes it back.
+		expect(await store.replacePlacement({ ...before, state: "stopped" })).toBe(false);
+		expect(await store.insertPlacement(before)).toBe(false);
+		expect(await store.removePlacementIf("s1", (latest) => latest.hostId === "host_a")).toBe(false);
+		expect(await store.getPlacement("s1")).toMatchObject({ hostId: "host_b", moved: { from: "host_a" } });
+		// Its source is let go once its copy there has gone.
+		await store.updatePlacement("s1", ({ cleanup: _done, ...rest }) => rest);
+		expect([await owned(), await held()]).toEqual([["host_b"], [0, 1]]);
+	});
+
 	it("holds a move's target while it moves, and its switch and a rollback's claim never both land", async () => {
 		const store = await open();
 		const size = { name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 };

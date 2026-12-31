@@ -5,7 +5,7 @@ hosts behind them) agree on sandbox state. The self-hosted gateway implements it
 `node:sqlite`). The Cloudflare Worker can implement it in D1 or in Durable Objects. A backend that passes the conformance
 suites below and keeps the guarantees in this file is equivalent, whatever it stores.
 
-This file describes what the code does and marks what it leaves open. Status on 3 Nov 2026:
+This file describes what the code does and marks what it leaves open. Status on 31 Dec 2026:
 
 | Part | Interface | Where | Status |
 | --- | --- | --- | --- |
@@ -35,7 +35,18 @@ opaque JSON document.
 | `deviceLogins` | device sign-in (RFC 8628 style) | a key secret, until collected (at most 15 minutes) |
 
 `HostStore` keeps hosts (credential as SHA-256), join tokens (as SHA-256) and placements: which host each sandbox is
-on, with its tier, size and resources. A sandbox never moves host, because its disk and memory are there.
+on, with its tier, size and resources. A sandbox's disk and memory are on its host, so it is on one host at a time, and
+changes host only by a move, or by being made again elsewhere once its host is lost (below).
+
+**Who owns a moving sandbox.** Its placement names one host, whose sandbox it is. A move (or an isolate's upgrade on
+another host) is kept on that placement (`move`, `upgrade`) before anything is sent, and until it ends the sandbox is
+still its source's, while its target is held too (`occupying`). It becomes the target's in one conditional
+`updatePlacement`, made only while that move is on it and no rollback of it has begun, which names the target, ends the
+move, and records the source's copy as still to be deleted (`cleanup`). So of a switch and a rollback at once one wins,
+a move cut short is settled from the placement alone (switched, it is done; not switched, it is undone), and both hosts
+are held until the source's copy has gone. The sandbox's own record names the source until the target's machine is
+published (`moving`, §3). A lost host's sandbox is made again on another host only over its fence (`fenced`), which has
+the lost host delete its copy before it is used again.
 
 **Webhooks' secrets and header values** (`stored-secrets.ts`) are what the control plane has to read again to send with.
 A record holds one of two forms, and a gateway reads both: in the clear (`secret`, `headers`, `upstreamHeaders`), or
@@ -71,6 +82,15 @@ These hold for every collection (`Collection<T>` in `store.ts`), and the memory 
   it as usual and calls `change` again. So the answer is the same as without `expected`. A backend may ignore
   `expected` (the memory store does).
 - **`delete`** answers whether there was a record.
+- **What must land together is one write**, never two in a row, as a failure or a stopped gateway between them would
+  leave a half nobody finishes:
+  - a sandbox's change and the events it says (`sandboxes.update` with `Says`), each with its outbox record (§5);
+  - new sandboxes, all of them or none, with their events, and within the account's limit where there is one
+    (`insertSandboxesWithinLimit`);
+  - an organisation and its first owner, only while that person is there and isn't deleting their account
+    (`ownerWrites.found`), in turn with every other write that may leave an organisation without an owner;
+  - a join token's use, only while its account and its maker's membership and deletion are as they were read
+    (`updateJoinToken`).
 - **`list(where)`** answers the records whose top-level fields are `===` to each defined field of `where` (`matches`
   in `store.ts`), **oldest first by first insertion**. A replace (`put` over an existing ID) keeps the record's place.
   A backend may narrow the query in its own query language, but it must answer exactly what `matches` would.
@@ -95,7 +115,8 @@ which is safe only because SQLite has one writer.
 
 ## 3. Sandbox lifecycle
 
-States are `starting`, `running`, `stopping`, `stopped`, `paused`, `error`, `deleting` and `deleted`. A lifecycle
+States are `starting`, `running`, `stopping`, `stopped`, `paused`, `error`, `lost`, `deleting` and `deleted` (and
+`moving`, which the API answers for one with a move under way, its record keeping the state it is in). A lifecycle
 call (create, stop, resume, start, fork, recover, delete) puts the sandbox in its passing state, answers at once
 (unless `wait: true`), and finishes in the background: `starting` becomes `running` or `error`, `stopping` becomes
 `stopped` or `paused`, and `deleting` becomes `deleted`.
@@ -127,23 +148,39 @@ writes only while the sandbox is still in the state the call read it in:
   reason, whether it keeps the memory), whoever asked, and its gateway moves the claim on every 20 s while it is at it.
   One quiet for 5 minutes is a stop whose gateway died: any gateway's sweep hands the sandbox back as `running`, owed
   that stop (`stopFor`), and makes it again. The first gateway's late writes are fenced by `lifecycle`.
-- **What is owed, and when, is one table** (`src/due.ts`). The sweep acts on what it says is due, and a gateway that
-  sleeps between requests is woken (`wakeAt`) for the soonest of the rest, armed on every write of a sandbox.
+- **What is owed, and when, is one table** (`src/due.ts`). The sweep acts on what it says is due, and each gateway is
+  woken (by its own timer, or `wakeAt` where it sleeps between requests) for the soonest of the rest, armed on every
+  write of a sandbox. No sweep runs every few seconds: a self-hosted gateway otherwise looks once a minute, for what
+  another replica left behind.
+- **Use is recorded late, and an idle stop allows for it.** A gateway writes a sandbox's first use after a quiet spell at
+  once, and then at most one every 15 s (`ACTIVITY_WRITE_MS`). It holds the latest one back, writes it by a timer of its
+  own once that window ends, whether or not a sweep runs, and tries again one that failed. So the store may be a window
+  and a write behind, and an idle stop falls due only 30 s (`IDLE_STOP_GRACE_MS`) past the idle time: a use only another
+  gateway saw has landed by then. A gateway counts its own unstored use at once.
+- **A change of state says its event in the same write.** `transition` is given what the change says
+  (`Events.saying`), and the store writes the change, the event and its outbox record together (§2). So there is an event
+  of each change that landed, and one only: a gateway that stops straight after leaves nothing owed but the event's
+  deliveries, which its outbox record has another queue, and a change that didn't land, or lost to another, says nothing.
+  A new sandbox is stored before the last checks that can refuse it, so its record says that it owes `sandbox.created`
+  (`createdOwed`). Its create's last write clears that and says the event; a refused one is deleted, with no event to take
+  back. Where the gateway went first, the next change that says an event says this one before it.
+  A loss is the exception, because which event it has (`sandbox.lost`, or `sandbox.recreated`) is known only once making
+  the sandbox again has been tried: its move to `lost` keeps the event's ID on the record (`lostEvent`, `recreating`),
+  the event is stored under that ID, which storing again changes nothing, and only then is the marker cleared.
 - **Writes of other fields** (`updateSandbox`, port exposures, usage samples, `latestSnapshotId`) are `update`s too,
   so they never put back a state they read before a transition.
 
 The queue inside each process (`pending`) still orders one gateway's own work on a sandbox. It no longer has to
 protect anything across gateways.
 
-**Round trips (TASK-4754).** A `wait: true` create, called with an API key, makes 16 statements in 10 rounds
+**Round trips (TASK-4754).** A `wait: true` create, called with an API key, makes 16 statements in 12 rounds
 (statements sent together share a round), where it made 28, each its own round. Reads that don't depend on each other
-go together: the membership and the account; the host registry, the API's host records and the proxy settings; an
-event and its webhook lookup. Writes another record depends on don't: the sandbox is stored before its
-`sandbox.created` event (who may see an event is decided by its sandbox, so an event must never be visible before it),
-and an event before its webhook deliveries (`enqueue(event, written)` queues nothing if the event's write fails). An
-event's outbox record (§5) is written in the event's own request, so it costs the create no round: one statement in
-Postgres (the event's upsert a data-modifying `WITH`, since a Postgres batch is a request a statement), one batch in D1
-and SQLite; the record's insert is
+go together: the membership and the account; the host registry, the API's host records and the proxy settings. A sandbox
+and its event are one write (who may see an event is decided by its sandbox, so an event must never be visible before
+it), and an event's webhook deliveries are queued once it has landed. An
+event's outbox record (§5) is written in the same request, so neither costs the create a round: one statement in
+Postgres (each a data-modifying `WITH`, since a Postgres batch is a request a statement), one batch in D1
+and SQLite, whose driver answers the batch's rows (`batchQuery`); the record's insert is
 conditional on a webhook that wants the event, so an event none wants (the create's, here) needs no statement to clear
 it either. The backend's hosts are read once per create, not
 twice, and without their placements. Nothing written is read back: the host registry answers the placement it wrote,
@@ -212,7 +249,10 @@ across gateways.
   reservations shared (or in one Durable Object per host) may expire them however it likes, as long as one host's
   report ends them.
 - **Join tokens** are spent once by one conditional update (`spendJoinToken`). Two hosts racing with the same token
-  can't both join.
+  can't both join. An account's token is spent only while whoever made it may still add hosts there, under the membership
+  they made it in, and neither they nor the account are being deleted, judged in that same write (`updateJoinToken`). It
+  is asked again once the host is stored (`stillGood`), and a host whose token stopped being good in between is revoked
+  before its credential is handed over. So of a join and a removal, demotion or deletion, one sees the other.
 - **Webhook deliveries** are leased. A dispatcher claims a due delivery by moving `nextAttemptAt` past its request
   timeout plus 5 s, with `update`. If the dispatcher dies, the delivery falls due again when that lease expires, so a
   delivery is sent at least once and normally exactly once.
@@ -290,8 +330,8 @@ A Worker backend is equivalent if:
 
 1. **It passes the conformance suites** that the memory and SQL stores pass: `packages/compute/test/sql-store.test.ts`
    (order, `update` with 20 concurrent writers ending at 20, `update` from a stale copy, copies, NUL and lone
-   surrogates), and in
-   `packages/hosts/test` the `HostStore` (`store.test.ts`), tickets (`tunnel.test.ts`), exposures (`ports.test.ts`)
+   surrogates) and `one-write.test.ts` (§2's writes that land together, each failing part-way), and in
+   `packages/hosts/test` the `HostStore` (`store.test.ts`, who owns a moving sandbox among them), tickets (`tunnel.test.ts`), exposures (`ports.test.ts`)
    and revocation (`relay-access.test.ts`) tests. `createSqlComputeStore` already runs on D1 (Miniflare) in that suite, so
    **D1 can use the SQL store as it is**.
 2. **`update` is a real compare-and-set** (§2). In a Durable Object with SQLite storage, one object serialises its own
@@ -313,13 +353,13 @@ A Worker backend is equivalent if:
 
 ## 10. Open questions
 
-- A sandbox left in `starting` or `stopping` by a gateway that died mid-operation stays there: nothing leases a
-  transition, so another gateway's `stop` or `start` on it is `conflict`. It can still be deleted. This was so before
-  the conditional transitions too.
 - Gateway-local state that isn't shared and isn't covered here:
   - the abort switches of detached commands (a `kill` that lands on another gateway marks the command killed but
     doesn't abort it)
   - the per-process placement reservations (§5), which now expire with the host's next report
-  - the usage samples the telemetry exporter batches
+  - the usage samples and events the telemetry exporter batches: a gateway that stops loses those it hadn't sent
+- Two writes in a row still, where the second failing leaves the first: a snapshot's save or delete and its event, a
+  sandbox's environments and `sandbox.environments_changed`, an environment's delete and its sandboxes' records of it, a
+  key made for a device sign-in or a runner integration and the record that names it.
 - Event delivery order across gateways: `events` are ordered by insertion. Two gateways emitting for one sandbox at once
   may interleave, and nothing orders them by sandbox.

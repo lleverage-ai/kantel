@@ -309,8 +309,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 					defaultVisibility: body.defaultVisibility ?? "organisation",
 					createdAt: now(),
 				};
-				await store.accounts.put(account);
-				await store.members.put({
+				const founded = await store.ownerWrites.found(account, {
 					id: memberId(account.id, person.userId),
 					accountId: account.id,
 					userId: person.userId,
@@ -318,6 +317,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
 					joinedAt: now(),
 					joinId: randomId("mbr"),
 				});
+				if (!founded) throw new KantelError("forbidden", "This account has been deleted");
 				return accountView(account, "owner");
 			});
 		},

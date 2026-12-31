@@ -308,6 +308,11 @@ export interface OwnerWrites {
 	 * already stays as it is.
 	 */
 	recordDeletion(deletion: StoredDeletion): Promise<{ readonly lastOwnerOf: string } | undefined>;
+	/**
+	 * Inserts a new organisation and its first owner's membership, both or neither, only while that person is there and
+	 * isn't deleting their account. Whether it did.
+	 */
+	found(account: StoredAccount, owner: StoredMember): Promise<boolean>;
 }
 
 export interface StoredAccount {
@@ -537,6 +542,12 @@ export type StoredSandbox = Omit<
 		 */
 		readonly attempt?: number;
 	};
+	/**
+	 * Its `sandbox.created` event isn't stored yet: from when it is until nothing can refuse its create any more, whose
+	 * last write says it (`Events.saying`). Where that gateway went first, the next change of its state that says an event
+	 * says this one before it. So a create that is refused never has an event to take back.
+	 */
+	readonly createdOwed?: true;
 	/**
 	 * Its `sandbox.lost` event, written with its move to `lost` and not yet stored: the ID it is stored under and the
 	 * state it was lost from, never changed, so every try (any gateway's, after any restart) stores the same event once.
@@ -1139,6 +1150,14 @@ export interface StoredJoinToken {
 	readonly poolId?: string;
 }
 
+/** What decides whether an account's join token is still good: its account, and its maker's place there. */
+export interface JoinTokenMaker {
+	readonly account?: StoredAccount;
+	readonly member?: StoredMember;
+	/** Their account's deletion, once begun. */
+	readonly deletion?: StoredDeletion;
+}
+
 /** Whose pools the deployment's own are: its shared hosts'. No account's ID is this. */
 export const OPERATOR_POOLS = "operator";
 
@@ -1235,6 +1254,31 @@ export interface EventWrites {
 	 * IDs come from the event's and the webhook's.
 	 */
 	put(event: StoredEvent): Promise<readonly StoredWebhook[] | undefined>;
+}
+
+/**
+ * The events a change of a sandbox's record says, written with it (`SandboxCollection.update`), each with its outbox
+ * record: the change and its events land together or not at all, so no failure or restart leaves a change whose event
+ * nobody will write.
+ */
+export interface Says {
+	/**
+	 * The events, from the record as it is written and as it was. Asked again whenever the change is made again; only those
+	 * of the change that lands are stored.
+	 */
+	events(written: StoredSandbox, was: StoredSandbox): readonly StoredEvent[];
+	/** Told of each event once it has landed, with `wanted` as `EventWrites.put` answers it; the write waits for it. */
+	stored(event: StoredEvent, sandbox: StoredSandbox, wanted: readonly StoredWebhook[] | undefined): Promise<void>;
+}
+
+/** The sandboxes, whose changes may say events (`Says`). */
+export interface SandboxCollection extends Collection<StoredSandbox> {
+	update(
+		id: string,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+		expected?: StoredSandbox,
+		says?: Says,
+	): Promise<StoredSandbox | undefined>;
 }
 
 /**
@@ -1666,7 +1710,7 @@ export interface ComputeStore {
 	readonly accounts: Collection<StoredAccount>;
 	readonly members: Collection<StoredMember>;
 	readonly invites: Collection<StoredInvite>;
-	readonly sandboxes: Collection<StoredSandbox>;
+	readonly sandboxes: SandboxCollection;
 	readonly commands: Collection<StoredCommand>;
 	readonly snapshots: Collection<StoredSnapshot>;
 	readonly apiKeys: Collection<StoredApiKey>;
@@ -1677,6 +1721,14 @@ export interface ComputeStore {
 	readonly proxies: Collection<StoredProxy>;
 	readonly hosts: Collection<StoredHost>;
 	readonly joinTokens: Collection<StoredJoinToken>;
+	/**
+	 * Changes a join token as `joinTokens.update` does, by `change`, which is given what its maker's place in its account
+	 * is then too, and only while that stays so: a removal, a demotion or a deletion that lands first refuses it.
+	 */
+	updateJoinToken(
+		id: string,
+		change: (token: StoredJoinToken, maker: JoinTokenMaker) => StoredJoinToken | undefined,
+	): Promise<StoredJoinToken | undefined>;
 	/** No two with one owner and name (`poolNameKey`): a write that would make two throws. */
 	readonly pools: Collection<StoredPool>;
 	readonly events: Collection<StoredEvent>;
@@ -1887,14 +1939,20 @@ export interface ComputeStore {
 	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
 	countActiveSandboxes(accountId: string): Promise<number>;
 	/**
-	 * Atomically inserts `sandboxes` for `accountId` only while its active count plus `sandboxes.length` is at most
-	 * `limit` (unbounded when `limit` is undefined). Answers true if inserted, false if the limit would be exceeded.
+	 * Inserts new `sandboxes` of `accountId`, all of them or none, only while its active count
+	 * plus `sandboxes.length` is at most `limit` (unbounded when `limit` is undefined). Answers true if inserted, false if
+	 * the limit would be exceeded.
 	 */
 	insertSandboxesWithinLimit(
 		sandboxes: readonly StoredSandbox[],
 		accountId: string,
 		limit: number | undefined,
 	): Promise<boolean>;
+	/**
+	 * Deletes these new sandboxes, those whose `sandbox.created` nobody has said yet (`createdOwed`), in one write. Answers
+	 * those it deleted, as they were.
+	 */
+	withdrawSandboxes(ids: readonly string[]): Promise<readonly StoredSandbox[]>;
 	/**
 	 * As `sandboxes.update`, but a change that takes one of its account's places (`takesPlace`) is written only while the
 	 * account's active count leaves one within `limit`, checked in the write as `insertSandboxesWithinLimit` checks a
@@ -2350,24 +2408,35 @@ function memoryStickyDiskWrites(
 	};
 }
 
-/** `EventWrites` over memory tables: the event and its outbox record in one turn, so nothing reads one without the other. */
-function memoryEventWrites(
-	events: MemoryTable<StoredEvent>,
-	outbox: MemoryTable<StoredEventOutbox>,
-	webhooks: MemoryTable<StoredWebhook>,
-): EventWrites {
-	return {
-		async put(event) {
-			// As it first was, when stored again.
-			if (!events.records.has(event.id)) events.set(event);
-			const wanted = [...webhooks.records.values()]
-				.filter((webhook) => webhookWants(webhook, event))
-				.map((webhook) => structuredClone(webhook));
-			if (wanted.length > 0) outbox.set(eventOutboxOf(event));
-			return wanted;
-		},
+/** `EventWrites.put` over memory tables: the event and its outbox record in one turn, so nothing reads one without the other. */
+const memoryPutEvent =
+	(events: MemoryTable<StoredEvent>, outbox: MemoryTable<StoredEventOutbox>, webhooks: MemoryTable<StoredWebhook>) =>
+	(event: StoredEvent): readonly StoredWebhook[] => {
+		// As it first was, when stored again.
+		if (!events.records.has(event.id)) events.set(event);
+		const wanted = [...webhooks.records.values()]
+			.filter((webhook) => webhookWants(webhook, event))
+			.map((webhook) => structuredClone(webhook));
+		if (wanted.length > 0) outbox.set(eventOutboxOf(event));
+		return wanted;
 	};
-}
+
+/**
+ * Writes sandboxes' records and what they say to memory tables, in one turn: everything is copied before any of it is
+ * written, so a record that can't be leaves nothing behind. Answers what tells `says` they have landed.
+ */
+const memorySaid =
+	(sandboxes: MemoryTable<StoredSandbox>, putEvent: (event: StoredEvent) => readonly StoredWebhook[]) =>
+	(changes: readonly { readonly next: StoredSandbox; readonly was: StoredSandbox }[], says: Says | undefined) => {
+		const said = structuredClone(
+			changes.flatMap(({ next, was }) => (says?.events(next, was) ?? []).map((event) => ({ event, sandbox: next }))),
+		);
+		for (const { next } of structuredClone(changes)) sandboxes.set(next);
+		const landed = said.map((one) => ({ ...one, wanted: putEvent(one.event) }));
+		return async () => {
+			for (const { event, sandbox, wanted } of landed) await says?.stored(event, sandbox, wanted);
+		};
+	};
 
 /** A sticky version's holders in a memory table. */
 const memoryHoldersOf = (holders: MemoryTable<StoredDiskHolder>, version: StoredStickyDiskVersion) =>
@@ -2408,6 +2477,7 @@ function memoryOwnerWrites(
 	accounts: MemoryTable<StoredAccount>,
 	deletions: MemoryTable<StoredDeletion>,
 	departures: MemoryTable<StoredDeparture>,
+	active: (userId: string) => boolean,
 ): OwnerWrites {
 	const lastOwner = (member: StoredMember) =>
 		member.role === "owner" &&
@@ -2448,6 +2518,14 @@ function memoryOwnerWrites(
 			}
 			deletions.set(deletion);
 			return undefined;
+		},
+		async found(account, owner) {
+			if (!active(owner.userId) || deletions.records.has(owner.userId)) return false;
+			// Both copied before either is written.
+			const made = structuredClone({ account, owner });
+			accounts.set(made.account);
+			members.set(made.owner);
+			return true;
 		},
 	};
 }
@@ -2630,6 +2708,9 @@ export function createMemoryStore(): ComputeStore {
 		}
 		return count;
 	};
+	const joinTokens = memoryTable<StoredJoinToken>();
+	const putEvent = memoryPutEvent(events, eventOutbox, webhooks);
+	const writeSaid = memorySaid(sandboxes, putEvent);
 	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
 		users: users.collection,
@@ -2689,7 +2770,16 @@ export function createMemoryStore(): ComputeStore {
 			},
 		},
 		invites: invites.collection,
-		sandboxes: sandboxes.collection,
+		sandboxes: {
+			...sandboxes.collection,
+			async update(id, change, _expected, says) {
+				const was = sandboxes.records.get(id);
+				const next = was === undefined ? undefined : change(structuredClone(was));
+				if (was === undefined || next === undefined) return undefined;
+				await writeSaid([{ next, was: structuredClone(was) }], says)();
+				return structuredClone(next);
+			},
+		},
 		commands: commands.collection,
 		snapshots: snapshots.collection,
 		apiKeys: apiKeys.collection,
@@ -2699,11 +2789,22 @@ export function createMemoryStore(): ComputeStore {
 		telemetry: memoryCollection(),
 		proxies: memoryCollection(),
 		hosts: memoryCollection(),
-		joinTokens: memoryCollection(),
+		joinTokens: joinTokens.collection,
+		updateJoinToken: (id, change) =>
+			joinTokens.collection.update(id, (token) => {
+				const account = accounts.records.get(token.accountId ?? "");
+				const member = members.records.get(`${token.accountId}:${token.createdBy}`);
+				const deletion = deletions.records.get(token.createdBy ?? "");
+				return change(token, {
+					...(account === undefined ? {} : { account: structuredClone(account) }),
+					...(member === undefined ? {} : { member: structuredClone(member) }),
+					...(deletion === undefined ? {} : { deletion: structuredClone(deletion) }),
+				});
+			}),
 		pools: memoryCollection<StoredPool>(poolNameKey),
 		events: events.collection,
 		eventOutbox: eventOutbox.collection,
-		eventWrites: memoryEventWrites(events, eventOutbox, webhooks),
+		eventWrites: { put: async (event) => putEvent(event) },
 		idempotency: idempotency.collection,
 		deviceLogins: deviceLogins.collection,
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
@@ -2774,7 +2875,7 @@ export function createMemoryStore(): ComputeStore {
 			return removed;
 		},
 		deletions: deletions.collection,
-		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures),
+		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures, active),
 		departures: departures.collection,
 		organisationDeletions: memoryCollection(),
 		evacuations: memoryCollection(),
@@ -3016,10 +3117,18 @@ export function createMemoryStore(): ComputeStore {
 				.map((sandbox) => structuredClone(sandbox)),
 		countActiveSandboxes: async (accountId) => activeOf(accountId),
 		async insertSandboxesWithinLimit(records, accountId, limit) {
-			if (records.length === 0) return true;
 			if (limit !== undefined && activeOf(accountId) + records.length > limit) return false;
-			for (const record of records) sandboxes.set(structuredClone(record));
+			// All copied before any is written.
+			for (const record of structuredClone(records)) sandboxes.set(record);
 			return true;
+		},
+		async withdrawSandboxes(ids) {
+			const owing = ids.flatMap((id) => {
+				const record = sandboxes.records.get(id);
+				return record?.createdOwed === true ? [structuredClone(record)] : [];
+			});
+			for (const { id } of owing) sandboxes.remove(id);
+			return owing;
 		},
 		async updateSandboxWithinLimit(id, change, limit) {
 			let full = false;
@@ -3124,6 +3233,25 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 			},
 		};
 	}
+	// An event that landed in a closed account is taken out again, its outbox record first. Behind the write: one is
+	// written on every sandbox's change, so a read more, but no round trip more for the caller.
+	const holdEvent = (event: StoredEvent): void => {
+		open(event.accountId)
+			.then(async (yes) => {
+				if (yes) return;
+				await store.eventOutbox.delete(event.id);
+				await store.events.delete(event.id);
+			})
+			.catch(() => undefined);
+	};
+	const heldSays = (says: Says | undefined): Says | undefined =>
+		says && {
+			events: (written, was) => says.events(written, was),
+			stored(event, sandbox, wanted) {
+				holdEvent(event);
+				return says.stored(event, sandbox, wanted);
+			},
+		};
 	const byAccount = <T extends { readonly accountId?: string }>(record: T) => record.accountId;
 	const isAccount = <T extends { readonly id: string }>(record: T) => record.id;
 	return {
@@ -3146,20 +3274,22 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		// Written on every sandbox's change, so checked behind the write: one read more, no round trip more for the caller.
 		events: fenced(store.events, byAccount, true),
 		eventOutbox: fenced(store.eventOutbox, byAccount),
-		// The same, for an event written with its outbox record: one that landed in a closed account is taken out again, its
-		// outbox record first, behind the write.
 		eventWrites: {
 			async put(event) {
 				const wanted = await store.eventWrites.put(event);
-				open(event.accountId)
-					.then(async (yes) => {
-						if (yes) return;
-						await store.eventOutbox.delete(event.id);
-						await store.events.delete(event.id);
-					})
-					.catch(() => undefined);
+				holdEvent(event);
 				return wanted;
 			},
+		},
+		sandboxes: {
+			get: (id) => store.sandboxes.get(id),
+			list: (where, anyOf) => store.sandboxes.list(where, anyOf),
+			listNewest: (where, options) => store.sandboxes.listNewest(where, options),
+			put: (record) => store.sandboxes.put(record),
+			insert: (record) => store.sandboxes.insert(record),
+			update: (id, change, expected, says) => store.sandboxes.update(id, change, expected, heldSays(says)),
+			delete: (id) => store.sandboxes.delete(id),
+			deleteIf: (id, should) => store.sandboxes.deleteIf(id, should),
 		},
 		sandboxSamples: fenced(store.sandboxSamples, byAccount),
 		// Keyed by their account.

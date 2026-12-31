@@ -63,7 +63,7 @@ for (const { name, make, timeout } of STORES) {
 			// no move) and its write, the record goes `starting` with the move, as `moveStopped` writes it.
 			const update = store.sandboxes.update.bind(store.sandboxes);
 			let raced = false;
-			store.sandboxes.update = async (id, change, expected) => {
+			store.sandboxes.update = async (id, change, ...rest) => {
 				if (!raced && id === made.id) {
 					const read = await store.sandboxes.get(id);
 					if (read !== undefined && change(read)?.state === "deleting") {
@@ -83,7 +83,7 @@ for (const { name, make, timeout } of STORES) {
 						}));
 					}
 				}
-				return update(id, change, expected);
+				return update(id, change, ...rest);
 			};
 			let refused: unknown;
 			try {

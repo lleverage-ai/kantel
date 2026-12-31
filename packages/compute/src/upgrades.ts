@@ -18,7 +18,7 @@ import type { SandboxClaims } from "./claims.ts";
 import { type Egress, UNENFORCED } from "./egress.ts";
 import type { EnvironmentSetup } from "./environment-setup.ts";
 import { workFor } from "./environments.ts";
-import type { Events } from "./events.ts";
+import type { Events, Said } from "./events.ts";
 import type { GuestCalls } from "./guest-calls.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { type AskedMachine, copiedOn, memoryOf, requireMinMemory, restoreAsked, sandboxMachine } from "./machine.ts";
@@ -494,6 +494,19 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			// Its environments' files and repositories, where a microVM keeps them, once it runs.
 			...(work.length > 0 ? { pendingProvision: work } : {}),
 		});
+		const upgraded = (): Said => ({
+			type: "sandbox.upgraded",
+			data: {
+				...(by === undefined ? {} : { actor: actorOf(by.principal) }),
+				from: "isolate",
+				to: "microvm",
+				previousState: upgrading.from,
+				path: placement.path,
+				files: placement.files,
+				bytes: placement.bytes,
+				durationMs: Math.max(0, now() - upgrading.at),
+			},
+		});
 		const sentSigningVersion = signingVersion ?? upgrading.signingVersion;
 		const committed = await boot(
 			sandboxId,
@@ -505,6 +518,8 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				...(signingState === undefined ? {} : { signingState }),
 			},
 			becomes,
+			undefined,
+			() => [upgraded()],
 		);
 		// Its host revoked after it replaced the isolate but before the microVM was published: the revocation put the record
 		// in error (strandOn) while it still said isolate, and boot found it no longer starting. The isolate is gone all the
@@ -516,28 +531,16 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 					: undefined,
 			);
 		}
-		const upgraded = (sandbox: StoredSandbox) =>
-			emit("sandbox.upgraded", sandbox.accountId, {
-				sandbox,
-				data: {
-					...(by === undefined ? {} : { actor: actorOf(by.principal) }),
-					from: "isolate",
-					to: "microvm",
-					previousState: upgrading.from,
-					path: placement.path,
-					files: placement.files,
-					bytes: placement.bytes,
-					durationMs: Math.max(0, now() - upgrading.at),
-				},
-			});
 		if (committed === undefined) {
 			// Not published running (stopped because its egress couldn't be got there, or its host revoked): the microVM
 			// it became all the same, which its event says.
 			const ended = await store.sandboxes.get(sandboxId);
-			if (ended?.type === "microvm" && ended.upgradedFrom?.at === upgrading.at) await upgraded(ended);
+			if (ended?.type === "microvm" && ended.upgradedFrom?.at === upgrading.at) {
+				const { type, data } = upgraded();
+				await emit(type, ended.accountId, { sandbox: ended, data });
+			}
 			return ended;
 		}
-		await upgraded(committed);
 		// Its isolate's exposed ports, on the microVM, where a caller who may open them asked.
 		if (by !== undefined && latest.ports.length > 0 && mayUse(by.principal, "access", by.role)) {
 			await copyPorts(committed, latest.ports, encodeGrantee(by.principal)).catch(() => undefined);

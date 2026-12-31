@@ -1989,8 +1989,8 @@ describe("a sandbox with several environments", () => {
 		// The delete lands just after the attach's write, after it looked for the environment's sandboxes.
 		const update = store.sandboxes.update.bind(store.sandboxes);
 		let armed = true;
-		store.sandboxes.update = async (id, change) => {
-			const written = await update(id, change);
+		store.sandboxes.update = async (...args) => {
+			const written = await update(...args);
 			if (armed && written !== undefined && (written.environmentIds ?? []).includes(npm.id)) {
 				armed = false;
 				await store.environments.delete(npm.id);

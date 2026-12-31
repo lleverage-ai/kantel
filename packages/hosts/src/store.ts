@@ -92,7 +92,10 @@ export interface JoinTokenRecord {
 	readonly hostId?: string;
 }
 
-/** Which host a sandbox is on. A sandbox stays on its host: its disk and memory are there. */
+/**
+ * Which host a sandbox is on: one, as its disk and memory are there. A move, or an upgrade on another host, is kept here
+ * until the one write that makes it the other host's (`move`, `upgrade`, `cleanup`).
+ */
 export interface PlacementRecord {
 	readonly sandboxId: string;
 	readonly hostId: string;
@@ -622,14 +625,15 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			);
 		},
 		async spendJoinToken(hash, hostId, now) {
+			const [row] = await driver.query("SELECT data FROM compute_host_join_tokens WHERE hash = ?", [hash]);
+			if (row === undefined) return undefined;
+			// A token changes only as it is spent, so who used it goes in with its use.
+			const spent: JoinTokenRecord = { ...parse<JoinTokenRecord>(row), usedAt: now, hostId };
 			const rows = await driver.query(
-				"UPDATE compute_host_join_tokens SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? RETURNING data",
-				[now, hash, now],
+				"UPDATE compute_host_join_tokens SET used_at = ?, data = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? RETURNING id",
+				[now, JSON.stringify(spent), hash, now],
 			);
-			if (rows[0] === undefined) return undefined;
-			const spent: JoinTokenRecord = { ...parse<JoinTokenRecord>(rows[0]), usedAt: now, hostId };
-			await driver.query("UPDATE compute_host_join_tokens SET data = ? WHERE hash = ?", [JSON.stringify(spent), hash]);
-			return spent;
+			return rows.length > 0 ? spent : undefined;
 		},
 		async insertHost(host) {
 			await driver.query("INSERT INTO compute_hosts (id, credential_hash, joined_at, data) VALUES (?, ?, ?, ?)", [

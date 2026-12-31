@@ -22,7 +22,7 @@ import type { Commands } from "./commands.ts";
 import { type Egress, UNENFORCED, UNSUPPORTED_SIGNING } from "./egress.ts";
 import { environmentIdsOf } from "./environment-resolution.ts";
 import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
-import type { Events } from "./events.ts";
+import type { Events, Said } from "./events.ts";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { laterMountsAt, mountsAfter } from "./mounts-service.ts";
@@ -134,7 +134,7 @@ export interface BootsOptions {
 	readonly snapshots: Pick<Snapshots, "readyRef">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "snapshotCopiesOf">;
 	readonly stickyDisks: Pick<StickyDisks, "noteStickyRuns" | "stickyAfter" | "stickySpecOf">;
-	readonly emit: Events["emit"];
+	readonly saying: Events["saying"];
 }
 
 export interface Boots {
@@ -150,6 +150,7 @@ export interface Boots {
 		},
 		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
 		fence?: (sandbox: StoredSandbox) => boolean,
+		says?: () => readonly Said[],
 	): Promise<StoredSandbox | undefined>;
 	/** `boot`, with the environments' set-up a start or recovery may do once it runs. */
 	bootProvisioned(
@@ -189,7 +190,7 @@ export interface Boots {
 }
 
 export function createBoots(options: BootsOptions): Boots {
-	const { store, backend, now, claims, emit } = options;
+	const { store, backend, now, claims, saying } = options;
 	const { keepGoing, track } = options.work;
 	const { droppedMemory, patchSandbox, transition, withState } = options.records;
 	const { ensureHosts, mayShare, poolOfSandbox, refusesNewVms, requireHosts } = options.hosts;
@@ -387,6 +388,8 @@ export function createBoots(options: BootsOptions): Boots {
 		publishing?: (sandbox: StoredSandbox) => Partial<StoredSandbox>,
 		/** Only while this holds is it published or its egress sent (a settlement's claim, `settleLostCreate`). */
 		fence: (sandbox: StoredSandbox) => boolean = () => true,
+		/** What its publishing says after `sandbox.running`. */
+		says: () => readonly Said[] = () => [],
 	): Promise<StoredSandbox | undefined> {
 		let placement: Placement;
 		const calledAt = now();
@@ -525,6 +528,21 @@ export function createBoots(options: BootsOptions): Boots {
 					})
 				: toRunning(sandbox);
 		const ready = (sandbox: StoredSandbox) => fence(sandbox) && (revokedUnder(sandbox) || upToDate(sandbox));
+		const said = saying((next) =>
+			next.state === "error"
+				? [{ type: "sandbox.error", data: { previousState: "starting", reason: HOST_REVOKED_REASON } }]
+				: [
+						{
+							type: "sandbox.running",
+							data: { previousState: "starting", ...(startup === undefined ? {} : { startup }) },
+						},
+						// Running with an agent its host said doesn't answer (a settled create): said as `reportHealth` says it.
+						...(next.health === "unresponsive"
+							? [{ type: "sandbox.degraded" as const, data: { reason: next.reason } }]
+							: []),
+						...says(),
+					],
+		);
 		// Its record deleted, or being deleted, while it booted (a delete, or its account's deletion, whose destroy may have
 		// come before this machine existed): what booted is destroyed, so no machine outlives its record.
 		const orphaned = async () => {
@@ -533,7 +551,7 @@ export function createBoots(options: BootsOptions): Boots {
 		};
 		let result: Awaited<ReturnType<typeof transition>>;
 		try {
-			result = await transition(sandboxId, "starting", publish, ready, written);
+			result = await transition(sandboxId, "starting", publish, ready, said, written);
 			// What its egress or Git signing is made of changed while it started (a grant, its environment, the proxy
 			// settings, a signing key): a change skips a starting sandbox, so it is sent now, before it is running, and
 			// again for each change made while that was sent. One whose egress or signing can't be got there (its host can't
@@ -546,7 +564,7 @@ export function createBoots(options: BootsOptions): Boots {
 						? "Its Git signing configuration couldn't be applied to it while it started"
 						: "Its egress couldn't be applied to it while it started";
 					if (await enforceStop(sandboxId, reason, false, lost, placement, published, fence)) return undefined;
-					result = await transition(sandboxId, "starting", publish, ready);
+					result = await transition(sandboxId, "starting", publish, ready, said);
 					continue;
 				}
 				let reconcilingSigning = false;
@@ -573,7 +591,7 @@ export function createBoots(options: BootsOptions): Boots {
 					// A call that didn't get through: tried again, a moment on.
 					await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** round));
 				}
-				result = await transition(sandboxId, "starting", publish, ready);
+				result = await transition(sandboxId, "starting", publish, ready, said);
 			}
 		} catch (error) {
 			if (error instanceof KantelError && error.code === "not_found") return orphaned();
@@ -584,13 +602,7 @@ export function createBoots(options: BootsOptions): Boots {
 		if ("lost" in result && (result.lost.state === "deleted" || result.lost.state === "deleting")) return orphaned();
 		if (!("moved" in result)) return undefined;
 		const next = result.moved;
-		if (next.state === "error") {
-			await emit("sandbox.error", next.accountId, {
-				sandbox: next,
-				data: { previousState: "starting", reason: HOST_REVOKED_REASON },
-			});
-			return undefined;
-		}
+		if (next.state === "error") return undefined;
 		// Changed again while that was sent (or committed to an environment before `signingFloor` was written): now it
 		// runs, an ordinary update.
 		if (sent !== undefined && next.egressRevision !== applied) pushEgress([next]);
@@ -609,14 +621,6 @@ export function createBoots(options: BootsOptions): Boots {
 		if (drops) await killDroppedOf(next).catch(() => undefined);
 		// Its host uses its sticky disks: sent their new heads from now on.
 		if (next.stickyDisks !== undefined && next.stickyDisks.length > 0) keepGoing(noteStickyRuns(next));
-		await emit("sandbox.running", next.accountId, {
-			sandbox: next,
-			data: { previousState: "starting", ...(startup === undefined ? {} : { startup }) },
-		});
-		// Running with an agent its host said doesn't answer (a settled create): said as `reportHealth` says it.
-		if (next.health === "unresponsive") {
-			await emit("sandbox.degraded", next.accountId, { sandbox: next, data: { reason: next.reason } });
-		}
 		return next;
 	}
 
@@ -644,14 +648,14 @@ export function createBoots(options: BootsOptions): Boots {
 					...(placementReason === undefined ? {} : { placementReason }),
 				}),
 			still,
+			saying(() => [
+				{
+					type: "sandbox.error",
+					data: { previousState: from, reason, ...(placementReason === undefined ? {} : { placementReason }) },
+				},
+			]),
 		).catch(() => undefined);
-		if (result === undefined || !("moved" in result)) return undefined;
-		const next = result.moved;
-		await emit("sandbox.error", next.accountId, {
-			sandbox: next,
-			data: { previousState: from, reason, ...(placementReason === undefined ? {} : { placementReason }) },
-		});
-		return next;
+		return result !== undefined && "moved" in result ? result.moved : undefined;
 	}
 
 	/**
@@ -724,7 +728,7 @@ export function createBoots(options: BootsOptions): Boots {
 				const { reason } = outcome;
 				// Paused again only where its host has checked the memory it was paused with is there to resume.
 				if (outcome.hostState === "stopped" && outcome.memory === "held") {
-					const result = await transition(
+					await transition(
 						sandbox.id,
 						"starting",
 						(current) => {
@@ -747,12 +751,8 @@ export function createBoots(options: BootsOptions): Boots {
 							return stoppedAt === undefined ? restored : { ...restored, stoppedAt };
 						},
 						held,
+						saying(() => [{ type: "sandbox.paused", data: { previousState: "starting", reason } }]),
 					);
-					if (!("moved" in result)) return;
-					await emit("sandbox.paused", result.moved.accountId, {
-						sandbox: result.moved,
-						data: { previousState: "starting", reason },
-					});
 					return;
 				}
 				// Started from paused and its memory gone with it: the drop recorded with its `error`, as a boot's would be. A boot
