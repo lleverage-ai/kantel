@@ -502,18 +502,73 @@ describe("the exporter", () => {
 		happened("evt_c");
 		expect(await flushed(400)).toEqual(["/v1/logs evt_c"]);
 		expect(await flushed()).toEqual([]);
+	});
 
-		// What came since has its place first: the oldest of what waits again goes.
-		for (let i = 0; i < 3; i++) happened(`evt_old${i}`);
-		await exporter.flush();
-		for (let i = 0; i < 3; i++) happened(`evt_old${i}`);
-		answers.push(503);
-		const flushing = exporter.flush();
-		for (let i = 0; i < MAX_QUEUED_PER_ACCOUNT - 1; i++) happened(`evt_new${i}`);
-		await flushing;
-		const [sent] = await flushed(200);
-		expect(sent?.split(" ").slice(1, 4)).toEqual(["evt_old2", "evt_new0", "evt_new1"]);
-		expect(sent?.split(" ")).toHaveLength(MAX_QUEUED_PER_ACCOUNT + 1);
+	it("never drops a new event for one to be sent again, whatever their times and whoever has most", async () => {
+		const store = createMemoryStore();
+		const ids = Array.from({ length: 1 + MAX_QUEUED_TOTAL / MAX_QUEUED_PER_ACCOUNT }, (_, i) => `acc_${i}`);
+		for (const id of ids) {
+			const endpoint = `https://${id.replace("_", "-")}.example`;
+			const common = { headerNames: [], headers: {}, signals: ["logs" as const], updatedAt: 0 };
+			await store.telemetry.put({ ...common, id, accountId: id, endpoint });
+		}
+		/** Each account's events, by when it was sent them. */
+		let sent = new Map<string, string[]>();
+		let answer = Promise.resolve(200);
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (input, init) => {
+				const names = [...String(init?.body).matchAll(/"((?:old|new)_\d+)"/g)].map(([, name]) => name ?? "");
+				sent.set(new URL(String(input)).hostname.replace("-", "_").replace(".example", ""), names);
+				return new Response("{}", { status: await answer });
+			},
+		});
+		const happened = (accountId: string, name: string, count: number, createdAt: number) => {
+			for (let i = 0; i < count; i++)
+				exporter.record({ event: { ...event, id: `${name}_${i}`, accountId, createdAt } });
+		};
+		/** What is sent after a flush that `failing` had events in, while whose requests were out `meanwhile` went on. */
+		const afterFailing = async (failing: readonly string[], each: number, meanwhile: () => void) => {
+			for (const id of failing) happened(id, "old", each, 100);
+			sent = new Map();
+			let fail: (status: number) => void = () => undefined;
+			answer = new Promise((resolve) => {
+				fail = resolve;
+			});
+			const flushing = exporter.flush();
+			await vi.waitFor(() => expect(sent.size).toBe(failing.length));
+			meanwhile();
+			fail(503);
+			await flushing;
+			answer = Promise.resolve(200);
+			sent = new Map();
+			await exporter.flush();
+			return sent;
+		};
+		const numbered = (name: string, from: number, to: number) =>
+			Array.from({ length: to - from }, (_, i) => `${name}_${from + i}`);
+
+		// An account's own queue full: one new event of the same time, and one of an earlier time.
+		for (const createdAt of [100, 50]) {
+			const after = await afterFailing(["acc_0"], MAX_QUEUED_PER_ACCOUNT, () => happened("acc_0", "new", 1, createdAt));
+			expect(after.get("acc_0")).toEqual([...numbered("old", 1, MAX_QUEUED_PER_ACCOUNT), "new_0"]);
+		}
+		// All queues full of new events: none goes, and nothing is sent again.
+		const [failing = "", ...others] = ids;
+		const full = await afterFailing([failing], 10, () => {
+			for (const id of others) happened(id, "new", MAX_QUEUED_PER_ACCOUNT, 50);
+		});
+		expect(full.get(failing)).toBeUndefined();
+		for (const id of others) expect(full.get(id)).toEqual(numbered("new", 0, MAX_QUEUED_PER_ACCOUNT));
+		// Room for some: those that failed share it, their newest, whatever each had.
+		const shared = await afterFailing([failing, "acc_1", "acc_2"], 300, () => {
+			for (const id of others.slice(2)) happened(id, "new", MAX_QUEUED_PER_ACCOUNT, 50);
+			happened("acc_2", "new", MAX_QUEUED_PER_ACCOUNT, 50);
+			happened("acc_1", "new", 800, 50);
+		});
+		expect(shared.get(failing)).toEqual(numbered("old", 200, 300));
+		expect(shared.get("acc_1")).toEqual([...numbered("old", 200, 300), ...numbered("new", 0, 800)]);
+		expect(shared.get("acc_2")).toEqual(numbered("new", 0, MAX_QUEUED_PER_ACCOUNT));
 	});
 
 	it("sends all of a busy account's readings, some at a time, and again from where a collector stopped taking them", async () => {

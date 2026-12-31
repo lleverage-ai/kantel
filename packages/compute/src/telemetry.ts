@@ -205,45 +205,57 @@ export function otlpMetrics(accountId: string, samples: readonly TelemetryUsageS
 	};
 }
 
+/** An account's records waiting for the next flush: those that couldn't be sent before, then the new ones. */
+interface Queue<T> {
+	again: T[];
+	readonly fresh: T[];
+}
+
 /**
  * Records of one signal waiting for the next flush, by account, so a busy account never pushes out another's: at most
- * `each` of an account's and `all` together, by when each is of (`at`). Those of an account that exports nothing wait
- * too, and go unsent.
+ * `each` of an account's and `all` together. Those of an account that exports nothing wait too, and go unsent. What is
+ * to be sent again never takes the place of a new record.
  */
 function createQueues<T>(each: number, all: number, at: (item: T) => number) {
-	let queues = new Map<string, T[]>();
+	let queues = new Map<string, Queue<T>>();
 	let total = 0;
+	const lengthOf = ({ again, fresh }: Queue<T>) => again.length + fresh.length;
+	const queueOf = (accountId: string): Queue<T> => {
+		const queue = queues.get(accountId) ?? { again: [], fresh: [] };
+		queues.set(accountId, queue);
+		return queue;
+	};
 	return {
 		push(accountId: string, item: T): void {
-			let from = (queues.get(accountId)?.length ?? 0) >= each ? accountId : undefined;
+			const queue = queueOf(accountId);
+			let from = lengthOf(queue) >= each ? queue : undefined;
 			if (from === undefined && total >= all) {
-				let most = 0;
-				for (const [id, { length }] of queues) if (length > most) [from, most] = [id, length];
+				from = queue;
+				for (const other of queues.values()) if (lengthOf(other) > lengthOf(from)) from = other;
 			}
-			const full = from === undefined ? undefined : queues.get(from);
-			if (from === undefined || full === undefined) total += 1;
-			else if (full.length === 1) queues.delete(from);
-			else full.shift();
-			const queue = queues.get(accountId);
-			if (queue === undefined) queues.set(accountId, [item]);
-			else queue.push(item);
+			if (from === undefined) total += 1;
+			else if (from.again.length > 0) from.again.shift();
+			else from.fresh.shift();
+			queue.fresh.push(item);
 		},
 		take(): ReadonlyMap<string, readonly T[]> {
-			const taken = queues;
+			const taken = new Map([...queues].map(([accountId, { again, fresh }]) => [accountId, [...again, ...fresh]]));
 			queues = new Map();
 			total = 0;
 			return taken;
 		},
 		/**
-		 * Queues again what couldn't be sent: of it and what came since, an account's newest. With too much in all, the
-		 * accounts with the most lose their oldest until all fit, so when each is put back makes no difference.
+		 * Queues again what couldn't be sent, its newest (`at`) in the room the new records leave. With too much for that,
+		 * the accounts with the most of it lose their oldest until all fit, so when each is put back makes no difference.
 		 */
 		putBack(accountId: string, items: readonly T[]): void {
-			const queue = [...(queues.get(accountId) ?? []), ...items].sort((a, b) => at(a) - at(b));
-			queues.set(accountId, queue);
-			let most = each;
+			const queue = queueOf(accountId);
+			queue.again = [...queue.again, ...items].sort((a, b) => at(a) - at(b));
 			let left = all;
-			const lengths = [...queues.values()].map(({ length }) => Math.min(length, each)).sort((a, b) => a - b);
+			const roomIn = ({ again, fresh }: Queue<T>) => Math.min(again.length, each - fresh.length);
+			for (const { fresh } of queues.values()) left -= fresh.length;
+			let most = each;
+			const lengths = [...queues.values()].map(roomIn).sort((a, b) => a - b);
 			for (const [index, length] of lengths.entries()) {
 				const share = Math.floor(left / (lengths.length - index));
 				if (length > share) {
@@ -254,8 +266,8 @@ function createQueues<T>(each: number, all: number, at: (item: T) => number) {
 			}
 			total = 0;
 			for (const waiting of queues.values()) {
-				if (waiting.length > most) waiting.splice(0, waiting.length - most);
-				total += waiting.length;
+				waiting.again.splice(0, waiting.again.length - Math.min(roomIn(waiting), most));
+				total += lengthOf(waiting);
 			}
 		},
 	};
