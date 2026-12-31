@@ -554,9 +554,11 @@ export function useFileReading(
 		if (now.status !== "text" || now.more !== "idle") return;
 		const { failed: _, ...shown } = now;
 		setReading({ ...shown, more: "loading" });
+		// Whether this still goes on from what shows, however it ends: not once that was read again, or another came.
+		const current = () => live.current && latest.current.status === "text" && latest.current.bytes === now.bytes;
 		source.read(id, entry.path, { offset: now.bytes.byteLength, length: PREVIEW_PART_BYTES }).then(
 			(part) => {
-				if (!live.current || latest.current.status !== "text" || latest.current.bytes !== now.bytes) return;
+				if (!current()) return;
 				// A file that shrank since its first part (a log rotated or truncated): what's shown is no longer its start.
 				if (changedUnder(now.bytes.byteLength, now.size, part)) {
 					setReading({ status: "error", error: new Error(FILE_CHANGED) });
@@ -567,7 +569,7 @@ export function useFileReading(
 				setReading(next.status === "text" ? next : { ...now, more: "done" });
 			},
 			(failed: unknown) => {
-				if (live.current) setReading({ ...shown, more: "idle", failed });
+				if (current()) setReading({ ...shown, more: "idle", failed });
 			},
 		);
 	}, [source, id, entry.path]);
