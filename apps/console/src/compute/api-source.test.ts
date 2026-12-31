@@ -987,7 +987,9 @@ describe("snapshots", () => {
 			["snap_new", ["host_lost"]],
 			["snap_old", ["host_lost", "host_b"]],
 			["snap_older", ["host_b"]],
+			["snap_oldest", ["host_c"]],
 		] as const;
+		let unread: readonly string[] = [];
 		const listed = snapshots.map(([id], at) => ({
 			id,
 			accountId,
@@ -1006,16 +1008,26 @@ describe("snapshots", () => {
 			asked.push(`${url.pathname}${url.search}`);
 			const at = listed.findIndex(({ id }) => url.pathname === `/v1/snapshots/${id}`);
 			if (at < 0) return Response.json({ items: listed });
+			if (unread.includes(listed[at]?.id ?? "")) return new Response(null, { status: 403 });
 			const hosts = snapshots[at]?.[1].map((hostId) => ({ hostId, state: "held", memory: false }));
 			return Response.json({ ...listed[at], hosts });
 		});
-		expect(await source.snapshots.survivor({ id: sandbox.id, accountId, hostId: "host_lost" })).toMatchObject({
-			id: "snap_old",
-			name: "snap_old",
-		});
+		const survivor = () => source.snapshots.survivor({ id: sandbox.id, accountId, hostId: "host_lost" });
+		expect(await survivor()).toMatchObject({ id: "snap_old", name: "snap_old" });
 		const query = new URLSearchParams(asked[0]?.split("?")[1]);
-		expect(Object.fromEntries(query)).toEqual({ account: accountId, sandboxId: sandbox.id, kind: "saved", limit: "3" });
+		expect(Object.fromEntries(query)).toEqual({
+			account: accountId,
+			sandboxId: sandbox.id,
+			kind: "saved",
+			limit: "100",
+		});
 		expect(asked).toHaveLength(4);
+		// Past ones that can't be read, and past the newest few.
+		unread = ["snap_old", "snap_older"];
+		expect(await survivor()).toMatchObject({ id: "snap_oldest" });
+		// It isn't known that there is none.
+		unread = ["snap_old", "snap_older", "snap_oldest"];
+		await expect(survivor()).rejects.toThrow();
 	});
 
 	it("shows the saved snapshots before their sandboxes' names, and asks for only those sandboxes, once each", async () => {
