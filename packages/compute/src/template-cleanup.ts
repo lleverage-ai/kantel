@@ -5,7 +5,7 @@
  */
 import { isKantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "./backend.ts";
-import { TEMPLATE_VERSION } from "./disk-holders.ts";
+import { TEMPLATE_VERSION } from "./disk-objects.ts";
 import type { ComputeStore, StoredDiskHolder, StoredTemplateSnapshot } from "./store.ts";
 import { live, TEMPLATE_BUILD_LEASE_MS, thrownAway } from "./template-records.ts";
 
