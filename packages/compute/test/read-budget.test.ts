@@ -10,23 +10,24 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { SNAPSHOT_EXPIRY_EVERY_MS } from "../src/snapshot-bytes.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import type {
-	StoredCommand,
-	StoredDelivery,
-	StoredDeviceLogin,
-	StoredEgressEntry,
-	StoredEvent,
-	StoredFileUrl,
-	StoredSample,
-	StoredSandbox,
-	StoredSnapshot,
+import {
+	createMemoryStore,
+	type StoredCommand,
+	type StoredDelivery,
+	type StoredDeviceLogin,
+	type StoredEgressEntry,
+	type StoredEvent,
+	type StoredFileUrl,
+	type StoredSample,
+	type StoredSandbox,
+	type StoredSnapshot,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
@@ -1902,6 +1903,34 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(hostUpdates).toHaveLength(1);
 		},
 	);
+
+	it("checks the host of someone kept off the shared ones once for a call, and again only once it is read again", async () => {
+		const store = createMemoryStore();
+		let kept = false;
+		const api = createComputeApi({
+			backend: createStubBackend(),
+			store,
+			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			sharedHosts: async () => !kept,
+		});
+		cleanups.push(() => api.close());
+		const tom = createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token: "tok",
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+		const { id } = await tom.createSandbox({ wait: true });
+		const { hostId = "", accountId } = (await store.sandboxes.get(id)) ?? {};
+		await store.hosts.put({ id: hostId, name: "own", accountId, state: "online", tiers: [], labels: {} } as never);
+		kept = true;
+		const reads = vi.spyOn(store.hosts, "get");
+		await tom.readFile(id, { path: "/" }).catch(() => undefined);
+		expect(reads).toHaveBeenCalledTimes(1);
+		// A command's sandbox is read again once it is recorded.
+		reads.mockClear();
+		expect((await tom.runCommand(id, { command: "true" })).state).toBe("exited");
+		expect(reads).toHaveBeenCalledTimes(2);
+	});
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
 		"counts > 500 expired snapshot candidate refs in one grouped SQL query without reading unrelated snapshots ($name)",
