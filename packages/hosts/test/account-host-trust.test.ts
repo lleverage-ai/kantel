@@ -5,9 +5,10 @@ import type { BackendEgress } from "@kantel/compute";
 import { testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import type { HostComputeLink } from "../src/compute-link.ts";
 import { parseHostFacts } from "../src/facts.ts";
 import { createHostsApi } from "../src/http.ts";
-import type { HostMessage } from "../src/protocol.ts";
+import { HOST_FEATURES, type HostMessage } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { closeReason } from "../src/socket-close.ts";
@@ -29,13 +30,14 @@ afterEach(() => {
 	for (const close of closers.splice(0)) close();
 });
 
-/** A shared host the operator joined, and one added to `acc_a`, both connected. */
-async function setup() {
+/** A shared host the operator joined, with `features`, and one added to `acc_a`, both connected. */
+async function setup(features?: readonly string[]) {
 	const store = createMemoryHostStore();
 	const service = createHostsService({ store, publicUrl: "https://kantel.test" });
 	closers.push(() => service.close());
 	const sharedToken = await service.createJoinToken({ name: "shared" });
-	const shared = new FakeHost(service, (await service.register({ token: sharedToken.token, facts: facts() })).hostId);
+	const joined = await service.register({ token: sharedToken.token, facts: facts({}, features) });
+	const shared = new FakeHost(service, joined.hostId, features);
 	// An account's join tokens come from the compute API; this one joins account acc_a.
 	service.useJoinTokens({ spendJoinToken: async () => ({ id: "enr_a", labels: {}, accountId: "acc_a" }) });
 	const own = new FakeHost(service, (await service.register({ token: "kth_enrolment", facts: facts() })).hostId);
@@ -65,6 +67,78 @@ const spec = (sandboxId: string, accountId: string, eligibleHosts: string[]) => 
 	env: {},
 	eligibleHosts,
 	egress: EGRESS,
+});
+
+describe("a host that fetches upstreams' credentials", () => {
+	it("is sent none, but for a template's build; one that doesn't fetch them still is", async () => {
+		const newer = await setup([HOST_FEATURES.upstreamFetch, HOST_FEATURES.templates]);
+		const older = await setup();
+		const plain = { ...EGRESS, upstream: { url: "https://proxy.test", headers: {} }, attribution: false };
+		for (const { backend, shared } of [newer, older]) {
+			await backend.create(spec("sbx_1", "acc_b", [shared.hostId]));
+			await backend.updateEgress?.("sbx_1", EGRESS).catch(() => undefined);
+			await backend.updateEgress?.("sbx_1", plain).catch(() => undefined);
+			await backend
+				.buildTemplate?.({
+					hostId: shared.hostId,
+					templateId: "tpl_1",
+					version: 1,
+					snapshotId: "tpl_1",
+					baseImage: "ubuntu:24.04",
+					baseDigest: "",
+					env: {},
+					shape: { vcpus: 2, memoryMb: 2048 },
+					keyHash: "k",
+					accountId: "acc_b",
+					egress: EGRESS,
+				})
+				.catch(() => undefined);
+		}
+		const rules = {
+			mode: "proxy",
+			allow: ["example.com"],
+			deny: ["evil.test"],
+			defaultDeny: true,
+			upstream: "https://proxy.test",
+		};
+		const asked = { ...rules, upstreamCredentials: true };
+		const inline = { ...rules, headers: { "x-account-secret": "s3cret" }, attributionKey: KEY };
+		expect(egressSent(newer.shared, "sandbox.create")).toEqual([asked]);
+		// An upstream that takes none says so.
+		expect(egressSent(newer.shared, "sandbox.egress")).toEqual([asked, rules]);
+		expect(egressSent(newer.shared, "template.build")).toEqual([inline]);
+		expect(egressSent(older.shared, "sandbox.create")).toEqual([inline]);
+		expect(egressSent(older.shared, "sandbox.egress")).toEqual([inline, { ...rules, headers: {} }]);
+	});
+
+	it("is answered them where it asks, the deployment's key never on an account's own host", async () => {
+		const { service, shared, own } = await setup([HOST_FEATURES.upstreamFetch]);
+		const link = (secrets: HostComputeLink["secrets"]) => service.useCompute({ secrets, recordEgress: async () => {} });
+		link(async (_host, _sandbox, { upstream }) => ({
+			version: 1,
+			entries: [],
+			...(upstream
+				? { upstream: { url: "https://proxy.test", headers: { "x-account-secret": "s3cret" }, attributionKey: KEY } }
+				: {}),
+		}));
+		const fetched = async (host: FakeHost, params: object) => {
+			const id = `h${host.sent.length}`;
+			host.connection.receive(JSON.stringify({ type: "call", id, method: "secrets.fetch", params }));
+			const answer = () => host.sent.find((message: HostMessage) => message.type === "result" && message.id === id);
+			await vi.waitFor(() => expect(answer()).toBeDefined());
+			return answer()?.result;
+		};
+		const credentials = { url: "https://proxy.test", headers: { "x-account-secret": "s3cret" } };
+		expect(await fetched(shared, { sandboxId: "sbx_1", upstream: true })).toMatchObject({
+			upstream: { ...credentials, attributionKey: KEY },
+		});
+		expect(await fetched(own, { sandboxId: "sbx_own", upstream: true })).toEqual({
+			version: 1,
+			entries: [],
+			upstream: credentials,
+		});
+		expect(await fetched(shared, { sandboxId: "sbx_1" })).toEqual({ version: 1, entries: [] });
+	});
 });
 
 describe("an account's own host", () => {

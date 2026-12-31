@@ -839,21 +839,28 @@ describe("sandboxes", () => {
 		const files = source.sandboxes.files;
 		if (files === undefined) throw new Error("No files");
 		const folder = await files.list(made.id, "workspace/work");
-		expect(folder.entries.map((entry) => [entry.kind, entry.path])).toEqual([["file", "workspace/work/readme.txt"]]);
-		expect(folder.more).toBe(false);
-		// A folder that runs on past the pages it reads says so, rather than looking complete.
-		let pages = 0;
-		const endless = await open(async (input, init) => {
-			const url = input instanceof Request ? input.url : String(input);
-			if (!new URL(url, "https://kantel.test").pathname.endsWith("/files/list")) return fetchApi(input, init);
-			pages += 1;
-			const entry = { name: `f${pages}`, path: `/home/user/f${pages}`, kind: "file", size: 1 };
-			return Response.json({ items: [entry], nextCursor: `c${pages}` });
+		expect(folder.items.map((entry) => [entry.kind, entry.path])).toEqual([["file", "workspace/work/readme.txt"]]);
+		expect(folder.more).toBeUndefined();
+		// A long folder is read a page at a time, the API's longest, each when it's asked for: the next one's refusal is one
+		// too (the folder went meanwhile).
+		const asked: string[] = [];
+		const long = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : String(input), ORIGIN);
+			if (!url.pathname.endsWith("/files/list")) return fetchApi(input, init);
+			asked.push(`${url.searchParams.get("limit")} ${url.searchParams.get("cursor")}`);
+			if (asked.length === 3) {
+				return Response.json({ error: { code: "not_found", message: "no such directory" } }, { status: 404 });
+			}
+			const entry = { name: `f${asked.length}`, path: `/home/user/f${asked.length}`, kind: "file", size: 1 };
+			return Response.json({ items: [entry], nextCursor: `c${asked.length}` });
 		});
-		const cut = await endless.sandboxes.files?.list(made.id, "home/user");
-		expect(cut?.more).toBe(true);
-		expect(cut?.entries).toHaveLength(pages);
-		expect(pages).toBe(20);
+		const first = await long.sandboxes.files?.list(made.id, "home/user");
+		expect(first?.items.map(({ path }) => path)).toEqual(["home/user/f1"]);
+		expect(asked).toEqual(["500 null"]);
+		const second = await first?.more?.();
+		expect(second?.items.map(({ path }) => path)).toEqual(["home/user/f2"]);
+		await expect(second?.more?.()).rejects.toBeInstanceOf(FilesRefusedError);
+		expect(asked).toEqual(["500 null", "500 c1", "500 c2"]);
 		// A part at a time, as the preview reads it: the bytes asked for, and the whole file's size.
 		const text = (part: { bytes: Uint8Array }) => new TextDecoder().decode(part.bytes);
 		const whole = await files.read(made.id, "workspace/work/readme.txt", { offset: 0, length: 256 * 1024 });
@@ -1000,7 +1007,7 @@ describe("snapshots", () => {
 		expect(taken).toMatchObject({ sandboxId: sandbox.id, reason: "stop" });
 		if (taken === undefined) throw new Error("No snapshot");
 
-		const { entries } = await source.snapshots.list(taken.id, "workspace/work");
+		const { items: entries } = await source.snapshots.list(taken.id, "workspace/work");
 		expect(entries.map((entry) => [entry.kind, entry.path])).toEqual([
 			["folder", "workspace/work/notes"],
 			["file", "workspace/work/readme.txt"],

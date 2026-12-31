@@ -6,7 +6,7 @@
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
 import { type Clock, isKantelError, KantelError, systemClock } from "@kantel/contracts";
-import { createCheckedCalls } from "./checked-calls.ts";
+import { createCheckedCalls, mayAttribute } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink } from "./compute-link.ts";
 import { parseHostCapacity, parseHostFacts, parseHostUsage } from "./facts.ts";
@@ -162,9 +162,15 @@ export interface HostsService
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
 			/**
 			 * Opens a file of the sandbox as a stream on its host (`HostHub.openFile`). Not relayed between gateway replicas:
-			 * `unavailable` when the host is connected to another one.
+			 * `unavailable` when the host is connected to another one. `hostId`, when the caller just read it, skips looking
+			 * up placement again.
 			 */
-			openFile(sandboxId: string, params: Omit<FileOpenParams, "sandboxId">, sink: PortSink): Promise<OpenedFile>;
+			openFile(
+				sandboxId: string,
+				params: Omit<FileOpenParams, "sandboxId">,
+				sink: PortSink,
+				hostId?: string,
+			): Promise<OpenedFile>;
 		};
 	/** Template snapshots, which hosts build and keep apart from sandboxes' snapshots (microVMs only). */
 	readonly templates: TemplateBuilds;
@@ -335,9 +341,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		onEvent(hostId, event) {
 			reports.onEvent(hostId, event);
 		},
-		async secrets(hostId, sandboxId) {
+		async secrets(hostId, sandboxId, asked) {
 			if (compute.link === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.link.secrets(hostId, sandboxId);
+			const secrets = await compute.link.secrets(hostId, sandboxId, asked);
+			if (secrets?.upstream === undefined) return secrets;
+			const { attributionKey, ...upstream } = secrets.upstream;
+			if (attributionKey === undefined || mayAttribute(await store.getHost(hostId))) return secrets;
+			return { ...secrets, upstream };
 		},
 		async env(hostId, sandboxId) {
 			if (compute.link?.env === undefined) throw new Error("The compute plane isn't linked yet");
@@ -924,16 +934,16 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					ack: (taken) => stream.ack?.(taken),
 				};
 			},
-			async openFile(sandboxId, params, sink) {
+			async openFile(sandboxId, params, sink, knownHostId) {
 				if (params.op !== "read" && params.op !== "write") throw new KantelError("invalid", "op is read or write");
-				const placement = await placementOf(sandboxId);
+				const hostId = knownHostId ?? (await placementOf(sandboxId)).hostId;
 				// A file stream's bytes aren't relayed between replicas (`cluster.ts` relays calls and port streams only): the
 				// compute service falls back to the file calls, which are.
-				if (!local.connected(placement.hostId) && hub.connected(placement.hostId)) {
+				if (!local.connected(hostId) && hub.connected(hostId)) {
 					throw new KantelError("not_supported", "File streams need the sandbox's host connected to this gateway");
 				}
 				try {
-					return await hub.openFile(placement.hostId, { ...params, sandboxId }, sink);
+					return await hub.openFile(hostId, { ...params, sandboxId }, sink);
 				} catch (error) {
 					throw kantelErrorFromHost(error);
 				}

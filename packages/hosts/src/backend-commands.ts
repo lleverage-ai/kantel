@@ -379,8 +379,14 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				undefined,
 				hostId,
 			);
+			// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` and `follow` pass `answer.data` through.
+			let decoded: Uint8Array | undefined;
 			return {
-				bytes: fromBase64(answer.data),
+				get bytes() {
+					if (decoded === undefined) decoded = fromBase64(answer.data);
+					return decoded;
+				},
+				base64: answer.data,
 				offset: answer.offset,
 				size: answer.size,
 				ended: answer.ended === true,

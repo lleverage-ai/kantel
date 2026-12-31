@@ -143,11 +143,11 @@ describe("the hub's secrets.fetch", () => {
 
 		host.send({ type: "call", id: "h1", method: "secrets.fetch", params: { sandboxId: "sbx_mine", hostId: "host_b" } });
 		expect(await host.result("h1")).toEqual({ type: "result", id: "h1", result: TABLE });
-		expect(secrets).toHaveBeenCalledWith("host_a", "sbx_mine");
+		expect(secrets).toHaveBeenCalledWith("host_a", "sbx_mine", { upstream: false });
 
 		host.send({ type: "call", id: "h2", method: "secrets.fetch", params: { sandboxId: "sbx_elsewhere" } });
 		expect((await host.result("h2")).error?.code).toBe("not_found");
-		expect(secrets).toHaveBeenLastCalledWith("host_a", "sbx_elsewhere");
+		expect(secrets).toHaveBeenLastCalledWith("host_a", "sbx_elsewhere", { upstream: false });
 
 		host.send({ type: "call", id: "h3", method: "secrets.fetch", params: {} });
 		expect((await host.result("h3")).error?.code).toBe("not_found");

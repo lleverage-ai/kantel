@@ -29,10 +29,15 @@ export function createBackendDisks({ hosts, calls, warn }: BackendDisksOptions):
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.stickyDisks)) {
 				throw new KantelError("not_supported", "This sandbox's host has no sticky disks; upgrade kantel-host");
 			}
-			const result = await hosts.sandboxes.call<HostStickyCommitResult>(sandboxId, HostMethods.stickyCommit, {
-				diskId,
-				version,
-			});
+			const result = await hosts.sandboxes.call<HostStickyCommitResult>(
+				sandboxId,
+				HostMethods.stickyCommit,
+				{
+					diskId,
+					version,
+				},
+				{ hostId },
+			);
 			return {
 				hostId,
 				sizeBytes: Number.isSafeInteger(result.sizeBytes) ? result.sizeBytes : 0,

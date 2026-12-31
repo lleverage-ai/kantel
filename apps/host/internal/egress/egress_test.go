@@ -2,7 +2,9 @@ package egress
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,8 +13,11 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/egress/protect"
 )
 
 // upstream is a stand-in for Kantel's vault proxy or Mehen: it records what each request carried.
@@ -270,5 +275,61 @@ func TestUpstreamHeadersCantSpoofIdentity(t *testing.T) {
 	}
 	if h.Get("Kantel-Sandbox") != "sbx_1" || len(h.Values("Kantel-Sandbox")) != 1 {
 		t.Errorf("Kantel-Sandbox = %v", h.Values("Kantel-Sandbox"))
+	}
+}
+
+// Credentials that are fetched go to the upstream they are for, signed; while they can't be had, what the rules allow is
+// refused, never sent on without them or straight out, and what they deny is refused as ever.
+func TestUpstreamCredentialsAreFetched(t *testing.T) {
+	up := newUpstream(t)
+	url := "http://" + up.l.Addr().String()
+	p := startProxy(t, map[netip.Addr]Rules{loopback: {
+		SandboxID: "sbx_1", Account: "acct_1", Mode: "proxy", Upstream: url, UpstreamCredentials: true, Deny: []string{"denied.example.com"},
+	}})
+	var answer atomic.Pointer[protect.Upstream]
+	p.Secrets = protect.NewStore(func(context.Context, string) (protect.Table, error) {
+		if held := answer.Load(); held != nil {
+			return protect.Table{Upstream: held}, nil
+		}
+		return protect.Table{}, errors.New("not connected")
+	})
+	send := func(request string) *http.Response {
+		t.Helper()
+		conn, r := dial(t, p)
+		io.WriteString(conn, request)
+		res, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	plain := "GET http://api.example.com/v1 HTTP/1.1\r\nHost: api.example.com\r\n\r\n"
+	tunnel := "CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n"
+	refused := func(when string) {
+		t.Helper()
+		for _, request := range []string{plain, tunnel} {
+			if res := send(request); res.StatusCode != http.StatusServiceUnavailable || res.Header.Get(EgressHeader) != "error" {
+				t.Fatalf("%s, %q was answered %d", when, request, res.StatusCode)
+			}
+		}
+		if res := send("GET http://denied.example.com/ HTTP/1.1\r\nHost: denied.example.com\r\n\r\n"); res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s, a denied host was answered %d", when, res.StatusCode)
+		}
+		if up.count() != 0 {
+			t.Fatalf("%s, the upstream was reached", when)
+		}
+	}
+	refused("not connected")
+	answer.Store(&protect.Upstream{URL: "http://another.example:3128", Headers: map[string]string{"X-Key": "another's"}})
+	refused("with another upstream's credentials")
+
+	answer.Store(&protect.Upstream{URL: url, Headers: map[string]string{"X-Key": "s3cret"}, AttributionKey: "k1"})
+	for _, request := range []string{plain, tunnel} {
+		if res := send(request); res.StatusCode != http.StatusOK {
+			t.Fatalf("%q was answered %d", request, res.StatusCode)
+		}
+		if h, _ := up.last(); h.Get("X-Key") != "s3cret" || !Verify("k1", h, time.Minute, time.Now()) {
+			t.Fatalf("the upstream was sent %v for %q", h, request)
+		}
 	}
 }

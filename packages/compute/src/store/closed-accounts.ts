@@ -3,9 +3,9 @@
  */
 import { KantelError } from "@kantel/contracts";
 import type { ComputeStore } from "../store.ts";
-import type { Collection } from "./collection.ts";
 import type { StoredEvent } from "./events.ts";
 import { OPERATOR_POOLS } from "./hosts.ts";
+import type { PolicyCollection } from "./policy-changes.ts";
 import type { Says } from "./sandboxes.ts";
 import { stickyDiskNameId } from "./sticky-disks.ts";
 
@@ -27,7 +27,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		return account !== undefined && account.closedAt === undefined;
 	};
 	function fenced<T extends { readonly id: string }>(
-		collection: Collection<T>,
+		collection: PolicyCollection<T>,
 		accountOf: (record: T) => string | undefined,
 		/**
 		 * Check the account after the write without making the caller wait for it: no round trip added, for writes on a hot
@@ -39,7 +39,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		 * account's closing (GitHub runners: their leases and ending runners), which a closed account's writes can't add to.
 		 */
 		updates = true,
-	): Collection<T> {
+	): PolicyCollection<T> {
 		const refuse = async (record: T): Promise<never> => {
 			await collection.delete(record.id).catch(() => false);
 			throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
@@ -53,7 +53,7 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 			get: (id) => collection.get(id),
 			list: (where, anyOf) => collection.list(where, anyOf),
 			listNewest: (where, options) => collection.listNewest(where, options),
-			delete: (id) => collection.delete(id),
+			delete: (id, owes) => collection.delete(id, owes),
 			deleteIf: (id, should) => collection.deleteIf(id, should),
 			async put(record) {
 				await collection.put(record);
@@ -63,13 +63,13 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 				}
 				await check(record);
 			},
-			async insert(record) {
-				const inserted = await collection.insert(record);
+			async insert(record, owes) {
+				const inserted = await collection.insert(record, owes);
 				if (inserted) await check(record);
 				return inserted;
 			},
-			async update(id, change, expected) {
-				const updated = await collection.update(id, change, expected);
+			async update(id, change, expected, owes) {
+				const updated = await collection.update(id, change, expected, owes);
 				if (updates) await check(updated);
 				return updated;
 			},

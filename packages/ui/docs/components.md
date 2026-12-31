@@ -386,7 +386,7 @@ several (use a `SegmentedControl`).
 **For** a number chosen along a range, where the position matters more than typing it: a new sandbox's vCPUs and
 memory. The browser's range input, so arrow keys move a step, Page Up and Down further and Home and End to the ends,
 and a screen reader reads `format`'s words ("4 vCPU", "256 MB") as its value. The value shows beside the label, the
-range's ends and each of `marks` (a few: the shapes a host offers by name) under the track, evenly spaced however far
+range's ends and each of `marks` (a few: the shapes a host offers by name, or `doublings` of the least) under the track, evenly spaced however far
 apart their values are. `onChange` gets a
 value already on a step and within `min` and `max`; the owner may narrow `min` and `max` as other fields change (memory
 follows vCPUs). Its track and thumb are drawn in controls.css, since they are engine pseudo-elements.
@@ -611,7 +611,7 @@ read, an older gateway and a phone; the switch on, off, read only and refused. A
 ### useHistory and ShowMore
 
 A history that grows for as long as it's kept (`src/compute/history.tsx`): a sandbox's commands and snapshots, a
-webhook's deliveries. `useHistory` reads its newest part when it opens, and the next each time Show more is pressed;
+webhook's deliveries; and a folder's files, which can be thousands. `useHistory` reads its newest part when it opens, and the next each time Show more is pressed;
 read again, it keeps what was read past the newest part. `ShowMore`, under the table, is the button while there is more,
 with the reason beside it when the next part couldn't be read. A sandbox's Logs reads two: All shows neither past the
 time both are read back to, and Commands and Events each go by their own.
@@ -619,7 +619,8 @@ time both are read back to, and Commands and Events each go by their own.
 **Don't use it for** a list someone searches or picks from, which needs all of it: `useLoad`, with its `show` for the
 parts as they come.
 
-**States:** more to read, reading, a failed read and the end, in the Snapshots page's `HistoryGoesOn`.
+**States:** more to read, reading, a failed read and the end, in the Snapshots page's `HistoryGoesOn` and
+`FolderGoesOn`.
 
 **Cost:** one read as it opens and one each press.
 

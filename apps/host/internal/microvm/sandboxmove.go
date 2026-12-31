@@ -253,6 +253,8 @@ func (m *Manager) cloneForExport(s *sandbox, dir string, p proto.SandboxExportPa
 	// What its image has, as this host knows it: its template's report, or its image version's, which the target may
 	// not have (it hasn't booted that version), so it keeps it as the sandbox's own. Nil where none is known.
 	rec.Meta.Guest = m.sandboxGuest(s)
+	// The target's start sends its egress afresh, so no credential of its upstream goes with it.
+	rec.Meta.Egress = s.meta.Egress.ByReference()
 	if key, ok := templateRootfsKey(rootfs); ok {
 		if rec.RootfsDigest = m.rootfsMapDigest(key); rec.RootfsDigest == "" {
 			return fmt.Errorf("its template root filesystem %s isn't mapped yet, so another host can't tell it has the same build", key)
@@ -515,6 +517,8 @@ func (m *Manager) PrepareSandboxImport(ctx context.Context, id, version string, 
 		// Only a base fetched whole here: without one each part is fetched from an empty file.
 		rec.Base = opts.Base
 	}
+	// A host from before it left them out sends its upstream's credentials: they aren't kept.
+	rec.Meta.Egress = rec.Meta.Egress.ByReference()
 	staged, _ := json.MarshalIndent(rec, "", "  ")
 	// The record last: with it the import is made ready.
 	if err := fsutil.WriteFileDurably(filepath.Join(dir, sandboxRecordName), staged, 0o600); err != nil {

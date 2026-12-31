@@ -303,29 +303,12 @@ const resumeTries = 3
 // pauseMachine pauses s's VM for a snapshot and returns what resumes it, to call once the snapshot is taken. A pause
 // whose answer is lost (a dropped connection, a cancelled context) may still have applied, so a failed pause is
 // resumed too before its error is returned: resuming a running VM changes nothing. resume tries resumeTries times,
-// each within resumeWait whatever ctx says; a VM that still won't resume is killed, so it is stopped (with its disk) as
-// an exited VM is, rather than left frozen while it is reported running, and resume says so. Called with s.mu held.
+// each within resumeWait whatever ctx says (resumePaused). Called with s.mu held.
 func (m *Manager) pauseMachine(ctx context.Context, s *sandbox) (resume func() error, err error) {
 	// Its balloon given back first, so a snapshot doesn't save it inflated.
 	s.endReclaimLocked()
 	machine := s.machine
-	resume = func() error {
-		var err error
-		for try := range resumeTries {
-			if try > 0 {
-				time.Sleep(time.Duration(try) * 200 * time.Millisecond)
-			}
-			rctx, cancel := context.WithTimeout(context.Background(), resumeWait)
-			err = machine.Resume(rctx)
-			cancel()
-			if err == nil {
-				return nil
-			}
-		}
-		m.log.Error("couldn't resume a VM paused for a snapshot; stopping it", "sandbox", s.meta.ID, "err", err)
-		machine.Kill()
-		return fmt.Errorf("sandbox %s couldn't be resumed after its snapshot, so it was stopped: %w", s.meta.ID, err)
-	}
+	resume = func() error { return m.resumePaused(s, machine) }
 	if err := machine.Pause(ctx); err != nil {
 		if rerr := resume(); rerr != nil {
 			return nil, errors.Join(err, rerr)
@@ -334,6 +317,31 @@ func (m *Manager) pauseMachine(ctx context.Context, s *sandbox) (resume func() e
 	}
 	return resume, nil
 }
+
+// resumePaused resumes s's VM, paused for a snapshot. One that still won't resume is killed, so it is stopped (with its
+// disk) as an exited VM is, rather than left frozen while it is reported running, and its exit and the error say so.
+// Called with s.mu held.
+func (m *Manager) resumePaused(s *sandbox, machine *fc.Machine) error {
+	var err error
+	for try := range resumeTries {
+		if try > 0 {
+			time.Sleep(time.Duration(try) * 200 * time.Millisecond)
+		}
+		rctx, cancel := context.WithTimeout(context.Background(), resumeWait)
+		err = machine.Resume(rctx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	m.log.Error("couldn't resume a VM paused for a snapshot; stopping it", "sandbox", s.meta.ID, "err", err)
+	s.killedFor, s.killed = killedPaused, machine
+	machine.Kill()
+	return fmt.Errorf("sandbox %s couldn't be resumed after its snapshot, so it was stopped: %w", s.meta.ID, err)
+}
+
+// killedPaused is the error the exit of a VM resumePaused gave up on is reported with.
+const killedPaused = "its VM couldn't be resumed after a snapshot paused it, so the host stopped it"
 
 // watchDisk starts watching a disk for writes (watchWrites); a test stands in a failing one.
 var watchDisk = watchWrites

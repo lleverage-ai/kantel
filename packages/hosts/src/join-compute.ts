@@ -14,6 +14,8 @@ type EveryCallback = { readonly [K in keyof Required<HostComputeLink>]: HostComp
 export interface JoinComputeOptions {
 	/** The deployment's read of the base image index: absent (image patching off), hosts are told and asked of no bases. */
 	readonly baseImages: BaseImages | undefined;
+	/** What hosts sign their attribution to accounts' upstreams with (`HostBackendOptions.attributionKey`). */
+	readonly attributionKey: string | undefined;
 	/**
 	 * A host connected or went, before the compute service hears of it: what was due on one that is back is this gateway's
 	 * to have done (`ComputeService.sweepHost`), at a time that suits it.
@@ -28,11 +30,17 @@ export function joinCompute(
 	service: ComputeService,
 	options: JoinComputeOptions,
 ): void {
-	const { baseImages, onConnection, onUsage } = options;
+	const { baseImages, attributionKey, onConnection, onUsage } = options;
 	const link: EveryCallback = {
 		// Asked by hosts for their sandboxes: protected values, env, Git signing keys, bundles and bucket sources. With no
 		// secrets key, or mounts off, the service answers that there are none.
-		secrets: (...asked) => service.protectedTable(...asked),
+		async secrets(...asked) {
+			const table = await service.protectedTable(...asked);
+			if (table?.upstream === undefined) return table;
+			const { attribution, ...upstream } = table.upstream;
+			const signed = attribution && attributionKey !== undefined;
+			return { ...table, upstream: { ...upstream, ...(signed ? { attributionKey } : {}) } };
+		},
 		env: (...asked) => service.sandboxEnv(...asked),
 		signing: (...asked) => service.signingKey(...asked),
 		bundle: (...asked) => service.bundleForHost(...asked),

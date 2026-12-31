@@ -132,7 +132,10 @@ const METADATA = [
 
 const isMetadata = (address: Address): boolean => METADATA.some((each) => inRange(address, each));
 
-/** Whether an address is on the public internet: a public unicast one, and no cloud's metadata service. */
+/**
+ * Whether an address is on the public internet: a public unicast one, and no cloud's metadata service. The host's
+ * egress proxy judges alike (`public` in destinations.go): test/addresses.json holds both to the same cases.
+ */
 export function isPublicAddress(address: Address): boolean {
 	if (isMetadata(address)) return false;
 	if (address.length === 4) return !RESERVED_4.some((each) => inRange(address, each));

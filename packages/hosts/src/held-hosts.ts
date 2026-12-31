@@ -317,7 +317,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 			case "meshPeersNow":
 				return hooks.meshPeersNow?.(hostId);
 			case "secrets":
-				return hooks.secrets?.(hostId, first);
+				return hooks.secrets?.(hostId, first, { upstream: (params[1] as { upstream?: boolean })?.upstream === true });
 			case "env":
 				return hooks.env?.(hostId, first);
 			case "signing":

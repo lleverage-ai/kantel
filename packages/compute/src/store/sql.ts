@@ -47,7 +47,7 @@ export const UPDATE_VERSIONED =
 /** Writes only over the record exactly as the caller expected it, and answers a row only when it did. */
 export const UPDATE_IF_SAME =
 	"UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = ? AND id = ? AND data = ? RETURNING id";
-const DELETE_ONE = "DELETE FROM compute_api_records WHERE kind = ? AND id = ? RETURNING id";
+export const DELETE_ONE = "DELETE FROM compute_api_records WHERE kind = ? AND id = ? RETURNING id";
 /** Deletes only the record as it was read, its version and its data both (`UPDATE_VERSIONED`), and answers a row only when it did. */
 const DELETE_VERSIONED =
 	"DELETE FROM compute_api_records WHERE kind = ? AND id = ? AND version = ? AND data = ? RETURNING id";
@@ -113,15 +113,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 	if (!FIELD_NAME.test(kind)) throw new Error(`A compute record kind is a plain name, not ${JSON.stringify(kind)}`);
 	const postgres = driver.dialect === "postgres";
 	const insert = upsertSql(driver.dialect);
-	// The same insert, but a row already there is left alone and no row comes back: one statement, so of two writers at
-	// once exactly one gets its row back.
-	const insertNew = postgres
-		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			VALUES (?, ?, nextval('compute_api_records_seq'), 1, ?)
-			ON CONFLICT (kind, id) DO NOTHING RETURNING id`
-		: `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?)
-			ON CONFLICT (kind, id) DO NOTHING RETURNING id`;
+	const insertNew = insertNewSql(driver.dialect);
 	const field = (name: string) => {
 		if (!FIELD_NAME.test(name)) throw new Error(`A compute record has no field ${JSON.stringify(name)} to list by`);
 		if (name === "id") return "id";
@@ -449,6 +441,20 @@ export function upsertSql(dialect: SqlDriver["dialect"]): string {
 		: `INSERT INTO compute_api_records (kind, id, seq, version, data)
 			VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?)
 			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1`;
+}
+
+/**
+ * `Collection.insert`'s statement: `upsertSql`'s insert, but a row already there is left alone and no row comes back. One
+ * statement, so of two writers at once exactly one gets its row back.
+ */
+export function insertNewSql(dialect: SqlDriver["dialect"]): string {
+	return dialect === "postgres"
+		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			VALUES (?, ?, nextval('compute_api_records_seq'), 1, ?)
+			ON CONFLICT (kind, id) DO NOTHING RETURNING id`
+		: `INSERT INTO compute_api_records (kind, id, seq, version, data)
+			VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ?), 1, ?)
+			ON CONFLICT (kind, id) DO NOTHING RETURNING id`;
 }
 
 /** `CursorsStore` in SQL. */

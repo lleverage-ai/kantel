@@ -206,13 +206,11 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 			h.log.Warn("upgrade: the isolate couldn't be thawed", "sandbox", p.SandboxID, "err", err)
 		}
 	}
-	if p.Egress != nil {
-		if err := h.orderNew(mv, p.SandboxID, p.Egress.Revision); err != nil {
-			thaw()
-			return failed(err)
-		}
+	if err := h.orderNew(mv, p.SandboxID, createRevisionOf(p.CreateParams)); err != nil {
+		thaw()
+		return failed(err)
 	}
-	h.requireProtected(p.SandboxID, p.Egress)
+	h.takeEgress(p.SandboxID, p.Egress)
 	h.requireSigning(p.SandboxID, p.GitSigning)
 	e, fresh, err := h.prepareEgress(microvm.Tier, p.SandboxID, p.Egress)
 	if err != nil {

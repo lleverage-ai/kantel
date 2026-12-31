@@ -5,18 +5,12 @@
 import type { RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
-import type { SandboxBackend } from "./backend.ts";
-import type { Egress } from "./egress.ts";
-import { SIGNING_LIVE_STATES } from "./egress-delivery.ts";
-import { nextSecretsVersion } from "./environment-forms.ts";
 import type { EnvironmentRecords } from "./environment-records.ts";
-import { environmentFields, environmentIdsOf, secretsVersionOf, signingVersionOf } from "./environment-resolution.ts";
-import { pendingWithout } from "./environment-setup.ts";
 import type { Idempotency } from "./idempotency.ts";
+import type { PolicyChanges } from "./policy-changes.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import { type ComputeStore, type StoredEnvironment, type StoredSandbox, UniqueViolation } from "./store.ts";
+import { type ComputeStore, type StoredEnvironment, UniqueViolation } from "./store.ts";
 import { randomId } from "./util.ts";
-import type { GatewayWork } from "./work.ts";
 
 type EnvironmentRoutes =
 	| "listEnvironments"
@@ -27,11 +21,9 @@ type EnvironmentRoutes =
 
 export interface EnvironmentHandlersOptions {
 	readonly store: ComputeStore;
-	readonly backend: SandboxBackend;
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "keepGoing">;
-	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
-	readonly egress: Pick<Egress, "environmentsOf" | "pushEgress" | "pushSigning" | "sandboxesWith">;
+	readonly records: Pick<SandboxRecords, "later" | "undeleted">;
+	readonly policy: Pick<PolicyChanges, "changing">;
 	readonly once: Idempotency["once"];
 	readonly environments: EnvironmentRecords;
 }
@@ -39,10 +31,9 @@ export interface EnvironmentHandlersOptions {
 export function createEnvironmentHandlers(
 	options: EnvironmentHandlersOptions,
 ): Pick<RouteHandlers<SignedInComputeRoutes, Principal>, EnvironmentRoutes> {
-	const { store, backend, now, once } = options;
-	const { keepGoing } = options.work;
-	const { later, patchSandbox, undeleted } = options.records;
-	const { environmentsOf, pushEgress, pushSigning, sandboxesWith } = options.egress;
+	const { store, now, once } = options;
+	const { later, undeleted } = options.records;
+	const { changing } = options.policy;
 	const { environmentView, environmentFor, changeEnvironment } = options.environments;
 
 	const nameTaken = (name: string) => new KantelError("conflict", `The account has an environment named ${name}`);
@@ -122,45 +113,16 @@ export function createEnvironmentHandlers(
 
 		deleteEnvironment: async (principal, { params }) => {
 			const environment = await environmentFor(principal, params.environmentId, "account:admin");
-			// Its sandboxes keep their env and files, but lose it from their environments: their placeholders for its
-			// variables stop resolving at once, at a floor past any version it gave them, and its grants go. Deleted first,
-			// then its sandboxes looked for: one attached meanwhile is either found here or sees it gone after its own write.
-			await store.environments.delete(environment.id);
-			const holding = await sandboxesWith(environment);
-			const hadSigning = environment.gitSigning !== undefined || environment.signingVersion !== undefined;
-			const detached = await Promise.all(
-				holding.map(async (sandbox) => {
-					// Past the version its host was last given, from all its environments (this one included).
-					const envList = await environmentsOf(sandbox);
-					const given = secretsVersionOf(envList, sandbox.secretsFloor) ?? 0;
-					const floor = nextSecretsVersion(Math.max(given, environment.secretsVersion), now());
-					const signingGiven = signingVersionOf(envList, sandbox.signingFloor) ?? 0;
-					const signingFloor = hadSigning
-						? nextSecretsVersion(Math.max(signingGiven, environment.signingVersion ?? 0), now())
-						: undefined;
-					return patchSandbox(sandbox.id, (current) => ({
-						...current,
-						...environmentFields(environmentIdsOf(current).filter((id) => id !== environment.id)),
-						secretsFloor: Math.max(floor, current.secretsFloor ?? 0),
-						...(signingFloor === undefined ? {} : { signingFloor: Math.max(signingFloor, current.signingFloor ?? 0) }),
-						...pendingWithout(current, environment.id),
-						egressRevision: later(current.egressRevision),
-					}));
-				}),
+			// Taken off its sandboxes, which are looked for once it is deleted: one it is attached to meanwhile is either found
+			// then or sees it gone after its own write.
+			const { id, accountId, secretsVersion } = environment;
+			const signingVersion = environment.signingVersion ?? environment.gitSigning?.version;
+			await changing({ accountId, environmentId: id }, (owe) =>
+				store.environments.delete(
+					id,
+					owe({ secretsVersion, deleted: signingVersion === undefined ? {} : { signingVersion } }),
+				),
 			);
-			const running = detached.filter((sandbox): sandbox is StoredSandbox => sandbox?.state === "running");
-			const liveSigning = detached.filter(
-				(sandbox): sandbox is StoredSandbox => sandbox !== undefined && SIGNING_LIVE_STATES.has(sandbox.state),
-			);
-			const updateSecrets = backend.updateSecrets?.bind(backend);
-			if (updateSecrets !== undefined) {
-				for (const sandbox of running) {
-					if (sandbox.secretsFloor !== undefined)
-						keepGoing(updateSecrets(sandbox.id, sandbox.secretsFloor), "secrets-delivery");
-				}
-			}
-			if (hadSigning) pushSigning(liveSigning);
-			pushEgress(running);
 			return undefined;
 		},
 	};

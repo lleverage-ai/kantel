@@ -28,8 +28,11 @@ describe("the file browser", () => {
 			entry("src", "folder"),
 			entry("README.md", "file"),
 			entry("app", "folder"),
+			// Again in the next part, as an older gateway answers when files were made meanwhile.
+			{ ...entry("zeta.txt", "file"), sizeBytes: 2 },
 		]);
 		expect(sorted.map((e) => e.name)).toEqual(["app", "src", "README.md", "zeta.txt"]);
+		expect(sorted.at(-1)?.sizeBytes).toBe(2);
 	});
 
 	it("goes up a folder, and stays at the root", () => {
@@ -98,18 +101,18 @@ describe("where the browser may go", () => {
 		expect(await source.snapshots.kindOf?.(saved.id)).toBe("isolate");
 		const root = filesRoot(await source.snapshots.kindOf?.(saved.id));
 		const top = await source.snapshots.list(saved.id, folderIn(root, undefined));
-		expect(top.entries.map((entry) => entry.path)).toContain("workspace/src");
+		expect(top.items.map((entry) => entry.path)).toContain("workspace/src");
 		await expect(source.snapshots.list(saved.id, "")).rejects.toBeInstanceOf(FilesRefusedError);
 		// A microVM's snapshot opens at /home/user.
 		const vm = SAVED.find((entry) => entry.kind === "microvm");
 		if (vm === undefined) throw new Error("No microVM snapshot");
 		const home = await source.snapshots.list(vm.id, folderIn(filesRoot(vm.kind), undefined));
-		expect(home.entries.map((entry) => entry.name)).toContain("notes.md");
+		expect(home.items.map((entry) => entry.name)).toContain("notes.md");
 		// And a running isolate's files the same.
 		const live = source.sandboxes.files;
 		if (live === undefined) throw new Error("No files");
 		await expect(live.list(SCRATCH.id, "")).rejects.toThrow("/ is outside /workspace, an isolate's only files");
-		expect((await live.list(SCRATCH.id, "workspace")).entries.length).toBeGreaterThan(0);
+		expect((await live.list(SCRATCH.id, "workspace")).items.length).toBeGreaterThan(0);
 	});
 });
 

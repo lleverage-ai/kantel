@@ -66,7 +66,9 @@ export interface RunnersConnection {
 }
 
 export interface RunnerJob {
+	/** GitHub's ID for it, and for the workflow run it is part of. */
 	readonly id: string;
+	readonly runId: number;
 	readonly name: string;
 	readonly repository: string;
 	/** Its `runs-on` labels, and the kind of runner that takes it. */
@@ -254,6 +256,10 @@ const CONCLUSIONS: { readonly [conclusion: string]: { status: Status; text: stri
 	cancelled: { status: "idle", text: "Cancelled" },
 	skipped: { status: "idle", text: "Skipped" },
 };
+
+/** A job's page on GitHub, with its log. */
+export const jobHref = ({ repository, runId, id }: Pick<RunnerJob, "repository" | "runId" | "id">): string =>
+	`https://github.com/${repository}/actions/runs/${runId}/job/${id}`;
 
 /** A job's state in words, why, and since when. Why its kind has no runner for it is the kind's to say, once. */
 export function jobState(

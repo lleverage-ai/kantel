@@ -36,12 +36,10 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 		// Before any CA is made: a new one would replace the CA the running sandbox of that ID trusts.
 		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.SandboxID)}
 	}
-	if p.Egress != nil {
-		if err := h.orderNew(t, p.SandboxID, p.Egress.Revision); err != nil {
-			return nil, err
-		}
+	if err := h.orderNew(t, p.SandboxID, createRevisionOf(p)); err != nil {
+		return nil, err
 	}
-	h.requireProtected(p.SandboxID, p.Egress)
+	h.takeEgress(p.SandboxID, p.Egress)
 	h.requireSigningVersion(p.SandboxID, p.GitSigning, p.SigningVersion)
 	e, fresh, err := h.prepareEgress(h.tierName(p.Tier), p.SandboxID, p.Egress)
 	if err != nil {
@@ -92,6 +90,10 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if p.Revision > 0 && h.egressRevision(t, p.SandboxID) > p.Revision {
+		// Decided before the sandbox last booted (its gateway held up since, and another at it): not what is to stop.
+		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been started or changed since this stop was asked for", p.SandboxID)}
+	}
 	snap, err := t.Stop(ctx, p)
 	if err == nil {
 		// Its values and signing key aren't needed until it runs again; its CA is, as the guest trusts that one.
@@ -128,10 +130,14 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 	// A boot with a revision states the sandbox's egress, none being the host's default; one without an egress
 	// and without a revision keeps the egress it has, CA certificate included.
 	states := p.Egress != nil || revision > 0
-	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning {
-		// Running already, the tier changes nothing, so neither does the host: not its CA, nor what it holds. A reset
-		// (a recovery, or a guest that doesn't answer) boots it again with the egress it has.
+	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning && !p.Reset {
+		// Running already, the tier changes nothing, so neither does the host: not its CA, nor what it holds. One whose
+		// guest doesn't answer is booted again with the egress it has. Either way the boot is taken, so a stop from before
+		// it is refused.
 		states = false
+		if err := h.raiseFloor(p.SandboxID, revision); err != nil {
+			return p, err
+		}
 	}
 	if states {
 		ok, err := h.orderEgress(t, p.SandboxID, revision)
@@ -154,7 +160,7 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 			return p, err
 		}
 	} else {
-		h.requireProtected(p.SandboxID, p.Egress)
+		h.takeEgress(p.SandboxID, p.Egress)
 		e, _, err := h.prepareEgress(name, p.SandboxID, p.Egress)
 		if err != nil {
 			return p, err
@@ -222,13 +228,13 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 		if p.Egress, err = h.inheritedEgress(t, p.SandboxID); err != nil {
 			return nil, err
 		}
+		// Numbered as the fork is, not as its source: that may have moved on since the fork was asked for.
+		p.Egress = withRevision(p.Egress, p.Revision)
 	}
-	if p.Egress != nil {
-		if err := h.orderNew(t, p.NewID, p.Egress.Revision); err != nil {
-			return nil, err
-		}
+	if err := h.orderNew(t, p.NewID, forkRevisionOf(p)); err != nil {
+		return nil, err
 	}
-	h.requireProtected(p.NewID, p.Egress)
+	h.takeEgress(p.NewID, p.Egress)
 	h.requireSigningVersion(p.NewID, p.GitSigning, p.SigningVersion)
 	// The fork gets its own CA: its parent's would let one sandbox's key be used for another's traffic.
 	e, fresh, err := h.prepareEgress(name, p.NewID, p.Egress)
@@ -350,6 +356,7 @@ func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, e
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: its protected values, its signing key, its
 // egress CA, its egress revision floor and its commands.
 func (h *Host) forgetSandbox(id string) {
+	h.undropped.Delete(id)
 	h.forgetSecrets(id)
 	h.forgetSigning(id)
 	if h.cas != nil {

@@ -140,14 +140,13 @@ function HostMenu({
 }
 
 /** Used of total, the used figure in the text colour, with a bar under it. */
-function Capacity({ used, total, unit }: { used: number; total: number; unit?: string }) {
+function Capacity({ used, total }: { used: number; total: number }) {
 	const share = usedShare(used, total);
 	const tone = share >= 0.9 ? "bg-status-error" : share >= 0.75 ? "bg-status-approval" : "bg-muted";
 	return (
 		<span className="kt-capacity flex w-24 min-w-0 flex-col gap-1">
 			<span className="text-muted tabular-nums">
 				<span className="text-fg">{number(used)}</span> of {number(total)}
-				{unit === undefined ? null : ` ${unit}`}
 			</span>
 			<span className="block h-1 w-full overflow-hidden rounded-mark bg-active" aria-hidden="true">
 				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
@@ -155,6 +154,13 @@ function Capacity({ used, total, unit }: { used: number; total: number; unit?: s
 		</span>
 	);
 }
+
+/**
+ * What sandboxes were given of a host that has no readings. In a column of the others' live ones (`live`) that would
+ * read as its use, so it's a dash there.
+ */
+const Given = ({ live, used, total }: { live: boolean; used: number; total: number }) =>
+	live ? <span className="text-faint">–</span> : <Capacity used={used} total={total} />;
 
 /** Beside a host's state, a mark while its agent updates, couldn't, or is out of date: the versions are in its tooltip. */
 function AgentMark({ host }: { host: Host }) {
@@ -349,19 +355,14 @@ export function HostRow(props: HostRowProps) {
 					{shows ? (
 						<HostCpu host={host} live={live} />
 					) : (
-						// The heading has the unit where every host shows this; among live percentages this one says its own.
-						<Capacity
-							used={host.used.vcpus}
-							total={host.vcpus}
-							{...(source.usage === undefined ? {} : { unit: "vCPU" })}
-						/>
+						<Given live={source.usage !== undefined} used={host.used.vcpus} total={host.vcpus} />
 					)}
 				</td>
 				<td className={open ? cellOpen : cell}>
 					{shows ? (
 						<HostMemory host={host} live={live} />
 					) : (
-						<Capacity used={host.used.memoryGb} total={host.memoryGb} />
+						<Given live={source.usage !== undefined} used={host.used.memoryGb} total={host.memoryGb} />
 					)}
 				</td>
 				<td className={open ? cellOpen : cell} data-from="page">

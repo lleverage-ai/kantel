@@ -1,5 +1,6 @@
 export * from "./access.ts";
 export * from "./audit.ts";
+export * from "./base64.ts";
 export * from "./browser.ts";
 export * from "./capability.ts";
 export * from "./common.ts";

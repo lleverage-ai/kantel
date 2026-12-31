@@ -27,6 +27,8 @@ opaque JSON document.
 | `snapshots` | automatic (stop) and saved snapshots, with the backend's opaque `ref` | none |
 | `apiKeys` | `ksk_` keys with scopes, `revokedAt`, `expiresAt` | SHA-256 only |
 | `webhooks`, `deliveries` | endpoints and queued deliveries | the signing secret, sealed or in the clear (below) |
+| `environments` | what sandboxes start with: variables, secret files, repositories, grants, a signing key | protected values, files and keys sealed |
+| `policyChanges` | changes to `environments` or `proxies` not yet marked on every sandbox they are for, written with the change | none |
 | `telemetry`, `proxies` | OTLP export and egress proxy settings per account | header values, sealed or in the clear (below) |
 | `hosts`, `joinTokens` | the API's view of hosts (name, labels, drain, revoke) and join tokens | SHA-256 only |
 | `events` | the event log | none |
@@ -96,6 +98,9 @@ These hold for every collection (`Collection<T>` in `store/collection.ts`), and 
   - a sandbox's change and the events it says (`sandboxes.update` with `Says`), each with its outbox record (§5);
   - new sandboxes, all of them or none, with their events, and within the account's limit where there is one
     (`insertSandboxesWithinLimit`);
+  - a change to an environment or to proxy settings that sandboxes must hear of, and the `policyChanges` record of it
+    (`PolicyCollection`). It is deleted once each sandbox's `egressRevision` has moved on, and the sweep of any gateway
+    carries out one still there after 30 s;
   - an organisation and its first owner, only while that person is there and isn't deleting their account
     (`ownerWrites.found`), in turn with every other write that may leave an organisation without an owner;
   - a join token's use, only while its account and its maker's membership and deletion are as they were read

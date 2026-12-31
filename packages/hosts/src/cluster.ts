@@ -17,6 +17,7 @@
  *
  * Nothing here is Node-only: the transport between replicas is the gateway's (`PeerTransport`).
  */
+import { base64urlToBytes, bytesToBase64url } from "@kantel/contracts";
 import type { SqlDriver } from "@kantel/sql";
 import { sqlNumber } from "@kantel/sql";
 import { HostCallError } from "./host-call-error.ts";
@@ -257,16 +258,8 @@ export interface ReplicaKey {
 	sign(message: Uint8Array): Promise<Uint8Array>;
 }
 
-const base64url = (bytes: Uint8Array): string => {
-	let binary = "";
-	for (const byte of bytes) binary += String.fromCharCode(byte);
-	return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-};
-
-const fromBase64url = (text: string): Uint8Array<ArrayBuffer> => {
-	const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
-	return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-};
+const base64url = bytesToBase64url;
+const fromBase64url = base64urlToBytes;
 
 /** A copy over an ArrayBuffer of its own, as WebCrypto takes. */
 const own = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);

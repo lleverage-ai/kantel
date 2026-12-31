@@ -15,6 +15,7 @@ import type { Attach } from "@kantel/hosts/held-link";
 import { createLinkHolder, type LinkHolder } from "@kantel/hosts/link-holder";
 import { passPort } from "@kantel/hosts/ports";
 import { createRelayAccess } from "@kantel/hosts/relay-access";
+import { withDeclaredLength } from "./declared-length.ts";
 import type { HostWay, StillOpen } from "./host-ways.ts";
 import { createPortServing } from "./port-serving.ts";
 import { createRelays, type Relays, socketTargetOf } from "./relays.ts";
@@ -91,7 +92,7 @@ export class KantelHostLink extends DurableObject<Env> {
 					relays.relay(socketTargetOf(way.target, request), client, offered),
 				);
 			case "page":
-				return page(way, request);
+				return withDeclaredLength(await page(way, request));
 			default:
 				// A way of another version's.
 				return tryAgain("1");

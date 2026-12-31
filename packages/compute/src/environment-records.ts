@@ -12,6 +12,7 @@ import type {
 	StoredEnvironmentFile,
 	StoredEnvironmentGitSigning,
 	StoredEnvironmentVariable,
+	StoredPolicyChange,
 	StoredSandbox,
 } from "./store.ts";
 import { notFound } from "./util.ts";
@@ -35,10 +36,11 @@ export interface EnvironmentRecords {
 	): Promise<StoredEnvironment>;
 	/** The environment a create names in an account: an environment's ID, or its name. */
 	environmentIn(accountId: string, ref: string): Promise<StoredEnvironment>;
-	/** Changes an environment with `update`, answering it as written; `not_found` when it went meanwhile. */
+	/** Changes an environment with `update` (what it `owes` with it), as written; `not_found` when it went meanwhile. */
 	changeEnvironment(
 		environmentId: string,
 		change: (current: StoredEnvironment) => StoredEnvironment,
+		owes?: (written: StoredEnvironment) => StoredPolicyChange | undefined,
 	): Promise<StoredEnvironment>;
 }
 
@@ -116,8 +118,9 @@ export function createEnvironmentRecords(options: EnvironmentRecordsOptions): En
 	async function changeEnvironment(
 		environmentId: string,
 		change: (current: StoredEnvironment) => StoredEnvironment,
+		owes?: (written: StoredEnvironment) => StoredPolicyChange | undefined,
 	): Promise<StoredEnvironment> {
-		const changed = await store.environments.update(environmentId, change);
+		const changed = await store.environments.update(environmentId, change, undefined, owes);
 		if (changed === undefined) throw notFound("environment");
 		return changed;
 	}

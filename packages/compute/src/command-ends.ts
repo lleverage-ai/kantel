@@ -34,6 +34,7 @@ export interface CommandEnds {
 	endable<C extends CommandHead>(
 		command: C,
 		answered?: boolean,
+		certain?: boolean,
 	): Promise<{ readonly gone: C | StoredCommand } | "hold" | "unknown" | "end">;
 	endedWithMemory<C extends CommandHead>(command: C, sandbox?: StoredSandbox): Promise<C | StoredCommand | undefined>;
 }
@@ -131,7 +132,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 	 * - `gone`: a boot has let go of its memory since it started, and it is killed, saying why (`endedWithMemory`);
 	 * - `hold`: nothing, for now: its sandbox is booting fresh from paused, or being moved without its memory past where
 	 *   anything ends in it (paused, or its source being stopped for the move, where only an answer from the source is
-	 *   still a real end), and its publishing kills it, or a failed boot or a rollback leaves it running;
+	 *   still a real end), and its publishing kills it, or a failed boot or a rollback leaves it running; or its sandbox is
+	 *   being stopped or deleted, which kills it once its machine is down, or fails and leaves it running;
 	 * - `unknown`: its sandbox or that kill couldn't be read or written, so whether its memory went isn't known: asked
 	 *   again;
 	 * - `end`: the end is its own, read from the memory it runs in (a boot that lets that memory go writes so before
@@ -141,6 +143,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		command: C,
 		/** The end is the backend's answer from where it ran, not a failure of its call (which its machine's stop makes). */
 		answered = false,
+		/** The end can't be its machine going as it is stopped or deleted: it succeeded, or was read before that was asked. */
+		certain = false,
 	): Promise<{ readonly gone: C | StoredCommand } | "hold" | "unknown" | "end"> {
 		let sandbox: StoredSandbox | undefined;
 		try {
@@ -150,6 +154,7 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		} catch {
 			return "unknown";
 		}
+		if (!certain && (sandbox?.state === "stopping" || sandbox?.state === "deleting")) return "hold";
 		// A boot from its disk under way that lets its paused memory go once it has booted fresh.
 		if (sandbox?.memoryDropping !== undefined) return "hold";
 		// A move that lets its memory go: from paused, or from running once its source is being stopped. From then on a

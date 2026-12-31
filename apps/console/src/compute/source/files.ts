@@ -1,9 +1,10 @@
 // Folders and files, a running sandbox's and a snapshot's: a path, an entry, a part of a file, and refusing one.
 
 import { type FileEntry, KantelApiError } from "@kantel/api/sdk";
-import { FilesRefusedError, type SnapshotsSource } from "@kantel/ui";
+import { FilesRefusedError, type HistoryPage, type SnapshotsSource } from "@kantel/ui";
+import { after, historyPage, LIST_PAGE } from "./shared.ts";
 
-type UiSnapshotEntry = Awaited<ReturnType<SnapshotsSource["list"]>>["entries"][number];
+type UiSnapshotEntry = Awaited<ReturnType<SnapshotsSource["list"]>>["items"][number];
 
 /**
  * A read whose refusal (a path outside what the sandbox has, such as anything but an isolate's /workspace, or one that
@@ -36,7 +37,7 @@ export function contentBytes(file: { readonly encoding: "utf8" | "base64"; reado
 	return file.encoding === "base64" ? fromBase64(file.content) : new TextEncoder().encode(file.content);
 }
 
-export function entryOf(entry: FileEntry): UiSnapshotEntry {
+function entryOf(entry: FileEntry): UiSnapshotEntry {
 	return {
 		name: entry.name,
 		// The API's paths are absolute; the UI's start at the root with no slash.
@@ -48,9 +49,16 @@ export function entryOf(entry: FileEntry): UiSnapshotEntry {
 	};
 }
 
-/** Folders first, then files, by name. */
-export const foldersFirst = (a: UiSnapshotEntry, b: UiSnapshotEntry): number =>
-	a.kind === b.kind ? a.name.localeCompare(b.name, "en-GB") : a.kind === "folder" ? -1 : 1;
+/** A folder's entries through `list`, the API's longest page at a time. */
+export const folderPages = (
+	path: string,
+	list: (query: {
+		readonly path: string;
+		readonly limit: number;
+		readonly cursor?: string;
+	}) => Promise<{ readonly items: readonly FileEntry[]; readonly nextCursor?: string }>,
+): Promise<HistoryPage<UiSnapshotEntry>> =>
+	historyPage((cursor) => refusing(() => list({ path: absolute(path), limit: LIST_PAGE, ...after(cursor) })), entryOf);
 
 /** A UI path (from the root, no leading slash) as the API's absolute one. */
 export const absolute = (path: string): string => `/${path.replace(/^\/+/, "")}`;

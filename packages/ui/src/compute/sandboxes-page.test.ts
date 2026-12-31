@@ -179,7 +179,7 @@ describe("a sandbox's page", () => {
 	it("reads a running sandbox's files from its host, and a stopped one's from its latest snapshot", () => {
 		const source = {
 			files: {
-				list: async () => ({ entries: [], more: false }),
+				list: async () => ({ items: [] }),
 				read: async () => ({ bytes: new Uint8Array(), size: 0 }),
 			},
 		};

@@ -669,12 +669,140 @@ describe("the exporter", () => {
 		await exporter.flush();
 		expect(got.get("acc-quiet.example")).toEqual([0, 1, 2, 3, 4]);
 		const lengths = busy.map((id) => got.get(`${id.replace("_", "-")}.example`)?.length ?? 0);
-		expect(new Set(lengths).size).toBe(1);
-		expect(lengths[0]).toBe(Math.floor((50_000 - 5) / 6));
-		// The oldest of every sandbox went, none of the newest: 8,332 of the 12,000, 1,200 to a time.
+		// All the room there is, shared evenly.
+		expect(lengths.reduce((sum, length) => sum + length, 5)).toBe(50_000);
+		expect(Math.max(...lengths) - Math.min(...lengths)).toBeLessThanOrEqual(1);
+		// The oldest of every sandbox went, none of the newest: 8,332 or 8,333 of the 12,000, 1,200 to a time.
 		const kept = got.get("acc-1.example") ?? [];
 		expect(kept.filter((at) => at >= 4)).toHaveLength(6 * 1_200);
 		expect(Math.min(...kept)).toBe(3);
+	});
+
+	it("sends an account's readings once, in order and one request at a time to a collector slower than the interval, and others' meanwhile", async () => {
+		const store = createMemoryStore();
+		for (const accountId of ["acc_slow", "acc_fast"]) {
+			await store.telemetry.put({
+				id: accountId,
+				accountId,
+				endpoint: `https://${accountId.replace("_", "-")}.example`,
+				headerNames: [],
+				headers: {},
+				signals: ["metrics"],
+				updatedAt: 0,
+			});
+		}
+		let clock = 0;
+		let collectedUntil = 0;
+		let atOnce = 0;
+		let most = 0;
+		const got = new Map<string, number[]>([
+			["acc-slow.example", []],
+			["acc-fast.example", []],
+		]);
+		/** What the slow collector answers, once it does. */
+		let answer: ((status: number) => void) | undefined;
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (input, init) => {
+				const { hostname } = new URL(String(input));
+				const times = [...String(init?.body).matchAll(/"asDouble":(\d+),/g)].map(([, at]) => Number(at));
+				let status = 200;
+				if (hostname === "acc-slow.example") {
+					atOnce += 1;
+					most = Math.max(most, atOnce);
+					status = await new Promise<number>((resolve) => {
+						answer = resolve;
+					});
+					atOnce -= 1;
+				}
+				// Each reading comes as its CPU and as its running time.
+				if (status === 200) got.get(hostname)?.push(...new Set(times));
+				return new Response("{}", { status });
+			},
+			// As the service's: from where the last read ended, a store's round trip away.
+			collect: async () => {
+				const from = collectedUntil;
+				const until = clock;
+				await new Promise((resolve) => setTimeout(resolve, 1));
+				collectedUntil = until;
+				return ["acc_slow", "acc_fast"].flatMap((accountId) =>
+					Array.from({ length: until - from }, (_, i) => ({
+						accountId,
+						sandboxId: "sbx_a",
+						sandboxType: "isolate" as const,
+						cpu: from + i + 1,
+						memoryBytes: 1,
+						runningSeconds: from + i + 1,
+						at: from + i + 1,
+					})),
+				);
+			},
+		});
+		const answered = async (status: number) => {
+			await vi.waitFor(() => expect(answer).toBeDefined());
+			answer?.(status);
+			answer = undefined;
+		};
+
+		clock = 1;
+		const first = exporter.flush();
+		const beside = exporter.flush();
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		// Two more come round while the slow one has the first.
+		for (clock = 2; clock <= 3; clock += 1) await exporter.flush();
+		clock = 3;
+		expect(got.get("acc-fast.example")).toEqual([1, 2, 3]);
+		await answered(503);
+		await Promise.all([first, beside]);
+		const last = exporter.flush();
+		await answered(200);
+		await last;
+		expect(got.get("acc-slow.example")).toEqual([1, 2, 3]);
+		expect(got.get("acc-fast.example")).toEqual([1, 2, 3]);
+		expect(most).toBe(1);
+	});
+
+	it("never drops an exporting account's event for those of accounts that export nothing, or for one to be sent again", async () => {
+		const store = createMemoryStore();
+		const others = Array.from({ length: MAX_QUEUED_TOTAL / MAX_QUEUED_PER_ACCOUNT - 1 }, (_, i) => `acc_${i}`);
+		for (const accountId of ["acc_down", "acc_new", ...others]) {
+			await store.telemetry.put({
+				id: accountId,
+				accountId,
+				endpoint: `https://${accountId.replace("_", "-")}.example`,
+				headerNames: [],
+				headers: {},
+				signals: ["logs"],
+				updatedAt: 0,
+			});
+		}
+		let up = false;
+		const got = new Map<string, number>();
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (input, init) => {
+				if (!up) return new Response("{}", { status: 503 });
+				got.set(new URL(String(input)).hostname, String(init?.body).match(/"timeUnixNano"/g)?.length ?? 0);
+				return new Response("{}", { status: 200 });
+			},
+		});
+		const happened = (accountId: string, count: number) => {
+			for (let i = 0; i < count; i++) exporter.record({ event: { ...event, id: `evt_${i}`, accountId } });
+		};
+		await exporter.flush();
+		happened("acc_down", 500);
+		await exporter.flush();
+		// Room for 500 more: the others' new events, each queue longer than what is to be sent again.
+		for (const accountId of others) happened(accountId, MAX_QUEUED_PER_ACCOUNT);
+		for (let i = 0; i < MAX_QUEUED_TOTAL; i++) happened(`acc_none_${i % 20}`, 1);
+		happened("acc_new", 600);
+		up = true;
+		await exporter.flush();
+		for (const accountId of others) {
+			expect(got.get(`${accountId.replace("_", "-")}.example`)).toBe(MAX_QUEUED_PER_ACCOUNT);
+		}
+		expect(got.get("acc-new.example")).toBe(600);
+		expect(got.get("acc-down.example")).toBe(400);
 	});
 
 	it("sends nothing more to an export removed or changed since the flush began", async () => {

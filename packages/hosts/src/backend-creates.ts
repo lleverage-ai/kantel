@@ -158,7 +158,12 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 				...(spec.stickyDisks === undefined || spec.stickyDisks.length === 0
 					? {}
 					: { stickyDisks: spec.stickyDisks.map((disk) => ({ ...disk })) }),
-				...(spec.replacesLost === undefined ? {} : { replacesLost: { hostId: spec.replacesLost.hostId } }),
+				...(spec.replacesLost === undefined
+					? {}
+					: {
+							replacesLost: { hostId: spec.replacesLost.hostId },
+							...(spec.egressRevision === undefined ? {} : { revision: spec.egressRevision }),
+						}),
 			};
 		};
 		const create = (
@@ -475,6 +480,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 						newId: target.sandboxId,
 						...(target.attempt === undefined ? {} : { attempt: target.attempt }),
 						...egressOf(target.egress),
+						...(target.egressRevision === undefined ? {} : { revision: target.egressRevision }),
 						...(!microvmFork
 							? {}
 							: {

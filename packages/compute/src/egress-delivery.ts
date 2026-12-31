@@ -10,7 +10,7 @@ import type { BackendGitSigning, SandboxBackend } from "./backend.ts";
 import { type EgressEnforcement, UNENFORCED, UNSUPPORTED_SIGNING } from "./egress-enforcement.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { nextSecretsVersion } from "./environment-forms.ts";
-import { environmentIdsOf, secretsVersionOf, signingVersionOf } from "./environment-resolution.ts";
+import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredEnvironment, StoredSandbox } from "./store.ts";
 import type { GatewayWork } from "./work.ts";
@@ -19,6 +19,16 @@ type SandboxState = computeSchema.SandboxState;
 
 /** How long after a host failed to take a sandbox's egress or Git signing it is sent again. */
 const PUSH_AGAIN_MS = 10_000;
+
+/**
+ * States where a sandbox runs, is starting (its boot reconciles before it runs), or may run on as it is, should its stop
+ * not be carried out: a change to its egress is marked on it in each.
+ */
+export const POLICY_LIVE_STATES: ReadonlySet<SandboxState> = new Set(["starting", "running", "stopping"]);
+
+/** An account's sandboxes in those states: the only ones read, as an account keeps many more that are stopped. */
+export const liveIn = (store: Pick<ComputeStore, "sandboxes">, accountId: string): Promise<StoredSandbox[]> =>
+	store.sandboxes.list({ accountId }, { state: [...POLICY_LIVE_STATES] });
 
 /** States where a microVM may still be running on its host and hold cached signing authority. */
 export const SIGNING_LIVE_STATES: ReadonlySet<SandboxState> = new Set(["running", "stopping", "error"]);
@@ -37,10 +47,8 @@ export interface EgressDeliveryOptions {
 
 export interface EgressDelivery {
 	// Changes, sent to the hosts of the sandboxes they are for.
-	bumpEgress(sandboxId: string): Promise<StoredSandbox | undefined>;
 	pushEgress(sandboxes: readonly StoredSandbox[]): void;
 	pushSigning(sandboxes: readonly StoredSandbox[]): void;
-	pushEnvironment(environment: Pick<StoredEnvironment, "id" | "accountId">, version: number | undefined): Promise<void>;
 	pushEnvironmentSigning(environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">): Promise<void>;
 	deliverEgress(sandbox: StoredSandbox): Promise<void>;
 	deliverSigning(sandbox: StoredSandbox): Promise<{ version: number; state: string } | undefined>;
@@ -69,13 +77,6 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	const { later, patchSandbox, undeleted } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
-
-	/**
-	 * Moves a sandbox's `egressRevision` on, after a change to what its egress is made of has been written: an egress
-	 * read after this has the change in it and a later revision than any read before, which its host then ignores.
-	 */
-	const bumpEgress = (sandboxId: string) =>
-		patchSandbox(sandboxId, (current) => ({ ...current, egressRevision: later(current.egressRevision) }));
 
 	/** Records that a sandbox's backend took its egress at `revision`: `egressApplied` only moves on. */
 	const markApplied = (sandboxId: string, revision: number | undefined) =>
@@ -153,9 +154,9 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 			(sandbox) => sandbox.state !== "deleted" && environmentIdsOf(sandbox).includes(environment.id),
 		);
 
-	/** The sandboxes with an environment that run, or are starting (and will reconcile when they run). */
+	/** The sandboxes with an environment that a change to its policy is for now (`POLICY_LIVE_STATES`). */
 	const liveFrom = async (environment: Pick<StoredEnvironment, "id" | "accountId">) =>
-		(await sandboxesWith(environment)).filter((sandbox) => sandbox.state === "running" || sandbox.state === "starting");
+		sandboxesWith(environment, await liveIn(store, environment.accountId));
 
 	/**
 	 * Whether a variable of this name in an environment decides which protected value a running sandbox's placeholder
@@ -165,49 +166,6 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		(await liveFrom(environment)).some(
 			(sandbox) => environmentIdsOf(sandbox).length > 1 && Object.hasOwn(sandbox.placeholders ?? {}, name),
 		);
-
-	/**
-	 * A sandbox's next protected-values version: past every version it may have been given, which is at most the newest
-	 * of its environments' and its floor, and past now.
-	 */
-	const nextFloorOf = async (sandbox: StoredSandbox): Promise<number> =>
-		nextSecretsVersion(secretsVersionOf(await environmentsOf(sandbox), sandbox.secretsFloor) ?? 0, now());
-
-	/**
-	 * Tells the hosts of an environment's running sandboxes that its protected values changed, so they drop what they
-	 * hold and fetch them again, and gives them its egress as it is now (the hosts to intercept, the grants). A starting
-	 * one's revision moves on too, so its boot sees the change and reconciles.
-	 */
-	async function pushEnvironment(
-		environment: Pick<StoredEnvironment, "id" | "accountId">,
-		version: number | undefined,
-	): Promise<void> {
-		const live = await liveFrom(environment);
-		const bumped = (
-			await Promise.all(
-				live.map(async (sandbox) => {
-					if (version === undefined) return bumpEgress(sandbox.id);
-					// Its protected values changed: its own version moves past any it was given, from all its environments
-					// (this one as it is now), so one of several whose version is behind another's still counts as a change.
-					const floor = await nextFloorOf(sandbox);
-					return patchSandbox(sandbox.id, (current) => ({
-						...current,
-						secretsFloor: Math.max(floor, current.secretsFloor ?? 0),
-						egressRevision: later(current.egressRevision),
-					}));
-				}),
-			)
-		).filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined);
-		const running = bumped.filter((sandbox) => sandbox.state === "running");
-		const updateSecrets = backend.updateSecrets?.bind(backend);
-		if (version !== undefined && updateSecrets !== undefined) {
-			for (const sandbox of running) {
-				if (sandbox.secretsFloor !== undefined)
-					keepGoing(updateSecrets(sandbox.id, sandbox.secretsFloor), "secrets-delivery");
-			}
-		}
-		pushEgress(running);
-	}
 
 	/** Records that a sandbox's backend took its signing config at `version` / `state`: `signingApplied` only moves on. */
 	const markSigningApplied = (sandboxId: string, version: number | undefined, state: string | undefined) =>
@@ -344,10 +302,8 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	}
 
 	return {
-		bumpEgress,
 		pushEgress,
 		pushSigning,
-		pushEnvironment,
 		pushEnvironmentSigning,
 		deliverEgress,
 		deliverSigning,

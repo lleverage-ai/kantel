@@ -9,7 +9,7 @@ import { Disclosure, SegmentedControl, SelectField, TextField } from "../primiti
 import { Dialog } from "../primitives/dialog.tsx";
 import { type Loaded, useLoad } from "../primitives/load.ts";
 import { OrderedSelectField } from "../primitives/ordered-select.tsx";
-import { SliderField } from "../primitives/slider.tsx";
+import { doublings, SliderField } from "../primitives/slider.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import {
 	type ComputeAccount,
@@ -166,7 +166,7 @@ export function ShapeFields({
 				max={memory.max}
 				step={memory.step}
 				format={memoryText}
-				marks={presets.filter((entry) => entry.vcpus === shape.vcpus).map((entry) => entry.memoryMb)}
+				marks={doublings(memory.min, memory.max)}
 				onChange={onMemory}
 			/>
 			{price}
@@ -680,7 +680,7 @@ export function NewSandboxDialog({
 					</Disclosure>
 					{/* What is set in it, whole, while it's folded. */}
 					{moreOpen ? null : (
-						<p className="kt-options-set m-0 pl-4 text-sm text-muted">
+						<p className="kt-options-set m-0 pl-5 text-sm text-muted">
 							{optionsSet.charAt(0).toUpperCase() + optionsSet.slice(1)}
 						</p>
 					)}

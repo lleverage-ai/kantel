@@ -12,6 +12,25 @@ import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } fro
 
 /** How often a host still making a sandbox its hello named is asked what came of it (`followStarting`). */
 const STARTING_POLL_MS = 1_000;
+/** How many of a hello's sandboxes are taken in at once: well under a gateway's database connections (10 by default). */
+const RECONCILED_AT_ONCE = 4;
+
+/**
+ * Does `work` for each of `items`, a few at once. Once one fails no more are begun, and it rejects only when those under
+ * way have settled: nothing of a hello refused is still being written when the host's next one is taken.
+ */
+async function eachOf<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+	const left = items.values();
+	const failures: unknown[] = [];
+	const worker = async () => {
+		for (const item of left) {
+			await work(item).catch((error: unknown) => failures.push(error));
+			if (failures.length > 0) return;
+		}
+	};
+	await Promise.all(Array.from({ length: RECONCILED_AT_ONCE }, worker));
+	if (failures.length > 0) throw failures[0];
+}
 
 export interface SandboxReportsOptions {
 	readonly store: HostStore;
@@ -204,17 +223,17 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const placements = await store.placementsOn(hostId);
 			// Read once another connection had the host, they may be what that one has placed there since.
 			if (!(await heldStill())) throw new Error("A newer connection for the host took over");
-			for (const placement of placements) {
+			await eachOf(placements, async (placement) => {
 				if (isLeftover(placement)) {
 					leftovers.add(placement.sandboxId);
 					held.delete(placement.sandboxId);
-					continue;
+					return;
 				}
 				// Lost with its host (`sandboxes.fence`): nothing the host says of it is taken, as it is deleted there before the
 				// host is used (`onFence`).
 				if (placement.fenced !== undefined) {
 					held.delete(placement.sandboxId);
-					continue;
+					return;
 				}
 				const there = held.get(placement.sandboxId);
 				const sandbox = there !== undefined && madeFor(placement, there) ? there : undefined;
@@ -253,7 +272,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					bases.push({ sandboxId: placement.sandboxId, base: sandbox.base, ...baseAtOf(sandbox) });
 				}
 				held.delete(placement.sandboxId);
-			}
+			});
 			if (bases.length > 0 && compute.link?.recordBases !== undefined) {
 				report(compute.link.recordBases(hostId, { sandboxes: bases }));
 			}
@@ -262,12 +281,12 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			// booted in error. Each is also fenced to the machine it names (`healthAt`), which a host that predates sending it
 			// doesn't. One that fails is logged, and the host connects.
 			await Promise.allSettled([...(exitsReporting.get(hostId) ?? [])]);
-			for (const exit of exits) {
+			await eachOf(exits, async (exit) => {
 				await compute.link?.reportExit?.(hostId, exit.sandboxId, exit.error, exit.healthAt).catch((error: unknown) => {
 					const why = error instanceof Error ? error.message : String(error);
 					log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
 				});
-			}
+			});
 			if (starting.length > 0) startingOn.set(hostId, starting);
 			else startingOn.delete(hostId);
 			if (strays.length > 0) straysOn.set(hostId, strays);

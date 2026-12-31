@@ -31,6 +31,7 @@ import { sqlKeys } from "./store/keys-sql.ts";
 import { sqlMounts } from "./store/mounts-sql.ts";
 import { sqlOwnerWrites } from "./store/owners-sql.ts";
 import { sqlPeople } from "./store/people-sql.ts";
+import { sqlPolicyChanges } from "./store/policy-changes-sql.ts";
 import { sqlRunners } from "./store/runners-sql.ts";
 import { sqlSandboxPlaces } from "./store/sandbox-places-sql.ts";
 import { sqlSandboxSweep } from "./store/sandbox-sweep-sql.ts";
@@ -69,13 +70,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		...sqlDiskHolders(driver),
 		...sqlIdempotency(driver),
 		...sqlExpiry(driver),
+		...sqlPolicyChanges(driver),
 		...sqlCursors(driver),
 		accounts: sqlCollection(driver, "accounts"),
 		members: sqlCollection(driver, "members"),
 		invites: sqlCollection(driver, "invites"),
 		telemetry: sqlCollection(driver, "telemetry"),
-		proxies: sqlCollection(driver, "proxies"),
-		environments: sqlCollection(driver, "environments"),
 		settings: sqlCollection(driver, "settings"),
 		deletions: sqlCollection(driver, "deletions"),
 		departures: sqlCollection(driver, "departures"),

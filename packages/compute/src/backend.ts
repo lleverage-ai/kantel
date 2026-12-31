@@ -395,6 +395,8 @@ export interface SandboxSpec {
 	readonly snapshotCopies?: SnapshotCopies;
 	/** The account's egress proxy settings when they're on; a backend that can't enforce them ignores them. */
 	readonly egress?: BackendEgress;
+	/** The sandbox's `egressRevision` as this was read, which orders it even with no `egress` (`BootOptions.egressRevision`). */
+	readonly egressRevision?: number;
 	/** Public metadata for the sandbox's host-side Git signing key; private material stays on the host via `signing.fetch`. */
 	readonly gitSigning?: BackendGitSigning;
 	/** On a fork: explicitly clear any signing config inherited from the source when the fork has none. */
@@ -1032,6 +1034,8 @@ export function isCommandProgress(answer: ExecResult | CommandProgress): answer 
  */
 export interface CommandOutputPart {
 	readonly bytes: Uint8Array;
+	/** Canonical standard base64 of `bytes`, when the backend already has it (e.g. a host RPC). */
+	readonly base64?: string;
 	readonly offset: number;
 	readonly size: number;
 	readonly ended: boolean;
@@ -1057,6 +1061,8 @@ export interface FileRange {
 /** What a read answers: the bytes read, and the whole file's size. */
 export interface FileRead {
 	readonly bytes: Uint8Array;
+	/** Canonical standard base64 of `bytes`, when the backend already has it (e.g. a host RPC). */
+	readonly base64?: string;
 	readonly size: number;
 }
 
@@ -1273,11 +1279,12 @@ export interface SandboxBackend {
 	 * Saves the disk as a snapshot and lets the machine go, or with `keepMemory` pauses it, keeping its memory too
 	 * (`not_supported` where the type can't pause). Answers the disk snapshot taken. With `waitForHost`, a stop whose
 	 * machine's host is away (not connected, or gone while it waited) waits a while for it to be back and is sent again,
-	 * rather than failing `unavailable` at once.
+	 * rather than failing `unavailable` at once. `egressRevision` is the sandbox's as the stop was begun: each boot has a
+	 * later one, so a backend that orders them refuses (`conflict`) a stop that comes after the run it was for.
 	 */
 	stop(
 		sandboxId: string,
-		options: { readonly keepMemory: boolean; readonly waitForHost?: boolean },
+		options: { readonly keepMemory: boolean; readonly waitForHost?: boolean; readonly egressRevision?: number },
 	): Promise<TakenSnapshot>;
 	/** Carries a paused sandbox on from its memory, or boots a stopped one from `fromSnapshot`. */
 	resume(sandboxId: string, options: BootOptions): Promise<Placement>;
@@ -1442,8 +1449,12 @@ export interface SandboxBackend {
 		path: string,
 		content: Uint8Array,
 		mode?: number,
-		/** `fence`: an environment set-up's (`StoredSandbox.provisionFence`); a host drops a write below one it has taken. */
-		options?: { readonly fence?: number },
+		/**
+		 * `fence`: an environment set-up's (`StoredSandbox.provisionFence`); a host drops a write below one it has taken.
+		 * `base64`: canonical standard base64 of `content` already validated by the caller, so a host backend can pass it
+		 * straight through without re-encoding.
+		 */
+		options?: { readonly fence?: number; readonly base64?: string },
 	): Promise<BackendFileEntry>;
 	/** Deletes a file, or a directory and everything in it. */
 	deleteFile(sandboxId: string, path: string): Promise<void>;
