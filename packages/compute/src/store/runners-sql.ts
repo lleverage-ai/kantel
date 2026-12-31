@@ -47,6 +47,15 @@ export function sqlRunners(driver: SqlDriver): RunnersStore {
 				put("githubRunners", record, JSON.stringify(record)),
 			]);
 		},
+		async disconnectGithubRunners(id, revoked) {
+			await driver.batch([
+				{
+					sql: "UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = 'apiKeys' AND id = ?",
+					params: [JSON.stringify(revoked), revoked.id],
+				},
+				{ sql: "DELETE FROM compute_api_records WHERE kind = 'githubRunners' AND id = ?", params: [id] },
+			]);
+		},
 		githubRunnerJobs: sqlCollection(driver, "githubRunnerJobs"),
 		async listRecentGithubRunnerJobs(integrationId, limit) {
 			const batch = Math.max(1, limit);

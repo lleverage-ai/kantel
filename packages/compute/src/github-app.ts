@@ -282,7 +282,8 @@ export async function convertManifest(
 	if (response.status === 404) {
 		throw new KantelError(
 			"invalid",
-			"GitHub no longer has the new App's details: they are given once, within the hour",
+			"GitHub no longer has the new App's details: it gives them once, within the hour. Delete the App on GitHub and " +
+				"connect again, or make a private key for it there and connect it by hand",
 		);
 	}
 	if (!response.ok) throw await githubError(response, "the new App's details");
