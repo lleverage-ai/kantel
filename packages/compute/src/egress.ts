@@ -1039,7 +1039,9 @@ export function createEgress(options: EgressOptions): Egress {
 				if (!open.has(sandbox.accountId)) continue;
 				const batch = bySandbox.get(sandbox.id)?.slice(-MAX_EGRESS_ENTRIES) ?? [];
 				const entries = batch.map((record) => egressEntryFrom(record, sandbox, at));
-				byAccount.set(sandbox.accountId, [...(byAccount.get(sandbox.accountId) ?? []), ...entries]);
+				const added = byAccount.get(sandbox.accountId);
+				if (added === undefined) byAccount.set(sandbox.accountId, entries);
+				else for (const entry of entries) added.push(entry);
 			}
 			let failed: { readonly error: unknown } | undefined;
 			try {
