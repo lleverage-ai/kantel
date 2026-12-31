@@ -214,6 +214,35 @@ func TestPushSendsItsArchiveInRawParts(t *testing.T) {
 	}
 }
 
+// The API takes a file of at most 64 GiB in raw parts: an archive over what one file is given goes in several.
+func TestPushSendsALongArchiveAsSeveralFiles(t *testing.T) {
+	was := archiveFileSize
+	archiveFileSize = 3 * 1024 * 1024
+	t.Cleanup(func() { archiveFileSize = was })
+	dir, there := t.TempDir(), filepath.Join(t.TempDir(), "app")
+	big := noise(1, 9*1024*1024+4321)
+	_ = os.MkdirAll(filepath.Join(dir, "app"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "app", "big.bin"), big, 0o644)
+	r := run(t, []string{"push", "sbx_test1", "app", "--to", there}, opts{configDir: t.TempDir(), cwd: dir, routes: realMicrovm(t, nil)})
+	eq(t, "exit", r.Code, 0)
+	eqTree(t, treeOf(t, there), map[string]string{"big.bin": string(big)})
+	var sizes []any
+	last := ""
+	for _, c := range r.Calls {
+		if strings.HasSuffix(c.Path, "/parts/complete") {
+			sizes = append(sizes, c.Body["size"])
+		} else if c.Method == "PUT" && strings.HasSuffix(c.Path, "/files") {
+			last = bodyOf(c).Path
+		}
+	}
+	eq(t, "files", len(sizes), 3)
+	for _, size := range sizes {
+		eq[any](t, "size", size, float64(archiveFileSize))
+	}
+	eq(t, "the rest, named after them", strings.HasSuffix(last, "-000003-000000"), true)
+	nothingStaged(t, r.Calls)
+}
+
 func TestPushAbortsItsArchiveWhenStoppedOrRefused(t *testing.T) {
 	for name, c := range map[string]struct {
 		second func() any

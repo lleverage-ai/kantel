@@ -1518,44 +1518,51 @@ func eachChunk(r io.Reader, size, limit int, send func(at int, chunk []byte) err
 	return failed()
 }
 
+// archiveFileSize is the most of an archive sent as one file in raw parts, which are of at most 64 GiB.
+var archiveFileSize = int64(32 * 1024 * 1024 * 1024)
+
 // sendArchive puts what it reads from archive in the sandbox, in files named after name whose names sort in the order
-// they join: one, in raw parts, or where it is small or those aren't taken, several in base64.
+// they join: in raw parts, or where what is left is small or those aren't taken, in base64.
 func sendArchive(ctx context.Context, client *api.Client, sandboxID, name string, archive io.Reader) error {
 	first := make([]byte, firstRawPartSize)
-	n, err := io.ReadFull(archive, first)
-	small := err == io.EOF || err == io.ErrUnexpectedEOF
-	if err != nil && !small {
-		return err
-	}
-	first = first[:n]
-	upload := &partsUpload{client, sandboxID, name + "-000000", randomID()}
-	if !small {
-		err = upload.begin(ctx, bytes.NewReader(first))
-	}
-	if small || errors.Is(err, errPartsUnsupported) {
-		return eachChunk(io.MultiReader(bytes.NewReader(first), archive), partSize, transferConcurrency, func(at int, chunk []byte) error {
-			_, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-				Path: fmt.Sprintf("%s-%06d", name, at), Content: base64.StdEncoding.EncodeToString(chunk), Encoding: api.Ptr(api.FileEncodingBase64),
-			})
+	for file := 0; ; file++ {
+		n, err := io.ReadFull(archive, first)
+		small := err == io.EOF || err == io.ErrUnexpectedEOF
+		if err != nil && !small {
 			return err
+		}
+		upload := &partsUpload{client, sandboxID, fmt.Sprintf("%s-%06d", name, file), randomID()}
+		if !small {
+			err = upload.begin(ctx, bytes.NewReader(first))
+		}
+		if small || errors.Is(err, errPartsUnsupported) {
+			if file > 0 {
+				name = upload.p
+			}
+			return eachChunk(io.MultiReader(bytes.NewReader(first[:n]), archive), partSize, transferConcurrency, func(at int, chunk []byte) error {
+				_, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
+					Path: fmt.Sprintf("%s-%06d", name, at), Content: base64.StdEncoding.EncodeToString(chunk), Encoding: api.Ptr(api.FileEncodingBase64),
+				})
+				return err
+			})
+		}
+		if err != nil {
+			return err
+		}
+		sum := sha256.New()
+		sum.Write(first)
+		var rest countingWriter
+		err = eachChunk(io.TeeReader(io.LimitReader(archive, archiveFileSize-firstRawPartSize), io.MultiWriter(sum, &rest)), archivePartSize, 4, func(at int, chunk []byte) error {
+			return upload.write(ctx, firstRawPartSize+int64(at)*archivePartSize, bytes.NewReader(chunk))
 		})
+		if err == nil {
+			err = upload.complete(ctx, firstRawPartSize+int64(rest), hex.EncodeToString(sum.Sum(nil)), "")
+		}
+		if err != nil {
+			upload.abort(ctx)
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	sum := sha256.New()
-	sum.Write(first)
-	var rest countingWriter
-	err = eachChunk(io.TeeReader(archive, io.MultiWriter(sum, &rest)), archivePartSize, 4, func(at int, chunk []byte) error {
-		return upload.write(ctx, firstRawPartSize+int64(at)*archivePartSize, bytes.NewReader(chunk))
-	})
-	if err == nil {
-		err = upload.complete(ctx, firstRawPartSize+int64(rest), hex.EncodeToString(sum.Sum(nil)), "")
-	}
-	if err != nil {
-		upload.abort(ctx)
-	}
-	return err
 }
 
 // countingWriter counts what is written to it.
