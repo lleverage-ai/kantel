@@ -8,6 +8,7 @@ import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kante
 import {
 	DEFAULT_FILE_URL_TTL_SECONDS,
 	KantelError,
+	MOUNTS_OFF,
 	mountCovering,
 	mountPathsProblem,
 	mountsTouching,
@@ -1080,6 +1081,35 @@ export function createMounts(deps: MountsDeps) {
 }
 
 export type Mounts = ReturnType<typeof createMounts>;
+
+/** What a mounts route answers with mounts off. */
+async function mountsOff(): Promise<never> {
+	throw new KantelError("not_supported", MOUNTS_OFF);
+}
+
+const MOUNTS_OFF_HANDLERS: MountHandlers = {
+	refreshSandboxMounts: mountsOff,
+	createUploadUrl: mountsOff,
+	createDownloadUrl: mountsOff,
+	extractArchive: mountsOff,
+	uploadBundle: mountsOff,
+	listBundles: mountsOff,
+	getBundle: mountsOff,
+	deleteBundle: mountsOff,
+	createBucketSource: mountsOff,
+	listBucketSources: mountsOff,
+	getBucketSource: mountsOff,
+	setBucketSourceCredentials: mountsOff,
+	deleteBucketSource: mountsOff,
+};
+
+/** What the service answers of mounts with them off. */
+export const NO_MOUNTS: Pick<Mounts, "handlers" | "bundleForHost" | "bucketSourceForHost" | "serveFileUrl"> = {
+	handlers: MOUNTS_OFF_HANDLERS,
+	bundleForHost: async () => undefined,
+	bucketSourceForHost: async () => undefined,
+	serveFileUrl: mountsOff,
+};
 
 /**
  * Where a file URL bound to its maker (`StoredFileUrl.grantee`) is kept: not the bare SHA-256 of its token, which a

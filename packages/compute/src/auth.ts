@@ -238,11 +238,6 @@ function nameFor(identity: PersonIdentity, existing: StoredUser | undefined): st
 }
 
 /**
- * The person's user record, made with their personal account the first time they are seen, and kept up to date. Their
- * personal account is named as they are, and renamed with them unless they renamed it (one made while gateways named
- * people by their user ID is).
- */
-/**
  * A person's owner membership and personal account, each only while they are active (`PersonWrites`) and only if
  * absent: a retirement landing in between stops the rest, and the deletion that retired them finds whatever had landed
  * before (by its ID, which is theirs: `personalAccountIdOf`).
@@ -263,6 +258,11 @@ async function provisionPersonal(
 	await store.personWrites.insertAccount(account, user.id);
 }
 
+/**
+ * The person's user record, made with their personal account the first time they are seen, and kept up to date. Their
+ * personal account is named as they are, and renamed with them unless they renamed it (one made while gateways named
+ * people by their user ID is).
+ */
 export async function ensurePerson(
 	store: ComputeStore,
 	identity: PersonIdentity,

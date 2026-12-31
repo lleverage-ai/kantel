@@ -3,7 +3,7 @@
  * the settling of a move whose gateway has gone quiet. The backend copies it and starts it there
  * (`SandboxBackend.move`); what its record says meanwhile (`moving`) is written here.
  */
-import type { computeSchema } from "@kantel/api";
+import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
@@ -16,7 +16,9 @@ import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
 import { MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacuations.ts";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import type { Idempotency } from "./idempotency.ts";
 import { backendMounts, pendingMounts } from "./mounts-service.ts";
+import { restartedByMove } from "./move-notes.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -32,14 +34,6 @@ const owedStop = (sandbox: StoredSandbox): Pick<StoredSandbox, "stopFor"> =>
 
 export const movingConflict = () =>
 	new KantelError("conflict", "The sandbox is moving to another host; try again once the move ends");
-
-/** Why a command ended with its sandbox's move to another host that restarted it, `reason` its move's restartReason. */
-const restartedByMove = (reason: string | undefined): string =>
-	`kantel: killed: the sandbox moved to another host and restarted there (${restartWhy(reason)}), which ended its processes\n`;
-
-/** Why a move restarted a sandbox, as a clause: its restartReason, or that it was asked to. */
-const restartWhy = (reason: string | undefined): string =>
-	reason === undefined ? "the move was asked to restart it" : `${reason.charAt(0).toLowerCase()}${reason.slice(1)}`;
 
 /**
  * Refuses a sandbox that can't move to another host as it is: not a microVM, moving or upgrading already, not
@@ -77,17 +71,19 @@ export interface MovesOptions {
 	>;
 	readonly claims: SandboxClaims;
 	readonly hosts: Pick<HostRegistry, "ensureHosts" | "mayShare" | "poolOfSandbox" | "requireHosts">;
-	readonly access: Pick<SandboxAccess, "settledFor">;
+	readonly access: Pick<SandboxAccess, "sandboxFor" | "settledFor">;
 	readonly fence: Pick<AccountFence, "holdAccount">;
 	readonly egress: Pick<Egress, "backendEgressOf" | "bootEgressFor" | "egressFor">;
 	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills">;
 	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: EnvironmentSetup;
+	readonly once: Idempotency["once"];
 	/** The sandbox as the API answers it to a caller. */
 	readonly sandboxView: (sandbox: StoredSandbox, principal: Principal) => Promise<computeSchema.Sandbox>;
 }
 
 export interface Moves {
+	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "moveSandbox" | "planSandboxMove">;
 	/** `POST /sandboxes/{id}/move`. `from`: an evacuation's move, only off that host. */
 	moveToHost(
 		principal: Principal,
@@ -101,37 +97,19 @@ export interface Moves {
 	planMoveOf(principal: Principal, role: MemberRole, sandboxId: string): Promise<computeSchema.SandboxMovePlan>;
 	/** Settles a move whose gateway has gone quiet with its backend: published, or put back. */
 	settleStuckMove(sandbox: StoredSandbox): Promise<void>;
-	/** What a running command's failure adds while its sandbox is being moved. */
-	moveNote(sandboxId: string): Promise<string | undefined>;
 }
 
 export function createMoves(options: MovesOptions): Moves {
-	const { store, backend, now, claims, sandboxView } = options;
+	const { store, backend, now, claims, once, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { droppedMemory, later, mustGetSandbox, patchSandbox, transition, withState } = options.records;
 	const { ensureHosts, mayShare, poolOfSandbox, requireHosts } = options.hosts;
-	const { settledFor } = options.access;
+	const { sandboxFor, settledFor } = options.access;
 	const { holdAccount } = options.fence;
 	const { backendEgressOf, bootEgressFor, egressFor } = options.egress;
 	const { killCommandsOf, reconciledCommands, sendPendingKills } = options.commands;
 	const { boot } = options.boots;
 	const { provision, provisionedAgain, requireSetupScope } = options.environmentSetup;
-
-	/**
-	 * What a running command's failure adds when its sandbox was being moved, from its stop on (`moving.phase` past
-	 * `copying`): its call may have broken with that stop, which a move that restarts the sandbox makes to end its
-	 * processes, and which a move that keeps its memory carries commands on through, except on a host or guest image from
-	 * before that. Undefined while it isn't being moved so. Said beside the failure, never instead of it: the failure
-	 * may be the command's own.
-	 */
-	async function moveNote(sandboxId: string): Promise<string | undefined> {
-		const moving = (await store.sandboxes.get(sandboxId).catch(() => undefined))?.moving;
-		if (moving === undefined || moving.from !== "running" || moving.phase === "copying") return undefined;
-		if (moving.keepMemory !== true) {
-			return `kantel: the sandbox's move to another host was stopping it to restart it there (${restartWhy(moving.restartReason)}) as this command ended\n`;
-		}
-		return "kantel: the sandbox's move to another host was stopping it, keeping its memory, as this command ended; a kantel-host or guest image from before commands carried on across a move ends a command so\n";
-	}
 
 	/**
 	 * The hosts a sandbox may move to, as a start would choose them: its labels and its pool kept (it never leaves its
@@ -708,5 +686,19 @@ export function createMoves(options: MovesOptions): Moves {
 		}
 	}
 
-	return { moveToHost, planMoveOf, settleStuckMove, moveNote };
+	const handlers: Moves["handlers"] = {
+		planSandboxMove: async (principal, { params }) => {
+			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
+			return planMoveOf(principal, role, sandbox.id);
+		},
+
+		moveSandbox: async (principal, { params, body, idempotencyKey }) => {
+			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
+			return once(principal, "moveSandbox", { params, body, idempotencyKey }, async () =>
+				sandboxView(await moveToHost(principal, role, sandbox.id, body), principal),
+			);
+		},
+	};
+
+	return { handlers, moveToHost, planMoveOf, settleStuckMove };
 }

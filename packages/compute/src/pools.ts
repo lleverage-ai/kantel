@@ -48,6 +48,7 @@ export type PoolHandlers = Pick<RouteHandlers<SignedInComputeRoutes, Principal>,
 export interface PoolServiceOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
+	readonly pools: Pick<PoolRecords, "poolIn" | "poolsOf">;
 	/** Every host as it is now (`host-registry.ts`), for how many each pool holds and what may be deleted. */
 	readonly hosts: () => Promise<readonly StoredHost[]>;
 	/**
@@ -81,8 +82,7 @@ export interface PoolRunners {
 	set(principal: Principal, pool: StoredPool, kinds: readonly RunnerKindInput[]): Promise<void>;
 }
 
-export interface PoolService {
-	readonly handlers: PoolHandlers;
+export interface PoolRecords {
 	/** An owner's pools, oldest first, its default made first if it has none. */
 	poolsOf(owner: string): Promise<StoredPool[]>;
 	/** An owner's pool by ID or name; `not_found` for any other. */
@@ -91,24 +91,9 @@ export interface PoolService {
 	defaultPool(owner: string): Promise<StoredPool>;
 }
 
-export function createPoolService(options: PoolServiceOptions): PoolService {
+/** The pools themselves, which the hosts are kept in: apart from their routes, which need the hosts. */
+export function createPoolRecords(options: Pick<PoolServiceOptions, "now" | "store">): PoolRecords {
 	const { store, now } = options;
-
-	const nameTaken = (owner: string, name: string) =>
-		new KantelError(
-			"conflict",
-			owner === OPERATOR_POOLS ? `The deployment has a pool named ${name}` : `The account has a pool named ${name}`,
-		);
-
-	/** Makes a write that may give a pool `name`: the store refuses a second of an owner's pools with it. */
-	async function naming<T>(owner: string, name: string, write: () => Promise<T>): Promise<T> {
-		try {
-			return await write();
-		} catch (error) {
-			if (error instanceof UniqueViolation) throw nameTaken(owner, name);
-			throw error;
-		}
-	}
 
 	async function poolsOf(owner: string): Promise<StoredPool[]> {
 		const pools = await store.pools.list({ owner });
@@ -135,6 +120,30 @@ export function createPoolService(options: PoolServiceOptions): PoolService {
 		const pool = pools.find((candidate) => candidate.id === ref) ?? pools.find((candidate) => candidate.name === ref);
 		if (pool === undefined) throw new KantelError("not_found", `No pool named ${ref}`);
 		return pool;
+	}
+
+	return { poolsOf, poolIn, defaultPool };
+}
+
+/** The pools' routes, over the hosts in them and their GitHub runner kinds. */
+export function createPoolHandlers(options: PoolServiceOptions): PoolHandlers {
+	const { store, now } = options;
+	const { poolsOf, poolIn } = options.pools;
+
+	const nameTaken = (owner: string, name: string) =>
+		new KantelError(
+			"conflict",
+			owner === OPERATOR_POOLS ? `The deployment has a pool named ${name}` : `The account has a pool named ${name}`,
+		);
+
+	/** Makes a write that may give a pool `name`: the store refuses a second of an owner's pools with it. */
+	async function naming<T>(owner: string, name: string, write: () => Promise<T>): Promise<T> {
+		try {
+			return await write();
+		} catch (error) {
+			if (error instanceof UniqueViolation) throw nameTaken(owner, name);
+			throw error;
+		}
 	}
 
 	/** Pools as the API answers them, with how many hosts each holds now. */
@@ -363,7 +372,7 @@ export function createPoolService(options: PoolServiceOptions): PoolService {
 			remove(await accountPoolFor(principal, params.poolId, "account:admin")),
 	};
 
-	return { handlers, poolsOf, poolIn, defaultPool };
+	return handlers;
 }
 
 /** A host's `poolId` field, where it has one. */

@@ -6,7 +6,7 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError, type PlacementReason, placementError } from "@kantel/contracts";
 import { type Acting, accountById, type Principal, requireScope } from "./auth.ts";
 import { type BackendCapabilities, type BackendHost, hostNotConnected, type SandboxBackend } from "./backend.ts";
-import { defaultPoolOf, type PoolChoice, type PoolService, pooled, poolOwnerOf } from "./pools.ts";
+import { defaultPoolOf, type PoolChoice, type PoolRecords, pooled, poolOwnerOf } from "./pools.ts";
 import { NOT_DELETED } from "./sandbox-records.ts";
 import {
 	type ComputeStore,
@@ -16,7 +16,7 @@ import {
 	type StoredPool,
 	type StoredSandbox,
 } from "./store.ts";
-import type { TemplateService } from "./templates.ts";
+import type { TemplateChanges } from "./template-changes.ts";
 import { notFound } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -107,9 +107,9 @@ export interface HostRegistryOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly work: Pick<GatewayWork, "keepGoing">;
-	readonly pools: Pick<PoolService, "poolsOf" | "poolIn">;
+	readonly pools: Pick<PoolRecords, "poolsOf">;
 	/** Told as hosts change: templates' snapshots are reconciled against them. */
-	readonly templates: Pick<TemplateService, "markDirty">;
+	readonly templates: Pick<TemplateChanges, "markDirty">;
 	/** Whether someone may use the deployment's shared hosts (`ComputeServiceOptions.sharedHosts`); absent, everyone may. */
 	readonly sharedHosts?: (userId: string) => Promise<boolean>;
 	/** `KANTEL_ACCOUNT_HOSTS`. Off, a call for an account's own hosts is `not_supported`. */
@@ -156,6 +156,8 @@ export interface HostRegistry {
 		hosts: readonly StoredHost[],
 		shared: boolean,
 	): Promise<(type: SandboxType) => string[]>;
+	/** The hosts an account's template may be built on (`TemplateServiceOptions.buildHosts`). */
+	buildHosts(accountId: string, userId: string): Promise<readonly { readonly id: string; readonly poolId?: string }[]>;
 	poolOfSandbox(sandbox: StoredSandbox): Promise<PoolChoice | undefined>;
 	poolChoiceOf(poolId: string): Promise<PoolChoice>;
 	livePool(poolId: string | undefined): Promise<string | undefined>;
@@ -888,6 +890,22 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 		return { host, acting };
 	}
 
+	async function buildHosts(
+		accountId: string,
+		userId: string,
+	): Promise<readonly { readonly id: string; readonly poolId?: string }[]> {
+		const shared = options.sharedHosts === undefined || (await options.sharedHosts(userId));
+		const known = await ensureHosts();
+		try {
+			return requireHosts(known, accountId, "microvm", {}, false, shared).map((id) => ({
+				id,
+				...pooled(known.find((host) => host.id === id)?.poolId),
+			}));
+		} catch {
+			return [];
+		}
+	}
+
 	return {
 		ensureHosts,
 		moveHost,
@@ -896,6 +914,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 		requireHostsOrNone,
 		placementPool,
 		hostsAskedFor,
+		buildHosts,
 		poolOfSandbox,
 		poolChoiceOf,
 		livePool,

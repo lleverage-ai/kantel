@@ -423,7 +423,7 @@ describe("withAuthentication", () => {
 		expect(missing.headers.get("www-authenticate")).toBe(`Bearer realm="kantel"`);
 		expect(await missing.json()).toMatchObject({ error: { code: "unauthenticated", failure: "missing" } });
 
-		const wrong = `${issued.secret.slice(0, -2)}xx`;
+		const wrong = `${issued.secret.slice(0, -2)}${issued.secret.endsWith("AA") ? "BB" : "AA"}`;
 		const invalid = await handler(request({ authorization: `Bearer ${wrong}` }));
 		expect(invalid.status).toBe(401);
 		const body = await invalid.text();

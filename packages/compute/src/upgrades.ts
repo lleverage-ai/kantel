@@ -3,7 +3,7 @@
  * the isolate back where it didn't happen, and the settling of one whose gateway has gone quiet. The backend makes the
  * microVM (`SandboxBackend.upgrade`); what the record says meanwhile (`upgrading`) is written here.
  */
-import type { computeSchema } from "@kantel/api";
+import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError, placementError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { encodeGrantee, type Principal } from "./auth.ts";
@@ -21,11 +21,13 @@ import { workFor } from "./environments.ts";
 import type { Events, Said } from "./events.ts";
 import type { GuestCalls } from "./guest-calls.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import type { Idempotency } from "./idempotency.ts";
 import { type AskedMachine, copiedOn, memoryOf, requireMinMemory, restoreAsked, sandboxMachine } from "./machine.ts";
 import type { Makers } from "./makers.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
+import type { SandboxViews } from "./sandbox-view.ts";
 import { checkDisk, requireMaker, shapeFor } from "./shapes.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost } from "./snapshot-refs.ts";
@@ -60,7 +62,7 @@ export interface UpgradesOptions {
 		HostRegistry,
 		"ensureHosts" | "keptPool" | "mayKnowHost" | "mayShare" | "poolOfSandbox" | "requireHosts"
 	>;
-	readonly access: Pick<SandboxAccess, "mayUse" | "settledFor">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor" | "settledFor">;
 	readonly fence: Pick<AccountFence, "holdAccount">;
 	readonly egress: Pick<
 		Egress,
@@ -74,9 +76,12 @@ export interface UpgradesOptions {
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly usage: Pick<Usage, "rateOf">;
 	readonly emit: Events["emit"];
+	readonly once: Idempotency["once"];
+	readonly sandboxView: SandboxViews["sandboxView"];
 }
 
 export interface Upgrades {
+	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "upgradeSandbox">;
 	/** `POST /sandboxes/{id}/upgrade`. A microVM is answered as it is. */
 	upgradeIsolate(
 		principal: Principal,
@@ -89,11 +94,11 @@ export interface Upgrades {
 }
 
 export function createUpgrades(options: UpgradesOptions): Upgrades {
-	const { store, backend, now, claims, emit } = options;
+	const { store, backend, now, claims, emit, once, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { later, mustGetSandbox, transition } = options.records;
 	const { ensureHosts, keptPool, mayKnowHost, mayShare, poolOfSandbox, requireHosts } = options.hosts;
-	const { mayUse, settledFor } = options.access;
+	const { mayUse, sandboxFor, settledFor } = options.access;
 	const { holdAccount } = options.fence;
 	const { backendEgressOf, deliverEgress, egressFor, enforceStop, environmentsOf, unenforceable } = options.egress;
 	const { poolOfSnapshot, requireMicrovmSnapshot, snapshotFrom } = options.snapshots;
@@ -586,5 +591,14 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		}
 	}
 
-	return { upgradeIsolate, settleStuckUpgrade };
+	const handlers: Upgrades["handlers"] = {
+		upgradeSandbox: async (principal, { params, body, idempotencyKey }) => {
+			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
+			return once(principal, "upgradeSandbox", { params, body, idempotencyKey }, async () =>
+				sandboxView(await upgradeIsolate(principal, role, sandbox.id, body), principal),
+			);
+		},
+	};
+
+	return { handlers, upgradeIsolate, settleStuckUpgrade };
 }
