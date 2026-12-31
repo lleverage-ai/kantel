@@ -76,8 +76,9 @@ export function createStops(options: StopsOptions): Stops {
 	 * automatic-snapshot cleanup, and `deleting` → `deleted` transition. Its claim is renewed for as long as this gateway
 	 * is at it, waiting its turn included, so another takes it over only once this one has gone. A host that couldn't be
 	 * reached leaves it in `error` and owed still, for that host's next reconnect (`reportHostConnection`) or the sweep to
-	 * finish rather than leave a running VM stranded. Any other failure of a delete that is `asked` for afresh ends it, as
-	 * its caller is told. Taken over since, it leaves the sandbox to the gateway at it now, and hasn't failed.
+	 * finish rather than leave a running VM stranded; so does any failure once its machine has gone. Any other failure of
+	 * a delete that is `asked` for afresh ends it, as its caller is told. Taken over since, it leaves the sandbox to the
+	 * gateway at it now, and hasn't failed.
 	 */
 	async function completeDelete(current: StoredSandbox, asked = false): Promise<void> {
 		const claim = claims.keep("deleting", current);
@@ -92,6 +93,7 @@ export function createStops(options: StopsOptions): Stops {
 	): Promise<void> {
 		const was = current.deleteOwed?.previousState;
 		const actor = current.deleteOwed?.actor;
+		let destroyed = false;
 		try {
 			const listed = await store.commands.list({ sandboxId: current.id, state: "running" });
 			// Those that have ended keep their ends. A paused one's guest can't be asked, nor a lost one's host.
@@ -105,6 +107,7 @@ export function createStops(options: StopsOptions): Stops {
 				.catch((error: unknown) => {
 					if (was !== "lost") throw error;
 				});
+			destroyed = true;
 			// With its machine, not before: a delete that fails may leave them running. A paused one's go with its memory.
 			await killCommandsOf(current.id, {
 				listed: left,
@@ -139,7 +142,9 @@ export function createStops(options: StopsOptions): Stops {
 			);
 		} catch (error) {
 			const unreached = error instanceof KantelError && error.code === "unavailable";
-			await fail(current.id, error, "deleting", ours, () => (asked && !unreached ? { deleteOwed: undefined } : {}));
+			// Once its machine has gone it is owed whatever failed since, such as a write that ends one of its commands.
+			const ended = asked && !unreached && !destroyed;
+			await fail(current.id, error, "deleting", ours, () => (ended ? { deleteOwed: undefined } : {}));
 			const left = await store.sandboxes.get(current.id).catch(() => undefined);
 			if (left?.state === "deleted" || (left?.state === "deleting" && !ours(left))) return;
 			throw error;

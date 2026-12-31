@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
 import { UPGRADE_HEARTBEAT_MS } from "../src/claims.ts";
+import { RECONCILE_MS } from "../src/command-results.ts";
 import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
@@ -22,6 +23,7 @@ const held: (() => void)[] = [];
 
 afterEach(async () => {
 	vi.useRealTimers();
+	vi.restoreAllMocks();
 	for (const release of held.splice(0)) release();
 	for (const api of opened.splice(0)) await api.close();
 });
@@ -84,6 +86,13 @@ describe("a sandbox's commands, as it is stopped or deleted", () => {
 		const { clock, store, stub, gateway, stored } = gateways();
 		const ends = new Map<string, (result: ExecResult) => void>();
 		const results = new Map<string, ExecResult>();
+		const lates = new Map<string, Promise<ExecResult>>();
+		/** Has its host answer how a command ended only once the function this returns is given it. */
+		const late = (commandId: string) => {
+			let say: (result: ExecResult) => void = () => undefined;
+			lates.set(commandId, new Promise<ExecResult>((resolve) => (say = resolve)));
+			return (result: ExecResult) => say(result);
+		};
 		let answer: (error?: Error) => void = () => undefined;
 		const asked = vi.fn();
 		const waiting = async <T>(then: () => Promise<T>): Promise<T> => {
@@ -100,7 +109,8 @@ describe("a sandbox's commands, as it is stopped or deleted", () => {
 					ends.set(commandId, resolve);
 					signal?.addEventListener("abort", () => reject(new DetachedWaitEnded()));
 				}),
-			commandResult: async (_, commandId) => results.get(commandId) ?? { running: true, stdout: "", stderr: "" },
+			commandResult: async (_, commandId) =>
+				lates.get(commandId) ?? results.get(commandId) ?? { running: true, stdout: "", stderr: "" },
 			stop: (id, options) => waiting(() => stub.stop(id, options)),
 			destroy: (id, options) => waiting(() => stub.destroy(id, options)),
 		};
@@ -128,6 +138,7 @@ describe("a sandbox's commands, as it is stopped or deleted", () => {
 			state,
 			ends,
 			results,
+			late,
 			asked,
 			answer: (error?: Error) => answer(error),
 		};
@@ -198,6 +209,48 @@ describe("a sandbox's commands, as it is stopped or deleted", () => {
 		expect(await broken.run).toMatchObject({ id: broken.id, state: "killed", stderr: "" });
 		expect(await state(read.id)).toBe("killed");
 		expect(await store.commands.get(early.id)).toMatchObject({ exitCode: 1, stderr: "no such file" });
+	});
+
+	it.each([
+		["a stop", async (tom: KantelClient, id: string) => tom.stopSandbox(id, { wait: true })],
+		["a delete", async (tom: KantelClient, id: string) => tom.deleteSandbox(id)],
+	])("are killed by %s that waited no longer for how they failed, when its host says so later", async (_, end) => {
+		const { store, first, id, start, state, late, asked, answer } = await holding();
+		const { id: commandId } = await start({ detached: true });
+		const say = late(commandId);
+		const { setTimeout: set } = globalThis;
+		vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) =>
+			set(run, ms === RECONCILE_MS ? 10 : ms)) as typeof setTimeout);
+		const ending = end(first.tom, id);
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+		say(exits(1, "EOF"));
+		await new Promise((resolve) => set(resolve, 20));
+		expect(await state(commandId)).toBe("running");
+		answer();
+		await ending;
+		expect(await store.commands.get(commandId)).toMatchObject({ state: "killed", stderr: "" });
+	});
+
+	it("are killed by the sweep, where their delete couldn't write it", async () => {
+		const { store, first, other, stored, id, start, state, asked, answer } = await holding();
+		const { id: commandId } = await start({ detached: true });
+		const deleting = first.tom.deleteSandbox(id).catch((error: unknown) => error);
+		await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+		const { update } = store.commands;
+		store.commands.update = async () => {
+			throw new Error("the store went away");
+		};
+		answer();
+		expect(await deleting).toBeInstanceOf(Error);
+		store.commands.update = update;
+		expect(await state(commandId)).toBe("running");
+		expect(await stored(id)).toMatchObject({ state: "error", deleteOwed: { previousState: "running" } });
+		const swept = other.sweep();
+		await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+		answer();
+		await swept;
+		expect((await stored(id)).state).toBe("deleted");
+		expect(await state(commandId)).toBe("killed");
 	});
 
 	it("are killed when next read, where their stop couldn't write it", async () => {
