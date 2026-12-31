@@ -5,7 +5,7 @@ import type { Host, Pool } from "./compute-model.ts";
 import { createComputeFixtures, HOSTS } from "./fixtures.ts";
 import { parseLabels } from "./host-add.tsx";
 import { limitBytes, limitText } from "./host-dialogs.tsx";
-import { looksLikeOrigin } from "./host-join.tsx";
+import { joinedHost, looksLikeOrigin } from "./host-join.tsx";
 import { MoveHostDialog, oneAtATime, poolGroups, poolNameError, poolSummaryText } from "./host-pools.tsx";
 import { HostGraphs } from "./host-usage.tsx";
 
@@ -20,6 +20,28 @@ describe("the public URL field", () => {
 		expect(looksLikeOrigin("https://kantel.example.com?x=1")).toBe(false);
 		expect(looksLikeOrigin("kantel.example.com")).toBe(false);
 		expect(looksLikeOrigin("ftp://kantel.example.com")).toBe(false);
+	});
+});
+
+describe("the host a join command waits for", () => {
+	const [host] = HOSTS;
+	if (host === undefined) throw new Error("no host in the fixtures");
+	const joined = (id: string, joinTokenId?: string): Host => ({
+		...host,
+		id,
+		...(joinTokenId === undefined ? {} : { joinTokenId }),
+	});
+	const known = new Set(["host_before"]);
+
+	it("is the one that joined with any command made there, not one someone else's joined", () => {
+		const theirs = [joined("host_before", "hjt_first"), joined("host_theirs", "hjt_theirs")];
+		const tokens = new Set(["hjt_first", "hjt_second"]);
+		expect(joinedHost(theirs, known, tokens)).toBeUndefined();
+		expect(joinedHost([...theirs, joined("host_ours", "hjt_first")], known, tokens)?.id).toBe("host_ours");
+	});
+
+	it("is any new one from a control plane that doesn't say how it joined", () => {
+		expect(joinedHost([joined("host_before"), joined("host_new")], known, new Set(["hjt_first"]))?.id).toBe("host_new");
 	});
 });
 

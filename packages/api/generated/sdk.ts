@@ -1613,6 +1613,8 @@ export interface Host {
 	readonly accountId?: string;
 	/** The pool it is in (`Pool`): one of its account's pools, or of the deployment's for a shared host. Absent only from a host this control plane hasn't seen since pools came in. */
 	readonly poolId?: string;
+	/** The ID of the join token it joined with (`HostJoinToken`), so whoever made the token can tell the host is theirs. Absent from a host that joined before this was kept. */
+	readonly joinTokenId?: string;
 	/** Epoch milliseconds, UTC. */
 	readonly joinedAt: number;
 	/** Epoch milliseconds, UTC. */

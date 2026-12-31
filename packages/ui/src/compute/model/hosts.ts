@@ -38,6 +38,8 @@ export interface Host {
 	readonly labels: Readonly<Record<string, string>>;
 	readonly lastSeenAt: number;
 	readonly joinedAt: number;
+	/** The join token it joined with (`HostJoin.id`). Absent from one that joined before the control plane kept it. */
+	readonly joinTokenId?: string;
 	/** What takes the space on its disk, as it last measured it. Absent until it has. */
 	readonly disk?: HostDisk;
 	/** Its memory, as it last reported it. Absent from an older host agent, or one not connected. */
@@ -215,6 +217,8 @@ export interface HostDisk {
 
 /** A one-time join token, with the command that uses it. */
 export interface HostJoin {
+	/** The token's ID, which the host that joins with it has too (`Host.joinTokenId`). */
+	readonly id: string;
 	readonly token: string;
 	readonly expiresAt: number;
 	/** The one-line command to run on the new host. */

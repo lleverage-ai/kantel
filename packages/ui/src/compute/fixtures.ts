@@ -3790,6 +3790,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 							gate(() => {
 								const token = fakeSecret("kth_");
 								return {
+									id: nextId("hjt"),
 									token,
 									expiresAt: now() + HOUR,
 									command: `curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url ${publicUrl().publicUrl} --token ${token}`,

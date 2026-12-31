@@ -39,7 +39,7 @@ export interface HostJoinCommandProps {
 	readonly now?: number;
 	/** How long the wait is before it says what to run on the host, for a story. */
 	readonly slowMs?: number;
-	/** A host joined: one the hosts didn't have when the command was made. */
+	/** A host joined with one of the commands made here (`joinedHost`). */
 	readonly onJoined?: (host: Host) => void;
 	/** Stops reading the hosts, for a story whose fixtures never change. */
 	readonly poll?: boolean;
@@ -76,7 +76,9 @@ export function HostJoinCommand({
 	const inputKey = JSON.stringify(input ?? {});
 	const latestInput = useRef(input);
 	latestInput.current = input;
-	// The hosts there before any command is shown: a host that isn't among them joined with it.
+	// The tokens of every command made here: an earlier one may be the one that was run.
+	const tokens = useRef(new Set<string>());
+	// The hosts there before any command is shown.
 	const waiting = poll && onJoined !== undefined;
 	const baseline = useHostBaseline(source, waiting);
 
@@ -89,6 +91,7 @@ export function HostJoinCommand({
 		setMade({});
 		source.join(latestInput.current ?? {}).then(
 			(join) => {
+				tokens.current.add(join.id);
 				if (live) setMade({ join, at: Date.now() });
 			},
 			(caught: unknown) => {
@@ -108,7 +111,7 @@ export function HostJoinCommand({
 	const [shownUrl, setShownUrl] = useState<PublicUrl>();
 	const url = shownUrl ?? (publicUrl.state.status === "ready" ? publicUrl.state.value : undefined);
 
-	useJoinWait(source, waiting ? baseline.known : undefined, onJoined);
+	useJoinWait(source, waiting ? baseline.known : undefined, tokens.current, onJoined);
 
 	const shown = usePageShown();
 	const tick = useNow(1000, shown);
@@ -252,12 +255,20 @@ function useHostBaseline(
 }
 
 /**
- * Reads the hosts every few seconds once `known` (the hosts there before) is set, and calls `onJoined` with the first
- * host that isn't among them. A failed read is tried again at the next tick, against the same `known`.
+ * The host that joined with one of `tokens`: not one of `known` (the hosts there before), nor one that someone else's
+ * command joined meanwhile. One that doesn't say how it joined (an older control plane) is taken for it.
+ */
+export const joinedHost = (hosts: readonly Host[], known: ReadonlySet<string>, tokens: ReadonlySet<string>) =>
+	hosts.find((host) => !known.has(host.id) && (host.joinTokenId === undefined || tokens.has(host.joinTokenId)));
+
+/**
+ * Reads the hosts every few seconds once `known` (the hosts there before) is set, and calls `onJoined` with the one that
+ * joined with a command made here (`joinedHost`). A failed read is tried again at the next tick, against the same `known`.
  */
 function useJoinWait(
 	source: HostsSource,
 	known: ReadonlySet<string> | undefined,
+	tokens: ReadonlySet<string>,
 	onJoined: ((host: Host) => void) | undefined,
 ) {
 	const latest = useRef(onJoined);
@@ -270,7 +281,7 @@ function useJoinWait(
 			source.list().then(
 				(hosts) => {
 					if (!live) return;
-					const joined = hosts.find((host) => !known.has(host.id));
+					const joined = joinedHost(hosts, known, tokens);
 					if (joined !== undefined) {
 						latest.current?.(joined);
 						return;
@@ -287,7 +298,7 @@ function useJoinWait(
 			live = false;
 			clearTimeout(timer);
 		};
-	}, [source, known]);
+	}, [source, known, tokens]);
 }
 
 /** The command's address is the control plane's loopback: say so, and take the one hosts should use. */

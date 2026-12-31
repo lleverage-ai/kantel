@@ -53,6 +53,7 @@ function hostOf(host: Host): UiHost {
 		// A host not seen since it joined.
 		lastSeenAt: host.lastSeenAt ?? host.joinedAt,
 		joinedAt: host.joinedAt,
+		...(host.joinTokenId === undefined ? {} : { joinTokenId: host.joinTokenId }),
 		...(host.diskUsage === undefined
 			? {}
 			: {
@@ -181,7 +182,7 @@ export function hostsSource({ api }: Context): HostsSource {
 				...(input.labels === undefined ? {} : { labels: input.labels }),
 				...(input.pool === undefined ? {} : { pool: input.pool }),
 			});
-			return { token: made.token, expiresAt: made.expiresAt, command: made.command };
+			return { id: made.id, token: made.token, expiresAt: made.expiresAt, command: made.command };
 		},
 		drain: async (id) => hostOf(await api.updateHost(id, { draining: true })),
 		undrain: async (id) => hostOf(await api.updateHost(id, { draining: false })),
@@ -230,7 +231,7 @@ export function ownHostsSource({ api }: Context, accountId: string): HostsSource
 				...(input.labels === undefined ? {} : { labels: input.labels }),
 				...(input.pool === undefined ? {} : { pool: input.pool }),
 			});
-			return { token: made.token, expiresAt: made.expiresAt, command: made.command };
+			return { id: made.id, token: made.token, expiresAt: made.expiresAt, command: made.command };
 		},
 		drain: async (id) => hostOf(await api.updateAccountHost(id, { draining: true })),
 		undrain: async (id) => hostOf(await api.updateAccountHost(id, { draining: false })),

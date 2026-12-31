@@ -350,7 +350,7 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		const { root } = setup(store, backend);
 		const ci = await root.createPool({ name: "ci" });
 		expect((await failure(root.createHostJoinToken({ pool: "nowhere" }))).code).toBe("not_found");
-		await root.createHostJoinToken({ name: "builder", pool: "ci" });
+		const { id } = await root.createHostJoinToken({ name: "builder", pool: "ci" });
 		const [token] = await store.joinTokens.list({ name: "builder" });
 		expect(token?.poolId).toBe(ci.id);
 		const hash = token?.tokenHash ?? "";
@@ -361,6 +361,7 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		joined = await hostLike("host_new");
 		const listed = (await root.listHosts()).items.find((host) => host.id === "host_new");
 		expect(listed?.poolId).toBe(ci.id);
+		expect(listed?.joinTokenId).toBe(id);
 		expect((await root.listPools()).items.find((pool) => pool.id === ci.id)?.hosts).toBe(1);
 	});
 
