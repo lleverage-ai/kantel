@@ -176,8 +176,9 @@ export interface Placing {
 			readonly attempt?: number;
 			/** Of its source as it runs: refused (`conflict`) once that has stopped. */
 			readonly live?: boolean;
+			/** Its own; absent, its source's, unless `revision` says it has none. */
 			readonly egress?: HostEgress;
-			/** Orders it as its egress's revision does, and the egress its host gives it of its source's where it names none. */
+			/** Orders it as its egress's revision does; with one, no `egress` is the host's default, as for a boot. */
 			readonly revision?: number;
 			readonly gitSigning?: HostGitSigning;
 			readonly clearGitSigning?: boolean;
