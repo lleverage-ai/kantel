@@ -14,6 +14,9 @@
 import type { CallContext, SessionId, SystemContext, Timestamp, WorkspaceId } from "./common.ts";
 import type { WorkspaceVersion } from "./workspace.ts";
 
+/** How long an automatic snapshot, one in a sandbox's own history, is kept: 7 days. */
+export const AUTOMATIC_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 export type SandboxTier = "isolate" | "container";
 
 export interface SandboxPolicy {

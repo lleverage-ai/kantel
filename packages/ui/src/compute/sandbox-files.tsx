@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { agoText } from "../primitives/format.ts";
 import type { Sandbox, SandboxesSource, SnapshotsSource } from "./compute-model.ts";
-import type { SandboxNotice } from "./sandbox-actions.tsx";
+import type { ForkCalls } from "./sandbox-fork.ts";
 import { SandboxHistory } from "./sandbox-history.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
 
@@ -12,12 +12,12 @@ export function SnapshotsTab({
 	source,
 	sandbox,
 	now,
-	onNotice,
+	fork,
 }: {
 	source: SnapshotsSource;
 	sandbox: Sandbox;
 	now: number;
-	onNotice: (notice: SandboxNotice | undefined) => void;
+	fork: ForkCalls;
 }) {
 	const [browsing, setBrowsing] = useState<{ snapshotId: string; at: FilesAt }>();
 	if (browsing !== undefined) {
@@ -44,7 +44,7 @@ export function SnapshotsTab({
 				sandbox={sandbox}
 				now={now}
 				onBrowse={(snap) => setBrowsing({ snapshotId: snap.id, at: {} })}
-				say={(text) => onNotice({ level: "info", text })}
+				fork={fork}
 			/>
 		</div>
 	);

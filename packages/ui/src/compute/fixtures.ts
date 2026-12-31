@@ -5,6 +5,7 @@
 // `createComputeFixtures` serves it all from memory as a `ComputeSource`, so stories and the console's sample data can
 // create, stop, resume, fork and delete. Nothing leaves the page.
 
+import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import { DAY, HOUR, MINUTE } from "../primitives/format.ts";
 import type {
 	ApiKey,
@@ -394,7 +395,7 @@ export const DEV_STACK = sandbox({
 	size: "xlarge",
 	state: "running",
 	createdAt: FIXTURE_NOW - 2 * DAY,
-	snapshot: { id: "snp_dev_0959", takenAt: FIXTURE_NOW - MINUTE },
+	snapshot: { id: "snp_dev_2", takenAt: FIXTURE_NOW - 14 * HOUR },
 	costCents: 1094,
 	usage: usageSeries(9, 0.6),
 	hostId: "hst_hetzner_1",
@@ -441,7 +442,6 @@ export const ALPINE_WORKER = sandbox({
 	state: "running",
 	createdAt: FIXTURE_NOW - 40 * MINUTE,
 	stopsAt: FIXTURE_NOW + 20 * MINUTE,
-	snapshot: { id: "snp_alpine_1", takenAt: FIXTURE_NOW - 3 * MINUTE },
 	costCents: 1,
 	usage: usageSeries(3, 0.3),
 	hostId: "hst_hetzner_1",
@@ -466,7 +466,6 @@ export const DEBIAN_CI = sandbox({
 	// Stops sooner if nobody uses it: its idle stop.
 	idleStopMinutes: 30,
 	idleStopsAt: FIXTURE_NOW + 24 * MINUTE,
-	snapshot: { id: "snp_ci_1", takenAt: FIXTURE_NOW - 5 * MINUTE },
 	costCents: 8,
 	usage: usageSeries(6, 0.5),
 	hostId: "hst_hetzner_2",
@@ -579,7 +578,6 @@ export const PERSONAL_BOX = sandbox({
 	state: "running",
 	createdAt: FIXTURE_NOW - 25 * MINUTE,
 	stopsAt: FIXTURE_NOW + 35 * MINUTE,
-	snapshot: { id: "snp_play_1", takenAt: FIXTURE_NOW - MINUTE },
 	costCents: 2,
 	usage: usageSeries(1, 0.4),
 	hostId: "hst_home",
@@ -784,23 +782,42 @@ const lostEvent = (box: Sandbox, now: number): SandboxEvent => ({
 	reason: "its host stayed disconnected past the deadline, and was counted as lost",
 });
 
-/** Each sandbox's history: one snapshot a minute while it runs would be a lot, so the fixtures keep a handful. */
+/** A sandbox's snapshot as the API takes one: on a stop or a pause, or when asked. */
+const snapshotOf = (box: Sandbox, id: string, takenAt: number, reason: "stop" | "manual"): SandboxSnapshot => ({
+	id,
+	sandboxId: box.id,
+	takenAt,
+	reason,
+	sizeBytes: Math.round((sampleSpec(box).diskGb * 1024 ** 3 * 0.09) / 1024) * 1024,
+	expiresAt: takenAt + AUTOMATIC_SNAPSHOT_TTL_MS,
+});
+
+/** What some sandboxes had taken before their newest, by how long before it. */
+const EARLIER: Readonly<Record<string, readonly (readonly ["stop" | "manual", number])[]>> = {
+	[API_SERVER.id]: [
+		["stop", HOUR],
+		["manual", 2 * HOUR],
+		["stop", 3 * HOUR],
+	],
+	[DEV_STACK.id]: [["stop", 24 * HOUR]],
+	[RENDER.id]: [
+		["stop", 22 * HOUR],
+		["stop", 49 * HOUR],
+	],
+	[BROWSER_AGENT.id]: [["stop", 5 * HOUR]],
+};
+
+/** Each sandbox's history, newest first: none for one that never stopped. api-server's newest was asked for. */
 function historyFor(box: Sandbox): readonly SandboxSnapshot[] {
-	if (box.snapshot === undefined) return [];
-	const out: SandboxSnapshot[] = [];
-	const count = box.state === "running" ? 6 : 3;
-	for (let at = 0; at < count; at += 1) {
-		const takenAt = (box.snapshot.takenAt ?? box.createdAt) - at * (box.state === "running" ? 10 * MINUTE : 7 * HOUR);
-		out.push({
-			id: at === 0 ? box.snapshot.id : `${box.snapshot.id}_${at}`,
-			sandboxId: box.id,
-			takenAt,
-			reason: at === 0 && box.state !== "running" ? "stop" : at === count - 1 && box.forkedFrom ? "fork" : "periodic",
-			sizeBytes: Math.round((sampleSpec(box).diskGb * 1024 ** 3 * (0.08 + at * 0.004)) / 1024) * 1024,
-			expiresAt: takenAt + 14 * DAY,
-		});
-	}
-	return out;
+	const { snapshot } = box;
+	if (snapshot === undefined) return [];
+	const newest = snapshot.takenAt ?? box.createdAt;
+	return [
+		snapshotOf(box, snapshot.id, newest, box.id === API_SERVER.id ? "manual" : "stop"),
+		...(EARLIER[box.id] ?? []).map(([reason, before], at) =>
+			snapshotOf(box, `${snapshot.id}_${at + 1}`, newest - before, reason),
+		),
+	];
 }
 
 /** The same small tree in every snapshot: a home folder with an app, its logs and some config. */
@@ -2619,17 +2636,11 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 			if (box !== undefined) put(to(box));
 		}, settleMs);
 	};
-	const snapshotNow = (box: Sandbox, reason: SandboxSnapshot["reason"]): SandboxSnapshot => {
-		const snap: SandboxSnapshot = {
-			id: nextId("snp"),
-			sandboxId: box.id,
-			takenAt: now(),
-			reason,
-			sizeBytes: Math.round(sampleSpec(box).diskGb * 1024 ** 3 * 0.09),
-			expiresAt: now() + 14 * DAY,
-		};
+	/** Its state now, as a stop or a pause takes it, first in its history and its newest. */
+	const snapshotNow = (box: Sandbox): Pick<Sandbox, "snapshot"> => {
+		const snap = snapshotOf(box, nextId("snp"), now(), "stop");
 		history.set(box.id, [snap, ...(history.get(box.id) ?? [])]);
-		return snap;
+		return { snapshot: { id: snap.id, takenAt: snap.takenAt } };
 	};
 	const slugOf = (accountId: string) => accounts.find((account) => account.id === accountId)?.slug ?? "you";
 	/** How many of the account's sandboxes mount what `uses` picks: what Kantel counts as `mountedBy`. */
@@ -2905,16 +2916,18 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				answer(`stop ${id}`, () => {
 					const box = put({ ...find(sandboxes, id, "sandbox"), state: "stopping" });
 					settle(id, (current) => {
-						const snap = snapshotNow(current, "stop");
 						const { stopsAt: _, ...rest } = current;
-						return { ...rest, state: "stopped", snapshot: { id: snap.id, takenAt: snap.takenAt }, usage: flat() };
+						return { ...rest, state: "stopped", ...snapshotNow(current), usage: flat() };
 					});
 					return box;
 				}),
 			pause: (id) =>
 				answer(`pause ${id}`, () => {
 					const box = put({ ...find(sandboxes, id, "sandbox"), state: "stopping" });
-					settle(id, ({ stopsAt: _, ...rest }) => ({ ...rest, state: "paused", usage: flat() }));
+					settle(id, (current) => {
+						const { stopsAt: _, ...rest } = current;
+						return { ...rest, state: "paused", ...snapshotNow(current), usage: flat() };
+					});
 					return box;
 				}),
 			resume: (id) =>
@@ -2930,7 +2943,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				}),
 			fork: (id) =>
 				answer(`fork ${id}`, () => {
-					const from = find(sandboxes, id, "sandbox");
+					const { snapshot: _, ...from } = find(sandboxes, id, "sandbox");
 					const forkId = nextId("sbx");
 					const name = `${from.name}-fork`;
 					const box: Sandbox = {

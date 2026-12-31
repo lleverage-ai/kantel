@@ -1,4 +1,4 @@
-import { KantelError } from "@kantel/contracts";
+import { AUTOMATIC_SNAPSHOT_TTL_MS, KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Principal } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
@@ -12,7 +12,7 @@ import { movingConflict } from "./moves.ts";
 import { pooled } from "./pools.ts";
 import { pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { AUTOMATIC_SNAPSHOT_TTL_MS, madeOnOf, type Snapshots } from "./snapshots.ts";
+import { madeOnOf, type Snapshots } from "./snapshots.ts";
 import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
 import { randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";

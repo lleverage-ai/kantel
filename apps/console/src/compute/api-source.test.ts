@@ -479,6 +479,47 @@ describe("sandboxes", () => {
 		expect(items.map(({ type }) => type)).toEqual(["sandbox.paused", "sandbox.running", "sandbox.created"]);
 	});
 
+	it("forks a sandbox in each state its menu offers Fork in, and from a snapshot in its history", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const { id: accountId } = await source.accounts.createOrganisation({ name: "Lab", slug: "lab" });
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		/** What a fork of it holds once it runs, or why there's none. */
+		const forked = async (id: string, snapshotId?: string) => {
+			expect(sandboxActions((await source.sandboxes.get(id)).state).fork).toBe(true);
+			try {
+				const fork = await source.sandboxes.fork(id, snapshotId);
+				await api.service.idle();
+				return (await sdk.readFile(fork.id, { path: "at.txt" })).content;
+			} catch (error) {
+				return error instanceof Error ? error.message : error;
+			}
+		};
+		for (const kind of ["isolate", "microvm"] as const) {
+			const { id } = await source.sandboxes.create({ accountId, kind });
+			await api.service.idle();
+			const at = (content: string) => sdk.writeFile(id, { path: "at.txt", content });
+			// Running, it is copied as it is now, with no snapshot of it or a newer one.
+			await at("made");
+			expect((await source.sandboxes.get(id)).snapshot).toBeUndefined();
+			expect(await forked(id)).toBe("made");
+			const { id: early } = await sdk.takeSnapshot(id, {});
+			await at("later");
+			expect(await forked(id)).toBe("later");
+			expect(await forked(id, early)).toBe("made");
+			// Stopped, paused or failed, from its newest snapshot, or the one asked for.
+			await (kind === "microvm" ? source.sandboxes.pause(id) : source.sandboxes.stop(id));
+			await api.service.idle();
+			for (const state of [kind === "microvm" ? "paused" : "stopped", "stopped", "error"] as const) {
+				await api.store.sandboxes.update(id, (box) => ({ ...box, state }));
+				expect(await forked(id)).toBe("later");
+				expect(await forked(id, early)).toBe("made");
+			}
+			await api.store.sandboxes.update(id, (box) => ({ ...box, latestSnapshotId: undefined }));
+			expect(await forked(id)).toBe("The sandbox has no snapshot to fork from");
+		}
+	});
+
 	it("opens only the screen asked for, and says why not where the gateway refuses it", async () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
@@ -976,6 +1017,23 @@ describe("snapshots", () => {
 
 		await source.snapshots.removeSaved(saved.id);
 		expect(await source.snapshots.saved(accountId)).toEqual([]);
+	});
+
+	it("tells a snapshot someone asked for from a stop's, and still reads one taken while it ran", async () => {
+		const { api, fetchApi } = setup();
+		const source = await open(fetchApi);
+		const accountId = await personalAccount(source);
+		const sandbox = await source.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		const asked = await sdk.takeSnapshot(sandbox.id, {});
+		await source.sandboxes.stop(sandbox.id);
+		await api.service.idle();
+		const reasons = async () =>
+			(await source.snapshots.history(sandbox.id, accountId)).items.map(({ reason }) => reason).sort();
+		expect(await reasons()).toEqual(["manual", "stop"]);
+		await api.store.snapshots.update(asked.id, (kept) => ({ ...kept, trigger: "periodic" }));
+		expect(await reasons()).toEqual(["periodic", "stop"]);
 	});
 
 	it("finds the newest snapshot saved from a lost sandbox that another host holds", async () => {

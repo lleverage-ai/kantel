@@ -1,12 +1,19 @@
 // Snapshots, and the files in one.
 
+import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
 import type { SandboxBase } from "./images.ts";
 import type { Sandbox, SandboxKind } from "./sandbox.ts";
 import type { HistoryPage, SandboxFolder } from "./sandboxes.ts";
 
-/** Why a snapshot was taken: on a stop, on the regular save while running, or before a fork. */
-export type SnapshotReason = "stop" | "periodic" | "fork";
+/**
+ * Why a snapshot was taken: on a stop or pause, or asked for (`manual`). `periodic`, while it ran, is one the API may
+ * name and doesn't take.
+ */
+export type SnapshotReason = "stop" | "manual" | "periodic";
+
+/** When a sandbox's own snapshots are taken, and how long each is kept. */
+export const HISTORY_TAKEN = `Taken when it stops, kept for ${AUTOMATIC_SNAPSHOT_TTL_MS / DAY} days`;
 
 /** A snapshot in a sandbox's own history, kept for a while then dropped. */
 export interface SandboxSnapshot {
@@ -15,8 +22,8 @@ export interface SandboxSnapshot {
 	readonly takenAt: number;
 	readonly reason: SnapshotReason;
 	readonly sizeBytes: number;
-	/** When it is dropped. */
-	readonly expiresAt: number;
+	/** When it may be dropped: a sandbox's newest is kept past it. */
+	readonly expiresAt?: number;
 }
 
 /** A snapshot saved under a name: kept until deleted, and new sandboxes start from it. */
@@ -153,6 +160,18 @@ export const heldElsewhere = (hosts: readonly SnapshotHost[], lost: string | und
 	const held = hosts.filter(({ state }) => state === "held");
 	return held.length > 1 || held.some(({ hostId }) => hostId !== undefined && lost !== undefined && hostId !== lost);
 };
+
+/**
+ * "in 3 days", under Expires, or nothing for one that isn't about to go: a sandbox's newest (`newest`, by ID) is kept for as
+ * long as it is that, and one past its time is there because Kantel keeps it.
+ */
+export function snapshotLeftText(
+	{ id, expiresAt }: Pick<SandboxSnapshot, "id" | "expiresAt">,
+	newest: string | undefined,
+	now: number,
+): string | undefined {
+	return id === newest || expiresAt === undefined ? undefined : untilText(expiresAt, now);
+}
 
 /** "Expires in 3 days", "Expires in 5h", "Expired". */
 export function expiresText(expiresAt: number, now: number): string {
