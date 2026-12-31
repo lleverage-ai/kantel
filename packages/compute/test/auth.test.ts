@@ -148,6 +148,38 @@ describe("what signing in with a key read", () => {
 	});
 });
 
+describe("a key's role as it is loaded", () => {
+	it("is what a fresh check says, whatever its account and membership", async () => {
+		const { store } = await withKey();
+		const roles = async () => {
+			const live = await liveKeyPrincipal(store, "key_1", T);
+			const signedIn = await authenticate(call(), { store, now: T }).catch(() => undefined);
+			return [
+				(await liveKeyIn(store, "key_1", "acc_1", T))?.role,
+				signedIn && (await roleIn(store, signedIn, "acc_1")),
+				live && (await roleIn(store, live, "acc_1")),
+			];
+		};
+		const all = (role: string | undefined) => [role, role, role];
+		const member = { id: "acc_1:usr_1", accountId: "acc_1", userId: "usr_1", joinedAt: T - 20 * MINUTE };
+		// A personal account with no membership stored, then with its person's.
+		expect(await roles()).toEqual(all("member"));
+		await store.members.put({ ...member, role: "owner" });
+		expect(await roles()).toEqual(all("owner"));
+		// An organisation's: a member's, one who left and came back (the key was made before), and one who left.
+		await store.accounts.update("acc_1", (account) => ({ ...account, kind: "organisation" }));
+		expect(await roles()).toEqual(all("owner"));
+		await store.members.put({ ...member, role: "admin", joinedAt: T });
+		expect(await roles()).toEqual(all(undefined));
+		await store.members.delete(member.id);
+		expect(await roles()).toEqual(all(undefined));
+		// Revoked, whoever is still there.
+		await store.members.put({ ...member, role: "admin" });
+		await store.apiKeys.update("key_1", (key) => ({ ...key, revokedAt: T }));
+		expect(await roles()).toEqual(all(undefined));
+	});
+});
+
 describe("a person's record", () => {
 	it("takes their email when a later sign-in carries one, and keeps it when one doesn't", async () => {
 		// Gateways passed no email before the fix for #657, so people first seen before then have none stored.
