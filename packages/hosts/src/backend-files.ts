@@ -365,10 +365,8 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			const reader = body.getReader();
 			const dispatch = async () => {
 				// Wait for a free slot before encoding or reading further so host backpressure bounds gateway memory.
-				while (inFlight.size >= FILE_PART_IN_FLIGHT) {
-					await Promise.race(inFlight);
-					if (failed) throw firstError;
-				}
+				while (inFlight.size >= FILE_PART_IN_FLIGHT) await Promise.race(inFlight);
+				if (failed) throw firstError;
 				const size = filled;
 				const at = offset + sent;
 				sent += size;
@@ -426,7 +424,6 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 						if (filled === buffer.byteLength) await dispatch();
 					}
 				}
-				if (failed) throw firstError;
 				// An empty part still makes the upload (an empty file).
 				if (filled > 0 || sent === 0) await dispatch();
 				await Promise.all(inFlight);
