@@ -377,10 +377,13 @@ function useAttempt(onDone: () => void) {
 /** Delete permanently, for one sandbox from its menu or several ticked in the list. */
 export function DeleteDialog({
 	sandboxes,
+	progress,
 	onClose,
 	onDelete,
 }: {
 	sandboxes: readonly Sandbox[] | undefined;
+	/** How far a delete of several is: the button says so while it runs. */
+	progress?: string;
 	onClose: () => void;
 	onDelete: (boxes: readonly Sandbox[]) => Promise<void>;
 }) {
@@ -423,7 +426,7 @@ export function DeleteDialog({
 							);
 						}}
 					>
-						Delete
+						{progress ?? "Delete"}
 					</Button>
 				</>
 			}

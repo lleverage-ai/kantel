@@ -195,6 +195,9 @@ HostUnreachableMobile.meta = { width: 390 };
 /** One lost with its host: what happened, what Kantel kept of it, and only New like this and Delete. */
 export const Lost: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} />;
 
+/** Its Logs: what Kantel recorded of its commands, and what became of it. */
+export const LostLogs: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} view="logs" />;
+
 /** The same on a phone. */
 export const LostMobile: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} narrow />;
 LostMobile.meta = { width: 390 };

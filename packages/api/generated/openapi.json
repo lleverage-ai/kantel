@@ -3511,7 +3511,7 @@
 			"get": {
 				"operationId": "listCommands",
 				"summary": "List a sandbox's commands",
-				"description": "Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`.",
+				"description": "Its commands, newest first, also while it is stopped or `lost`, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`.",
 				"tags": ["commands"],
 				"parameters": [
 					{
@@ -3790,7 +3790,7 @@
 			"get": {
 				"operationId": "readCommandOutput",
 				"summary": "Read a command's output",
-				"description": "Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a `SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8). Elsewhere it reads what the command holds: its first 1 MiB. A key needs `exec`.",
+				"description": "Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a `SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8). Elsewhere, and once it is `lost`, it reads what the command holds: its first 1 MiB. A key needs `exec`.",
 				"tags": ["commands"],
 				"parameters": [
 					{

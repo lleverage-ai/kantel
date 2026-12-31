@@ -158,7 +158,7 @@ A microVM whose host ends it without being asked goes from `running` to `error`,
 
 While a sandbox's host is disconnected, the sandbox keeps its last state, with `hostReachable: false`. If the host connects again within 5 minutes, nothing changes. If it stays away longer, the host counts as lost: each sandbox on it moves to `lost`, with a `sandbox.lost` event (`data.previousState` says what it was), and its running commands are ended. A self-hosted install sets the deadline with `KANTEL_HOST_LOST_AFTER_MINUTES` ([Install](/self-hosting/install/)). The time counts from when the host was last seen, and never from before the control plane started, so restarting the control plane doesn't lose anything.
 
-A lost sandbox can only be deleted. Any other call answers `409` `conflict`, with `details.code` `sandbox_lost`. If the lost host connects again, it deletes those sandboxes before Kantel uses it for anything else, so none of them comes back running.
+A lost sandbox can only be deleted, though what Kantel recorded of it, its commands and their output among it, can still be read. Any other call answers `409` `conflict`, with `details.code` `sandbox_lost`. If the lost host connects again, it deletes those sandboxes before Kantel uses it for anything else, so none of them comes back running.
 
 #### Make it again on another host
 

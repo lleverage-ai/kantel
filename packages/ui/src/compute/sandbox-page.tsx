@@ -19,6 +19,7 @@ import {
 	DesktopIcon,
 	EllipsisIcon,
 	EnvironmentIcon,
+	PauseIcon,
 	PlayIcon,
 	ReconnectIcon,
 	TemplateIcon,
@@ -27,6 +28,7 @@ import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { PageTabs } from "../primitives/page-tabs.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
+import { Tooltip } from "../primitives/tooltip.tsx";
 import { ActionNotice } from "./action-notice.tsx";
 import { BaseOutdatedBadge, behindText } from "./base-outdated.tsx";
 import {
@@ -63,7 +65,15 @@ import { EgressPage } from "./egress-page.tsx";
 import { forgetSandbox, useFollowSandboxes } from "./live-sandboxes.ts";
 import { gbBytes, gbText, lineOf, seriesOf, USAGE_KEEP_MS, useLiveUsage } from "./live-usage.ts";
 import { type OpenAccount, OtherAccount } from "./other-account.tsx";
-import { ACTING_STATES, computePage, messageOf, SandboxStateLabel, SectionHeading, UsageGraph } from "./parts.tsx";
+import {
+	ACTING_STATES,
+	computePage,
+	messageOf,
+	SandboxStateLabel,
+	SectionHeading,
+	STOP_ENDS,
+	UsageGraph,
+} from "./parts.tsx";
 import { type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
 import { SandboxEnvironments } from "./sandbox-environments.tsx";
 import { SandboxLogs } from "./sandbox-logs.tsx";
@@ -249,11 +259,11 @@ export function SandboxPage({
 	// be refused.
 	const windows = running && !away && sandbox?.unresponsive === undefined && sandbox?.kind === "microvm";
 
-	// A lost one's commands and files went with its host; what Kantel kept of it, its egress and snapshots, is still here.
+	// A lost one's files went with its host; what Kantel kept of it, its commands, egress and snapshots, is still here.
 	const lost = sandbox?.state === "lost";
 	const tabsShown: readonly SandboxTab[] = [
 		"overview",
-		...(lost ? [] : ["logs" as const]),
+		"logs",
 		...(egress === undefined ? [] : ["egress" as const]),
 		"snapshots",
 		...(lost ? [] : ["files" as const]),
@@ -386,7 +396,7 @@ export function SandboxPage({
 
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
 	const stop = () => act("stop", () => source.stop(sandbox.id));
-	const entries: readonly MenuEntry[] = [
+	const halts: readonly MenuEntry[] = [
 		...(narrow && can.stop
 			? [
 					{
@@ -397,9 +407,24 @@ export function SandboxPage({
 						disabled: acting !== undefined,
 						onSelect: stop,
 					},
-					{ kind: "separator" as const, id: "sep-stop" },
 				]
 			: []),
+		...(sandbox.pausable === true
+			? [
+					{
+						kind: "item" as const,
+						id: "pause",
+						label: "Pause",
+						icon: <PauseIcon size="sm" />,
+						disabled: !can.pause || acting !== undefined,
+						onSelect: () => act("pause", () => source.pause(sandbox.id)),
+					},
+				]
+			: []),
+	];
+	const entries: readonly MenuEntry[] = [
+		...halts,
+		...(halts.length === 0 ? [] : [{ kind: "separator" as const, id: "sep-stop" }]),
 		...(newLikeHref === undefined || navigate === undefined
 			? []
 			: [
@@ -458,9 +483,17 @@ export function SandboxPage({
 				</Button>
 			) : null}
 			{can.stop && !narrow ? (
-				<Button size="sm" icon={<StopIcon size="sm" />} busy={acting === "stop"} onClick={stop}>
-					Stop
-				</Button>
+				<Tooltip content={STOP_ENDS}>
+					<Button
+						size="sm"
+						icon={<StopIcon size="sm" />}
+						busy={acting === "stop"}
+						disabled={acting === "pause"}
+						onClick={stop}
+					>
+						Stop
+					</Button>
+				</Tooltip>
 			) : null}
 			<Menu
 				label={`Actions for ${sandbox.name}`}
@@ -491,7 +524,7 @@ export function SandboxPage({
 				<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-3">
 					<h1 className="m-0 min-w-0 wrap-anywhere text-heading font-strong leading-tight text-fg">{sandbox.name}</h1>
 					<SandboxStateLabel sandbox={acting === undefined ? sandbox : { state: ACTING_STATES[acting] }} />
-					<div className={`flex items-center gap-2 ${narrow ? "w-full justify-end" : "ml-auto"}`}>{actions}</div>
+					<div className="ml-auto flex items-center gap-2">{actions}</div>
 				</div>
 				<div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1 text-sm text-muted">
 					{sandbox.hostname === "" ? null : (
@@ -580,7 +613,7 @@ export function SandboxPage({
 								),
 							})}
 				>
-					{sandbox.error ?? "Its host was lost, and it went with it."} It can only be deleted.
+					{sandbox.error ?? "Its host was lost, and it went with it."}
 				</Notice>
 			) : null}
 			{sandbox.hostUnreachable === true ? (

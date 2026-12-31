@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ChangeCounter, keepShown, retryTargets, stillToDo } from "./sandbox-selection.ts";
+import {
+	ChangeCounter,
+	failuresText,
+	keepShown,
+	retryTargets,
+	settledInTurns,
+	stillToDo,
+} from "./sandbox-selection.ts";
 
 describe("a slow bulk-stop answer", () => {
 	it("applies when nothing changed the sandbox after it was asked", () => {
@@ -76,5 +83,41 @@ describe("a bulk delete that partly failed", () => {
 		// The same names in a new confirmation are still a new confirmation.
 		const again = ["a", "b"];
 		expect(retryTargets(again, ["a", "b"], partly)).toBe(again);
+	});
+});
+
+describe("a bulk action", () => {
+	const boxes = Array.from({ length: 20 }, (_, at) => ({ name: `box-${at}` }));
+
+	it("sends a few calls at a time, says how many have ended, and answers each in its place", async () => {
+		let under = 0;
+		let most = 0;
+		const ended: number[] = [];
+		const results = await settledInTurns(
+			boxes,
+			async ({ name }) => {
+				most = Math.max(most, ++under);
+				await new Promise((resolve) => setTimeout(resolve, 1));
+				under -= 1;
+				if (name === "box-3") throw new Error("Its host is away");
+			},
+			(count) => ended.push(count),
+		);
+		expect(most).toBe(4);
+		expect(ended).toEqual(boxes.map((_, at) => at + 1));
+		expect(stillToDo(boxes, results)).toEqual([{ name: "box-3" }]);
+	});
+
+	it("names what failed, each reason once, and counts the names past five", () => {
+		const no = (why: string) => ({ status: "rejected", reason: new Error(why) }) as const;
+		const done = { status: "fulfilled", value: undefined } as const;
+		const failed = (...results: PromiseSettledResult<unknown>[]) => failuresText("stop", boxes, results);
+		expect(failed(done, no("Its host is away"))).toBe("Kantel couldn't stop box-1: Its host is away.");
+		expect(failed(no("Away."), no("Moving."), no("Away."))).toBe(
+			"Kantel couldn't stop box-0 and box-2: Away. Kantel couldn't stop box-1: Moving.",
+		);
+		expect(failed(...boxes.map(() => no("Away.")))).toBe(
+			"Kantel couldn't stop box-0, box-1, box-2, box-3, box-4 and 15 more: Away.",
+		);
 	});
 });

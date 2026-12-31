@@ -130,6 +130,55 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "stopping several names the one refused, and leaves only it ticked",
+		story: "compute--sandboxes-page--some-refused",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Stop", exact: true }).click();
+			await page.getByRole("button", { name: /^Stopping, \d of 3$/ }).waitFor();
+			await page.getByRole("alert").getByText("Kantel couldn't stop api-server: Its host is busy.").waitFor();
+			await page.getByText("1 selected").first().waitFor({ state: "attached" });
+			is("api-server is ticked", await page.getByLabel("Select api-server").isChecked(), true);
+			is("focus is kept", (await focused(page)).startsWith("body"), false);
+			await page.getByLabel("Select all sandboxes").check();
+			await page.getByRole("button", { name: "Delete", exact: true }).click();
+			const dialog = page.getByRole("dialog", { name: "Delete permanently?" });
+			await dialog.getByRole("button", { name: "Delete" }).click();
+			await dialog.getByRole("button", { name: /^Deleting, \d of \d/ }).waitFor();
+			await dialog.getByText("Kantel couldn't delete api-server: Its host is busy.").waitFor();
+			is("what is left", await page.locator("[data-sandbox]").count(), 1);
+		},
+	},
+	{
+		name: "a rename that is refused keeps the field, what was typed and focus",
+		story: "compute--sandboxes-page--some-refused",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Actions for api-server" }).press("Enter");
+			await page.getByRole("menuitem", { name: "Rename" }).press("Enter");
+			const field = page.getByLabel("New name for api-server");
+			await field.fill("api");
+			await field.press("Enter");
+			await page.getByRole("alert").getByText("Its host is busy.").waitFor();
+			is("focus", await focused(page), "input New name for api-server");
+			is("what was typed", await field.inputValue(), "api");
+		},
+	},
+	{
+		name: "Pause keeps a sandbox's memory, from its row's menu and its page's",
+		story: "compute--console--sandboxes",
+		run: async (page) => {
+			const menu = page.getByRole("button", { name: "Actions for api-server" });
+			await menu.press("Enter");
+			await page.getByRole("menuitem", { name: "Pause" }).press("Enter");
+			await page.locator("tr[data-sandbox]", { hasText: "api-server" }).getByText("Paused").waitFor();
+			await page.getByRole("link", { name: "api-server", exact: true }).click();
+			await page.getByRole("button", { name: "Resume", exact: true }).click();
+			await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+			await menu.press("Enter");
+			await page.getByRole("menuitem", { name: "Pause" }).press("Enter");
+			await page.getByText("Paused").first().waitFor();
+		},
+	},
+	{
 		name: "Auto-stop is set from the keyboard, and gives focus back",
 		story: "compute--sandbox-page--overview",
 		run: async (page) => {
@@ -298,9 +347,9 @@ const FLOWS: readonly Flow[] = [
 			await page.getByRole("radio", { name: "Events" }).click();
 			is("events", await shown(), 3);
 			await more.click();
-			// All six, and its making.
+			// All six, a memory kill, and its making.
 			await page.getByText("Created").waitFor();
-			is("events, all read", await shown(), 7);
+			is("events, all read", await shown(), 8);
 		},
 	},
 	{

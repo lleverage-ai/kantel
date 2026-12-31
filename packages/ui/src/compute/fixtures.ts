@@ -55,6 +55,7 @@ import type {
 	SandboxCreator,
 	SandboxEgress,
 	SandboxEnvironment,
+	SandboxEvent,
 	SandboxImage,
 	SandboxKind,
 	SandboxPort,
@@ -335,6 +336,7 @@ export const DEBIAN_DOCKER_IMAGE: SandboxImage = {
 export const API_SERVER = sandbox({
 	id: "sbx_7f3k2m9qa1",
 	name: "api-server",
+	pausable: true,
 	labels: { team: "platform" },
 	slug: "lleverage",
 	accountId: LLEVERAGE.id,
@@ -758,6 +760,25 @@ export const BUCKET_SOURCES: readonly BucketSource[] = [
 		createdAt: FIXTURE_NOW - 6 * DAY,
 	},
 ];
+
+/** What happened to a sandbox, newest first. */
+const EVENTS: readonly SandboxEvent[] = [
+	{
+		id: "evt_2",
+		at: FIXTURE_NOW - 26 * MINUTE,
+		type: "sandbox.oom_kill",
+		reason: "It ran out of memory (4 GB), and its kernel killed a process. Give it more memory, or run less at once.",
+	},
+	{ id: "evt_1", at: FIXTURE_NOW - 3 * HOUR, type: "sandbox.running" },
+];
+
+/** What a sandbox lost with its host has on top. */
+const lostEvent = (box: Sandbox, now: number): SandboxEvent => ({
+	id: `evt_lost_${box.id}`,
+	at: now - MINUTE,
+	type: "sandbox.lost",
+	reason: "its host stayed disconnected past the deadline, and was counted as lost",
+});
 
 /** Each sandbox's history: one snapshot a minute while it runs would be a lot, so the fixtures keep a handful. */
 function historyFor(box: Sandbox): readonly SandboxSnapshot[] {
@@ -2886,6 +2907,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					});
 					return box;
 				}),
+			pause: (id) =>
+				answer(`pause ${id}`, () => {
+					const box = put({ ...find(sandboxes, id, "sandbox"), state: "stopping" });
+					settle(id, ({ stopsAt: _, ...rest }) => ({ ...rest, state: "paused", usage: flat() }));
+					return box;
+				}),
 			resume: (id) =>
 				answer(`resume ${id}`, () => {
 					const { error: _, ...current } = find(sandboxes, id, "sandbox");
@@ -3019,6 +3046,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						keyFile,
 						...shown,
 					};
+				}),
+			events: (id) =>
+				gate(() => {
+					const box = find(sandboxes, id, "sandbox");
+					const items = box.id === API_SERVER.id ? EVENTS.map((event) => moved(event, ["at"])) : [];
+					return { items: box.state === "lost" ? [lostEvent(box, now()), ...items] : items };
 				}),
 			history: (id, newer) =>
 				gate(() => {

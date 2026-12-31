@@ -111,10 +111,21 @@ describe("a sandbox's logs", () => {
 				{ id: "snap_1", sandboxId: sandbox.id, takenAt: 200, reason: "periodic", sizeBytes: 0, expiresAt: 0 },
 				{ id: "snap_2", sandboxId: sandbox.id, takenAt: 400, reason: "stop", sizeBytes: 0, expiresAt: 0 },
 			],
+			[
+				{ id: "evt_1", at: 350, type: "sandbox.oom_kill", reason: "Its kernel killed a process." },
+				{ id: "evt_2", at: 340, type: "sandbox.upgraded" },
+				{ id: "evt_5", at: 320, type: "sandbox.error", reason: "its host was removed" },
+				// Said already, or another tab's.
+				{ id: "evt_3", at: 100, type: "sandbox.created" },
+				{ id: "evt_4", at: 330, type: "sandbox.git_signed" },
+			],
 		);
 		expect(timeline.map((entry) => (entry.kind === "command" ? entry.command.command : entry.text))).toEqual([
 			"make",
 			"Stopped, snapshot taken",
+			"Its kernel killed a process.",
+			"Upgraded to a microVM",
+			"Failed: its host was removed",
 			"ls",
 			"Snapshot taken",
 			"Created",
@@ -123,7 +134,7 @@ describe("a sandbox's logs", () => {
 
 	it("names the sandbox a fork came from, and not its environments, which change after it's made", () => {
 		const made = (sandbox: Pick<Sandbox, "environments" | "forkedFrom">) => {
-			const [entry] = sandboxTimeline({ ...box("api", "running"), ...sandbox }, [], []);
+			const [entry] = sandboxTimeline({ ...box("api", "running"), ...sandbox }, [], [], []);
 			return entry?.kind === "event" ? entry.text : undefined;
 		};
 		const dev = [{ id: "e", name: "dev" }];
@@ -206,6 +217,7 @@ describe("a sandbox whose host isn't connected", () => {
 		expect(sandboxActions("running", false, true)).toEqual({
 			connect: false,
 			stop: true,
+			pause: false,
 			resume: false,
 			fork: false,
 			recover: false,
@@ -251,7 +263,14 @@ describe("a sandbox lost with its host", () => {
 	});
 
 	it("offers nothing the API refuses: no way in, start, fork or recovery, and Delete alone in its menu", () => {
-		expect(sandboxActions("lost")).toEqual({ connect: false, stop: false, resume: false, fork: false, recover: false });
+		expect(sandboxActions("lost")).toEqual({
+			connect: false,
+			stop: false,
+			pause: false,
+			resume: false,
+			fork: false,
+			recover: false,
+		});
 		const itemsOf = (sandbox: Sandbox): readonly string[] => {
 			let items: readonly string[] = [];
 			renderToStaticMarkup(createElement(MenuProbe, { sandbox, onItems: (ids) => (items = ids) }));

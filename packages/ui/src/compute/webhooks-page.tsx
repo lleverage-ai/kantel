@@ -343,7 +343,15 @@ function WebhookRow({
 					/>
 					<span className="flex min-w-0 flex-col">
 						{/* Whole: what tells two endpoints apart is often at the end. */}
-						<span className="block font-mono text-code wrap-anywhere whitespace-normal text-fg">{webhook.url}</span>
+						<span className="block font-mono text-code wrap-break-word whitespace-normal text-fg">
+							{webhook.url.split(/(?<=[/?&=._-])(?=[^/])/).map((part, at) => (
+								// biome-ignore lint/suspicious/noArrayIndexKey: an address's parts, in their order.
+								<Fragment key={at}>
+									{part}
+									<wbr />
+								</Fragment>
+							))}
+						</span>
 						{webhook.description === undefined ? null : <span className={cellSub}>{webhook.description}</span>}
 					</span>
 				</button>

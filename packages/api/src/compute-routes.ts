@@ -851,7 +851,7 @@ export const listCommands = defineRoute({
 	tag: "commands",
 	summary: "List a sandbox's commands",
 	description: describe(
-		"Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with",
+		"Its commands, newest first, also while it is stopped or `lost`, each with the end of its output (`outputBytes`): one with",
 		"more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on.",
 		scope("exec"),
 	),
@@ -888,7 +888,7 @@ export const readCommandOutput = defineRoute({
 		"it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its",
 		"machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a",
 		"`SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8).",
-		"Elsewhere it reads what the command holds: its first 1 MiB.",
+		"Elsewhere, and once it is `lost`, it reads what the command holds: its first 1 MiB.",
 		scope("exec"),
 	),
 	params: CommandPath,

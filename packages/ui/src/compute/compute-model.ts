@@ -451,6 +451,10 @@ export interface Sandbox {
 	 * Recover (a restart that keeps its disk) is offered. Absent while it answers.
 	 */
 	readonly unresponsive?: string;
+	/** How many processes its kernel has killed for memory since it booted, where its host says. */
+	readonly oomKills?: number;
+	/** It can be paused, its memory kept, while it runs. */
+	readonly pausable?: boolean;
 	/**
 	 * Its host isn't connected to Kantel: nothing reaches its machine, and `state` is only what it was last known to be.
 	 * Nothing that needs the machine is offered; a stop is, and waits for the host. Absent while its host is connected,
@@ -871,6 +875,16 @@ export interface HostChoice {
 	readonly poolId?: string;
 }
 
+/** Something that happened to a sandbox, as Kantel recorded it. */
+export interface SandboxEvent {
+	readonly id: string;
+	readonly at: number;
+	/** The API's `EventType`, such as `sandbox.oom_kill`. */
+	readonly type: string;
+	/** Why, where Kantel says. */
+	readonly reason?: string;
+}
+
 /** A command that ran in a sandbox, for its history. */
 export interface SandboxCommand {
 	readonly id: string;
@@ -1109,6 +1123,8 @@ export interface SandboxesSource {
 	watch?(accountId: string, changed: (sandboxId?: string, deleted?: boolean) => void): () => void;
 	create(input: CreateSandboxInput): Promise<Sandbox>;
 	stop(id: string): Promise<Sandbox>;
+	/** Stops its machine and keeps its memory, for `resume` to carry on from. */
+	pause(id: string): Promise<Sandbox>;
 	resume(id: string): Promise<Sandbox>;
 	/** A new sandbox from this one's latest snapshot. */
 	fork(id: string): Promise<Sandbox>;
@@ -1157,6 +1173,8 @@ export interface SandboxesSource {
 		id: string,
 		newer?: { readonly since: number; readonly also: readonly string[] },
 	): Promise<HistoryPage<SandboxCommand>>;
+	/** What happened to it, of every type. */
+	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
 	readonly commandOutput: CommandOutputSource;
 	/** One sandbox, for its page. */
 	get(id: string): Promise<Sandbox>;
@@ -2774,16 +2792,18 @@ export function sandboxActions(
 ): {
 	readonly connect: boolean;
 	readonly stop: boolean;
+	readonly pause: boolean;
 	readonly resume: boolean;
 	readonly fork: boolean;
 	readonly recover: boolean;
 } {
 	const stop = state === "running" || state === "paused";
-	if (hostUnreachable) return { connect: false, stop, resume: false, fork: false, recover: false };
+	if (hostUnreachable) return { connect: false, stop, pause: false, resume: false, fork: false, recover: false };
 	const answering = state === "running" && !unresponsive;
 	return {
 		connect: answering,
 		stop,
+		pause: answering,
 		resume: state === "stopped" || state === "paused" || state === "error",
 		fork: answering || state === "stopped" || state === "paused",
 		recover: state === "error" || (state === "running" && unresponsive),

@@ -178,6 +178,63 @@ describe("a host away past the deadline", () => {
 		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("deleted"));
 	});
 
+	it("keeps what was recorded of its commands for whoever could read them, asking no host and running nothing", async () => {
+		const { api, root, host, sandbox, pass } = await setup();
+		const done = await root.runCommand(sandbox.id, { command: "echo hi" });
+		// One its record cut short, which only the sandbox's disk had whole; and one still running when the host went.
+		await api.store.commands.update(done.id, (command) => ({ ...command, truncated: true }));
+		const started = { ...((await api.store.commands.get(done.id)) as NonNullable<unknown>), id: "cmd_long" };
+		await api.store.commands.put({ ...started, state: "running", detached: true, endedAt: undefined } as never);
+		const client = async (scopes: ("exec" | "sandboxes:read" | "sandboxes:write")[]) => {
+			const { secret } = await root.createApiKey({ name: scopes.join(), scopes });
+			return createKantelClient({
+				baseUrl: "https://kantel.test/v1",
+				token: secret,
+				fetch: async (input, init) => (await api.fetch(new Request(input, init))) as Response,
+			});
+		};
+		const [reader, looker] = [await client(["exec", "sandboxes:read"]), await client(["sandboxes:read"])];
+		host.connection.closed(1006, "gone");
+		await pass(LOST_AFTER_MS + 1_000);
+		const asked = host.calls.length;
+
+		const { items } = await reader.listCommands(sandbox.id);
+		expect(items.map(({ id, state }) => [id, state]).sort()).toEqual(
+			[
+				[done.id, "exited"],
+				["cmd_long", "killed"],
+			].sort(),
+		);
+		expect((await reader.getCommand(sandbox.id, "cmd_long")).stderr).toContain("the sandbox was lost");
+		const output = await reader.readCommandOutput(sandbox.id, done.id, { stream: "stdout" });
+		expect(output).toMatchObject({ content: done.stdout, ended: true });
+		// One its loss hasn't come to yet is as recorded: nothing is asked of where it ran.
+		await api.store.commands.update("cmd_long", (command) => ({ ...command, state: "running" }));
+		expect(await reader.getCommand(sandbox.id, "cmd_long")).toMatchObject({ state: "running" });
+		expect((await reader.listCommands(sandbox.id)).items).toHaveLength(2);
+		await reader.readCommandOutput(sandbox.id, "cmd_long", {});
+
+		// `exec` is what reads them, as before it was lost.
+		for (const call of [
+			looker.listCommands(sandbox.id),
+			looker.getCommand(sandbox.id, done.id),
+			looker.readCommandOutput(sandbox.id, done.id, {}),
+		]) {
+			expect(await failure(call)).toMatchObject({ status: 403 });
+		}
+		// Everything else `exec` does is refused still.
+		for (const call of [
+			reader.runCommand(sandbox.id, { command: "true" }),
+			reader.followCommand(sandbox.id, "cmd_long"),
+			reader.killCommand(sandbox.id, "cmd_long"),
+			reader.listSandboxProcesses(sandbox.id),
+		]) {
+			expect(await failure(call)).toMatchObject({ status: 409, details: { code: "sandbox_lost" } });
+		}
+		expect(host.calls).toHaveLength(asked);
+		expect(await failure(reader.getCommand(sandbox.id, "cmd_other"))).toMatchObject({ status: 404 });
+	});
+
 	it("is fenced: back after the deadline, it deletes its lost sandboxes before it is used, and none comes back running", async () => {
 		const { api, root, service, hostId, host, sandbox, pass } = await setup();
 		host.connection.closed(1006, "gone");
