@@ -100,6 +100,7 @@ import { createMemoryHostStore, createSqlHostStore, migrateHosts } from "@kantel
 import { createTunnelTickets, HOSTS_TUNNEL_PATH, type TunnelTickets } from "@kantel/hosts/tunnel";
 import { hashSessionToken, isSessionToken } from "@kantel/identity/otp";
 import type { SqlDriver } from "@kantel/sql";
+import { buffered, HOST_REGISTER_BODY_LIMIT, HOST_RELEASE_CHECK_BODY_LIMIT } from "./bodies.ts";
 import { HOSTED_PORTS_DOMAIN, isPortName } from "./config.ts";
 import { createPortServing } from "./port-serving.ts";
 import {
@@ -114,7 +115,6 @@ import {
 	type TunnelClient,
 	type TunnelTarget,
 } from "./relays.ts";
-import { buffered } from "./route.ts";
 import { isWebSocket } from "./sockets.ts";
 
 /** Where Cloudflare Access puts the signed-in person's token on each request it lets through. */
@@ -1004,12 +1004,6 @@ export async function grantPorts(store: ComputeStore, sandboxIds: readonly strin
 		);
 	}
 }
-
-/** A registration is a token, a name, labels and facts: a few kilobytes. */
-export const HOST_REGISTER_BODY_LIMIT = 64 * 1024;
-
-/** The most of a release check's body read: it carries nothing the control plane uses. */
-export const HOST_RELEASE_CHECK_BODY_LIMIT = 4 * 1024;
 
 /** `GET /v1/hosts/images/{file}`: Kantel's published images, as a self-hosted gateway serves them by default. */
 function hostImage(request: Request, path: string): Response {

@@ -7,6 +7,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type Duplex, Readable } from "node:stream";
+import { bodyLimit } from "@kantel/compute";
 import { refuseUpgrade } from "./upgrade-refusal.ts";
 
 /** A WebSocket upgrade's handler: it takes the socket over, or refuses it. */
@@ -34,20 +35,14 @@ const REFUSED_BODY_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 
 /**
- * The requests whose bodies are streamed to the handler rather than read first: a signed file URL's upload
- * (`PUT /v1/file-urls/{token}`), a bundle's tar (`POST /v1/bundles`), an archive to extract
- * (`PUT /v1/sandboxes/{id}/files/archive`) and a part of a file (`PUT /v1/sandboxes/{id}/files/parts`, up to 64 MiB), any
- * query. Each can be far larger than MAX_BODY_BYTES, and its route reads
- * it as a stream (a `rawBody` route, or the file URL's), so holding it in memory would only cap and slow it.
+ * The requests whose bodies are streamed to the handler rather than read first: those the API sets no limit on, as they
+ * are files (`bodyLimit`: a bundle's tar, an archive, a part of a file, a signed file URL's upload), whatever the query.
+ * Each can be far larger than MAX_BODY_BYTES, and its route reads it as a stream, so holding it in memory would only
+ * cap and slow it.
  */
 export function streamsRequestBody(method: string | undefined, url: string | undefined): boolean {
 	const path = (url ?? "/").split("?", 1)[0] ?? "/";
-	if (method === "PUT") {
-		return (
-			/^\/v1\/file-urls\/[A-Za-z0-9_-]+$/.test(path) || /^\/v1\/sandboxes\/[^/]+\/files\/(?:archive|parts)$/.test(path)
-		);
-	}
-	return method === "POST" && path === "/v1/bundles";
+	return path.startsWith("/v1/") && bodyLimit(method ?? "GET", path.slice("/v1".length)) === Number.POSITIVE_INFINITY;
 }
 
 /**
