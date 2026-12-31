@@ -27,6 +27,7 @@ import type { Stops } from "./stops.ts";
 import {
 	type ComputeStore,
 	type StoredEnvironment,
+	type StoredEvacuation,
 	type StoredSandbox,
 	type SWEEP_SANDBOX_STATES,
 	type SweepSandboxSummary,
@@ -88,6 +89,30 @@ export interface Sweep extends Pick<ComputeService, "sweep" | "sweepHost"> {
 	settled(): Promise<void>;
 }
 
+/** One scan of the sweep: what it read, for each of its passes, and what they leave. */
+interface Scan {
+	readonly at: number;
+	readonly byState: Record<(typeof SWEEP_SANDBOX_STATES)[number], SweepSandboxSummary[]>;
+	/** Every sandbox read, as the scan last wrote it: when the next sweep is due comes from these. */
+	readonly latestSummaries: Map<string, SweepSandboxSummary>;
+	/** The full records read so far, each once (`load`). */
+	readonly loaded: Map<string, Promise<StoredSandbox | undefined>>;
+	readonly load: (id: string) => Promise<StoredSandbox | undefined>;
+	/** The hosts connected now, asked once, where a pass first needs them. */
+	readonly connected: () => Promise<Set<string>>;
+	readonly environmentsOf: (
+		sandbox: Pick<StoredSandbox, "environmentId" | "environmentIds">,
+	) => Promise<StoredEnvironment[]>;
+	/** The settlements it started, which a sweep that isn't `scanOnly` waits for. */
+	readonly settlements: Promise<unknown>[];
+}
+
+/** A stop a scan began, and its work. */
+interface StartedStop {
+	readonly id: string;
+	readonly work: Promise<void>;
+}
+
 export function createSweep(options: SweepOptions): Sweep {
 	const { store, backend, now, templates } = options;
 	const { closed, keepGoing, pending } = options.work;
@@ -120,9 +145,6 @@ export function createSweep(options: SweepOptions): Sweep {
 	const settling = new Set<string>();
 	/** The evacuations a sweep looks at: running, or ended with sandboxes perhaps still moving. */
 	const EVACUATIONS_SWEPT = { state: ["running", "stopped", "failed"] } as const;
-
-	/** Reads every sandbox the sweep checks in one indexed query, projecting only the sweep's fields. */
-	const listSweepSandboxes = (): Promise<SweepSandboxSummary[]> => store.listSandboxesForSweep();
 
 	/** Stops a sandbox whose stop is due (`sandboxDue`), only while it still is: every gateway sweeps, and one stops it. */
 	async function stopIfDue(
@@ -185,19 +207,327 @@ export function createSweep(options: SweepOptions): Sweep {
 		}
 	}
 
+	/** Carries on each evacuation no gateway holds, or ended with sandboxes still moving. Answers all of them, read in one pass. */
+	async function carryOnEvacuations(at: number): Promise<readonly StoredEvacuation[]> {
+		const evacuations = await store.evacuations.list(undefined, EVACUATIONS_SWEPT);
+		for (const evacuation of evacuations) {
+			if (evacuationDue(evacuation) > at || evacuating.has(evacuation.id)) continue;
+			keepGoing(
+				evacuation.state === "running" ? carryOnEvacuation(evacuation.id) : settleEndedEvacuation(evacuation),
+				"evacuation",
+			);
+		}
+		return evacuations;
+	}
+
+	/**
+	 * Reads what a scan works on: one indexed read of every live sandbox state, projecting only the small fields the sweep
+	 * checks; a full record (with its day of metric samples) is loaded only for a sandbox that actually needs action.
+	 */
+	async function readScan(at: number, settlements: Promise<unknown>[]): Promise<Scan> {
+		const byState: Scan["byState"] = { starting: [], stopping: [], error: [], deleting: [], running: [] };
+		const latestSummaries = new Map<string, SweepSandboxSummary>();
+		for (const summary of await store.listSandboxesForSweep()) {
+			latestSummaries.set(summary.id, summary);
+			if (summary.state in byState) byState[summary.state as (typeof SWEEP_SANDBOX_STATES)[number]].push(summary);
+		}
+		const loaded: Scan["loaded"] = new Map();
+		const load = (id: string): Promise<StoredSandbox | undefined> => {
+			let read = loaded.get(id);
+			if (read === undefined) {
+				read = store.sandboxes.get(id);
+				loaded.set(id, read);
+			}
+			return read;
+		};
+		let hosts: Promise<Set<string>> | undefined;
+		const connected = () => (hosts ??= connectedHosts());
+		const envCache = new Map<string, Promise<StoredEnvironment | undefined>>();
+		const environmentsOf = async (
+			sandbox: Pick<StoredSandbox, "environmentId" | "environmentIds">,
+		): Promise<StoredEnvironment[]> => {
+			const ids = environmentIdsOf(sandbox);
+			if (ids.length === 0) return [];
+			const found = await Promise.all(
+				ids.map((id) => {
+					let read = envCache.get(id);
+					if (read === undefined) {
+						read = store.environments.get(id);
+						envCache.set(id, read);
+					}
+					return read;
+				}),
+			);
+			return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
+		};
+		return { at, byState, latestSummaries, loaded, load, connected, environmentsOf, settlements };
+	}
+
+	/** Settles a sandbox's stuck move or upgrade in the background, started outside the scan so a slow host never stalls it. */
+	async function settle(scan: Scan, id: string, settleStuck: (sandbox: StoredSandbox) => Promise<void>): Promise<void> {
+		const full = await scan.load(id);
+		if (full === undefined || settling.has(id)) return;
+		settling.add(id);
+		const running = settleStuck(full).finally(() => {
+			settling.delete(id);
+		});
+		keepGoing(running, "settle");
+		scan.settlements.push(running.catch(() => undefined));
+	}
+
+	async function sendEgressIfBehind(scan: Scan, summary: SweepSandboxSummary): Promise<void> {
+		if (!egressBehind(summary) || summary.hostId === undefined) return;
+		if (!(await scan.connected()).has(summary.hostId)) return;
+		const full = await scan.load(summary.id);
+		if (full !== undefined) pushEgress([full]);
+	}
+
+	/**
+	 * Reconciles pending Git signing updates or revocations across every state where a microVM may still be live on its host
+	 * (`running`, `stopping`, `error`), including changes committed to an environment before the gateway could write
+	 * `sandbox.signingFloor`.
+	 */
+	async function reconcileSigningIfDue(scan: Scan, summary: SweepSandboxSummary): Promise<void> {
+		if (backend.updateSigning === undefined || summary.type !== "microvm" || deliveringSigning.has(summary.id)) {
+			return;
+		}
+		if (
+			summary.signingFloor === undefined &&
+			summary.signingAppliedState === undefined &&
+			environmentIdsOf(summary).length === 0
+		) {
+			return;
+		}
+		const environments = await scan.environmentsOf(summary);
+		if (!hasPendingSigning(summary, environments)) return;
+		const hostId = summary.hostId ?? (await backend.placedOn?.(summary.id).catch(() => undefined));
+		if (hostId === undefined) {
+			if (summary.state === "error") {
+				const state = signingStateToken(environments, summary.signingFloor);
+				const version = signingVersionOf(environments, summary.signingFloor) ?? summary.signingApplied ?? now();
+				await markSigningApplied(summary.id, version, state);
+			}
+			return;
+		}
+		if ((await scan.connected()).has(hostId)) {
+			const full = await scan.load(summary.id);
+			if (full !== undefined) pushSigning([full]);
+		}
+	}
+
+	/**
+	 * A stop that a gateway went before carrying out: decided by a boot that went before taking it on (`starting`, since
+	 * `stopsAt`), or taken on and never finished (`stopping`, since `stopClaimedAt`). Running again, where its machine may
+	 * be, and owed the stop it was (`stopFor`), for `sweepRunning` to make. One this gateway is still working on is left to
+	 * it, as is one within its lease (its gateway may be at it). Answers those handed back from `starting`.
+	 */
+	async function handBackStops(scan: Scan): Promise<ReadonlySet<string>> {
+		const { at, byState, latestSummaries } = scan;
+		const handedBackStarting = new Set<string>();
+		for (const state of ["starting", "stopping"] as const) {
+			for (const summary of byState[state]) {
+				const due = dueOf(summary);
+				const since = state === "stopping" ? summary.stopClaimedAt : summary.stopsAt;
+				if (due.remakeStop > at || pending.has(summary.id)) {
+					if (state === "starting") continue;
+					if (due.lease <= at && !pending.has(summary.id)) {
+						const leased = await patchSandbox(summary.id, (current) =>
+							current.state === "stopping" && current.stopClaimedAt === undefined
+								? { ...current, stopClaimedAt: at }
+								: undefined,
+						).catch(() => undefined);
+						if (leased !== undefined) latestSummaries.set(summary.id, sweepSummaryOf(leased));
+					}
+					await reconcileSigningIfDue(scan, summary);
+					continue;
+				}
+				const marker = (current: StoredSandbox) =>
+					// One whose host was revoked under its boot (`strandOn`) isn't handed back as running.
+					(current.strandedOn ?? []).length === 0 &&
+					current.stopFor === summary.stopFor &&
+					(state === "stopping" ? current.stopClaimedAt : current.stopsAt) === since;
+				const handedBack = await transition(
+					summary.id,
+					state,
+					(current) => ({
+						...current,
+						state: "running",
+						stopsAt: at,
+						stopFor: current.stopFor ?? current.stopAsked?.reason ?? ASKED_STOP_REASON,
+						stopClaimedAt: undefined,
+						// Its boot is over: running, its lease gone with it.
+						booting: undefined,
+						// The same machine: its guest agent's health (and why) as the stop found it.
+						reason: current.health === "unresponsive" ? current.reason : undefined,
+					}),
+					marker,
+				).catch(() => undefined);
+				if (handedBack !== undefined && "moved" in handedBack) {
+					if (state === "starting") handedBackStarting.add(summary.id);
+					const movedSummary = sweepSummaryOf(handedBack.moved);
+					latestSummaries.set(summary.id, movedSummary);
+					byState.running.push(movedSummary);
+					scan.loaded.set(summary.id, Promise.resolve(handedBack.moved));
+				} else if (state === "stopping") {
+					await reconcileSigningIfDue(scan, summary);
+				}
+			}
+		}
+		return handedBackStarting;
+	}
+
+	/**
+	 * Settles what a gateway gone quiet left `starting`, but those just handed back. Upgrades whose gateway went mid-upgrade,
+	 * or whose outcome wasn't known: settled with their backend, one under way on this gateway left to it. Creates whose
+	 * answer was lost likewise, in the background, as each may ask its host.
+	 */
+	async function settleStarting(scan: Scan, handedBackStarting: ReadonlySet<string>): Promise<void> {
+		const { at, byState, latestSummaries, load } = scan;
+		for (const summary of byState.starting) {
+			if (handedBackStarting.has(summary.id)) continue;
+			if (pending.has(summary.id)) continue;
+			const due = dueOf(summary);
+			// One being made again on another host whose gateway went quiet (`recreating.heartbeatAt`) is settled as a create
+			// is, then, where that settles nothing, tried again (`retryStaleRecreate`).
+			if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id), "recreate");
+			else if (due.settleCreate <= at) keepGoing(settleLostCreate(summary.id), "settle-create");
+			// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
+			// in the background, as each may wait on its host. A boot with no lease (begun before they were kept) gets one.
+			if (due.lease <= at) {
+				const full = await load(summary.id);
+				if (full !== undefined) {
+					const leased = await leaseStart(full, at).catch(() => undefined);
+					if (leased !== undefined) latestSummaries.set(summary.id, sweepSummaryOf(leased));
+				}
+			}
+			if (due.settleStart <= at) {
+				const full = await load(summary.id);
+				if (full !== undefined) keepGoing(settleStuckStart(full), "settle-start");
+			}
+			// Moves likewise: started outside the single-flight scan so a slow host RPC never stalls later ticks.
+			if (due.settleMove <= at && !settling.has(summary.id)) {
+				await settle(scan, summary.id, settleStuckMove);
+			}
+			if (due.settleUpgrade <= at && !settling.has(summary.id)) {
+				await settle(scan, summary.id, settleStuckUpgrade);
+			}
+		}
+	}
+
+	/**
+	 * What a sandbox in `error` is owed. A running one's move whose sandbox exited meanwhile (its move left on it) and whose
+	 * gateway has gone quiet is settled as one starting is, its record left as the exit left it.
+	 */
+	async function sweepErrored(scan: Scan): Promise<void> {
+		const { at, byState, load } = scan;
+		for (const summary of byState.error) {
+			const due = dueOf(summary);
+			if (due.settleMove <= at && !pending.has(summary.id) && !settling.has(summary.id)) {
+				await settle(scan, summary.id, settleStuckMove);
+			}
+			// A delete whose host was away is retried once the host is connected again (#967).
+			if (due.delete <= at && !pending.has(summary.id)) {
+				const full = await load(summary.id);
+				if (full !== undefined) keepGoing(finishOwedDelete(full), "owed-delete");
+			}
+			// A boot that failed after its backend let go of its memory, lately: as for a running one below, in case the
+			// failure's own kill didn't finish.
+			if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
+				const full = await load(summary.id);
+				if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
+			}
+			await sendEgressIfBehind(scan, summary);
+			await reconcileSigningIfDue(scan, summary);
+		}
+	}
+
+	/**
+	 * Deletes whose gateway went while at them (`deleting` past their claim) are taken over too (#967). One begun by a
+	 * gateway from before a first try was claimed, which may be at it still, is given a claim to run out first.
+	 */
+	async function takeOverDeletes(scan: Scan): Promise<void> {
+		const { at, byState, load } = scan;
+		for (const summary of byState.deleting) {
+			const due = dueOf(summary);
+			if (pending.has(summary.id)) continue;
+			if (due.lease <= at) {
+				await patchSandbox(summary.id, (current) =>
+					current.state === "deleting" && current.deleteOwed === undefined
+						? { ...current, deleteOwed: { at, previousState: "deleting", claimedAt: at } }
+						: undefined,
+				).catch(() => undefined);
+			}
+			if (due.delete > at) continue;
+			const full = await load(summary.id);
+			if (full !== undefined) keepGoing(finishOwedDelete(full), "owed-delete");
+		}
+	}
+
+	/**
+	 * What a running sandbox is owed, its stop last. The sweep alone stops a sandbox past its time, and only where its host
+	 * is connected: one on a host that is away (or whose stop didn't get through, `beginStop`) stays running, and a later
+	 * sweep, as on its host's reconnection, stops it. Answers the stops it began.
+	 */
+	async function sweepRunning(scan: Scan): Promise<readonly StartedStop[]> {
+		const { at, byState, latestSummaries, load } = scan;
+		const startedStops: StartedStop[] = [];
+		for (const summary of byState.running) {
+			const due = dueOf(summary);
+			// A running sandbox's move whose gateway has gone quiet, as for one starting above.
+			if (due.settleMove <= at && !pending.has(summary.id) && !settling.has(summary.id)) {
+				await settle(scan, summary.id, settleStuckMove);
+				continue;
+			}
+			// A boot let go of its memory lately: any of its commands still running from before are killed, saying why, in
+			// case the boot's own kill failed (a read of one does the same). Only lately, as each pass lists its commands.
+			if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
+				const full = await load(summary.id);
+				if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
+			}
+			await sendEgressIfBehind(scan, summary);
+			await reconcileSigningIfDue(scan, summary);
+			// Due: past its time, owed a stop (`stopFor`) whatever its time says, or gone its idle stop's time unused. A use
+			// recorded before the stop moves it (`lastActiveAt`), or seen here and not yet stored, keeps it running:
+			// `stopIfDue` asks again as it moves it.
+			if (due.stop > at || pending.has(summary.id)) continue;
+			const connected = await scan.connected();
+			if (summary.hostId === undefined || !connected.has(summary.hostId)) continue;
+			const full = await load(summary.id);
+			if (full?.state === "running") {
+				const began = await stopIfDue(full, at);
+				if (began !== undefined) {
+					latestSummaries.set(summary.id, sweepSummaryOf(began.stopping));
+					startedStops.push({ id: summary.id, work: began.work });
+				}
+			}
+		}
+		return startedStops;
+	}
+
+	/**
+	 * Lets the stops a scan began that complete quickly or are refused at once settle (one macrotask turn, never blocking on
+	 * a slow host), so the deadline it answers reflects whether each completed or was handed back overdue.
+	 */
+	async function noteQuickStops({ byState, latestSummaries }: Scan, stops: readonly StartedStop[]): Promise<void> {
+		if (stops.length === 0) return;
+		await Promise.race([
+			Promise.all(stops.map((entry) => entry.work.catch(() => undefined))),
+			new Promise<void>((resolve) => setTimeout(resolve, 0)),
+		]);
+		for (const entry of stops) {
+			const current = await store.sandboxes.get(entry.id);
+			if (current !== undefined && current.state in byState) {
+				latestSummaries.set(entry.id, sweepSummaryOf(current));
+			} else {
+				latestSummaries.delete(entry.id);
+			}
+		}
+	}
+
 	return {
 		async sweep({ scanOnly = false } = {}) {
 			if (closed.aborted) return NEVER;
 			const settlements: Promise<unknown>[] = [];
-			const startSettlement = (id: string, work: () => Promise<void>) => {
-				if (settling.has(id)) return;
-				settling.add(id);
-				const running = work().finally(() => {
-					settling.delete(id);
-				});
-				keepGoing(running, "settle");
-				settlements.push(running.catch(() => undefined));
-			};
 			const run = async (): Promise<number> => {
 				const at = now();
 				keepGoing(sweepStickyDisks(), "sticky-disks");
@@ -207,285 +537,26 @@ export function createSweep(options: SweepOptions): Sweep {
 					copiesKeptAt = at;
 					keepGoing(keepEverySnapshotsCopies(), "snapshot-copies");
 				}
-				// Evacuations no gateway holds (or ended with sandboxes still moving): read in one pass.
-				const evacuations = await store.evacuations.list(undefined, EVACUATIONS_SWEPT);
-				for (const evacuation of evacuations) {
-					if (evacuationDue(evacuation) > at || evacuating.has(evacuation.id)) continue;
-					keepGoing(
-						evacuation.state === "running" ? carryOnEvacuation(evacuation.id) : settleEndedEvacuation(evacuation),
-						"evacuation",
-					);
-				}
+				const evacuations = await carryOnEvacuations(at);
 				// Changes to policies whose gateway went before their sandboxes were marked with them (`policy-changes.ts`).
 				const policyDue = await carryOutLeft(at);
 				// The use this gateway held back goes in first, so the single sandbox read below sees it and never stops a
 				// sandbox that was just used.
 				await flushActivity();
-				// One indexed read of every live sandbox state, projecting only the small fields the sweep checks; a full
-				// record (with its day of metric samples) is loaded only for a sandbox that actually needs action.
-				const byState: Record<(typeof SWEEP_SANDBOX_STATES)[number], SweepSandboxSummary[]> = {
-					starting: [],
-					stopping: [],
-					error: [],
-					deleting: [],
-					running: [],
-				};
-				const latestSummaries = new Map<string, SweepSandboxSummary>();
-				for (const summary of await listSweepSandboxes()) {
-					latestSummaries.set(summary.id, summary);
-					if (summary.state in byState) byState[summary.state as (typeof SWEEP_SANDBOX_STATES)[number]].push(summary);
-				}
-				const loaded = new Map<string, Promise<StoredSandbox | undefined>>();
-				const loadSandbox = (id: string): Promise<StoredSandbox | undefined> => {
-					let read = loaded.get(id);
-					if (read === undefined) {
-						read = store.sandboxes.get(id);
-						loaded.set(id, read);
-					}
-					return read;
-				};
-				// The sweep alone stops a sandbox past its time, and only where its host is connected: one on a host that is
-				// away (or whose stop didn't get through, `beginStop`) stays running, and a later sweep, as on its host's
-				// reconnection, stops it.
-				let connected: Set<string> | undefined;
-				const envCache = new Map<string, Promise<StoredEnvironment | undefined>>();
-				const cachedEnvironmentsOf = async (
-					sandbox: Pick<StoredSandbox, "environmentId" | "environmentIds">,
-				): Promise<StoredEnvironment[]> => {
-					const ids = environmentIdsOf(sandbox);
-					if (ids.length === 0) return [];
-					const found = await Promise.all(
-						ids.map((id) => {
-							let read = envCache.get(id);
-							if (read === undefined) {
-								read = store.environments.get(id);
-								envCache.set(id, read);
-							}
-							return read;
-						}),
-					);
-					return found.filter((environment): environment is StoredEnvironment => environment !== undefined);
-				};
-				const sendEgressIfBehind = async (summary: SweepSandboxSummary) => {
-					if (!egressBehind(summary) || summary.hostId === undefined) return;
-					connected ??= await connectedHosts();
-					if (!connected.has(summary.hostId)) return;
-					const full = await loadSandbox(summary.id);
-					if (full !== undefined) pushEgress([full]);
-				};
-				// Reconciles pending Git signing updates or revocations across every state where a microVM may still be live
-				// on its host (`running`, `stopping`, `error`), including changes committed to an environment before the
-				// gateway could write `sandbox.signingFloor`.
-				const reconcileSigningIfDue = async (summary: SweepSandboxSummary) => {
-					if (backend.updateSigning === undefined || summary.type !== "microvm" || deliveringSigning.has(summary.id)) {
-						return;
-					}
-					if (
-						summary.signingFloor === undefined &&
-						summary.signingAppliedState === undefined &&
-						environmentIdsOf(summary).length === 0
-					) {
-						return;
-					}
-					const environments = await cachedEnvironmentsOf(summary);
-					if (!hasPendingSigning(summary, environments)) return;
-					const hostId = summary.hostId ?? (await backend.placedOn?.(summary.id).catch(() => undefined));
-					if (hostId === undefined) {
-						if (summary.state === "error") {
-							const state = signingStateToken(environments, summary.signingFloor);
-							const version = signingVersionOf(environments, summary.signingFloor) ?? summary.signingApplied ?? now();
-							await markSigningApplied(summary.id, version, state);
-						}
-						return;
-					}
-					connected ??= await connectedHosts();
-					if (connected.has(hostId)) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) pushSigning([full]);
-					}
-				};
-				// A stop that a gateway went before carrying out: decided by a boot that went before taking it on (`starting`,
-				// since `stopsAt`), or taken on and never finished (`stopping`, since `stopClaimedAt`). Running again, where its
-				// machine may be, and owed the stop it was (`stopFor`), for the pass below to make. One this gateway is still
-				// working on is left to it, as is one within its lease (its gateway may be at it).
-				const handedBackStarting = new Set<string>();
-				for (const state of ["starting", "stopping"] as const) {
-					for (const summary of byState[state]) {
-						const due = dueOf(summary);
-						const since = state === "stopping" ? summary.stopClaimedAt : summary.stopsAt;
-						if (due.remakeStop > at || pending.has(summary.id)) {
-							if (state === "starting") continue;
-							if (due.lease <= at && !pending.has(summary.id)) {
-								const leased = await patchSandbox(summary.id, (current) =>
-									current.state === "stopping" && current.stopClaimedAt === undefined
-										? { ...current, stopClaimedAt: at }
-										: undefined,
-								).catch(() => undefined);
-								if (leased !== undefined) latestSummaries.set(summary.id, sweepSummaryOf(leased));
-							}
-							await reconcileSigningIfDue(summary);
-							continue;
-						}
-						const marker = (current: StoredSandbox) =>
-							// One whose host was revoked under its boot (`strandOn`) isn't handed back as running.
-							(current.strandedOn ?? []).length === 0 &&
-							current.stopFor === summary.stopFor &&
-							(state === "stopping" ? current.stopClaimedAt : current.stopsAt) === since;
-						const handedBack = await transition(
-							summary.id,
-							state,
-							(current) => ({
-								...current,
-								state: "running",
-								stopsAt: at,
-								stopFor: current.stopFor ?? current.stopAsked?.reason ?? ASKED_STOP_REASON,
-								stopClaimedAt: undefined,
-								// Its boot is over: running, its lease gone with it.
-								booting: undefined,
-								// The same machine: its guest agent's health (and why) as the stop found it.
-								reason: current.health === "unresponsive" ? current.reason : undefined,
-							}),
-							marker,
-						).catch(() => undefined);
-						if (handedBack !== undefined && "moved" in handedBack) {
-							if (state === "starting") handedBackStarting.add(summary.id);
-							const movedSummary = sweepSummaryOf(handedBack.moved);
-							latestSummaries.set(summary.id, movedSummary);
-							byState.running.push(movedSummary);
-							loaded.set(summary.id, Promise.resolve(handedBack.moved));
-						} else if (state === "stopping") {
-							await reconcileSigningIfDue(summary);
-						}
-					}
-				}
-				// Upgrades whose gateway has gone quiet (gone mid-upgrade), or whose outcome wasn't known: settled with their
-				// backend, one under way on this gateway left to it. Creates whose answer was lost likewise, in the background, as
-				// each may ask its host.
-				for (const summary of byState.starting) {
-					if (handedBackStarting.has(summary.id)) continue;
-					if (pending.has(summary.id)) continue;
-					const due = dueOf(summary);
-					// One being made again on another host whose gateway went quiet (`recreating.heartbeatAt`) is settled as a create
-					// is, then, where that settles nothing, tried again (`retryStaleRecreate`).
-					if (due.recreate <= at) keepGoing(retryStaleRecreate(summary.id), "recreate");
-					else if (due.settleCreate <= at) keepGoing(settleLostCreate(summary.id), "settle-create");
-					// Ordinary boots (starts, resumes, recoveries) whose gateway has gone quiet: settled from what their host has,
-					// in the background, as each may wait on its host. A boot with no lease (begun before they were kept) gets one.
-					if (due.lease <= at) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) {
-							const leased = await leaseStart(full, at).catch(() => undefined);
-							if (leased !== undefined) latestSummaries.set(summary.id, sweepSummaryOf(leased));
-						}
-					}
-					if (due.settleStart <= at) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) keepGoing(settleStuckStart(full), "settle-start");
-					}
-					// Moves likewise: started outside the single-flight scan so a slow host RPC never stalls later ticks.
-					if (due.settleMove <= at && !settling.has(summary.id)) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
-					}
-					if (due.settleUpgrade <= at && !settling.has(summary.id)) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) startSettlement(summary.id, () => settleStuckUpgrade(full));
-					}
-				}
-				// A running sandbox's move whose sandbox exited meanwhile (`error`, its move left on it) and whose gateway has gone
-				// quiet: settled as one starting is, its record left as the exit left it.
-				for (const summary of byState.error) {
-					const due = dueOf(summary);
-					if (due.settleMove <= at && !pending.has(summary.id) && !settling.has(summary.id)) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
-					}
-					// A delete whose host was away is retried once the host is connected again (#967).
-					if (due.delete <= at && !pending.has(summary.id)) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) keepGoing(finishOwedDelete(full), "owed-delete");
-					}
-					// A boot that failed after its backend let go of its memory, lately: as for a running one below, in case the
-					// failure's own kill didn't finish.
-					if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
-					}
-					await sendEgressIfBehind(summary);
-					await reconcileSigningIfDue(summary);
-				}
-				// Deletes whose gateway went while at them (`deleting` past their claim) are taken over too (#967). One begun by a
-				// gateway from before a first try was claimed, which may be at it still, is given a claim to run out first.
-				for (const summary of byState.deleting) {
-					const due = dueOf(summary);
-					if (pending.has(summary.id)) continue;
-					if (due.lease <= at) {
-						await patchSandbox(summary.id, (current) =>
-							current.state === "deleting" && current.deleteOwed === undefined
-								? { ...current, deleteOwed: { at, previousState: "deleting", claimedAt: at } }
-								: undefined,
-						).catch(() => undefined);
-					}
-					if (due.delete > at) continue;
-					const full = await loadSandbox(summary.id);
-					if (full !== undefined) keepGoing(finishOwedDelete(full), "owed-delete");
-				}
-				const startedStops: { readonly id: string; readonly work: Promise<void> }[] = [];
-				for (const summary of byState.running) {
-					const due = dueOf(summary);
-					// A running sandbox's move whose gateway has gone quiet, as for one starting above.
-					if (due.settleMove <= at && !pending.has(summary.id) && !settling.has(summary.id)) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) startSettlement(summary.id, () => settleStuckMove(full));
-						continue;
-					}
-					// A boot let go of its memory lately: any of its commands still running from before are killed, saying why, in
-					// case the boot's own kill failed (a read of one does the same). Only lately, as each pass lists its commands.
-					if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
-						const full = await loadSandbox(summary.id);
-						if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
-					}
-					await sendEgressIfBehind(summary);
-					await reconcileSigningIfDue(summary);
-					// Due: past its time, owed a stop (`stopFor`) whatever its time says, or gone its idle stop's time unused. A use
-					// recorded before the stop moves it (`lastActiveAt`), or seen here and not yet stored, keeps it running:
-					// `stopIfDue` asks again as it moves it.
-					if (due.stop > at || pending.has(summary.id)) continue;
-					connected ??= await connectedHosts();
-					if (summary.hostId === undefined || !connected.has(summary.hostId)) continue;
-					const full = await loadSandbox(summary.id);
-					if (full?.state === "running") {
-						const began = await stopIfDue(full, at);
-						if (began !== undefined) {
-							latestSummaries.set(summary.id, sweepSummaryOf(began.stopping));
-							startedStops.push({ id: summary.id, work: began.work });
-						}
-					}
-				}
+				const scan = await readScan(at, settlements);
+				const handedBackStarting = await handBackStops(scan);
+				await settleStarting(scan, handedBackStarting);
+				await sweepErrored(scan);
+				await takeOverDeletes(scan);
+				const stops = await sweepRunning(scan);
 				// Each template's cache, against the hosts' runtimes as they are now, in the background (one pass at a time).
 				keepGoing(templates.reconcileAll(), "templates");
 				expireSnapshots();
 				sweepDeletedEgress();
 				sweepExpired();
 				sweepUsageClaims();
-				// If this sweep started any stops, let quick completions or immediate refusals settle (one macrotask turn,
-				// never blocking on a slow host) so the returned deadline reflects whether the stop completed or was handed
-				// back overdue.
-				if (startedStops.length > 0) {
-					await Promise.race([
-						Promise.all(startedStops.map((entry) => entry.work.catch(() => undefined))),
-						new Promise<void>((resolve) => setTimeout(resolve, 0)),
-					]);
-					for (const entry of startedStops) {
-						const current = await store.sandboxes.get(entry.id);
-						if (current !== undefined && current.state in byState) {
-							latestSummaries.set(entry.id, sweepSummaryOf(current));
-						} else {
-							latestSummaries.delete(entry.id);
-						}
-					}
-				}
-				const owed = [...latestSummaries.values()].flatMap((summary) => Object.values(dueOf(summary)));
+				await noteQuickStops(scan, stops);
+				const owed = [...scan.latestSummaries.values()].flatMap((summary) => Object.values(dueOf(summary)));
 				return soonestWake([...owed, ...evacuations.map(evacuationDue), policyDue], SWEEP_AGAIN_MS, now());
 			};
 			if (sweeping !== undefined) return sweeping;
