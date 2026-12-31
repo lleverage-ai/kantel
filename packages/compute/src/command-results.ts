@@ -32,9 +32,14 @@ export interface CommandResults {
 			readonly signal?: AbortSignal;
 			readonly sandbox?: StoredSandbox;
 			readonly endOnly?: boolean;
+			readonly beforeStop?: boolean;
 		},
 	): Promise<C | StoredCommand>;
-	reconciledCommands(sandboxId: string, listed?: readonly StoredCommand[]): Promise<StoredCommand[]>;
+	reconciledCommands(
+		sandboxId: string,
+		listed?: readonly StoredCommand[],
+		beforeStop?: boolean,
+	): Promise<StoredCommand[]>;
 	awaitedEnd(command: StoredCommand): Promise<StoredCommand>;
 }
 
@@ -51,7 +56,8 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 	 * `progress`, a held follow's (`follow.ts`), is given its output so far, and says whether to record it: it looks more
 	 * often than the record needs writing, and has just read the command with its sandbox (`endedWithMemory`) itself.
 	 * `signal` ends its wait for the backend, which leaves the command as it was. `sandbox`: its sandbox as just read, if
-	 * the caller has it. `endOnly`: its output so far isn't wanted, only its end.
+	 * the caller has it. `endOnly`: its output so far isn't wanted, only its end. `beforeStop`: asked by the stop or delete
+	 * its sandbox is in, before its host is asked for that, so an end read now is the command's own.
 	 */
 	async function fetchedCommand<C extends CommandHead>(
 		command: C,
@@ -60,6 +66,7 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 			readonly signal?: AbortSignal;
 			readonly sandbox?: StoredSandbox;
 			readonly endOnly?: boolean;
+			readonly beforeStop?: boolean;
 		} = {},
 	): Promise<C | StoredCommand> {
 		const { progress, signal, sandbox } = how;
@@ -107,7 +114,7 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 			return (await recordProgress(command.id, result)) ?? command;
 		}
 		// Checked again now it has been read: a boot may have let go of its memory meanwhile.
-		const may = await endable(command, !lost);
+		const may = await endable(command, !lost, !lost && (result.exitCode === 0 || how.beforeStop === true));
 		if (may === "hold" || may === "unknown") return command;
 		if (may !== "end") return may.gone;
 		// Its owner runs it again in the microVM its sandbox upgrades to, and records its end with that: seen, and left.
@@ -181,9 +188,13 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 	/**
 	 * A sandbox's running commands (`listed`, else all of them now) as its backend has them: one that ended where no
 	 * gateway here saw it gets its end. Asked for all at once, for at most RECONCILE_MS in all, so a stop or delete never
-	 * waits long on a host that doesn't answer; one not answered in time is as it was.
+	 * waits long on a host that doesn't answer; one not answered in time is as it was. `beforeStop`: as `fetchedCommand`'s.
 	 */
-	async function reconciledCommands(sandboxId: string, listed?: readonly StoredCommand[]): Promise<StoredCommand[]> {
+	async function reconciledCommands(
+		sandboxId: string,
+		listed?: readonly StoredCommand[],
+		beforeStop = false,
+	): Promise<StoredCommand[]> {
 		const running = listed ?? (await store.commands.list({ sandboxId, state: "running" }));
 		if (running.length === 0) return [];
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -192,7 +203,8 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 		});
 		const reconciled = await Promise.all(
 			running.map(
-				async (listed) => (await Promise.race([fetchedCommand(listed).catch(() => listed), budget])) ?? listed,
+				async (listed) =>
+					(await Promise.race([fetchedCommand(listed, { beforeStop }).catch(() => listed), budget])) ?? listed,
 			),
 		);
 		if (timer !== undefined) clearTimeout(timer);

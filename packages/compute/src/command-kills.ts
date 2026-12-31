@@ -143,8 +143,9 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	}
 
 	/**
-	 * Marks a sandbox's running commands killed, and stops waiting for them: its stop or delete ends their processes
-	 * (a pause keeps them, as it keeps the rest of the sandbox's memory, until something lets that memory go).
+	 * Marks a sandbox's running commands killed, and stops waiting for them, once what they ran in has gone: never as a
+	 * stop or delete is only asked for, which may fail and leave them running. (A pause keeps them, as it keeps the rest
+	 * of the sandbox's memory, until something lets that memory go.)
 	 * `listed`: those to kill, fixed before its next machine was published (a command started on that machine is never
 	 * one of them); else all of them now. `note`, added to each one's stderr, says why. Each is first asked of its
 	 * backend, so one that ended keeps its end (`reconciledCommands`), unless `reconcile` is false: the sandbox's memory

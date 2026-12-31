@@ -21,6 +21,9 @@ import type { GatewayWork } from "./work.ts";
 const PAUSE_STOPPED_COLD =
 	"kantel: killed: the sandbox's host couldn't pause it keeping its memory, so it stopped it, which ended its processes\n";
 
+/** What a stop adds to the commands it ends: nothing, as whoever asked for it knows. */
+const STOPPED_WITH_IT = "";
+
 export interface StopsOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
@@ -90,16 +93,9 @@ export function createStops(options: StopsOptions): Stops {
 		const was = current.deleteOwed?.previousState;
 		const actor = current.deleteOwed?.actor;
 		try {
-			// A paused one's commands, kept in its memory, go with it, as its guest can't be asked.
-			await killCommandsOf(
-				current.id,
-				was === "paused"
-					? { note: pausedMemoryGone("deleted"), reconcile: false }
-					: // A lost one's host can't be asked.
-						was === "lost"
-						? { reconcile: false }
-						: {},
-			);
+			const listed = await store.commands.list({ sandboxId: current.id, state: "running" });
+			// Those that have ended keep their ends. A paused one's guest can't be asked, nor a lost one's host.
+			const left = was === "paused" || was === "lost" ? listed : await reconciledCommands(current.id, listed, true);
 			// With the host its record names: a backend whose placement of it went (its host deleted it, and the answer was
 			// lost) settles it by that host, rather than leave it in error with nothing to delete.
 			// A lost one is deleted on its host by its fence when the host is back (`markLostHosts`): one that host can't
@@ -109,6 +105,12 @@ export function createStops(options: StopsOptions): Stops {
 				.catch((error: unknown) => {
 					if (was !== "lost") throw error;
 				});
+			// With its machine, not before: a delete that fails may leave them running. A paused one's go with its memory.
+			await killCommandsOf(current.id, {
+				listed: left,
+				...(was === "paused" ? { note: pausedMemoryGone("deleted") } : {}),
+				reconcile: false,
+			});
 			for (const snapshot of await store.snapshots.list({ sandboxId: current.id })) {
 				if (snapshot.kind === "automatic") {
 					await forgetSnapshot(snapshot);
@@ -242,14 +244,9 @@ export function createStops(options: StopsOptions): Stops {
 				// Listed before the check, so those ended below are the run's this stops, never a later one's.
 				const listed = await store.commands.list({ sandboxId: sandbox.id, state: "running" });
 				if (!(await stillOurs())) return;
-				// A stop ends its commands' processes. A pause keeps them in its memory, its commands running on (followed by
-				// their IDs once it runs again), so they are only brought up to date first: one that ended keeps its end, as
-				// its memory, which a later boot may let go, can't be asked once it is paused. A paused sandbox's stop lets
-				// that memory go, and its commands with it: they are killed as they are, saying so, as its guest can't be asked.
-				if (keepMemory) await reconciledCommands(sandbox.id, listed);
-				else if (was.state === "paused") {
-					await killCommandsOf(sandbox.id, { listed, note: pausedMemoryGone("stopped"), reconcile: false });
-				} else await killCommandsOf(sandbox.id, { listed });
+				// Brought up to date first, as nothing can be asked once the machine has gone: one that ended keeps its end. A
+				// paused sandbox's guest can't be asked.
+				const left = was.state === "paused" ? listed : await reconciledCommands(sandbox.id, listed, true);
 				// A stop someone asked for waits a while for a host that is away, rather than leaving the sandbox in error
 				// (#737); a sweep's hands the sandbox back for a later sweep instead (`handBack`).
 				if (!(await stillOurs())) return;
@@ -259,12 +256,16 @@ export function createStops(options: StopsOptions): Stops {
 				// What it kept: a host that couldn't pause the machine (its Firecracker not answering) stops it cold, and says
 				// so (`memory: false`); it is then stopped, not paused, and its commands ended with it.
 				const kept = keepMemory && taken.memory !== false;
-				// Best effort: its stop records its memory gone (below), so a later read or the sweep kills any not killed now.
-				if (keepMemory && !kept) {
-					await killCommandsOf(sandbox.id, { listed, note: PAUSE_STOPPED_COLD, reconcile: false }).catch(
-						() => undefined,
-					);
-				}
+				// Its commands' processes went with its memory, so they are killed now, and not before: a stop that fails leaves
+				// them running, as they are. A pause keeps them in its memory, followed by their IDs once it runs again.
+				const why =
+					was.state === "paused" ? pausedMemoryGone("stopped") : keepMemory ? PAUSE_STOPPED_COLD : STOPPED_WITH_IT;
+				const ended =
+					kept ||
+					(await killCommandsOf(sandbox.id, { listed: left, note: why, reconcile: false }).then(
+						() => true,
+						() => false,
+					));
 				const stoppedAt = now();
 				const snapshot: StoredSnapshot = {
 					id: randomId("snap"),
@@ -289,9 +290,9 @@ export function createStops(options: StopsOptions): Stops {
 				await holdSnapshot(snapshot);
 				const finished = (current: StoredSandbox) =>
 					withState(current, kept ? "paused" : "stopped", {
-						// A pause its host turned into a cold stop: its memory, and the processes it kept, are gone, recorded
-						// with the stop, so that the rule kills any of its commands the kill above couldn't write.
-						...(keepMemory && !kept ? droppedMemory(current, PAUSE_STOPPED_COLD) : {}),
+						// Commands the kill above couldn't write: its memory recorded gone with the stop, so that a later read of one,
+						// or the sweep, kills it (`endedWithMemory`).
+						...(ended ? {} : droppedMemory(current, why)),
 						latestSnapshotId: snapshot.id,
 						latestSnapshotAt: snapshot.createdAt,
 						// Its ports are kept: their exposures outlast the stop (a request is told it is stopped), and its start or

@@ -1,11 +1,11 @@
 // What a gateway that goes, or a second one, leaves of the work under way on a sandbox: a delete cut off is finished by
 // whichever gateway sweeps once its claim has run out, never while it is still renewed; and a move, upgrade, start or
 // making again that its gateway renews between a sweep's two reads of it is left to that gateway.
-import { createKantelClient } from "@kantel/api/sdk";
+import { createKantelClient, type KantelClient } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
-import type { SandboxBackend } from "../src/backend.ts";
+import { DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
 import { UPGRADE_HEARTBEAT_MS } from "../src/claims.ts";
 import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
@@ -463,5 +463,144 @@ describe("work its gateway is still at", () => {
 		expect((await stored(id)).booting?.heartbeatAt).toBe(clock.at);
 		answer();
 		await vi.waitFor(async () => expect(await stored(id)).toMatchObject({ state: "error", reason: "It isn't there" }));
+	});
+});
+
+describe("a sandbox's commands, as it is stopped or deleted", () => {
+	/** A gateway whose host answers a stop or delete only as the test says, and runs what it is given until told it ended. */
+	async function holding() {
+		const { clock, store, stub, gateway, stored } = gateways();
+		const ends = new Map<string, (result: ExecResult) => void>();
+		const results = new Map<string, ExecResult>();
+		let answer: (error?: Error) => void = () => undefined;
+		const asked = vi.fn();
+		const waiting = async <T>(then: () => Promise<T>): Promise<T> => {
+			asked();
+			await new Promise<void>((resolve, reject) => {
+				answer = (error) => (error === undefined ? resolve() : reject(error));
+				held.push(resolve);
+			});
+			return then();
+		};
+		const host: Partial<SandboxBackend> = {
+			exec: (_, { commandId = "", signal }) =>
+				new Promise((resolve, reject) => {
+					ends.set(commandId, resolve);
+					signal?.addEventListener("abort", () => reject(new DetachedWaitEnded()));
+				}),
+			commandResult: async (_, commandId) => results.get(commandId) ?? { running: true, stdout: "", stderr: "" },
+			stop: (id, options) => waiting(() => stub.stop(id, options)),
+			destroy: (id, options) => waiting(() => stub.destroy(id, options)),
+		};
+		const first = gateway(host);
+		const { id } = await first.tom.createSandbox({ type: "microvm", wait: true, autoStopMinutes: 5 });
+		const start = async (body: { detached?: boolean } = {}) => {
+			const before = new Set((await store.commands.list({ sandboxId: id })).map((command) => command.id));
+			const run = first.tom.runCommand(id, { command: "./serve", timeoutMs: 600_000, ...body });
+			let commandId = "";
+			await vi.waitFor(async () => {
+				commandId = (await store.commands.list({ sandboxId: id })).find((one) => !before.has(one.id))?.id ?? "";
+				expect(ends.has(commandId)).toBe(true);
+			});
+			return { id: commandId, run };
+		};
+		const state = async (commandId: string) => (await store.commands.get(commandId))?.state;
+		return {
+			clock,
+			store,
+			id,
+			first,
+			other: gateway(host),
+			stored,
+			start,
+			state,
+			ends,
+			results,
+			asked,
+			answer: (error?: Error) => answer(error),
+		};
+	}
+	const away = () => new KantelError("unavailable", "Host is not connected");
+	const exits = (exitCode: number, stderr = ""): ExecResult => ({ exitCode, stdout: "", stderr, timedOut: false });
+
+	it("run on after an automatic stop its host didn't take, a caller waiting on one told its real end", async () => {
+		const { clock, first, stored, id, start, state, ends, asked, answer } = await holding();
+		const detached = await start({ detached: true });
+		const foreground = await start();
+		// Used as long as a call waits on it, but past its auto-stop.
+		clock.at += 6 * 60_000;
+		await first.api.service.sweep();
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+		expect((await stored(id)).state).toBe("stopping");
+		expect([await state(detached.id), await state(foreground.id)]).toEqual(["running", "running"]);
+		answer(away());
+		await vi.waitFor(async () => expect((await stored(id)).state).toBe("running"));
+		expect([await state(detached.id), await state(foreground.id)]).toEqual(["running", "running"]);
+		ends.get(foreground.id)?.(exits(3));
+		expect(await foreground.run).toMatchObject({ id: foreground.id, state: "exited", exitCode: 3 });
+		ends.get(detached.id)?.(exits(0));
+		await vi.waitFor(async () => expect(await state(detached.id)).toBe("exited"));
+	});
+
+	it.each([
+		["a stop", async (tom: KantelClient, id: string) => tom.stopSandbox(id, { wait: true })],
+		["a delete", async (tom: KantelClient, id: string) => tom.deleteSandbox(id)],
+	])("run on after %s someone asked for that failed, and are killed by the next", async (_, end) => {
+		const { first, id, start, state, asked, answer } = await holding();
+		const { id: commandId } = await start({ detached: true });
+		const failing = end(first.tom, id).catch(() => undefined);
+		await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+		answer(away());
+		await failing;
+		expect(await state(commandId)).toBe("running");
+		const ending = end(first.tom, id);
+		await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+		expect(await state(commandId)).toBe("running");
+		answer();
+		await ending;
+		expect(await state(commandId)).toBe("killed");
+	});
+
+	it.each([
+		["a stop", async (tom: KantelClient, id: string) => tom.stopSandbox(id, { wait: true })],
+		["a delete", async (tom: KantelClient, id: string) => tom.deleteSandbox(id)],
+	])("are killed by %s, not ended by what their going looks like, but keep an end of their own", async (_, end) => {
+		const { store, first, other, id, start, state, ends, results, asked, answer } = await holding();
+		const early = await start({ detached: true });
+		const broken = await start();
+		const read = await start({ detached: true });
+		const done = await start();
+		const ending = end(first.tom, id);
+		// Ended before its host is asked, though badly: brought in first.
+		results.set(early.id, exits(1, "no such file"));
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+		// The machine goes: one call breaks, another gateway reads a command as failed, and one had just finished.
+		ends.get(broken.id)?.(exits(1, "EOF"));
+		results.set(read.id, exits(1, "EOF"));
+		ends.get(done.id)?.(exits(0));
+		expect((await other.tom.getCommand(id, read.id)).state).toBe("running");
+		expect((await done.run).state).toBe("exited");
+		expect(await state(broken.id)).toBe("running");
+		answer();
+		await ending;
+		expect(await broken.run).toMatchObject({ id: broken.id, state: "killed", stderr: "" });
+		expect(await state(read.id)).toBe("killed");
+		expect(await store.commands.get(early.id)).toMatchObject({ exitCode: 1, stderr: "no such file" });
+	});
+
+	it("are killed when next read, where their stop couldn't write it", async () => {
+		const { store, first, id, start, state, asked, answer } = await holding();
+		const { id: commandId } = await start({ detached: true });
+		const stopping = first.tom.stopSandbox(id, { wait: true });
+		await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+		const { update } = store.commands;
+		store.commands.update = async () => {
+			throw new Error("the store went away");
+		};
+		answer();
+		expect((await stopping).state).toBe("stopped");
+		store.commands.update = update;
+		expect(await state(commandId)).toBe("running");
+		expect((await first.tom.getCommand(id, commandId)).state).toBe("killed");
 	});
 });
