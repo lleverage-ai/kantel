@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -614,7 +616,7 @@ func TestScpSendsAFileOverOneMiBInParts(t *testing.T) {
 		}
 	}
 	whole := strings.TrimSuffix(p0, "-0")
-	eq(t, "join", joining, "cat "+p0+" "+p1+" > "+whole+" && rm -f "+p0+" "+p1+" && cat "+whole+" > /srv/big.bin && rm -f "+whole)
+	eq(t, "join", joining, "cat "+p0+" "+p1+" > "+whole+" && rm -f "+p0+" "+p1+" && cat "+whole+" > /srv/big.bin; s=$?; rm -f "+whole+" "+p0+" "+p1+"; exit $s")
 	contains(t, "stdout", r.Stdout, "Copied big.bin (1.0 MiB) to /srv/big.bin.")
 }
 
@@ -691,6 +693,87 @@ func TestScpTakesItsPartsAwayWhenStoppedOrNotJoined(t *testing.T) {
 			}})
 			eq(t, "exit", r.Code, test.exit)
 			eq(t, "the last command", ran[len(ran)-1], "rm -f "+strings.TrimSuffix(parts[0], "-0")+" "+strings.Join(parts, " "))
+		})
+	}
+}
+
+// Cancelling a request doesn't stop its command: taking its files away could leave the target empty.
+func TestScpTakesNothingFromAJoinThatMayStillRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		join func() any
+		exit int
+	}{
+		"Ctrl+C while it joins": {func() any {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+			time.Sleep(200 * time.Millisecond)
+			return command(nil)
+		}, 0},
+		"its answer lost": {func() any { return kantelError(500, "internal", "Something went wrong") }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			_ = os.WriteFile(filepath.Join(dir, "big.bin"), bytes.Repeat([]byte{7}, 1024*1024+10), 0o644)
+			var ran []string
+			r := run(t, []string{"scp", "big.bin", "sbx_test1:/srv/big.bin"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+				"PUT /v1/sandboxes/sbx_test1/files":      func(call) any { return map[string]any{"path": "x", "size": 1} },
+				commands: func(asked call) any {
+					ran = append(ran, asked.Body["command"].(string))
+					return c.join()
+				},
+			}})
+			eq(t, "exit", r.Code, c.exit)
+			for _, line := range ran {
+				if !strings.HasPrefix(line, "cat ") {
+					t.Errorf("ran %q", line)
+				}
+			}
+		})
+	}
+}
+
+// The join, in a real shell: whichever step fails, only a whole file is written to the target and nothing is left beside it.
+func TestTheJoinOfAnUploadCleansUpAfterItself(t *testing.T) {
+	for name, c := range map[string]struct {
+		missing bool
+		exit    int
+		target  string
+	}{
+		"joined":         {false, 0, "one two"},
+		"a part missing": {true, 1, "original"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, there := t.TempDir(), t.TempDir()
+			target := filepath.Join(there, "big.bin")
+			_ = os.WriteFile(target, []byte("original"), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, "big.bin"), bytes.Repeat([]byte{7}, 1024*1024+10), 0o644)
+			sent := 0
+			var mu sync.Mutex
+			r := run(t, []string{"scp", "big.bin", "sbx_test1:" + target}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": there, "items": []any{}} },
+				"PUT /v1/sandboxes/sbx_test1/files": func(asked call) any {
+					mu.Lock()
+					defer mu.Unlock()
+					if sent++; sent == 1 {
+						_ = os.WriteFile(bodyOf(asked).Path, []byte("one "), 0o644)
+					} else if !c.missing {
+						_ = os.WriteFile(bodyOf(asked).Path, []byte("two"), 0o644)
+					}
+					return map[string]any{"path": "x", "size": 1}
+				},
+				commands: func(asked call) any {
+					line := asked.Body["command"].(string)
+					if err := exec.Command("sh", "-c", line).Run(); err != nil {
+						return command(map[string]any{"exitCode": 1, "stderr": err.Error()})
+					}
+					return command(nil)
+				},
+			}})
+			eq(t, "exit", r.Code, c.exit)
+			got, _ := os.ReadFile(target)
+			eq(t, "target", string(got), c.target)
+			entries, _ := os.ReadDir(there)
+			eq(t, "files there", len(entries), 1)
 		})
 	}
 }
@@ -1029,7 +1112,7 @@ func TestCtrlCDuringADownloadLeavesNothingBehind(t *testing.T) {
 		},
 	}})
 	eq(t, "exit", r.Code, 130)
-	eq(t, "stderr", r.Stderr, "")
+	eq(t, "stderr", r.Stderr, "kantel: stopping. Press Ctrl+C again to stop without clearing up\n")
 	kept, _ := os.ReadFile(file)
 	eq(t, "the file there", string(kept), "original")
 	left, _ := filepath.Glob(filepath.Join(dir, ".got.bin.kantel-*"))
@@ -1329,6 +1412,86 @@ func TestDownloadPreservesExistingPermissionsWithoutBroadTempFile(t *testing.T) 
 		eq(t, "the same file", os.SameFile(before, info), true)
 		got, _ := os.ReadFile(target)
 		eq(t, "the new contents", bytes.Equal(got, big), true)
+	}
+}
+
+// What is at the path once the download has arrived is what it takes the place of, not what was there when it began.
+func TestDownloadGoesToWhatIsAtItsPathWhenItArrives(t *testing.T) {
+	big := bigPattern(1024*1024 + 64)
+	for name, meanwhile := range map[string]func(file string){
+		"saved by an editor": func(file string) {
+			_ = os.WriteFile(file+".new", []byte("edited"), 0o644)
+			_ = os.Rename(file, file+".bak")
+			_ = os.Rename(file+".new", file)
+		},
+		"moved away": func(file string) { _ = os.Rename(file, file+".bak") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "got.bin")
+			_ = os.WriteFile(file, []byte("original"), 0o644)
+			var once sync.Once
+			r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+					if url.Values(c.Query).Get("offset") != "0" {
+						once.Do(func() { meanwhile(file) })
+					}
+					return ranged("/srv/big.bin", big)(c)
+				},
+				"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any { return kantelError(501, "not_supported", "mounts off") },
+			}})
+			eq(t, "exit", r.Code, 0)
+			got, _ := os.ReadFile(file)
+			eq(t, "the download", bytes.Equal(got, big), true)
+			before, _ := os.ReadFile(file + ".bak")
+			eq(t, "the file moved away", string(before), "original")
+			entries, _ := os.ReadDir(dir)
+			eq(t, "files there", len(entries), 2)
+		})
+	}
+}
+
+// A limit on a file's size stands in for a disk that fills: writes past it fail in the same way.
+func TestDownloadOverAFileThatRunsOutOfRoom(t *testing.T) {
+	signal.Ignore(syscall.SIGXFSZ)
+	defer signal.Reset(syscall.SIGXFSZ)
+	const mib = 1024 * 1024
+	for name, c := range map[string]struct {
+		had   int
+		whole bool
+	}{
+		"growing it":           {1 * mib, true},
+		"writing what it held": {6 * mib, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "got.bin")
+			old := bytes.Repeat([]byte{1}, c.had)
+			_ = os.WriteFile(target, old, 0o640)
+			big := bigPattern(5 * mib)
+			f, err := os.OpenFile(filepath.Join(dir, ".got.bin.kantel-x"), os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = f.Write(big)
+			var was syscall.Rlimit
+			_ = syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was)
+			_ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 3 * mib, Max: was.Max})
+			err = place(f, target, int64(len(big)))
+			_ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &was)
+			if err == nil {
+				t.Fatal("placed with no room for it")
+			}
+			got, _ := os.ReadFile(target)
+			eq(t, "the file as it was", bytes.Equal(got, old), c.whole)
+			staged, _ := os.ReadFile(f.Name())
+			if c.whole {
+				eq(t, "the download is gone", len(staged), 0)
+				return
+			}
+			eq(t, "the download is kept", bytes.Equal(staged, big), true)
+			contains(t, "error", err.Error(), "The whole download is in "+f.Name())
+		})
 	}
 }
 
