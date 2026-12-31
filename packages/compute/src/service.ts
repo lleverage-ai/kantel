@@ -2081,8 +2081,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const read = backend.capabilities();
 			const [records, capabilities, shared] = await Promise.all([ensureHosts(read), read, mayShare(principal)]);
 			const byId = new Map(capabilities.hosts.map((host) => [host.id, host]));
-			// requireHosts's rule, unlabelled: the account's own hosts that run the type, else the shared ones; or the one host
-			// a sandbox is to be pinned to.
+			// requireHosts's rule: the account's own hosts that run the type and have the labels, else the shared ones; or the
+			// one host a sandbox is to be pinned to.
+			const labels = Object.entries(query.hostLabel ?? {});
 			const pinned = query.host === undefined ? undefined : pinnableHost(principal, account.id, records, query.host).id;
 			// The pool a create would go in (`placementPool`): a pinned one, naming none, wherever its host is.
 			const pool =
@@ -2094,6 +2095,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					(record) =>
 						record.state === "online" &&
 						record.tiers.includes(type) &&
+						labels.every(([key, value]) => record.labels[key] === value) &&
 						(pinned === undefined || record.id === pinned) &&
 						(pool === undefined ||
 							(record.accountId === undefined ? record.poolId === pool.shared : record.poolId === pool.own)),

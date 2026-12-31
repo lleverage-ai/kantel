@@ -1633,6 +1633,20 @@
 						"schema": {
 							"type": "string"
 						}
+					},
+					{
+						"name": "hostLabel",
+						"in": "query",
+						"required": false,
+						"description": "The shapes a sandbox with these `CreateSandboxBody.hostLabels` may be, from the hosts with every one: `hostLabel.site=home`.",
+						"schema": {
+							"type": "object",
+							"patternProperties": {
+								"^.*$": {
+									"type": "string"
+								}
+							}
+						}
 					}
 				],
 				"responses": {

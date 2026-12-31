@@ -946,6 +946,11 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 			(shapes.microvm?.presets ?? []).map((preset) => preset.name);
 		expect((await tom.getSandboxShapes()).microvm?.presets).not.toContainEqual(expect.objectContaining({ vcpus: 32 }));
 		expect(names(await tom.getSandboxShapes({ pool: "ci" }))).toEqual(["xlarge"]);
+		// And of its hosts, those with the labels a create would ask for.
+		await root.updateHost("host_ci", { labels: { site: "home", tier: "big" } });
+		expect(names(await tom.getSandboxShapes({ pool: "ci", hostLabel: { site: "home" } }))).toEqual(["xlarge"]);
+		const away = await tom.getSandboxShapes({ pool: "ci", hostLabel: { site: "home", tier: "small" } });
+		expect(away.microvm).toBeUndefined();
 	});
 
 	it("deletes an account's pools with the account", async () => {

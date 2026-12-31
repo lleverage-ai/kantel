@@ -113,6 +113,11 @@ func TestNewMakesAMicrovmWhereOneIsOffered(t *testing.T) {
 	eq(t, "type", r.Calls[1].Body["type"], "microvm")
 	eq(t, "nothing to say", r.Stderr, "")
 
+	r = run(t, []string{"new", "--host-label", "site=home"}, opts{routes: none})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "asked of its hosts", strings.Join(r.Calls[0].Query["hostLabel.site"], ","), "home")
+	eq(t, "type", r.Calls[1].Body["type"], "isolate")
+
 	r = run(t, []string{"new", "--json"}, opts{routes: none})
 	eq(t, "exit", r.Code, 0)
 	eq(t, "type", r.Calls[1].Body["type"], "isolate")

@@ -647,7 +647,9 @@ func runNew(c *cli.Context) error {
 // isolate, saying so on stderr. It is nil, leaving the type to Kantel, where the caller may not read what the hosts
 // offer or Kantel is too old to say; a host or pool that isn't there is the create's to refuse.
 func typeOffered(c *cli.Context, client *api.Client, body api.CreateSandboxBody) (*api.SandboxType, error) {
-	shapes, err := client.GetSandboxShapes(c.Ctx, &api.GetSandboxShapesQuery{Account: body.Account, Host: body.Host, Pool: body.Pool})
+	shapes, err := client.GetSandboxShapes(c.Ctx, &api.GetSandboxShapesQuery{
+		Account: body.Account, Host: body.Host, Pool: body.Pool, HostLabel: body.HostLabels,
+	})
 	var refused *api.Error
 	if errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404) {
 		return nil, nil

@@ -2741,6 +2741,10 @@ export interface SandboxShapesQuery {
 	readonly host?: string;
 	/** The shapes a sandbox in this pool (`CreateSandboxBody.pool`, its ID or name) may be, from its hosts. Default: from the hosts a create naming no pool may use, in the default pools. */
 	readonly pool?: string;
+	/** The shapes a sandbox with these `CreateSandboxBody.hostLabels` may be, from the hosts with every one: `hostLabel.site=home`. */
+	readonly hostLabel?: {
+		readonly [key: string]: string;
+	};
 }
 
 /** A microVM's named size; a deployment may offer fewer. Isolates have none. Superseded by `resources` on create: a named size is still taken for now, alone or with a disk of its own (`resources` with only `diskGb`). */

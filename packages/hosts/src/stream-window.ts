@@ -11,7 +11,9 @@
  *   often, and a stream held at less than it leaves unacked would never go on.
  *
  * What a port's client sends past that waits here (`createPortWriter`), as neither gateway can make a client's WebSocket
- * wait (Bun's `ws` and Workers have no way to), within `PORT_WAITING_BYTES` and `LINK_WAITING_BYTES`.
+ * wait (Bun's `ws` and Workers have no way to), within `PORT_WAITING_BYTES` and `LINK_WAITING_BYTES`. Past the link's, the
+ * stream with most waiting is ended for the next message's sake, so many stalled ones hold no more than a few do, and
+ * can't keep out one that isn't.
  */
 const LINK_WINDOW_BYTES = 48 * 1024 * 1024;
 /** Enough that a single stream isn't held back: 200 MiB/s over a 40 ms round trip. */
@@ -22,7 +24,7 @@ export const PORT_LEAST_BYTES = 32 * 1024;
 export const FILE_LEAST_BYTES = 1024 * 1024;
 /** The most of a port's bytes sent in one frame, so a big message holds up the link's others no longer than this takes. */
 const PORT_FRAME_BYTES = 64 * 1024;
-/** What may wait here for one port, and for all of a link's together, before the next message ends the stream. */
+/** What may wait here for one port, and for all of a link's together, before the next message ends a stream. */
 export const PORT_WAITING_BYTES = 16 * 1024 * 1024;
 const LINK_WAITING_BYTES = 32 * 1024 * 1024;
 /** What a waiting message counts beyond its bytes, so empty and tiny ones aren't free. */
@@ -43,6 +45,13 @@ export interface SendWindow {
 	end(): void;
 }
 
+/** A port with something waiting. */
+interface Held {
+	waiting(): number;
+	/** Ends it, with what waits. */
+	stop(): void;
+}
+
 export interface LinkWindow {
 	/** A stream of at most `most` on its way, and always `least`. */
 	open(least: number, most: number): SendWindow;
@@ -50,6 +59,8 @@ export interface LinkWindow {
 	onRoom(work: () => void): () => void;
 	/** What waits here for the link's ports. */
 	waiting: number;
+	/** The link's ports with anything waiting. */
+	readonly held: Set<Held>;
 }
 
 export function createLinkWindow(): LinkWindow {
@@ -60,6 +71,7 @@ export function createLinkWindow(): LinkWindow {
 	};
 	return {
 		waiting: 0,
+		held: new Set(),
 		onRoom(work) {
 			waiters.add(work);
 			return () => waiters.delete(work);
@@ -96,12 +108,25 @@ export interface PortWriter {
 	taken(bytes: number): void;
 	/** The client is done: `tell` is run once what waits has been sent, or its sandbox takes none of it. */
 	close(tell: () => void): void;
+	/**
+	 * Kantel ends it: what waits here goes no further. What the host has still counts until it is taken, as the host goes
+	 * on giving that to the sandbox for a while.
+	 */
+	abandon(): void;
 	/** The host's end is over, or the link: nothing more is sent. */
 	end(): void;
 }
 
-/** Sends a port's bytes with `send` as `link` has room; `ended` is run once nothing of it is left to count. */
-export function createPortWriter(link: LinkWindow, send: (bytes: Uint8Array) => void, ended: () => void): PortWriter {
+/**
+ * Sends a port's bytes with `send` as `link` has room. `ended` is run once nothing of it is left to count, and `full` when
+ * another port's message needs the room it has here: the stream is to be ended, as when `write` answers false.
+ */
+export function createPortWriter(
+	link: LinkWindow,
+	send: (bytes: Uint8Array) => void,
+	ended: () => void,
+	full: () => void,
+): PortWriter {
 	const window = link.open(PORT_LEAST_BYTES, PORT_WINDOW_BYTES);
 	/** What waits, from `head`, whose first `gone` bytes are sent: it counts whole until all of it is, as it is held whole. */
 	let queue: Uint8Array[] = [];
@@ -116,6 +141,8 @@ export function createPortWriter(link: LinkWindow, send: (bytes: Uint8Array) => 
 	const wait = (by: number) => {
 		waiting += by;
 		link.waiting += by;
+		if (waiting > 0) link.held.add(self);
+		else link.held.delete(self);
 	};
 	const told = () => {
 		const tell = tellClosed;
@@ -132,6 +159,31 @@ export function createPortWriter(link: LinkWindow, send: (bytes: Uint8Array) => 
 		wait(-waiting);
 		window.end();
 		ended();
+	};
+	const self: Held = {
+		waiting: () => waiting,
+		// Its client gone, there is only its host to tell.
+		stop: () => (closing ? abandon() : full()),
+	};
+	/** Ends the ports with more waiting than this one until the link's may take another message; false if it has most. */
+	const makeRoom = (): boolean => {
+		while (link.waiting >= LINK_WAITING_BYTES) {
+			let most: Held = self;
+			for (const port of link.held) if (port.waiting() > most.waiting()) most = port;
+			if (most === self) return false;
+			most.stop();
+		}
+		return true;
+	};
+	const abandon = () => {
+		if (over) return;
+		closing = true;
+		queue = [];
+		head = 0;
+		gone = 0;
+		wait(-waiting);
+		if (drain === undefined) draining();
+		pump();
 	};
 	const draining = () => {
 		if (drain !== undefined) clearTimeout(drain);
@@ -172,8 +224,9 @@ export function createPortWriter(link: LinkWindow, send: (bytes: Uint8Array) => 
 	return {
 		write(bytes) {
 			if (over || closing) return true;
-			// Whatever its size, a message is taken when nothing waits before it.
-			if (waiting > 0 && waiting >= Math.min(PORT_WAITING_BYTES, LINK_WAITING_BYTES - link.waiting)) return false;
+			// One that can go now needs no room here. Any other is taken whatever its size, once there is some.
+			const goes = waiting === 0 && bytes.byteLength <= window.room();
+			if (!goes && (waiting >= PORT_WAITING_BYTES || !makeRoom())) return false;
 			queue.push(bytes);
 			wait(bytes.byteLength + MESSAGE_OVERHEAD);
 			if (unhook === undefined) pump();
@@ -192,6 +245,7 @@ export function createPortWriter(link: LinkWindow, send: (bytes: Uint8Array) => 
 			draining();
 			pump();
 		},
+		abandon,
 		end,
 	};
 }

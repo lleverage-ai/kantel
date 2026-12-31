@@ -380,6 +380,8 @@ interface Pending {
 
 interface StreamSender {
 	taken(bytes: number): void;
+	/** A port's: Kantel ends it, its host goes on with what it has (`PortWriter.abandon`). */
+	abandon?(): void;
 	end(): void;
 }
 
@@ -737,7 +739,14 @@ export function createHostHub(options: HostHubOptions): HostHub {
 
 	/** Ends a stream from here, its host told why. */
 	const endStream = (connection: Connection, stream: number, reason: string) => {
-		if (drop(connection, stream) !== undefined) send(connection, { type: "stream.close", stream, reason });
+		const abandon = connection.senders.get(stream)?.abandon;
+		if (abandon === undefined) {
+			if (drop(connection, stream) === undefined) return;
+		} else {
+			if (!connection.streams.delete(stream)) return;
+			abandon();
+		}
+		send(connection, { type: "stream.close", stream, reason });
 	};
 
 	/** Kantel's end of a port's stream the host opened. */
@@ -747,10 +756,15 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			// One stream's end as the link goes leaves room for the next to send.
 			if (!connection.closed) connection.socket.sendBinary(encodeStreamFrame(stream, bytes));
 		};
+		const tooSlow = () => {
+			const why = "The sandbox takes what it is sent too slowly";
+			endStream(connection, stream, why);
+			sink.end(why);
+		};
 		// Its host may have ended it as it opened.
 		const writer =
 			connection.portAcks && open()
-				? createPortWriter(connection.window, sendFrame, () => connection.senders.delete(stream))
+				? createPortWriter(connection.window, sendFrame, () => connection.senders.delete(stream), tooSlow)
 				: undefined;
 		if (writer !== undefined) connection.senders.set(stream, writer);
 		return {
@@ -758,10 +772,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			write(bytes) {
 				if (bytes.byteLength === 0 || !open()) return;
 				if (writer === undefined) return sendFrame(bytes);
-				if (writer.write(bytes)) return;
-				const why = "The sandbox takes what it is sent too slowly";
-				endStream(connection, stream, why);
-				sink.end(why);
+				if (!writer.write(bytes)) tooSlow();
 			},
 			close() {
 				if (writer === undefined) return endStream(connection, stream, CLOSED_BY_CLIENT);

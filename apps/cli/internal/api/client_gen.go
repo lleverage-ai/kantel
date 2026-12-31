@@ -228,6 +228,8 @@ type GetSandboxShapesQuery struct {
 	Host *string
 	// The shapes a sandbox in this pool (`CreateSandboxBody.pool`, its ID or name) may be, from its hosts. Default: from the hosts a create naming no pool may use, in the default pools.
 	Pool *string
+	// The shapes a sandbox with these `CreateSandboxBody.hostLabels` may be, from the hosts with every one: `hostLabel.site=home`.
+	HostLabel map[string]string
 }
 
 func (q *GetSandboxShapesQuery) values() url.Values {
@@ -238,6 +240,7 @@ func (q *GetSandboxShapesQuery) values() url.Values {
 	setQuery(v, "account", q.Account)
 	setQuery(v, "host", q.Host)
 	setQuery(v, "pool", q.Pool)
+	setQuery(v, "hostLabel", q.HostLabel)
 	return v
 }
 

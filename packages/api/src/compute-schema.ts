@@ -3131,6 +3131,13 @@ export const SandboxShapesQuery = Type.Object(
 					"Default: from the hosts a create naming no pool may use, in the default pools.",
 			}),
 		),
+		hostLabel: Type.Optional(
+			Type.Record(Type.String(), Type.String(), {
+				description:
+					"The shapes a sandbox with these `CreateSandboxBody.hostLabels` may be, from the hosts with every one: " +
+					"`hostLabel.site=home`.",
+			}),
+		),
 	},
 	{ title: "SandboxShapesQuery" },
 );

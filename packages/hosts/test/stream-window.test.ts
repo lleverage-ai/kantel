@@ -137,6 +137,54 @@ describe("what a port's client sends", () => {
 	});
 });
 
+describe("a link whose ports take nothing", () => {
+	it("holds no more for many than for a few, and keeps those that hold little", async () => {
+		const host = await hostWith();
+		const ports: { stream: number; written: number; ended: boolean }[] = [];
+		const open = async (bytes: number) => {
+			const port = { stream: 0, written: bytes, ended: false };
+			const opened = await host.port({
+				data: () => undefined,
+				end: () => {
+					port.ended = true;
+				},
+			});
+			port.stream = opened.stream;
+			ports.push(port);
+			opened.write(new Uint8Array(bytes));
+			return port;
+		};
+		const held = () => ports.reduce((sum, port) => sum + (port.ended ? 0 : port.written - host.got(port.stream)), 0);
+		for (let i = 0; i < 8; i++) await open(8 * MiB);
+		const small = await open(MiB);
+		expect(small.written - host.got(small.stream)).toBeGreaterThan(0);
+		for (let i = 0; i < 60; i++) {
+			await open(8 * MiB);
+			expect(held()).toBeLessThanOrEqual(40 * MiB);
+		}
+		expect(small.ended).toBe(false);
+		// The newest is kept too: a port isn't refused for what others hold. Each one ended is told to the host once.
+		expect(ports.at(-1)?.ended).toBe(false);
+		const over = ports.filter((port) => port.ended).map((port) => port.stream);
+		expect(over.length).toBeGreaterThan(50);
+		expect(host.closes.map((close) => close.stream).sort((a, b) => a - b)).toEqual(over);
+		// The host goes on giving a sandbox what it has of a port that is over, so it is still counted.
+		expect(host.held()).toBeLessThan(HOST_LINK_QUEUE);
+	});
+
+	it("tells the host of a port that was closing when its room is needed", async () => {
+		const host = await hostWith();
+		for (let i = 0; i < 5; i++) (await host.port()).write(new Uint8Array(8 * MiB));
+		const closing = await host.port();
+		closing.write(new Uint8Array(15 * MiB));
+		closing.close();
+		expect(host.closes).toEqual([]);
+		for (let i = 0; i < 4; i++) (await host.port()).write(new Uint8Array(8 * MiB));
+		expect(host.closes[0]).toMatchObject({ stream: closing.stream, reason: "closed by the client" });
+		expect(host.ends).toEqual([]);
+	});
+});
+
 describe("a stream whose sandbox takes nothing", () => {
 	it("sends what it was given before its client went, then closes, and is counted until that is taken", async () => {
 		const host = await hostWith();
@@ -163,7 +211,8 @@ describe("a stream whose sandbox takes nothing", () => {
 			port.write(new Uint8Array(9 * MiB));
 			port.close();
 		}
-		expect(host.closes).toEqual([]);
+		// Those that would leave too much waiting are told of their end before it is due.
+		expect(host.closes.length).toBeLessThan(40);
 		vi.advanceTimersByTime(10_000);
 		expect(host.closes).toHaveLength(40);
 		expect(vi.getTimerCount()).toBe(0);
@@ -176,17 +225,16 @@ describe("a stream whose sandbox takes nothing", () => {
 		const host = await hostWith();
 		vi.useFakeTimers();
 		const [ended, dropped] = [await host.port(), await host.port()];
-		// Enough of them that each one's end leaves room for another's bytes.
-		for (const port of [ended, dropped, ...(await Promise.all(Array.from({ length: 20 }, () => host.port())))]) {
-			port.write(new Uint8Array(9 * MiB));
-		}
+		// Enough on their way that each one's end leaves room for another's bytes.
+		for (let i = 0; i < 5; i++) (await host.port()).write(new Uint8Array(PORT_WINDOW_BYTES));
+		for (const port of [ended, dropped, await host.port(), await host.port()]) port.write(new Uint8Array(9 * MiB));
 		ended.close();
 		host.send({ type: "stream.close", stream: ended.stream, reason: "closed by the sandbox" });
 		dropped.close();
 		host.closed();
 		expect(vi.getTimerCount()).toBe(0);
 		expect(host.closes).toEqual([]);
-		expect(host.ends).toHaveLength(20);
+		expect(host.ends).toHaveLength(7);
 	});
 
 	it("has its host told when what takes its bytes fails", async () => {
