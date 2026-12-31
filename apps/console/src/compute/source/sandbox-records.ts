@@ -299,6 +299,7 @@ export function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		...(sandbox.state === "running" && sandbox.health === "unresponsive"
 			? { unresponsive: sandbox.reason ?? "Its guest agent isn't answering. Recover it: a restart that keeps its disk" }
 			: {}),
+		...(sandbox.nextStep === undefined ? {} : { nextStep: sandbox.nextStep }),
 		...(sandbox.usage.memory?.oomKills === undefined ? {} : { oomKills: sandbox.usage.memory.oomKills }),
 		shared: sandbox.visibility === "organisation",
 		...(sandbox.source?.sandboxId === undefined ? {} : { forkedFrom: sandbox.source.sandboxId }),

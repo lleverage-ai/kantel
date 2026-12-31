@@ -264,10 +264,10 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				var failed []string
+				var failed []api.Sandbox
 				for _, s := range forked.Items {
 					if s.State == api.SandboxStateError {
-						failed = append(failed, s.ID)
+						failed = append(failed, s)
 					}
 				}
 				c.Emit(raw, forked, func() string {
@@ -655,7 +655,7 @@ func runNew(c *cli.Context) error {
 	c.Emit(raw, value, func() string {
 		if sandbox.State == api.SandboxStateError {
 			return fmt.Sprintf("Couldn't start %s (%s): %s%s, %s.\n", s.Paint(cli.Bold, sandbox.ID), sandbox.Name,
-				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + failedNext(c, sandbox.ID)
+				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + failedNext(c, *sandbox)
 		}
 		tick := ""
 		if s.On {
@@ -690,9 +690,19 @@ func runNew(c *cli.Context) error {
 }
 
 // failedNext is what to type next for sandboxes that were made but couldn't start: they are kept, in error.
-func failedNext(c *cli.Context, ids ...string) string {
-	return "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel start", ids) + "\n" +
-		"  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
+func failedNext(c *cli.Context, failed ...api.Sandbox) string {
+	var ids, resumable []string
+	for _, s := range failed {
+		ids = append(ids, s.ID)
+		if nextStep(s) != api.SandboxNextStepDelete {
+			resumable = append(resumable, s.ID)
+		}
+	}
+	again := ""
+	if len(resumable) > 0 {
+		again = "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel resume", resumable) + "\n"
+	}
+	return again + "  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
 }
 
 // refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before

@@ -385,6 +385,7 @@ describe("sandboxes", () => {
 		const [listed] = await source.sandboxes.list(accountId);
 		expect(listed?.state).toBe("running");
 		expect(listed?.unresponsive).toContain("out of memory");
+		expect(listed?.nextStep).toBe("recover");
 		expect(sandboxActions("running", listed?.unresponsive !== undefined)).toMatchObject({
 			connect: false,
 			fork: false,

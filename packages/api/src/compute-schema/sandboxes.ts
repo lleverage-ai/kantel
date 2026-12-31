@@ -39,13 +39,22 @@ export const SandboxState = Type.Union(
 			"first copy is made (`copying`), when it still runs them. " +
 			"`stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like " +
 			"`stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the " +
-			"last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected " +
+			"last operation failed or the machine was lost; its `nextStep` says what to do. `lost`: its host stayed disconnected " +
 			"past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer " +
 			"counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. " +
 			"A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. " +
 			"`deleting`, `deleted`: erased for good, with its snapshots.",
 	},
 );
+
+export const SandboxNextStep = Type.Union([Type.Literal("resume"), Type.Literal("recover"), Type.Literal("delete")], {
+	title: "SandboxNextStep",
+	description:
+		"What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its " +
+		"disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, " +
+		"which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. " +
+		"`delete`: nothing can start it again. Later versions may add others.",
+});
 
 export const SandboxOnHostLost = Type.Union([Type.Literal("recreate"), Type.Literal("lost")], {
 	title: "SandboxOnHostLost",
@@ -102,6 +111,7 @@ export const SandboxNotRunning = Type.Object(
 				"What to do, in words, such as `Resume it with kantel resume sbx_4kq9x2mt or POST " +
 				"/v1/sandboxes/sbx_4kq9x2mt/resume, then try again`.",
 		}),
+		nextStep: Type.Optional(SandboxNextStep),
 	},
 	{
 		title: "SandboxNotRunning",
@@ -334,6 +344,8 @@ export const Sandbox = Type.Object(
 					"someone asked for has none.",
 			}),
 		),
+		// Absent while nothing is wrong with it.
+		nextStep: Type.Optional(SandboxNextStep),
 		placementReason: Type.Optional(PlacementReason),
 		visibility: SandboxVisibility,
 		capabilities: SandboxCapabilities,
@@ -938,6 +950,7 @@ export const ForkedSandboxes = Type.Object({ items: Type.Array(Sandbox) }, { tit
 
 export type NewSandboxType = Static<typeof NewSandboxType>;
 export type SandboxState = Static<typeof SandboxState>;
+export type SandboxNextStep = Static<typeof SandboxNextStep>;
 export type SandboxOnHostLost = Static<typeof SandboxOnHostLost>;
 export type SandboxNotRunningCode = Static<typeof SandboxNotRunningCode>;
 export type SandboxNotRunning = Static<typeof SandboxNotRunning>;

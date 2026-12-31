@@ -221,7 +221,7 @@ const crowd = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
 		};
 	});
 
-/** What went wrong at length, a sandbox whose agent stopped answering, and an error with nothing said. */
+/** What went wrong at length, a sandbox whose agent stopped answering, an error with nothing said, and one only to delete. */
 const failing = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
 	sandboxes.map((box, at) => {
 		if (at === 2)
@@ -234,12 +234,19 @@ const failing = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
 			return {
 				...box,
 				error:
-					"The host refused to start it: its disk is on /var/lib/kantel/volumes/2f1c8e7a5b, which is full (3,840 of 3,840 GB). Free some space on the host, or recover it to try again from its last snapshot, which is 12 minutes old.",
+					"The host refused to start it: its disk is on /var/lib/kantel/volumes/2f1c8e7a5b, which is full (3,840 of 3,840 GB). Free some space on the host, then try again.",
 			};
 		if (at === 4) {
 			const { error: _, ...rest } = box;
 			return { ...rest, state: "error" };
 		}
+		if (at === 5)
+			return {
+				...box,
+				state: "error",
+				nextStep: "delete",
+				error: "Its host was revoked, so it can't be reached; delete it to write it off",
+			};
 		return box;
 	});
 
@@ -253,7 +260,7 @@ export const ComingInPages: Story = () => <Scenario change={crowd} paged />;
 export const ManyMobile: Story = () => <Scenario narrow change={crowd} />;
 ManyMobile.meta = { width: 390 };
 
-/** Sandboxes that failed: each says why under its row, whole, with Recover beside it. */
+/** Sandboxes that failed: each says why under its row, whole, with Resume or Recover beside it. */
 export const Failing: Story = () => <Scenario change={failing} />;
 
 /** The same on a phone. */

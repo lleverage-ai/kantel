@@ -123,13 +123,24 @@ func errorResult(message string) toolResult {
 }
 
 // stateLine is a sandbox's state for a tool's answer: running, or that its host can't be reached, or for one in error,
-// why, with what to do when its boot couldn't place it.
+// why; then what to do about one that isn't working.
 func stateLine(s api.Sandbox) string {
 	if hostUnreachable(s) {
 		return string(s.State) + " as far as Kantel knows: its host isn't connected, so it can't be reached until the host is back"
 	}
+	step := agentStep(s)
+	if step != "" {
+		step = "\n" + step
+	}
 	if s.State != api.SandboxStateError {
-		return string(s.State)
+		said := string(s.State)
+		if nextStep(s) == api.SandboxNextStepRecover {
+			said += ", but its agent isn't answering"
+		}
+		if s.Reason != nil && step != "" {
+			said += ": " + *s.Reason
+		}
+		return said + step
 	}
 	why, reason, hint := "", "", ""
 	if s.PlacementReason != nil {
@@ -141,7 +152,7 @@ func stateLine(s api.Sandbox) string {
 	if s.Reason != nil {
 		reason = ": " + *s.Reason
 	}
-	return "error" + why + reason + hint
+	return "error" + why + reason + hint + step
 }
 
 // outputResult is the part of a command's stream read from part's offset, as text. A second text says which part it is, and how to go on.
@@ -301,6 +312,8 @@ func kantelErrorResult(e *api.Error) toolResult {
 	hint := ""
 	if code, _ := notRunning["code"].(string); code == "sandbox_starting" {
 		hint = "The sandbox is still starting: call the tool again in a moment."
+	} else if h, ok := agentSteps[refusalStep(notRunning)]; ok {
+		hint = h
 	} else if held, ok := e.Details["idempotencyKey"].(string); ok {
 		hint = idempotencyHints[held]
 	} else if h, ok := placementHints[e.Reason]; ok && e.Reason != "" {

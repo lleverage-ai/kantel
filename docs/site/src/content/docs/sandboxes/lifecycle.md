@@ -297,14 +297,20 @@ A fork also gets the ports its source has exposed when it's forked, once the for
 
 ## Recover
 
-A sandbox that stops answering, or lands in `error`, can be recovered. Kantel restarts its machine on its disk as it is. Anything in memory is lost.
+A sandbox that isn't working says what to do first in its `nextStep`:
+
+| `nextStep` | When | What it does |
+| --- | --- | --- |
+| `resume` | It is in `error` | [Resume](#resume-or-start) it: its disk is kept, and so is any memory it was paused with |
+| `recover` | It is running, but its agent doesn't answer (`health` is `unresponsive`) | Restarts its machine on its disk as it is. Anything in memory is lost |
+| `delete` | It is `lost`, its host was revoked, or it is a copy that was never made | Nothing can start it again |
+
+If a sandbox in `error` can't be resumed, such as one whose saved memory won't load, recover it: it starts from its disk, without its memory.
 
 ```sh
 curl -s -X POST "$KANTEL_URL/v1/sandboxes/sbx_4kq9x2mt/recover" \
   -H "authorization: Bearer $KANTEL_API_KEY"
 ```
-
-A resume also works on a sandbox in `error`, from its newest snapshot.
 
 A running sandbox is recovered too, so a retry would restart it again and end what had started since. Send an `Idempotency-Key` to make a retry answer the first recover instead.
 

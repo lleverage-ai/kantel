@@ -547,7 +547,7 @@ export const EVAL_RUNNER = sandbox({
 	costCents: 3,
 	hostId: "hst_home",
 	hostName: "home-server",
-	error: "The machine stopped answering. Its disk is safe: recover it, or resume it on another host.",
+	error: "The machine stopped answering. Its disk is safe.",
 	forkedFrom: DEV_STACK.id,
 	environments: [{ id: "env_evals", name: "evals" }],
 });

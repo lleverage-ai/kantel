@@ -1994,6 +1994,7 @@ A bucket mount as the sandbox shows it after a refresh.
 | `state` | [SandboxState](/api/reference/types/#sandboxstate) | yes |  |
 | `health` | [SandboxHealth](/api/reference/types/#sandboxhealth) | no |  |
 | `reason` | string | no | Why it is in `error` or `degraded`, in words; or why Kantel stopped or paused it: `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, or a rule's reason. A stop someone asked for has none. |
+| `nextStep` | [SandboxNextStep](/api/reference/types/#sandboxnextstep) | no |  |
 | `placementReason` | [PlacementReason](/api/reference/types/#placementreason) | no |  |
 | `visibility` | [SandboxVisibility](/api/reference/types/#sandboxvisibility) | yes |  |
 | `capabilities` | [SandboxCapabilities](/api/reference/types/#sandboxcapabilities) | yes |  |
@@ -2218,6 +2219,12 @@ A move's dry run (`GET /sandboxes/{sandboxId}/move`): where a move may take it, 
 | `bytesPerSecond` | integer | no | The rate `pauseMs` is estimated at: the rate the new host's last fetch from its host ran at (or the other way), as the hosts measure it, else 1 Gbit/s (`rateMeasured` false). (minimum 1) |
 | `rateMeasured` | boolean | no | `bytesPerSecond` was measured by the hosts, rather than assumed. |
 
+### SandboxNextStep
+
+What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again. Later versions may add others.
+
+One of: `"resume"` or `"recover"` or `"delete"`.
+
 ### SandboxNotRunning
 
 The `details` of the `conflict` (409) a call that needs a running sandbox (commands, files, ports, file URLs, archives) answers when the sandbox isn't running. A call made while it is starting waits for it, up to 60 seconds, before it answers `sandbox_starting`. Kantel never resumes a stopped sandbox for such a call.
@@ -2229,6 +2236,7 @@ The `details` of the `conflict` (409) a call that needs a running sandbox (comma
 | `state` | [SandboxState](/api/reference/types/#sandboxstate) | yes |  |
 | `stopReason` | string | no | Why it stopped, paused or failed, where Kantel recorded it (the sandbox's `reason`): `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, a rule's reason when Kantel stopped it, or what failed. A stop someone asked for has none. Not `details.reason`, which is a placement's. |
 | `hint` | string | yes | What to do, in words, such as `Resume it with kantel resume sbx_4kq9x2mt or POST /v1/sandboxes/sbx_4kq9x2mt/resume, then try again`. |
+| `nextStep` | [SandboxNextStep](/api/reference/types/#sandboxnextstep) | no |  |
 
 ### SandboxNotRunningCode
 
@@ -2374,7 +2382,7 @@ How its machine's latest start (a create, fork, start or resume) took its time, 
 
 ### SandboxState
 
-`starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.
+`starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; its `nextStep` says what to do. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.
 
 One of: `"starting"` or `"running"` or `"stopping"` or `"stopped"` or `"paused"` or `"moving"` or `"error"` or `"lost"` or `"deleting"` or `"deleted"`.
 
