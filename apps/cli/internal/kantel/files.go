@@ -698,7 +698,7 @@ func commandsAndFiles() cli.Section {
 						target = filepath.Join(target, name)
 					}
 					return target, nil
-				})
+				}, throughLinks)
 				if err != nil {
 					return err
 				}
@@ -996,7 +996,7 @@ func runScp(c *cli.Context) error {
 			return "", err
 		}
 		return here, nil
-	})
+	}, throughLinks)
 	if err != nil {
 		return err
 	}

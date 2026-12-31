@@ -1495,6 +1495,58 @@ func TestDownloadGoesWhereItsLinkLeadsWhenItArrives(t *testing.T) {
 	}
 }
 
+// A folder's files stay below where it is copied to, whatever comes there while they arrive.
+func TestScpOfAFolderFollowsNoLinkThatComesAsItRuns(t *testing.T) {
+	big := bigPattern(1024*1024 + 64)
+	for name, linked := range map[string]string{"the file": "sub/big.bin", "its folder": "sub"} {
+		for was, existed := range map[string]bool{"over a file": true, "a new file": false} {
+			t.Run(name+", "+was, func(t *testing.T) {
+				dir, elsewhere := t.TempDir(), t.TempDir()
+				outside, sub := filepath.Join(elsewhere, "big.bin"), filepath.Join(dir, "out", "srv", "sub")
+				_ = os.WriteFile(outside, []byte("original"), 0o644)
+				_ = os.MkdirAll(sub, 0o755)
+				if existed {
+					_ = os.WriteFile(filepath.Join(sub, "big.bin"), []byte("before"), 0o644)
+				}
+				at, to := filepath.Join(dir, "out", "srv", linked), outside
+				if linked == "sub" {
+					to = elsewhere
+				}
+				var once sync.Once
+				r := run(t, []string{"scp", "-r", "sbx_test1:/srv", "out"}, opts{configDir: dir, routes: routes{
+					"GET /v1/sandboxes/sbx_test1/files/list": func(c call) any {
+						items := map[string][]any{
+							"/":        {map[string]any{"name": "srv", "path": "/srv", "kind": "directory", "size": 0}},
+							"/srv":     {map[string]any{"name": "sub", "path": "/srv/sub", "kind": "directory", "size": 0}},
+							"/srv/sub": {map[string]any{"name": "big.bin", "path": "/srv/sub/big.bin", "kind": "file", "size": len(big)}},
+						}
+						path := url.Values(c.Query).Get("path")
+						return map[string]any{"path": path, "items": items[path]}
+					},
+					"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
+						if url.Values(c.Query).Get("offset") != "0" {
+							once.Do(func() {
+								_ = os.Rename(at, filepath.Join(dir, "moved"))
+								_ = os.Symlink(to, at)
+							})
+						}
+						return ranged("/srv/sub/big.bin", big)(c)
+					},
+					"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any { return kantelError(501, "not_supported", "mounts off") },
+				}})
+				eq(t, "exit", r.Code, 1)
+				contains(t, "stderr", r.Stderr, "is a link, which kantel doesn't write through")
+				got, _ := os.ReadFile(outside)
+				eq(t, "the file outside", string(got), "original")
+				left, _ := os.ReadDir(elsewhere)
+				eq(t, "files outside", len(left), 1)
+				staged, _ := filepath.Glob(filepath.Join(sub, ".*kantel-*"))
+				eq(t, "downloads left", len(staged), 0)
+			})
+		}
+	}
+}
+
 // Nothing here ends a write to a pipe nobody reads but leaving it.
 func TestCtrlCEndsADownloadThatWaitsOnAPipe(t *testing.T) {
 	big := bigPattern(3 * 1024 * 1024)
@@ -1564,7 +1616,7 @@ func TestCtrlCWhileADownloadIsPutInPlaceFinishesItAndExits130(t *testing.T) {
 	err = interruptible(func(c *cli.Context) error {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 		<-c.Ctx.Done()
-		return place(f, target, int64(len(big)))
+		return place(f, target, int64(len(big)), throughLinks)
 	})(c)
 	eq(t, "exit", err, error(cli.ExitCode(130)))
 	got, _ := os.ReadFile(target)
@@ -1599,7 +1651,7 @@ func TestDownloadOverAFileThatRunsOutOfRoom(t *testing.T) {
 			var was syscall.Rlimit
 			_ = syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was)
 			_ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 3 * mib, Max: was.Max})
-			err = place(f, target, int64(len(big)))
+			err = place(f, target, int64(len(big)), throughLinks)
 			_ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &was)
 			if err == nil {
 				t.Fatal("placed with no room for it")

@@ -621,8 +621,9 @@ func interruptible(run func(c *cli.Context) error) func(c *cli.Context) error {
 }
 
 // downloadToFile copies the file at p in the sandbox to where targetFor says, given its absolute path: that path, the
-// local one and its size. The local file is written only once all of it has arrived, and stays whose it was.
-func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(remote string) (string, error)) (string, string, int64, error) {
+// local one and its size. The local file is written only once all of it has arrived, and stays whose it was. Where a path
+// here lands, or that it may not, is for lands to say.
+func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(remote string) (string, error), lands landing) (string, string, int64, error) {
 	r, err := openRemote(ctx, client, sandboxID, p)
 	if err != nil {
 		return "", "", 0, err
@@ -631,12 +632,16 @@ func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string
 	if err != nil {
 		return "", "", 0, err
 	}
-	size, err := r.save(ctx, target)
+	size, err := r.save(ctx, target, lands)
 	return r.path, target, size, err
 }
 
-// linkedTo is the path a file written at target ends up at: through each link, to a file that may not be there yet.
-func linkedTo(target string) string {
+// landing is the file that a download to named writes. It is asked as the download begins and again as it is put in place,
+// as links may have come or changed meanwhile.
+type landing func(named string) (string, error)
+
+// throughLinks lands where named leads: through each link, to a file that may not be there yet.
+func throughLinks(target string) (string, error) {
 	// A loop of links ends where opening it says so.
 	for range 40 {
 		link, err := os.Readlink(target)
@@ -649,14 +654,21 @@ func linkedTo(target string) string {
 		}
 		target = link
 	}
-	return target
+	return target, nil
+}
+
+// under lands at named itself, which no link below root may lead away from: what a sandbox sends stays under root.
+func under(root string) landing {
+	return func(named string) (string, error) { return named, noLinkBelow(root, named) }
 }
 
 // save writes the file to a new one beside named first, so a transfer that is cut leaves named as it was, and puts it
-// in place once it is whole (place). Through a link it is the file linked to that is written; a device or a pipe is
-// written to as the file arrives.
-func (r *remoteFile) save(ctx context.Context, named string) (int64, error) {
-	target := linkedTo(named)
+// in place once it is whole (place). A device or a pipe is written to as the file arrives.
+func (r *remoteFile) save(ctx context.Context, named string, lands landing) (int64, error) {
+	target, err := lands(named)
+	if err != nil {
+		return 0, err
+	}
 	created := fs.FileMode(0o666)
 	// Opened as writing over it is, so one that may not be written to is refused before anything is read.
 	existing, err := untilStopped(ctx, func() (*os.File, error) { return os.OpenFile(target, os.O_WRONLY, 0) })
@@ -686,16 +698,19 @@ func (r *remoteFile) save(ctx context.Context, named string) (int64, error) {
 		_, _ = f.Close(), os.Remove(f.Name())
 		return n, err
 	}
-	return n, place(f, named, n)
+	return n, place(f, named, n, lands)
 }
 
-// place makes f, all size bytes of a download, what is at named now that it has arrived: whatever was there when it
-// began, a link to somewhere else included, may have been replaced since. A file there is written over, which keeps
+// place makes f, all size bytes of a download, the file where named lands now that it has arrived: whatever was there when
+// it began, a link included, may have been replaced since. A file there is written over, which keeps
 // whose it is and who may read it; else f is renamed to it. Once begun it isn't stopped, but by a second Ctrl+C, which
 // leaves f. f is gone after, except where it is the one whole copy: that file could only be written in part, or named
 // now leads to where f can't be renamed.
-func place(f *os.File, named string, size int64) error {
-	target := linkedTo(named)
+func place(f *os.File, named string, size int64, lands landing) error {
+	target, err := lands(named)
+	if err != nil {
+		return errors.Join(err, f.Close(), os.Remove(f.Name()))
+	}
 	info, err := os.Lstat(target)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err = f.Close(); err == nil {
@@ -714,7 +729,7 @@ func place(f *os.File, named string, size int64) error {
 		err = cli.Fail(target + " stopped being a file while the download ran")
 	}
 	if err == nil {
-		spoilt, err = copyOver(target, f, size)
+		spoilt, err = copyOver(target, info, f, size)
 	}
 	err = errors.Join(err, f.Close())
 	if spoilt && err != nil {
@@ -723,9 +738,9 @@ func place(f *os.File, named string, size int64) error {
 	return errors.Join(err, os.Remove(f.Name()))
 }
 
-// copyOver makes the contents of the file at target from's, size bytes long. What goes past its end is written first:
+// copyOver makes the contents of there, the file at target, from's, size bytes long. What goes past its end is written first:
 // that is what takes room, so on a full disk the file is put back as it was. spoilt is whether it no longer has what it had.
-func copyOver(target string, from *os.File, size int64) (spoilt bool, err error) {
+func copyOver(target string, there fs.FileInfo, from *os.File, size int64) (spoilt bool, err error) {
 	to, err := os.OpenFile(target, os.O_WRONLY, 0)
 	if err != nil {
 		return false, err
@@ -734,6 +749,9 @@ func copyOver(target string, from *os.File, size int64) (spoilt bool, err error)
 	info, err := to.Stat()
 	if err != nil {
 		return false, err
+	}
+	if !os.SameFile(there, info) {
+		return false, cli.Fail(target + " was replaced as the download was put there")
 	}
 	part := func(offset, n int64) error {
 		_, err := io.CopyN(io.NewOffsetWriter(to, offset), io.NewSectionReader(from, offset, n), n)
@@ -1533,18 +1551,16 @@ func downloadTree(ctx context.Context, client *api.Client, sandboxID, p, target 
 	}
 	var mu sync.Mutex
 	var total int64
+	lands := under(target)
 	err = eachLimited(files, transferConcurrency, func(file string) error {
 		local := filepath.Join(append([]string{target}, strings.Split(file, "/")...)...)
 		_, _, size, err := downloadToFile(ctx, client, sandboxID, remoteJoin(p, file), func(string) (string, error) {
-			if err := os.MkdirAll(filepath.Dir(local), 0o777); err != nil {
+			// Before its folders are made, as those would go through a link too (cache → ~/.ssh).
+			if _, err := lands(local); err != nil {
 				return "", err
 			}
-			// Never through a link already here (cache → ~/.ssh): what a sandbox sends stays under the target.
-			if err := noLinkBelow(target, local); err != nil {
-				return "", err
-			}
-			return local, nil
-		})
+			return local, os.MkdirAll(filepath.Dir(local), 0o777)
+		}, lands)
 		if err != nil {
 			return err
 		}
