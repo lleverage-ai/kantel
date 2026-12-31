@@ -110,6 +110,7 @@ function OrganisationsList({
 	const { state: counts } = useLoad<ReadonlyMap<string, number>>(
 		(show) => memberCounts(source, show),
 		[source, organisations.map(({ id }) => id).join()],
+		{ skip: organisations.length === 0 },
 	);
 	const actions =
 		onCreate === undefined && onJoin === undefined ? null : (
