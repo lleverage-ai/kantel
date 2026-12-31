@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { CommandOutputSource, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
+import type {
+	CommandOutputSource,
+	Sandbox,
+	SandboxesSource,
+	SandboxSnapshot,
+	SnapshotsSource,
+} from "./compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -24,12 +30,14 @@ function Scenario({
 	options = {},
 	change = (source) => source,
 	snapshots,
+	sandbox = API_SERVER,
 }: {
 	open?: readonly string[];
 	narrow?: boolean;
 	options?: ComputeFixtureOptions;
 	change?: (source: SandboxesSource) => SandboxesSource;
 	snapshots?: SnapshotsSource["history"];
+	sandbox?: Sandbox;
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures(options);
@@ -40,7 +48,7 @@ function Scenario({
 		<SandboxLogs
 			source={source.sandboxes}
 			snapshots={source.snapshots}
-			sandbox={API_SERVER}
+			sandbox={sandbox}
 			now={FIXTURE_NOW}
 			narrow={narrow}
 			initialOpen={open}
@@ -195,6 +203,47 @@ export const EventsUnread: Story = () => <Scenario snapshots={unread} />;
 
 /** Its commands can't be read: All says so, and Events shows what happened all the same. */
 export const CommandsUnread: Story = () => <Scenario change={(source) => ({ ...source, history: unread })} />;
+
+/** Opened as its sandbox was lost, its command still recorded as running: killed, until how it ended is recorded. */
+export const LostSince: Story = () => (
+	<Scenario
+		open={["cmd_6"]}
+		sandbox={{ ...API_SERVER, state: "lost" }}
+		change={(source) => {
+			const writtenAt = Date.now() + 20_000;
+			return {
+				...source,
+				history: async (id, newer) => {
+					const read = await source.history(id, newer);
+					if (Date.now() < writtenAt) return read;
+					const ended = { state: "exited", exitCode: 7, durationMs: 9_000, stdout: "Its last words" } as const;
+					return { ...read, items: read.items.map((item) => (item.id === "cmd_6" ? { ...item, ...ended } : item)) };
+				},
+				commandOutput: {
+					...source.commandOutput,
+					follow: () => Promise.reject(new Error("A lost sandbox's command was followed.")),
+				},
+			};
+		}}
+	/>
+);
+
+/** One in a sandbox that runs, whose event is written well after its page last changed. */
+export const EventLate: Story = () => (
+	<Scenario
+		change={(source) => {
+			const writtenAt = Date.now() + 30_000;
+			return {
+				...source,
+				events: async (id, accountId) => {
+					const read = await source.events(id, accountId);
+					const late = { id: "evt_late", type: "sandbox.degraded", at: FIXTURE_NOW, reason: "Written late" };
+					return Date.now() < writtenAt ? read : { ...read, items: [late, ...read.items] };
+				},
+			};
+		}}
+	/>
+);
 
 /** One that printed nothing. */
 export const NoOutput: Story = () => <Scenario open={["cmd_4a"]} />;

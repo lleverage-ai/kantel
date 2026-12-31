@@ -676,6 +676,7 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		...(sandbox.state === "running" && sandbox.health === "unresponsive"
 			? { unresponsive: sandbox.reason ?? "Its guest agent isn't answering. Recover it: a restart that keeps its disk" }
 			: {}),
+		...(sandbox.usage.memory?.oomKills === undefined ? {} : { oomKills: sandbox.usage.memory.oomKills }),
 		shared: sandbox.visibility === "organisation",
 		...(sandbox.source?.sandboxId === undefined ? {} : { forkedFrom: sandbox.source.sandboxId }),
 		...environmentRefsOf(sandbox, context),
@@ -686,6 +687,7 @@ function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 			: {
 					// Its host isn't connected: its state is only the last known, and nothing reaches its machine.
 					...(sandbox.hostReachable === false ? { hostUnreachable: true } : {}),
+					...(sandbox.capabilities.pause ? { pausable: true } : {}),
 					...baseFieldOf(sandbox),
 					...mountsOf(sandbox, context),
 					...imageOf(sandbox),
@@ -816,6 +818,7 @@ function sandboxesSource(context: Context): SandboxesSource {
 			return view(made);
 		},
 		stop: async (id) => view(await api.stopSandbox(id, {})),
+		pause: async (id) => view(await api.stopSandbox(id, { keepMemory: true })),
 		resume: async (id) => view(await api.resumeSandbox(id, {})),
 		fork: async (id) => {
 			const [fork] = (await api.forkSandbox(id, {})).items;
@@ -881,6 +884,17 @@ function sandboxesSource(context: Context): SandboxesSource {
 						...(newer === undefined ? {} : { since: newer.since, also: newer.also.join(",") }),
 					}),
 				commandOf,
+			),
+		// A list defaults to the person's own account, so it names the sandbox's.
+		events: (id, accountId) =>
+			historyPage(
+				(cursor) => api.listEvents({ account: accountId, sandboxId: id, ...after(cursor) }),
+				({ id, type, createdAt, data: { reason } }) => ({
+					id,
+					type,
+					at: createdAt,
+					...(reason === undefined ? {} : { reason }),
+				}),
 			),
 		commandOutput: {
 			read: async (id, commandId, stream, range, signal) =>

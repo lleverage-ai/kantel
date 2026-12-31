@@ -54,6 +54,26 @@ export function groupRows<T extends { readonly id: string }>(
 	});
 }
 
+const NONE_TICKED: ReadonlySet<string> = new Set();
+
+/**
+ * Which of each group's rows are ticked, by the group's key. A group whose ticks are as they were in `last` has the
+ * same set, for `memo`: ticking a row draws its own group alone.
+ */
+export function ticksOf(
+	groups: readonly RowGroup<{ readonly id: string }>[],
+	ticked: ReadonlySet<string>,
+	last: ReadonlyMap<number, ReadonlySet<string>>,
+): ReadonlyMap<number, ReadonlySet<string>> {
+	return new Map(
+		groups.map(({ key, rows }) => {
+			const ids = ticked.size === 0 ? [] : rows.flatMap(({ id }) => (ticked.has(id) ? [id] : []));
+			const was = last.get(key) ?? NONE_TICKED;
+			return [key, ids.length === was.size && ids.every((id) => was.has(id)) ? was : new Set(ids)];
+		}),
+	);
+}
+
 /** Whether two plain values (an API's answers) say the same. */
 export function sameValue(a: unknown, b: unknown): boolean {
 	if (Object.is(a, b)) return true;

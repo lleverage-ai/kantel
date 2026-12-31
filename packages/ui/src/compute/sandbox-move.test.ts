@@ -79,6 +79,7 @@ describe("moving", () => {
 		expect(sandboxActions("moving")).toEqual({
 			connect: false,
 			stop: false,
+			pause: false,
 			resume: false,
 			fork: false,
 			recover: false,

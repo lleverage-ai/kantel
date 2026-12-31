@@ -1,5 +1,5 @@
 // A sandbox's Logs tab: one timeline, newest first, of the commands that ran in it and what happened to it (made,
-// snapshots taken, stopped). A command opens in place with its output, followed while it runs. A table on a wide
+// snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A table on a wide
 // screen, rows on a phone. Follow asks every few seconds, while the page is on screen, for the commands started since
 // the newest it has and those it last saw running.
 
@@ -8,7 +8,7 @@ import { Button } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
 import { SegmentedControl } from "../primitives/controls.tsx";
 import { duration } from "../primitives/format.ts";
-import { ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
+import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EventIcon } from "../primitives/lucide.tsx";
 import { usePageShown } from "../primitives/page-shown.ts";
@@ -18,7 +18,14 @@ import { Badge, StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
 import { CommandOutput } from "./command-output-view.tsx";
-import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
+import type {
+	Sandbox,
+	SandboxCommand,
+	SandboxEvent,
+	SandboxesSource,
+	SandboxSnapshot,
+	SnapshotsSource,
+} from "./compute-model.ts";
 import { FOLLOWED_MAX, useFollow } from "./follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "./history.tsx";
 import { messageOf, table, tableFrame } from "./parts.tsx";
@@ -28,7 +35,15 @@ export type LogFilter = "all" | "commands" | "events";
 /** One line of the timeline: a command, or something that happened to the sandbox. */
 export type LogEntry =
 	| { readonly kind: "command"; readonly id: string; readonly at: number; readonly command: SandboxCommand }
-	| { readonly kind: "event"; readonly id: string; readonly at: number; readonly text: string; readonly by: string };
+	| {
+			readonly kind: "event";
+			readonly id: string;
+			readonly at: number;
+			readonly text: string;
+			readonly by: string;
+			/** It went wrong. */
+			readonly bad?: boolean;
+	  };
 
 const FILTERS: readonly { value: LogFilter; label: string }[] = [
 	{ value: "all", label: "All" },
@@ -39,14 +54,39 @@ const FILTERS: readonly { value: LogFilter; label: string }[] = [
 /** How many open commands are followed at once, newest first: each holds one of the few connections a browser makes. */
 const OPEN_FOLLOWED = 3;
 
+/** When the events are read again soon after the sandbox changes, and how often in any case. */
+const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000];
+const EVENTS_AGAIN_MS = 60_000;
+
+/** How many commands are asked for by ID at once: the API takes 4,096 characters of IDs. */
+const SETTLED_AT_ONCE = 50;
+/** How long after one try to settle a lost sandbox's commands the next comes: doubled each time, up to the last. */
+const SETTLE_MS = { first: 2_000, last: 60_000 };
+
 /**
- * The timeline, newest first: the commands, the sandbox being made (from its environment, or forked), and each
- * snapshot in its history, a stop's as Stopped. Nothing from before `from`, where one of the two isn't read yet.
+ * What the timeline says of an event Kantel recorded, and whether it is bad news. It leaves the others out: the
+ * timeline has the sandbox's making and its snapshots already, and other tabs have the rest.
+ */
+const EVENTS: Readonly<Record<string, { readonly words: string; readonly bad?: true }>> = {
+	"sandbox.oom_kill": { words: "Out of memory", bad: true },
+	"sandbox.error": { words: "Failed", bad: true },
+	"sandbox.degraded": { words: "Degraded", bad: true },
+	"sandbox.recovered": { words: "Recovered" },
+	"sandbox.upgraded": { words: "Upgraded to a microVM" },
+	"sandbox.lost": { words: "Lost", bad: true },
+	"sandbox.recreated": { words: "Made again on another host" },
+};
+
+/**
+ * The timeline, newest first: the commands, the sandbox being made (from its environment, or forked), each snapshot in
+ * its history, a stop's as Stopped, and what else happened to it. Nothing from before `from`, where one of them isn't
+ * read yet.
  */
 export function sandboxTimeline(
 	sandbox: Pick<Sandbox, "id" | "createdAt" | "createdBy" | "forkedFrom">,
 	commands: readonly SandboxCommand[],
 	snapshots: readonly SandboxSnapshot[],
+	events: readonly SandboxEvent[],
 	from = 0,
 ): readonly LogEntry[] {
 	// Its environments aren't named: an attach or a detach changes them after it's made, and Overview lists them.
@@ -61,6 +101,23 @@ export function sandboxTimeline(
 			text: snap.reason === "stop" ? "Stopped, snapshot taken" : "Snapshot taken",
 			by: "Kantel",
 		})),
+		...events.flatMap(({ id, at, type, reason }) => {
+			const known = EVENTS[type];
+			if (known === undefined) return [];
+			const { words, bad = false } = known;
+			// A memory kill's reason begins by saying so.
+			const text = reason === undefined ? words : type === "sandbox.oom_kill" ? reason : `${words}: ${reason}`;
+			return [
+				{
+					kind: "event" as const,
+					id,
+					at,
+					text,
+					by: "Kantel",
+					bad,
+				},
+			];
+		}),
 	];
 	return entries.filter((entry) => entry.at >= from).sort((a, b) => b.at - a.at);
 }
@@ -72,17 +129,23 @@ const readTo = <T,>({ state, more }: HistoryRead<T>, at: (entry: T) => number): 
 };
 
 /**
- * What a filter shows of the commands and the snapshots, each read back to a time of its own: from the later of them
- * where it shows both, as before that one's entries would show without the other's. `more` reads on from there.
+ * What a filter shows of the commands, the snapshots and the events, each read back to a time of its own: from the
+ * latest of those it shows, as before that one's entries would show without the others'. `more` reads on from there.
  */
 export function historiesShown(
 	filter: LogFilter,
 	ran: HistoryRead<Pick<SandboxCommand, "startedAt">>,
 	taken: HistoryRead<Pick<SandboxSnapshot, "takenAt">>,
+	happened: HistoryRead<Pick<SandboxEvent, "at">>,
 ): Pick<HistoryRead<unknown>, "more" | "reading" | "failed"> & { readonly from: number } {
 	const shown = [
 		...(filter === "events" ? [] : [{ ...ran, to: readTo(ran, ({ startedAt }) => startedAt) }]),
-		...(filter === "commands" ? [] : [{ ...taken, to: readTo(taken, ({ takenAt }) => takenAt) }]),
+		...(filter === "commands"
+			? []
+			: [
+					{ ...taken, to: readTo(taken, ({ takenAt }) => takenAt) },
+					{ ...happened, to: readTo(happened, ({ at }) => at) },
+				]),
 	];
 	const from = Math.max(...shown.map(({ to }) => to));
 	const next = shown.flatMap(({ to, more }) => (more === undefined || to < from ? [] : [more]));
@@ -150,14 +213,47 @@ export const newerThan = (commands: readonly SandboxCommand[]) =>
 				also: commands.filter(({ state }) => state === "running").map(({ id }) => id),
 			};
 
-/** A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. */
-function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean) {
+/**
+ * A lost sandbox's commands: none runs, whatever was read of it. Its loss kills each that did, but is recorded before
+ * they are, so one last read as running shows as killed until its own end is read (`readSettled`).
+ */
+export const endedByLoss = (commands: readonly SandboxCommand[]): readonly SandboxCommand[] =>
+	commands.map((command) => (command.state === "running" ? { ...command, state: "killed" } : command));
+
+/** Reads each of `commands` last seen running as it is now, however many and however old, and those started since. */
+export async function readSettled(
+	source: Pick<SandboxesSource, "history">,
+	sandboxId: string,
+	commands: readonly SandboxCommand[],
+	take: (items: readonly SandboxCommand[]) => void,
+): Promise<void> {
+	const newer = newerThan(commands);
+	if (newer === undefined) return;
+	for (let at = 0; at < newer.also.length; at += SETTLED_AT_ONCE) {
+		let page = await source.history(sandboxId, {
+			since: newer.since,
+			also: newer.also.slice(at, at + SETTLED_AT_ONCE),
+		});
+		take(page.items);
+		while (page.more !== undefined) {
+			page = await page.more();
+			take(page.items);
+		}
+	}
+}
+
+/**
+ * A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. Those of
+ * a `lost` one are read until the end of each is, and none shows as running meanwhile.
+ */
+function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean, lost: boolean) {
 	const ran = useHistory(() => source.history(sandboxId), [source, sandboxId]);
 	const [since, setSince] = useState<ReadonlyMap<string, SandboxCommand>>(new Map());
 	const read = ran.state.status === "ready" ? ran.state.value : undefined;
-	const commands = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
-	const latest = useRef(commands);
-	latest.current = commands;
+	const recorded = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
+	const commands = useMemo(() => (lost && recorded !== undefined ? endedByLoss(recorded) : recorded), [lost, recorded]);
+	const latest = useRef(recorded);
+	latest.current = recorded;
 	const take = useCallback((items: readonly SandboxCommand[]) => {
 		setSince((current) => withRead(current, items));
 	}, []);
@@ -183,8 +279,26 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 		[source, sandboxId],
 	);
 	useEffect(() => {
-		if (since.size > FOLLOWED_MAX) again();
-	}, [since.size, again]);
+		if (following && since.size > FOLLOWED_MAX) again();
+	}, [following, since.size, again]);
+	const unsettled = lost && recorded?.some(({ state }) => state === "running") === true;
+	useEffect(() => {
+		if (!unsettled || !shown) return;
+		let live = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settle = async (wait: number) => {
+			// One that can't be read now is with the next try.
+			await readSettled(source, sandboxId, latest.current ?? [], (items) => {
+				if (live) take(items);
+			}).catch(() => {});
+			if (live) timer = setTimeout(settle, wait, Math.min(wait * 2, SETTLE_MS.last));
+		};
+		void settle(SETTLE_MS.first);
+		return () => {
+			live = false;
+			clearTimeout(timer);
+		};
+	}, [unsettled, shown, source, sandboxId, take]);
 	return { ran, commands, take, shown, reload: again };
 }
 
@@ -210,6 +324,17 @@ function Outcome({ command, named = false }: { command: SandboxCommand; named?: 
 	if (command.exitCode === undefined) return null;
 	if (command.exitCode !== 0) return <Badge tone="error">{`${named ? "Exit " : ""}${command.exitCode}`}</Badge>;
 	return named ? null : <span className="text-faint">0</span>;
+}
+
+/** What happened, whole: its reason is what says what to do. */
+function EventText({ entry }: { entry: Extract<LogEntry, { kind: "event" }> }) {
+	const Icon = entry.bad === true ? AlertIcon : EventIcon;
+	return (
+		<span className="flex min-w-0 flex-1 items-start gap-2 text-md text-muted">
+			<Icon size="sm" className={`mt-0.5 flex-none ${entry.bad === true ? "text-status-error" : ""}`} />
+			<span className="min-w-0 wrap-anywhere">{entry.text}</span>
+		</span>
+	);
 }
 
 /** A command, as the button that opens its output. */
@@ -251,7 +376,7 @@ export function SandboxLogs({
 	narrow = false,
 	initialOpen,
 }: {
-	source: Pick<SandboxesSource, "history" | "commandOutput">;
+	source: Pick<SandboxesSource, "history" | "events" | "commandOutput">;
 	snapshots: Pick<SnapshotsSource, "history">;
 	sandbox: Sandbox;
 	now: number;
@@ -261,21 +386,32 @@ export function SandboxLogs({
 }) {
 	const [filter, setFilter] = useState<LogFilter>("all");
 	const [follow, setFollow] = useState(false);
+	const lost = sandbox.state === "lost";
 	const {
 		ran,
 		commands,
 		take,
 		shown,
 		reload: readCommands,
-	} = useCommands(source, sandbox.id, follow && sandbox.state === "running");
+	} = useCommands(source, sandbox.id, follow && sandbox.state === "running", lost);
 	const taken = useHistory(
 		() => snapshots.history(sandbox.id, sandbox.accountId),
 		[snapshots, sandbox.id, sandbox.accountId],
 	);
+	const happened = useHistory(
+		() => source.events(sandbox.id, sandbox.accountId),
+		[source, sandbox.id, sandbox.accountId],
+	);
 	const reload = useCallback(() => {
 		readCommands();
 		taken.reload();
-	}, [readCommands, taken.reload]);
+		happened.reload();
+	}, [readCommands, taken.reload, happened.reload]);
+	const readLoss = useCallback(() => {
+		ran.reload();
+		taken.reload();
+		happened.reload();
+	}, [ran.reload, taken.reload, happened.reload]);
 	// Opened or closed by the person; the newest failure starts open.
 	const [opened, setOpened] = useState<ReadonlySet<string> | undefined>(() =>
 		initialOpen === undefined ? undefined : new Set(initialOpen),
@@ -283,16 +419,34 @@ export function SandboxLogs({
 	const details = useId();
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
+	// Its page reads the sandbox as it changes, and most of what the events are about shows in it. A loss can take a
+	// snapshot, and one more command may have started before it; what was read of the others since stands.
+	useReloadOn(
+		[sandbox.state, sandbox.kind, sandbox.unresponsive, sandbox.oomKills].join(),
+		lost ? readLoss : happened.reload,
+		EVENT_WRITTEN_MS,
+	);
+	// But an event is written after its change shows, however long after where a write had to be tried again, and nothing
+	// says when: so they are also read now and then, while they are on screen.
+	useEffect(() => {
+		if (!shown) return;
+		const timer = setInterval(happened.reload, EVENTS_AGAIN_MS);
+		return () => clearInterval(timer);
+	}, [shown, happened.reload]);
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
-	const needed = [...(filter === "events" ? [] : [ran.state]), ...(filter === "commands" ? [] : [taken.state])];
+	const needed = [
+		...(filter === "events" ? [] : [ran.state]),
+		...(filter === "commands" ? [] : [taken.state, happened.state]),
+	];
 	const unread = needed.find((state) => state.status === "error");
 	const loading = needed.some((state) => state.status === "loading") || (filter !== "events" && commands === undefined);
-	const { from, ...further } = historiesShown(filter, ran, taken);
+	const { from, ...further } = historiesShown(filter, ran, taken, happened);
 	const timeline = sandboxTimeline(
 		sandbox,
 		commands ?? [],
 		taken.state.status === "ready" ? taken.state.value : [],
+		happened.state.status === "ready" ? happened.state.value : [],
 		from,
 	);
 	const entries = timeline.filter((entry) => shownIn(entry, filter));
@@ -300,7 +454,7 @@ export function SandboxLogs({
 	const open =
 		opened ??
 		new Set(
-			sandboxTimeline(sandbox, commands ?? [], [])
+			sandboxTimeline(sandbox, commands ?? [], [], [])
 				.filter(failed)
 				.slice(0, 1)
 				.map((entry) => entry.id),
@@ -362,10 +516,7 @@ export function SandboxLogs({
 										onToggle={() => toggle(entry.id)}
 									/>
 								) : (
-									<span className="flex min-w-0 flex-1 items-center gap-2 text-md text-fg">
-										<EventIcon size="sm" />
-										<span className="truncate">{entry.text}</span>
-									</span>
+									<EventText entry={entry} />
 								)}
 								{entry.kind === "command" ? (
 									<span className="flex-none empty:hidden">
@@ -434,10 +585,7 @@ export function SandboxLogs({
 											</td>
 											<td className={`${cell} max-w-0 w-full`}>
 												{entry.kind === "event" ? (
-													<span className="inline-flex items-center gap-2 text-muted">
-														<EventIcon size="sm" />
-														{entry.text}
-													</span>
+													<EventText entry={entry} />
 												) : (
 													<CommandButton
 														command={entry.command}

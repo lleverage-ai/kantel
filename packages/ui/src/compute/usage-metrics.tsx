@@ -435,12 +435,10 @@ const historyRead = (source: SandboxesSource, id: string, range: UsageRange) => 
 function Stats({
 	series,
 	running,
-	range,
 	kind,
 }: {
 	series: UsageSeries | undefined;
 	running: boolean;
-	range: UsageRange;
 	kind: Sandbox["kind"];
 }) {
 	const latest = latestOf(series);
@@ -464,7 +462,7 @@ function Stats({
 			? undefined
 			: [
 					detailOf("memory", memory.point, series),
-					memoryPeak === undefined ? undefined : `peak ${gbText(memoryPeak)} GB in ${range}`,
+					memoryPeak === undefined ? undefined : `peak ${gbText(memoryPeak)} GB`,
 				]
 					.filter((part) => part !== undefined)
 					.join(", ");
@@ -475,7 +473,7 @@ function Stats({
 			<Stat
 				metric={cpuMetric}
 				{...(cpu === undefined ? {} : { value: percentText(cpu.share) })}
-				detail={peak === undefined ? `utilisation${when}` : `utilisation, peak ${percentText(peak)} in ${range}`}
+				detail={peak === undefined ? `utilisation${when}` : `utilisation, peak ${percentText(peak)}`}
 				{...(missing("cpu") === undefined ? {} : { missing: missing("cpu") })}
 			/>
 			<Stat
@@ -730,7 +728,7 @@ export function MetricsBody({
 					{messageOf(read.error, "Kantel couldn't read its metrics.")}
 				</Notice>
 			) : null}
-			{loading ? <StatsShape /> : <Stats series={series} running={running} range={range} kind={sandbox.kind} />}
+			{loading ? <StatsShape /> : <Stats series={series} running={running} kind={sandbox.kind} />}
 			<div className={chartPart}>
 				{loading ? (
 					<ChartShape />

@@ -191,12 +191,29 @@ export function useLoad<T>(
 /**
  * Calls `reload` each time `key` changes after the first render, so a read that `useLoad` keeps on screen follows
  * something its deps don't name (a sandbox's newest snapshot, a parent's poll) without showing the skeleton again.
+ * `later`: also that many milliseconds after each change, for what is written down only after the change shows.
  */
-export function useReloadOn(key: unknown, reload: () => void): void {
+export function useReloadOn(key: unknown, reload: () => void, later: readonly number[] = []): void {
 	const last = useRef(key);
+	const latest = useRef(reload);
+	latest.current = reload;
+	const delays = useRef(later);
+	delays.current = later;
+	const forget = useRef<() => void>(undefined);
 	useEffect(() => {
 		if (Object.is(last.current, key)) return;
 		last.current = key;
+		forget.current?.();
 		reload();
+		forget.current = inAWhile(() => latest.current(), delays.current);
 	}, [key, reload]);
+	useEffect(() => () => forget.current?.(), []);
+}
+
+/** Calls `act` once after each of `delays`, until what it returns is called. */
+export function inAWhile(act: () => void, delays: readonly number[]): () => void {
+	const timers = delays.map((delay) => setTimeout(act, delay));
+	return () => {
+		for (const timer of timers) clearTimeout(timer);
+	};
 }

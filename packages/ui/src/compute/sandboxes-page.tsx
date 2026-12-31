@@ -28,6 +28,7 @@ import {
 	useState,
 } from "react";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
+import { useNow } from "../primitives/clock.ts";
 import { CopyButton, inputClass } from "../primitives/controls.tsx";
 import { focusLost, keepingFocus } from "../primitives/focus.ts";
 import { compactAge, HOUR, MINUTE } from "../primitives/format.ts";
@@ -41,7 +42,15 @@ import {
 	TerminalIcon,
 } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
-import { CloseIcon, DesktopIcon, EllipsisIcon, PlayIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
+import {
+	CloseIcon,
+	DesktopIcon,
+	EllipsisIcon,
+	PauseIcon,
+	PlayIcon,
+	ReconnectIcon,
+	TrashIcon,
+} from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { useOnScreen } from "../primitives/on-screen.ts";
 import { useShortcuts } from "../primitives/shortcuts.ts";
@@ -81,7 +90,7 @@ import {
 	stopsInText,
 	type Template,
 } from "./compute-model.ts";
-import { groupRows, keepSame, type RowGroup } from "./list-groups.ts";
+import { groupRows, keepSame, type RowGroup, ticksOf } from "./list-groups.ts";
 import {
 	keepSandboxes,
 	ListKeeper,
@@ -95,6 +104,7 @@ import { preloadMetrics, SandboxMetricsDialog } from "./metrics-dialog.tsx";
 import { NewSandboxDialog } from "./new-sandbox.tsx";
 import { typedName } from "./new-sandbox-form.ts";
 import { ACTING_STATES, computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
+import { noteRunAsked, unlessAskedSince } from "./run-requests.ts";
 import { DeleteDialog, type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
 import {
 	creatorCount,
@@ -104,7 +114,15 @@ import {
 	type SandboxFilters,
 	sandboxesShown,
 } from "./sandbox-filters.ts";
-import { ChangeCounter, changeTaken, keepShown, retryTargets } from "./sandbox-selection.ts";
+import {
+	ChangeCounter,
+	changeTaken,
+	failuresText,
+	keepShown,
+	retryTargets,
+	settledInTurns,
+	stillToDo,
+} from "./sandbox-selection.ts";
 import { SandboxToolbar } from "./sandbox-toolbar.tsx";
 import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
 
@@ -196,16 +214,7 @@ export function countdownText(box: Pick<Sandbox, "state" | "stopsAt">, now: numb
 }
 
 const NO_SANDBOXES: readonly Sandbox[] = [];
-
-/** Re-renders every `ms` while `on`, so countdowns keep up. */
-function useTick(on: boolean, ms: number): void {
-	const [, setTick] = useState(0);
-	useEffect(() => {
-		if (!on) return;
-		const timer = setInterval(() => setTick((value) => value + 1), ms);
-		return () => clearInterval(timer);
-	}, [on, ms]);
-}
+const NO_TICKS: ReadonlySet<string> = new Set();
 
 export function SandboxesPage({
 	source,
@@ -651,6 +660,8 @@ function SandboxList({
 	initialTicked?: readonly string[];
 } & RowCalls) {
 	const [deleting, setDeleting] = useState<readonly Sandbox[]>();
+	const asking = useRef(deleting);
+	asking.current = deleting;
 	// The sandboxes ticked, by ID. One a search, a filter or a delete hides is dropped, so it can't come back ticked.
 	const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(initialTicked));
 	const selectable = sandboxes.filter((box) => !box.id.startsWith("pending_"));
@@ -683,20 +694,27 @@ function SandboxList({
 	const stoppable = selected.filter(
 		(box) => sandboxActions(box.state, box.unresponsive !== undefined, box.hostUnreachable === true).stop,
 	);
-	const [stopping, setStopping] = useState(false);
-	const stopSelected = async () => {
-		setStopping(true);
+	/** How far a bulk stop or delete under way is. */
+	const [bulk, setBulk] = useState<{ readonly what: "stop" | "delete"; readonly ended: number; readonly of: number }>();
+	const inBulk = async (what: "stop" | "delete", boxes: readonly Sandbox[], call: (box: Sandbox) => Promise<void>) => {
+		setBulk({ what, ended: 0, of: boxes.length });
 		onNotice(undefined);
+		const results = await settledInTurns(boxes, call, (ended) => setBulk({ what, ended, of: boxes.length }));
+		setBulk(undefined);
+		return results;
+	};
+	const stopSelected = async () => {
 		// Each answer shows as it comes, unless that sandbox changed since (a row's own stop or delete).
-		const results = await Promise.allSettled(
-			stoppable.map(async (box) => {
-				const since = asked(box.id);
-				onChange(await source.stop(box.id), box.id, since);
-			}),
-		);
-		setStopping(false);
-		const failed = results.filter((result) => result.status === "rejected").length;
-		if (failed > 0) onNotice({ level: "error", text: `Kantel couldn't stop ${failed} of them. Try again.` });
+		const stop = async ({ id }: Sandbox) => {
+			const since = asked(id);
+			onChange(await source.stop(id), id, since);
+		};
+		const results = await inBulk("stop", stoppable, unlessAskedSince(stoppable, stop));
+		// Only those that failed stay ticked, with any ticked meanwhile.
+		const failed = stillToDo(stoppable, results);
+		const over = new Set(selected.filter((box) => !failed.includes(box)).map((box) => box.id));
+		keepingFocus(() => setTicked((current) => new Set([...current].filter((id) => !over.has(id)))));
+		if (failed.length > 0) onNotice({ level: "error", text: failuresText("stop", stoppable, results) });
 	};
 	const filterRow = (
 		<>
@@ -716,13 +734,19 @@ function SandboxList({
 								<Button
 									size="sm"
 									icon={<StopIcon size="sm" />}
-									disabled={stoppable.length === 0}
-									busy={stopping}
+									disabled={stoppable.length === 0 || bulk?.what === "delete"}
+									busy={bulk?.what === "stop"}
 									onClick={() => void stopSelected()}
 								>
-									Stop
+									{bulk?.what === "stop" ? `Stopping, ${bulk.ended} of ${bulk.of}` : "Stop"}
 								</Button>
-								<Button size="sm" variant="danger" icon={<TrashIcon />} onClick={() => setDeleting(selected)}>
+								<Button
+									size="sm"
+									variant="danger"
+									icon={<TrashIcon />}
+									disabled={bulk !== undefined}
+									onClick={() => setDeleting(selected)}
+								>
 									Delete
 								</Button>
 							</>
@@ -760,18 +784,24 @@ function SandboxList({
 		lastGroups.current = groupRows(rows, groupOf, lastGroups.current);
 		return lastGroups.current;
 	}, [sandboxes, made, groupOf]);
-	const [near, watchGroups] = useNearGroups();
+	const [near, seen, watchGroups] = useNearGroups();
+	const lastTicks = useRef<ReadonlyMap<number, ReadonlySet<string>>>(new Map());
+	const ticks = useMemo(() => {
+		lastTicks.current = ticksOf(groups, ticked, lastTicks.current);
+		return lastTicks.current;
+	}, [groups, ticked]);
 	const [opened] = useState(now);
 	const rowsOf = (group: RowGroup<Sandbox>, at: number) => {
 		// The groups beside one in view are ready before the keyboard gets to them.
-		const ready = at === 0 || [groups[at - 1], group, groups[at + 1]].some((each) => each && near.has(each.key));
+		const ready = at === 0 || [groups[at - 1], group, groups[at + 1]].some((each) => each && seen.has(each.key));
 		return {
 			group,
 			ready,
+			ticking: near.has(group.key),
 			// One nobody has seen keeps the times it was made with, so the clock draws only what can be seen.
 			now: ready ? now : opened,
 			calls,
-			ticked,
+			ticked: ticks.get(group.key) ?? NO_TICKS,
 			onTick: tick,
 			...(creatorOf === undefined ? {} : { creatorOf }),
 		};
@@ -872,17 +902,21 @@ function SandboxList({
 				{list}
 				<DeleteDialog
 					sandboxes={deleting}
+					{...(bulk?.what === "delete" && bulk.of > 1 ? { progress: `Deleting, ${bulk.ended} of ${bulk.of}` } : {})}
 					onClose={() => setDeleting(undefined)}
 					onDelete={async (boxes) => {
-						const results = await Promise.allSettled(boxes.map((box) => source.remove(box.id)));
+						const results = await inBulk("delete", boxes, async (box) => {
+							await source.remove(box.id);
+							onChange(null, box.id);
+						});
 						const gone = boxes.filter((_, at) => results[at]?.status === "fulfilled");
-						for (const box of gone) onChange(null, box.id);
-						const failure = results.find((result) => result.status === "rejected");
-						if (failure !== undefined) {
+						if (gone.length < boxes.length) {
+							const text = failuresText("delete", boxes, results);
 							// The dialog stays open on the ones that are left, so Delete again doesn't retry the deleted, unless it was
-							// closed meanwhile or opened again on others.
+							// closed meanwhile or opened again on others: the page says so then.
+							if (asking.current !== boxes) onNotice({ level: "error", text });
 							setDeleting((current) => retryTargets(current, boxes, results));
-							throw failure.reason;
+							throw new Error(text);
 						}
 						onNotice({
 							level: "info",
@@ -921,29 +955,39 @@ type Widths = { readonly state: string; readonly created: string };
 const FIRST_ROWS = 100;
 const MORE_ROWS = 250;
 
+const ALL_NEAR = { has: () => true };
+
 /** Whether the browser says when it lays out what it had skipped; where it doesn't, every row is made whole. */
 const SAYS_NEAR = typeof document !== "undefined" && "oncontentvisibilityautostatechange" in document.documentElement;
 
 /**
- * The groups of rows that have been in view or near it, by key (`data-group`), and the ref for what holds them. One
- * that has been stays: a row that scrolled away may have a dialog open or a name half typed.
+ * The groups of rows in view or near it, those that have been, by key (`data-group`), and the ref for what holds them.
+ * One that has been keeps its rows whole: one that scrolled away may have a dialog open or a name half typed.
  */
 function useNearGroups(): readonly [
+	Pick<ReadonlySet<number>, "has">,
 	Pick<ReadonlySet<number>, "has">,
 	(list: HTMLElement | null) => (() => void) | undefined,
 ] {
 	const [near, setNear] = useState<ReadonlySet<number>>(new Set());
+	const [seen, setSeen] = useState<ReadonlySet<number>>(new Set());
 	const watch = useCallback((list: HTMLElement | null) => {
 		if (list === null) return undefined;
 		const onChange = (event: Event) => {
-			if ((event as Event & { readonly skipped?: boolean }).skipped !== false) return;
+			const { skipped } = event as Event & { readonly skipped?: boolean };
 			const key = Number((event.target as HTMLElement).dataset.group);
-			setNear((current) => (current.has(key) ? current : new Set(current).add(key)));
+			if (skipped === true) {
+				setNear((current) => (current.has(key) ? new Set([...current].filter((other) => other !== key)) : current));
+				return;
+			}
+			const withKey = (current: ReadonlySet<number>) => (current.has(key) ? current : new Set(current).add(key));
+			setNear(withKey);
+			setSeen(withKey);
 		};
 		list.addEventListener("contentvisibilityautostatechange", onChange, true);
 		return () => list.removeEventListener("contentvisibilityautostatechange", onChange, true);
 	}, []);
-	return [SAYS_NEAR ? near : { has: () => true }, watch];
+	return SAYS_NEAR ? [near, seen, watch] : [ALL_NEAR, ALL_NEAR, watch];
 }
 
 /** What a group of rows has, on either width. */
@@ -951,8 +995,11 @@ type RowsProps = {
 	group: RowGroup<Sandbox>;
 	/** Near the window: its rows have their charts, menus and countdowns, which one that can't be seen has no use for. */
 	ready: boolean;
+	/** In view or nearly: its countdowns move. */
+	ticking: boolean;
 	now: number;
 	calls: RowCalls;
+	/** Its rows that are ticked. */
 	ticked: ReadonlySet<string>;
 	onTick: (id: string, on: boolean) => void;
 	/** Who made a sandbox, as its row says it; without it rows don't say. */
@@ -1051,9 +1098,9 @@ function moveBetweenRows(event: KeyboardEvent<HTMLTableElement>): void {
 function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; now: number; live: boolean }) {
 	const left = sandbox.stopsAt === undefined ? undefined : sandbox.stopsAt - Date.now();
 	const running = sandbox.state === "running" || sandbox.state === "starting";
-	useTick(
-		live && running && left !== undefined && left > -1000,
+	useNow(
 		left !== undefined && left < 10 * MINUTE ? 1000 : 30_000,
+		live && running && left !== undefined && left > -1000,
 	);
 	const now = live ? Date.now() : listNow;
 	const text = countdownText(sandbox, now);
@@ -1262,7 +1309,8 @@ function NameCell({
 					className={`${inputClass} h-control-xs py-0 font-medium`}
 					aria-label={`New name for ${sandbox.name}`}
 					value={draft}
-					disabled={busy}
+					// Not disabled, which would take its focus.
+					readOnly={busy}
 					spellCheck={false}
 					autoCapitalize="off"
 					onChange={(event) => setDraft(typedName(event.currentTarget.value))}
@@ -1376,6 +1424,7 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 		try {
 			// As the menu's: an answer overtaken by a later change to it (a Delete) is dropped.
 			const since = asked?.(sandbox.id);
+			noteRunAsked(sandbox.id);
 			const box = await call();
 			onChange(box, box.id, since);
 		} catch (caught) {
@@ -1389,28 +1438,31 @@ function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 	const recover = () => void act("recover", () => source.recover(sandbox.id));
 
 	const stop = () => void act("stop", () => source.stop(sandbox.id));
+	const pause = () => void act("pause", () => source.pause(sandbox.id));
 	const { sandboxHref } = calls;
 	const href =
 		pending || sandboxHref === undefined ? undefined : (view?: SandboxRowView) => sandboxHref(sandbox.id, view);
 	const onLink = follow(calls.navigate);
 	// While one of these is on its way its state says what it does, as the sandbox's page does.
 	const shown = busy === undefined ? sandbox : { state: ACTING_STATES[busy] };
-	return { row, shown, busy, pending, can, windows, screen, resume, recover, stop, href, onLink };
+	return { row, shown, busy, pending, can, windows, screen, resume, recover, stop, pause, href, onLink };
 }
 
-/** A row's ⋯: Stop, New like this, Rename and the sandbox menu's own, with their dialogs. */
+/** A row's ⋯: Stop, Pause, New like this, Rename and the sandbox menu's own, with their dialogs. */
 function RowMenu({
 	sandbox,
 	calls,
 	busy,
 	onStop,
+	onPause,
 	onRename,
 }: {
 	sandbox: Sandbox;
 	calls: RowCalls;
-	/** One of the row's calls is on its way: Stop waits for it. */
+	/** One of the row's calls is on its way: Stop and Pause wait for it. */
 	busy: boolean;
 	onStop: () => void;
+	onPause: () => void;
 	onRename?: () => void;
 }) {
 	const { source, save, onChange, asked, onNotice, onLike, sandboxHref } = calls;
@@ -1436,6 +1488,18 @@ function RowMenu({
 						disabled: !can.stop || busy,
 						onSelect: onStop,
 					},
+					...(sandbox.pausable === true
+						? [
+								{
+									kind: "item" as const,
+									id: "pause",
+									label: "Pause",
+									icon: <PauseIcon size="sm" />,
+									disabled: !can.pause || busy,
+									onSelect: onPause,
+								},
+							]
+						: []),
 					{ kind: "separator" as const, id: "sep-stop" },
 				]),
 		...(onLike === undefined
@@ -1548,6 +1612,7 @@ const SandboxRow = memo(function SandboxRow({
 	now,
 	fixedNow,
 	ready,
+	ticking,
 	state: stateWidth,
 	created: createdWidth,
 	calls,
@@ -1562,12 +1627,14 @@ const SandboxRow = memo(function SandboxRow({
 	fixedNow: boolean;
 	/** It has its chart, menu and buttons: it is near the window. */
 	ready: boolean;
+	/** Its countdown moves. */
+	ticking: boolean;
 	calls: RowCalls;
 	ticked: boolean;
 	onTick: (id: string, on: boolean) => void;
 }) {
 	const [editing, setEditing] = useState(false);
-	const { row, shown, busy, pending, can, windows, screen, resume, recover, stop, href, onLink } = useRowActions(
+	const { row, shown, busy, pending, can, windows, screen, resume, recover, stop, pause, href, onLink } = useRowActions(
 		sandbox,
 		calls,
 	);
@@ -1634,7 +1701,7 @@ const SandboxRow = memo(function SandboxRow({
 				<Created sandbox={sandbox} creator={creator} now={now} />
 			</td>
 			<td className={`${cell} ${column.stops}`} data-from="half">
-				<Countdown sandbox={sandbox} now={now} live={!fixedNow && ready} />
+				<Countdown sandbox={sandbox} now={now} live={!fixedNow && ticking} />
 			</td>
 			<td className={`${cell} ${column.snapshot}`} data-from="wide">
 				<SnapshotCell sandbox={sandbox} now={now} />
@@ -1691,6 +1758,7 @@ const SandboxRow = memo(function SandboxRow({
 							calls={calls}
 							busy={busy !== undefined}
 							onStop={stop}
+							onPause={pause}
 							onRename={() => setEditing(true)}
 						/>
 					</span>
@@ -1745,7 +1813,7 @@ const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	ticked: boolean;
 	onTick: (id: string, on: boolean) => void;
 }) {
-	const { row, shown, busy, pending, href, can, recover, stop } = useRowActions(sandbox, calls);
+	const { row, shown, busy, pending, href, can, recover, stop, pause } = useRowActions(sandbox, calls);
 	const stops = stopsInText(sandbox, now);
 	const failure = failureOf(sandbox);
 	const spec = sandboxSpec(sandbox);
@@ -1795,7 +1863,7 @@ const SandboxPhoneRow = memo(function SandboxPhoneRow({
 					{body}
 					{usage}
 					{pending || !ready ? null : (
-						<RowMenu sandbox={sandbox} calls={calls} busy={busy !== undefined} onStop={stop} />
+						<RowMenu sandbox={sandbox} calls={calls} busy={busy !== undefined} onStop={stop} onPause={pause} />
 					)}
 				</div>
 			) : (

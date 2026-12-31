@@ -280,7 +280,7 @@ export function SandboxToolbar({
 					if (event.key === "Enter" && !event.nativeEvent.isComposing) onEnter();
 				}}
 			/>
-			{filters.search !== "" || !shortcutsOn ? null : (
+			{filters.search !== "" || !shortcutsOn || narrow ? null : (
 				<span
 					className="pointer-events-none absolute inset-y-0 right-2 flex items-center pointer-coarse:hidden"
 					aria-hidden="true"

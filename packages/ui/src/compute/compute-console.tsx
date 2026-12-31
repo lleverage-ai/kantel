@@ -409,7 +409,6 @@ const SHELL_NARROW = "grid-rows-[auto_minmax(0,1fr)_auto]";
 const MAIN = "flex min-h-0 min-w-0 flex-col overflow-y-auto bg-canvas outline-none";
 const MAIN_WIDE = "border-l border-border";
 
-/** The pages under Settings: your profile and the account's own settings, each at the address it had before. */
 /** What `?new` starts New sandbox from: a saved snapshot (`&from`), or a sandbox to be like (`&like`), by ID. */
 function newFrom(search: string): { from?: string; like?: string } {
 	const params = new URLSearchParams(search);
@@ -417,6 +416,7 @@ function newFrom(search: string): { from?: string; like?: string } {
 	return { ...(from === null ? {} : { from }), ...(like === null ? {} : { like }) };
 }
 
+/** The pages under Settings: your profile and the account's own settings, each at the address it had before. */
 const SETTINGS_PAGES: ReadonlySet<ComputePage> = new Set([
 	"profile",
 	"organisation",

@@ -20,6 +20,7 @@ import {
 } from "./compute-model.ts";
 import { autoStopChanges, forks, idleStopChanges } from "./one-change.ts";
 import { messageOf } from "./parts.tsx";
+import { noteRunAsked } from "./run-requests.ts";
 import { MoveDialog } from "./sandbox-move.tsx";
 
 /** What an action came to, for the page to say (`ActionNotice`). */
@@ -265,6 +266,7 @@ export function useSandboxMenu(
 				onClose={close}
 				onDelete={async ([box]) => {
 					if (box === undefined) return;
+					noteRunAsked(box.id);
 					await source.remove(box.id);
 					onChange(null, box.id);
 					onNotice({ level: "info", text: `Deleted ${box.name} and its snapshots.` });
@@ -300,6 +302,7 @@ export function useSandboxMenu(
 					onClose={close}
 					onUpgrade={async (box) => {
 						const since = asked?.(box.id);
+						noteRunAsked(box.id);
 						const upgraded = await source.upgrade?.(box.id);
 						if (upgraded === undefined) return;
 						onChange(upgraded, upgraded.id, since);
@@ -318,6 +321,7 @@ export function useSandboxMenu(
 					onMove={async (box, choice) => {
 						// As an upgrade's: an answer overtaken by a later change to it (a Delete) is dropped.
 						const since = asked?.(box.id);
+						noteRunAsked(box.id);
 						const moved = await move(box.id, choice);
 						onChange(moved, moved.id, since);
 						onNotice({
@@ -335,6 +339,7 @@ export function useSandboxMenu(
 					onRestart={async (box) => {
 						// As the row's own calls: an answer overtaken by a later change to it (a Delete) is dropped.
 						const since = asked?.(box.id);
+						noteRunAsked(box.id);
 						const restarted = await source.restartOnLatest?.(box.id);
 						if (restarted === undefined) return;
 						onChange(restarted, restarted.id, since);
@@ -377,10 +382,13 @@ function useAttempt(onDone: () => void) {
 /** Delete permanently, for one sandbox from its menu or several ticked in the list. */
 export function DeleteDialog({
 	sandboxes,
+	progress,
 	onClose,
 	onDelete,
 }: {
 	sandboxes: readonly Sandbox[] | undefined;
+	/** How far a delete of several is: the button says so while it runs. */
+	progress?: string;
 	onClose: () => void;
 	onDelete: (boxes: readonly Sandbox[]) => Promise<void>;
 }) {
@@ -423,7 +431,7 @@ export function DeleteDialog({
 							);
 						}}
 					>
-						Delete
+						{progress ?? "Delete"}
 					</Button>
 				</>
 			}
