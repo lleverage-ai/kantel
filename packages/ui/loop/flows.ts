@@ -277,6 +277,19 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a sandbox stopped while the rest of the list comes stays stopped",
+		story: "compute--sandboxes-page--coming-in-pages",
+		run: async (page) => {
+			const running = page.locator("tr[data-sandbox]", { hasText: "Running" }).first();
+			const row = page.locator(`tr[data-sandbox="${await running.getAttribute("data-sandbox")}"]`);
+			await row.getByRole("button", { name: /^Actions for/ }).click();
+			await page.getByRole("menuitem", { name: "Stop", exact: true }).click();
+			await row.getByText("Stopped").waitFor();
+			await page.locator("tr[data-sandbox]").nth(59).waitFor({ state: "attached" });
+			is("still stopped", await row.getByText("Stopped").count(), 1);
+		},
+	},
+	{
 		name: "a near miss of a phone row's tick box ticks it",
 		story: "compute--sandboxes-page--mobile",
 		page: phone,

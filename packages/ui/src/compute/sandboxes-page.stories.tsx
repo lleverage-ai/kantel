@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import { DEFAULT_SANDBOX_SHAPES, type HostingMode, type Sandbox, type SandboxShapes } from "./compute-model.ts";
+import {
+	DEFAULT_SANDBOX_SHAPES,
+	type HostingMode,
+	type Sandbox,
+	type SandboxesSource,
+	type SandboxShapes,
+} from "./compute-model.ts";
 import {
 	type ComputeFixtureOptions,
 	createComputeFixtures,
@@ -11,6 +17,30 @@ import {
 } from "./fixtures.ts";
 import { labelValue, NO_FILTERS, type SandboxFilters } from "./sandbox-filters.ts";
 import { SandboxesPage } from "./sandboxes-page.tsx";
+
+/** `source` with its list read twenty at a time, a second apart, each page as it was when the read began. */
+function inPages(source: SandboxesSource): SandboxesSource {
+	const stopped = new Map<string, Sandbox>();
+	const read = async (id: string) => (await source.list(id)).map((box) => stopped.get(box.id) ?? box);
+	return {
+		...source,
+		list: async (id, show) => {
+			const all = await read(id);
+			for (let shown = 20; shown < all.length; shown += 20) {
+				show?.(all.slice(0, shown));
+				await new Promise((resolve) => setTimeout(resolve, 1000));
+			}
+			return all;
+		},
+		stop: async (id) => {
+			const box = (await read(LLEVERAGE.id)).find((each) => each.id === id);
+			if (box === undefined) throw new Error("No such sandbox");
+			const { stopsAt: _, ...rest } = box;
+			stopped.set(id, { ...rest, state: "stopped" });
+			return { ...rest, state: "stopped" };
+		},
+	};
+}
 
 export default { title: "Compute/Sandboxes page" } satisfies StoryDefault;
 
@@ -34,6 +64,7 @@ function Scenario({
 	from,
 	savedRead = "ready",
 	change,
+	paged = false,
 	refuses,
 }: {
 	/** Why every create is refused. */
@@ -48,6 +79,8 @@ function Scenario({
 	savedRead?: "ready" | "loading" | "fails-once";
 	/** Changes the sample's list as it is read: more rows, longer names, another failure. */
 	change?: (sandboxes: readonly Sandbox[]) => readonly Sandbox[];
+	/** The list comes twenty at a time, a second apart, as it was when its read began. */
+	paged?: boolean;
 	/** The pool New sandbox starts with picked, by ID. */
 	pool?: string;
 	/** The account's pools are never read: New sandbox shows no picker meanwhile. */
@@ -74,8 +107,9 @@ function Scenario({
 			change === undefined
 				? source.sandboxes
 				: { ...source.sandboxes, list: async (id: string) => change(await source.sandboxes.list(id)) };
+		const coming = paged ? inPages(listed) : listed;
 		const made =
-			refuses === undefined ? listed : { ...listed, create: () => Promise.reject<Sandbox>(new Error(refuses)) };
+			refuses === undefined ? coming : { ...coming, create: () => Promise.reject<Sandbox>(new Error(refuses)) };
 		const pooled = poolsLoading ? { ...made, pools: () => new Promise<never>(() => {}) } : made;
 		const { shapes: _shapes, ...unsaid } = pooled;
 		const shaped =
@@ -185,6 +219,9 @@ const failing = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
 
 /** Many sandboxes with long names. Up and Down move between rows; `/` goes to the search and `n` opens New sandbox. */
 export const Many: Story = () => <Scenario hosting="hosted" change={crowd} />;
+
+/** A long list still being read: stop one of the first and it stays stopped as the rest come. */
+export const ComingInPages: Story = () => <Scenario change={crowd} paged />;
 
 /** The same on a phone. */
 export const ManyMobile: Story = () => <Scenario narrow change={crowd} />;
