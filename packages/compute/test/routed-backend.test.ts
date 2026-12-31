@@ -10,7 +10,13 @@ import type {
 	TemplateRuntime,
 	TemplateSnapshotBytes,
 } from "../src/backend.ts";
-import { createRoutedBackend, HELD_ELSEWHERE, NOT_HELD } from "../src/routed-backend.ts";
+import {
+	createRoutedBackend,
+	HELD_ELSEWHERE,
+	NOT_HELD,
+	rememberRoutedPlacement,
+	takeRoutedPlacement,
+} from "../src/routed-backend.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const host = (id: string, accountId?: string): BackendHost => ({
@@ -383,5 +389,111 @@ describe("createRoutedBackend's snapshotSizes", () => {
 		expect(await half.snapshotSizes?.("host_b")).toBeUndefined();
 		expect(asked).toEqual([]);
 		expect(route(sizing("host_a", [], false), sizing("host_b", [], false)).snapshotSizes).toBeUndefined();
+	});
+});
+
+describe("createRoutedBackend's optional file and mount methods", () => {
+	const emptyStream = () =>
+		new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.close();
+			},
+		});
+
+	it("forwards readFileStream, writeFileStream, extractArchive and refreshMounts to the holding backend", async () => {
+		const calls: string[] = [];
+		const stub = createStubBackend();
+		const primary: SandboxBackend = {
+			...stub,
+			readFileStream: async (id, path) => {
+				calls.push(`readFileStream ${id} ${path}`);
+				return { size: 0, body: emptyStream() };
+			},
+			writeFileStream: async (id, path, _body, mode) => {
+				calls.push(`writeFileStream ${id} ${path} ${mode ?? ""}`.trim());
+				return { size: 3 };
+			},
+			extractArchive: async (id, archive, target) => {
+				calls.push(`extractArchive ${id} ${archive} ${target}`);
+			},
+			refreshMounts: async (id, path) => {
+				calls.push(`refreshMounts ${id} ${path ?? ""}`.trim());
+				return [{ path: "/data", status: "ready", listedAt: 1 }];
+			},
+		};
+		const routed = createRoutedBackend({
+			primary,
+			fallback: stub,
+			holds: async (id) => id.startsWith("sbx_p"),
+			holdsSnapshot: () => false,
+		});
+
+		expect((await routed.readFileStream?.("sbx_p1", "/a"))?.size).toBe(0);
+		expect(await routed.writeFileStream?.("sbx_p1", "/a", emptyStream(), 0o644)).toEqual({ size: 3 });
+		await routed.extractArchive?.("sbx_p1", "/tmp/a.tar", "/out");
+		expect(await routed.refreshMounts?.("sbx_p1", "/data")).toEqual([{ path: "/data", status: "ready", listedAt: 1 }]);
+		expect(calls).toEqual([
+			"readFileStream sbx_p1 /a",
+			"writeFileStream sbx_p1 /a 420",
+			"extractArchive sbx_p1 /tmp/a.tar /out",
+			"refreshMounts sbx_p1 /data",
+		]);
+
+		// Routed to the fallback without those methods: refuses not_supported without reading writeFileStream's body.
+		let readBody = false;
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull() {
+					readBody = true;
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		await expect(routed.readFileStream?.("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
+		await expect(routed.writeFileStream?.("sbx_f1", "/a", body)).rejects.toMatchObject({ code: "not_supported" });
+		expect(readBody).toBe(false);
+		expect(body.locked).toBe(false);
+		await expect(routed.extractArchive?.("sbx_f1", "/tmp/a.tar", "/out")).rejects.toMatchObject({
+			code: "not_supported",
+		});
+		await expect(routed.refreshMounts?.("sbx_f1")).rejects.toMatchObject({ code: "not_supported" });
+
+		// Absent when neither backend implements them.
+		const bare = createRoutedBackend({
+			primary: stub,
+			fallback: stub,
+			holds: async () => false,
+			holdsSnapshot: () => false,
+		});
+		expect(bare.readFileStream).toBeUndefined();
+		expect(bare.writeFileStream).toBeUndefined();
+		expect(bare.extractArchive).toBeUndefined();
+		expect(bare.refreshMounts).toBeUndefined();
+	});
+
+	it("hands a placement read by holds to primary once, leaving later reads in the same call fresh", async () => {
+		const stub = createStubBackend();
+		const seen: (unknown | undefined)[] = [];
+		const primary: SandboxBackend = {
+			...stub,
+			readFile: async (id) => {
+				seen.push(takeRoutedPlacement(id));
+				// A second lookup in the same call gets nothing, and nothing re-arms it after holds returns.
+				rememberRoutedPlacement(id, { hostId: "stale" });
+				seen.push(takeRoutedPlacement(id));
+				return { bytes: new Uint8Array(), size: 0 };
+			},
+		};
+		const routed = createRoutedBackend({
+			primary,
+			fallback: stub,
+			holds: async (id) => {
+				rememberRoutedPlacement(id, { hostId: "host_own" });
+				return true;
+			},
+			holdsSnapshot: () => false,
+		});
+		await routed.readFile("sbx_p1", "/a");
+		expect(seen).toEqual([{ hostId: "host_own" }, undefined]);
 	});
 });

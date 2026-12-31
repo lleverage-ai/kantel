@@ -18,6 +18,8 @@
  * Templates are each backend's own too: their runtimes are both backends' hosts', a build goes to the backend whose host
  * it names, and a template snapshot is answered by the backend its reference is of (`holdsSnapshot`).
  */
+// biome-ignore lint/correctness/noNodejsModules: node:async_hooks (AsyncLocalStorage) is provided by Node, Bun and Cloudflare Workers with nodejs_compat.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { KantelError, placementError } from "@kantel/contracts";
 import type {
 	BackendCapabilities,
@@ -33,6 +35,39 @@ import type {
 	StartOutcome,
 	UpgradeSpec,
 } from "./backend.ts";
+
+/**
+ * Per-call handoff of a sandbox's placement from `holds` to `primary`: written once while `holds` runs and consumed
+ * once on `primary`'s first lookup, so a routed call reads the placement once while any later lookup in the same call
+ * (a move check after a failure, a retry) reads the store afresh.
+ */
+interface RoutingHandoff {
+	readonly sandboxId: string;
+	accepting: boolean;
+	placement?: unknown;
+}
+
+const activeRouting = new AsyncLocalStorage<RoutingHandoff>();
+
+/** Keeps the placement `holds` just read for `sandboxId` so `primary` can consume it once in the same call. */
+export function rememberRoutedPlacement<T>(sandboxId: string, placement: T): void {
+	const handoff = activeRouting.getStore();
+	if (handoff === undefined || !handoff.accepting || handoff.sandboxId !== sandboxId) return;
+	handoff.placement = placement;
+	handoff.accepting = false;
+}
+
+/** Takes and clears the placement `holds` just read for `sandboxId` in the active routed call, if any. */
+export function takeRoutedPlacement<T>(sandboxId: string): T | undefined {
+	const handoff = activeRouting.getStore();
+	if (handoff === undefined || handoff.sandboxId !== sandboxId || handoff.placement === undefined) return undefined;
+	const placement = handoff.placement as T;
+	handoff.placement = undefined;
+	return placement;
+}
+
+/** Every method on `SandboxBackend`, optional ones required here (`undefined` when neither backend implements one). */
+type EveryBackendMethod = { [K in Exclude<keyof SandboxBackend, never>]: SandboxBackend[K] };
 
 export interface RoutedBackendOptions {
 	readonly primary: SandboxBackend;
@@ -69,9 +104,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 	const made = (backend: SandboxBackend, sandboxIds: readonly string[]) => {
 		if (backend === fallback && fallbackHolds !== undefined) for (const id of sandboxIds) madeOnFallback.add(id);
 	};
-	/** The backend that holds the sandbox, refused when neither does. */
-	const on = async (sandboxId: string): Promise<SandboxBackend> => {
-		if (await options.holds(sandboxId)) return primary;
+	const fallbackFor = async (sandboxId: string): Promise<SandboxBackend> => {
 		if (fallbackHolds === undefined) return fallback;
 		if (await fallbackHolds(sandboxId)) {
 			madeOnFallback.delete(sandboxId);
@@ -80,6 +113,22 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		if (madeOnFallback.has(sandboxId)) return fallback;
 		throw placementError("unavailable", "host_unavailable", NOT_HELD);
 	};
+	/** Checks `options.holds(sandboxId)` and runs `run` in one handoff scope so `primary` reuses the placement read. */
+	const withHolds = <T>(sandboxId: string, run: (held: boolean) => Promise<T>): Promise<T> => {
+		const handoff: RoutingHandoff = { sandboxId, accepting: true };
+		return activeRouting.run(handoff, async () => {
+			let held: boolean;
+			try {
+				held = await options.holds(sandboxId);
+			} finally {
+				handoff.accepting = false;
+			}
+			return run(held);
+		});
+	};
+	/** Runs `run` on the backend that holds the sandbox, refusing when neither does. */
+	const withSandbox = <T>(sandboxId: string, run: (backend: SandboxBackend) => Promise<T>): Promise<T> =>
+		withHolds(sandboxId, async (held) => run(held ? primary : await fallbackFor(sandboxId)));
 	const forRef = (ref: string): SandboxBackend => (options.holdsSnapshot(ref) ? primary : fallback);
 
 	/**
@@ -118,32 +167,9 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		backend.templateRuntimes !== undefined &&
 		backend.buildTemplate !== undefined &&
 		backend.deleteTemplateSnapshot !== undefined;
-
-	/** Template calls, when either backend has templates: absent, the routed backend has none either. */
-	const templates: Pick<SandboxBackend, "templateRuntimes" | "buildTemplate" | "deleteTemplateSnapshot"> =
-		hasTemplates(primary) || hasTemplates(fallback)
-			? {
-					async templateRuntimes() {
-						const [first, second] = await Promise.all([
-							hasTemplates(primary) ? primary.templateRuntimes?.() : [],
-							hasTemplates(fallback) ? fallback.templateRuntimes?.() : [],
-						]);
-						return [...(first ?? []), ...(second ?? [])];
-					},
-					async buildTemplate(spec) {
-						const backend = await forHost(spec.hostId);
-						if (!hasTemplates(backend) || backend.buildTemplate === undefined) {
-							throw new KantelError("not_supported", `The host ${spec.hostId} can't build templates`);
-						}
-						return backend.buildTemplate(spec);
-					},
-					async deleteTemplateSnapshot(bytes) {
-						// Bytes its build never answered for are on the host it was built on.
-						const backend = bytes.ref === undefined ? await forHost(bytes.hostId) : forRef(bytes.ref);
-						await backend.deleteTemplateSnapshot?.(bytes);
-					},
-				}
-			: {};
+	const anyTemplates = hasTemplates(primary) || hasTemplates(fallback);
+	const anyUpgrade = primary.upgrade !== undefined || fallback.upgrade !== undefined;
+	const anyMove = primary.move !== undefined || fallback.move !== undefined;
 
 	/** A create made again for a sandbox `primary` holds: on `own`, `primary`'s eligible hosts, refused when it has none now. */
 	function heldBy(spec: SandboxSpec, own: readonly string[]): SandboxSpec {
@@ -154,52 +180,63 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		return { ...spec, eligibleHosts: own };
 	}
 
-	return {
-		...templates,
+	const routed: EveryBackendMethod = {
+		templateRuntimes: anyTemplates
+			? async () => {
+					const [first, second] = await Promise.all([
+						hasTemplates(primary) ? primary.templateRuntimes?.() : [],
+						hasTemplates(fallback) ? fallback.templateRuntimes?.() : [],
+					]);
+					return [...(first ?? []), ...(second ?? [])];
+				}
+			: undefined,
+		buildTemplate: anyTemplates
+			? async (spec) => {
+					const backend = await forHost(spec.hostId);
+					if (!hasTemplates(backend) || backend.buildTemplate === undefined) {
+						throw new KantelError("not_supported", `The host ${spec.hostId} can't build templates`);
+					}
+					return backend.buildTemplate(spec);
+				}
+			: undefined,
+		deleteTemplateSnapshot: anyTemplates
+			? async (bytes) => {
+					// Bytes its build never answered for are on the host it was built on.
+					const backend = bytes.ref === undefined ? await forHost(bytes.hostId) : forRef(bytes.ref);
+					await backend.deleteTemplateSnapshot?.(bytes);
+				}
+			: undefined,
 		// The backend that has the host says; one with no word (the stub) has every host it has connected.
-		...(primary.hostConnected === undefined && fallback.hostConnected === undefined
-			? {}
-			: {
-					async hostConnected(hostId: string) {
-						return (await primary.hostConnected?.(hostId)) ?? fallback.hostConnected?.(hostId);
-					},
-				}),
-		...(primary.hostReached === undefined && fallback.hostReached === undefined
-			? {}
-			: {
-					async hostReached(hostId: string) {
+		hostConnected:
+			primary.hostConnected === undefined && fallback.hostConnected === undefined
+				? undefined
+				: async (hostId: string) => (await primary.hostConnected?.(hostId)) ?? fallback.hostConnected?.(hostId),
+		hostReached:
+			primary.hostReached === undefined && fallback.hostReached === undefined
+				? undefined
+				: async (hostId: string) => {
 						const owner = (await primary.hostConnected?.(hostId)) === undefined ? fallback : primary;
 						return (await owner.hostReached?.(hostId)) ?? (await owner.hostConnected?.(hostId)) ?? true;
 					},
-				}),
 		// Each backend fences what it placed there; one whose hosts are never lost has none.
-		...(primary.fenceHost === undefined && fallback.fenceHost === undefined
-			? {}
-			: {
-					async fenceHost(hostId: string, sandboxIds: readonly string[], seenAt: number | undefined) {
-						return [
-							...((await primary.fenceHost?.(hostId, sandboxIds, seenAt)) ?? []),
-							...((await fallback.fenceHost?.(hostId, sandboxIds, seenAt)) ?? []),
-						];
-					},
-				}),
-		...(primary.hostSandboxes === undefined && fallback.hostSandboxes === undefined
-			? {}
-			: {
-					async hostSandboxes(hostId: string) {
-						return [
-							...((await primary.hostSandboxes?.(hostId)) ?? []),
-							...((await fallback.hostSandboxes?.(hostId)) ?? []),
-						];
-					},
-				}),
-		...(primary.fencedOn === undefined && fallback.fencedOn === undefined
-			? {}
-			: {
-					async fencedOn(sandboxId: string) {
-						return (await primary.fencedOn?.(sandboxId)) ?? fallback.fencedOn?.(sandboxId);
-					},
-				}),
+		fenceHost:
+			primary.fenceHost === undefined && fallback.fenceHost === undefined
+				? undefined
+				: async (hostId: string, sandboxIds: readonly string[], seenAt: number | undefined) => [
+						...((await primary.fenceHost?.(hostId, sandboxIds, seenAt)) ?? []),
+						...((await fallback.fenceHost?.(hostId, sandboxIds, seenAt)) ?? []),
+					],
+		hostSandboxes:
+			primary.hostSandboxes === undefined && fallback.hostSandboxes === undefined
+				? undefined
+				: async (hostId: string) => [
+						...((await primary.hostSandboxes?.(hostId)) ?? []),
+						...((await fallback.hostSandboxes?.(hostId)) ?? []),
+					],
+		fencedOn:
+			primary.fencedOn === undefined && fallback.fencedOn === undefined
+				? undefined
+				: async (sandboxId: string) => (await primary.fencedOn?.(sandboxId)) ?? fallback.fencedOn?.(sandboxId),
 		async capabilities(): Promise<BackendCapabilities> {
 			const [first, second] = await Promise.all([primary.capabilities(), fallback.capabilities()]);
 			const sizes = new Map<string, BackendSize>();
@@ -220,47 +257,38 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			// again once lost). It never goes to `fallback` too, which would leave two backends holding one ID: so whether it
 			// is held is asked only of one that would.
 			if (backend === primary && own.length > 0) return primary.create({ ...spec, eligibleHosts: own });
-			if (await options.holds(spec.sandboxId)) return primary.create(heldBy(spec, own));
-			const placement = await backend.create(await affine(backend, spec));
-			made(backend, [spec.sandboxId]);
-			return placement;
+			return withHolds(spec.sandboxId, async (held) => {
+				if (held) return primary.create(heldBy(spec, own));
+				const placement = await backend.create(await affine(backend, spec));
+				made(backend, [spec.sandboxId]);
+				return placement;
+			});
 		},
-		async start(id, boot) {
-			const backend = await on(id);
-			return backend.start(id, await affine(backend, boot));
-		},
-		async prepareRebase(id, how) {
-			// The backend that holds it checks, among its own hosts; one with no versioned images has nothing to check.
-			const backend = await on(id);
-			return await backend.prepareRebase?.(id, await affine(backend, how));
-		},
-		stop: async (id, how) => (await on(id)).stop(id, how),
-		async resume(id, boot) {
-			const backend = await on(id);
-			return backend.resume(id, await affine(backend, boot));
-		},
+		start: (id, boot) => withSandbox(id, async (backend) => backend.start(id, await affine(backend, boot))),
+		// The backend that holds it checks, among its own hosts; one with no versioned images has nothing to check.
+		prepareRebase: (id, how) =>
+			withSandbox(id, async (backend) => await backend.prepareRebase?.(id, await affine(backend, how))),
+		stop: (id, how) => withSandbox(id, (backend) => backend.stop(id, how)),
+		resume: (id, boot) => withSandbox(id, async (backend) => backend.resume(id, await affine(backend, boot))),
 		async fork(source, targets) {
-			const backend = source.snapshot === undefined ? await on(source.sandboxId) : forRef(source.snapshot);
-			const placements = await backend.fork(
-				source,
-				await Promise.all(targets.map((target) => affine(backend, target))),
-			);
-			made(
-				backend,
-				targets.map((target) => target.sandboxId),
-			);
-			return placements;
+			const run = async (backend: SandboxBackend) => {
+				const placements = await backend.fork(
+					source,
+					await Promise.all(targets.map((target) => affine(backend, target))),
+				);
+				made(
+					backend,
+					targets.map((target) => target.sandboxId),
+				);
+				return placements;
+			};
+			return source.snapshot === undefined ? withSandbox(source.sandboxId, run) : run(forRef(source.snapshot));
 		},
-		async recover(id, boot) {
-			const backend = await on(id);
-			return backend.recover(id, await affine(backend, boot));
-		},
+		recover: (id, boot) => withSandbox(id, async (backend) => backend.recover(id, await affine(backend, boot))),
 		// An upgrade stays on the backend that holds the isolate, among its own hosts: its files are there.
-		...(primary.upgrade === undefined && fallback.upgrade === undefined
-			? {}
-			: {
-					async upgrade(id: string, spec: UpgradeSpec, operationId: string) {
-						const backend = await on(id);
+		upgrade: anyUpgrade
+			? (id: string, spec: UpgradeSpec, operationId: string) =>
+					withSandbox(id, async (backend) => {
 						if (backend.upgrade === undefined) {
 							throw new KantelError("not_supported", "This sandbox's hosts don't upgrade isolates to microVMs");
 						}
@@ -273,214 +301,247 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 							);
 						}
 						return backend.upgrade(id, await affine(backend, spec), operationId);
-					},
-					async settleUpgrade(id: string, operationId: string) {
-						const backend = await on(id);
-						if (backend.settleUpgrade === undefined) return { state: "failed" as const };
-						return backend.settleUpgrade(id, operationId);
-					},
-				}),
+					})
+			: undefined,
+		settleUpgrade: anyUpgrade
+			? (id: string, operationId: string) =>
+					withSandbox(id, async (backend) =>
+						backend.settleUpgrade === undefined ? { state: "failed" as const } : backend.settleUpgrade(id, operationId),
+					)
+			: undefined,
 		// A create is settled by the backend that placed it. One `primary` doesn't hold is `fallback`'s to say, or, where that
 		// never says (the stub), on neither.
-		...(primary.settleCreate === undefined && fallback.settleCreate === undefined
-			? {}
-			: {
-					async settleCreate(id: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome> {
-						const held = await options.holds(id);
-						const outcome = await (held ? primary : fallback).settleCreate?.(id, attempt, gateway);
-						return outcome ?? { state: held ? "pending" : "unplaced" };
-					},
-				}),
+		settleCreate:
+			primary.settleCreate === undefined && fallback.settleCreate === undefined
+				? undefined
+				: (id: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome> =>
+						withHolds(id, async (held) => {
+							const outcome = await (held ? primary : fallback).settleCreate?.(id, attempt, gateway);
+							return outcome ?? { state: held ? "pending" : "unplaced" };
+						}),
 		// A start is settled by the backend that holds the sandbox; one that can't say leaves it as it is.
-		...(primary.settleStart === undefined && fallback.settleStart === undefined
-			? {}
-			: {
-					async settleStart(id: string): Promise<StartOutcome> {
-						const backend = await on(id);
-						return (await backend.settleStart?.(id)) ?? { state: "pending" };
-					},
-				}),
+		settleStart:
+			primary.settleStart === undefined && fallback.settleStart === undefined
+				? undefined
+				: (id: string): Promise<StartOutcome> =>
+						withSandbox(id, async (backend) => (await backend.settleStart?.(id)) ?? { state: "pending" }),
 		// A move stays on the backend that holds the sandbox, among its own hosts: its disk is there.
-		...(primary.move === undefined && fallback.move === undefined
-			? {}
-			: {
-					async move(id: string, spec: MoveSpec, operationId: string) {
-						const backend = await on(id);
+		move: anyMove
+			? (id: string, spec: MoveSpec, operationId: string) =>
+					withSandbox(id, async (backend) => {
 						if (backend.move === undefined) {
 							throw new KantelError("not_supported", "This sandbox's hosts don't move sandboxes between them");
 						}
 						return backend.move(id, await affine(backend, spec), operationId);
-					},
-					async settleMove(id: string, operationId: string) {
-						const backend = await on(id);
-						if (backend.settleMove === undefined) return { state: "failed" as const };
-						return backend.settleMove(id, operationId);
-					},
-					async planMove(id: string, spec: MovePlanSpec) {
-						const backend = await on(id);
+					})
+			: undefined,
+		settleMove: anyMove
+			? (id: string, operationId: string) =>
+					withSandbox(id, async (backend) =>
+						backend.settleMove === undefined ? { state: "failed" as const } : backend.settleMove(id, operationId),
+					)
+			: undefined,
+		planMove: anyMove
+			? (id: string, spec: MovePlanSpec) =>
+					withSandbox(id, async (backend) => {
 						if (backend.planMove === undefined) return undefined;
 						return backend.planMove(id, await affine(backend, spec));
-					},
-				}),
+					})
+			: undefined,
 		// One `primary` holds is its to destroy, as is one neither holds: `primary` settles that by the host its record names
 		// (written off, deleted there, or refused while that host can't be reached), which `fallback`, a stub, can't speak
 		// for. Without `fallbackHolds`, `fallback` holds everything `primary` doesn't, and answers it.
-		async destroy(id, destroyOptions?: DestroyOptions) {
+		destroy(id, destroyOptions?: DestroyOptions) {
 			const made = madeOnFallback.delete(id);
-			if (await options.holds(id)) return primary.destroy(id, destroyOptions);
-			if (fallbackHolds !== undefined && !made && !(await fallbackHolds(id)))
-				return primary.destroy(id, destroyOptions);
-			return fallback.destroy(id, destroyOptions);
+			return withHolds(id, async (held) => {
+				if (held) return primary.destroy(id, destroyOptions);
+				if (fallbackHolds !== undefined && !made && !(await fallbackHolds(id))) {
+					return primary.destroy(id, destroyOptions);
+				}
+				return fallback.destroy(id, destroyOptions);
+			});
 		},
-		exec: async (id, request) => (await on(id)).exec(id, request),
-		async killCommand(id, commandId) {
-			const backend = await on(id);
-			if (backend.killCommand === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't stop a command");
-			}
-			await backend.killCommand(id, commandId);
-		},
-		async commandResult(id, commandId, how) {
-			const backend = await on(id);
-			if (backend.commandResult === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend keeps no command results");
-			}
-			return backend.commandResult(id, commandId, how);
-		},
-		async commandOutput(id, commandId, stream, range, signal) {
-			const backend = await on(id);
-			if (backend.commandOutput === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend keeps no command output past its result");
-			}
-			return backend.commandOutput(id, commandId, stream, range, signal);
-		},
-		readFile: async (id, path, range) => (await on(id)).readFile(id, path, range),
-		writeFile: async (id, path, content, mode, options) => (await on(id)).writeFile(id, path, content, mode, options),
-		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
-		listFiles: async (id, path) => (await on(id)).listFiles(id, path),
-		async writeFilePart(id, path, upload, offset, body) {
-			const backend = await on(id);
-			if (backend.writeFilePart === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
-			}
-			return backend.writeFilePart(id, path, upload, offset, body);
-		},
-		async completeFileParts(id, path, upload, size, sha256, mode) {
-			const backend = await on(id);
-			if (backend.completeFileParts === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
-			}
-			return backend.completeFileParts(id, path, upload, size, sha256, mode);
-		},
-		async abortFileParts(id, path, upload) {
-			const backend = await on(id);
-			if (backend.abortFileParts === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
-			}
-			return backend.abortFileParts(id, path, upload);
-		},
-		async processes(id, limit) {
-			const backend = await on(id);
-			if (backend.processes === undefined) {
-				throw new KantelError("not_supported", "This sandbox's backend can't list its processes");
-			}
-			return backend.processes(id, limit);
-		},
-		takeSnapshot: async (id, options) => (await on(id)).takeSnapshot(id, options),
+		exec: (id, request) => withSandbox(id, (backend) => backend.exec(id, request)),
+		killCommand: (id, commandId) =>
+			withSandbox(id, async (backend) => {
+				if (backend.killCommand === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend can't stop a command");
+				}
+				await backend.killCommand(id, commandId);
+			}),
+		commandResult: (id, commandId, how) =>
+			withSandbox(id, (backend) => {
+				if (backend.commandResult === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend keeps no command results");
+				}
+				return backend.commandResult(id, commandId, how);
+			}),
+		commandOutput: (id, commandId, stream, range, signal) =>
+			withSandbox(id, (backend) => {
+				if (backend.commandOutput === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend keeps no command output past its result");
+				}
+				return backend.commandOutput(id, commandId, stream, range, signal);
+			}),
+		readFile: (id, path, range) => withSandbox(id, (backend) => backend.readFile(id, path, range)),
+		writeFile: (id, path, content, mode, options) =>
+			withSandbox(id, (backend) => backend.writeFile(id, path, content, mode, options)),
+		readFileStream:
+			primary.readFileStream === undefined && fallback.readFileStream === undefined
+				? undefined
+				: (id, path) =>
+						withSandbox(id, (backend) => {
+							if (backend.readFileStream === undefined) {
+								throw new KantelError("not_supported", "This sandbox's backend can't stream files");
+							}
+							return backend.readFileStream(id, path);
+						}),
+		writeFileStream:
+			primary.writeFileStream === undefined && fallback.writeFileStream === undefined
+				? undefined
+				: (id, path, body, mode) =>
+						withSandbox(id, (backend) => {
+							if (backend.writeFileStream === undefined) {
+								throw new KantelError("not_supported", "This sandbox's backend can't stream files");
+							}
+							return backend.writeFileStream(id, path, body, mode);
+						}),
+		deleteFile: (id, path) => withSandbox(id, (backend) => backend.deleteFile(id, path)),
+		listFiles: (id, path) => withSandbox(id, (backend) => backend.listFiles(id, path)),
+		writeFilePart: (id, path, upload, offset, body) =>
+			withSandbox(id, (backend) => {
+				if (backend.writeFilePart === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
+				}
+				return backend.writeFilePart(id, path, upload, offset, body);
+			}),
+		completeFileParts: (id, path, upload, size, sha256, mode) =>
+			withSandbox(id, (backend) => {
+				if (backend.completeFileParts === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
+				}
+				return backend.completeFileParts(id, path, upload, size, sha256, mode);
+			}),
+		abortFileParts: (id, path, upload) =>
+			withSandbox(id, (backend) => {
+				if (backend.abortFileParts === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend can't take files in parts");
+				}
+				return backend.abortFileParts(id, path, upload);
+			}),
+		extractArchive:
+			primary.extractArchive === undefined && fallback.extractArchive === undefined
+				? undefined
+				: (id, archive, target) =>
+						withSandbox(id, (backend) => {
+							if (backend.extractArchive === undefined) {
+								throw new KantelError("not_supported", "This sandbox's backend can't extract archives");
+							}
+							return backend.extractArchive(id, archive, target);
+						}),
+		processes: (id, limit) =>
+			withSandbox(id, (backend) => {
+				if (backend.processes === undefined) {
+					throw new KantelError("not_supported", "This sandbox's backend can't list its processes");
+				}
+				return backend.processes(id, limit);
+			}),
+		refreshMounts:
+			primary.refreshMounts === undefined && fallback.refreshMounts === undefined
+				? undefined
+				: (id, path) =>
+						withSandbox(id, (backend) => {
+							if (backend.refreshMounts === undefined) {
+								throw new KantelError("not_supported", "This sandbox's backend can't refresh its mounts");
+							}
+							return backend.refreshMounts(id, path);
+						}),
+		takeSnapshot: (id, options) => withSandbox(id, (backend) => backend.takeSnapshot(id, options)),
 		// On the backend its source is on; one without it never drops a snapshot's bytes on its own (`undefined`).
-		...(primary.keepSnapshot === undefined && fallback.keepSnapshot === undefined
-			? {}
-			: { keepSnapshot: async (ref: string) => forRef(ref).keepSnapshot?.(ref) }),
+		keepSnapshot:
+			primary.keepSnapshot === undefined && fallback.keepSnapshot === undefined
+				? undefined
+				: async (ref: string) => forRef(ref).keepSnapshot?.(ref),
 		listSnapshotFiles: (ref, path) => forRef(ref).listSnapshotFiles(ref, path),
 		readSnapshotFile: (ref, path) => forRef(ref).readSnapshotFile(ref, path),
 		deleteSnapshot: (ref) => forRef(ref).deleteSnapshot(ref),
-		exposePort: async (id, port, how) => (await on(id)).exposePort(id, port, how),
-		hidePort: async (id, port) => (await on(id)).hidePort(id, port),
-		openSsh: async (id, how) => (await on(id)).openSsh(id, how),
-		openDesktop: async (id, how) => (await on(id)).openDesktop(id, how),
-		openBrowser: async (id, how) => (await on(id)).openBrowser(id, how),
-		usage: async (id) => (await on(id)).usage(id),
-		...(primary.usageReports === undefined && fallback.usageReports === undefined
-			? {}
-			: {
-					async usageReports(since: number, until: number) {
+		exposePort: (id, port, how) => withSandbox(id, (backend) => backend.exposePort(id, port, how)),
+		hidePort: (id, port) => withSandbox(id, (backend) => backend.hidePort(id, port)),
+		openSsh: (id, how) => withSandbox(id, (backend) => backend.openSsh(id, how)),
+		openDesktop: (id, how) => withSandbox(id, (backend) => backend.openDesktop(id, how)),
+		openBrowser: (id, how) => withSandbox(id, (backend) => backend.openBrowser(id, how)),
+		usage: (id) => withSandbox(id, (backend) => backend.usage(id)),
+		usageReports:
+			primary.usageReports === undefined && fallback.usageReports === undefined
+				? undefined
+				: async (since: number, until: number) => {
 						const [first, second] = await Promise.all([
 							primary.usageReports?.(since, until) ?? [],
 							fallback.usageReports?.(since, until) ?? [],
 						]);
 						return [...first, ...second].sort((a, b) => a.at - b.at);
 					},
-				}),
-		...(primary.placedOn === undefined && fallback.placedOn === undefined
-			? {}
-			: {
-					// Where the backend holding it placed it, even while it boots there.
-					async placedOn(id: string) {
-						return ((await options.holds(id)) ? primary : fallback).placedOn?.(id);
-					},
-				}),
-		async updateEgress(id, egress, revision) {
-			await (await on(id)).updateEgress?.(id, egress, revision);
-		},
+		// Where the backend holding it placed it, even while it boots there.
+		placedOn:
+			primary.placedOn === undefined && fallback.placedOn === undefined
+				? undefined
+				: (id: string) => withHolds(id, async (held) => (held ? primary : fallback).placedOn?.(id)),
+		updateEgress: (id, egress, revision) =>
+			withSandbox(id, async (backend) => {
+				await backend.updateEgress?.(id, egress, revision);
+			}),
 		// On the backend holding it; one without it gives the sandbox its new env at its next boot.
-		...(primary.updateEnv === undefined && fallback.updateEnv === undefined
-			? {}
-			: {
-					async updateEnv(id: string, env: { readonly [name: string]: string }) {
-						await (await on(id)).updateEnv?.(id, env);
-					},
-				}),
+		updateEnv:
+			primary.updateEnv === undefined && fallback.updateEnv === undefined
+				? undefined
+				: (id: string, env: { readonly [name: string]: string }) =>
+						withSandbox(id, async (backend) => {
+							await backend.updateEnv?.(id, env);
+						}),
 		// On the backend holding it, which drops what it holds of its protected values; one without it holds none.
-		...(primary.updateSecrets === undefined && fallback.updateSecrets === undefined
-			? {}
-			: {
-					async updateSecrets(id: string, version: number) {
-						await (await on(id)).updateSecrets?.(id, version);
-					},
-				}),
+		updateSecrets:
+			primary.updateSecrets === undefined && fallback.updateSecrets === undefined
+				? undefined
+				: (id: string, version: number) =>
+						withSandbox(id, async (backend) => {
+							await backend.updateSecrets?.(id, version);
+						}),
 		// On the backend holding it, which updates or clears the sandbox's host-side Git signing config.
-		...(primary.updateSigning === undefined && fallback.updateSigning === undefined
-			? {}
-			: {
-					async updateSigning(
-						id: string,
-						signing: Parameters<NonNullable<SandboxBackend["updateSigning"]>>[1],
-						version: number,
-					) {
-						await (await on(id)).updateSigning?.(id, signing, version);
-					},
-				}),
+		updateSigning:
+			primary.updateSigning === undefined && fallback.updateSigning === undefined
+				? undefined
+				: (id: string, signing: Parameters<NonNullable<SandboxBackend["updateSigning"]>>[1], version: number) =>
+						withSandbox(id, async (backend) => {
+							await backend.updateSigning?.(id, signing, version);
+						}),
 		async revokeHost(hostId) {
 			await primary.revokeHost?.(hostId);
 		},
 		// On the backend holding the sandbox; a disk's versions may be on either backend's hosts.
-		...(primary.commitStickyDisk === undefined && fallback.commitStickyDisk === undefined
-			? {}
-			: {
-					async commitStickyDisk(id: string, diskId: string, version: string) {
-						const backend = await on(id);
-						if (backend.commitStickyDisk === undefined) {
-							throw new KantelError("not_supported", "This sandbox's host has no sticky disks");
-						}
-						return backend.commitStickyDisk(id, diskId, version);
-					},
-				}),
-		...(primary.deleteStickyDisk === undefined && fallback.deleteStickyDisk === undefined
-			? {}
-			: {
-					async deleteStickyDisk(diskId: string) {
+		commitStickyDisk:
+			primary.commitStickyDisk === undefined && fallback.commitStickyDisk === undefined
+				? undefined
+				: (id: string, diskId: string, version: string) =>
+						withSandbox(id, (backend) => {
+							if (backend.commitStickyDisk === undefined) {
+								throw new KantelError("not_supported", "This sandbox's host has no sticky disks");
+							}
+							return backend.commitStickyDisk(id, diskId, version);
+						}),
+		deleteStickyDisk:
+			primary.deleteStickyDisk === undefined && fallback.deleteStickyDisk === undefined
+				? undefined
+				: async (diskId: string) => {
 						const left = await Promise.all([primary.deleteStickyDisk?.(diskId), fallback.deleteStickyDisk?.(diskId)]);
 						return left.flatMap((hosts) => hosts ?? []);
 					},
-				}),
-		...(primary.stickyHoldings === undefined && fallback.stickyHoldings === undefined
-			? {}
-			: {
-					async stickyHoldings() {
+		stickyHoldings:
+			primary.stickyHoldings === undefined && fallback.stickyHoldings === undefined
+				? undefined
+				: async () => {
 						const [first, second] = await Promise.all([primary.stickyHoldings?.(), fallback.stickyHoldings?.()]);
 						return [...(first ?? []), ...(second ?? [])];
 					},
-				}),
 		async updateHost(hostId, change) {
 			await primary.updateHost?.(hostId, change);
 		},
@@ -492,21 +553,25 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		async grantKeysChanged() {
 			await primary.grantKeysChanged?.();
 		},
-		...(primary.hostHolds === undefined && fallback.hostHolds === undefined
-			? {}
-			: {
-					async hostHolds(hostId: string) {
+		hostHolds:
+			primary.hostHolds === undefined && fallback.hostHolds === undefined
+				? undefined
+				: async (hostId: string) => {
 						const [first, second] = await Promise.all([primary.hostHolds?.(hostId), fallback.hostHolds?.(hostId)]);
 						return first === true || second === true;
 					},
-				}),
 		// Hosts are the primary's (as for a revoke): the routed backend updates them only where the primary does.
-		...(primary.updateHostAgent === undefined ? {} : { updateHostAgent: primary.updateHostAgent.bind(primary) }),
-		...(primary.checkHostUpdates === undefined ? {} : { checkHostUpdates: primary.checkHostUpdates.bind(primary) }),
-		...(primary.fetchDisk === undefined ? {} : { fetchDisk: primary.fetchDisk.bind(primary) }),
+		updateHostAgent: primary.updateHostAgent?.bind(primary),
+		checkHostUpdates: primary.checkHostUpdates?.bind(primary),
+		fetchDisk: primary.fetchDisk?.bind(primary),
 		// On the backend whose host it is; one without it can't say (`undefined`), as a host that doesn't measure.
-		...(primary.snapshotSizes === undefined && fallback.snapshotSizes === undefined
-			? {}
-			: { snapshotSizes: async (hostId: string) => (await forHost(hostId)).snapshotSizes?.(hostId) }),
+		snapshotSizes:
+			primary.snapshotSizes === undefined && fallback.snapshotSizes === undefined
+				? undefined
+				: async (hostId: string) => (await forHost(hostId)).snapshotSizes?.(hostId),
 	};
+
+	return Object.fromEntries(
+		Object.entries(routed).filter(([, value]) => value !== undefined),
+	) as unknown as SandboxBackend;
 }

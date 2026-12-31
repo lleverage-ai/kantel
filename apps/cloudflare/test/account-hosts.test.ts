@@ -11,7 +11,7 @@ import type { Authenticator } from "@kantel/contracts";
 import { ORGANISATION_HEADER } from "@kantel/contracts/identity";
 import type { HostSocket } from "@kantel/hosts/hub";
 import { PRE_OPEN_MESSAGES } from "@kantel/hosts/pre-open-buffer";
-import { decodeStreamFrame, encodeStreamFrame, type HostMessage } from "@kantel/hosts/protocol";
+import { decodeStreamFrame, encodeStreamFrame, HOST_FEATURES, type HostMessage } from "@kantel/hosts/protocol";
 import { DEFAULT_HOST_RELEASES_URL } from "@kantel/hosts/releases";
 import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
@@ -1684,6 +1684,141 @@ describe("Account hosts on the Worker", () => {
 		expect(refused.status).toBe(403);
 		expect(refused.body.error).toMatchObject({ code: "forbidden", message: COMPUTE_MEMBERS_ONLY });
 		expect((await call("POST", "/v1/hosts/join-tokens", { token: ada, body: {} })).status).toBe(403);
+	});
+
+	it("reads a sandbox's placement once per call on exec, file read and command output", async () => {
+		const db = new DatabaseSync(":memory:");
+		const queries: string[] = [];
+		const baseDriver = objectSql(db);
+		const countingDriver = {
+			...baseDriver,
+			query: async <Row extends Record<string, unknown>>(sql: string, params?: readonly SqlValue[]) => {
+				queries.push(sql);
+				return baseDriver.query<Row>(sql, params);
+			},
+		};
+		const mock = createMockAccess({ teamDomain: TEAM_DOMAIN, audience: AUD });
+		const config = gatewayConfig({
+			KANTEL_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
+			KANTEL_ACCESS_AUD: AUD,
+			KANTEL_ADMIN_EMAIL: ADMIN,
+			KANTEL_ACCOUNT_HOSTS: "experimental",
+			KANTEL_PUBLIC_URL: BASE,
+		});
+		const stack = await createStack({ config, accessFetch: mock.fetch, storage: { compute: countingDriver } });
+		closers.push(() => stack.compute.close());
+		const gateway = createGateway(stack);
+		const signedIn = { "cf-access-jwt-assertion": await mock.sign({ sub: "access-subject-1", email: ADMIN }) };
+		const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = signedIn) => {
+			const response = await gateway.fetch(
+				new Request(`${BASE}${path}`, {
+					method,
+					redirect: "manual",
+					headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+					...(body === undefined ? {} : { body: JSON.stringify(body) }),
+				}),
+			);
+			const text = await response.text();
+			return {
+				status: response.status,
+				text,
+				body: (text === "" || !text.startsWith("{") ? {} : JSON.parse(text)) as Record<string, unknown>,
+			};
+		};
+
+		const tokenRes = await call("POST", "/v1/hosts/join-tokens", { name: "own" });
+		const regRes = await call("POST", "/v1/hosts/register", { token: tokenRes.body.token }, {});
+		const hostId = String(regRes.body.hostId);
+		let receive: (frame: string | Uint8Array) => void = () => undefined;
+		const socket: HostSocket = {
+			sendText(text) {
+				const message = JSON.parse(text) as HostMessage;
+				if (message.type !== "call") return;
+				const params = message.params as { sandboxId?: string };
+				const answer = (result: unknown) => receive(JSON.stringify({ type: "result", id: message.id, result }));
+				if (message.method === "sandbox.create") {
+					return answer({ id: params.sandboxId, tier: "microvm", size: "default", state: "running", createdAt: 1 });
+				}
+				if (message.method === "sandbox.exec") return answer({ exitCode: 0, stdout: "hi\n", stderr: "" });
+				if (message.method === "sandbox.files.read") {
+					return answer({ data: Buffer.from("hello").toString("base64"), fileSize: 5 });
+				}
+				if (message.method === "sandbox.exec.output") {
+					return answer({
+						data: Buffer.from("hi\n").toString("base64"),
+						offset: 0,
+						size: 3,
+						ended: true,
+						truncated: false,
+						limit: 1024 * 1024,
+					});
+				}
+				receive(JSON.stringify({ type: "result", id: message.id, error: { code: "unsupported", message: "no" } }));
+			},
+			sendBinary() {},
+			close() {},
+		};
+		const accepted = await stack.compute.hosts!.connect(String(regRes.body.credential), socket);
+		receive = (frame) => accepted!.receive(frame);
+		receive(
+			JSON.stringify({
+				type: "hello",
+				hello: {
+					hostId,
+					facts: {
+						version: "0.4.0",
+						protocol: 1,
+						os: "linux",
+						arch: "amd64",
+						kernel: "6.8",
+						hostname: "own-box",
+						cpus: 8,
+						memoryMiB: 16_384,
+						diskGiB: 200,
+						kvm: true,
+						nested: false,
+						tiers: ["microvm"],
+						sizes: [{ name: "default", vcpus: 2, memoryMiB: 2048, diskGiB: 20 }],
+						egress: "open",
+						features: [
+							HOST_FEATURES.execControl,
+							HOST_FEATURES.execOutput,
+							HOST_FEATURES.fileStreams,
+							HOST_FEATURES.filesExtract,
+							HOST_FEATURES.mountsSync,
+						],
+					},
+					sandboxes: [],
+					capacity: { freeMemoryMiB: 14_000, freeDiskGiB: 180, running: 0, stopped: 0, load1: 0, warm: {} },
+				},
+			}),
+		);
+		await expect.poll(() => stack.compute.hosts!.service.hub.connected(hostId)).toBe(true);
+
+		const created = await call("POST", "/v1/sandboxes", { type: "microvm", wait: true });
+		expect(created.status).toBe(201);
+		const sandboxId = String(created.body.id);
+
+		const placementReads = () => queries.filter((sql) => sql.includes("compute_placements")).length;
+
+		// Exec reads placement once.
+		queries.length = 0;
+		const ran = await call("POST", `/v1/sandboxes/${sandboxId}/commands`, { command: "echo hi" });
+		expect(ran.status).toBe(200);
+		expect(placementReads()).toBe(1);
+		const commandId = String(ran.body.id);
+
+		// File read reads placement once.
+		queries.length = 0;
+		const read = await call("GET", `/v1/sandboxes/${sandboxId}/files?path=/home/user/a.txt`);
+		expect(read.status).toBe(200);
+		expect(placementReads()).toBe(1);
+
+		// Command output read reads placement once.
+		queries.length = 0;
+		const out = await call("GET", `/v1/sandboxes/${sandboxId}/commands/${commandId}/output`);
+		expect(out.status).toBe(200);
+		expect(placementReads()).toBe(1);
 	});
 });
 

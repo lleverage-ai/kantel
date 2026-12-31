@@ -76,8 +76,9 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 		ttlMinutes: number,
 		grantee?: string,
 		desktop?: DesktopMode,
+		knownHostId?: string,
 	): Promise<string> {
-		const { hostId } = await tierOf(sandboxId);
+		const hostId = knownHostId ?? (await tierOf(sandboxId)).hostId;
 		// A ticket is used later, through the gateway, which reaches the machine only through its host: refused now rather
 		// than handed out to fail when it's opened.
 		if (!(await hosts.hub.reached(hostId))) throw hostNotConnected();
@@ -100,13 +101,20 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 		viewOnly: boolean,
 		grantee: string | undefined,
 		port: number = DESKTOP_PORT,
+		hostId?: string,
 	): Promise<string> {
 		const mode: DesktopMode = viewOnly ? "view" : "control";
-		return `${httpBase}${desktopPath(await ticketFor(sandboxId, port, ttlMinutes, grantee, mode), mode)}`;
+		return `${httpBase}${desktopPath(await ticketFor(sandboxId, port, ttlMinutes, grantee, mode, hostId), mode)}`;
 	}
 
-	async function tunnel(sandboxId: string, port: number, ttlMinutes: number, grantee: string | undefined) {
-		return `${wsBase}${HOSTS_TUNNEL_PATH}/${await ticketFor(sandboxId, port, ttlMinutes, grantee)}`;
+	async function tunnel(
+		sandboxId: string,
+		port: number,
+		ttlMinutes: number,
+		grantee: string | undefined,
+		hostId?: string,
+	) {
+		return `${wsBase}${HOSTS_TUNNEL_PATH}/${await ticketFor(sandboxId, port, ttlMinutes, grantee, undefined, hostId)}`;
 	}
 
 	return {
@@ -126,7 +134,7 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			await options.ports?.hide(sandboxId, port);
 		},
 		async openSsh(sandboxId, { publicKey, ttlMinutes, grantee }) {
-			const { tier } = await tierOf(sandboxId);
+			const { tier, hostId } = await tierOf(sandboxId);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no SSH");
 			const key = publicKey?.trim();
 			if (key !== undefined && !PUBLIC_KEY.test(key))
@@ -135,17 +143,31 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			type Run = { exitCode: number; stdout: string; stderr: string };
 			// An injected agent serves SSH itself, with its own host key, and needs neither a shell nor ssh-keygen: its
 			// ssh-access step first. An image that ships its agent (and sshd) has no /.kantel, so the script runs.
-			const injected = await call<Run>(sandboxId, "sandbox.exec", { argv: [INJECTED_AGENT, "ssh-access"], env }).catch(
-				() => undefined,
-			);
+			const injected = await call<Run>(
+				sandboxId,
+				"sandbox.exec",
+				{ argv: [INJECTED_AGENT, "ssh-access"], env },
+				undefined,
+				undefined,
+				undefined,
+				hostId,
+			).catch(() => undefined);
 			const run =
 				injected?.exitCode === 0
 					? injected
-					: await call<Run>(sandboxId, "sandbox.exec", { command: SSH_ACCESS_SCRIPT, env });
+					: await call<Run>(
+							sandboxId,
+							"sandbox.exec",
+							{ command: SSH_ACCESS_SCRIPT, env },
+							undefined,
+							undefined,
+							undefined,
+							hostId,
+						);
 			if (run.exitCode !== 0)
 				throw new KantelError("unavailable", `The sandbox could not let the key in: ${run.stderr}`);
 			const [privateKey = "", fingerprint = ""] = run.stdout.split(`${FINGERPRINT_MARK}\n`);
-			const url = await tunnel(sandboxId, SSH_PORT, ttlMinutes, grantee);
+			const url = await tunnel(sandboxId, SSH_PORT, ttlMinutes, grantee, hostId);
 			const gateway = new URL(options.publicUrl);
 			const port = Number(gateway.port || (gateway.protocol === "https:" ? 443 : 80));
 			return {
@@ -160,21 +182,29 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			};
 		},
 		async openDesktop(sandboxId, { ttlMinutes, viewOnly, grantee }) {
-			const { tier } = await tierOf(sandboxId);
+			const { tier, hostId } = await tierOf(sandboxId);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no desktop");
 			// Selkies' page (desktop.ts), whose stream goes through the gateway with the same ticket.
-			const url = await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee);
+			const url = await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee, DESKTOP_PORT, hostId);
 			return { url, embedUrl: url };
 		},
 		async openBrowser(sandboxId, { ttlMinutes, viewOnly, grantee }) {
-			const { tier } = await tierOf(sandboxId);
+			const { tier, hostId } = await tierOf(sandboxId);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no browser");
 			// Chromium's browser-wide DevTools target, passed through the tunnel with its path. The same command says where
 			// this machine's Chromium runs now (BROWSER_SURFACE_CHECK): the image's report is from one boot of it, and this
 			// machine's display follows its own boot, its memory's and its setup.
-			const version = await call<{ exitCode: number; stdout: string }>(sandboxId, "sandbox.exec", {
-				command: `${BROWSER_SURFACE_CHECK}curl -fsS --max-time 5 http://127.0.0.1:9222/json/version`,
-			});
+			const version = await call<{ exitCode: number; stdout: string }>(
+				sandboxId,
+				"sandbox.exec",
+				{
+					command: `${BROWSER_SURFACE_CHECK}curl -fsS --max-time 5 http://127.0.0.1:9222/json/version`,
+				},
+				undefined,
+				undefined,
+				undefined,
+				hostId,
+			);
 			const ownDisplay = version.stdout.startsWith(BROWSER_SURFACE_MARK);
 			let target: string | undefined;
 			try {
@@ -187,14 +217,18 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			if (version.exitCode !== 0 || target === undefined || !target.startsWith("/devtools/browser/")) {
 				throw new KantelError("unavailable", "The sandbox's browser isn't up yet");
 			}
-			const cdpUrl = `${await tunnel(sandboxId, BROWSER_PORT, ttlMinutes, grantee)}${target}`;
+			const cdpUrl = `${await tunnel(sandboxId, BROWSER_PORT, ttlMinutes, grantee, hostId)}${target}`;
 			// People watch and drive Chromium where it runs: on its own display, whose stream the guest starts for the first
 			// viewer, or, in an image without one, on the desktop.
 			if (ownDisplay) {
-				const url = await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee, BROWSER_STREAM_PORT);
+				const url = await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee, BROWSER_STREAM_PORT, hostId);
 				return { url, cdpUrl, surface: "browser" };
 			}
-			return { url: await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee), cdpUrl, surface: "desktop" };
+			return {
+				url: await desktopPage(sandboxId, ttlMinutes, viewOnly, grantee, DESKTOP_PORT, hostId),
+				cdpUrl,
+				surface: "desktop",
+			};
 		},
 	};
 }

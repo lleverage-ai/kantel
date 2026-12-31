@@ -1,7 +1,8 @@
 // Mounts and file streams on the host link: the hub's file streams (`sandbox.files.open`) and the end reasons they
 // carry, a host's `bucket.fetch` and `sandbox.mounts` events, the bundle route a host fetches tars from, and the
 // backend's handoff of mounts to hosts by their features, and its file streams.
-import type { BackendMount, SandboxBackend, SandboxSpec } from "@kantel/compute";
+import { type BackendMount, createRoutedBackend, type SandboxBackend, type SandboxSpec } from "@kantel/compute";
+import { createStubBackend } from "@kantel/compute/stub";
 import { isKantelError, type KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend, fileStreamEnd } from "../src/backend.ts";
@@ -1106,6 +1107,26 @@ describe("the backend's file streams", () => {
 		const opened = host.calls.find((call) => call.method === "sandbox.files.open")?.params as unknown as HostFileOpen;
 		expect(host.aborted).toContain(opened.stream);
 		expect(host.files.has("/home/user/d.txt")).toBe(false);
+	});
+
+	it("read placement once through createRoutedBackend for readFileStream and writeFileStream", async () => {
+		const { service, store, hostId, backend, connect } = await setup([HOST_FEATURES.fileStreams]);
+		await connect();
+		await backend.create(spec("sbx_one", hostId));
+		const routed = createRoutedBackend({
+			primary: backend,
+			fallback: createStubBackend(),
+			holds: async (id) => (await service.sandboxes.placement(id)) !== undefined,
+			holdsSnapshot: (ref) => ref.startsWith(`${hostId}/`),
+		});
+		const reads = vi.spyOn(store, "getPlacement");
+		expect(await write(routed, "sbx_one", "/home/user/s.txt", streamOf("hello"))).toEqual({ size: 5 });
+		expect(reads).toHaveBeenCalledTimes(1);
+		reads.mockClear();
+		const opened = await routed.readFileStream?.("sbx_one", "/home/user/s.txt");
+		expect(opened?.size).toBe(5);
+		expect(await new Response(opened!.body).text()).toBe("hello");
+		expect(reads).toHaveBeenCalledTimes(1);
 	});
 });
 
