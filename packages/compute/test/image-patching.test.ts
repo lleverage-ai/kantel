@@ -538,7 +538,7 @@ describe("image patching on", () => {
 		expect(failed?.memoryDropped?.generation).toBe(1);
 		expect(await api.store.commands.get("cmd_kept")).toMatchObject({
 			state: "killed",
-			stderr: expect.stringContaining("started afresh from its disk"),
+			stderr: expect.stringContaining("let go of the memory it was paused with"),
 		});
 	});
 

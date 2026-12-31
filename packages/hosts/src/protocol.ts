@@ -63,9 +63,9 @@ export interface HostError {
 	 */
 	readonly unanswered?: boolean;
 	/**
-	 * A `sandbox.start` that failed after its host let go of the memory the sandbox was stopped with
-	 * (`HOST_FEATURES.startMemoryDropped`): a rebase clears it before it relinks the root filesystem and boots. Absent,
-	 * the memory is where it was.
+	 * A `sandbox.start` or `sandbox.resume` that failed after its host let go of the memory the sandbox was stopped with
+	 * (`HOST_FEATURES.startMemoryDropped`): a rebase clears it before it relinks the root filesystem and boots, and a
+	 * machine that wrote on its disks before it failed has left it behind. Absent, the memory is where it was.
 	 */
 	readonly memoryDropped?: boolean;
 }
@@ -511,10 +511,10 @@ export const HOST_FEATURES = {
 	 */
 	fetchBytes: "fetch-bytes",
 	/**
-	 * A `sandbox.start` that fails after its host let go of the memory the sandbox was stopped with (a rebase clears it
-	 * before it relinks the root filesystem and boots) says so in its error (`HostError.memoryDropped`), so Kantel ends
-	 * the commands that ran in that memory; one that fails without it kept the memory. A host from before says neither,
-	 * and its failed start is taken to have kept it. The microVM tier.
+	 * A `sandbox.start` or `sandbox.resume` that fails after its host let go of the memory the sandbox was stopped with
+	 * says so in its error (`HostError.memoryDropped`), so Kantel ends the commands that ran in that memory; one that
+	 * fails without it kept the memory. A host from before says neither, and its failed boot is taken to have kept it.
+	 * The microVM tier.
 	 */
 	startMemoryDropped: "start-memory-dropped",
 	/**

@@ -2,7 +2,8 @@
 // the gateway itself went, leaving the sandbox `starting`. The sweep settles it from what its host has now, never on a
 // guess: running there, it runs; stopped there still holding the memory it was paused with, it is paused again; failed
 // there, or without that memory, it is `error`, a paused sandbox's commands killed with the memory they ran in; a host
-// that can't say yet leaves it starting. A boot whose gateway is still at it is never settled under it.
+// that can't say yet leaves it starting. A boot whose gateway is still at it is never settled under it. And one its host
+// answers with a failure, which says whether the sandbox's memory went with it.
 import { createKantelClient } from "@kantel/api/sdk";
 import {
 	type ComputeStore,
@@ -501,5 +502,59 @@ describe("a start whose gateway went quiet", () => {
 		await Promise.all([api.service.idle(), other.api.service.idle()]);
 		expect((await stored()).state).toBe("running");
 		expect(host.calls.filter((call) => call.method === "sandbox.get" && call.params.sandboxId === id)).toHaveLength(1);
+	});
+});
+
+describe("a boot its host says failed", () => {
+	/** A paused sandbox with a command its memory kept, whose `method` its host refuses, its memory gone or not. */
+	async function refused(method: "sandbox.resume" | "sandbox.start", memoryDropped: boolean) {
+		const set = await setup([HOST_FEATURES.startMemoryDropped]);
+		const { api, root, host, id, stored, keptCommand } = set;
+		await root.stopSandbox(id, { keepMemory: true, wait: true });
+		const { pausedSnapshotId } = await stored();
+		expect(pausedSnapshotId).toBeDefined();
+		await keptCommand("cmd_kept");
+		host.refuse = (called) =>
+			called === method
+				? { code: "internal", message: "no space left on device", ...(memoryDropped ? { memoryDropped } : {}) }
+				: undefined;
+		await (method === "sandbox.resume"
+			? root.resumeSandbox(id, { wait: true })
+			: root.startSandbox(id, { wait: true }));
+		await api.service.idle();
+		host.refuse = undefined;
+		expect(await stored()).toMatchObject({ state: "error", reason: "no space left on device" });
+		return { ...set, pausedSnapshotId, command: await api.store.commands.get("cmd_kept") };
+	}
+
+	it.each(["sandbox.resume", "sandbox.start"] as const)(
+		"ends what ran in the memory a failed %s let go of",
+		async (method) => {
+			const { api, root, id, stored, command } = await refused(method, true);
+			const failed = await stored();
+			expect(failed.memoryDropped?.generation).toBe(1);
+			expect(failed.pausedSnapshotId).toBeUndefined();
+			expect(command).toMatchObject({
+				state: "killed",
+				stderr: expect.stringContaining("let go of the memory it was paused with"),
+			});
+			// The next boot is of a new memory: a command it runs outlasts the sweep.
+			await root.resumeSandbox(id, { wait: true });
+			expect(await stored()).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+			await root.runCommand(id, { command: "true" });
+			await api.service.sweep();
+			expect((await api.store.commands.get("cmd_kept"))?.state).toBe("killed");
+		},
+	);
+
+	it("keeps them where a failed resume kept the memory, for the next to carry on with", async () => {
+		const { api, root, host, id, stored, pausedSnapshotId, command } = await refused("sandbox.resume", false);
+		expect((await stored()).memoryDropped).toBeUndefined();
+		expect((await stored()).pausedSnapshotId).toBe(pausedSnapshotId);
+		expect(command?.state).toBe("running");
+		await root.resumeSandbox(id, { wait: true });
+		expect((await stored()).state).toBe("running");
+		expect(host.processes.get(id)).toBe("booted");
+		expect((await api.store.commands.get("cmd_kept"))?.state).toBe("running");
 	});
 });

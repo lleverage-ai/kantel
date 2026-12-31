@@ -102,10 +102,7 @@ export class FakeHost {
 	/** For a test: the size a create is answered as made, instead of the one asked for (a restore's own size). */
 	madeSize?: string;
 	/** For a test: a call of a method it answers an error for fails with it. */
-	refuse?: (
-		method: string,
-		params: { readonly [key: string]: unknown },
-	) => { readonly code: string; readonly message: string } | undefined;
+	refuse?: (method: string, params: { readonly [key: string]: unknown }) => HostError | undefined;
 	/** For a test: what a call of a method it answers a result for is answered, instead of the usual. */
 	answer?: (method: string) => unknown;
 	/** Facts it reports beyond the usual: its Firecracker and guest kernel, say. */
@@ -385,7 +382,7 @@ export class FakeHost {
 						...(this.mountsAt === undefined ? {} : { mountsAt: this.mountsAt }),
 					};
 		const refused = this.refuse?.(message.method ?? "", (message.params ?? {}) as { [key: string]: unknown });
-		if (refused !== undefined) return fail(refused.code, refused.message);
+		if (refused !== undefined) return reply({ error: refused });
 		const answered = this.answer?.(message.method ?? "");
 		if (answered !== undefined) return answer(answered);
 		const { admission } = (message.params ?? {}) as { admission?: string };
