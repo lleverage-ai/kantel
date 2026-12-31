@@ -1,7 +1,7 @@
 // The stack object's compute timers: a request or host usage tick runs the telemetry export until it has been idle a
 // while, then flushes what is queued and stops it. Duties run on the Durable Object alarm, never on a busy timer.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDLE_MS, whileBusy } from "../src/compute.ts";
+import { IDLE_MS, whileBusy } from "../src/exporting.ts";
 
 function fakeApi() {
 	const state = { exporting: false, flushes: 0 };

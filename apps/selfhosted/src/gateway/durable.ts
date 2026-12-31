@@ -46,6 +46,8 @@ export interface DurableConfig {
 	readonly cluster?: { readonly heartbeatMs?: number; readonly staleMs?: number };
 	/** How long to wait on Postgres; `DATABASE_TIMEOUTS` for any left out. */
 	readonly timeouts?: Partial<DatabaseTimeouts>;
+	/** The most connections calls share (KANTEL_DATABASE_MAX_CONNECTIONS). Default `DATABASE_CONNECTIONS.default`. */
+	readonly maxConnections?: number;
 	/**
 	 * The pauses between attempts to reach Postgres at start, while it can't be reached or is read-only; the last
 	 * repeats, with no limit. Tests shorten them.
@@ -80,6 +82,42 @@ export const DATABASE_TIMEOUTS: DatabaseTimeouts = {
 	idleInTransactionMs: 30_000,
 	keepAliveMs: 10_000,
 };
+
+/** How many connections to Postgres a gateway's calls may share: one alone would have every call wait for the last. */
+export const DATABASE_CONNECTIONS = { default: 10, least: 2, most: 500 };
+/** Kept open while idle, as opening one costs more than the statements it carries. */
+const IDLE_CONNECTIONS = 4;
+/** A call that waited longer than this for a connection is worth a line in the log, at most one every `WAIT_LOG_MS`. */
+const LONG_WAIT_MS = 1_000;
+const WAIT_LOG_MS = 60_000;
+
+/**
+ * Watches calls wait for a connection from a pool of at most `most`, and logs those that wait long: that all of them are
+ * busy, or that Postgres is slow to open one. What it is given it answers as it is.
+ */
+export function watchWaits(most: number, log: (message: string) => void, now: () => number = Date.now) {
+	let loggedAt = Number.NEGATIVE_INFINITY;
+	let waits = 0;
+	return async <T>(connection: Promise<T>): Promise<T> => {
+		const asked = now();
+		try {
+			return await connection;
+		} finally {
+			const at = now();
+			if (at - asked > LONG_WAIT_MS) {
+				waits += 1;
+				if (at - loggedAt >= WAIT_LOG_MS) {
+					const others = waits === 1 ? "" : ` (${waits} calls waited over a second since this was last said)`;
+					log(
+						`[gateway] a call waited ${((at - asked) / 1000).toFixed(1)} s for a Postgres connection${others}; calls share at most ${most} (KANTEL_DATABASE_MAX_CONNECTIONS)`,
+					);
+					loggedAt = at;
+					waits = 0;
+				}
+			}
+		}
+	};
+}
 
 /** How long past `statement_timeout` the gateway waits for an answer before it gives up on the connection. */
 const ANSWER_GRACE_MS = 5_000;
@@ -252,6 +290,7 @@ export async function createDurableGatewayComponents(config: DurableConfig): Pro
 		for (const closer of closers.splice(0).reverse()) await closer().catch((error) => log(`[gateway] close: ${error}`));
 	};
 	const timeouts = { ...DATABASE_TIMEOUTS, ...config.timeouts };
+	const maxConnections = config.maxConnections ?? DATABASE_CONNECTIONS.default;
 	try {
 		await migrateOnceReachable(config, timeouts, log);
 		// A call sends up to three statements at once (the compute API's reads that don't depend on each other), so a few
@@ -263,8 +302,8 @@ export async function createDurableGatewayComponents(config: DurableConfig): Pro
 			() => {
 				const created = new pg.Pool({
 					...connectionSettings(config.databaseUrl, config.schema, timeouts),
-					min: 4,
-					max: 10,
+					min: Math.min(IDLE_CONNECTIONS, maxConnections),
+					max: maxConnections,
 				});
 				created.on("error", (error) => log(`[gateway] idle Postgres connection failed: ${error.message}`));
 				quietly(created);
@@ -277,11 +316,15 @@ export async function createDurableGatewayComponents(config: DurableConfig): Pro
 		);
 		closers.push(() => pool.end());
 
+		const watched = watchWaits(maxConnections, log);
 		const driver = instrumentSqlDriver(
-			postgresPoolDriver(pool, {
-				retryMs: config.callRetryMs ?? CALL_RETRY_MS,
-				onConnectionLost: (error) => pool.renew(error),
-			}),
+			postgresPoolDriver(
+				{ ...pool, connect: () => watched(pool.connect()) },
+				{
+					retryMs: config.callRetryMs ?? CALL_RETRY_MS,
+					onConnectionLost: (error) => pool.renew(error),
+				},
+			),
 		);
 		const computeStore = createSqlComputeStore(driver);
 		// Replicas over this database share the hosts: each records the hosts connected to it, and sends calls for the

@@ -41,6 +41,7 @@ import {
 	type PortSink,
 	type PortStream,
 } from "./hub.ts";
+import { jsonSize } from "./json-size.ts";
 import {
 	type HostBucketSource,
 	type HostCapacity,
@@ -397,7 +398,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			hello,
 			pump: createPump<Numbered>({
 				send: (items) => sayTo(link, items),
-				size: ({ said }) => JSON.stringify(said).length,
+				size: ({ said }) => jsonSize(said),
 				most: options.unsaidBytes ?? UNSAID_BYTES,
 				// Everything is said again on its next connection.
 				failed: () => {
@@ -555,7 +556,7 @@ function callOver(
 				? undefined
 				: createPump<Parameters<NonNullable<CallOptions["onEvent"]>>[0]>({
 						send: onEvents,
-						size: (event) => JSON.stringify(event).length,
+						size: jsonSize,
 						most: EVENTS_BYTES,
 						failed: () => tooMuch.abort(),
 					});

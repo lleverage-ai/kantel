@@ -101,7 +101,7 @@ export function egressWanted(query: {
 		(text === "" || written(entry).includes(text));
 }
 
-/** The last entry a follower of an account's log has read to (`EgressReads.arrivals`), as the API's opaque `followCursor`. */
+/** The last entry a follower of a log has read to (`EgressReads.arrivals`), as the API's opaque `followCursor`. */
 export const encodeArrivals = (last: string): string => btoa(`f:${last}`);
 
 export function parseArrivals(cursor: string): string {

@@ -137,15 +137,9 @@ export function fenceClosedAccounts(store: ComputeStore): ComputeStore {
 		// Keyed by their account.
 		telemetry: fenced(store.telemetry, isAccount),
 		proxies: fenced(store.proxies, isAccount),
-		// New ones only: their cleanup (leases, ending runners) runs on while their account closes, and consumes them.
+		// New ones only: their cleanup (leases, ending runners) runs on while their account closes, and consumes them. One
+		// stored with its key (`connectGithubRunners`) is held as the key is (`holdKey`).
 		githubRunners: fenced(store.githubRunners, byAccount, false, false),
-		async connectGithubRunners(record, key) {
-			await store.connectGithubRunners(record, key);
-			if (await open(record.accountId)) return;
-			await store.githubRunners.delete(record.id).catch(() => false);
-			await store.apiKeys.delete(key.id).catch(() => false);
-			throw new KantelError("conflict", ACCOUNT_CLOSED_MESSAGE);
-		},
 		githubRunnerJobs: fenced(store.githubRunnerJobs, byAccount, true),
 		githubRunnerMachines: fenced(store.githubRunnerMachines, byAccount, false, false),
 		stickyDisks: fenced(store.stickyDisks, byAccount),

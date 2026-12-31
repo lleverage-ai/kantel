@@ -8,6 +8,7 @@ import {
 	onGrid,
 	type Pool,
 	presetOf,
+	type SandboxesSource,
 	type SandboxShape,
 	type SandboxShapes,
 	type Template,
@@ -97,7 +98,8 @@ export interface RunnersCheck {
 	readonly runnerGroups?: readonly RunnerGroup[];
 }
 
-export interface RunnersSource {
+/** `watch` and `following` are the account's sandboxes', a runner's among them: absent, the page reads on a timer alone. */
+export interface RunnersSource extends Pick<SandboxesSource, "watch" | "following"> {
 	list(accountId: string): Promise<readonly RunnersConnection[]>;
 	/** Its jobs, newest first. */
 	jobs(id: string): Promise<readonly RunnerJob[]>;

@@ -1,0 +1,121 @@
+package microvm
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/network"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// leftRunning is a state directory with sandboxes a previous run left running, in slots 1 on, whose Firecrackers take a
+// connection and never answer.
+func leftRunning(t *testing.T, ids ...string) string {
+	t.Helper()
+	// A short directory: a Unix socket's path is at most 108 bytes.
+	root, err := os.MkdirTemp("", "kh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	for i, id := range ids {
+		dir := filepath.Join(root, "sandboxes", id)
+		cmd := startLeftover(t, filepath.Join(dir, "vm"))
+		ln, err := net.Listen("unix", filepath.Join(dir, "vm", fc.APISocket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		raw, _ := json.Marshal(meta{ID: id, Size: "default", State: proto.StateRunning, Slot: i + 1, Pid: cmd.Process.Pid})
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func dryNetwork(t *testing.T) *network.Manager {
+	t.Helper()
+	netm, err := network.New("10.231.0.0/16", 3129, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	netm.Commands = nil
+	return netm
+}
+
+// A restart puts back the network of every sandbox it finds running with one write, and none waits for a Firecracker
+// that doesn't answer.
+func TestAdoptPutsEveryNetworkBackFirst(t *testing.T) {
+	root := leftRunning(t, "sbx_a", "sbx_b", "sbx_c")
+	netm := dryNetwork(t)
+	began := time.Now()
+	m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: netm, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if took := time.Since(began); took >= adoptAPITimeout {
+		t.Errorf("the host's start took %v", took)
+	}
+	writes := slices.DeleteFunc(slices.Clone(netm.Commands), func(c string) bool { return !strings.HasPrefix(c, "iptables-restore ") })
+	if len(writes) != 1 || !strings.Contains(writes[0], "-i kt1 ") || !strings.Contains(writes[0], "-i kt2 ") || !strings.Contains(writes[0], "-i kt3 ") {
+		t.Errorf("wrote %q", writes)
+	}
+	for _, info := range m.List() {
+		if info.State != proto.StateRunning || info.Health != "" {
+			t.Errorf("%+v", info)
+		}
+	}
+}
+
+// A sandbox whose rules can't be put back runs on with its network off, says so in its health, and is back, with a later
+// stamp, once a retry works.
+func TestASandboxWithoutItsRulesSaysItsNetworkIsOff(t *testing.T) {
+	fastHealth(t)
+	// Its agent, which there is none of here, is never what its health is about.
+	healthMisses = 1 << 30
+	root := leftRunning(t, "sbx_a")
+	netm := dryNetwork(t)
+	var broken atomic.Bool
+	broken.Store(true)
+	netm.Fail = func(c string) error {
+		if broken.Load() && strings.HasPrefix(c, "iptables-restore ") {
+			return errors.New("no")
+		}
+		return nil
+	}
+	ev := &events{}
+	m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: netm, Events: ev.add, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	off, err := m.Get("sbx_a")
+	if err != nil || off.State != proto.StateRunning || off.Health != proto.HealthUnresponsive || off.HealthReason != networkOffReason {
+		t.Fatalf("%+v %v", off, err)
+	}
+	broken.Store(false)
+	waitFor(t, "its network", func() bool { return len(ev.all()) > 0 })
+	if on := ev.all()[0]; on.State != proto.StateRunning || on.Health != "" || on.HealthAt <= off.HealthAt {
+		t.Fatalf("%+v, after %+v", on, off)
+	}
+	// And off again when a change of its egress can't be written.
+	broken.Store(true)
+	if err := m.SetEgress("sbx_a", &proto.Egress{Mode: network.EgressNone}); err == nil {
+		t.Fatal("no error")
+	}
+	if now, _ := m.Get("sbx_a"); now.HealthReason != networkOffReason {
+		t.Fatalf("%+v", now)
+	}
+}

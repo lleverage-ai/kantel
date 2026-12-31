@@ -34,10 +34,11 @@ import {
 	AUTO_STOP_CHOICES,
 	autoStopChoices,
 	canRestartOnLatest,
-	canSaveSnapshot,
 	IDLE_STOP_CHOICES,
 	stopChoices,
 	useSandboxMenu,
+	whyNoFork,
+	whyNoSave,
 } from "./sandbox-actions.tsx";
 import { filesShown } from "./sandbox-files.tsx";
 import {
@@ -232,11 +233,22 @@ describe("a sandbox whose host isn't connected", () => {
 		// On a base six days behind.
 		const { base } = API_SERVER;
 		const snapshot = { id: "snap_1", takenAt: 0 };
-		expect(canSaveSnapshot({ snapshot })).toBe(true);
-		expect(canSaveSnapshot({ snapshot, hostUnreachable: true })).toBe(false);
+		expect(whyNoSave({ state: "stopped", snapshot })).toBeUndefined();
+		expect(whyNoSave({ state: "running", snapshot, hostUnreachable: true })).toBe("Host unreachable");
 		expect(canRestartOnLatest({ state: "running", base })).toBe(true);
 		expect(canRestartOnLatest({ state: "running", base, hostUnreachable: true })).toBe(false);
 		expect(canRestartOnLatest({ state: "stopped", base, hostUnreachable: true })).toBe(false);
+	});
+
+	it("says why Save snapshot and Fork can't be chosen: a running one's disk is saved without a snapshot of it", () => {
+		const snapshot = { id: "snap_1", takenAt: 0 };
+		expect(whyNoSave({ state: "running" })).toBeUndefined();
+		expect(whyNoSave({ state: "starting" })).toBe("No snapshot yet");
+		expect(whyNoFork({ state: "running", snapshot })).toBeUndefined();
+		expect(whyNoFork({ state: "running" })).toBe("No snapshot yet");
+		expect(whyNoFork({ state: "stopping", snapshot })).toBe("Stopping");
+		expect(whyNoFork({ state: "running", snapshot, unresponsive: "It stopped answering." })).toBe("Unresponsive");
+		expect(whyNoFork({ state: "stopped", snapshot, hostUnreachable: true })).toBe("Host unreachable");
 	});
 
 	it("is read again every 15 seconds, as is any running one, so a missed word of its host is put right", () => {

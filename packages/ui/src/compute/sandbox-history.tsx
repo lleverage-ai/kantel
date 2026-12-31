@@ -14,7 +14,7 @@ import {
 	type SnapshotReason,
 	type SnapshotsSource,
 } from "./compute-model.ts";
-import { ConfirmDelete } from "./dialog-change.tsx";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
 import { ShowMore, useHistory } from "./history.tsx";
 import { ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "./parts.tsx";
 import { useSnapshotDelete } from "./snapshot-delete.ts";
@@ -137,7 +137,7 @@ export function SandboxHistory({
 				</table>
 			</TableFrame>
 			<ShowMore of={read} />
-			<ConfirmDelete title="Delete snapshot?" {...confirm}>
+			<ConfirmDelete title="Delete snapshot?" name={`a snapshot of ${sandbox.name}`} of={deleting?.id} {...confirm}>
 				<p>
 					{sandbox.name}'s snapshot from {deleting === undefined ? "" : agoText(deleting.takenAt, now)} goes for good.
 				</p>

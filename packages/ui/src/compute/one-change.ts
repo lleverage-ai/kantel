@@ -53,3 +53,11 @@ export const idleStopChanges: Changes<string> = oneChangeEach(
 
 /** Each sandbox's fork, for as long as the console runs: two at once would make two machines. */
 export const forks: Changes<string> = oneChangeEach(() => "It's being forked already. Try again in a moment.");
+
+/**
+ * Each create that a second of would make two, or whose answer has a secret shown once that a second's would take the
+ * place of, by what it makes and where: its dialog may be closed and opened again while the first is still on its way.
+ */
+export const creates: Changes<string> = oneChangeEach(
+	() => "Kantel is still making the last one. Try again in a moment.",
+);

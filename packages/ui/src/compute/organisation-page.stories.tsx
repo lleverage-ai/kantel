@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import { CreateOrganisationDialog, JoinOrganisationDialog } from "./account-switcher.tsx";
 import type { ComputeAccount, OrganisationInvite } from "./compute-model.ts";
+import { CreateOrganisationDialog, JoinOrganisationDialog } from "./console-account-dialogs.tsx";
 import {
 	type ComputeFixtureOptions,
 	createComputeFixtures,

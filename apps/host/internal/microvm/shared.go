@@ -340,10 +340,10 @@ func checkVirtioMem(ctx context.Context, client *guest.Client) error {
 	return nil
 }
 
-// restoreParallel makes a new sandbox's disk, its network and its Firecracker process side by side, then restores the
-// snapshot into it; linked, when set, runs once all three are made and before the snapshot loads. The link is
-// returned when it was made, even on an error, for the caller to remove.
-func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, memPath string, drives []fc.Drive, egress string, t timings, ph *proto.StartPhases, linked func(network.Link) error) (*fc.Machine, *guest.Client, *network.Link, error) {
+// restoreParallel makes a new sandbox's disk (makeDisk, which says how), its network and its Firecracker process side by
+// side, as none needs another, then restores the snapshot into it; record runs once all three are made and before the
+// snapshot loads. The link is returned when it was made, even on an error, for the caller to remove.
+func (m *Manager) restoreParallel(ctx context.Context, vm, statePath, memPath string, drives []fc.Drive, egress string, t timings, ph *proto.StartPhases, makeDisk func() (string, error), record func(network.Link) error) (*fc.Machine, *guest.Client, *network.Link, error) {
 	start := time.Now()
 	var wg sync.WaitGroup
 	var diskErr, netErr, launchErr error
@@ -355,7 +355,7 @@ func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, 
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		disk, diskErr = cloneDisk(diskPath, filepath.Join(vm, fc.DiskFile))
+		disk, diskErr = makeDisk()
 		diskMs = elapsed(start)
 	}()
 	go func() {
@@ -374,7 +374,6 @@ func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, 
 	if ph != nil {
 		ph.Disk, ph.DiskMs = disk, diskMs
 	}
-	launched := time.Now()
 	t.step("prepare", &start)
 	var made *network.Link
 	if netErr == nil {
@@ -386,12 +385,12 @@ func (m *Manager) restoreParallel(ctx context.Context, vm, diskPath, statePath, 
 		}
 		return nil, nil, made, err
 	}
-	if linked != nil {
-		if err := linked(link); err != nil {
-			machine.Kill()
-			return nil, nil, made, err
-		}
+	if err := record(link); err != nil {
+		machine.Kill()
+		return nil, nil, made, err
 	}
+	t.step("record", &start)
+	launched := start
 	if err := machine.Load(ctx, statePath, memPath, link.Tap, drives); err != nil {
 		machine.Kill()
 		return nil, nil, made, fmt.Errorf("%w (firecracker log: %s)", err, tail(filepath.Join(vm, fc.LogFile)))

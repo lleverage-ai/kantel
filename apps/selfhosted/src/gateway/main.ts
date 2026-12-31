@@ -23,6 +23,9 @@
 //                               before TCP keepalive starts (default 10000). A `-c` setting in the URL's `options` wins
 //                               over these. At start the gateway waits for Postgres with backoff, for as long as it
 //                               takes, instead of exiting
+//   KANTEL_DATABASE_MAX_CONNECTIONS
+//                               the most connections to Postgres this gateway's calls share, 2 to 500; default 10. It
+//                               has one more, for live changes. A log line says when calls wait for one
 //   KANTEL_ORGANISATION_NAME    default "Kantel"
 //   KANTEL_PROJECT_NAME         default "default"
 //   KANTEL_PROJECTS             comma-separated names of more projects: each made once and found by name after that,
@@ -72,7 +75,12 @@ import { kantelSessionProvider } from "@kantel/identity/otp";
 import { replicaUrl } from "./cluster.ts";
 import { type Bootstrap, bootstrap, createGatewayComponents } from "./components.ts";
 import { computeConfig, computeInvites, gatewayCompute, gatewayRelay, withHostUpgrades } from "./compute.ts";
-import { createDurableGatewayComponents, type DatabaseTimeouts, type DurableConfig } from "./durable.ts";
+import {
+	createDurableGatewayComponents,
+	DATABASE_CONNECTIONS,
+	type DatabaseTimeouts,
+	type DurableConfig,
+} from "./durable.ts";
 import { createGateway } from "./gateway.ts";
 import { createMailer, describeMail, mailConfig, plausibleAddress } from "./mail.ts";
 import { listen } from "./node-http.ts";
@@ -144,11 +152,24 @@ export function projectList(value: string | undefined): string[] {
 export function durableConfig(env: NodeJS.ProcessEnv = process.env): DurableConfig | undefined {
 	const databaseUrl = env.KANTEL_DATABASE_URL?.trim() ?? "";
 	if (databaseUrl === "") return undefined;
+	const maxConnections = databaseConnections(env);
 	return {
 		databaseUrl,
 		schema: env.KANTEL_GATEWAY_SCHEMA?.trim() || "harbour_m1",
 		timeouts: databaseTimeouts(env),
+		...(maxConnections === undefined ? {} : { maxConnections }),
 	};
+}
+
+/** KANTEL_DATABASE_MAX_CONNECTIONS, when it is set: a whole number within `DATABASE_CONNECTIONS`. */
+export function databaseConnections(env: NodeJS.ProcessEnv = process.env): number | undefined {
+	const value = env.KANTEL_DATABASE_MAX_CONNECTIONS?.trim() ?? "";
+	if (value === "") return undefined;
+	const { least, most } = DATABASE_CONNECTIONS;
+	if (!/^\d{1,4}$/.test(value) || Number(value) < least || Number(value) > most) {
+		throw new Error(`KANTEL_DATABASE_MAX_CONNECTIONS must be a whole number from ${least} to ${most}`);
+	}
+	return Number(value);
 }
 
 /** The KANTEL_DATABASE_*_MS settings that are set, each a whole number of milliseconds, 0 for no limit. */
@@ -233,7 +254,9 @@ export async function serveGateway(cfg = gatewayConfig()) {
 	// One mailer for sign-in codes and both kinds of invite: the deployment's organisation's and a compute organisation's.
 	const mailer = cfg.mail === undefined ? undefined : createMailer(cfg.mail);
 	const onRequest = createRequestTimingLogger();
+	const { hosts: _hosts, mounts, ...settings } = cfg.compute;
 	const compute = await gatewayCompute({
+		...settings,
 		authenticator,
 		identity: components.identity,
 		onRequest,
@@ -249,10 +272,9 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		...(components.computeStore === undefined ? {} : { store: components.computeStore }),
 		...(components.liveRelay === undefined ? {} : { liveRelay: components.liveRelay }),
 		...(secretsKey === undefined ? {} : { secretsKey }),
-		...(cfg.compute.imagePatching === undefined ? {} : { imagePatching: cfg.compute.imagePatching }),
 		// KANTEL_BUNDLES_DIR, else beside the bootstrap file: the directory the gateway keeps on disk (Compose's
 		// gatewaystate volume).
-		...(cfg.compute.mounts === true
+		...(mounts === true
 			? {
 					mounts: {
 						bundlesDir: process.env.KANTEL_BUNDLES_DIR?.trim()
@@ -262,15 +284,6 @@ export async function serveGateway(cfg = gatewayConfig()) {
 				}
 			: {}),
 		...(mailer === undefined ? {} : { invites: computeInvites(mailer, cfg.publicOrigin, components.identity) }),
-		...(cfg.compute.templates === true ? { templates: true } : {}),
-		...(cfg.compute.githubRunners === true ? { githubRunners: true } : {}),
-		...(cfg.compute.stickyDisks === true ? { stickyDisks: true } : {}),
-		...(cfg.compute.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
-		...(cfg.compute.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
-		...(cfg.compute.otherSecretsKeys === undefined ? {} : { otherSecretsKeys: cfg.compute.otherSecretsKeys }),
-		...(cfg.compute.sealStoredSecrets === undefined ? {} : { sealStoredSecrets: cfg.compute.sealStoredSecrets }),
-		...(cfg.compute.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: cfg.compute.hostLostAfterMs }),
-		...(cfg.compute.outboundAllow === undefined ? {} : { outboundAllow: cfg.compute.outboundAllow }),
 	});
 	seeded = { ...seeded, computeKey: compute.superAdminKey };
 	console.log(

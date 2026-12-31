@@ -74,6 +74,34 @@ attested() {
 	return 1
 }
 
+# bundles: the attestation bundles in GitHub's answer on stdin, one a line, however the answer is laid out. A quote is what
+# awk splits it at, so its records are by turns between two strings, where the braces and the names' colons are, and in one.
+bundles() {
+	LC_ALL=C awk '
+		BEGIN { RS = "\"" }
+		string {
+			if (deep) printf "%s", "\"" $0
+			else name = $0
+			# A quote after an odd number of backslashes is in the string.
+			if (match($0, /\\+$/) && RLENGTH % 2) next
+			if (deep) printf "%s", "\""
+			string = 0
+			next
+		}
+		{
+			string = 1
+			gsub(/[ \t\r\n]/, "")
+			if (!deep && !(name == "bundle" && /^:[{]/)) next
+			if (!deep) $0 = substr($0, 2)
+			for (i = 1; i <= length($0); i++) {
+				c = substr($0, i, 1)
+				printf "%s", c
+				if (c == "{") deep++
+				if (c == "}" && --deep == 0) { print ""; break }
+			}
+		}'
+}
+
 # find_attestation SHA256: whether an attestation of $asset passes: the release's own copy, beside it, else any that
 # GitHub has for its SHA-256 (releases from before that copy have it only there).
 find_attestation() {
@@ -89,8 +117,8 @@ find_attestation() {
 	403 | 429) unchecked "GitHub answered $code: this address may have asked it too often, so try again in an hour" ;;
 	*) unchecked "GitHub couldn't be asked for its attestation ($code)" ;;
 	esac
-	# One bundle a line. cosign reads what this makes of the answer, so a wrong reading is refused, never taken.
-	[ "$code" != 200 ] || sed -n 's/^ *"bundle": *\({.*}\),*$/\1/p' "$work/answer" >"$work/bundles"
+	# cosign reads what this makes of the answer, so a wrong reading is refused, never taken.
+	[ "$code" != 200 ] || bundles <"$work/answer" >"$work/bundles"
 	n=1
 	while [ -f "$work/bundles" ] && sed -n "${n}p" "$work/bundles" >"$work/bundle.json" && [ -s "$work/bundle.json" ]; do
 		if attested; then return 0; fi

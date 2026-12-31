@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
-import type { RunnersSource } from "./runners.ts";
+import type { GithubReturn, RunnersSource } from "./runners.ts";
 import { RunnersPage, type RunnersPageProps } from "./runners-page.tsx";
 
 export default { title: "Compute/Runners page" } satisfies StoryDefault;
@@ -46,6 +46,33 @@ export const Loading: Story = () => <Scenario options={{ hang: true }} />;
 
 /** When Kantel can't be reached. */
 export const Failed: Story = () => <Scenario options={{ fail: true }} />;
+
+/** Back from GitHub, whose App Kantel couldn't say it had connected: Try again asks with the same code. */
+export const BackUnanswered: Story = () => {
+	const [source] = useState((): RunnersSource => {
+		const runners = createComputeFixtures({ templates: true, runners: "working", empty: true })
+			.runners as RunnersSource;
+		let answers = false;
+		const finishApp: RunnersSource["finishApp"] = async (back) => {
+			if (answers) return runners.finishApp(back);
+			answers = true;
+			throw new TypeError("Failed to fetch");
+		};
+		return { ...runners, finishApp };
+	});
+	const [back, setBack] = useState<GithubReturn | undefined>({ code: "sample", state: "sample" });
+	return (
+		<RunnersPage
+			source={source}
+			account={LLEVERAGE}
+			now={FIXTURE_NOW}
+			sandboxHref={(id) => `/sandboxes/${id}`}
+			templatesHref="/templates"
+			{...(back === undefined ? {} : { back })}
+			onBackDone={() => setBack(undefined)}
+		/>
+	);
+};
 
 /** Connect GitHub: whose App, then GitHub makes it. */
 export const Connect: Story = () => <Scenario options={{ empty: true }} initialDialog="connect" />;

@@ -13,7 +13,6 @@
 import {
 	computeRoutes,
 	createRouter,
-	pathPattern,
 	publicComputeRoutes,
 	type SignedInComputeRoutes,
 	STATUS_BY_CODE,
@@ -21,6 +20,7 @@ import {
 import { isKantelError } from "@kantel/contracts";
 import { logFailure } from "@kantel/contracts/failure-log";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
+import { COMPUTE_BODY_LIMIT, FILE_URL, GITHUB_WEBHOOK } from "./body-limits.ts";
 import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due.ts";
 import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
@@ -32,17 +32,11 @@ import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts"
 import { type RequestTiming, timeRequest } from "./timing.ts";
 import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
 
-/** The longest body a compute route reads: a 1 MiB file in base64, with room for the rest. */
-export const COMPUTE_BODY_LIMIT = 2 * 1024 * 1024;
 /**
  * The host agent's own paths beside the account hosts' `/hosts/{hostId}` (`@kantel/hosts/http`): never the compute API's,
  * so a gateway with no host routes answers them 404 rather than asking for a sign-in. A host's ID starts `host_`.
  */
 const HOST_AGENT_PATH = /^\/hosts\/(?:register|connect)$/;
-/** A signed file URL's path under the base path: its token is one path segment. */
-const FILE_URL = new RegExp(`^${FILE_URL_PATH}/([A-Za-z0-9_-]+)$`);
-/** A GitHub App's webhook for a runner integration: no sign-in, its signature is the check (`githubWebhook`). */
-const GITHUB_WEBHOOK = /^\/github-runners\/(ghr_[a-z0-9]+)\/webhook$/;
 /** The methods a signed file URL answers: a download's GET (and HEAD), an upload's PUT. */
 const FILE_URL_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "PUT"]);
 
@@ -208,11 +202,6 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const router = createRouter(signedInRoutes, created.handlers, routerOptions);
 	// The routes that take no credential are answered before anyone is signed in.
 	const publicRouter = createRouter(publicComputeRoutes, created.publicHandlers, routerOptions);
-	const routes = Object.values(computeRoutes).map((route) => ({
-		method: route.method,
-		pattern: pathPattern(route.path),
-		template: `${basePath}${route.path}`,
-	}));
 	const fileUrlTemplate = `${basePath}${FILE_URL_PATH}/{token}`;
 	const githubWebhookTemplate = `${basePath}/github-runners/{integrationId}/webhook`;
 	const onRequest = options.onRequest;
@@ -252,23 +241,18 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 				);
 			}
 			if (HOST_AGENT_PATH.test(path)) return undefined;
-			let matched: string | undefined;
-			for (const route of routes) {
-				if (!route.pattern.test(path)) continue;
-				matched = route.template;
-				if (route.method === request.method) break;
-			}
-			if (matched === undefined) return undefined;
-			return runTimed(request.method, matched, async () => {
-				const open = await publicRouter(undefined, request);
-				if (open !== undefined) return open;
+			const open = publicRouter.find(request);
+			const signedIn = open?.answer === undefined ? router.find(request) : undefined;
+			const template = signedIn?.template ?? open?.template;
+			if (template === undefined) return undefined;
+			return runTimed(request.method, template, async () => {
+				if (open?.answer !== undefined) return open.answer(undefined);
 				const principal = await authenticate(request, {
 					store,
 					now: now(),
 					...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
 				});
-				const answered = await router(principal, request);
-				if (answered !== undefined) return answered;
+				if (signedIn?.answer !== undefined) return signedIn.answer(principal);
 				return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405);
 			});
 		},

@@ -13,6 +13,8 @@ export interface RunnersStore {
 	readonly githubRunners: Collection<StoredGithubRunners>;
 	/** Stores a new integration and the key its runners act through: both, or neither. */
 	connectGithubRunners(record: StoredGithubRunners, key: StoredApiKey): Promise<void>;
+	/** Takes a new integration back: removes its record and stores its key as `revoked`, both or neither. */
+	disconnectGithubRunners(id: string, revoked: StoredApiKey): Promise<void>;
 	readonly githubRunnerJobs: Collection<StoredGithubRunnerJob>;
 	/**
 	 * Returns up to `limit` newest `githubRunnerJobs` of `integrationId`, ordered by `queuedAt DESC, jobId DESC`
@@ -38,6 +40,10 @@ export function memoryRunners(apiKeys: MemoryTable<StoredApiKey>): RunnersStore 
 			const made = structuredClone({ record, key });
 			apiKeys.set(made.key);
 			githubRunners.set(made.record);
+		},
+		async disconnectGithubRunners(id, revoked) {
+			if (apiKeys.records.has(revoked.id)) apiKeys.set(revoked);
+			githubRunners.remove(id);
 		},
 		githubRunnerJobs: githubRunnerJobs.collection,
 		async listRecentGithubRunnerJobs(integrationId, limit) {

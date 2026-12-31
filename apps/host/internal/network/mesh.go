@@ -52,17 +52,12 @@ func (f *MeshFirewall) Up(dev string, prefix netip.Prefix, syncPort, listenPort 
 	if !prefix.Addr().Is6() {
 		return fmt.Errorf("mesh prefix %s: want IPv6", prefix)
 	}
-	if err := f.m.chain("ip6tables", "filter", meshChain); err != nil {
-		return err
-	}
-	for _, rule := range [][]string{
+	if err := f.m.replace("ip6tables", chain{meshChain, [][]string{
 		{"-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"},
 		{"-s", prefix.Masked().String(), "-p", "tcp", "--dport", fmt.Sprint(syncPort), "-j", "ACCEPT"},
 		{"-j", "DROP"},
-	} {
-		if err := f.m.ensure("ip6tables", "filter", meshChain, "append", rule...); err != nil {
-			return err
-		}
+	}}); err != nil {
+		return err
 	}
 	for _, r := range meshRules(dev, listenPort) {
 		if err := f.m.ensure(r[0], "filter", r[1], "insert", r[2:]...); err != nil {

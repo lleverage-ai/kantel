@@ -85,6 +85,8 @@ services:
       KANTEL_DATABASE_STATEMENT_TIMEOUT_MS: ${KANTEL_DATABASE_STATEMENT_TIMEOUT_MS:-}
       KANTEL_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${KANTEL_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS:-}
       KANTEL_DATABASE_KEEPALIVE_MS: ${KANTEL_DATABASE_KEEPALIVE_MS:-}
+      # The most connections its calls share (empty keeps the default, 10).
+      KANTEL_DATABASE_MAX_CONNECTIONS: ${KANTEL_DATABASE_MAX_CONNECTIONS:-}
       # More projects beside the first, by name (comma-separated), all on
       # the bootstrap's operator key.
       KANTEL_PROJECTS: ${KANTEL_PROJECTS:-${HARBOUR_PROJECTS:-}}

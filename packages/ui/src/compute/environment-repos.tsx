@@ -95,10 +95,12 @@ const repoName = (url: string): string =>
 		.at(-1) ?? "repo";
 
 export function RepoDialog({
+	environmentId,
 	taken,
 	onClose,
 	onAdd,
 }: {
+	environmentId: string;
 	/** The environment's repositories' addresses: a repository is known by its address, so one can't be added twice. */
 	taken: readonly string[];
 	onClose: () => void;
@@ -123,7 +125,8 @@ export function RepoDialog({
 		<FormDialog
 			title="Add repository"
 			submitLabel="Add repository"
-			otherwise="Kantel couldn't add the repository. Try again."
+			what={`add ${url.trim()}`}
+			of={`${environmentId} ${url.trim()}`}
 			onClose={onClose}
 			onSubmit={add}
 		>

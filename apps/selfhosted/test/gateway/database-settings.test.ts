@@ -2,8 +2,8 @@
 // through by the Compose stack. Their effect on a real Postgres is in durable.stack.test.ts.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { connectionSettings, DATABASE_TIMEOUTS, settingMs } from "../../src/gateway/durable.ts";
-import { databaseTimeouts, durableConfig } from "../../src/gateway/main.ts";
+import { connectionSettings, DATABASE_TIMEOUTS, settingMs, watchWaits } from "../../src/gateway/durable.ts";
+import { databaseConnections, databaseTimeouts, durableConfig } from "../../src/gateway/main.ts";
 
 describe("the gateway's Postgres timeouts", () => {
 	it("keeps the defaults for settings left unset or empty, and takes the ones set", () => {
@@ -94,8 +94,54 @@ describe("the gateway's Postgres timeouts", () => {
 			"KANTEL_DATABASE_STATEMENT_TIMEOUT_MS",
 			"KANTEL_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
 			"KANTEL_DATABASE_KEEPALIVE_MS",
+			"KANTEL_DATABASE_MAX_CONNECTIONS",
 		]) {
 			expect(compose).toContain(`${name}: \${${name}:-}`);
 		}
+	});
+});
+
+describe("the gateway's Postgres connections", () => {
+	it("are as many as set, within bounds, and the default otherwise", () => {
+		const url = { KANTEL_DATABASE_URL: "postgres://u@db/kantel" };
+		expect(durableConfig(url)).not.toHaveProperty("maxConnections");
+		expect(durableConfig({ ...url, KANTEL_DATABASE_MAX_CONNECTIONS: " 40 " })?.maxConnections).toBe(40);
+		for (const value of ["0", "1", "501", "10.5", "-4", "many"]) {
+			expect(() => databaseConnections({ KANTEL_DATABASE_MAX_CONNECTIONS: value }), value).toThrow(
+				"KANTEL_DATABASE_MAX_CONNECTIONS must be a whole number from 2 to 500",
+			);
+		}
+	});
+
+	it("say when calls wait over a second for one, at most once a minute", async () => {
+		const lines: string[] = [];
+		let now = 0;
+		const watched = watchWaits(
+			10,
+			(line) => lines.push(line),
+			() => now,
+		);
+		/** A call that gets its connection, or fails to, after `ms`. */
+		const wait = async (ms: number, failure?: Error) => {
+			return watched(
+				Promise.resolve().then(() => {
+					now += ms;
+					if (failure !== undefined) throw failure;
+					return "connected";
+				}),
+			);
+		};
+		expect(await wait(1_000)).toBe("connected");
+		expect(lines).toEqual([]);
+		await wait(2_300);
+		await wait(1_500);
+		await expect(wait(5_000, new Error("timeout exceeded when trying to connect"))).rejects.toThrow("timeout");
+		expect(lines).toEqual([
+			"[gateway] a call waited 2.3 s for a Postgres connection; calls share at most 10 (KANTEL_DATABASE_MAX_CONNECTIONS)",
+		]);
+		now += 60_000;
+		await wait(1_200);
+		expect(lines).toHaveLength(2);
+		expect(lines[1]).toContain("waited 1.2 s for a Postgres connection (3 calls waited over a second");
 	});
 });

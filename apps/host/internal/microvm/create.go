@@ -75,9 +75,6 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 		m.keepAskedGuest(s, p.Template != nil, origin, caps)
 		t.step("capabilities", &start)
 	}
-	if err := m.cfg.Network.SetEgress(s.link, egressMode(p.Egress)); err != nil {
-		return fail(err)
-	}
 	m.attach(s, s.link.Slot)
 	t.step("attach", &start)
 	if err := m.settleNew(ctx, s, size, origin.reshape, t, &start); err != nil {
@@ -121,8 +118,10 @@ func (m *Manager) validateCreate(p proto.CreateParams) (proto.Size, error) {
 // abandonCreate removes all there is of a sandbox whose create failed. Called with s.mu held.
 func (m *Manager) abandonCreate(s *sandbox) {
 	m.releaseBundles(s, nil)
-	if s.machine != nil {
-		s.machine.Kill()
+	if machine := s.machine; machine != nil {
+		// Let go first, so its watch, if it got that far, doesn't take the exit for the VM's own.
+		s.machine = nil
+		machine.Kill()
 	}
 	if m.cfg.Mounts != nil {
 		m.cfg.Mounts.Forget(s.meta.ID)
@@ -130,9 +129,7 @@ func (m *Manager) abandonCreate(s *sandbox) {
 	if m.cfg.Signing != nil {
 		m.cfg.Signing.Forget(s.meta.ID)
 	}
-	if s.link != nil {
-		m.cfg.Network.Remove(*s.link)
-	}
+	m.dropLink(s)
 	_ = os.RemoveAll(s.dir)
 	m.unregister(s.meta.ID)
 }
@@ -221,8 +218,9 @@ func (m *Manager) startSandbox(ctx context.Context, p proto.CreateParams, size p
 }
 
 // startMachine starts s's machine from origin in s's vm directory: the root filesystem linked, the disk copied (or a
-// new one), a network link, its record (meta.json, starting), and the snapshot restored (or the machine booted). On
-// failure it leaves no machine, link or vm directory behind; the record goes with s's directory (abandonCreate).
+// new one), a network link, its record (meta.json, starting), and the snapshot restored (restoreParallel) or the machine
+// booted. On failure it leaves no machine, link or vm directory behind; the record goes with s's directory
+// (abandonCreate).
 func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOrigin, size proto.Size, e *proto.Egress, t timings, ph *proto.StartPhases) (err error) {
 	vm := s.vmDir()
 	// A restore runs the memory's kernel and image under the Firecracker it launches; a boot sets its own (boot).
@@ -263,13 +261,25 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 	if err != nil {
 		return err
 	}
-	if origin.reshape != nil {
-		// The disk, the network and the Firecracker process side by side: none needs another. Its record (meta.json,
-		// starting, with its slot) is written once the link is made, before the snapshot is loaded.
-		machine, client, link, err := m.restoreParallel(ctx, vm, origin.disk, origin.state, origin.mem, m.drivesOf(s), egressMode(e), t, ph, func(link network.Link) error {
-			s.meta.Slot = link.Slot
-			return m.writeMeta(s)
-		})
+	disk := func() (string, error) {
+		path := filepath.Join(vm, fc.DiskFile)
+		switch {
+		case origin.disk == "":
+			return proto.DiskNew, newDisk(path, size.DiskGiB)
+		case origin.takeDisk:
+			return takeFile(origin.disk, path)
+		default:
+			return cloneDisk(origin.disk, path)
+		}
+	}
+	// On disk, starting, with its slot, before its machine runs: a host that restarts before the create ends (a
+	// template's setup can run for many minutes) finds the machine and its link and ends them (reapInterruptedCreates).
+	record := func(link network.Link) error {
+		s.meta.Slot = link.Slot
+		return m.writeMeta(s)
+	}
+	if origin.state != "" {
+		machine, client, link, err := m.restoreParallel(ctx, vm, origin.state, origin.mem, m.drivesOf(s), egressMode(e), t, ph, disk, record)
 		s.link = link
 		if err != nil {
 			return err
@@ -278,15 +288,7 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 		return nil
 	}
 	start := time.Now()
-	switch {
-	case origin.disk == "":
-		ph.Disk, err = proto.DiskNew, newDisk(filepath.Join(vm, fc.DiskFile), size.DiskGiB)
-	case origin.takeDisk:
-		ph.Disk, err = takeFile(origin.disk, filepath.Join(vm, fc.DiskFile))
-	default:
-		ph.Disk, err = cloneDisk(origin.disk, filepath.Join(vm, fc.DiskFile))
-	}
-	if err != nil {
+	if ph.Disk, err = disk(); err != nil {
 		return err
 	}
 	ph.DiskMs = msSince(start)
@@ -297,25 +299,13 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 	}
 	s.link = &link
 	t.step("network", &start)
-	// On disk, starting, with its slot, before its machine starts: a host that restarts before the create ends (a
-	// template's setup can run for many minutes) finds the machine and its link and ends them (reapInterruptedCreates).
-	s.meta.Slot = link.Slot
-	if err := m.writeMeta(s); err != nil {
+	if err := record(link); err != nil {
 		return err
 	}
-	if origin.state == "" {
-		if err := m.boot(ctx, s, size, ph); err != nil {
-			return err
-		}
-		t.step("boot", &start)
-		return nil
-	}
-	machine, client, err := m.restore(ctx, vm, origin.state, origin.mem, m.drivesOf(s), link, ph)
-	if err != nil {
+	if err := m.boot(ctx, s, size, ph); err != nil {
 		return err
 	}
-	s.machine, s.guest = machine, client
-	t.step("restore", &start)
+	t.step("boot", &start)
 	return nil
 }
 

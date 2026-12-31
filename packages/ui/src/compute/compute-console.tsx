@@ -4,12 +4,12 @@ import { TabBar, type TabBarItem } from "../primitives/tab-bar.tsx";
 import { type ComputeSource, isScreen, messageOf } from "./compute-model.ts";
 import { computePath, type Navigate, parseComputePath, subjectOf } from "./compute-paths.ts";
 import { consoleAccess, openPage, useConsoleHosts } from "./console-access.ts";
-import { useConsoleAccounts } from "./console-account.ts";
-import { AccountDialogs, useAccountDialog } from "./console-account-dialogs.tsx";
+import { useAccountDialog, useConsoleAccounts } from "./console-account.ts";
 import { useConsoleLinks } from "./console-links.ts";
 import { areaOf, ConsoleSidebar, ConsoleSwitcher, ConsoleTopBar, consolePages, PageFrame } from "./console-nav.tsx";
 import { PageFor } from "./console-routes.tsx";
 import { ConsoleLoading, ConsoleUnavailable, PageBoundary, PageNotFound } from "./console-states.tsx";
+import { MissedChanges, useMissedFor } from "./missed-changes.tsx";
 import { OutOfDate } from "./out-of-date.tsx";
 import { usePageFocus, usePageTitle } from "./page-announcement.ts";
 import type { GithubReturn } from "./runners.ts";
@@ -83,8 +83,9 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 
 	const accounts = useConsoleAccounts({ source, pathname, search, base, navigate, initialAccountId });
 	const { me, account } = accounts;
-	const { dialog, close, onCreate, onJoin } = useAccountDialog(joinCode);
+	const { dialog, dialogs, close, onCreate, onJoin } = useAccountDialog(joinCode);
 	const links = useConsoleLinks(base, navigate);
+	useMissedFor(source);
 
 	const found = parseComputePath(pathname, base);
 	const route = found ?? { page: "sandboxes" as const };
@@ -207,6 +208,7 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 					</p>
 				) : null}
 				{unavailable === undefined ? <OutOfDate narrow={narrow} /> : null}
+				<MissedChanges className={narrow ? "px-gutter-narrow pt-gutter-narrow" : "px-gutter pt-gutter"} />
 				{found === undefined ? (
 					<PageNotFound base={base} />
 				) : unavailable !== undefined ? (
@@ -221,15 +223,17 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 				)}
 			</main>
 			{narrow && area !== "admin" ? <TabBar label="Pages" items={pages.tabs} /> : null}
-			<AccountDialogs
-				source={source}
-				accounts={accounts}
-				dialog={dialog}
-				close={close}
-				joinCode={joinCode}
-				onJoinCodeDone={props.onJoinCodeDone}
-				onSignOut={onSignOut}
-			/>
+			{dialogs === undefined ? null : (
+				<dialogs.AccountDialogs
+					source={source}
+					accounts={accounts}
+					dialog={dialog}
+					close={close}
+					joinCode={joinCode}
+					onJoinCodeDone={props.onJoinCodeDone}
+					onSignOut={onSignOut}
+				/>
+			)}
 		</div>
 	);
 }

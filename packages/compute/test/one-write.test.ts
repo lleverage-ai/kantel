@@ -300,6 +300,25 @@ describe.each(STORES)("one write, $name", ({ open, timeout }) => {
 		expect([await store.githubRunners.list(), await store.apiKeys.list()]).toEqual([[integration], [key]]);
 	});
 
+	it("takes a GitHub runner integration back with its key revoked, or neither", timed, async () => {
+		const store = await open();
+		const integration = { id: "ghr_1", accountId: "acc_1", keyId: "key_1" } as unknown as StoredGithubRunners;
+		const key = { id: "key_1", accountId: "acc_1", name: "GitHub runners" } as unknown as StoredApiKey;
+		const revoked = { ...key, revokedAt: 5 };
+		await store.connectGithubRunners(integration, key);
+		const copied = (() => undefined) as unknown as string;
+		await expect(
+			store.disconnectGithubRunners("ghr_1", { ...revoked, name: UNWRITABLE, prefix: copied }),
+		).rejects.toThrow();
+		expect([await store.githubRunners.list(), await store.apiKeys.list()]).toEqual([[integration], [key]]);
+		await store.disconnectGithubRunners("ghr_1", revoked);
+		expect([await store.githubRunners.list(), await store.apiKeys.list()]).toEqual([[], [revoked]]);
+		// A key that has gone meanwhile stays gone.
+		await store.apiKeys.delete("key_1");
+		await store.disconnectGithubRunners("ghr_1", revoked);
+		expect(await store.apiKeys.list()).toEqual([]);
+	});
+
 	it("never leaves an organisation without an owner made as its person's deletion is recorded", timed, async () => {
 		const store = await open();
 		for (let round = 0; round < 6; round++) {

@@ -22,6 +22,8 @@ import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import type { ComputeAccount, StickyDisk, StickyDiskPool, StickyDisksSource } from "./compute-model.ts";
+import { ConfirmDelete } from "./confirm-dialog.tsx";
+import { useDialogChange } from "./dialog-change.ts";
 import { computePage, messageOf, None, table, tableFrame } from "./parts.tsx";
 import { SettingsPageHeader } from "./settings-nav.tsx";
 import {
@@ -29,8 +31,6 @@ import {
 	allocatedTotal,
 	chosenPool,
 	commitHosts,
-	type DialogSession,
-	endSession,
 	groupTitle,
 	headVersion,
 	hostLabel,
@@ -82,14 +82,8 @@ export function StickyDisksPage({
 	const poolsRead = useLoad(() => source.pools(account.id), [source, account.id]);
 	// Disks made or deleted here (null), by the number of the change, ahead of a read that shows them.
 	const [changes, setChanges] = useState<ReadonlyMap<string, LocalChange>>(new Map());
-	// Each dialog opened is a session of its own: a request from one that's gone closes nothing.
-	const sessions = useRef(1);
-	const [newDialog, setNewDialog] = useState<DialogSession | undefined>(creating ? { session: 1 } : undefined);
-	const [deleting, setDeleting] = useState<DialogSession & { readonly disk: StickyDisk }>();
-	const nextSession = () => {
-		sessions.current += 1;
-		return sessions.current;
-	};
+	const [creatingNew, setCreatingNew] = useState(creating);
+	const [deleting, setDeleting] = useState<StickyDisk>();
 	const [notice, setNotice] = useState<string>();
 	const now = fixedNow ?? Date.now();
 
@@ -111,7 +105,7 @@ export function StickyDisksPage({
 	};
 
 	const newDisk = (
-		<Button variant="primary" icon={<PlusIcon size="sm" />} onClick={() => setNewDialog({ session: nextSession() })}>
+		<Button variant="primary" icon={<PlusIcon size="sm" />} onClick={() => setCreatingNew(true)}>
 			New disk
 		</Button>
 	);
@@ -169,38 +163,38 @@ export function StickyDisksPage({
 					now={now}
 					narrow={narrow}
 					opened={opened}
-					onDelete={(disk) => setDeleting({ disk, session: nextSession() })}
+					onDelete={setDeleting}
 				/>
 			)}
-			{newDialog === undefined ? null : (
+			{creatingNew ? (
 				<NewDiskDialog
-					key={newDialog.session}
 					pools={pools}
 					poolsLoading={poolsRead.state.status === "loading"}
-					onClose={() => setNewDialog(undefined)}
+					onClose={() => setCreatingNew(false)}
 					onCreate={async (input) => {
-						const { session } = newDialog;
 						const made = await source.create({ accountId: account.id, ...input });
-						// The list shows it whether or not its dialog is still open; only that dialog closes.
 						keep(made.id, made);
-						setNewDialog((current) => endSession(current, session));
 					}}
 				/>
-			)}
-			{deleting === undefined ? null : (
-				<DeleteDialog
-					key={deleting.session}
-					disk={deleting.disk}
-					onClose={() => setDeleting(undefined)}
-					onDelete={async (disk) => {
-						const { session } = deleting;
-						await source.remove(disk.id);
-						keep(disk.id, null);
-						setNotice(`Deleted ${disk.name}.`);
-						setDeleting((current) => endSession(current, session));
-					}}
-				/>
-			)}
+			) : null}
+			<ConfirmDelete
+				open={deleting !== undefined}
+				title="Delete this disk?"
+				name={deleting?.name}
+				of={deleting?.id}
+				onClose={() => setDeleting(undefined)}
+				onConfirm={async () => {
+					if (deleting === undefined) return;
+					await source.remove(deleting.id);
+					keep(deleting.id, null);
+					setNotice(`Deleted ${deleting.name}.`);
+				}}
+			>
+				<p>
+					<strong>{deleting?.name}</strong> and its versions go from every host. Sandboxes with a copy keep it until
+					they're deleted.
+				</p>
+			</ConfirmDelete>
 		</div>
 	);
 }
@@ -531,10 +525,13 @@ function NewDiskDialog({
 	const [picked, setPicked] = useState<string>();
 	const pool = chosenPool(picked, pools);
 	const [description, setDescription] = useState("");
-	const [busy, setBusy] = useState(false);
+	const { busy, failure, refusal, setFailure, make } = useDialogChange({
+		onClose,
+		what: `make the disk ${name.trim()}`,
+		of: undefined,
+	});
 	// The API's refusal: a name already taken goes under the name, anything else under the form.
-	const [taken, setTaken] = useState<string>();
-	const [failure, setFailure] = useState<string>();
+	const taken = refusal === "conflict" ? failure : undefined;
 	const trimmed = name.trim();
 	const nameError = stickyDiskNameError(trimmed) ?? taken;
 	const sizeError = sizeGbError(size);
@@ -542,22 +539,14 @@ function NewDiskDialog({
 		!poolsLoading && trimmed !== "" && size.trim() !== "" && nameError === undefined && sizeError === undefined;
 
 	const submit = () => {
-		if (!valid || busy) return;
-		setBusy(true);
-		setFailure(undefined);
-		onCreate({
-			name: trimmed,
-			sizeGb: Number(size),
-			...(pool === "" ? {} : { poolId: pool }),
-			...(description.trim() === "" ? {} : { description: description.trim() }),
-		}).then(
-			() => setBusy(false),
-			(caught: unknown) => {
-				setBusy(false);
-				const message = messageOf(caught, "Kantel couldn't make the disk. Try again.");
-				if ((caught as { readonly code?: unknown } | null)?.code === "conflict") setTaken(message);
-				else setFailure(message);
-			},
+		if (!valid) return;
+		make(() =>
+			onCreate({
+				name: trimmed,
+				sizeGb: Number(size),
+				...(pool === "" ? {} : { poolId: pool }),
+				...(description.trim() === "" ? {} : { description: description.trim() }),
+			}),
 		);
 	};
 
@@ -583,7 +572,7 @@ function NewDiskDialog({
 					value={name}
 					onChange={(event) => {
 						setName(event.currentTarget.value);
-						setTaken(undefined);
+						if (taken !== undefined) setFailure();
 					}}
 					placeholder="ci-cache"
 					mono
@@ -621,60 +610,7 @@ function NewDiskDialog({
 					maxLength={500}
 				/>
 			</div>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
-		</Dialog>
-	);
-}
-
-function DeleteDialog({
-	disk,
-	onClose,
-	onDelete,
-}: {
-	disk: StickyDisk;
-	onClose: () => void;
-	/** Deletes it, and closes this dialog if it's still the one showing. */
-	onDelete: (disk: StickyDisk) => Promise<void>;
-}) {
-	const [busy, setBusy] = useState(false);
-	const [failure, setFailure] = useState<string>();
-	const close = () => {
-		setFailure(undefined);
-		onClose();
-	};
-	return (
-		<Dialog
-			open
-			title="Delete this disk?"
-			onClose={close}
-			actions={
-				<>
-					<Button onClick={close}>Cancel</Button>
-					<Button
-						variant="danger"
-						busy={busy}
-						onClick={() => {
-							setBusy(true);
-							setFailure(undefined);
-							onDelete(disk).then(
-								() => setBusy(false),
-								(caught: unknown) => {
-									setBusy(false);
-									setFailure(messageOf(caught, "Kantel couldn't delete it. Try again."));
-								},
-							);
-						}}
-					>
-						Delete
-					</Button>
-				</>
-			}
-		>
-			<p>
-				<strong>{disk.name}</strong> and its versions go from every host. Sandboxes with a copy keep it until they're
-				deleted.
-			</p>
-			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
+			{failure === undefined || taken !== undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
 	);
 }

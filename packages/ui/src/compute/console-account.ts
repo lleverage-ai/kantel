@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import type { ComputeAccount, ComputeSource, ComputeViewer } from "./compute-model.ts";
 import { LIST_PARAMS, type Navigate, pathAfterAccountSwitch } from "./compute-paths.ts";
+import { sayMissed } from "./missed-changes.tsx";
 import type { OpenAccount } from "./other-account.tsx";
+import { useChunk } from "./shown-page.ts";
 
 const ACCOUNT_KEY = "kantel.compute.account";
 
@@ -117,5 +119,28 @@ export function useConsoleAccounts({
 		reload: accounts.reload,
 		switchTo,
 		openAccount,
+	};
+}
+
+/** Which of the two is open. An invite's code from its email's link opens Join, whenever it arrives. */
+export function useAccountDialog(joinCode: string | undefined) {
+	const [dialog, setDialog] = useState<"create" | "join" | undefined>(joinCode === undefined ? undefined : "join");
+	useEffect(() => {
+		if (joinCode !== undefined) setDialog("join");
+	}, [joinCode]);
+	const chunk = useChunk(dialog === undefined ? undefined : "account-dialogs");
+	// Not to be had: said, and let go of, so asking for it again tries again.
+	useEffect(() => {
+		if (chunk.error === undefined) return;
+		sayMissed("Kantel couldn't open that. Check your connection and try again.");
+		setDialog(undefined);
+	}, [chunk.error]);
+	return {
+		dialog,
+		/** What draws them, once one is asked for. */
+		dialogs: chunk.mod,
+		onCreate: () => setDialog("create"),
+		onJoin: () => setDialog("join"),
+		close: () => setDialog(undefined),
 	};
 }

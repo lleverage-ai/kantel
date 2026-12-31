@@ -105,7 +105,8 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 
 /**
  * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
- * to its own; what arrived in an account, from `egress_by_account` alone, which has them in the order they did.
+ * to its own; what arrived in an account, from `egress_by_account` alone, which has them in the order they did. What
+ * arrived in one sandbox is looked for among its own places, as many as its log is kept to, and only that is read.
  */
 function sqlEgressReads(driver: SqlDriver): EgressReads {
 	const postgres = driver.dialect === "postgres";
@@ -132,11 +133,23 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 				SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq = asked.seq::bigint LIMIT 1
 			) AS entry`
 		: "SELECT seq, data FROM compute_api_records WHERE kind = 'egress' AND seq IN (SELECT value FROM json_each(?))";
-	const newestSql = `SELECT id FROM compute_api_records WHERE kind = 'egress' AND ${accountId} = ? ORDER BY seq DESC LIMIT 1`;
-	const arrivedSql = (from: string) => `SELECT id, data FROM compute_api_records
-		WHERE kind = 'egress' AND ${accountId} = ? AND seq >= ${from} ORDER BY seq LIMIT ?`;
-	const fromStartSql = arrivedSql("0");
-	const fromLastSql = arrivedSql("(SELECT seq FROM compute_api_records WHERE kind = 'egress' AND id = ?)");
+	const newestOfAccountSql = `SELECT id FROM compute_api_records WHERE kind = 'egress' AND ${accountId} = ? ORDER BY seq DESC LIMIT 1`;
+	// `seq + 0`, which no index has in order: else either planner may walk every log from the newest for this one's.
+	const newestOfSandboxSql = `SELECT id FROM compute_api_records WHERE kind = 'egress' AND seq = (
+			SELECT max(seq + 0) FROM compute_api_records WHERE kind = 'egress' AND ${sandboxId} = ?
+		) LIMIT 1`;
+	/**
+	 * Those past `from`, each log's in the order of its own index, so that is the one read; more than `LIMIT` are none.
+	 * `+seq`: SQLite, with no statistics, else walks every log from there for one sandbox's.
+	 */
+	const arrivedSql = (one: boolean, from: string) => `SELECT seq, id, data FROM compute_api_records
+		WHERE kind = 'egress' AND ${one ? sandboxId : accountId} = ? AND ${one && !postgres ? "+seq" : "seq"} > ${from}
+		ORDER BY ${one ? `${at} DESC, seq DESC` : "seq"} LIMIT ?`;
+	const fromLastSql = (one: boolean) => `SELECT seq, id, data FROM compute_api_records
+			WHERE kind = 'egress' AND id = ?
+		UNION ALL SELECT seq, id, data FROM (
+			${arrivedSql(one, "(SELECT seq FROM compute_api_records WHERE kind = 'egress' AND id = ?)")}
+		) AS entry`;
 	return {
 		async places(logs, take) {
 			if (logs.length === 0) return [];
@@ -157,21 +170,28 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 			const rows = seqs.length === 0 ? [] : await driver.query(atSql, [JSON.stringify(seqs)]);
 			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
 		},
-		async arrivals(accountId) {
-			const [row] = await driver.query(newestSql, [accountId]);
+		async arrivals({ accountId, sandboxId }) {
+			const [row] = await (sandboxId === undefined
+				? driver.query(newestOfAccountSql, [accountId])
+				: driver.query(newestOfSandboxSql, [sandboxId]));
 			return row === undefined ? "" : String(row.id);
 		},
-		async arrived(accountId, last, limit) {
+		async arrived({ accountId, sandboxId }, last, limit) {
 			// An account's entries get their places in the order they are committed (`sqlEgressWrites`), so none turns up behind
 			// one read. The last read is read again with them, in one statement: while it is there, SQLite, whose next place is
 			// the last there is and one more, has given no place before it again.
-			const rows =
-				last === ""
-					? await driver.query(fromStartSql, [accountId, limit + 1])
-					: await driver.query(fromLastSql, [accountId, last, limit + 2]);
-			if (last !== "" && rows.shift()?.id !== last) return undefined;
-			if (rows.length > limit) return undefined;
-			return { entries: rows.map((row) => parse<StoredEgressEntry>(row)), last: String(rows.at(-1)?.id ?? last) };
+			const one = sandboxId !== undefined;
+			const log = sandboxId ?? accountId;
+			const rows = await (last === ""
+				? driver.query(arrivedSql(one, "0"), [log, limit + 1])
+				: driver.query(fromLastSql(one), [last, log, last, limit + 1]));
+			// Whose it is, is checked here: asked in SQL, a planner with few statistics looks through the account for it.
+			const from = rows.find((row) => row.id === last);
+			if (last !== "" && (from === undefined || parse<StoredEgressEntry>(from).accountId !== accountId))
+				return undefined;
+			const arrived = rows.filter((row) => row.id !== last).sort((a, b) => sqlNumber(a.seq) - sqlNumber(b.seq));
+			if (arrived.length > limit) return undefined;
+			return { entries: arrived.map((row) => parse<StoredEgressEntry>(row)), last: String(arrived.at(-1)?.id ?? last) };
 		},
 	};
 }

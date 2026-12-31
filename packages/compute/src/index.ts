@@ -8,6 +8,7 @@ export * from "./auth.ts";
 export * from "./backend.ts";
 export * from "./base-images.ts";
 export * from "./base-status.ts";
+export { bodyLimit, COMPUTE_BODY_LIMIT } from "./body-limits.ts";
 export { UPGRADE_HEARTBEAT_MS } from "./claims.ts";
 export * from "./disk-holders.ts";
 export {
@@ -20,6 +21,7 @@ export {
 	UPGRADE_STALE_MS,
 } from "./due.ts";
 export { EVACUATION_LEASE_MS } from "./evacuations.ts";
+export { createGatewayApi, type DeploymentSettings, type GatewaySettings } from "./gateway-api.ts";
 export * from "./git-signing.ts";
 export * from "./github-app.ts";
 export * from "./github-runners.ts";
@@ -60,5 +62,6 @@ export * from "./telemetry.ts";
 /** How long a stored template build's lease lasts: the hosts service's build timeouts must stay within it. */
 export { TEMPLATE_BUILD_LEASE_MS } from "./templates.ts";
 export * from "./timing.ts";
+export type { WaitingSummaries } from "./usage.ts";
 export * from "./util.ts";
 export * from "./webhooks.ts";

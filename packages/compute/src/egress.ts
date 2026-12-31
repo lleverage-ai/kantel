@@ -36,6 +36,7 @@ import {
 import type { Events } from "./events.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
+import { isServedBy } from "./serving-host.ts";
 import type { ComputeStore, StoredEgressEntry, StoredEnvironment, StoredSandbox } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import { clip, HOUR_MS, randomId, unique } from "./util.ts";
@@ -873,7 +874,7 @@ export function createEgress(options: EgressOptions): Egress {
 
 	async function sandboxEgressView(sandbox: StoredSandbox, limit: number): Promise<computeSchema.SandboxEgress> {
 		// Where to follow from first: what arrives as the log is read is then in it or in what follows.
-		const arrivals = await store.egressReads.arrivals(sandbox.accountId);
+		const arrivals = await store.egressReads.arrivals({ accountId: sandbox.accountId, sandboxId: sandbox.id });
 		const [environments, log] = await Promise.all([
 			environmentsOf(sandbox),
 			egressPage(store.egressReads, [sandbox.id], { size: limit }),
@@ -969,8 +970,8 @@ export function createEgress(options: EgressOptions): Egress {
 
 		async protectedTable(hostId, sandboxId) {
 			const sandbox = await store.sandboxes.get(sandboxId);
-			// Only the host the sandbox is on: another host asking learns nothing, not even that it exists.
-			if (sandbox === undefined || sandbox.state === "deleted" || sandbox.hostId !== hostId) return undefined;
+			// Another host asking learns nothing, not even that it exists.
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
 			const environments = await environmentsOf(sandbox);
 			// No environment left (deleted, or detached): nothing resolves, at a version past any it was given.
 			if (environments.length === 0) return { version: Math.max(now(), sandbox.secretsFloor ?? 0), entries: [] };
@@ -995,12 +996,7 @@ export function createEgress(options: EgressOptions): Egress {
 
 		async signingKey(hostId, sandboxId) {
 			const sandbox = await store.sandboxes.get(sandboxId);
-			if (sandbox === undefined || sandbox.state === "deleted") return undefined;
-			let allowedHost = sandbox.hostId === hostId;
-			if (!allowedHost && sandbox.state === "starting" && backend.placedOn !== undefined) {
-				allowedHost = (await backend.placedOn(sandbox.id).catch(() => undefined)) === hostId;
-			}
-			if (!allowedHost) return undefined;
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
 			const environments = await environmentsOf(sandbox);
 			const version = signingVersionOf(environments, sandbox.signingFloor) ?? now();
 			const winner = resolved(environments).gitSigning;
@@ -1042,7 +1038,9 @@ export function createEgress(options: EgressOptions): Egress {
 				if (!open.has(sandbox.accountId)) continue;
 				const batch = bySandbox.get(sandbox.id)?.slice(-MAX_EGRESS_ENTRIES) ?? [];
 				const entries = batch.map((record) => egressEntryFrom(record, sandbox, at));
-				byAccount.set(sandbox.accountId, [...(byAccount.get(sandbox.accountId) ?? []), ...entries]);
+				const added = byAccount.get(sandbox.accountId);
+				if (added === undefined) byAccount.set(sandbox.accountId, entries);
+				else for (const entry of entries) added.push(entry);
 			}
 			let failed: { readonly error: unknown } | undefined;
 			try {

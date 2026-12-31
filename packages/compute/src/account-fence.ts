@@ -25,7 +25,7 @@ export interface AccountFence {
 	holdSnapshot(snapshot: StoredSnapshot): Promise<void>;
 	holdAccount(principal: Principal, accountId: string, undo: () => Promise<unknown>): Promise<void>;
 	holdStart(principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void>;
-	holdKey(key: StoredApiKey): Promise<void>;
+	holdKey(key: StoredApiKey, revoke?: (revoked: StoredApiKey) => Promise<unknown>): Promise<void>;
 	boundTo(acting: Acting): Pick<StoredApiKey, "membership">;
 }
 
@@ -65,13 +65,16 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 
 	/**
 	 * A key, once stored: revoked and refused if its person left its account (or was removed) as it was being made, though
-	 * they may be back by now. It works nowhere either way (`ownerRemains`); this says so to whoever asked for it.
+	 * they may be back by now. It works nowhere either way (`ownerRemains`); this says so to whoever asked for it. So where
+	 * that can't be read the key stands: each use of it asks again. `revoke` takes back what was stored with it too.
 	 */
-	async function holdKey(key: StoredApiKey): Promise<void> {
-		if (await ownerRemains(store, key)) return;
-		await store.apiKeys.update(key.id, (current) =>
-			current.revokedAt === undefined ? { ...current, revokedAt: now() } : undefined,
-		);
+	async function holdKey(
+		key: StoredApiKey,
+		revoke: (revoked: StoredApiKey) => Promise<unknown> = ({ id, revokedAt }) =>
+			store.apiKeys.update(id, (current) => (current.revokedAt === undefined ? { ...current, revokedAt } : undefined)),
+	): Promise<void> {
+		if (await ownerRemains(store, key).catch(() => true)) return;
+		await revoke({ ...key, revokedAt: now() });
 		throw new KantelError("forbidden", "You are not a member of that account");
 	}
 

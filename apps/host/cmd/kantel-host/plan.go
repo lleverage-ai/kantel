@@ -331,7 +331,7 @@ func (in *installer) planInstall(o installOptions) (*installPlan, error) {
 		}
 		p.plan.after = append(p.plan.after, "For microVMs it keeps "+templates+", under "+filepath.Join(cfg.Root, "microvm")+". It also keeps "+mountsText(*cfg)+".")
 		p.plan.after = append(p.plan.after,
-			"For microVMs, kantel-host sets up its own network when it registers and each time the service starts: iptables chains KANTEL-INPUT and KANTEL-FORWARD, jumped to from INPUT, FORWARD and (on a host with Docker) DOCKER-USER, and ip6tables rules that drop its devices' traffic. The service adds a TAP device (kt0, kt1, …) in "+cfg.Subnet+" for each microVM, with IPv6 off on it, and its egress proxy takes port "+fmt.Sprint(cfg.ProxyPort)+" on those devices only.")
+			"For microVMs, kantel-host sets up its own network when it registers and each time the service starts: iptables chains KANTEL-INPUT, KANTEL-PROXY and KANTEL-FORWARD, jumped to from INPUT, FORWARD and (on a host with Docker) DOCKER-USER, and ip6tables rules that drop its devices' traffic. The service adds a TAP device (kt0, kt1, …) in "+cfg.Subnet+" for each microVM, with IPv6 off on it, and its egress proxy takes port "+fmt.Sprint(cfg.ProxyPort)+" on those devices only.")
 	}
 	if cfg.ImagePatching {
 		cosign := ""

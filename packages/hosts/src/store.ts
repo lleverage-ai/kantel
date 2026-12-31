@@ -551,15 +551,6 @@ export async function migrateHosts(driver: SqlDriver): Promise<void> {
 
 const parse = <T>(row: Record<string, unknown>): T => JSON.parse(String(row.data)) as T;
 
-/**
- * A revoked host's row, as `JSON.stringify` writes it (no spaces). Nothing else in a host record can match: its labels'
- * and facts' values are strings, so a `"revoked"` inside one is escaped.
- */
-const REVOKED_PATTERN = '%"revoked":true%';
-
-/** A draining host's row, as `JSON.stringify` writes it: as `REVOKED_PATTERN`, nothing else in a record can match. */
-const DRAINING_PATTERN = '%"draining":true%';
-
 /** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
 const SQL_IN_CHUNK = 80;
 
@@ -582,6 +573,11 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		driver.dialect === "postgres"
 			? "(compute_placements.data::jsonb ->> 'orphan') IS NULL"
 			: "json_extract(compute_placements.data, '$.orphan') IS NULL";
+	/** Whether `table`'s host is none of `flags`, by the record's own fields, read once. */
+	const hostIsnt = (table: string, ...flags: ("draining" | "revoked")[]) =>
+		driver.dialect === "postgres"
+			? `(${table}.data::jsonb @@ '${flags.map((flag) => `$.${flag} == true`).join(" || ")}') IS NOT TRUE`
+			: flags.map((flag) => `json_extract(${table}.data, '$.${flag}') IS NOT 1`).join(" AND ");
 	/**
 	 * A capped microVM's admission (`placeOnTakingHost` with `maxVcpus`): the placement is inserted only while its host
 	 * admits it and the vCPUs its live microVMs book (`bookedOn`, but its own ID's), with its own, are at most `maxVcpus`,
@@ -610,7 +606,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				INSERT INTO compute_placements (sandbox_id, host_id, created_at, data)
 				SELECT ?, ?, ?, ?
 				FROM compute_hosts h, booked b
-				WHERE h.id = ? AND h.data NOT LIKE ? AND h.data NOT LIKE ?${pooled}
+				WHERE h.id = ? AND ${hostIsnt("h", "draining", "revoked")}${pooled}
 					AND (b.total = 0 OR b.total + ? <= ?)
 				ON CONFLICT (sandbox_id) DO UPDATE SET host_id = excluded.host_id, created_at = excluded.created_at,
 					data = excluded.data
@@ -624,8 +620,6 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				placement.createdAt,
 				data,
 				placement.hostId,
-				DRAINING_PATTERN,
-				REVOKED_PATTERN,
 				...(poolId === undefined ? [] : [poolId]),
 				placement.vcpus,
 				maxVcpus,
@@ -687,24 +681,17 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			return rows.map((row) => parse<HostRecord>(row));
 		},
 		async putHost(host) {
-			// Revocation sticks: a report or change that read the host before it was revoked (on any replica) can't write
-			// `revoked: false` back. A non-revoked host finishes in one statement; only an already-revoked row takes the
-			// second update keeping `revoked` true.
+			// Revocation sticks: a change that read the host before it was revoked (on any replica) can't write
+			// `revoked: false` back. Revoking it reads nothing of the row, so nothing in the row can refuse it.
 			const written = await driver.query(
 				`INSERT INTO compute_hosts (id, credential_hash, joined_at, data) VALUES (?, ?, ?, ?)
 				ON CONFLICT (id) DO UPDATE SET credential_hash = excluded.credential_hash, joined_at = excluded.joined_at,
 					data = excluded.data
-				WHERE compute_hosts.data NOT LIKE ?
+				WHERE ${host.revoked ? "true" : hostIsnt("compute_hosts", "revoked")}
 				RETURNING id`,
-				[host.id, host.credentialHash, host.joinedAt, JSON.stringify(host), REVOKED_PATTERN],
+				[host.id, host.credentialHash, host.joinedAt, JSON.stringify(host)],
 			);
-			if (written.length === 0) {
-				await driver.query("UPDATE compute_hosts SET data = ? WHERE id = ? AND data LIKE ?", [
-					JSON.stringify(host.revoked ? host : { ...host, revoked: true }),
-					host.id,
-					REVOKED_PATTERN,
-				]);
-			}
+			if (written.length === 0) await this.updateHost(host.id, () => host);
 		},
 		async updateHost(id, change) {
 			// Compare and set on the row's data as read: a write that lost to another reads again and redoes its change.
@@ -760,7 +747,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			const rows = await driver.query(
 				`WITH taking AS (
 					SELECT id, ${field} AS pool FROM compute_hosts
-					WHERE id = ? AND data NOT LIKE ? AND data NOT LIKE ?${pooled}${lock}
+					WHERE id = ? AND ${hostIsnt("compute_hosts", "draining", "revoked")}${pooled}${lock}
 				)
 				INSERT INTO compute_placements (sandbox_id, host_id, created_at, data)
 				SELECT ?, ?, ?, ? FROM taking WHERE true
@@ -770,8 +757,6 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				RETURNING sandbox_id, (SELECT pool FROM taking) AS pool`,
 				[
 					placement.hostId,
-					DRAINING_PATTERN,
-					REVOKED_PATTERN,
 					...(poolId === undefined ? [] : [poolId]),
 					placement.sandboxId,
 					placement.hostId,

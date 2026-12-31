@@ -15,7 +15,8 @@ import (
 // healthMisses in a row unanswered, each given healthTimeout, mark the sandbox unresponsive: its info says so
 // (SandboxInfo.Health, with HealthReason), and the control plane takes it out of running. Its next answer clears it. A
 // probe that would wait on the sandbox's lock (a lifecycle call or a snapshot holds it, and may have paused the VM) is
-// skipped, not counted, so a long snapshot never reads as an unresponsive guest.
+// skipped, not counted, so a long snapshot never reads as an unresponsive guest. A sandbox whose network the host had to
+// shut is reported the same way, with that as its reason, and each round tries to put it back (restoreNetwork).
 var (
 	healthInterval = 15 * time.Second
 	healthTimeout  = 5 * time.Second
@@ -68,6 +69,7 @@ func (m *Manager) watchHealth(s *sandbox, machine *fc.Machine) {
 				s.mu.Unlock()
 				return
 			}
+			m.restoreNetwork(s)
 			var client healthClient = s.guest
 			if s.probe != nil {
 				client = s.probe
@@ -150,6 +152,16 @@ func (m *Manager) answers(ctx context.Context, s *sandbox) bool {
 // reset ends the VM of s, which the host has running, as a power cut would: its disk stays as it is (its journal
 // replays at the next boot), its memory goes. s is stopped then, for a cold boot. Called with s.mu held.
 func (m *Manager) reset(s *sandbox, why string) {
+	m.endMachine(s)
+	s.meta.Memory = false
+	// A write that fails leaves it unsaved, for a later call to write.
+	_ = m.writeMeta(s)
+	m.log.Warn("reset a sandbox's VM", "sandbox", s.meta.ID, "why", why)
+}
+
+// endMachine ends s's VM, if it has one, and gives back all the host has for it: s is stopped then, which the caller
+// writes. Called with s.mu held.
+func (m *Manager) endMachine(s *sandbox) {
 	machine := s.machine
 	// Let go first, so its watch doesn't take the exit for the VM's own.
 	s.machine = nil
@@ -166,13 +178,8 @@ func (m *Manager) reset(s *sandbox, why string) {
 	m.dropLink(s)
 	m.releaseBundles(s, nil)
 	s.meta.State = proto.StateStopped
-	s.meta.Memory = false
 	s.meta.Pid = 0
 	if s.unresponsive != "" {
 		s.setUnresponsive("")
 	}
-	if err := m.writeMeta(s); err != nil {
-		s.unsaved = true
-	}
-	m.log.Warn("reset a sandbox's VM", "sandbox", s.meta.ID, "why", why)
 }

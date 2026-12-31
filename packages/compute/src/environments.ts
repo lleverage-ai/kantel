@@ -50,6 +50,7 @@ import { encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { type SealedValue, type Sealer, sameSealedValue } from "./secrets.ts";
+import { isServedBy } from "./serving-host.ts";
 import {
 	type ComputeStore,
 	type ProvisionWork,
@@ -1026,6 +1027,7 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 				requireScope(principal, "account:read", role);
 				accountId = account.id;
 			}
+			const followed = { accountId, ...(one === undefined ? {} : { sandboxId: one.id }) };
 			const wanted = egressWanted(query);
 			const answer = (
 				entries: readonly StoredEgressEntry[],
@@ -1037,11 +1039,9 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 					sandboxName: sandboxes.get(entry.sandboxId)?.name ?? entry.sandboxId,
 				}));
 			if (query.follow !== undefined) {
-				const arrived = await store.egressReads.arrived(accountId, parseArrivals(query.follow), EGRESS_LOOKED_THROUGH);
+				const arrived = await store.egressReads.arrived(followed, parseArrivals(query.follow), EGRESS_LOOKED_THROUGH);
 				if (arrived === undefined) return { items: [] };
-				const entries = arrived.entries.filter(
-					(entry) => wanted(entry) && (one === undefined || entry.sandboxId === one.id),
-				);
+				const entries = arrived.entries.filter(wanted);
 				const readable =
 					one === undefined
 						? await readableOf(principal, unique(entries.map((entry) => entry.sandboxId)), "account:read")
@@ -1053,7 +1053,7 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 				store.seqOf("egress", id, { accountId }),
 			);
 			// Before the page is read, so what arrives meanwhile is in it or in what follows.
-			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(accountId) : undefined;
+			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(followed) : undefined;
 			const readable =
 				one === undefined ? await readableIn(principal, accountId, "account:read") : new Map([[one.id, one]]);
 			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted });
@@ -1126,7 +1126,7 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 
 		async sandboxEnv(hostId, sandboxId) {
 			const sandbox = await store.sandboxes.get(sandboxId);
-			if (sandbox === undefined || sandbox.state === "deleted" || sandbox.hostId !== hostId) return undefined;
+			if (sandbox === undefined || !(await isServedBy(backend, hostId, sandbox))) return undefined;
 			return { env: { ...sandbox.env } };
 		},
 	};
