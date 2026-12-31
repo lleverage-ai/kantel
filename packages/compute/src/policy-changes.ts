@@ -9,7 +9,7 @@
  */
 import type { SandboxBackend } from "./backend.ts";
 import { NEVER } from "./due.ts";
-import { type EgressDelivery, liveIn, POLICY_LIVE_STATES, SIGNING_LIVE_STATES } from "./egress-delivery.ts";
+import { type EgressDelivery, liveIn, MAY_RUN_STATES } from "./egress-delivery.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { nextSecretsVersion } from "./environment-forms.ts";
 import { environmentFields, environmentIdsOf, secretsVersionOf, signingVersionOf } from "./environment-resolution.ts";
@@ -56,7 +56,7 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 	/** Whether a change is for a sandbox: a deleted environment is taken off every one, and the rest matter to a live one. */
 	const isFor = (change: StoredPolicyChange, sandbox: StoredSandbox): boolean =>
 		(change.environmentId === undefined || environmentIdsOf(sandbox).includes(change.environmentId)) &&
-		(change.deleted !== undefined || POLICY_LIVE_STATES.has(sandbox.state));
+		(change.deleted !== undefined || MAY_RUN_STATES.has(sandbox.state));
 
 	/**
 	 * Marks a sandbox with a change: its `egressRevision` moves on, so its boot reconciles, or the sweep sends to it until
@@ -95,7 +95,7 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 		}));
 	}
 
-	/** Marks every sandbox a change is for, tells the hosts of those that run, and forgets the change. */
+	/** Marks every sandbox a change is for, tells the hosts of those that may run, and forgets the change. */
 	async function carryOut(change: StoredPolicyChange): Promise<void> {
 		const { accountId, deleted } = change;
 		const listed = await (deleted === undefined ? liveIn(store, accountId) : undeleted({ accountId }));
@@ -111,9 +111,9 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 			}
 		}
 		if (change.deleted?.signingVersion !== undefined) {
-			pushSigning(marked.filter((sandbox) => SIGNING_LIVE_STATES.has(sandbox.state)));
+			pushSigning(marked);
 		}
-		pushEgress(running);
+		pushEgress(marked);
 		await store.policyChanges.delete(change.id);
 	}
 
