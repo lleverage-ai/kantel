@@ -359,6 +359,11 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	if call.Raw != nil && req.ContentLength <= 0 {
+		if sized, ok := call.Raw.(interface{ Size() int64 }); ok {
+			req.ContentLength = sized.Size()
+		}
+	}
 	req.Header.Set("Accept", "application/json")
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)

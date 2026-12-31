@@ -610,11 +610,7 @@ func commandsAndFiles() cli.Section {
 					c.Out(cli.IndentJSON(raw, file))
 					return nil
 				}
-				content, err := getBytes(c.Ctx, client, c.Arg(0), c.Arg(1))
-				if err != nil {
-					return err
-				}
-				_, err = c.IO.Stdout.Write(content)
+				_, _, err = downloadToWriter(c.Ctx, client, c.Arg(0), c.Arg(1), c.IO.Stdout)
 				return err
 			},
 		},
@@ -682,39 +678,39 @@ func commandsAndFiles() cli.Section {
 				if err != nil {
 					return err
 				}
-				filePath, content, err := getFile(c.Ctx, client, c.Arg(0), remote)
-				if err != nil {
-					return err
-				}
 				if local == "-" {
-					_, err := c.IO.Stdout.Write(content)
+					_, _, err := downloadToWriter(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
 					return err
 				}
-				name := filePath
-				if name == "" {
-					name = remote
-				}
-				name = baseName(name)
-				if !hasLocal && name == "" {
-					return cli.Usage("give a local path to write it to")
-				}
-				if !hasLocal {
-					local = name
-				}
-				target := resolvePath(c.IO.Cwd, local)
-				if isDirectory(target) {
-					target = filepath.Join(target, name)
-				}
-				if err := os.WriteFile(target, content, 0o666); err != nil {
+				filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, func(filePath string) (string, error) {
+					name := filePath
+					if name == "" {
+						name = remote
+					}
+					name = baseName(name)
+					if !hasLocal && name == "" {
+						return "", cli.Usage("give a local path to write it to")
+					}
+					into := local
+					if !hasLocal {
+						into = name
+					}
+					target := resolvePath(c.IO.Cwd, into)
+					if isDirectory(target) {
+						target = filepath.Join(target, name)
+					}
+					return target, nil
+				})
+				if err != nil {
 					return err
 				}
 				written := struct {
 					Path   string `json:"path"`
 					Remote string `json:"remote"`
-					Size   int    `json:"size"`
-				}{target, filePath, len(content)}
+					Size   int64  `json:"size"`
+				}{target, filePath, size}
 				c.Emit(nil, written, func() string {
-					return "Wrote " + target + " (" + cli.Bytes(float64(len(content))) + ")."
+					return "Wrote " + target + " (" + cli.Bytes(float64(size)) + ")."
 				})
 				return nil
 			},
@@ -997,18 +993,17 @@ func runScp(c *cli.Context) error {
 		})
 		return nil
 	}
-	content, err := getBytes(c.Ctx, client, source.SandboxID, remote)
+	_, _, size, err := downloadToFile(c.Ctx, client, source.SandboxID, remote, func(string) (string, error) {
+		if err := os.MkdirAll(filepath.Dir(here), 0o777); err != nil {
+			return "", err
+		}
+		return here, nil
+	})
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(here), 0o777); err != nil {
-		return err
-	}
-	if err := os.WriteFile(here, content, 0o666); err != nil {
-		return err
-	}
-	c.Emit(nil, copiedTo{copied{1, len(content)}, here}, func() string {
-		return fmt.Sprintf("Copied %s (%s) to %s.", from, cli.Bytes(float64(len(content))), here)
+	c.Emit(nil, copiedTo{copied{1, size}, here}, func() string {
+		return fmt.Sprintf("Copied %s (%s) to %s.", from, cli.Bytes(float64(size)), here)
 	})
 	return nil
 }
