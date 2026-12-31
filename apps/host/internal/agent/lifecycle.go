@@ -1,5 +1,318 @@
 package agent
 
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// The control plane's calls that make, start, stop, change and delete a sandbox: one at a time for each sandbox
+// (Host.lifecycle).
+
+// createSandbox is sandbox.create: a new sandbox on the tier it asks for, with an interception CA of its own.
+func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, error) {
+	t, err := h.tier(p.Tier)
+	if err != nil {
+		return nil, err
+	}
+	if p.Template != nil && h.tierName(p.Tier) != microvm.Tier {
+		return nil, invalid("a sandbox made from a template is a microVM")
+	}
+	if len(p.Mounts) > 0 && !supportsMounts(t, p.Mounts...) {
+		return nil, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("the %s tier on this host doesn't take these mounts", h.tierName(p.Tier))}
+	}
+	if _, ok := t.(StickyDisks); len(p.StickyDisks) > 0 && !ok {
+		return nil, &proto.Error{Code: proto.ErrUnsupported, Message: fmt.Sprintf("the %s tier on this host has no sticky disks", h.tierName(p.Tier))}
+	}
+	defer h.lifecycle.lock(p.SandboxID)()
+	if _, err := h.tierOf(p.SandboxID); err == nil {
+		// Before any CA is made: a new one would replace the CA the running sandbox of that ID trusts.
+		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.SandboxID)}
+	}
+	if p.Egress != nil {
+		if err := h.orderNew(t, p.SandboxID, p.Egress.Revision); err != nil {
+			return nil, err
+		}
+	}
+	h.requireProtected(p.SandboxID, p.Egress)
+	h.requireSigningVersion(p.SandboxID, p.GitSigning, p.SigningVersion)
+	e, fresh, err := h.prepareEgress(h.tierName(p.Tier), p.SandboxID, p.Egress)
+	if err != nil {
+		return nil, err
+	}
+	p.Egress = e
+	info, err := t.Create(ctx, p)
+	if err != nil {
+		if fresh {
+			_ = h.cas.Forget(p.SandboxID)
+		}
+		return nil, err
+	}
+	if err := requireGuest(ctx, t, p); err != nil {
+		// Its own context: the call's may be what ended.
+		cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if derr := t.Delete(cleanup, p.SandboxID); derr != nil {
+			h.log.Warn("create: the sandbox its guest agent can't serve couldn't be deleted", "sandbox", p.SandboxID, "err", derr)
+		}
+		if fresh {
+			_ = h.cas.Forget(p.SandboxID)
+		}
+		return nil, err
+	}
+	return info, nil
+}
+
+// holdForUpgrade is sandbox.upgrade.freeze, and releaseFromUpgrade its .thaw. Both take the lifecycle lock, so a thaw (a
+// rollback, perhaps on a new connection) can't answer before a freeze still waiting for a command or file write has
+// frozen the isolate after it. The freeze can wait under it: commands and file writes take none.
+func (h *Host) holdForUpgrade(_ context.Context, p proto.UpgradeRef) (any, error) {
+	defer h.lifecycle.lock(p.SandboxID)()
+	return done(h.freezeIsolate(p))
+}
+
+// releaseFromUpgrade is sandbox.upgrade.thaw (holdForUpgrade).
+func (h *Host) releaseFromUpgrade(_ context.Context, p proto.UpgradeRef) (any, error) {
+	defer h.lifecycle.lock(p.SandboxID)()
+	return done(h.thawIsolate(p))
+}
+
+// stopSandbox is sandbox.stop.
+func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error) {
+	// With the other lifecycle calls, so a start or resume's look at whether the sandbox runs holds while it acts.
+	defer h.lifecycle.lock(p.SandboxID)()
+	t, err := h.tierOf(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := t.Stop(ctx, p)
+	if err == nil {
+		// Its values and signing key aren't needed until it runs again; its CA is, as the guest trusts that one.
+		h.forgetSecrets(p.SandboxID)
+		h.forgetSigning(p.SandboxID)
+	}
+	return snap, err
+}
+
+// bootSandbox is sandbox.start (coldBoot) and sandbox.resume.
+func (h *Host) bootSandbox(ctx context.Context, p proto.ResumeParams, coldBoot bool) (any, error) {
+	defer h.lifecycle.lock(p.SandboxID)()
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	// A rebase onto images this host hasn't taken is refused before anything changes (the tier checks again as it
+	// relinks).
+	if coldBoot && p.Rebase && p.RebaseTo != "" {
+		if err := h.rebaseTarget(p.SandboxID, p.RebaseTo); err != nil {
+			return nil, err
+		}
+	}
+	if p, err = h.bootEgress(t, name, p); err != nil {
+		return nil, err
+	}
+	return t.Resume(ctx, h.bootSigning(t, p), coldBoot)
+}
+
+// bootEgress is p with the egress its boot takes on tier t (named name): p's, ordered and prepared; or none, which
+// keeps the one the sandbox has.
+func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.ResumeParams, error) {
+	revision := revisionOf(p)
+	// A boot with a revision states the sandbox's egress, none being the host's default; one without an egress
+	// and without a revision keeps the egress it has, CA certificate included.
+	states := p.Egress != nil || revision > 0
+	if info, err := t.Get(p.SandboxID); err == nil && info.State == proto.StateRunning {
+		// Running already, the tier changes nothing, so neither does the host: not its CA, nor what it holds. A reset
+		// (a recovery, or a guest that doesn't answer) boots it again with the egress it has.
+		states = false
+	}
+	if states {
+		ok, err := h.orderEgress(t, p.SandboxID, revision)
+		if err != nil {
+			return p, err
+		}
+		// Stale (read before an egress the host has taken since: a sandbox.egress while it was stopped, a clear):
+		// it boots with that one.
+		states = ok
+	}
+	p.Egress = withRevision(p.Egress, revision)
+	if !states {
+		p.Egress = nil
+	} else if p.Egress == nil {
+		// The host's default from now: the egress it had goes, as a sandbox.egress clear does, before it boots.
+		if h.cas != nil {
+			_ = h.cas.Forget(p.SandboxID)
+		}
+		if err := t.SetEgress(p.SandboxID, nil); err != nil {
+			return p, err
+		}
+	} else {
+		h.requireProtected(p.SandboxID, p.Egress)
+		e, _, err := h.prepareEgress(name, p.SandboxID, p.Egress)
+		if err != nil {
+			return p, err
+		}
+		p.Egress = e
+	}
+	return p, nil
+}
+
+// bootSigning is p with the signing key its boot takes: p's, or none, which keeps the one the sandbox has, when the
+// host has accepted a newer.
+func (h *Host) bootSigning(t Tier, p proto.ResumeParams) proto.ResumeParams {
+	if p.ClearGitSigning || p.GitSigning != nil {
+		ver := signingVersionOf(p.GitSigning, p.SigningVersion)
+		if ver > 0 && ver < h.acceptedSigningVersion(t, p.SandboxID) {
+			p.GitSigning = nil
+			p.ClearGitSigning = false
+			p.SigningVersion = 0
+		} else {
+			if p.ClearGitSigning && h.signing != nil {
+				h.signing.Store().Invalidate(p.SandboxID)
+			}
+			h.requireSigningVersion(p.SandboxID, p.GitSigning, ver)
+		}
+	}
+	return p
+}
+
+// forkSandbox is sandbox.fork.
+func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error) {
+	defer h.lifecycle.lock(p.SandboxID, p.NewID)()
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := h.tierOf(p.NewID); err == nil {
+		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s already exists on this host", p.NewID)}
+	}
+	if p.Egress == nil {
+		// Inherited, as the tier would, but resolved here, in every tier, so the fork's CA is made for what it
+		// inherits and its revision is ordered like a given one.
+		if p.Egress, err = h.inheritedEgress(t, p.SandboxID); err != nil {
+			return nil, err
+		}
+	}
+	if p.Egress != nil {
+		if err := h.orderNew(t, p.NewID, p.Egress.Revision); err != nil {
+			return nil, err
+		}
+	}
+	h.requireProtected(p.NewID, p.Egress)
+	h.requireSigningVersion(p.NewID, p.GitSigning, p.SigningVersion)
+	// The fork gets its own CA: its parent's would let one sandbox's key be used for another's traffic.
+	e, fresh, err := h.prepareEgress(name, p.NewID, p.Egress)
+	if err != nil {
+		return nil, err
+	}
+	p.Egress = e
+	info, err := t.Fork(ctx, p)
+	if err != nil {
+		if fresh {
+			_ = h.cas.Forget(p.NewID)
+		}
+		return nil, err
+	}
+	return info, nil
+}
+
+// deleteSandbox is sandbox.delete.
+func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, error) {
+	defer h.lifecycle.lock(p.SandboxID)()
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err == nil && p.Tier != "" && name != p.Tier {
+		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no %s sandbox %s on this host", p.Tier, p.SandboxID)}
+	}
+	if err != nil {
+		// A source's cleanup (exported, or of a tier) finds nothing of its own: an import under way here is a later
+		// move's, left as it is.
+		if p.Exported != "" || p.Tier != "" {
+			return nil, err
+		}
+		// Only an import of it from another host under way here (a move rolled back): that ends, and the delete is done.
+		if mover, ok := h.tiers[microvm.Tier].(SandboxMover); ok {
+			if mover.(Tier).Delete(ctx, p.SandboxID) == nil {
+				return done(nil)
+			}
+		}
+		return nil, err
+	}
+	if err := removeSandbox(ctx, t, p); err != nil {
+		return nil, err
+	}
+	h.forgetSandbox(p.SandboxID)
+	return done(nil)
+}
+
+// removeSandbox deletes a sandbox from tier t. The isolate an upgrade to another host left goes as one upgraded here
+// does, its snapshots kept; so does a microVM moved to another host.
+func removeSandbox(ctx context.Context, t Tier, p proto.DeleteParams) error {
+	if source, ok := t.(upgradeSource); ok && p.KeepSnapshots {
+		return source.Dispose(p.SandboxID)
+	}
+	if moved, ok := t.(SandboxMover); ok && p.Exported != "" {
+		return moved.DeleteExported(p.SandboxID, p.Exported)
+	}
+	if moved, ok := t.(SandboxMover); ok && p.KeepSnapshots {
+		return moved.DeleteMoved(p.SandboxID)
+	}
+	return t.Delete(ctx, p.SandboxID)
+}
+
+// changeEgress is sandbox.egress.
+func (h *Host) changeEgress(ctx context.Context, p proto.ResumeParams) (any, error) {
+	defer h.lifecycle.lock(p.SandboxID)()
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	return done(h.setEgress(ctx, t, name, p))
+}
+
+// changeEnv is sandbox.env.
+func (h *Host) changeEnv(ctx context.Context, p proto.EnvParams) (any, error) {
+	if p.SandboxID == "" {
+		return nil, invalid("sandbox.env needs sandboxId")
+	}
+	// With the lifecycle calls, so a boot's identity and this rewrite of the guest's file can't cross.
+	defer h.lifecycle.lock(p.SandboxID)()
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	return done(h.setEnv(ctx, t, name, p))
+}
+
+// changeSecrets is sandbox.secrets.
+func (h *Host) changeSecrets(_ context.Context, p proto.SecretsParams) (any, error) {
+	if p.SandboxID == "" {
+		return nil, invalid("sandbox.secrets needs sandboxId")
+	}
+	// The placeholders stay the same, so nothing in the sandbox changes: the next request fetches the new values.
+	if h.secrets != nil {
+		h.secrets.Invalidate(p.SandboxID)
+		h.secrets.Require(p.SandboxID, p.Version)
+	}
+	return struct{}{}, nil
+}
+
+// changeSigning is sandbox.signing.
+func (h *Host) changeSigning(ctx context.Context, p proto.SigningParams) (any, error) {
+	if p.SandboxID == "" {
+		return nil, invalid("sandbox.signing needs sandboxId")
+	}
+	// With the lifecycle calls, so a boot's identity and this change to the guest's Git configuration can't cross.
+	defer h.lifecycle.lock(p.SandboxID)()
+	t, name, err := h.tierOfNamed(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	return done(h.setSigning(ctx, t, name, p))
+}
+
 // forgetSandbox lets go of what the host keeps of a sandbox it has deleted: its protected values, its signing key, its
 // egress CA, its egress revision floor and its commands.
 func (h *Host) forgetSandbox(id string) {

@@ -31,26 +31,28 @@ func (h *Host) makeFacts() proto.Facts {
 	}
 	total := hostinfo.MemoryMiB()
 	reserve := h.cfg.reserveMemoryMiB(total)
+	return proto.Facts{
+		Version: h.version, Protocol: proto.ProtocolVersion, OS: runtime.GOOS, Arch: hostinfo.Arch(), Kernel: hostinfo.Kernel(),
+		Hostname: name, CPUs: runtime.NumCPU(), MemoryMiB: max(0, total-reserve), DiskGiB: hostinfo.FreeDiskGiB(h.cfg.Root),
+		KVM: kvm, Nested: nested && kvm, Tiers: h.Tiers(), Sizes: sizes, Disk: disk, Labels: h.cfg.Labels, Egress: h.cfg.Egress,
+		Features: h.features(), VMsConfined: h.confined,
+	}
+}
+
+// features are what the host does beyond protocol 1 as first released (proto.Facts.Features), but the template builds,
+// which come and go with its Docker (Facts).
+func (h *Host) features() []string {
 	features := []string{proto.FeatureEgressPolicy, proto.FeatureCustomShapes, proto.FeatureExecControl, proto.FeatureExecOutput, proto.FeatureSnapshotKeep, proto.FeatureSandboxEnv, proto.FeatureOperations, proto.FeaturePortAcks}
 	// File streams are served for a tier's sandboxes only when it streams files (the microVM tier); a call for another's
 	// is refused as unsupported.
-	for _, name := range h.order {
-		if _, ok := h.tiers[name].(FileStreamer); ok {
-			features = append(features, proto.FeatureFileStreams)
-			break
-		}
+	if anyTier[FileStreamer](h) {
+		features = append(features, proto.FeatureFileStreams)
 	}
-	for _, name := range h.order {
-		if _, ok := h.tiers[name].(ArchiveExtractor); ok {
-			features = append(features, proto.FeatureFilesExtract)
-			break
-		}
+	if anyTier[ArchiveExtractor](h) {
+		features = append(features, proto.FeatureFilesExtract)
 	}
-	for _, name := range h.order {
-		if _, ok := h.tiers[name].(FilePartWriter); ok {
-			features = append(features, proto.FeatureFileParts)
-			break
-		}
+	if anyTier[FilePartWriter](h) {
+		features = append(features, proto.FeatureFileParts)
 	}
 	if h.listsProcesses() {
 		features = append(features, proto.FeatureProcesses)
@@ -58,11 +60,8 @@ func (h *Host) makeFacts() proto.Facts {
 	if _, ok := h.tiers[microvm.Tier]; ok {
 		features = append(features, proto.FeatureGuestHealth, proto.FeatureExitStamps, proto.FeatureStartMemoryDropped)
 	}
-	for _, name := range h.order {
-		if _, ok := h.tiers[name].(GuestReporter); ok {
-			features = append(features, proto.FeatureGuestFeatures)
-			break
-		}
+	if anyTier[GuestReporter](h) {
+		features = append(features, proto.FeatureGuestFeatures)
 	}
 	if h.upgradesIsolates() {
 		features = append(features, proto.FeatureIsolateUpgrade, proto.FeatureIsolateUpgradeFrom)
@@ -70,11 +69,8 @@ func (h *Host) makeFacts() proto.Facts {
 	if _, ok := h.tiers[isolate.Tier].(upgradeSource); ok {
 		features = append(features, proto.FeatureIsolateFreeze)
 	}
-	for _, name := range h.order {
-		if _, ok := h.tiers[name].(SnapshotMeasurer); ok {
-			features = append(features, proto.FeatureSnapshotSizes)
-			break
-		}
+	if anyTier[SnapshotMeasurer](h) {
+		features = append(features, proto.FeatureSnapshotSizes)
 	}
 	if h.cfg.usageInterval() > 0 {
 		features = append(features, proto.FeatureUsage, proto.FeatureUsageAcks)
@@ -118,12 +114,17 @@ func (h *Host) makeFacts() proto.Facts {
 	if h.movesMemory() {
 		features = append(features, proto.FeatureSandboxMoveMemory)
 	}
-	return proto.Facts{
-		Version: h.version, Protocol: proto.ProtocolVersion, OS: runtime.GOOS, Arch: hostinfo.Arch(), Kernel: hostinfo.Kernel(),
-		Hostname: name, CPUs: runtime.NumCPU(), MemoryMiB: max(0, total-reserve), DiskGiB: hostinfo.FreeDiskGiB(h.cfg.Root),
-		KVM: kvm, Nested: nested && kvm, Tiers: h.Tiers(), Sizes: sizes, Disk: disk, Labels: h.cfg.Labels, Egress: h.cfg.Egress,
-		Features: features, VMsConfined: h.confined,
+	return features
+}
+
+// anyTier says whether one of the host's tiers is a T, too.
+func anyTier[T any](h *Host) bool {
+	for _, t := range h.tiers {
+		if _, ok := t.(T); ok {
+			return true
+		}
 	}
+	return false
 }
 
 // Facts are what the host tells the control plane it is, with FeatureTemplateBuild while it can build templates, what

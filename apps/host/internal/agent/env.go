@@ -113,16 +113,16 @@ func writeGuestEnv(ctx context.Context, t Tier, sandboxID string, env map[string
 // with the path's lock held, so the next write of the path waits for it.
 func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data []byte) (map[string]bool, error) {
 	key := p.SandboxID + "\x00" + p.Path
-	h.fenceMu.Lock()
-	if h.fences == nil {
-		h.fences = map[string]*fence{}
+	h.fences.mu.Lock()
+	if h.fences.byPath == nil {
+		h.fences.byPath = map[string]*fence{}
 	}
-	f := h.fences[key]
+	f := h.fences.byPath[key]
 	if f == nil {
 		f = &fence{}
-		h.fences[key] = f
+		h.fences.byPath[key] = f
 	}
-	h.fenceMu.Unlock()
+	h.fences.mu.Unlock()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p.Fence < f.highest {
@@ -140,6 +140,12 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 // fencedWriteTimeout bounds a fenced write's guest write, which the call's own cancellation doesn't end. A secret file
 // is at most 1 MiB, so this is far past any healthy write.
 const fencedWriteTimeout = 2 * time.Minute
+
+// writeFences are the fences of the paths written with one, by sandbox and path.
+type writeFences struct {
+	mu     sync.Mutex
+	byPath map[string]*fence
+}
 
 // fence is one sandbox path's highest set-up fence taken, and the lock its fenced writes are made under.
 type fence struct {
