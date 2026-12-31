@@ -26,8 +26,8 @@ export interface LiveUsageReads {
 	readonly sandbox: UsageRead;
 	/** A deployment host's CPU, memory and disk, for a super-admin. */
 	readonly host: UsageRead;
-	/** An account's own host's, by its ID alone; the route checks the caller may see it. */
-	readonly ownHost: UsageRead;
+	/** One of an account's own hosts'. */
+	readonly ownHost: (accountId: string) => UsageRead;
 	/** A sandbox's over the last hour, day or week, for its metrics dialog. */
 	readonly history: NonNullable<SandboxesSource["usageHistory"]>;
 }
@@ -43,12 +43,15 @@ const RANGES: { readonly [range in UsageRange]: { readonly spanMs: number; reado
 const COARSEST_SECONDS = 86_400;
 
 export function liveUsage(api: KantelClient): LiveUsageReads {
-	const manyHosts: UsageReadMany = async (since) =>
-		new Map((await api.listHostUsage({ since })).items.map((usage) => [usage.hostId, hostSeries(usage)]));
+	const manyHosts: UsageReadMany = async (query) =>
+		new Map((await api.listHostUsage(query)).items.map((usage) => [usage.hostId, hostSeries(usage)]));
+	const ownHost = gatheredUsage(manyHosts, async (id, since) =>
+		hostSeries(await api.getAccountHostUsage(id, { since })),
+	);
 	return {
 		sandbox: gatheredUsage(
-			async (since) =>
-				new Map((await api.listSandboxUsage({ since })).items.map((usage) => [usage.sandboxId, sandboxSeries(usage)])),
+			async (query) =>
+				new Map((await api.listSandboxUsage(query)).items.map((usage) => [usage.sandboxId, sandboxSeries(usage)])),
 			async (id, since) => sandboxSeries(await api.getSandboxUsage(id, { since, intervalSeconds: COARSEST_SECONDS })),
 		),
 		history: async (id, range) => {
@@ -61,7 +64,7 @@ export function liveUsage(api: KantelClient): LiveUsageReads {
 			return sandboxMeans(await api.getSandboxUsage(id, { since, intervalSeconds }), now);
 		},
 		host: gatheredUsage(manyHosts, async (id, since) => hostSeries(await api.getHostUsage(id, { since }))),
-		ownHost: gatheredUsage(manyHosts, async (id, since) => hostSeries(await api.getAccountHostUsage(id, { since }))),
+		ownHost: (accountId) => (id, since) => ownHost(id, since, accountId),
 	};
 }
 

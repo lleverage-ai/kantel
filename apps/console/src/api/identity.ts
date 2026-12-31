@@ -111,6 +111,8 @@ export interface TokenStore {
 	get(): string | undefined;
 	set(token: string, expiresAt: number): void;
 	clear(): void;
+	/** Whether the one kept has expired, asked before `get`, which drops it. */
+	lapsed(): boolean;
 }
 
 type Stored = { readonly token: string; readonly expiresAt: number };
@@ -128,21 +130,23 @@ function stored(storage: Storage, name: string, now: () => number = Date.now, ol
 		storage.removeItem(name);
 		if (older !== undefined) storage.removeItem(older);
 	};
+	const read = (): Stored | undefined => {
+		try {
+			const kept = JSON.parse(storage.getItem(name) ?? "null") as Partial<Stored> | null;
+			if (typeof kept?.token === "string" && typeof kept.expiresAt === "number") return kept as Stored;
+		} catch {
+			// Not ours, or from an older console: start again.
+		}
+		return undefined;
+	};
 	return {
 		get() {
-			const raw = storage.getItem(name);
-			if (raw === null) return undefined;
-			try {
-				const stored = JSON.parse(raw) as Partial<Stored>;
-				if (typeof stored.token === "string" && typeof stored.expiresAt === "number" && stored.expiresAt > now()) {
-					return stored.token;
-				}
-			} catch {
-				// Not ours, or from an older console: start again.
-			}
+			const kept = read();
+			if (kept !== undefined && kept.expiresAt > now()) return kept.token;
 			clear();
 			return undefined;
 		},
+		lapsed: () => (read()?.expiresAt ?? Number.POSITIVE_INFINITY) <= now(),
 		set(token, expiresAt) {
 			storage.setItem(name, JSON.stringify({ token, expiresAt } satisfies Stored));
 		},
@@ -161,6 +165,7 @@ export function memoryTokens(): TokenStore {
 		clear: () => {
 			stored = undefined;
 		},
+		lapsed: () => false,
 	};
 }
 
@@ -264,6 +269,11 @@ export type ConsoleBoot =
 
 export interface ConsoleIdentity {
 	readonly client: IdentityClient;
+	/**
+	 * Nobody is signed in, as far as the page can tell as it loads: the session kept here has run out, and there's no
+	 * newer one to pick up. With nothing kept it can't tell, as Access's cookie, which no script can read, may sign them in.
+	 */
+	readonly lapsed: boolean;
 	/** The current session and chosen-organisation headers, for parallel calls made alongside `boot()`. */
 	readonly headers: () => Record<string, string>;
 	/** Resolves once a sign-in with GitHub or Google the page came back from is picked up, for a call alongside `boot()`. */
@@ -400,6 +410,8 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 
 	// What the page came back from a provider with.
 	const landing = options.landing === undefined ? undefined : takeProviderLanding(options.landing);
+	const lapsed =
+		(tokens.lapsed() || keys.lapsed()) && landing?.kind !== "signed-in" && Object.keys(credential()).length === 0;
 	/** What there was to pick up, once asked for, and the problem to show instead: the first boot's alone. */
 	let landed: Promise<ProviderSignInProblem | undefined> | undefined;
 	const providerLinks = (methods: readonly SignInMethod[]): SignInProviderLink[] =>
@@ -437,6 +449,7 @@ export function createConsoleIdentity(options: ConsoleIdentityOptions): ConsoleI
 
 	const identity: ConsoleIdentity = {
 		client,
+		lapsed,
 		headers,
 		landed: async () => void (await land()),
 		async boot(signal) {

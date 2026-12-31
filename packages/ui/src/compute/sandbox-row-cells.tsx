@@ -203,6 +203,7 @@ export function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls })
 	const live = useLiveUsage(running ? calls.source.usageSeries : undefined, sandbox.id, {
 		keepMs: ROW_USAGE_SPAN_MS,
 		shown,
+		accountId: sandbox.accountId,
 	});
 	if (isPlaceholder(sandbox.id)) return null;
 	const { onMetrics } = calls;

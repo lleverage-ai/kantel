@@ -156,21 +156,29 @@ export function poolOf(pool: Pool): UiPool {
 }
 
 /**
+ * A read of an account's own hosts or pools: `[]`, without asking, where the gateway says it has account hosts off, and
+ * where it refuses the read, as one from before it said does with them off.
+ */
+const ofAccountHosts = async <T>({ caller }: Context, read: () => Promise<readonly T[]>): Promise<readonly T[]> =>
+	caller.features?.accountHosts === false ? [] : unlessRefused(read, []);
+
+/**
  * The hosts the caller may see, for an account's sandboxes: a super-admin every host, anyone else the account's own,
  * and none where the deployment has no account hosts or they may not see them.
  */
-export const visibleHosts = ({ api, caller }: Context, accountId: string): Promise<readonly Host[]> =>
-	unlessRefused(
-		async () => (caller.superAdmin ? await api.listHosts() : await api.listAccountHosts({ account: accountId })).items,
-		[],
-	);
+export const visibleHosts = (context: Context, accountId: string): Promise<readonly Host[]> => {
+	const { api, caller } = context;
+	return caller.superAdmin
+		? unlessRefused(async () => (await api.listHosts()).items, [])
+		: ofAccountHosts(context, async () => (await api.listAccountHosts({ account: accountId })).items);
+};
 
 /**
  * The account's pools, for a pool picker: none where the deployment has account hosts off (`not_supported`)
  * or the caller may not read them (`forbidden`), so there is no picker, as with one pool.
  */
-export const accountPools = ({ api }: Context, accountId: string): Promise<readonly UiPool[]> =>
-	unlessRefused(async () => (await api.listAccountPools({ account: accountId })).items.map(poolOf), []);
+export const accountPools = (context: Context, accountId: string): Promise<readonly UiPool[]> =>
+	ofAccountHosts(context, async () => (await context.api.listAccountPools({ account: accountId })).items.map(poolOf));
 
 export function hostsSource({ api }: Context): HostsSource {
 	return {

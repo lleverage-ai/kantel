@@ -3229,6 +3229,15 @@
 							"minProperties": 1,
 							"maxProperties": 100
 						}
+					},
+					{
+						"name": "account",
+						"in": "query",
+						"required": false,
+						"description": "The account the sandboxes are in, for a quicker answer. One in another account is answered all the same.",
+						"schema": {
+							"type": "string"
+						}
 					}
 				],
 				"responses": {
@@ -14752,6 +14761,15 @@
 							},
 							"minProperties": 1,
 							"maxProperties": 100
+						}
+					},
+					{
+						"name": "account",
+						"in": "query",
+						"required": false,
+						"description": "The account the hosts are in, for a quicker answer. One in another account is answered all the same.",
+						"schema": {
+							"type": "string"
 						}
 					}
 				],

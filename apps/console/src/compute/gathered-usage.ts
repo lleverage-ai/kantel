@@ -10,11 +10,18 @@ export const GATHER_MS = 20;
 /** The most one call takes: the API's `MAX_USAGE_READ`. */
 export const MOST_AT_ONCE = 100;
 
-/** Reads many at once: each ID's points newer than its time. One it leaves out can't be seen, or is gone. */
-export type UsageReadMany = (since: { readonly [id: string]: number }) => Promise<ReadonlyMap<string, UsageSeries>>;
+/**
+ * Reads many at once: each ID's points newer than its time. One it leaves out can't be seen, or is gone. `account` is
+ * where they are, as a page shows one account's.
+ */
+export type UsageReadMany = (query: {
+	readonly since: { readonly [id: string]: number };
+	readonly account?: string;
+}) => Promise<ReadonlyMap<string, UsageSeries>>;
 
 interface Asked {
 	since: number;
+	readonly accountId: string | undefined;
 	/** Settles it with `series`, or as `series` fails. */
 	readonly answer: (series: UsageSeries | Promise<UsageSeries>) => void;
 	readonly answered: Promise<UsageSeries>;
@@ -27,7 +34,11 @@ export function gatheredUsage(many: UsageReadMany, one: UsageRead): UsageRead {
 
 	const send = async (batch: readonly (readonly [string, Asked])[]) => {
 		try {
-			const read = await many(Object.fromEntries(batch.map(([id, { since }]) => [id, since])));
+			const account = batch[0]?.[1].accountId;
+			const read = await many({
+				since: Object.fromEntries(batch.map(([id, { since }]) => [id, since])),
+				...(account === undefined ? {} : { account }),
+			});
 			for (const [id, { answer }] of batch) {
 				answer(read.get(id) ?? Promise.reject(new Error("There are no readings of it.")));
 			}
@@ -37,15 +48,15 @@ export function gatheredUsage(many: UsageReadMany, one: UsageRead): UsageRead {
 		}
 	};
 
-	const ask = (since: number): Asked => {
+	const ask = (since: number, accountId: string | undefined): Asked => {
 		let answer: Asked["answer"] = () => {};
 		const answered = new Promise<UsageSeries>((resolve) => {
 			answer = resolve;
 		});
-		return { since, answer, answered };
+		return { since, accountId, answer, answered };
 	};
 
-	return (id, since) => {
+	return (id, since, accountId) => {
 		if (!served) return one(id, since);
 		if (waiting.size === 0) {
 			setTimeout(() => {
@@ -54,7 +65,7 @@ export function gatheredUsage(many: UsageReadMany, one: UsageRead): UsageRead {
 				for (let at = 0; at < all.length; at += MOST_AT_ONCE) void send(all.slice(at, at + MOST_AT_ONCE));
 			}, GATHER_MS);
 		}
-		const asked = waiting.get(id) ?? ask(since);
+		const asked = waiting.get(id) ?? ask(since, accountId);
 		// Two graphs of one (its row and its open dialog): the earlier time has what both want.
 		asked.since = Math.min(asked.since, since);
 		waiting.set(id, asked);

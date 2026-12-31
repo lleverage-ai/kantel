@@ -187,9 +187,9 @@ export interface SandboxProcess {
 
 /**
  * Reads the points newer than `since` (ms since the epoch). The live graphs call it every few seconds with the newest
- * point they have, so an answer is only what's new.
+ * point they have, so an answer is only what's new. `accountId`: the account it is in, where the graph knows it.
  */
-export type UsageRead = (id: string, since: number) => Promise<UsageSeries>;
+export type UsageRead = (id: string, since: number, accountId?: string) => Promise<UsageSeries>;
 
 /** Part of a history, newest first, or of a folder: `more` reads the next part, and is absent from the last. */
 export interface HistoryPage<T> {

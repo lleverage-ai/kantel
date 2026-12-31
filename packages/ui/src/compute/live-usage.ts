@@ -104,7 +104,8 @@ export function useLiveUsage(
 		pollMs = USAGE_POLL_MS,
 		keepMs = USAGE_KEEP_MS,
 		shown = true,
-	}: { pollMs?: number; keepMs?: number; shown?: boolean } = {},
+		accountId,
+	}: { pollMs?: number; keepMs?: number; shown?: boolean; accountId?: string } = {},
 ): LiveUsage {
 	const [state, setState] = useState<LiveUsage>(read === undefined ? { status: "off" } : { status: "loading" });
 	// The latest `read`, so a source rebuilt on every render doesn't start the loop again.
@@ -133,7 +134,7 @@ export function useLiveUsage(
 			busy = true;
 			const since = series?.points.at(-1)?.at ?? Date.now() - keepMs;
 			try {
-				const next = await current(id, since);
+				const next = await current(id, since, accountId);
 				if (stopped) return;
 				series = mergeSeries(series, next, keepMs);
 				kept.current = { id, series };
@@ -160,7 +161,7 @@ export function useLiveUsage(
 			if (timer !== undefined) clearTimeout(timer);
 			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [on, id, pollMs, keepMs, shown]);
+	}, [on, id, pollMs, keepMs, shown, accountId]);
 
 	return state;
 }

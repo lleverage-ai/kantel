@@ -289,7 +289,9 @@ const GRAPH_ENDS = ["10m ago", "Now"] as const;
  * listed.
  */
 function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox }) {
-	const live = useLiveUsage(sandbox.state === "error" ? undefined : source.usageSeries, sandbox.id);
+	const live = useLiveUsage(sandbox.state === "error" ? undefined : source.usageSeries, sandbox.id, {
+		accountId: sandbox.accountId,
+	});
 	const series = seriesOf(live);
 	const loading = live.status === "loading";
 	const spec = sandboxSpec(sandbox);

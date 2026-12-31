@@ -164,7 +164,8 @@ export async function apiCompute(options: ComputeApiOptions = {}): Promise<Compu
 		// Anyone else manages their accounts' own hosts, where the deployment allows it.
 		...(offered.ownHosts
 			? {
-					ownHosts: (accountId: string) => withUsage(ownHostsSource(context, accountId), "usage", usage.ownHost),
+					ownHosts: (accountId: string) =>
+						withUsage(ownHostsSource(context, accountId), "usage", usage.ownHost(accountId)),
 				}
 			: {}),
 		// Bundles and bucket sources, where the deployment has turned mounts on; absent, nothing about mounts is shown.
