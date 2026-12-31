@@ -371,7 +371,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 					);
 					// A head committed before its map was made is sent to its disk's hosts now it can be fetched. Whether it is the
 					// head is read again there: one committed since this pass read the disk is too.
-					if (given !== undefined) keepGoing(prefetchStickyHead(disk.id, version.id));
+					if (given !== undefined) keepGoing(prefetchStickyHead(disk.id, version.id), "sticky-prefetch");
 				}
 				if (version.id === disk.head || report === undefined) continue;
 				if (version.createdAt > report.reportedAt - STICKY_REPORT_GRACE_MS) continue;
@@ -550,7 +550,7 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 		// Its host holds it from now; its reports keep that so (`recordHoldings`).
 		await diskHolders.recordCommit("sticky", disk.id, recorded.id, recorded.hostId);
 		// The hosts that use the disk fetch it now, not when their next sandbox asks.
-		keepGoing(prefetchStickyHead(disk.id, recorded.id));
+		keepGoing(prefetchStickyHead(disk.id, recorded.id), "sticky-prefetch");
 		return stickyVersionView(recorded);
 	}
 

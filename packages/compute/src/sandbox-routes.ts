@@ -146,7 +146,7 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 			// Catch up the stub's synthetic ticks in the background only when this page actually shows a running sandbox,
 			// so listing sandboxes never blocks on replaying ticks or querying hosts when none are needed.
 			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {
-				keepGoing(catchUpUsage());
+				keepGoing(catchUpUsage(), "usage-catch-up");
 			}
 			return {
 				items: await withSnapshotTimes(

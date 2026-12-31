@@ -19,8 +19,8 @@ describe("createGatewayWork", () => {
 		await work.idle();
 
 		expect(lines).toEqual([
-			'kantel: background work "templates" failed (unavailable)',
-			'kantel: background work "sticky-disks" failed (Error)',
+			expect.stringMatching(/^kantel: background work "templates" failed \(unavailable\) at .*work\.test\.ts:\d+:\d+/),
+			expect.stringMatching(/^kantel: background work "sticky-disks" failed \(Error\) at .*work\.test\.ts:\d+:\d+/),
 		]);
 		for (const line of lines) expect(line).not.toContain(secret);
 
@@ -28,11 +28,8 @@ describe("createGatewayWork", () => {
 		clock += BACKGROUND_ERROR_LOG_MS;
 		work.keepGoing(Promise.reject(new RangeError("still failing")), "templates");
 		await work.idle();
-		expect(lines).toEqual([
-			'kantel: background work "templates" failed (unavailable)',
-			'kantel: background work "sticky-disks" failed (Error)',
-			'kantel: background work "templates" failed (RangeError; 2 earlier suppressed)',
-		]);
+		expect(lines).toHaveLength(3);
+		expect(lines[2]).toMatch(/^kantel: background work "templates" failed \(RangeError; 2 earlier suppressed\) at /);
 	});
 
 	it("waits for captured background work within the bound and does not hang on stalled work", async () => {

@@ -6,6 +6,7 @@
  * A build that ends has its template reconciled again, and a reconcile is what starts builds (`template-cache.ts`): the
  * reconcile hands itself over with each call (`Reconciler`), so neither can be made or run without the other.
  */
+
 import type { computeSchema } from "@kantel/api";
 import { isKantelError, KantelError } from "@kantel/contracts";
 import type {
@@ -33,6 +34,7 @@ import {
 } from "./template-records.ts";
 import type { GrantInput } from "./template-specs.ts";
 import { messageOf } from "./util.ts";
+import type { GatewayWork } from "./work.ts";
 
 /** A build its host had no room for (`exhausted`) is tried again by the first reconcile this long after. */
 export const TEMPLATE_BUILD_RETRY_MS = 60_000;
@@ -62,7 +64,7 @@ export interface TemplateBuildsOptions {
 	readonly backend: Pick<SandboxBackend, "buildTemplate" | "deleteTemplateSnapshot">;
 	readonly now: () => number;
 	/** Runs work in the background, tracked so the service's `idle()` waits for it. */
-	readonly keepGoing: (work: Promise<unknown>) => void;
+	readonly keepGoing: GatewayWork["keepGoing"];
 	/**
 	 * Whether a host takes copies of its pool's template snapshots now: it is in its pool's mesh, with the pool's sync on.
 	 * Absent: none does, and each entry is only on the host that built it.
@@ -312,6 +314,7 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 						markDirty();
 					}
 				})(),
+				"template-spread",
 			);
 		}
 	}
@@ -400,7 +403,8 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 				await discard(existing, (current) => abandoned(current) && current.startedAt === existing.startedAt);
 				continue;
 			}
-			if (claimed !== undefined) options.keepGoing(build(template, claimed, base, runtime, shape, custom, reconciler));
+			if (claimed !== undefined)
+				options.keepGoing(build(template, claimed, base, runtime, shape, custom, reconciler), "template-build");
 			return;
 		}
 	}

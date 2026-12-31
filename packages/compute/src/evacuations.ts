@@ -206,7 +206,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 				: await store.evacuations.update(host.id, (current) => (current.state === "running" ? undefined : fresh))) ??
 			(await store.evacuations.get(host.id));
 		if (begun === undefined) throw new KantelError("conflict", "The host's evacuation changed as it began; try again");
-		keepGoing(carryOnEvacuation(host.id));
+		keepGoing(carryOnEvacuation(host.id), "evacuation");
 		return evacuationView(principal, begun, everyName, role);
 	}
 

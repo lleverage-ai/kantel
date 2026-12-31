@@ -80,6 +80,7 @@ import {
 	type UserPreferences,
 	type UserPreferencesChange,
 } from "@kantel/contracts";
+import { logFailure } from "@kantel/contracts/failure-log";
 import { inviteEmail, inviteRole } from "./index.ts";
 import type { InviteMailer } from "./invites.ts";
 import { type SignedIn, signedInReaderOf } from "./signed-in.ts";
@@ -164,12 +165,12 @@ function errorResponse(status: number, code: string, message: string, headers?: 
 	return json(status, body, headers);
 }
 
+/** The answer to a failure; one nobody expected is logged, and has the reference it is logged under. */
 function failed(error: unknown): Response {
-	if (isKantelError(error)) {
-		const status = isErrorCode(error.code) ? STATUS[error.code] : 500;
-		return errorResponse(status, error.code, status === 500 ? "Internal error" : error.message);
-	}
-	return errorResponse(500, "internal", "Internal error");
+	const code = isKantelError(error) ? error.code : "internal";
+	const status = isKantelError(error) && isErrorCode(error.code) ? STATUS[error.code] : 500;
+	if (isKantelError(error) && status !== 500) return errorResponse(status, code, error.message);
+	return errorResponse(500, code, `Internal error (${logFailure("the identity API", error)})`);
 }
 
 /** The largest body `POST /v1/keys` takes: a name, a few project IDs and a role. */

@@ -382,6 +382,7 @@ export function createMoves(options: MovesOptions): Moves {
 											note: restartedByMove(restartReason),
 											reconcile: false,
 										}),
+										"kill-commands",
 									);
 								}
 							},
@@ -452,7 +453,7 @@ export function createMoves(options: MovesOptions): Moves {
 			}
 		});
 		if (body.wait === false) {
-			keepGoing(work);
+			keepGoing(work, "move");
 			return starting;
 		}
 		return work;

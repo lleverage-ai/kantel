@@ -928,7 +928,7 @@ export function createCommands(options: CommandsOptions): Commands {
 			...(how.asRoot === true ? { asRoot: true } : {}),
 		});
 		if (detached) {
-			keepGoing(run.then(finish, failed));
+			keepGoing(run.then(finish, failed), "command");
 			return command;
 		}
 		return run.then(finish, failed);

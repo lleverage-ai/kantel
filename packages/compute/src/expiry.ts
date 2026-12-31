@@ -79,6 +79,7 @@ export function createExpiry(options: {
 				sweep().finally(() => {
 					sweeping = false;
 				}),
+				"expiry",
 			);
 		},
 	};

@@ -183,7 +183,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			}),
 		);
 		if (body.wait === true) await work;
-		else keepGoing(work);
+		else keepGoing(work, "start");
 		return sandboxView(await mustGetSandbox(current.id), principal);
 	}
 
@@ -265,6 +265,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 							),
 						),
 					),
+					"recover",
 				);
 				return sandboxView(starting, principal);
 			});
@@ -416,6 +417,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 							),
 						),
 					),
+					"start",
 				);
 				return sandboxView(starting, principal);
 			});

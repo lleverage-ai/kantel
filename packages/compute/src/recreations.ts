@@ -205,7 +205,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 		});
 		if (began === undefined) return refuse(NOT_RECREATED.limit);
 		if (!("moved" in began)) return began.lost.recreating?.eventId === eventId;
-		keepGoing(recreate(began.moved, plan));
+		keepGoing(recreate(began.moved, plan), "recreate");
 		return true;
 	}
 
@@ -379,7 +379,7 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 		// Queued behind whatever is at it now (`track`, never awaited here, so a caller inside one doesn't wait on itself).
 		const owed = (current: StoredSandbox) => current.stopFor === RECREATED_STOP_REASON;
 		const began = await beginStop(finished, false, RECREATED_STOP_REASON, undefined, owed, true).catch(() => undefined);
-		if (began !== undefined) keepGoing(began.work);
+		if (began !== undefined) keepGoing(began.work, "recreate");
 	}
 
 	/**
