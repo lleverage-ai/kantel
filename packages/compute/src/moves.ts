@@ -83,7 +83,6 @@ export interface MovesOptions {
 	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills">;
 	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: EnvironmentSetup;
-	/** Refuses with `exhausted` where the account may not run `adding` more sandboxes. */
 	/** The sandbox as the API answers it to a caller. */
 	readonly sandboxView: (sandbox: StoredSandbox, principal: Principal) => Promise<computeSchema.Sandbox>;
 }

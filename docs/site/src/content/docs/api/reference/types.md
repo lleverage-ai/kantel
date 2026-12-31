@@ -638,7 +638,7 @@ Every field is optional: `{}` makes a running isolate in the caller's account.
 | --- | --- | --- | --- |
 | `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
 | `name` | string | no | Default: a generated name, such as `brave-otter`. (at most 63 characters) |
-| `type` | [SandboxType](/api/reference/types/#sandboxtype) | no |  |
+| `type` | [NewSandboxType](/api/reference/types/#newsandboxtype) | no |  |
 | `size` | [SandboxSizeName](/api/reference/types/#sandboxsizename) | no |  |
 | `resources` | [SandboxShapeInput](/api/reference/types/#sandboxshapeinput) | no |  |
 | `image` | string | no | A microVM's base image. Default: the deployment's. |
@@ -1707,6 +1707,12 @@ Where to move it, and whether its memory goes with it. Every field is optional.
 | `hostId` | string | no | The host to move it to: another host in its pool that it may use. Default: the one the scheduler picks, as for a create, among the pool's hosts that can take a moved sandbox. |
 | `keepMemory` | boolean | no | Keep its memory, so a running or paused sandbox carries on where it left off (default true). Its memory moves where both hosts' CPU and runtime fingerprints match: a running one is copied as it runs, then stopped keeping its memory, and what it wrote since and its memory are copied and restored there, so it is paused for about its memory's copy. Kantel picks a host where it can be kept first; on one where it can't (`hostId` names one, or there is no other), it restarts there instead, and its `move` says why (`restartReason`) before anything is copied; `GET /sandboxes/{sandboxId}/move` says which beforehand. `false` restarts it: it boots on its disk on the new host, a running one copied as it runs, stopped, copied again (only what it wrote since) and started, unavailable only for that stop, the last copy and its boot. A stopped sandbox has no memory. |
 | `wait` | boolean | no | Answer once it runs on the new host (the default), or `false` as soon as the move has begun (`moving`). Either way a failed move leaves it where and as it was. |
+
+### NewSandboxType
+
+What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate.
+
+One of: `"isolate"` or `"microvm"` or `"auto"`.
 
 ### PersonalToken
 

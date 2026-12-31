@@ -1,0 +1,533 @@
+/**
+ * Making a sandbox, new or a fork: planned (`create-plan.ts`, where every check that can refuse it unstored is), made a
+ * record of, stored and held, then booted. The API's handlers and the GitHub runner broker call the same functions.
+ */
+import type { computeSchema } from "@kantel/api";
+import { KantelError } from "@kantel/contracts";
+import type { AccountFence } from "./account-fence.ts";
+import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
+import type { SandboxBackend, SandboxTemplateBoot } from "./backend.ts";
+import type { Boots } from "./boots.ts";
+import {
+	type CreateBody,
+	type CreatePlan,
+	type CreatePlansOptions,
+	createCreatePlans,
+	type ForkBody,
+	type ForkPlan,
+} from "./create-plan.ts";
+import type { Egress } from "./egress.ts";
+import { copyGrant, newPlaceholder } from "./environment-forms.ts";
+import { environmentFields, environmentIdsOf } from "./environment-resolution.ts";
+import type { EnvironmentSetup } from "./environment-setup.ts";
+import { pendingWithout, workFor } from "./environments.ts";
+import type { Events } from "./events.ts";
+import type { GuestCalls } from "./guest-calls.ts";
+import type { Idempotency } from "./idempotency.ts";
+import type { Makers } from "./makers.ts";
+import { backendMounts, type Mounts, pendingMounts } from "./mounts-service.ts";
+import { pooled } from "./pools.ts";
+import type { SandboxAccess } from "./sandbox-access.ts";
+import type { SandboxRecords } from "./sandbox-records.ts";
+import type { SnapshotBytes } from "./snapshot-bytes.ts";
+import type { StickyDisks } from "./sticky-disks.ts";
+import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
+import { randomId, randomSlug } from "./util.ts";
+import type { GatewayWork } from "./work.ts";
+
+type MemberRole = computeSchema.MemberRole;
+type Sandbox = computeSchema.Sandbox;
+
+const DEFAULT_AUTO_STOP_MINUTES = 60;
+
+/**
+ * An isolate's until its host says what its runtime has (the placement's capabilities): no `node` or `python` yet,
+ * which a host from before kantel-isolate never has.
+ */
+const ISOLATE_CAPABILITIES: computeSchema.SandboxCapabilities = {
+	exec: true,
+	files: true,
+	javascript: false,
+	python: false,
+	ssh: false,
+	desktop: false,
+	browser: false,
+	ports: true,
+	docker: false,
+	kvm: false,
+	pause: false,
+};
+const MICROVM_CAPABILITIES: computeSchema.SandboxCapabilities = {
+	exec: true,
+	files: true,
+	javascript: true,
+	python: true,
+	ssh: true,
+	desktop: true,
+	browser: true,
+	ports: true,
+	docker: true,
+	kvm: true,
+	pause: true,
+};
+
+const ADJECTIVES = ["brave", "calm", "eager", "fond", "gentle", "keen", "lucky", "merry", "quick", "quiet", "swift"];
+const ANIMALS = ["otter", "heron", "badger", "lynx", "marten", "puffin", "wren", "hare", "stoat", "newt", "plover"];
+const pick = (items: readonly string[]): string => items[Math.floor(Math.random() * items.length)] ?? "sandbox";
+const generatedName = () => `${pick(ADJECTIVES)}-${pick(ANIMALS)}`;
+
+function subdomainFor(name: string): string {
+	const slug = name
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 40);
+	return `${slug === "" ? "sandbox" : slug}-${randomSlug(6)}`;
+}
+
+/** A template's boot as a sandbox keeps it for a retry of its create (`templateBoot`): its base and setup, no snapshot. */
+const freshBoot = ({
+	snapshot: _cached,
+	snapshotHosts: _copies,
+	hostSnapshots: _byHost,
+	hostSnapshotImages: _imagesByHost,
+	...fresh
+}: SandboxTemplateBoot): Omit<
+	SandboxTemplateBoot,
+	"snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages"
+> => fresh;
+
+export interface CreatesOptions extends Omit<CreatePlansOptions, "access" | "egress" | "mounts" | "stickyDisks"> {
+	readonly store: ComputeStore;
+	readonly backend: SandboxBackend;
+	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
+	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor" | "settledFor">;
+	readonly snapshotBytes: CreatePlansOptions["snapshotBytes"] & Pick<SnapshotBytes, "adopt" | "deletedMeanwhile">;
+	readonly stickyDisks: StickyDisks;
+	/** Absent with mounts off. */
+	readonly mounts?: Pick<Mounts, "checkCreate" | "holdSources">;
+	readonly egress: Pick<Egress, "bootEgressFor" | "resolved">;
+	readonly environmentSetup: Pick<EnvironmentSetup, "provision" | "provisionedAgain">;
+	readonly guestCalls: Pick<GuestCalls, "copyPorts">;
+	readonly boots: Pick<Boots, "boot">;
+	readonly fence: Pick<AccountFence, "holdAccount">;
+	readonly makers: Pick<Makers, "actorOf">;
+	readonly once: Idempotency["once"];
+	readonly emit: Events["emit"];
+	/** Stores new sandboxes, all or none of them, refusing with `exhausted` past what the account may run. */
+	readonly insertWithinCapacity: (sandboxes: readonly StoredSandbox[], accountId: string) => Promise<void>;
+	/** The sandbox as the API answers it to a caller. */
+	readonly sandboxView: (
+		sandbox: StoredSandbox,
+		principal: Principal,
+		hosts?: Map<string, Promise<StoredHost | undefined>>,
+	) => Promise<Sandbox>;
+}
+
+export interface Creates {
+	/** `POST /sandboxes`. */
+	createSandbox(principal: Principal, body: CreateBody, idempotencyKey?: string): Promise<Sandbox>;
+	/** `POST /sandboxes/{id}/fork`. */
+	forkSandbox(
+		principal: Principal,
+		sandboxId: string,
+		body: ForkBody,
+		idempotencyKey?: string,
+	): Promise<{ items: Sandbox[] }>;
+}
+
+type BootEgress = Awaited<ReturnType<Egress["bootEgressFor"]>>;
+
+export function createCreates(options: CreatesOptions): Creates {
+	const { store, backend, now, mounts, once, emit, insertWithinCapacity, sandboxView } = options;
+	const { keepGoing, track } = options.work;
+	const { mustGetSandbox, patchSandbox } = options.records;
+	const { mayUse, sandboxFor } = options.access;
+	const { adopt, deletedMeanwhile } = options.snapshotBytes;
+	const { bindStickyDisks, stickySpecOf } = options.stickyDisks;
+	const { bootEgressFor } = options.egress;
+	const { provision, provisionedAgain } = options.environmentSetup;
+	const { copyPorts } = options.guestCalls;
+	const { boot } = options.boots;
+	const { holdAccount } = options.fence;
+	const { actorOf } = options.makers;
+	const { planCreate, planFork } = createCreatePlans(options);
+
+	// What a create and a fork share.
+
+	/** What every new sandbox's record starts with. */
+	const newRecord = (principal: Principal, accountId: string, name: string) => ({
+		id: randomId("sbx"),
+		accountId,
+		name,
+		subdomain: subdomainFor(name),
+		state: "starting" as const,
+		createdBy: actorOf(principal),
+		createdAt: now(),
+		ownerUserId: principal.userId,
+		runs: [],
+		samples: [],
+		ports: [],
+	});
+
+	/**
+	 * Stores new sandboxes, all or none, within what the account may run (atomically, so racing creates can't exceed it),
+	 * depending on the snapshot they are made from, and holds their account: undone and refused where the snapshot or the
+	 * account went meanwhile. Answers what forgets them again.
+	 */
+	async function storeHeld(
+		principal: Principal,
+		accountId: string,
+		sandboxes: readonly StoredSandbox[],
+		from: StoredSnapshot | undefined,
+	): Promise<() => Promise<void>> {
+		const put = () => insertWithinCapacity(sandboxes, accountId);
+		const forget = async () => {
+			for (const sandbox of sandboxes) await store.sandboxes.delete(sandbox.id);
+		};
+		if (from === undefined) await put();
+		else if (!(await adopt(from.id, put, forget))) throw deletedMeanwhile();
+		await holdAccount(principal, accountId, forget);
+		return forget;
+	}
+
+	/**
+	 * Takes environments deleted since a create or fork read them off the sandbox it has just stored: the delete looked
+	 * for its sandboxes before this one was there. Nothing was given its host yet, so only the record changes.
+	 */
+	async function dropDeleted(sandbox: StoredSandbox): Promise<void> {
+		const ids = environmentIdsOf(sandbox);
+		if (ids.length === 0) return;
+		const found = await Promise.all(ids.map((id) => store.environments.get(id)));
+		const missing = new Set(ids.filter((_, index) => found[index] === undefined));
+		if (missing.size === 0) return;
+		await patchSandbox(sandbox.id, (current) => {
+			let pending: Pick<StoredSandbox, "pendingProvision"> = current;
+			for (const id of missing) pending = pendingWithout(pending, id);
+			return {
+				...current,
+				...environmentFields(environmentIdsOf(current).filter((id) => !missing.has(id))),
+				pendingProvision: pending.pendingProvision,
+			};
+		});
+	}
+
+	const emitCreated = (principal: Principal, sandbox: StoredSandbox) =>
+		emit("sandbox.created", sandbox.accountId, { sandbox, data: { actor: actorOf(principal) } });
+
+	// Creates.
+
+	function recordOf(principal: Principal, plan: CreatePlan): StoredSandbox {
+		const { account, body, environments, from, isolateShape, machine, start, type } = plan;
+		return {
+			...newRecord(principal, account.id, body.name ?? generatedName()),
+			type,
+			size: machine?.size,
+			...(machine?.shape === undefined ? {} : { shape: machine.shape }),
+			// An isolate's memory is what it asked for (its host has no say); a microVM's is what its host gives it.
+			...(isolateShape === undefined
+				? {}
+				: { shape: isolateShape, resources: { vcpus: 0, memoryMb: isolateShape.memoryMb, diskGb: 0 } }),
+			image: plan.image,
+			visibility: account.kind === "personal" ? "private" : (body.visibility ?? account.defaultVisibility),
+			capabilities: type === "microvm" ? MICROVM_CAPABILITIES : ISOLATE_CAPABILITIES,
+			labels: { ...body.labels },
+			autoStopMinutes: body.autoStopMinutes === undefined ? DEFAULT_AUTO_STOP_MINUTES : body.autoStopMinutes,
+			idleStopMinutes: body.idleStopMinutes ?? null,
+			...(body.autoUpgrade === true ? { autoUpgrade: true } : {}),
+			...(body.autoUpgradeFrom === undefined ? {} : { autoUpgradeFrom: body.autoUpgradeFrom }),
+			...(body.onHostLost === "recreate" ? { onHostLost: "recreate" as const } : {}),
+			source: from === undefined ? undefined : { snapshotId: from.id },
+			env: plan.env,
+			envLayers: plan.envLayers,
+			// Its environments' set-up, done once it runs (and, if its boot fails, by its next start).
+			...(environments.some((environment) => workFor(environment).length > 0)
+				? { pendingProvision: environments.flatMap(workFor) }
+				: {}),
+			...environmentFields(environments.map((environment) => environment.id)),
+			...(start === undefined
+				? {}
+				: {
+						template: start.record,
+						templateBoot: {
+							...freshBoot(start.boot),
+							// A custom image's holders, which a retry of the create keeps to.
+							...(start.boot.rootfsKey === undefined ? {} : { holders: [...start.eligibleHosts] }),
+						},
+					}),
+			grants: plan.grants,
+			placeholders: plan.placeholders,
+			egressRevision: plan.egressRevision,
+			hostLabels: { ...body.hostLabels },
+			...(plan.hostPin === undefined ? {} : { hostPin: plan.hostPin }),
+			...pooled(plan.poolId),
+			...(plan.mounts === undefined ? {} : { mounts: plan.mounts }),
+			...(plan.stickyDisks === undefined ? {} : { stickyDisks: plan.stickyDisks }),
+		};
+	}
+
+	/** Stores a planned create, or refuses it leaving nothing stored. Answers the egress its boot is sent. */
+	async function storeCreate(principal: Principal, plan: CreatePlan, sandbox: StoredSandbox): Promise<BootEgress> {
+		const forget = await storeHeld(principal, sandbox.accountId, [sandbox], plan.from);
+		const refused = async (error: unknown): Promise<never> => {
+			await forget();
+			throw error;
+		};
+		await dropDeleted(sandbox);
+		// Its mounts' sources, still there now it is stored (so a delete from now on counts it): one deleted meanwhile
+		// refuses the create, which forgets the sandbox before anything else saw it.
+		if (sandbox.mounts !== undefined && mounts !== undefined) await mounts.holdSources(sandbox).catch(refused);
+		// Last of all that can refuse it, so a create refused never gives a disk its pool: its sticky disks with no pool
+		// yet get its own. Of two in different pools at once, the one refused is forgotten too.
+		if (sandbox.stickyDisks !== undefined && sandbox.poolId !== undefined) {
+			await bindStickyDisks(sandbox.stickyDisks, sandbox.poolId).catch(refused);
+		}
+		// The record before its event: who may see an event is decided by its sandbox, so the event is never stored
+		// (or delivered) before the sandbox is.
+		// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
+		// revision on (and its boot reconciles), which one read before couldn't promise. Read with the event's write.
+		const [egress] = await Promise.all([bootEgressFor(sandbox.accountId, sandbox), emitCreated(principal, sandbox)]);
+		return egress;
+	}
+
+	function bootCreated(
+		plan: CreatePlan,
+		sandbox: StoredSandbox,
+		egress: BootEgress,
+	): Promise<StoredSandbox | undefined> {
+		return track([sandbox.id], async () => {
+			const booted = await boot(
+				sandbox.id,
+				// Its sticky disks read in the boot, so a disk deleted since (or a read that fails) ends it in `error`, said
+				// so, rather than leave it `starting` for good.
+				async () =>
+					backend.create({
+						sandboxId: sandbox.id,
+						attempt: sandbox.lifecycle ?? 0,
+						accountId: sandbox.accountId,
+						type: sandbox.type,
+						subdomain: sandbox.subdomain,
+						size: sandbox.size,
+						...(sandbox.shape === undefined ? {} : { shape: sandbox.shape }),
+						image: sandbox.image,
+						env: sandbox.env,
+						eligibleHosts: plan.eligibleHosts,
+						// Kept to its pool as the host admits it, from a snapshot too (its host's pool, as recorded).
+						...pooled(sandbox.poolId),
+						fromSnapshot: plan.from?.ref,
+						...(plan.snapshotCopies === undefined ? {} : { snapshotCopies: plan.snapshotCopies }),
+						...(plan.start === undefined ? {} : { template: plan.start.boot }),
+						...egress.spec(),
+						...(sandbox.mounts === undefined ? {} : { mounts: backendMounts(sandbox.mounts) }),
+						...(await stickySpecOf(sandbox)),
+					}),
+				sandbox,
+				{ egressRevision: plan.egressRevision, ...egress.signing },
+			);
+			// Queued with the boot, so a call after the create (an exec, a stop) finds the files and repositories there.
+			if (booted?.state === "running" && plan.environments.length > 0) {
+				// As read when the call was authorised, not as they may be now.
+				await provision(booted.id, plan.environments).catch(() => undefined);
+			}
+			return booted;
+		});
+	}
+
+	async function createSandbox(principal: Principal, body: CreateBody, idempotencyKey?: string): Promise<Sandbox> {
+		const acting = await actingAccount(store, principal, body.account);
+		requireScope(principal, "sandboxes:write", acting.role);
+		return once(principal, "createSandbox", { body, idempotencyKey }, async () => {
+			const plan = await planCreate(principal, acting, body);
+			const sandbox = recordOf(principal, plan);
+			const egress = await storeCreate(principal, plan, sandbox);
+			const work = bootCreated(plan, sandbox, egress);
+			// Its host's record from those read for placement, not read again.
+			const placedOn = new Map(plan.hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
+			if (body.wait !== true) {
+				keepGoing(work);
+				// As written: it is starting.
+				return sandboxView(sandbox, principal, placedOn);
+			}
+			// As the boot wrote it (`running` or `error`), unless something else moved it meanwhile, such as a delete.
+			const booted = await work;
+			return sandboxView(booted ?? (await mustGetSandbox(sandbox.id)), principal, placedOn);
+		});
+	}
+
+	// Forks.
+
+	function forkRecords(principal: Principal, plan: ForkPlan): StoredSandbox[] {
+		const { account, body, count, machine, resources, snapshot, source, type } = plan;
+		const sameType = type === source.type;
+		// One for them all, as their egress is read once for them all.
+		const egressRevision = now();
+		return Array.from({ length: count }, (_, index): StoredSandbox => {
+			// Fresh placeholders: the parent's may be on the copied disk, and they stand for nothing in the fork.
+			const placeholders: { [name: string]: string } = {};
+			const env: { [name: string]: string } = { ...source.env };
+			for (const [variable, parent] of Object.entries(source.placeholders ?? {})) {
+				const own = newPlaceholder();
+				placeholders[variable] = own;
+				if (env[variable] === parent) env[variable] = own;
+			}
+			const name =
+				body.name === undefined
+					? `${source.name}-fork-${randomSlug(4)}`
+					: count === 1
+						? body.name
+						: `${body.name}-${index + 1}`;
+			return {
+				...newRecord(principal, source.accountId, name),
+				type,
+				size: machine?.size,
+				...(machine?.shape === undefined ? {} : { shape: { ...machine.shape } }),
+				...(resources === undefined ? {} : { resources: { ...resources } }),
+				// An isolate asks for its source's memory, where its source is one; from an isolate's snapshot of a sandbox
+				// since upgraded, the memory that isolate had, as its snapshot recorded it.
+				...(type === "isolate" && sameType && source.shape !== undefined ? { shape: { ...source.shape } } : {}),
+				...(type === "isolate" && sameType && source.resources !== undefined ? { resources: source.resources } : {}),
+				...(type === "isolate" && !sameType && snapshot?.resources !== undefined
+					? {
+							shape: { vcpus: 0, memoryMb: snapshot.resources.memoryMb },
+							resources: { ...snapshot.resources },
+						}
+					: {}),
+				// An isolate has no image: not the microVM's its source became.
+				image: sameType ? source.image : undefined,
+				visibility: account?.kind === "personal" ? "private" : (body.visibility ?? source.visibility),
+				capabilities: sameType ? source.capabilities : ISOLATE_CAPABILITIES,
+				labels: body.labels === undefined ? { ...source.labels } : { ...body.labels },
+				autoStopMinutes: source.autoStopMinutes,
+				idleStopMinutes: source.idleStopMinutes ?? null,
+				source: { sandboxId: source.id, snapshotId: snapshot?.id },
+				env,
+				...environmentFields(environmentIdsOf(source)),
+				...(source.envLayers === undefined ? {} : { envLayers: source.envLayers }),
+				...(source.secretsFloor === undefined ? {} : { secretsFloor: source.secretsFloor }),
+				...(source.signingFloor === undefined ? {} : { signingFloor: source.signingFloor }),
+				...(source.pendingProvision === undefined ? {} : { pendingProvision: [...source.pendingProvision] }),
+				grants: (source.grants ?? []).map(copyGrant),
+				placeholders,
+				egressRevision,
+				hostLabels: { ...source.hostLabels },
+				...(source.hostPin === undefined ? {} : { hostPin: source.hostPin }),
+				...pooled(plan.poolId),
+				// A fork keeps its source's mounts, put in place afresh on its own machine.
+				...(source.mounts === undefined ? {} : { mounts: pendingMounts(source.mounts), mountsAt: undefined }),
+			};
+		});
+	}
+
+	/** Stores planned forks, or refuses them leaving none stored. Answers the egress their boots are sent. */
+	async function storeForks(
+		principal: Principal,
+		plan: ForkPlan,
+		forks: readonly StoredSandbox[],
+	): Promise<BootEgress> {
+		const forget = await storeHeld(principal, plan.source.accountId, forks, plan.snapshot);
+		// Each fork holds its own reference to the source's mounts' sources: checked once they are all stored, as a
+		// create's are, so the source's delete (and the sources' deletes) can't leave one mounting what is gone.
+		const first = forks[0];
+		if (mounts !== undefined && first?.mounts !== undefined) {
+			try {
+				await mounts.holdSources(first);
+			} catch (error) {
+				await forget();
+				throw error;
+			}
+		}
+		for (const fork of forks) {
+			await dropDeleted(fork);
+			await emitCreated(principal, fork);
+		}
+		// The forks' egress is alike: their placeholders differ, but not the variables they stand for.
+		return bootEgressFor(plan.source.accountId, first ?? plan.source);
+	}
+
+	/**
+	 * Boots stored forks, queued behind the source too, so it isn't stopped while its live disk is copied. One target at a
+	 * time, each placement recorded as it lands: a backend makes a batch's targets one by one, so a failure part-way leaves
+	 * the earlier ones made, and they must keep their host (a start or recovery uses that machine) rather than be taken for
+	 * never made (`neverPlaced`).
+	 */
+	function bootForks(
+		principal: Principal,
+		role: MemberRole,
+		{ eligibleHosts, ref, source }: ForkPlan,
+		forks: readonly StoredSandbox[],
+		egress: BootEgress,
+	): Promise<void> {
+		// The source's exposed ports, as they are now: each fork gets them once it runs (`copyPorts`).
+		// Only for a caller who may open them (`access`): a port is exposed as its caller, and stops working once they
+		// may not (`stillAllowed`), so one copied for a key without the scope would be listed but refuse everyone. Such a
+		// key still forks; its forks get no ports.
+		const ports = mayUse(principal, "access", role) ? source.ports.map((port) => ({ ...port })) : [];
+		const grantee = encodeGrantee(principal);
+		return track([source.id, ...forks.map((fork) => fork.id)], async () => {
+			for (const fork of forks) {
+				const booted = await boot(
+					fork.id,
+					async () => {
+						const [placement] = await backend.fork(
+							{ sandboxId: source.id, ...(ref === undefined ? {} : { snapshot: ref }) },
+							[
+								{
+									sandboxId: fork.id,
+									accountId: fork.accountId,
+									type: fork.type,
+									subdomain: fork.subdomain,
+									size: fork.size,
+									...(fork.shape === undefined ? {} : { shape: fork.shape }),
+									image: fork.image,
+									env: fork.env,
+									eligibleHosts,
+									// Its pool, which its source's host (or its snapshot's) admits it only while in.
+									...pooled(fork.poolId),
+									...egress.spec(),
+									...(fork.mounts === undefined ? {} : { mounts: backendMounts(fork.mounts) }),
+								},
+							],
+						);
+						if (placement === undefined) throw new KantelError("unavailable", "The fork was not placed");
+						return placement;
+					},
+					undefined,
+					{ egressRevision: fork.egressRevision, ...egress.signing },
+				);
+				if (booted?.state !== "running") continue;
+				// An environment attached to its source while stopped: its files and repositories, which the copied disk
+				// never had.
+				if ((booted.pendingProvision?.length ?? 0) > 0) {
+					const provisioning = await provisionedAgain(principal, role, booted, true).catch(() => undefined);
+					if (provisioning !== undefined) await provision(booted.id, provisioning.environments).catch(() => undefined);
+				}
+				// Best effort, as each port is: a failure here (its records' store down, say) leaves this fork running without
+				// them, and never stops the batch's other forks booting.
+				if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(() => undefined);
+			}
+		});
+	}
+
+	async function forkSandbox(
+		principal: Principal,
+		sandboxId: string,
+		body: ForkBody,
+		idempotencyKey?: string,
+	): Promise<{ items: Sandbox[] }> {
+		const { sandbox, role } = await sandboxFor(principal, sandboxId, "sandboxes:write");
+		return once(principal, "forkSandbox", { params: { sandboxId }, body, idempotencyKey }, async () => {
+			const plan = await planFork(principal, sandbox.id, body);
+			const forks = forkRecords(principal, plan);
+			const egress = await storeForks(principal, plan, forks);
+			const work = bootForks(principal, role, plan, forks, egress);
+			if (body.wait === true) await work;
+			else keepGoing(work);
+			const items: Sandbox[] = [];
+			for (const fork of forks) items.push(await sandboxView(await mustGetSandbox(fork.id), principal));
+			return { items };
+		});
+	}
+
+	return { createSandbox, forkSandbox };
+}

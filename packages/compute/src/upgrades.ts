@@ -74,7 +74,6 @@ export interface UpgradesOptions {
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly usage: Pick<Usage, "rateOf">;
 	readonly emit: Events["emit"];
-	/** Refuses with `exhausted` where the account may not run `adding` more sandboxes. */
 }
 
 export interface Upgrades {

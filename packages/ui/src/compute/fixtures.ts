@@ -2712,11 +2712,13 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				),
 			create: (input: CreateSandboxInput) =>
 				gate(async () => {
+					// The sample's hosts run microVMs, so that is what Kantel would pick.
+					const kind = input.kind === "auto" ? "microvm" : input.kind;
 					// In a pool, on one of its hosts that is up and runs the type; refused as Kantel refuses it, naming the pool.
-					const pooled = input.poolId === undefined ? undefined : poolHosts(input.poolId, input.kind);
+					const pooled = input.poolId === undefined ? undefined : poolHosts(input.poolId, kind);
 					if (input.poolId !== undefined && pooled?.length === 0) {
 						const name = pools.get(input.poolId)?.name ?? input.poolId;
-						throw Object.assign(new Error(`No host in pool ${name} can run ${article(input.kind)} sandbox now`), {
+						throw Object.assign(new Error(`No host in pool ${name} can run ${article(kind)} sandbox now`), {
 							code: "unavailable",
 						});
 					}
@@ -2732,13 +2734,13 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						name,
 						hostname: `${name}.${slugOf(input.accountId)}.kantel.example.com`,
 						accountId: input.accountId,
-						kind: input.kind,
+						kind,
 						size:
 							shape === undefined
 								? "medium"
 								: ((presetOf(DEFAULT_SANDBOX_SHAPES, shape)?.name ?? "medium") as SandboxSize),
 						...(shape === undefined
-							? input.kind === "isolate"
+							? kind === "isolate"
 								? {}
 								: { resources: sampleResources("medium") }
 							: {
@@ -2747,7 +2749,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 										memoryGb: shape.memoryMb / 1024,
 										// The disk chosen, else as a host gives it: a preset's own, else the smallest preset's with
 										// at least its memory.
-										diskGb: input.kind === "isolate" ? 0 : (input.shape?.diskGb ?? sampleDisk(shape.memoryMb)),
+										diskGb: kind === "isolate" ? 0 : (input.shape?.diskGb ?? sampleDisk(shape.memoryMb)),
 									},
 								}),
 						state: "starting",
@@ -2762,7 +2764,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						usage: flat(),
 						...(hosting === "hosted" ? { costCents: 0 } : {}),
 						// The host asked for, else where the sample's placement puts each type.
-						...((hostId ?? (input.kind === "isolate" ? "hst_home" : "hst_hetzner_1")) === "hst_home"
+						...((hostId ?? (kind === "isolate" ? "hst_home" : "hst_hetzner_1")) === "hst_home"
 							? { hostId: "hst_home", hostName: "home-server" }
 							: hostId === undefined || hostId === "hst_hetzner_1"
 								? { hostId: "hst_hetzner_1", hostName: "hetzner-fsn1-01" }

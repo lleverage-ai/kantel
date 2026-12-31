@@ -491,7 +491,8 @@ export const createSandbox = defineRoute({
 	tag: "sandboxes",
 	summary: "Create a sandbox",
 	description: describe(
-		"Makes a sandbox and starts it: an isolate unless `type` says `microvm`, from a snapshot when `from` names one.",
+		"Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host",
+		"offers one; from a snapshot when `from` names one.",
 		"`resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size`",
 		"(`getSandboxShapes` says what may be asked); `size`, a named size, still works for now.",
 		"Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no",

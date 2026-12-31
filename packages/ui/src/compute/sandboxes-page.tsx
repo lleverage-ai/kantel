@@ -195,15 +195,12 @@ export interface SandboxesPageProps {
 	readonly firstRun?: ReactNode;
 }
 
-/**
- * What New makes without asking: a microVM of the deployment's default shape (no shape: the API gives it) that stops
- * after an hour, or an isolate where the hosts run no microVMs. Hosts that can't be read leave the create to say.
- */
-export async function quickSandbox(source: SandboxesSource, accountId: string): Promise<CreateSandboxInput> {
-	const shapes = await readShapes(source, accountId).catch(() => undefined);
-	const { kind } = newSandboxType(undefined, shapes === undefined || microvmsAvailable(shapes));
-	return { accountId, kind, autoStopMinutes: 60 };
-}
+/** What New makes without asking: a microVM, or an isolate where the hosts run none, that stops after an hour. */
+export const quickSandbox = (accountId: string): CreateSandboxInput => ({
+	accountId,
+	kind: "auto",
+	autoStopMinutes: 60,
+});
 
 /**
  * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
@@ -361,12 +358,7 @@ export function SandboxesPage({
 	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
 	const dialog = useRef({ open: newOpen, like });
 	dialog.current = { open: newOpen, like };
-	const create = async (
-		input: CreateSandboxInput,
-		refused?: (why: string) => void,
-		/** The whole of it, where it takes a read to know: the row shows meanwhile. */
-		whole: () => Promise<CreateSandboxInput> = async () => input,
-	) => {
+	const create = async (input: CreateSandboxInput, refused?: (why: string) => void) => {
 		setNewOpen(false);
 		// The new row is at the top, so show it whatever was filtered.
 		setFilters(NO_FILTERS);
@@ -377,7 +369,8 @@ export function SandboxesPage({
 			name: input.name?.trim() || "new-sandbox",
 			hostname: "",
 			accountId: input.accountId,
-			kind: input.kind,
+			// Most likely, until Kantel answers with what it made.
+			kind: input.kind === "auto" ? "microvm" : input.kind,
 			size: "medium",
 			...(input.shape === undefined
 				? {}
@@ -396,7 +389,7 @@ export function SandboxesPage({
 		};
 		change(placeholder, pendingId);
 		try {
-			const made = await source.create(await whole());
+			const made = await source.create(input);
 			setLocal((current) => {
 				const next = new Map(current);
 				next.delete(pendingId);
@@ -436,9 +429,7 @@ export function SandboxesPage({
 			<SplitButton
 				label="New"
 				icon={<PlusIcon size="sm" />}
-				onClick={() =>
-					void create({ accountId: account.id, kind: "microvm" }, undefined, () => quickSandbox(source, account.id))
-				}
+				onClick={() => void create(quickSandbox(account.id))}
 				hint="Stops after an hour"
 				moreLabel="New sandbox with options"
 				onMore={() => openNew()}

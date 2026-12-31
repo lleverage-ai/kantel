@@ -1401,13 +1401,23 @@ export const ListSandboxesQuery = Type.Object(
 	{ title: "ListSandboxesQuery" },
 );
 
+export const NewSandboxType = Type.Union([Type.Literal("isolate"), Type.Literal("microvm"), Type.Literal("auto")], {
+	title: "NewSandboxType",
+	description:
+		"What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and " +
+		"`hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names " +
+		"something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is " +
+		"refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a " +
+		"snapshot of, a microVM from a `template`, else an isolate.",
+});
+
 export const CreateSandboxBody = Type.Object(
 	{
 		account: accountQuery,
 		name: Type.Optional(
 			Type.String({ maxLength: 63, description: "Default: a generated name, such as `brave-otter`." }),
 		),
-		type: Type.Optional(SandboxType),
+		type: Type.Optional(NewSandboxType),
 		size: Type.Optional(SandboxSizeName),
 		resources: Type.Optional(SandboxShapeInput),
 		image: Type.Optional(Type.String({ description: "A microVM's base image. Default: the deployment's." })),
@@ -5425,6 +5435,7 @@ export type Invite = Static<typeof Invite>;
 export type CallerFeatures = Static<typeof CallerFeatures>;
 export type Caller = Static<typeof Caller>;
 export type SandboxType = Static<typeof SandboxType>;
+export type NewSandboxType = Static<typeof NewSandboxType>;
 export type SandboxState = Static<typeof SandboxState>;
 export type SandboxOnHostLost = Static<typeof SandboxOnHostLost>;
 export type SandboxNotRunningCode = Static<typeof SandboxNotRunningCode>;
@@ -5439,6 +5450,7 @@ export type GuestCapabilities = Static<typeof GuestCapabilities>;
 export type GuestFeature = Static<typeof GuestFeature>;
 export type Sandbox = Static<typeof Sandbox>;
 export type CreateSandboxBody = Static<typeof CreateSandboxBody>;
+export type ForkSandboxBody = Static<typeof ForkSandboxBody>;
 export type UpgradeSandboxBody = Static<typeof UpgradeSandboxBody>;
 export type MoveSandboxBody = Static<typeof MoveSandboxBody>;
 export type SandboxMovePlan = Static<typeof SandboxMovePlan>;

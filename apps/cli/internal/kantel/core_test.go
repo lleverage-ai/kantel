@@ -93,60 +93,99 @@ func TestNewSendsWhatWasAsked(t *testing.T) {
 	eq(t, "pool", r.Calls[0].Body["pool"], "ci")
 }
 
-// Without --type, kantel new makes a microVM where a host it may go on offers one, and says when it makes an isolate.
-func TestNewMakesAMicrovmWhereOneIsOffered(t *testing.T) {
-	isolates := `{"isolate":{"memoryMb":{"min":128,"max":512,"step":64,"default":256},"enforced":true}`
-	offered := func(shapes any) routes {
-		return routes{
-			"GET /v1/sandbox-shapes": func(call) any { return shapes },
-			"POST /v1/sandboxes":     func(c call) any { return sandbox(map[string]any{"type": c.Body["type"]}) },
-		}
+// Without --type, kantel new has Kantel pick, in the one call that makes it, and says it made an isolate once it has.
+func TestNewLeavesTheTypeToKantel(t *testing.T) {
+	makes := func(typ string) routes {
+		return routes{"POST /v1/sandboxes": func(call) any { return sandbox(map[string]any{"type": typ}) }}
 	}
-	microvms := offered(json.RawMessage(isolates + `,"microvm":{"custom":false,"presets":[]}}`))
-	none := offered(json.RawMessage(isolates + `}`))
-
-	r := run(t, []string{"new", "--pool", "ci", "--on", "box-b"}, opts{routes: microvms})
+	r := run(t, []string{"new", "--pool", "ci", "--on", "box-b"}, opts{routes: makes("microvm")})
 	eq(t, "exit", r.Code, 0)
-	eq(t, "calls", len(r.Calls), 2)
-	contains(t, "asked of its pool", strings.Join(r.Calls[0].Query["pool"], ","), "ci")
-	contains(t, "asked of its host", strings.Join(r.Calls[0].Query["host"], ","), "box-b")
-	eq(t, "type", r.Calls[1].Body["type"], "microvm")
+	eq(t, "calls", len(r.Calls), 1)
+	eq(t, "type", r.Calls[0].Body["type"], "auto")
 	eq(t, "nothing to say", r.Stderr, "")
 
-	r = run(t, []string{"new", "--host-label", "site=home"}, opts{routes: none})
+	r = run(t, []string{"new", "--json"}, opts{routes: makes("isolate")})
 	eq(t, "exit", r.Code, 0)
-	contains(t, "asked of its hosts", strings.Join(r.Calls[0].Query["hostLabel.site"], ","), "home")
-	eq(t, "type", r.Calls[1].Body["type"], "isolate")
-
-	r = run(t, []string{"new", "--json"}, opts{routes: none})
-	eq(t, "exit", r.Code, 0)
-	eq(t, "type", r.Calls[1].Body["type"], "isolate")
+	eq(t, "calls", len(r.Calls), 1)
 	contains(t, "said", r.Stderr, "No host this sandbox may use offers microVMs now, so it is an isolate.")
 
-	// What only a microVM has asks for one, whatever the hosts say: Kantel refuses it where none is offered.
+	// Refused, it made nothing, so it says nothing of an isolate; and it isn't asked again.
+	for _, refused := range []reply{kantelError(503, "unavailable", "No host can run a sandbox now"), kantelError(400, "invalid", "body name: too long")} {
+		r = run(t, []string{"new"}, opts{routes: routes{"POST /v1/sandboxes": func(call) any { return refused }}})
+		eq(t, "exit", r.Code, 1)
+		if strings.Contains(r.Stderr, "it is an isolate") {
+			t.Errorf("said an isolate was made: %s", r.Stderr)
+		}
+		for _, c := range r.Calls {
+			eq(t, "asked", c.Method, "POST")
+		}
+	}
+
+	// What only a microVM has asks for one: Kantel refuses it where none is offered.
 	for _, argv := range [][]string{
 		{"new", "--size", "large"}, {"new", "--disk", "60"}, {"new", "--vcpus", "8", "--memory", "16"}, {"new", "--image", "ubuntu"},
 	} {
-		r = run(t, argv, opts{routes: none})
+		r = run(t, argv, opts{routes: makes("microvm")})
 		eq(t, "exit", r.Code, 0)
-		eq(t, "calls", len(r.Calls), 1)
 		eq(t, strings.Join(argv, " "), r.Calls[0].Body["type"], "microvm")
 	}
 
-	// Told what to make, or making what a snapshot is of, it asks nothing.
-	for _, argv := range [][]string{{"new", "--type", "isolate"}, {"new", "--from", "snap_1"}, {"new", "--auto-upgrade"}} {
-		r = run(t, argv, opts{routes: microvms})
+	// Told what to make, or making what a snapshot is of, there is nothing to pick, or to say of it.
+	for argv, want := range map[string]any{"new --type isolate": "isolate", "new --from snap_1": nil, "new --auto-upgrade": nil} {
+		r = run(t, strings.Fields(argv), opts{routes: makes("isolate")})
 		eq(t, "exit", r.Code, 0)
-		eq(t, strings.Join(argv, " "), len(r.Calls), 1)
+		eq(t, argv, r.Calls[0].Body["type"], want)
+		eq(t, argv+" says", r.Stderr, "")
 	}
+}
 
-	// A key that may not read what the hosts offer leaves it to Kantel; one that couldn't be asked makes nothing.
-	r = run(t, []string{"new"}, opts{routes: offered(kantelError(403, "forbidden", "no"))})
+// A Kantel from before auto refuses it, having made nothing: kantel new asks what its hosts offer, then says which.
+func TestNewOnAKantelFromBeforeAuto(t *testing.T) {
+	isolates := `{"isolate":{"memoryMb":{"min":128,"max":512,"step":64,"default":256},"enforced":true}`
+	older := func(shapes any) routes {
+		return routes{
+			"GET /v1/sandbox-shapes": func(call) any { return shapes },
+			"POST /v1/sandboxes": func(c call) any {
+				if c.Body["type"] == "auto" {
+					return kantelError(400, "invalid", "body type: must match a schema in anyOf")
+				}
+				made := c.Body["type"]
+				if made == nil {
+					made = "isolate"
+				}
+				return sandbox(map[string]any{"type": made})
+			},
+		}
+	}
+	microvms := older(json.RawMessage(isolates + `,"microvm":{"custom":false,"presets":[]}}`))
+	none := older(json.RawMessage(isolates + `}`))
+
+	r := run(t, []string{"new", "--pool", "ci", "--on", "box-b"}, opts{routes: microvms})
 	eq(t, "exit", r.Code, 0)
-	eq(t, "type", r.Calls[1].Body["type"], nil)
-	r = run(t, []string{"new"}, opts{routes: offered(kantelError(500, "internal", "broken"))})
+	eq(t, "calls", len(r.Calls), 3)
+	contains(t, "asked of its pool", strings.Join(r.Calls[1].Query["pool"], ","), "ci")
+	contains(t, "asked of its host", strings.Join(r.Calls[1].Query["host"], ","), "box-b")
+	eq(t, "type", r.Calls[2].Body["type"], "microvm")
+	if r.Calls[0].Key == r.Calls[2].Key {
+		t.Error("the second create has the first's Idempotency-Key")
+	}
+	eq(t, "nothing to say", r.Stderr, "")
+
+	r = run(t, []string{"new", "--host-label", "site=home", "--json"}, opts{routes: none})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "asked of its hosts", strings.Join(r.Calls[1].Query["hostLabel.site"], ","), "home")
+	eq(t, "type", r.Calls[2].Body["type"], "isolate")
+	contains(t, "said", r.Stderr, "No host this sandbox may use offers microVMs now, so it is an isolate.")
+
+	// A key that may not read what the hosts offer leaves it to Kantel, and nothing is said of the hosts; one that
+	// couldn't be asked makes nothing.
+	r = run(t, []string{"new"}, opts{routes: older(kantelError(403, "forbidden", "no"))})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "type", r.Calls[2].Body["type"], nil)
+	eq(t, "nothing known", r.Stderr, "")
+	r = run(t, []string{"new"}, opts{routes: older(kantelError(500, "internal", "broken"))})
 	eq(t, "exit", r.Code, 1)
-	for _, c := range r.Calls {
+	for _, c := range r.Calls[1:] {
 		eq(t, "asked only", c.Method, "GET")
 	}
 }
@@ -246,7 +285,7 @@ func TestHelpDescribesAGroupAsJSON(t *testing.T) {
 func TestNewKeepsTheSandboxWhenAPortFails(t *testing.T) {
 	made := func(state string) routes {
 		return routes{
-			"POST /v1/sandboxes": func(call) any { return sandbox(map[string]any{"state": state}) },
+			"POST /v1/sandboxes": func(call) any { return sandbox(map[string]any{"state": state, "type": "microvm"}) },
 			"POST /v1/sandboxes/sbx_test1/ports": func(c call) any {
 				if c.Body["port"] == float64(3000) {
 					return kantelError(503, "unavailable", "The tunnel isn't up")

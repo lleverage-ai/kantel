@@ -659,7 +659,7 @@ var mcpTools = []mcpTool{
 					"isolate only for HTTP calls and text or JSON work."}
 			}
 			if v != nil {
-				body.Type = api.Ptr(api.SandboxType(*v))
+				body.Type = api.Ptr(api.NewSandboxType(*v))
 			}
 			if v := a.optChoice("size", Sizes); v != nil {
 				body.Size = api.Ptr(api.SandboxSizeName(*v))
