@@ -5,7 +5,7 @@
 import { createKantelClient, type KantelClient } from "@kantel/api/sdk";
 import type { SqlDriver } from "@kantel/sql";
 import { testDatabaseKinds } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { STOP_LEASE_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
@@ -406,6 +406,10 @@ function stopping(store: ComputeStore, at: (record: StoredSandbox) => boolean) {
 				if (records.some(at)) gone.yes = true;
 				return inserted;
 			},
+			async withdrawSandboxes(ids) {
+				if (gone.yes) throw new Error("the gateway stopped");
+				return store.withdrawSandboxes(ids);
+			},
 		} satisfies ComputeStore,
 	};
 }
@@ -523,18 +527,26 @@ describe("a gateway that stops straight after a sandbox's change", () => {
 		expect(sent.map(({ type }) => type).toSorted()).toEqual(["sandbox.created", "sandbox.deleted"]);
 	});
 
-	it("says nothing of a create or fork that is refused once it is stored", async () => {
+	it.each([
+		["is refused", async () => undefined],
+		[
+			"can't be checked",
+			async () => {
+				throw new Error("the database is away");
+			},
+		],
+	])("says nothing of a create or fork that %s once it is stored, and leaves none of it", async (_, account) => {
 		const { store, sent, gateway } = gateways();
 		const { tom } = gateway();
 		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
 		await tom.stopSandbox(id, { wait: true });
 		await tom.createWebhook({ name: "hook", url: "https://hooks.example/in", events: ["sandbox.created"] });
 		const before = await store.events.list();
-		// Its account is gone by when it is looked at again.
 		let stored = false;
 		const refusing = gateway({
 			...store,
-			accounts: { ...store.accounts, get: async (one) => (stored ? undefined : store.accounts.get(one)) },
+			// Its account as it is looked at again.
+			accounts: { ...store.accounts, get: (one) => (stored ? account() : store.accounts.get(one)) },
 			async insertSandboxesWithinLimit(...asked) {
 				const inserted = await store.insertSandboxesWithinLimit(...asked);
 				stored = true;
@@ -549,6 +561,37 @@ describe("a gateway that stops straight after a sandbox's change", () => {
 		}
 		expect(await store.events.list()).toEqual(before);
 		expect(sent).toEqual([]);
+	});
+
+	it("says a sandbox deleted before its create was settled was created, then deleted, though it is then refused", async () => {
+		const { store, gateway } = gateways();
+		const { tom } = gateway();
+		let answer: (() => void) | undefined;
+		const slow = gateway({
+			...store,
+			accounts: {
+				...store.accounts,
+				get: async (id) => {
+					if ((await store.sandboxes.list()).length === 0) return store.accounts.get(id);
+					await new Promise<void>((resolve) => {
+						answer = resolve;
+					});
+					return undefined;
+				},
+			},
+		});
+		const made = slow.tom.createSandbox({ type: "microvm" }).then(
+			() => "made",
+			() => "refused",
+		);
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		// Anyone who may see it sees it by now, and may delete it. Its events are what they saw.
+		const [seen] = await tom.listSandboxes({}).then(({ items }) => items);
+		await tom.deleteSandbox(seen?.id ?? "");
+		answer?.();
+		expect(await made).toBe("refused");
+		expect((await store.sandboxes.get(seen?.id ?? ""))?.state).toBe("deleted");
+		expect((await store.events.list()).map(({ type }) => type)).toEqual(["sandbox.created", "sandbox.deleted"]);
 	});
 
 	it("says a delete once, however often its last write fails, and says it was deleted only once it is", async () => {
