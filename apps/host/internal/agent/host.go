@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/disksync"
 	"github.com/lleverage-ai/kantel/apps/host/internal/egress"
@@ -42,6 +43,8 @@ type Host struct {
 	confined *bool
 	// callKantel stands in for the link to Kantel in tests (nil: the link).
 	callKantel func(ctx context.Context, method string, params any) (json.RawMessage, error)
+	// welcomeWithin replaces welcomeWait in tests.
+	welcomeWithin time.Duration
 	// secrets holds sandboxes' protected values, in memory only, fetched from Kantel (secrets.fetch) on first use.
 	secrets *protect.Store
 	// fences are each sandbox path's environment set-up fence (fencedWrite).
