@@ -20,6 +20,7 @@ import {
 } from "./compute-model.ts";
 import { autoStopChanges, forks, idleStopChanges } from "./one-change.ts";
 import { messageOf } from "./parts.tsx";
+import { noteRunAsked } from "./run-requests.ts";
 import { MoveDialog } from "./sandbox-move.tsx";
 
 /** What an action came to, for the page to say (`ActionNotice`). */
@@ -63,11 +64,8 @@ export interface SandboxMenuCalls {
 	 * call was made: the answer is dropped if the sandbox changed since (a Stop or a Delete that answered first).
 	 */
 	readonly onChange: (box: Sandbox | null, id: string, asked?: number) => void;
-	/**
-	 * Where a sandbox's changes have got to, as the list counts them; without it every answer applies. `runs`: the call
-	 * about to be made changes whether or where it runs, so a bulk stop still to reach the sandbox leaves it alone.
-	 */
-	readonly asked?: (id: string, runs?: boolean) => number;
+	/** Where a sandbox's changes have got to, as the list counts them; without it every answer applies. */
+	readonly asked?: (id: string) => number;
 	/** What an action came to; undefined as one starts, which takes the last one's away. */
 	readonly onNotice: (notice: SandboxNotice | undefined) => void;
 	/** A sandbox's page, to link a fork's from its notice. */
@@ -268,7 +266,7 @@ export function useSandboxMenu(
 				onClose={close}
 				onDelete={async ([box]) => {
 					if (box === undefined) return;
-					asked?.(box.id, true);
+					noteRunAsked(box.id);
 					await source.remove(box.id);
 					onChange(null, box.id);
 					onNotice({ level: "info", text: `Deleted ${box.name} and its snapshots.` });
@@ -303,7 +301,8 @@ export function useSandboxMenu(
 					sandbox={open === "upgrade" ? sandbox : undefined}
 					onClose={close}
 					onUpgrade={async (box) => {
-						const since = asked?.(box.id, true);
+						const since = asked?.(box.id);
+						noteRunAsked(box.id);
 						const upgraded = await source.upgrade?.(box.id);
 						if (upgraded === undefined) return;
 						onChange(upgraded, upgraded.id, since);
@@ -321,7 +320,8 @@ export function useSandboxMenu(
 					onClose={close}
 					onMove={async (box, choice) => {
 						// As an upgrade's: an answer overtaken by a later change to it (a Delete) is dropped.
-						const since = asked?.(box.id, true);
+						const since = asked?.(box.id);
+						noteRunAsked(box.id);
 						const moved = await move(box.id, choice);
 						onChange(moved, moved.id, since);
 						onNotice({
@@ -338,7 +338,8 @@ export function useSandboxMenu(
 					onClose={close}
 					onRestart={async (box) => {
 						// As the row's own calls: an answer overtaken by a later change to it (a Delete) is dropped.
-						const since = asked?.(box.id, true);
+						const since = asked?.(box.id);
+						noteRunAsked(box.id);
 						const restarted = await source.restartOnLatest?.(box.id);
 						if (restarted === undefined) return;
 						onChange(restarted, restarted.id, since);

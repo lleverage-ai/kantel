@@ -74,6 +74,7 @@ import {
 	STOP_ENDS,
 	UsageGraph,
 } from "./parts.tsx";
+import { noteRunAsked } from "./run-requests.ts";
 import { type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
 import { SandboxEnvironments } from "./sandbox-environments.tsx";
 import { SandboxLogs } from "./sandbox-logs.tsx";
@@ -307,6 +308,7 @@ export function SandboxPage({
 		if (sandbox === undefined || acting !== undefined) return;
 		setActing(what);
 		setNotice(undefined);
+		noteRunAsked(sandbox.id);
 		call().then(
 			(box) => {
 				// The button that was pressed goes with the state it was for.

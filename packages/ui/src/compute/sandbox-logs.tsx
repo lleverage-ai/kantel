@@ -56,6 +56,8 @@ const OPEN_FOLLOWED = 3;
 
 /** When the events are read again after the sandbox changes: Kantel writes an event down after its change shows. */
 const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000, 60_000];
+/** How long the events are left at least, between reads that come with the page's reads of a running sandbox. */
+const EVENTS_AGAIN_MS = 60_000;
 
 /**
  * What the timeline says of an event Kantel recorded, and whether it is bad news. It leaves the others out: the
@@ -207,14 +209,18 @@ export const newerThan = (commands: readonly SandboxCommand[]) =>
 				also: commands.filter(({ state }) => state === "running").map(({ id }) => id),
 			};
 
-/** A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. */
-function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean) {
+/**
+ * A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. So are a
+ * lost one's until none is left running (`ending`): Kantel ends them only after it says the sandbox is lost.
+ */
+function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean, lost: boolean) {
 	const ran = useHistory(() => source.history(sandboxId), [source, sandboxId]);
 	const [since, setSince] = useState<ReadonlyMap<string, SandboxCommand>>(new Map());
 	const read = ran.state.status === "ready" ? ran.state.value : undefined;
 	const commands = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
 	const latest = useRef(commands);
 	latest.current = commands;
+	const ending = lost && commands?.some(({ state }) => state === "running") === true;
 	const take = useCallback((items: readonly SandboxCommand[]) => {
 		setSince((current) => withRead(current, items));
 	}, []);
@@ -227,7 +233,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
 	const shown = usePageShown();
 	useFollow(
-		following && ready,
+		(following || ending) && ready,
 		{
 			// None to have when it is more at once than a page holds.
 			read: async () => {
@@ -242,7 +248,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	useEffect(() => {
 		if (since.size > FOLLOWED_MAX) again();
 	}, [since.size, again]);
-	return { ran, commands, take, shown, reload: again };
+	return { ran, commands, ending, take, shown, reload: again };
 }
 
 /** How long a running command has run, ticking on from the page's own time. */
@@ -329,13 +335,15 @@ export function SandboxLogs({
 }) {
 	const [filter, setFilter] = useState<LogFilter>("all");
 	const [follow, setFollow] = useState(false);
+	const lost = sandbox.state === "lost";
 	const {
 		ran,
 		commands,
+		ending,
 		take,
 		shown,
 		reload: readCommands,
-	} = useCommands(source, sandbox.id, follow && sandbox.state === "running");
+	} = useCommands(source, sandbox.id, follow && sandbox.state === "running", lost);
 	const taken = useHistory(
 		() => snapshots.history(sandbox.id, sandbox.accountId),
 		[snapshots, sandbox.id, sandbox.accountId],
@@ -356,14 +364,22 @@ export function SandboxLogs({
 	const details = useId();
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
-	// Its page reads the sandbox as it changes, and what each event is about shows in it: no timer of their own. A loss
-	// ends its commands too, and can take a snapshot.
-	const lost = sandbox.state === "lost";
+	// Its page reads the sandbox as it changes, and what each event is about shows in it. A loss can take a snapshot, and
+	// its event is written before its commands end.
 	useReloadOn(
 		[sandbox.state, sandbox.kind, sandbox.unresponsive, sandbox.oomKills].join(),
 		lost ? reload : happened.reload,
 		EVENT_WRITTEN_MS,
 	);
+	useReloadOn(ending, happened.reload);
+	// One whose write failed is tried again for as long as the sandbox runs, with nothing in the sandbox to say when it is
+	// there: so they are read with the page's own reads of a running one too, now and then.
+	const eventsRead = useRef(Date.now());
+	useReloadOn(sandbox, () => {
+		if (sandbox.state !== "running" || Date.now() - eventsRead.current < EVENTS_AGAIN_MS) return;
+		eventsRead.current = Date.now();
+		happened.reload();
+	});
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
 	const needed = [
