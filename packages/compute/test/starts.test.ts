@@ -287,6 +287,107 @@ describe("starts, resumes and recoveries", () => {
 	});
 });
 
+describe("a boot another gateway overtook as it was prepared", () => {
+	/**
+	 * Two gateways over one store and one backend, with a sandbox left as `before` leaves it: `call` on the first, held
+	 * reading the hosts it may use, until `meanwhile` is done on the second. Its boots are counted from `call` on.
+	 */
+	async function overtaken(
+		before: (tom: Tom, id: string) => Promise<unknown>,
+		call: (tom: Tom, id: string) => Promise<{ readonly state: string }>,
+		meanwhile: (tom: Tom, id: string) => Promise<unknown>,
+	) {
+		const stub = createStubBackend();
+		const boots: string[] = [];
+		for (const via of ["start", "resume", "recover"] as const) {
+			const { [via]: boot } = stub;
+			stub[via] = (id, options) => {
+				boots.push(via);
+				return boot.call(stub, id, options);
+			};
+		}
+		let hold: Promise<void> | undefined;
+		let reached = () => {};
+		const reading = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const store = createMemoryStore();
+		const held: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				if (hold !== undefined) reached();
+				await hold;
+				return stub.capabilities();
+			},
+		};
+		const [first, second] = [setup(held, { store }), setup(stub, { store })];
+		const { id } = await first.tom.createSandbox({ type: "microvm", wait: true });
+		await before(first.tom, id);
+		boots.length = 0;
+		let release = () => {};
+		hold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const answer = call(first.tom, id).then(
+			({ state }) => state,
+			(error: { readonly code?: string }) => error.code,
+		);
+		await reading;
+		await meanwhile(second.tom, id);
+		await second.api.service.idle();
+		const left = await store.sandboxes.get(id);
+		release();
+		const answered = await answer;
+		await first.api.service.idle();
+		return { answered, boots, left, now: await store.sandboxes.get(id) };
+	}
+	type Tom = ReturnType<typeof setup>["tom"];
+	const stop = (tom: Tom, id: string) => tom.stopSandbox(id, { wait: true });
+	const pause = (tom: Tom, id: string) => tom.stopSandbox(id, { keepMemory: true, wait: true });
+
+	it.each([
+		["a recovery", async () => undefined, (tom, id) => tom.recoverSandbox(id), (tom, id) => tom.recoverSandbox(id)],
+		[
+			"a start",
+			stop,
+			(tom, id) => tom.startSandbox(id, {}),
+			async (tom, id) => {
+				await tom.startSandbox(id, { wait: true });
+				await stop(tom, id);
+			},
+		],
+		[
+			"a resume",
+			pause,
+			(tom, id) => tom.resumeSandbox(id, {}),
+			async (tom, id) => {
+				await tom.resumeSandbox(id, { wait: true });
+				await pause(tom, id);
+			},
+		],
+	] as [
+		string,
+		(tom: Tom, id: string) => Promise<unknown>,
+		(tom: Tom, id: string) => Promise<{ state: string }>,
+		(tom: Tom, id: string) => Promise<unknown>,
+	][])(
+		"is refused, and boots nothing over it: %s of one booted since, and back in the state it was read in",
+		async (_name, before, call, meanwhile) => {
+			const { answered, boots, left, now } = await overtaken(before, call, meanwhile);
+			expect(answered).toBe("conflict");
+			expect(boots).toHaveLength(1);
+			expect(now).toEqual(left);
+		},
+	);
+
+	it("is answered as the sandbox is where that one has just started it", async () => {
+		const start = (tom: Tom, id: string) => tom.startSandbox(id, { wait: true });
+		const { answered, boots } = await overtaken(stop, (tom, id) => tom.startSandbox(id, {}), start);
+		expect(answered).toBe("running");
+		expect(boots).toEqual(["start"]);
+	});
+});
+
 describe("a start whose preparation fails", () => {
 	/** A store whose reads of `what` for a boot, once its sandbox is starting, run `reading` first. */
 	function preparing(what: "accounts" | "environments" = "environments") {

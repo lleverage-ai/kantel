@@ -52,6 +52,29 @@ export interface StartsOptions {
 	readonly sandboxView: SandboxViews["sandboxView"];
 }
 
+/** How a sandbox is to be booted. */
+interface BootAsked {
+	/** From its disk, from the memory it was paused with, or from its disk whatever its host has running. */
+	readonly via: "start" | "resume" | "recover";
+	/** A size named for it, which replaces the shape it had; without one it keeps both. */
+	readonly size?: computeSchema.SandboxSizeName;
+	/** On its latest base. */
+	readonly rebase?: Pick<BootOptions, "rebaseTo">;
+}
+
+/** What a boot is made from, read before its sandbox is claimed for it (`claimBoot`). */
+interface BootFrom {
+	readonly hosts: readonly string[];
+	readonly fromSnapshot: string | undefined;
+}
+
+/** A boot under way. */
+interface Launched {
+	readonly via: BootAsked["via"];
+	readonly starting: StoredSandbox;
+	readonly work: Promise<unknown>;
+}
+
 /** The routes that boot a sandbox. */
 export type StartHandlers = Pick<
 	RouteHandlers<SignedInComputeRoutes, Principal>,
@@ -72,6 +95,63 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 	const { bootAgain, bootLease, bootProvisioned, hostsToBoot, latestRef } = options.boots;
 	const { settleStuckMove } = options.moves;
 	const { beginStop } = options.stops;
+
+	/**
+	 * Whether a sandbox is still as `seen` read it: nothing (another boot, on any gateway) has moved it since, even if it
+	 * is back in the state read, and no move is under way, whose stop and boot are its own.
+	 */
+	const unmoved = (seen: StoredSandbox) => (latest: StoredSandbox) =>
+		(latest.lifecycle ?? 0) === (seen.lifecycle ?? 0) && latest.moving === undefined;
+
+	/**
+	 * Moves `current` to `starting` for a boot, the one way for every call here: only while it is `unmoved` since it was
+	 * read, as where it may go and the snapshot it is made from were read for it as it was then.
+	 */
+	const claimBoot = (current: StoredSandbox, { via, size }: Pick<BootAsked, "via" | "size">) =>
+		transition(
+			current.id,
+			current.state,
+			(latest) =>
+				withState(latest, "starting", {
+					...(size === undefined ? {} : { size, shape: undefined }),
+					pausedSnapshotId: via === "resume" ? latest.pausedSnapshotId : undefined,
+					...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
+					// Paused, and booted from its disk rather than resumed: the commands its memory kept running go with that
+					// memory, once it has booted fresh. (One in `error` is left as it is: its machine may still be running, as a
+					// pause whose snapshot failed resumes it, and a start finds it running.)
+					...(via !== "resume" && latest.state === "paused"
+						? { memoryDropping: pausedMemoryGone("started afresh from its disk") }
+						: {}),
+					// Its egress is read afresh for the boot: a revision of its own, so an update read before (from when it last
+					// ran, still being retried) never equals it, and loses.
+					egressRevision: later(latest.egressRevision),
+					...bootLease(latest),
+				}),
+			unmoved(current),
+			undefined,
+			current,
+		);
+
+	/** Why a boot of `current` wasn't claimed: what it is, as whatever moved it on left it. */
+	const notClaimed = (current: StoredSandbox, lost: StoredSandbox): KantelError => {
+		if (lost.moving !== undefined) return movingConflict();
+		return new KantelError(
+			"conflict",
+			lost.state === current.state
+				? `Another call changed the sandbox meanwhile, and it is ${lost.state} again; try again`
+				: `The sandbox is ${lost.state}`,
+		);
+	};
+
+	/** Checks that a caller may boot a sandbox as it is, and answers what from. */
+	async function readyToBoot(principal: Principal, role: MemberRole, current: StoredSandbox): Promise<BootFrom> {
+		const hosts = await hostsToBoot(principal, current);
+		const fromSnapshot = await latestRef(current);
+		requireSetupScope(principal, role, current);
+		// Refused now, as its create would be; read again once it is starting, for an attach meanwhile.
+		await provisionedAgain(principal, role, current);
+		return { hosts, fromSnapshot };
+	}
 
 	/**
 	 * What a boot needs once its sandbox is `starting` (moved there from `was`), and its lease, kept fresh from here to the
@@ -122,6 +202,50 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 		}
 	}
 
+	/** Boots a sandbox just claimed (`claimBoot`), in the background: rejects, with it put back, where it can't be prepared. */
+	async function launch(
+		principal: Principal,
+		role: MemberRole,
+		claimed: Parameters<typeof prepareBoot>[2],
+		{ hosts, fromSnapshot }: BootFrom,
+		{ via, rebase }: Pick<BootAsked, "via" | "rebase">,
+	): Promise<Launched> {
+		const { starting, claim, provisioning, egress, sent } = await prepareBoot(principal, role, claimed, {
+			endsPorts: via === "recover" || rebase !== undefined,
+		});
+		const bootOptions: BootOptions = {
+			fromSnapshot,
+			...sizingOf(starting),
+			env: starting.env,
+			eligibleHosts: hosts,
+			...egress,
+			...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
+			// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
+			...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
+			...(rebase === undefined ? {} : { rebase: true, ...rebase }),
+		};
+		const boot = async () => {
+			const placement = await bootAgain(starting, bootOptions, (options) => backend[via](starting.id, options));
+			// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
+			// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done. As
+			// soon as it runs, before it is published (whatever happens to its publishing).
+			if (via === "resume") await sendPendingKills(starting.id).catch(() => undefined);
+			return placement;
+		};
+		const work = claim.over(() => track([starting.id], () => bootProvisioned(starting, boot, provisioning, sent)));
+		return { via, starting, work };
+	}
+
+	/** A boot's answer: its sandbox `starting`, or, with `wait`, as the boot left it. */
+	async function answered(principal: Principal, { via, starting, work }: Launched, wait = false): Promise<Sandbox> {
+		if (wait) {
+			await work;
+			return sandboxView(await mustGetSandbox(starting.id), principal);
+		}
+		keepGoing(work, via);
+		return sandboxView(starting, principal);
+	}
+
 	/** Starts (fresh from the newest snapshot) or resumes (from memory when paused) a sandbox. */
 	async function restart(
 		principal: Principal,
@@ -158,71 +282,15 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 		}
 		if (current.type === "isolate" && body.size !== undefined)
 			throw new KantelError("invalid", "Isolates have no size");
-		const hosts = await hostsToBoot(principal, current);
-		const fromSnapshot = await latestRef(current);
-		requireSetupScope(principal, role, current);
-		// Refused now, as its create would be; read again once it is starting, for an attach meanwhile.
-		await provisionedAgain(principal, role, current);
-		const starts = (latest: StoredSandbox) =>
-			withState(latest, "starting", {
-				size: body.size ?? latest.size,
-				// A size it names replaces the shape it had; without one it keeps its shape.
-				shape: body.size === undefined ? latest.shape : undefined,
-				pausedSnapshotId: how === "resume" ? latest.pausedSnapshotId : undefined,
-				...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-				// Paused, and started from its disk rather than resumed: the commands its memory kept running go with that
-				// memory. (One in `error` is left as it is: its machine may still be running, as a pause whose snapshot failed
-				// resumes it, and a start finds it running.)
-				...(how === "start" && latest.state === "paused"
-					? { memoryDropping: pausedMemoryGone("started afresh from its disk") }
-					: {}),
-				// Its egress is read afresh for the boot: a revision of its own, so an update read before (from when it last
-				// ran, still being retried) never equals it, and loses.
-				egressRevision: later(latest.egressRevision),
-				...bootLease(latest),
-			});
-		const began = await transition(current.id, current.state, starts, undefined, undefined, current);
-		if (!("moved" in began)) {
+		const from = await readyToBoot(principal, role, current);
+		const claimed = await claimBoot(current, { via: how, size: body.size });
+		if (!("moved" in claimed)) {
 			// Another call (on another gateway) got there first: a sandbox it has started is answered as it is.
-			if (began.lost.state === "running" || began.lost.state === "starting") return sandboxView(began.lost, principal);
-			throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
+			const { lost } = claimed;
+			if (lost.state === "running" || lost.state === "starting") return sandboxView(lost, principal);
+			throw notClaimed(current, lost);
 		}
-		const { starting, claim, provisioning, egress, sent } = await prepareBoot(principal, role, began);
-		const bootOptions: BootOptions = {
-			fromSnapshot,
-			...sizingOf(starting),
-			env: starting.env,
-			eligibleHosts: hosts,
-			...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-			// The ports it kept through its stop come back as they were. One in `error` has none (its exit cleared them).
-			...(starting.ports.length === 0 ? {} : { ports: starting.ports.map((entry) => entry.port) }),
-		};
-		const work = claim.over(() =>
-			track([current.id], async () => {
-				// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
-				// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done.
-				const resumes = how === "resume";
-				return bootProvisioned(
-					starting,
-					async () => {
-						const placement = await bootAgain(starting, { ...bootOptions, ...egress }, (options) =>
-							how === "start" ? backend.start(current.id, options) : backend.resume(current.id, options),
-						);
-						// As soon as it runs, before it is published (whatever happens to its publishing).
-						if (resumes) await sendPendingKills(current.id).catch(() => undefined);
-						return placement;
-					},
-					provisioning,
-					sent,
-				);
-			}),
-		);
-		if (body.wait === true) {
-			await work;
-			return sandboxView(await mustGetSandbox(current.id), principal);
-		}
-		keepGoing(work, "start");
-		return sandboxView(starting, principal);
+		return answered(principal, await launch(principal, role, claimed, from, { via: how }), body.wait);
 	}
 
 	return {
@@ -239,60 +307,10 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 					throw new KantelError("conflict", `A ${current.state} sandbox is started or resumed, not recovered`);
 				}
 				if (current.moving !== undefined) throw movingConflict();
-				const hosts = await hostsToBoot(principal, current);
-				const fromSnapshot = await latestRef(current);
-				requireSetupScope(principal, role, current);
-				// Refused now, as its create would be; read again once it is starting, for an attach meanwhile.
-				await provisionedAgain(principal, role, current);
-				// A boot's egress is read afresh, so it gets a revision of its own: an update read before (from when it last ran,
-				// say, still being retried) never equals it, and loses.
-				// Never over a move begun since the read above (on another gateway): its stop and publish are its own.
-				const began = await transition(
-					current.id,
-					current.state,
-					(latest) =>
-						withState(latest, "starting", {
-							egressRevision: later(latest.egressRevision),
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							...bootLease(latest),
-						}),
-					(latest) => latest.moving === undefined,
-					undefined,
-					current,
-				);
-				if (!("moved" in began)) {
-					if (began.lost.moving !== undefined) throw movingConflict();
-					throw new KantelError("conflict", `The sandbox is ${began.lost.state}`);
-				}
-				const { starting, claim, provisioning, egress, sent } = await prepareBoot(principal, role, began, {
-					endsPorts: true,
-				});
-				keepGoing(
-					claim.over(() =>
-						track([current.id], () =>
-							bootProvisioned(
-								starting,
-								() =>
-									bootAgain(
-										starting,
-										{
-											fromSnapshot,
-											env: starting.env,
-											eligibleHosts: hosts,
-											...sizingOf(starting),
-											...egress,
-											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-										},
-										(options) => backend.recover(current.id, options),
-									),
-								provisioning,
-								sent,
-							),
-						),
-					),
-					"recover",
-				);
-				return sandboxView(starting, principal);
+				const from = await readyToBoot(principal, role, current);
+				const claimed = await claimBoot(current, { via: "recover" });
+				if (!("moved" in claimed)) throw notClaimed(current, claimed.lost);
+				return answered(principal, await launch(principal, role, claimed, from, { via: "recover" }));
 			});
 		},
 
@@ -317,12 +335,8 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				}
 				// One never placed is made again from its template (`bootAgain`), its setup run: checked before anything moves.
 				requireSetupScope(principal, role, current);
-				// Its lifecycle as checked here: the stop and the boot below are claimed only while nothing else (another restart, a
-				// recovery, on any gateway) has moved it since, even if it is back in the state read.
-				// Nor while it moves (on any gateway): its move's stop and boot are its own.
+				// The stop and the boot below are claimed only while it is `unmoved` since it was checked here.
 				if (current.moving !== undefined) throw movingConflict();
-				const unmoved = (seen: StoredSandbox) => (latest: StoredSandbox) =>
-					(latest.lifecycle ?? 0) === (seen.lifecycle ?? 0) && latest.moving === undefined;
 				// A running one holds its place already; the hosts are checked before it is stopped, so a sandbox no host can
 				// take now is refused as it is, not left stopped.
 				if (current.state !== "running") await requireCapacity(current.accountId, 1);
@@ -374,63 +388,16 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				const keptStopped = (error: unknown): never => {
 					throw stoppedIt ? new KantelError("aborted", `The sandbox was stopped: ${messageOf(error)}`) : error;
 				};
-				// A boot's egress is read afresh, so it gets a revision of its own, as a recovery's does. A paused sandbox's memory
-				// is let go: the machine boots cold on the new base.
-				const began = await transition(
-					current.id,
-					current.state,
-					(latest) =>
-						withState(latest, "starting", {
-							pausedSnapshotId: undefined,
-							egressRevision: later(latest.egressRevision),
-							// Its mounts go with it, as a start's do, each pending until the boot says.
-							...(latest.mounts === undefined ? {} : { mounts: pendingMounts(latest.mounts), mountsAt: undefined }),
-							// Paused: the commands its memory kept running go with that memory, once it has booted fresh
-							// (`memoryDropping`, made `memoryDropped` as it is published).
-							...(latest.state === "paused"
-								? { memoryDropping: pausedMemoryGone("started afresh from its disk") }
-								: {}),
-							...bootLease(latest),
-						}),
-					unmoved(current),
-					undefined,
-					current,
-				).catch(keptStopped);
-				if (!("moved" in began))
-					throw new KantelError(stoppedIt ? "aborted" : "conflict", `The sandbox is ${began.lost.state}`);
-				const stopped = current;
-				const { starting, claim, provisioning, egress, sent } = await prepareBoot(principal, role, began, {
-					endsPorts: true,
-				}).catch(keptStopped);
-				keepGoing(
-					claim.over(() =>
-						track([stopped.id], () =>
-							bootProvisioned(
-								starting,
-								() =>
-									bootAgain(
-										starting,
-										{
-											fromSnapshot,
-											env: starting.env,
-											eligibleHosts: hosts,
-											// Its size and shape as recorded, as a start keeps them: only its base changes.
-											...sizingOf(stopped),
-											...egress,
-											...(starting.mounts === undefined ? {} : { mounts: backendMounts(starting.mounts) }),
-											rebase: true,
-											...(rebaseTo === undefined ? {} : { rebaseTo }),
-										},
-										(options) => backend.start(stopped.id, options),
-									),
-								provisioning,
-								sent,
-							),
-						),
-					),
-					"start",
-				);
-				return sandboxView(starting, principal);
+				// A paused sandbox's memory is let go: the machine boots cold on the new base.
+				const claimed = await claimBoot(current, { via: "start" }).catch(keptStopped);
+				if (!("moved" in claimed)) {
+					const refused = notClaimed(current, claimed.lost);
+					throw stoppedIt ? new KantelError("aborted", refused.message) : refused;
+				}
+				const rebase = rebaseTo === undefined ? {} : { rebaseTo };
+				const from = { hosts, fromSnapshot };
+				const launched = await launch(principal, role, claimed, from, { via: "start", rebase }).catch(keptStopped);
+				return answered(principal, launched);
 			});
 		},
 	};
