@@ -250,12 +250,31 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const cluster = options.cluster;
+	/** Which of its connections here each host is on. */
+	const links = new Map<string, number>();
+	/**
+	 * Whether the connection a host is on here now is still the one that holds it, whenever the answer is called: no other
+	 * has been taken since, here or on another replica. Kept by counting connections, never by comparing clocks.
+	 */
+	const stillHolds = (hostId: string): (() => Promise<boolean>) => {
+		const link = links.get(hostId);
+		const claim = cluster?.claimOf(hostId);
+		return async () => links.get(hostId) === link && (cluster === undefined || (await cluster.holds(hostId, claim)));
+	};
 	const local = (options.hub ?? createHostHub)({
 		async onHello(hostId, message) {
-			await hello(hostId, message);
-			welcomes.imagesTold(hostId);
-			// Recorded before the welcome, so no replica routes elsewhere once the host takes calls here.
+			// First: whatever an earlier connection still has to say of it isn't taken from here on (`stillHolds`), before
+			// this one changes anything by what it says. And before the welcome, so no replica routes elsewhere once the host
+			// takes calls here.
+			links.set(hostId, (links.get(hostId) ?? 0) + 1);
 			await cluster?.claim(hostId);
+			try {
+				await hello(hostId, message);
+			} catch (error) {
+				cluster?.release(hostId);
+				throw error;
+			}
+			welcomes.imagesTold(hostId);
 			return welcomes.welcomeNow(hostId);
 		},
 		// A change of settings is sent as read afresh, so an older one never lands after a newer.
@@ -400,16 +419,16 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		...(options.clock === undefined ? {} : { now: () => clock.now() }),
 	});
 	/**
-	 * A host says it deleted a sandbox (a `deleted` event) before it answers the delete, both on its own link: here, on the
-	 * replica holding it, whichever asked. So its word is applied before that one hears the answer, and is never still to
-	 * be taken for word on what is placed there next.
+	 * What a host says of a sandbox before it answers its delete (that it deleted it, among others) comes on the same link:
+	 * here, on the replica holding it, whichever asked. So all of it is applied before that one hears the answer, and none
+	 * is still to be taken for word on what is placed there next.
 	 */
 	const deletionTold = async <T>(method: string, params: unknown, call: () => Promise<T>): Promise<T> => {
 		if (method !== HostMethods.delete) return call();
 		try {
 			return await call();
 		} finally {
-			await reports.deletionApplied(String((params as { readonly sandboxId?: unknown }).sandboxId));
+			await reports.eventsApplied(String((params as { readonly sandboxId?: unknown }).sandboxId));
 		}
 	};
 	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
@@ -548,6 +567,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const { withMeshAddress, rewelcome, remeshPool, tellMesh } = welcomes;
 	// What hosts say of their sandboxes (`sandbox-reports.ts`).
 	const reports = createSandboxReports({
+		stillHolds,
 		store,
 		onHost,
 		applyReport,
@@ -790,7 +810,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					} catch (error) {
 						// Gone on the host already is gone.
 						if (error instanceof KantelError && error.code === "not_found") return "none";
-						if (unanswered(error)) await reports.deletionApplied(sandboxId);
+						if (unanswered(error)) await reports.eventsApplied(sandboxId);
 						if (unanswered(error) && (await store.getPlacement(sandboxId)) === undefined) {
 							log(`[hosts] sandbox ${sandboxId} deleted: its host said so before its answer was lost`);
 							return "forgotten";

@@ -374,8 +374,12 @@ export interface HostCluster {
 	route(local: HostHub): HostHub;
 	/** This replica's own hub: what a peer's request runs on. */
 	local(): HostHub;
-	/** A host's connection was welcomed here. */
+	/** A host connected here: it is this replica's from then on, whichever held it. */
 	claim(hostId: string): Promise<void>;
+	/** This replica's claim of a host now, for `holds`: undefined where it has none. */
+	claimOf(hostId: string): number | undefined;
+	/** Whether a host is still held by the claim `claimOf` answered, as the store has it: nobody has held it since. */
+	holds(hostId: string, claim: number | undefined): Promise<boolean>;
 	/** A host's connection here ended. */
 	release(hostId: string): void;
 	/** Registers this replica and keeps it fresh. */
@@ -591,6 +595,11 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		local: hub,
 		async claim(hostId) {
 			await claimHere(hostId);
+		},
+		claimOf: (hostId) => claims.get(hostId),
+		async holds(hostId, claim) {
+			const owner = await store.getOwner(hostId);
+			return claim !== undefined && owner?.replicaId === replicaId && owner.epoch === claim;
 		},
 		release(hostId) {
 			const epoch = claims.get(hostId);

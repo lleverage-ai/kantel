@@ -638,7 +638,10 @@ describe("the clean-ups of an attempt given up on", () => {
 			expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
 		}
 
-		it("is never taken for word on a later attempt's: that it is deleted", () => overtaken("getPlacement", "deleted"));
+		if (features === NAMES) {
+			it("is never taken for word on a later attempt's: that it is deleted", () =>
+				overtaken("getPlacement", "deleted"));
+		}
 
 		it("is never taken for word on a later attempt's: that it stopped", () => overtaken("getHost", "stopped"));
 	});
@@ -660,29 +663,32 @@ describe("the clean-ups of an attempt given up on", () => {
 		expect(host.sandboxes.get(id)?.state).toBe("running");
 	});
 
-	it("take their host's word that it deleted one before its place is free, on a host that names none", async () => {
-		const { service, store, host } = await setup();
-		const id = "sbx-word";
-		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
-		const deletes = holding("sandbox.delete");
-		host.hold = deletes.hold;
-		const ending = service.sandboxes.delete(id, { attempt: 0 });
-		await deletes.held();
-		const reads = holding("read");
-		const read = store.getPlacement.bind(store);
-		vi.spyOn(store, "getPlacement").mockImplementationOnce(async (sandboxId) => {
-			await reads.hold("read");
-			return read(sandboxId);
-		});
-		host.send({ type: "event", event: { kind: "sandbox", sandbox: { id, ...DELETED } } });
-		await reads.held();
-		deletes.letGo();
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(await service.sandboxes.placement(id)).toMatchObject({ orphan: true });
-		reads.letGo();
-		await ending;
-		expect(await service.sandboxes.placement(id)).toBeUndefined();
-	});
+	it.each(["deleted", "stopped"])(
+		"take their host's word of one, %s, before its place is free, on a host that names none",
+		async (state) => {
+			const { service, store, host } = await setup();
+			const id = "sbx-word";
+			await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+			const deletes = holding("sandbox.delete");
+			host.hold = deletes.hold;
+			const ending = service.sandboxes.delete(id, { attempt: 0 });
+			await deletes.held();
+			const reads = holding("read");
+			const read = store.getPlacement.bind(store);
+			vi.spyOn(store, "getPlacement").mockImplementationOnce(async (sandboxId) => {
+				await reads.hold("read");
+				return read(sandboxId);
+			});
+			host.send({ type: "event", event: { kind: "sandbox", sandbox: { id, ...DELETED, state } } });
+			await reads.held();
+			deletes.letGo();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(await service.sandboxes.placement(id)).toMatchObject({ orphan: true });
+			reads.letGo();
+			await ending;
+			expect(await service.sandboxes.placement(id)).toBeUndefined();
+		},
+	);
 
 	it("are done as its host says hello with it, where no gateway was left to do them", async () => {
 		const { service, store, host, id, stands } = await leftOver();

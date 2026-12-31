@@ -64,7 +64,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		},
 		disconnect: async (to, hostId, code, reason) => peer(to.id).disconnect(hostId, code, reason),
 	};
-	const replica = async (id: string, registry = hosts) => {
+	const replica = async (id: string, registry = hosts, offsetMs = 0) => {
 		const node = createHostCluster({
 			store,
 			transport,
@@ -80,7 +80,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		const service: HostsService = createHostsService({
 			store: registry,
 			publicUrl: "https://kantel.example.com",
-			clock: { now },
+			clock: { now: () => now() + offsetMs },
 			cluster: node,
 			log: () => undefined,
 		});
@@ -193,6 +193,60 @@ describe("gateway replicas", () => {
 		await tick();
 		expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 	});
+
+	it.each([
+		{ clocks: "behind", offsetMs: -1_000 },
+		{ clocks: "the same", offsetMs: 0 },
+		{ clocks: "ahead", offsetMs: 1_000 },
+	])(
+		"never take word of a sandbox read once its host is held elsewhere for word on the next, its clock $clocks",
+		async ({ offsetMs }) => {
+			for (const state of ["deleted", "stopped"] as const) {
+				let reading: (() => void) | undefined;
+				let held = false;
+				const { hosts, replica, join } = cluster({ now: () => 1_000_000 });
+				const a = await replica("rep_a", {
+					...hosts,
+					getPlacement: async (sandboxId) => {
+						if (held) {
+							held = false;
+							await new Promise<void>((resolve) => {
+								reading = resolve;
+							});
+						}
+						return hosts.getPlacement(sandboxId);
+					},
+				});
+				const b = await replica("rep_b", hosts, offsetMs);
+				const hostId = await join(a.service);
+				const host = new FakeHost(a.service, hostId);
+				host.connect();
+				await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+				const make = (service: HostsService, attempt: number) =>
+					service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-again", attempt });
+				await make(a.service, 0);
+				held = true;
+				host.send({
+					type: "event",
+					event: {
+						kind: "sandbox",
+						sandbox: { id: "sbx-again", tier: "microvm", size: "default", state, createdAt: 1 },
+					},
+				});
+				await vi.waitFor(() => expect(reading).toBeDefined());
+				// The host goes to the other, which ends the first attempt there and makes the next.
+				const moved = new FakeHost(b.service, hostId);
+				for (const [id, sandbox] of host.sandboxes) moved.sandboxes.set(id, sandbox);
+				moved.connect();
+				await vi.waitFor(() => expect(moved.welcomed()).toBe(true));
+				await b.service.sandboxes.delete("sbx-again", { attempt: 0 });
+				await make(b.service, 2);
+				reading?.();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
+			}
+		},
+	);
 
 	it("stop counting what they placed on a host held elsewhere once it reports again, so it isn't full for ever", async () => {
 		let clock = 1_000_000;
