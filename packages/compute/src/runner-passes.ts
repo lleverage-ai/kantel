@@ -6,6 +6,7 @@
  */
 import type { KeyPrincipal } from "./auth.ts";
 import { leaseLapsed } from "./claims.ts";
+import { bounded } from "./due.ts";
 import type { RunnerApps } from "./runner-apps.ts";
 import type { RunnerEnds } from "./runner-ends.ts";
 import { type Lease, LeaseLost, type RunnerLeases } from "./runner-lease.ts";
@@ -24,13 +25,20 @@ import {
 } from "./runner-records.ts";
 import { hostsKey } from "./runner-room.ts";
 import type { ComputeStore } from "./store.ts";
-import { messageOf } from "./util.ts";
+import { inTurns, messageOf } from "./util.ts";
 
 /** How long an ended job's record is kept, for the list. */
 export const ENDED_JOB_TTL_MS = 3 * 24 * 3_600_000;
 /** How often expired ended jobs are pruned per integration, and how many each pass deletes at most. */
 const JOB_PRUNE_EVERY_MS = 5 * 60_000;
 const JOB_PRUNE_BATCH = 500;
+/** How many integrations' passes a tick runs at a time. */
+const PASSES_AT_ONCE = 4;
+/**
+ * The longest a tick waits for one integration's pass (one ending a runner may wait on its `beforeCommit` for minutes).
+ * It goes on by itself, and the tick on to the others.
+ */
+export const PASS_TURN_MS = 5_000;
 /** How often a waiting queue is logged (`logQueue`). */
 export const QUEUE_LOG_EVERY_MS = 60_000;
 
@@ -76,7 +84,7 @@ export interface RunnerPasses {
 	 * at once, so the runner is registered, or no more are made that would be refused too.
 	 */
 	moved(integrationId: string, keyId: string, sandboxId: string, refused: boolean): void;
-	/** One pass over every integration; answers when the next is due. */
+	/** One pass over every integration, a few at a time; answers when the next is due, waiting for no slow one. */
 	tick(): Promise<number | undefined>;
 	/**
 	 * Retires the integration: hidden and disabled at once, its runners ended, then its records gone. Answers whether it
@@ -97,6 +105,8 @@ export function createRunnerPasses(options: RunnerPassesOptions): RunnerPasses {
 	 * while one waits joins it, as it starts after their work was recorded and so does it too (`serialPass`).
 	 */
 	const passing = new Map<string, { running: Promise<number>; queued?: Promise<number> }>();
+	/** The integrations whose pass outlasted its turn in a tick and is still going: later ticks leave them to it. */
+	const outlasting = new Set<string>();
 	/** When each integration last finished pruning expired ended jobs (`pruneEndedJobs`). */
 	const prunedJobsAt = new Map<string, number>();
 	/** When each integration's queue was last logged (`logQueue`). */
@@ -356,13 +366,35 @@ export function createRunnerPasses(options: RunnerPassesOptions): RunnerPasses {
 		return running;
 	}
 
+	/** Has the deployment woken for an integration's next pass, if that is before the next tick. */
+	const wakeIfSoon = (due: number) => (due < now() + IDLE_TICK_MS ? options.wakeAt?.(due) : undefined);
+
 	/** A pass in the background, for what no webhook tells of; the deployment is woken for the next, if that is soon. */
 	function kick(integrationId: string): void {
 		background(
 			serialPass(integrationId)
-				.then((due) => (due < now() + IDLE_TICK_MS ? options.wakeAt?.(due) : undefined))
+				.then(wakeIfSoon)
 				.catch((error: unknown) => log(`[github-runners] ${integrationId}: a pass failed: ${messageOf(error)}`)),
 		);
+	}
+
+	/** An integration's pass in a tick, waited for no longer than `PASS_TURN_MS`: when its next is due. */
+	async function passInTurn(record: StoredGithubRunners): Promise<number> {
+		if (outlasting.has(record.id)) return now() + IDLE_TICK_MS;
+		const running = serialPass(record.id, record).catch(async (error: unknown) => {
+			await noteError(record, `a pass failed: ${messageOf(error)}`);
+			return now() + ACTIVE_TICK_MS;
+		});
+		const turn = await bounded(() => running, PASS_TURN_MS);
+		if (!turn.timedOut) return turn.value;
+		outlasting.add(record.id);
+		background(
+			running.then((due) => {
+				outlasting.delete(record.id);
+				return wakeIfSoon(due);
+			}),
+		);
+		return now() + IDLE_TICK_MS;
 	}
 
 	/** Ends every runner of an integration once, and forgets it when they have all gone. */
@@ -390,16 +422,8 @@ export function createRunnerPasses(options: RunnerPassesOptions): RunnerPasses {
 			const records = await store.githubRunners.list();
 			seen.clear();
 			for (const record of records) seen.set(record.id, record);
-			let due = now() + IDLE_TICK_MS;
-			for (const record of records) {
-				try {
-					due = Math.min(due, await serialPass(record.id, record));
-				} catch (error) {
-					await noteError(record, `a pass failed: ${messageOf(error)}`);
-					due = Math.min(due, now() + ACTIVE_TICK_MS);
-				}
-			}
-			return records.length > 0 ? due : undefined;
+			const dues = await inTurns(records, PASSES_AT_ONCE, passInTurn);
+			return records.length > 0 ? Math.min(now() + IDLE_TICK_MS, ...dues) : undefined;
 		},
 
 		async retire(integrationId) {

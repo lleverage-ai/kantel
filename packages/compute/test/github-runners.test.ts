@@ -14,6 +14,7 @@ import {
 	poolFor,
 	RUNNER_LABEL,
 } from "../src/github-runners.ts";
+import { PASS_TURN_MS } from "../src/runner-passes.ts";
 import { ROOM_PROBE_MS } from "../src/runner-room.ts";
 import { POOL, PRINCIPAL, setUp } from "./github-runners-fixture.ts";
 
@@ -819,6 +820,74 @@ describe("GitHub runners", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("gives other integrations their runners, and the tick its answer, while one waits on a slow beforeCommit", async () => {
+		const { store, clock, runners, sandboxes, github, job, signed, jobPayload, settled } = await setUp({
+			pool: COMMITTING,
+		});
+		github.runs.set(900, SCHEDULED_MAIN);
+		await job("queued", 1);
+		sandboxes.boot();
+		await runners.tick();
+		const [sandboxId = ""] = [...sandboxes.sandboxes.keys()];
+		const on = { runner_name: sandboxId, runner_id: 1 };
+		await job("in_progress", 1, on);
+		let finish: (code: number) => void = () => undefined;
+		const started = new Promise<void>((resolve) => {
+			sandboxes.hooks.onExec = () => {
+				resolve();
+				return new Promise((done) => {
+					finish = done;
+				});
+			};
+		});
+		await runners.receive(
+			"ghr_one",
+			await signed("workflow_job", jobPayload("completed", 1, { ...on, conclusion: "success" })),
+		);
+		await started;
+
+		const one = await store.githubRunners.get("ghr_one");
+		if (one === undefined) throw new Error("gone");
+		const { lease: _lease, ...rest } = one;
+		await store.githubRunners.put({ ...rest, ...(await runners.seal("ghr_two", "unused")), id: "ghr_two" });
+		const queue = (jobId: number) =>
+			store.githubRunnerJobs.put({
+				id: `ghr_two:${jobId}`,
+				integrationId: "ghr_two",
+				accountId: "acc_org",
+				jobId,
+				runId: 1,
+				repository: "octo-org/app",
+				name: "checks",
+				labels: [POOL.label],
+				pool: POOL.label,
+				state: "queued",
+				queuedAt: clock.now,
+				updatedAt: clock.now,
+			});
+		const runnersOfTwo = async () => (await store.githubRunnerMachines.list({ integrationId: "ghr_two" })).length;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			await queue(1);
+			const answered = runners.tick();
+			await vi.advanceTimersByTimeAsync(PASS_TURN_MS);
+			await answered;
+			expect(await runnersOfTwo()).toBe(1);
+			// The next leaves the slow one to its pass, and waits for nothing.
+			await queue(2);
+			await runners.tick();
+			expect(await runnersOfTwo()).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+		// Never two of its passes at once; and it ends as it would have.
+		expect(sandboxes.execs).toHaveLength(1);
+		finish(0);
+		await settled();
+		expect(sandboxes.commits).toEqual([{ sandboxId, disk: "ci-cache" }]);
+		expect(sandboxes.sandboxes.has(sandboxId)).toBe(false);
 	});
 
 	it("gives a pool that names its repositories only their jobs, and registers each runner on its job's repository", async () => {

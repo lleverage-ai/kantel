@@ -199,10 +199,10 @@ export function soonestWake(dueAts: Iterable<number>, againMs: number, now: numb
  * Runs `work` bounded by `turnMs`: settles with `{ timedOut: true }` if it hasn't settled in time, and then hands its
  * answer or its failure, once there is one, to `late`.
  */
-function bounded<T>(
+export function bounded<T>(
 	work: () => Promise<T>,
 	turnMs: number,
-	late: { readonly value: (value: T) => void; readonly error: (error: unknown) => void },
+	late?: { readonly value: (value: T) => void; readonly error: (error: unknown) => void },
 ): Promise<{ readonly timedOut: true } | { readonly timedOut: false; readonly value: T }> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
@@ -218,7 +218,7 @@ function bounded<T>(
 				(value) => {
 					clearTimeout(over);
 					if (settled) {
-						late.value(value);
+						late?.value(value);
 						return;
 					}
 					settled = true;
@@ -227,7 +227,7 @@ function bounded<T>(
 				(error: unknown) => {
 					clearTimeout(over);
 					if (settled) {
-						late.error(error);
+						late?.error(error);
 						return;
 					}
 					settled = true;
