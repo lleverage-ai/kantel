@@ -39,6 +39,8 @@ type meta struct {
 	// stopped sandbox's exit keeps naming the machine that ended across restarts of the host, and the next machine's
 	// stamps start above it.
 	HealthAt int64 `json:"healthAt,omitempty"`
+	// BootedAt is SandboxInfo.BootedAt: 0 until a start or resume boots the sandbox from its disk.
+	BootedAt int64 `json:"bootedAt,omitempty"`
 	// GrowDisk: the disk (its file, or the guest's file system) may still be smaller than the size's, as a sandbox
 	// restored from a shared template's or a snapshot's disk starts. Set until growDisk has made it the size's, so a
 	// stop, a host restart or a snapshot before then doesn't leave it smaller for good.
@@ -194,6 +196,7 @@ func (m *Manager) info(s *sandbox) proto.SandboxInfo {
 	// Its machine's last health stamp, from its start on, kept once it stops: with the error of an exit the host didn't
 	// cause by a call, it names the machine that ended, so Kantel never takes a late report of it for a later run's.
 	info.HealthAt = s.healthAt
+	info.BootedAt = s.meta.BootedAt
 	info.StickyDisks = stickyStatus(s.meta.StickyDisks)
 	seen := info
 	s.seen.Store(&seen)

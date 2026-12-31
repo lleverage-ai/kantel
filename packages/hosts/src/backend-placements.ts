@@ -51,6 +51,9 @@ export function capabilitiesOf(
 	};
 }
 
+/** Whether a host's stamp (`HostSandbox.healthAt`, `bootedAt`) is one. */
+const isStamp = (at: unknown): at is number => typeof at === "number" && Number.isSafeInteger(at) && at > 0;
+
 /** A host's sticky disk statuses, those shaped as statuses. */
 const stickyStatuses = (statuses: readonly HostStickyDiskStatus[]): BackendStickyDiskStatus[] =>
 	statuses
@@ -99,8 +102,7 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 		hostId: string,
 		known: Omit<SandboxPlacement, "sandbox" | "hostId"> = {},
 	): Promise<Placement> {
-		const stamped =
-			typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0;
+		const stamped = isStamp(sandbox.healthAt);
 		// The host is read for its nested virtualisation, when not known, and for whether it stamps exits.
 		const readsHost = known.nestedVirtualisation === undefined || (sandbox.state === "running" && stamped);
 		const [placement, host] = await Promise.all([
@@ -135,6 +137,7 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 			...(sandbox.state === "running" && stamped && host?.features.includes(HOST_FEATURES.exitStamps) === true
 				? { machineAt: sandbox.healthAt }
 				: {}),
+			...(isStamp(sandbox.bootedAt) ? { bootedAt: sandbox.bootedAt } : {}),
 			...(known.mounts === undefined || parseMountsAt(sandbox.mountsAt) === undefined
 				? {}
 				: { mountsAt: parseMountsAt(sandbox.mountsAt) }),
@@ -155,10 +158,7 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 		placement: NonNullable<SandboxPlacement["placement"]>,
 	): Promise<Placement> {
 		const mounts = parseMountStatuses(sandbox.mounts);
-		const healthAt =
-			typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0
-				? sandbox.healthAt
-				: undefined;
+		const healthAt = isStamp(sandbox.healthAt) ? sandbox.healthAt : undefined;
 		const reason =
 			typeof sandbox.healthReason === "string" && sandbox.healthReason !== ""
 				? sandbox.healthReason.slice(0, 1000)

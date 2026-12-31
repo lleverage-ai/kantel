@@ -35,6 +35,9 @@ type ExecParams struct {
 	// isolate's has its default), and its exit code and output, bounded as a foreground answer's, are
 	// sandbox.exec.get's once it ends, for as long as the host keeps them (the newest few dozen of a sandbox's).
 	CommandID string `json:"commandId,omitempty"`
+	// MachineAt is the run the command was admitted to: the HealthAt Kantel has of it. A microVM booted from its disk since
+	// (SandboxInfo.BootedAt) refuses the command (conflict): Kantel ends the commands of the memory that boot replaced.
+	MachineAt int64 `json:"machineAt,omitempty"`
 }
 
 // ExecRef is sandbox.exec.get's and sandbox.exec.kill's params: a command by its CommandID. WaitMs, for a get, holds

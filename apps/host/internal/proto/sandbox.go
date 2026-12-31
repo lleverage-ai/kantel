@@ -5,7 +5,7 @@ package proto
 const FeatureCustomShapes = "custom-shapes"
 
 // FeatureStartMemoryDropped: a sandbox.start or sandbox.resume that fails after the host let go of the memory the
-// sandbox was stopped with says so in its error (Error.MemoryDropped), so Kantel ends the commands that ran in that
+// sandbox was stopped with, or ran in (a reset), says so in its error (Error.MemoryDropped), so Kantel ends the commands that ran in that
 // memory. One that fails without it kept the memory. A host from before says neither: Kantel takes its failed boot to
 // have kept it. The microVM tier.
 const FeatureStartMemoryDropped = "start-memory-dropped"
@@ -107,6 +107,11 @@ type SandboxInfo struct {
 	Health       string `json:"health,omitempty"`
 	HealthReason string `json:"healthReason,omitempty"`
 	HealthAt     int64  `json:"healthAt,omitempty"`
+	// BootedAt is when a start or resume last booted the sandbox's machine from its disk, in place of the memory it had
+	// (HealthAt's clock, at most that machine's first HealthAt): a machine restored from its memory since keeps it, and it
+	// lasts across restarts of the host and moves. Later than the HealthAt Kantel took of a run, that run's memory is gone,
+	// whether or not the boot's own answer arrived.
+	BootedAt int64 `json:"bootedAt,omitempty"`
 	// StickyDisks are the sandbox's sticky disks and how each is doing (FeatureStickyDisks).
 	StickyDisks []StickyDiskStatus `json:"stickyDisks,omitempty"`
 }

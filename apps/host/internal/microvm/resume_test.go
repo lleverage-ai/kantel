@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/network"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -205,6 +207,113 @@ func TestOnlyAResetBootsARunningMachineAgain(t *testing.T) {
 	}
 	if s.machine == machine || s.link == nil || s.link.Egress != network.EgressNone {
 		t.Fatalf("booted again on %+v", s.link)
+	}
+}
+
+// A sandbox says when it was last booted from its disk, by the clock of its machines' health: after every machine before
+// that boot, and no later than its own. One restored from its memory says what it did, as does the host after a restart.
+func TestABootFromItsDiskIsSaidWithTheSandbox(t *testing.T) {
+	m, _ := standInHost(t, "", "[ ! -e ../fails ] || { "+unwritable+"; }")
+	s := pausedSandbox(t, m)
+	start := func(p proto.ResumeParams) proto.SandboxInfo {
+		t.Helper()
+		p.SandboxID = "sbx_1"
+		info, err := m.Resume(context.Background(), p, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	restored := start(proto.ResumeParams{})
+	if restored.Source != "snapshot" || restored.BootedAt != 0 {
+		t.Fatalf("restored: %+v", restored)
+	}
+	booted := start(proto.ResumeParams{Reset: true})
+	if booted.Source != "boot" || booted.BootedAt <= restored.HealthAt || booted.BootedAt > booted.HealthAt {
+		t.Fatalf("reset: %+v, after %+v", booted, restored)
+	}
+	if rec := recordIn(t, filepath.Join(s.dir, "meta.json")); rec.BootedAt != booted.BootedAt {
+		t.Errorf("recorded %d, not %d", rec.BootedAt, booted.BootedAt)
+	}
+	if info, err := m.Get("sbx_1"); err != nil || info.BootedAt != booted.BootedAt {
+		t.Errorf("asked: %+v %v", info, err)
+	}
+	// Reset by a boot that then fails: its memory is said gone, and that boot isn't one it had.
+	writeFiles(t, s.dir, map[string]string{"fails": ""})
+	var dropped *proto.MemoryDroppedError
+	if _, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_1", Reset: true}, false); !errors.As(err, &dropped) {
+		t.Fatalf("answered %v", err)
+	}
+	if info, err := m.Get("sbx_1"); err != nil || info.State != proto.StateStopped || info.BootedAt != booted.BootedAt {
+		t.Errorf("after a failed boot: %+v %v", info, err)
+	}
+}
+
+// A command runs only in the memory it was admitted to: one that a reset overtakes never reaches the machine booted in
+// that memory's place, whether it waited behind the reset or had its guest already. One admitted to that machine runs.
+func TestACommandNeverRunsInAMemoryBootedSinceItWasAdmitted(t *testing.T) {
+	m, _ := standInHost(t, "", "[ ! -e ../wait ] || { touch ../waiting; while [ -e ../wait ]; do sleep 0.01; done; }")
+	s := pausedSandbox(t, m)
+	ctx := context.Background()
+	before, err := m.Resume(ctx, proto.ResumeParams{SandboxID: "sbx_1"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(id string, machineAt int64) error {
+		_, err := m.Exec(ctx, proto.ExecParams{SandboxID: "sbx_1", Command: "make", CommandID: id, MachineAt: machineAt}, nil)
+		return err
+	}
+	asked := func(id string) bool {
+		raw, _ := os.ReadFile(filepath.Join(s.vmDir(), standInAsked))
+		return strings.Contains(string(raw), id)
+	}
+	if err := run("cmd_first", before.HealthAt); err != nil || !asked("cmd_first") {
+		t.Fatalf("a command before the reset: %v", err)
+	}
+	picked, _, err := m.runningSince("sbx_1", before.HealthAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, s.dir, map[string]string{"wait": ""})
+	reset := make(chan proto.SandboxInfo, 1)
+	go func() {
+		info, err := m.Resume(ctx, proto.ResumeParams{SandboxID: "sbx_1", Reset: true}, false)
+		if err != nil {
+			t.Error(err)
+		}
+		reset <- info
+	}()
+	waitFor(t, "the reset's boot", func() bool { _, err := os.Stat(filepath.Join(s.dir, "waiting")); return err == nil })
+	answers := make(chan error, 2)
+	go func() { answers <- run("cmd_behind", before.HealthAt) }()
+	go func() {
+		_, err := m.StartCommand(ctx, proto.ExecParams{SandboxID: "sbx_1", Command: "make", CommandID: "cmd_detached", MachineAt: before.HealthAt})
+		answers <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if err := os.Remove(filepath.Join(s.dir, "wait")); err != nil {
+		t.Fatal(err)
+	}
+	after := <-reset
+	for range 2 {
+		var refused *proto.Error
+		if err := <-answers; !errors.As(err, &refused) || refused.Code != proto.ErrConflict {
+			t.Errorf("a command behind the reset: %v", err)
+		}
+	}
+	if _, err := picked.Exec(ctx, guest.ExecRequest{Command: "make", ID: "cmd_picked"}); err == nil {
+		t.Error("a command whose guest was picked before the reset ran")
+	}
+	for _, id := range []string{"cmd_behind", "cmd_detached", "cmd_picked"} {
+		if asked(id) {
+			t.Errorf("%s reached the new machine", id)
+		}
+	}
+	if err := run("cmd_after", after.HealthAt); err != nil || !asked("cmd_after") {
+		t.Errorf("a command after the reset: %v", err)
+	}
+	if err := run("cmd_unsaid", 0); err != nil || !asked("cmd_unsaid") {
+		t.Errorf("a command from a gateway that names no run: %v", err)
 	}
 }
 

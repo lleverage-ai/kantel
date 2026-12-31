@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -23,13 +24,35 @@ import (
 type Client struct {
 	udsPath string
 	http    *http.Client
+	// ended: End was called.
+	ended atomic.Bool
 }
 
 func NewClient(udsPath string) *Client {
-	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return vsock.Dial(ctx, udsPath, vsock.AgentPort)
+	c := &Client{udsPath: udsPath}
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) { return c.dial(ctx) }
+	c.http = &http.Client{Transport: &http.Transport{DialContext: dial, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}}
+	return c
+}
+
+var errEnded = errors.New("the sandbox was booted again from its disk")
+
+// dial connects to the agent, unless its guest has gone (End). Looked at once connected: a connection made before End is
+// to the guest the client was made for.
+func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	conn, err := vsock.Dial(ctx, c.udsPath, vsock.AgentPort)
+	if err == nil && c.ended.Load() {
+		conn.Close()
+		return nil, errEnded
 	}
-	return &Client{udsPath: udsPath, http: &http.Client{Transport: &http.Transport{DialContext: dial, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}}}
+	return conn, err
+}
+
+// End has the client connect to nothing any more: its guest has gone, with its memory. Called before the next guest
+// answers at the same path, so a call already on its way to the old one never reaches the new.
+func (c *Client) End() {
+	c.ended.Store(true)
+	c.Close()
 }
 
 // Close drops idle connections (a VM about to be snapshotted or stopped).
@@ -527,7 +550,7 @@ func (c *Client) ThawSticky(ctx context.Context, path string) error {
 
 // DialPort opens a byte stream to a TCP port on the guest's loopback.
 func (c *Client) DialPort(ctx context.Context, port int) (net.Conn, error) {
-	conn, err := vsock.Dial(ctx, c.udsPath, vsock.AgentPort)
+	conn, err := c.dial(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -846,10 +846,15 @@ export interface Placement {
 	/** Resolved base image provenance of `templateSnapshotId`, when restoring a secondary runtime snapshot. */
 	readonly templateImage?: string;
 	/**
-	 * A resume that booted from the disk, its host having no memory of it to restore. Absent: it was restored, or ran
-	 * already, or the backend doesn't say.
+	 * This boot started its machine from the disk, not from memory (a resume whose host had none of it left, say). Absent:
+	 * it was restored, or ran already, or the backend doesn't say.
 	 */
-	readonly resumedCold?: boolean;
+	readonly bootedCold?: boolean;
+	/**
+	 * When its machine was last booted from its disk, whichever boot did it, by `machineAt`'s clock: later than the run its
+	 * record has (`machineAt`), what that run had in memory is gone. Absent where the backend doesn't say.
+	 */
+	readonly bootedAt?: number;
 	/**
 	 * With `mounts`: when the backend set them (its own clock, later with each change), which orders them against its
 	 * later reports (`ComputeService.reportMounts`). Absent where the backend doesn't say.
@@ -985,6 +990,11 @@ export interface ExecRequest {
 	 * may ignore it.
 	 */
 	readonly asRoot?: boolean;
+	/**
+	 * The run it was admitted to (`Placement.machineAt`). A backend that knows refuses it once the sandbox has been booted
+	 * from its disk since: its record ends with the memory that boot replaced, so it must never run in the new one.
+	 */
+	readonly machineAt?: number;
 }
 
 /**

@@ -24,6 +24,9 @@ import (
 // standInRuns, a shell command, in the VM's directory, and a guest agent answers from then on.
 const standInRuns = "KANTEL_STAND_IN_RUNS"
 
+// standInAsked is where the stand-in guest writes the commands it is asked to run, in its VM's directory.
+const standInAsked = "asked"
+
 func init() {
 	runs, ok := os.LookupEnv(standInRuns)
 	if !ok {
@@ -44,7 +47,13 @@ func init() {
 				panic(err)
 			}
 			go func() {
-				panic(http.Serve(vsockListener{guest}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				panic(http.Serve(vsockListener{guest}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/exec" || r.URL.Path == "/commands" {
+						body, _ := io.ReadAll(r.Body)
+						log, _ := os.OpenFile(standInAsked, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+						_, _ = log.Write(append(body, '\n'))
+						_ = log.Close()
+					}
 					_, _ = io.WriteString(w, `{"ok":true}`)
 				})))
 			}()

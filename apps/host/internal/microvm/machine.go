@@ -98,6 +98,10 @@ func (m *Manager) boot(ctx context.Context, s *sandbox, size proto.Size, ph *pro
 		machine.Kill()
 		return err
 	}
+	// What was on its way to the memory this boots in place of never reaches this guest.
+	if s.guest != nil {
+		s.guest.End()
+	}
 	if err := machine.Boot(ctx, m.bootConfig(shape{Size: size}, kernel, s.link.Tap, s.link.MAC, s.meta.CID, s.meta.BundleDrives, s.meta.StickyDrives)); err != nil {
 		machine.Kill()
 		return err

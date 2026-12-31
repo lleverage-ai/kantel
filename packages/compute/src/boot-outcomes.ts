@@ -27,10 +27,21 @@ export function failedBootOutcome(
 const RESUMED_COLD =
 	"kantel: killed: the memory it was paused with was gone, so the sandbox was started afresh from its disk, without its processes\n";
 
+/** What the commands of a sandbox that wasn't paused say once it was booted again from its disk (a recovery, say). */
+const BOOTED_COLD = "kantel: killed: the sandbox was started afresh from its disk, without its processes\n";
+
 /**
- * What the commands that ran in a sandbox's memory are killed saying, where the boot now published let that memory go:
- * one from its disk that was to (`memoryDropping`), or one that was to bring it back (a pause's, or what a move kept) and
- * found it gone. None: its memory came back, or it had none, as one stopped hasn't.
+ * What the commands that ran in a sandbox's memory are killed saying, where the boot now published let that memory go.
+ * None: its memory came back or was never touched, or it had none, as one stopped hasn't.
+ *
+ * | Its memory before the boot | Let go once |
+ * | --- | --- |
+ * | paused, started from its disk (`memoryDropping`) | it is published at all |
+ * | paused, or kept by a move | its machine was booted from its disk |
+ * | in use as far as its record knew (`running`, or `error`) | its machine was booted from its disk |
+ *
+ * Its machine was booted from its disk where this boot's answer says so (`bootedCold`), or, with that answer lost, where
+ * its host says it was since the run the record has (`bootedAt`, after `machineAt`).
  */
 export function memoryLetGo(
 	{
@@ -38,14 +49,23 @@ export function memoryLetGo(
 		booting,
 		pausedSnapshotId,
 		moving,
-	}: Pick<StoredSandbox, "memoryDropping" | "booting" | "pausedSnapshotId" | "moving">,
-	{ resumedCold }: Pick<Placement, "resumedCold">,
+		machineAt,
+	}: Pick<StoredSandbox, "memoryDropping" | "booting" | "pausedSnapshotId" | "moving" | "machineAt">,
+	{ bootedCold, bootedAt }: Pick<Placement, "bootedCold" | "bootedAt">,
 ): string | undefined {
 	if (memoryDropping !== undefined) return memoryDropping;
+	const since = bootedAt !== undefined && machineAt !== undefined && bootedAt > machineAt;
+	if (bootedCold !== true && !since) return undefined;
 	// A resume tried again after one that failed is from `error`, and has its pause's snapshot still.
-	const kept = booting?.paused !== undefined || pausedSnapshotId !== undefined || moving?.keepMemory === true;
-	return resumedCold === true && kept ? RESUMED_COLD : undefined;
+	if (booting?.paused !== undefined || pausedSnapshotId !== undefined || moving?.keepMemory === true) {
+		return RESUMED_COLD;
+	}
+	return mayHaveRun(booting) ? BOOTED_COLD : undefined;
 }
+
+/** Whether a sandbox under a boot may have had a machine with commands in it as that boot began: any but a stopped one. */
+export const mayHaveRun = (booting: StoredSandbox["booting"]): boolean =>
+	booting?.from !== undefined && booting.from !== "stopped";
 
 /** What a machine was sent of its sandbox's egress and Git signing: their revision, version and state as sent. */
 export interface SentConfig {
