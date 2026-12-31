@@ -9,21 +9,19 @@ import type { StoredCommand, StoredSandbox } from "./store.ts";
 type MemberRole = computeSchema.MemberRole;
 
 /** What of a command's sandbox says whether a kill that hasn't reached it still matters. */
-export type KilledIn = Pick<StoredSandbox, "state" | "stoppedAt" | "memoryDropped">;
+export type KilledIn = Pick<StoredSandbox, "state" | "memoryDropped">;
 
 /**
- * Whether a killed command may still run: its kill hasn't reached its backend, and what it ran in hasn't gone since. A
- * stop and a pause both move `stoppedAt` on (`startedAt` moves for a stop that failed too, whose machine runs on); after
- * a pause the kill is tried again as it resumes, which `killFailedAt` says if that failed.
+ * Whether a killed command may still run: its kill hasn't reached it (`killPending`, which goes with its machine), and its
+ * sandbox isn't gone or booted since without the memory it ran in.
  */
-export function mayBeRunning(command: CommandHead, { state, stoppedAt = 0, memoryDropped }: KilledIn): boolean {
+export function mayBeRunning(command: CommandHead, { state, memoryDropped }: KilledIn): boolean {
 	return (
 		command.state === "killed" &&
 		command.killPending === true &&
 		state !== "stopped" &&
 		state !== "lost" &&
-		(command.memoryGeneration ?? 0) >= (memoryDropped?.generation ?? 0) &&
-		stoppedAt <= Math.max(command.endedAt ?? 0, command.killFailedAt ?? 0)
+		(command.memoryGeneration ?? 0) >= (memoryDropped?.generation ?? 0)
 	);
 }
 

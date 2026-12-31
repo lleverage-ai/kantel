@@ -8,10 +8,10 @@ export type StoredCommand = computeSchema.Command & {
 	readonly accountId: string;
 	/** Run detached: its result can be fetched from the backend (`commandResult`) by any gateway. */
 	readonly detached?: boolean;
-	/** Killed, and its kill not yet taken by its backend: a later kill sends it again. */
+	/** Killed, and its kill not taken by its backend, while what it ran in is there: a later kill sends it again. */
 	readonly killPending?: boolean;
-	/** When its kill last failed to reach its backend: a sandbox stopped since has no process of it (`mayBeRunning`). */
-	readonly killFailedAt?: number;
+	/** With `killPending`: its backend can't stop a command, so its kill is sent again only as someone asks. */
+	readonly killUnsupported?: true;
 	/**
 	 * Its sandbox's `memoryDropped.generation` (absent: 0) as it started: the memory it runs in. One still running once
 	 * its sandbox's generation is past it ran in a memory let go, and is killed, saying why, never taken as lost.
