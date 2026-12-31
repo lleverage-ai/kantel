@@ -6,7 +6,9 @@
 //   POST /v1/hosts/cluster/remesh       sends a host its mesh peers as they are now
 //   POST /v1/hosts/cluster/disconnect   closes a host's connection (its credential was revoked)
 //   POST /v1/hosts/cluster/usage        a usage tick from a host connected to the sender, kept here too
-//   GET  /v1/hosts/cluster/port         a WebSocket: "open" once the sandbox's port is, then its bytes both ways
+//   GET  /v1/hosts/cluster/port         a WebSocket: "open" once the sandbox's port is, then its bytes both ways. Asked
+//                                       with `acks=1` it says "open acks", and takes how much its asker's reader has
+//                                       taken in all as text, for the host to keep within a window of that
 //
 // Each request is signed with the sending replica's Ed25519 key (`x-kantel-replica`, `-at`, `-nonce`, `-signature`);
 // the receiver checks it against the key the sender registered in the database, and serves it only for a host
@@ -21,12 +23,13 @@ import {
 	createPeerVerifier,
 	createReplicaKey,
 	type HostCluster,
+	PEER_SKEW_MS,
 	type PeerTransport,
 	type ReplicaKey,
 	type ReplicaRecord,
 	signPeerRequest,
 } from "@kantel/hosts/cluster";
-import { beforeSend, closeQuietly, HostCallError } from "@kantel/hosts/hub";
+import { beforeSend, closeQuietly, HostCallError, type PortStream } from "@kantel/hosts/hub";
 import { HOST_MAX_MESSAGE_BYTES, type HostEvent, type HostWelcome } from "@kantel/hosts/protocol";
 import WebSocket, { type WebSocketServer } from "ws";
 import { refusalCode, refuseUpgrade } from "./upgrade-refusal.ts";
@@ -67,6 +70,10 @@ const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "d
 
 /** A relayed port that didn't open because its host's link was down or dropped: it may be opened again. */
 const PEER_HOST_GONE = 4010;
+
+/** What a relayed port says once it is open, and once it is open and takes acks: a replica from before those writes all it is sent to the port. */
+const PORT_OPEN = "open";
+const PORT_OPEN_ACKS = "open acks";
 
 const SIGNATURE_HEADERS = ["x-kantel-replica", "x-kantel-at", "x-kantel-nonce", "x-kantel-signature"] as const;
 
@@ -113,6 +120,12 @@ export function createPeerTransport(options: {
 				true,
 			);
 		}
+	};
+	/** A request whose answer says only that it was taken. By default it ends once the peer would no longer take it. */
+	const tell = async (peer: ReplicaRecord, operation: string, payload: object, timeoutMs = PEER_SKEW_MS) => {
+		const response = await post(peer, operation, payload, AbortSignal.timeout(timeoutMs));
+		await response.body?.cancel().catch(() => undefined);
+		return response;
 	};
 	return {
 		async call(peer, hostId, method, params, callOptions) {
@@ -189,22 +202,20 @@ export function createPeerTransport(options: {
 			}
 		},
 		async rewelcome(peer, hostId, welcome) {
-			await post(peer, "rewelcome", { hostId, welcome });
+			await tell(peer, "rewelcome", { hostId, welcome });
 		},
 		async remesh(peer, hostId) {
-			await post(peer, "remesh", { hostId });
+			await tell(peer, "remesh", { hostId });
 		},
 		async disconnect(peer, hostId, code, reason) {
-			await post(peer, "disconnect", { hostId, code, reason });
+			await tell(peer, "disconnect", { hostId, code, reason });
 		},
 		async usage(peer, hostId, usage) {
-			const response = await post(peer, "usage", { hostId, usage }, AbortSignal.timeout(USAGE_TIMEOUT_MS));
-			await response.body?.cancel().catch(() => undefined);
+			const response = await tell(peer, "usage", { hostId, usage }, USAGE_TIMEOUT_MS);
 			if (!response.ok) throw unavailable(`Gateway replica ${peer.id} refused the usage tick (${response.status})`);
 		},
 		async wake(peer) {
-			const response = await post(peer, "wake", {}, AbortSignal.timeout(USAGE_TIMEOUT_MS));
-			await response.body?.cancel().catch(() => undefined);
+			await tell(peer, "wake", {}, USAGE_TIMEOUT_MS);
 		},
 		async openPort(peer, hostId, sandboxId, port, sink, { timeoutMs, signal } = {}) {
 			const query = new URLSearchParams({
@@ -212,6 +223,7 @@ export function createPeerTransport(options: {
 				sandbox: sandboxId,
 				port: String(port),
 				...(timeoutMs === undefined ? {} : { timeout: String(timeoutMs) }),
+				...(sink.acks === true ? { acks: "1" } : {}),
 			}).toString();
 			const signed = await beforeSend(
 				signPeerRequest(options.key, { from: options.replicaId, to: peer.id }, "port", query),
@@ -253,7 +265,8 @@ export function createPeerTransport(options: {
 				};
 				socket.on("message", (data, binary) => {
 					if (!binary) {
-						if (!opened && data.toString() === "open") {
+						const said = data.toString();
+						if (!opened && (said === PORT_OPEN || said === PORT_OPEN_ACKS)) {
 							opened = true;
 							settled();
 							resolve({
@@ -266,6 +279,13 @@ export function createPeerTransport(options: {
 										socket.close(1000, "closed by the client");
 									}
 								},
+								...(said === PORT_OPEN
+									? {}
+									: {
+											ack(taken: number) {
+												if (socket.readyState === WebSocket.OPEN) socket.send(String(taken));
+											},
+										}),
 							});
 						}
 						return;
@@ -472,11 +492,17 @@ export async function createGatewayCluster(options: {
 					return refuseUpgrade(incoming, socket, head, 504, "The stream took too long to open", sockets);
 				}
 				sockets.handleUpgrade(incoming, socket, head, (accepted) => {
-					let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
+					let stream: PortStream | undefined;
+					const acks = url.searchParams.get("acks") === "1";
 					const gone = new AbortController();
 					/** How the host ended it, before it was known to be open: a refusal says more, so it isn't closed by this. */
 					let ended: string | undefined;
-					accepted.on("message", (data) => {
+					accepted.on("message", (data, binary) => {
+						if (acks && !binary) {
+							const taken = Number(data.toString());
+							if (Number.isSafeInteger(taken)) stream?.ack?.(taken);
+							return;
+						}
 						const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
 						stream?.write(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
 					});
@@ -492,6 +518,7 @@ export async function createGatewayCluster(options: {
 							sandboxId,
 							port,
 							{
+								...(acks ? { acks } : {}),
 								data: (bytes) => accepted.send(bytes, { binary: true }),
 								// The host's reason: cut to fit and never thrown (`closeQuietly`).
 								end: (reason) => {
@@ -505,7 +532,7 @@ export async function createGatewayCluster(options: {
 							(opened) => {
 								stream = opened;
 								if (gone.signal.aborted) return opened.close();
-								accepted.send("open");
+								accepted.send(acks ? PORT_OPEN_ACKS : PORT_OPEN);
 								if (ended !== undefined) closeQuietly(accepted, 1000, ended);
 							},
 							(error: unknown) => {
