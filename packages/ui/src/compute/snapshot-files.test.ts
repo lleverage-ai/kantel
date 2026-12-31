@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FilePart, type FileRange, FilesRefusedError, type SnapshotEntry } from "./compute-model.ts";
 import { filesAtOf, filesSearch } from "./compute-paths.ts";
 import { createComputeFixtures, SAVED, SCRATCH, samplePart } from "./fixtures.ts";
@@ -13,9 +15,11 @@ import {
 	MICROVM_ROOT,
 	PREVIEW_PART_BYTES,
 	parentOf,
+	readStart,
 	readWhole,
 	sortEntries,
 	textOf,
+	useFileReading,
 	WHOLE_ROOT,
 } from "./snapshot-files.tsx";
 
@@ -240,5 +244,131 @@ describe("the file preview", () => {
 		await new Promise((resolve) => setTimeout(resolve, 60));
 		// The first part, then one or two reads for each of the four on their way, and none after.
 		expect(reads).toBeLessThanOrEqual(1 + 4 * 2 + 3);
+	});
+});
+
+describe("an open file read again", () => {
+	const content = (size: number) => new Uint8Array(size).map((_, at) => at % 251);
+	const reading = (whole: () => Uint8Array) => ({
+		read: async (_id: string, _path: string, { offset, length }: FileRange) => ({
+			bytes: whole().subarray(offset, offset + length),
+			size: whole().byteLength,
+		}),
+	});
+
+	it("reads as far as was shown and no further, or all of a shorter file", async () => {
+		const file = content(3 * PREVIEW_PART_BYTES);
+		const shown = await readStart(
+			reading(() => file),
+			"sbx",
+			"log",
+			() => PREVIEW_PART_BYTES + 1,
+		);
+		expect([shown.bytes.byteLength, shown.size]).toEqual([2 * PREVIEW_PART_BYTES, file.byteLength]);
+		expect(shown.bytes).toEqual(file.subarray(0, 2 * PREVIEW_PART_BYTES));
+		const short = await readStart(
+			reading(() => content(5)),
+			"sbx",
+			"log",
+			() => PREVIEW_PART_BYTES,
+		);
+		expect(short).toEqual({ bytes: content(5), size: 5 });
+	});
+
+	it("refuses to join parts of a file that shrank between them", async () => {
+		let reads = 0;
+		const shrinks = reading(() => content(reads++ < 2 ? 3 * PREVIEW_PART_BYTES : 10));
+		await expect(readStart(shrinks, "sbx", "log", () => 3 * PREVIEW_PART_BYTES)).rejects.toThrow("changed while");
+	});
+});
+
+/** What the hook gives for the file that shows. */
+let fileShown: ReturnType<typeof useFileReading> | undefined;
+function OpenFile({ source, entry }: { source: Parameters<typeof useFileReading>[0]; entry: SnapshotEntry }) {
+	fileShown = useFileReading(source, "sbx", entry);
+	return null;
+}
+
+describe("a preview read again while its next part is on its way", () => {
+	// The hook runs in React itself, in a page that needs no more than somewhere to listen for events.
+	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+	beforeEach(() => {
+		const document = { ...listens, nodeType: 9, activeElement: null };
+		vi.stubGlobal("window", { ...listens, document, HTMLIFrameElement: class {} });
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	const size = 2 * PREVIEW_PART_BYTES;
+	/** A file of one letter, whose second part is answered by hand the first time it is asked for. */
+	async function open() {
+		const file = { letter: "a" };
+		let held: { resolve: (part: FilePart) => void; reject: (error: Error) => void } | undefined;
+		const part = (length: number) => ({ bytes: new Uint8Array(length).fill(file.letter.charCodeAt(0)), size });
+		const source = {
+			read: (_id: string, _path: string, { offset, length }: FileRange) =>
+				offset === 0 || held !== undefined
+					? Promise.resolve(part(length))
+					: new Promise<FilePart>((resolve, reject) => {
+							held = { resolve, reject };
+						}),
+		};
+		const { document } = window;
+		const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
+		const show = (modifiedAt: number) =>
+			act(async () =>
+				root.render(
+					createElement(OpenFile, { source, entry: { ...entry("log", "file"), sizeBytes: size, modifiedAt } }),
+				),
+			);
+		await show(1);
+		await act(async () => fileShown?.more());
+		return {
+			answer: (how: (of: NonNullable<typeof held>) => void) => act(async () => held && how(held)),
+			/** Its folder, read again, says that it changed. */
+			refresh: async () => {
+				file.letter = "b";
+				await show(2);
+			},
+			close: () => act(async () => root.unmount()),
+		};
+	}
+	const shown = () => {
+		const reading = fileShown?.reading;
+		return reading?.status === "text"
+			? {
+					of: [...new Set(reading.text)].join(""),
+					length: reading.text.length,
+					more: reading.more,
+					failed: reading.failed,
+				}
+			: reading?.status;
+	};
+
+	it("keeps the newer text whether the part fails or comes, and doesn't say it failed", async () => {
+		const late = [
+			(of: { reject: (error: Error) => void }) => of.reject(new Error("no answer")),
+			(of: { resolve: (part: FilePart) => void }) =>
+				of.resolve({ bytes: new Uint8Array(PREVIEW_PART_BYTES).fill(97), size }),
+		];
+		for (const answer of late) {
+			const file = await open();
+			await file.refresh();
+			const refreshed = { of: "b", length: size, more: "done", failed: undefined };
+			expect(shown()).toEqual(refreshed);
+			await file.answer(answer);
+			expect(shown()).toEqual(refreshed);
+			await file.close();
+		}
+	});
+
+	it("keeps what shows, to try again, where the part that failed is its own", async () => {
+		const file = await open();
+		const failed = new Error("no answer");
+		await file.answer((of) => of.reject(failed));
+		expect(shown()).toEqual({ of: "a", length: PREVIEW_PART_BYTES, more: "idle", failed });
+		await act(async () => fileShown?.more());
+		expect(shown()).toEqual({ of: "a", length: size, more: "done", failed: undefined });
+		await file.close();
 	});
 });

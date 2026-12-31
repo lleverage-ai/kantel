@@ -473,6 +473,51 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "Refresh, and coming back to the tab, read a live folder again and leave the person where they were",
+		story: "compute--sandbox-page--files-changing",
+		run: async (page) => {
+			const row = (name: string) => page.locator(`[data-entry="home/user/${name}"]`);
+			const rows = page.locator("[data-entry]");
+			const reads = (count: number) => page.getByText(`Reads of the folder: ${count}`).waitFor();
+			for (const shown of [40, 60]) {
+				await page.getByRole("button", { name: "Show more" }).click();
+				await settles(`${shown} rows`, () => rows.count(), shown);
+			}
+			await row("app.log").getByRole("button").click();
+			const preview = page.getByRole("region", { name: "app.log" });
+			await preview.getByText("line 50").waitFor();
+			const text = preview.locator("pre");
+			await text.evaluate((element) => {
+				element.scrollTop = 200;
+			});
+			await page.getByRole("button", { name: "Refresh" }).press("Enter");
+			await row("made-2.txt").waitFor();
+			is("one gone", await row("run-01.json").count(), 0);
+			is("rows after", await rows.count(), 60);
+			is("focus", await focused(page), "button Refresh");
+			await preview.getByText("line 100").waitFor();
+			is("the preview's scroll", await text.evaluate((element) => element.scrollTop), 200);
+			await row("run-59.json").scrollIntoViewIfNeeded();
+			const top = await row("run-59.json").evaluate((element) => element.getBoundingClientRect().top);
+			await show(page, "hidden");
+			await page.waitForTimeout(300);
+			await reads(2);
+			await show(page, "visible");
+			await row("made-3.txt").waitFor();
+			await reads(3);
+			is("the last row's place", await row("run-59.json").evaluate((e) => e.getBoundingClientRect().top), top);
+			is("the open file", await preview.count(), 1);
+		},
+	},
+	{
+		name: "a snapshot's files, which don't change, have no Refresh",
+		story: "compute--sandbox-page--stopped-files",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Up", exact: true }).waitFor();
+			is("Refresh", await page.getByRole("button", { name: "Refresh" }).count(), 0);
+		},
+	},
+	{
 		name: "Logs follows from the start, at the top of the list, and asks for nothing while hidden",
 		story: "compute--sandbox-logs--arriving",
 		before: (page) => page.clock.install(),

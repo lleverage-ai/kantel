@@ -33,32 +33,65 @@ export interface HistoryRead<T> {
 	readonly failed?: unknown;
 }
 
-/** `useLoad` for a history. */
+/** What was read past a list's first part, with that part's entries before it, and the part it goes on from. */
+interface ReadOn<T> {
+	readonly from: HistoryPage<T>;
+	readonly page: HistoryPage<T>;
+}
+
+const joinRead = <T extends { readonly id: string }>(first: HistoryPage<T>, read: ReadOn<T> | undefined) =>
+	joinHistory(first, read?.page);
+
+/** `useLoad` for a history: read again, only its newest part is, and what was read past it stays. */
 export const useHistory = <T extends { readonly id: string }>(
 	load: () => Promise<HistoryPage<T>>,
 	deps: DependencyList,
-): HistoryRead<T> => useParts(load, deps, joinHistory);
+): HistoryRead<T> => useParts(load, deps, joinRead);
 
-const joinFolder = <T,>(first: HistoryPage<T>, read: HistoryPage<T> | undefined): HistoryPage<T> => read ?? first;
+/** A folder read again has every part shown in what it read, so what went on from an older read goes. */
+const joinFolder = <T,>(first: HistoryPage<T>, read: ReadOn<T> | undefined): HistoryPage<T> =>
+	read?.from === first ? read.page : first;
 
 /**
  * `useLoad` for a folder: every entry of every part, in the order they were read. One can come twice, where files were
- * made between two reads, with new ones before it: none is dropped, and the later of the two is the newer.
+ * made between two reads, with new ones before it: none is dropped, and the later of the two is the newer. Read again,
+ * as many parts are as were shown or asked for, and take the place of them all at once.
  */
 export const useFolder = <T,>(load: () => Promise<HistoryPage<T>>, deps: DependencyList): HistoryRead<T> =>
-	useParts(load, deps, joinFolder);
+	useParts(
+		async (parts, signal) => {
+			let { items, more } = await load();
+			let read = 1;
+			for (; more !== undefined && read < parts.current && !signal.aborted; read++) {
+				const next = await more();
+				items = [...items, ...next.items];
+				more = next.more;
+			}
+			if (!signal.aborted) parts.current = read;
+			return { items, ...(more === undefined ? {} : { more }) };
+		},
+		deps,
+		joinFolder,
+		{ whole: true },
+	);
 
 /**
- * `join` puts the first part and what was read since together, `read` having begun as the first part. It goes when
- * `deps` change: it's another list's.
+ * `join` puts the first part and what was read since together. That goes when `deps` change: it's another list's.
+ * `load` is told how many parts are shown or on their way; `whole`: it reads them all.
  */
 function useParts<T>(
-	load: () => Promise<HistoryPage<T>>,
+	load: (parts: { current: number }, signal: AbortSignal) => Promise<HistoryPage<T>>,
 	deps: DependencyList,
-	join: (first: HistoryPage<T>, read: HistoryPage<T> | undefined) => HistoryPage<T>,
+	join: (first: HistoryPage<T>, read: ReadOn<T> | undefined) => HistoryPage<T>,
+	{ whole = false }: { readonly whole?: boolean } = {},
 ): HistoryRead<T> {
-	const { state, reload, pending } = useLoad(load, deps);
-	const [read, setRead] = useState<HistoryPage<T>>();
+	const parts = useRef(1);
+	// Before `useLoad`'s own effect, which reads the other list.
+	useEffect(() => {
+		parts.current = 1;
+	}, [...deps]);
+	const { state, reload, pending } = useLoad<HistoryPage<T>>((_, signal) => load(parts, signal), deps);
+	const [read, setRead] = useState<ReadOn<T>>();
 	const [reading, setReading] = useState(false);
 	const [failed, setFailed] = useState<unknown>();
 	const shown = useRef(0);
@@ -70,7 +103,10 @@ function useParts<T>(
 			shown.current += 1;
 		};
 	}, [...deps]);
-	const joined = useMemo(() => (state.status === "ready" ? join(state.value, read) : undefined), [state, read, join]);
+	const first = state.status === "ready" ? state.value : undefined;
+	const latest = useRef(first);
+	latest.current = first;
+	const joined = useMemo(() => (first === undefined ? undefined : join(first, read)), [first, read, join]);
 	if (state.status !== "ready") return { state, reload, pending, reading };
 	const { items, more } = joined ?? state.value;
 	const next =
@@ -78,15 +114,20 @@ function useParts<T>(
 			? undefined
 			: async () => {
 					const asked = shown.current;
+					parts.current += 1;
 					setReading(true);
 					setFailed(undefined);
 					try {
 						const part = await more();
 						if (shown.current !== asked) return;
-						setRead({ ...part, items: [...items, ...part.items] });
+						setRead({ from: state.value, page: { ...part, items: [...items, ...part.items] } });
 					} catch (error) {
 						if (shown.current !== asked) return;
-						setFailed(error);
+						// A whole read since has that part, or its own reason.
+						if (!whole || latest.current === first) {
+							parts.current -= 1;
+							setFailed(error);
+						}
 					}
 					setReading(false);
 				};
