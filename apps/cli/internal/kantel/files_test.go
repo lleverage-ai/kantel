@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1540,8 +1541,13 @@ func TestScpOfAFolderFollowsNoLinkThatComesAsItRuns(t *testing.T) {
 				eq(t, "the file outside", string(got), "original")
 				left, _ := os.ReadDir(elsewhere)
 				eq(t, "files outside", len(left), 1)
-				staged, _ := filepath.Glob(filepath.Join(sub, ".*kantel-*"))
-				eq(t, "downloads left", len(staged), 0)
+				// The folder that was moved is still the user's: nothing is left in it either.
+				_ = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+					if err == nil && strings.Contains(e.Name(), ".kantel-") {
+						t.Errorf("a download left at %s", p)
+					}
+					return nil
+				})
 			})
 		}
 	}
@@ -1606,7 +1612,7 @@ func TestCtrlCWhileADownloadIsPutInPlaceFinishesItAndExits130(t *testing.T) {
 	dir := t.TempDir()
 	target, big := filepath.Join(dir, "got.bin"), bigPattern(1024*1024)
 	_ = os.WriteFile(target, []byte("original"), 0o644)
-	f, err := os.OpenFile(filepath.Join(dir, ".got.bin.kantel-x"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := stage(target, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1643,7 +1649,7 @@ func TestDownloadOverAFileThatRunsOutOfRoom(t *testing.T) {
 			old := bytes.Repeat([]byte{1}, c.had)
 			_ = os.WriteFile(target, old, 0o640)
 			big := bigPattern(5 * mib)
-			f, err := os.OpenFile(filepath.Join(dir, ".got.bin.kantel-x"), os.O_RDWR|os.O_CREATE, 0o600)
+			f, err := stage(target, 0o600)
 			if err != nil {
 				t.Fatal(err)
 			}

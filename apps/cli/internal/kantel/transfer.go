@@ -10,6 +10,7 @@ package kantel
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -688,17 +689,69 @@ func (r *remoteFile) save(ctx context.Context, named string, lands landing) (int
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return 0, err
 	}
-	dir, name := filepath.Split(target)
-	f, err := os.OpenFile(dir+"."+name+".kantel-"+randomSuffix(), os.O_RDWR|os.O_CREATE|os.O_EXCL, created)
+	f, err := stage(target, created)
 	if err != nil {
 		return 0, err
 	}
 	n, err := r.copyTo(ctx, f)
 	if err = errors.Join(err, ctx.Err()); err != nil {
-		_, _ = f.Close(), os.Remove(f.Name())
+		_ = f.discard()
 		return n, err
 	}
 	return n, place(f, named, n, lands)
+}
+
+// staged is a download as it arrives: a new file beside where it goes. Its folder is held open, so the file is found again,
+// to be put in place or taken away, though that folder was moved or replaced meanwhile.
+type staged struct {
+	*os.File
+	folder *os.Root
+	name   string
+}
+
+func stage(target string, mode fs.FileMode) (*staged, error) {
+	folder, err := os.OpenRoot(folderOf(target))
+	if err != nil {
+		return nil, err
+	}
+	name := "." + filepath.Base(target) + ".kantel-" + randomSuffix()
+	f, err := folder.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return nil, errors.Join(err, folder.Close())
+	}
+	return &staged{f, folder, name}, nil
+}
+
+// folderOf is the folder target is in, spelt as target is: tidied, a path through a link and back up leads elsewhere.
+func folderOf(target string) string {
+	folder, _ := filepath.Split(target)
+	return cmp.Or(folder, ".")
+}
+
+// keep closes the file and leaves it where it is.
+func (s *staged) keep() error { return errors.Join(s.Close(), s.folder.Close()) }
+
+// discard takes the file away.
+func (s *staged) discard() error {
+	return errors.Join(s.Close(), s.folder.Remove(s.name), s.folder.Close())
+}
+
+// renameTo makes the file the one at target; the file stays where it is when it can't.
+func (s *staged) renameTo(target string) error {
+	if err := s.Close(); err != nil {
+		return err
+	}
+	if s.beside(target) {
+		return s.folder.Rename(s.name, filepath.Base(target))
+	}
+	return os.Rename(s.Name(), target)
+}
+
+// beside is whether target's folder is the one the file is in.
+func (s *staged) beside(target string) bool {
+	its, err := s.folder.Stat(".")
+	there, err2 := os.Stat(folderOf(target))
+	return err == nil && err2 == nil && os.SameFile(its, there)
 }
 
 // place makes f, all size bytes of a download, the file where named lands now that it has arrived: whatever was there when
@@ -706,22 +759,22 @@ func (r *remoteFile) save(ctx context.Context, named string, lands landing) (int
 // whose it is and who may read it; else f is renamed to it. Once begun it isn't stopped, but by a second Ctrl+C, which
 // leaves f. f is gone after, except where it is the one whole copy: that file could only be written in part, or named
 // now leads to where f can't be renamed.
-func place(f *os.File, named string, size int64, lands landing) error {
+func place(f *staged, named string, size int64, lands landing) error {
 	target, err := lands(named)
 	if err != nil {
-		return errors.Join(err, f.Close(), os.Remove(f.Name()))
+		return errors.Join(err, f.discard())
 	}
 	info, err := os.Lstat(target)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err = f.Close(); err == nil {
-			err = os.Rename(f.Name(), target)
-		}
-		if err != nil && filepath.Dir(target) != filepath.Dir(f.Name()) {
-			return cli.Fail(fmt.Sprintf("%s leads somewhere else since the download began: %s. The whole download is in %s", named, err, f.Name()))
+		err = f.renameTo(target)
+		if err != nil && f.beside(target) {
+			_ = f.discard()
+			return err
 		}
 		if err != nil {
-			_ = os.Remove(f.Name())
+			err = cli.Fail(fmt.Sprintf("%s leads somewhere else since the download began: %s. The whole download is in %s", named, err, f.Name()))
 		}
+		_ = f.keep()
 		return err
 	}
 	spoilt := false
@@ -731,16 +784,16 @@ func place(f *os.File, named string, size int64, lands landing) error {
 	if err == nil {
 		spoilt, err = copyOver(target, info, f, size)
 	}
-	err = errors.Join(err, f.Close())
 	if spoilt && err != nil {
+		_ = f.keep()
 		return cli.Fail(fmt.Sprintf("%s was only written in part: %s. The whole download is in %s", target, err, f.Name()))
 	}
-	return errors.Join(err, os.Remove(f.Name()))
+	return errors.Join(err, f.discard())
 }
 
 // copyOver makes the contents of there, the file at target, from's, size bytes long. What goes past its end is written first:
 // that is what takes room, so on a full disk the file is put back as it was. spoilt is whether it no longer has what it had.
-func copyOver(target string, there fs.FileInfo, from *os.File, size int64) (spoilt bool, err error) {
+func copyOver(target string, there fs.FileInfo, from io.ReaderAt, size int64) (spoilt bool, err error) {
 	to, err := os.OpenFile(target, os.O_WRONLY, 0)
 	if err != nil {
 		return false, err
