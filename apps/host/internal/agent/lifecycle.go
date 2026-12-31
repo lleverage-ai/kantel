@@ -91,9 +91,8 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if p.Revision > 0 && h.egressRevision(t, p.SandboxID) > p.Revision {
-		// Decided before the sandbox last booted (its gateway held up since, and another at it): not what is to stop.
-		return nil, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been started or changed since this stop was asked for", p.SandboxID)}
+	if err := h.refuseEarlierRun(t, p.SandboxID, p.Revision, "stop"); err != nil {
+		return nil, err
 	}
 	snap, err := t.Stop(ctx, p)
 	var stopped *proto.StoppedError
@@ -103,6 +102,15 @@ func (h *Host) stopSandbox(ctx context.Context, p proto.StopParams) (any, error)
 		h.forgetSigning(p.SandboxID)
 	}
 	return snap, err
+}
+
+// refuseEarlierRun refuses what (a stop or a delete) decided at revision before the sandbox last booted, its gateway held
+// up since and another at it: that isn't the run it was to end. No revision is an older control plane's, never refused.
+func (h *Host) refuseEarlierRun(t Tier, id string, revision int64, what string) error {
+	if revision > 0 && h.egressRevision(t, id) > revision {
+		return &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("sandbox %s has been started or changed since this %s was asked for", id, what)}
+	}
+	return nil
 }
 
 // bootSandbox is sandbox.start (coldBoot) and sandbox.resume.
@@ -290,6 +298,11 @@ func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, er
 	t, name, err := h.tierOfNamed(p.SandboxID)
 	if err == nil && p.Tier != "" && name != p.Tier {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no %s sandbox %s on this host", p.Tier, p.SandboxID)}
+	}
+	if err == nil {
+		if err := h.refuseEarlierRun(t, p.SandboxID, p.Revision, "delete"); err != nil {
+			return nil, err
+		}
 	}
 	h.ended.add(p.Admission)
 	if err == nil && (p.Admission != "" || p.Unnamed) {

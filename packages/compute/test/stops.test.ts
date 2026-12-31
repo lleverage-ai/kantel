@@ -2,7 +2,7 @@ import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { describe, expect, it, vi } from "vitest";
-import type { SandboxBackend } from "../src/backend.ts";
+import type { SandboxBackend, TakenSnapshot } from "../src/backend.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
@@ -129,6 +129,124 @@ describe("stops", () => {
 	});
 });
 
+describe("a stop its host carried out", () => {
+	/** A microVM with a snapshot from before, and a store that fails as `fails` says once its stop has been answered. */
+	async function stopping(fails: "snapshot" | "answer" | "account" | "state", keepMemory = false) {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		const failing = { now: false };
+		const down = (when: typeof fails) => {
+			if (!failing.now || fails !== when) return;
+			failing.now = false;
+			throw new Error("the store is down");
+		};
+		const { put } = store.snapshots;
+		vi.spyOn(store.snapshots, "put").mockImplementation(async (snapshot) => {
+			down("snapshot");
+			await put(snapshot);
+			down("answer");
+		});
+		const { get } = store.accounts;
+		vi.spyOn(store.accounts, "get").mockImplementation(async (id) => {
+			down("account");
+			return get(id);
+		});
+		const { update } = store.sandboxes;
+		vi.spyOn(store.sandboxes, "update").mockImplementation(async (...args) => {
+			down("state");
+			return update(...args);
+		});
+		const released: string[] = [];
+		const taken: TakenSnapshot[] = [];
+		const { api, tom } = setup(
+			{
+				...stub,
+				stop: async (...args) => {
+					// As a host does, asked to stop one it has stopped already.
+					const answer = taken[0] ?? (await stub.stop(...args));
+					failing.now = taken.length === 0;
+					taken.push(answer);
+					return answer;
+				},
+				deleteSnapshot: async (ref) => {
+					released.push(ref);
+					await stub.deleteSnapshot(ref);
+				},
+			},
+			{ now: () => clock, store },
+		);
+		const { id } = await tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+		const earlier = await tom.takeSnapshot(id, {});
+		const error = await tom.stopSandbox(id, { wait: true, keepMemory }).then(
+			() => undefined,
+			(thrown: unknown) => thrown,
+		);
+		return {
+			api,
+			tom,
+			store,
+			id,
+			earlier,
+			error,
+			released,
+			taken,
+			record: () => store.sandboxes.get(id),
+			later: () => {
+				clock += 6 * 60_000;
+			},
+		};
+	}
+
+	it.each([
+		["stop", false],
+		["pause", true],
+	] as const)("is recorded as it left it where a %s's snapshot can't be written", async (_what, pause) => {
+		const { store, id, earlier, error, record, released, taken } = await stopping("snapshot", pause);
+		const state = pause ? "paused" : "stopped";
+		const why = "but the stop couldn't be finished: Kantel couldn't record the snapshot of its disk";
+		expect(error).toMatchObject({
+			code: "unavailable",
+			message: `It is ${state}, its disk kept on its host, ${why}`,
+		});
+		const stopped = await record();
+		expect(stopped).toMatchObject({ state, reason: `Its disk is kept on its host, ${why}` });
+		// The one from before isn't its disk as it is; the one taken goes, as nothing names it.
+		expect(stopped?.latestSnapshotId).toBeUndefined();
+		expect(stopped?.pausedSnapshotId).toBeUndefined();
+		expect((await store.snapshots.list({ sandboxId: id })).map((snapshot) => snapshot.id)).toEqual([earlier.id]);
+		expect(released).toEqual(taken.map(({ ref }) => ref));
+	});
+
+	it("keeps its snapshot where whether its account is open can't be read", async () => {
+		const { store, id, error, record, released } = await stopping("account");
+		expect(error).toBeUndefined();
+		const stopped = await record();
+		expect(stopped).toMatchObject({ state: "stopped", reason: undefined });
+		expect(await store.snapshots.get(stopped?.latestSnapshotId ?? "")).toMatchObject({ sandboxId: id, state: "ready" });
+		expect(released).toEqual([]);
+	});
+
+	it("takes back no snapshot whose record was written, as another call may be using it", async () => {
+		const { tom, store, id, earlier, record, released } = await stopping("answer");
+		expect(await record()).toMatchObject({ state: "stopped", latestSnapshotId: undefined });
+		const [written] = (await store.snapshots.list({ sandboxId: id })).filter((snapshot) => snapshot.id !== earlier.id);
+		expect(released).toEqual([]);
+		const made = await tom.createSandbox({ type: "microvm", from: written?.id ?? "", wait: true });
+		expect(made.state).toBe("running");
+	});
+
+	it("is stopping still where its state can't be written, for the sweep to finish", async () => {
+		const { api, earlier, record, later } = await stopping("state");
+		expect((await record())?.state).toBe("stopping");
+		later();
+		await api.service.sweep();
+		await api.service.idle();
+		expect((await record())?.state).toBe("stopped");
+		expect((await record())?.latestSnapshotId).not.toBe(earlier.id);
+	});
+});
+
 describe("owed deletes", () => {
 	it("records an owed delete when a host is unreachable, counts it in allocated, and finishes it on host reconnect (#967)", async () => {
 		const store = createMemoryStore();
@@ -235,5 +353,115 @@ describe("owed deletes", () => {
 		await restarted.api.service.sweep();
 		await restarted.api.service.idle();
 		expect((await store.sandboxes.get(sbx2.id))?.state).toBe("running");
+	});
+});
+
+describe("a delete whose gateway was held up past its claim", () => {
+	/** Two gateways over one store and one backend: the first held where `at` says as it deletes, the second at it since. */
+	async function takenOver(at: "commands" | "destroyed") {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached = () => {};
+		const reaching = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const hold = () => {
+			reached();
+			return held;
+		};
+		const destroys: string[] = [];
+		const first = setup(
+			{
+				...stub,
+				commandResult: async () => {
+					if (at === "commands") await hold();
+					return { running: true, stdout: "", stderr: "" };
+				},
+				destroy: async () => {
+					destroys.push("first");
+					if (at === "destroyed") await hold();
+				},
+			},
+			{ now: () => clock, store },
+		);
+		const { id } = await first.tom.createSandbox({ autoStopMinutes: null, wait: true });
+		await store.commands.put({
+			id: "cmd_running",
+			sandboxId: id,
+			accountId: (await store.sandboxes.get(id))?.accountId ?? "",
+			command: "./serve",
+			state: "running",
+			stdout: "",
+			stderr: "",
+			truncated: false,
+			startedAt: clock,
+			detached: true,
+		});
+		const deleting = first.tom.deleteSandbox(id).then(
+			(sandbox) => sandbox.state,
+			(error: { readonly code?: string }) => error.code,
+		);
+		await reaching;
+		clock += 10 * 60_000;
+		let answer = async () => {
+			destroys.push("second");
+			throw new KantelError("unavailable", "its host isn't connected");
+		};
+		const second = setup(
+			{
+				...stub,
+				commandResult: async () => ({ running: true, stdout: "", stderr: "" }),
+				destroy: () => answer(),
+			},
+			{ now: () => clock, store },
+		);
+		return {
+			second,
+			id,
+			destroys,
+			deleting,
+			release: () => release(),
+			answers: (next: typeof answer) => {
+				answer = next;
+			},
+			state: async () => (await store.sandboxes.get(id))?.state,
+		};
+	}
+
+	it("leaves the sandbox running where the delete failed since and it was recovered", async () => {
+		const { second, id, destroys, deleting, release, state } = await takenOver("commands");
+		await second.api.service.sweep();
+		await second.api.service.idle();
+		expect(await state()).toBe("error");
+		await second.tom.recoverSandbox(id);
+		await second.api.service.idle();
+		expect(await state()).toBe("running");
+		release();
+		expect(await deleting).toBe("conflict");
+		expect(destroys).toEqual(["second"]);
+		expect(await state()).toBe("running");
+	});
+
+	it("leaves what is recorded of it to the gateway deleting it now", async () => {
+		const { second, deleting, release, answers, state } = await takenOver("destroyed");
+		let fail = () => {};
+		answers(
+			() =>
+				new Promise((_resolve, reject) => {
+					fail = () => reject(new KantelError("unavailable", "its host isn't connected"));
+				}),
+		);
+		await second.api.service.sweep();
+		release();
+		expect(await deleting).toBe("deleting");
+		expect(await state()).toBe("deleting");
+		fail();
+		await second.api.service.idle();
+		expect(await state()).toBe("error");
 	});
 });

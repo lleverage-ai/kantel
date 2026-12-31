@@ -1207,6 +1207,8 @@ export interface DestroyOptions {
 	 * the host answers, and refused while the host can't be reached, so a disk that may still be there isn't forgotten.
 	 */
 	readonly hostId?: string;
+	/** The sandbox's as the delete is made: one that comes after a later boot is refused (`conflict`), as a stop is. */
+	readonly egressRevision?: number;
 }
 
 /**

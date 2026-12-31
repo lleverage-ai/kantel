@@ -10,6 +10,7 @@ import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts"
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
+import { buildSshEd25519Key } from "./signing-keys-fixture.ts";
 
 const KEY = bytesToBase64(new Uint8Array(32).fill(7));
 const GITHUB = [{ host: "api.github.com" }];
@@ -237,6 +238,157 @@ describe("a policy changed while its sandbox stops", () => {
 	);
 });
 
+describe("a policy changed while its sandbox is deleted", () => {
+	/** One whose delete is with its host when the change is made, and then ends as `answered`. */
+	async function changedAsItIsDeleted(
+		{ before, change }: (typeof CHANGES)[number],
+		answered: (answer: { readonly gone: () => void; readonly fails: (error: Error) => void }) => void,
+	) {
+		const store = createMemoryStore();
+		let answer: Parameters<typeof answered>[0] | undefined;
+		const { clock, sent, gateway } = gateways(store, {
+			destroy: () =>
+				new Promise<void>((gone, fails) => {
+					answer = { gone, fails };
+				}),
+		});
+		const { api, tom } = gateway();
+		const environment = await tom.createEnvironment({ name: "work" });
+		await tom.setEnvironmentVariable(environment.id, "TOKEN", { value: "secret", protected: true, bindings: GITHUB });
+		await before?.(tom);
+		const sandbox = await tom.createSandbox({ environment: environment.id, wait: true, autoStopMinutes: null });
+		await api.service.idle();
+		sent.length = 0;
+
+		const deleted = tom.deleteSandbox(sandbox.id).catch(() => undefined);
+		await vi.waitFor(() => expect(answer).toBeDefined());
+		await change(tom, environment.id);
+		expect((await store.sandboxes.get(sandbox.id))?.state).toBe("deleting");
+		if (answer !== undefined) answered(answer);
+		await deleted;
+		await api.service.idle();
+		expect(sent).toEqual([]);
+		for (let sweeps = 0; sweeps < 2; sweeps++) {
+			clock.at += LATER_MS;
+			await api.service.sweep();
+			await api.service.idle();
+		}
+		return { sent, after: await store.sandboxes.get(sandbox.id) };
+	}
+
+	it.each(CHANGES)("reaches it when the delete fails and leaves its machine: $what", async (changed) => {
+		const { sent, after } = await changedAsItIsDeleted(changed, ({ fails }) =>
+			fails(new KantelError("conflict", "The host couldn't delete it")),
+		);
+		expect(after?.state).toBe("error");
+		expect(sent.map(({ egress }) => changed.reached(egress))).toEqual([changed.expected]);
+		expect(after?.egressApplied).toBe(after?.egressRevision);
+	});
+
+	it.each(CHANGES)("isn't sent for one that is gone: $what", async (changed) => {
+		const { sent, after } = await changedAsItIsDeleted(changed, ({ gone }) => gone());
+		expect(after?.state).toBe("deleted");
+		expect(sent).toEqual([]);
+	});
+});
+
+describe("changes to many sandboxes, one of their hosts slow", () => {
+	const SLOW = 20;
+	const QUICK = 4;
+
+	it("are sent to each host a few at a time, and hold up no other host's", async () => {
+		const store = createMemoryStore();
+		let writing = 0;
+		let mostWrites = 0;
+		let counting = false;
+		const { update } = store.sandboxes;
+		store.sandboxes.update = async (...asked) => {
+			mostWrites = Math.max(mostWrites, ++writing);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			writing--;
+			return update(...asked);
+		};
+		const slow = new Set<string>();
+		let answer = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		closers.push(async () => answer());
+		let mark = () => {};
+		const marked = new Promise<void>((resolve) => {
+			mark = resolve;
+		});
+		let held = 0;
+		let most = 0;
+		const took: string[] = [];
+		const take = async (id: string, what: string) => {
+			if (slow.has(id)) {
+				most = Math.max(most, ++held);
+				await answered;
+				held--;
+			}
+			// Only the marks are written as the first change is made.
+			if (counting) await marked;
+			took.push(`${what} ${id}`);
+		};
+		const revisions = new Map<string, number | undefined>();
+		const { gateway } = gateways(store, {
+			updateEgress: async (id, _egress, revision) => {
+				await take(id, "egress");
+				revisions.set(id, revision);
+			},
+			updateSecrets: (id) => take(id, "secrets"),
+			updateSigning: (id) => take(id, "signing"),
+		});
+		const { api, tom } = gateway();
+		const { id: environment } = await tom.createEnvironment({ name: "work" });
+		await tom.setEnvironmentVariable(environment, "TOKEN", { value: "secret", protected: true, bindings: GITHUB });
+		const quick: string[] = [];
+		for (let at = 0; at < SLOW + QUICK; at++) {
+			const { id } = await tom.createSandbox({ type: "microvm", environment, wait: true, autoStopMinutes: null });
+			if (at >= SLOW) quick.push(id);
+			else {
+				slow.add(id);
+				await store.sandboxes.update(id, (current) => ({ ...current, hostId: "host_slow" }));
+			}
+		}
+		await api.service.idle();
+		took.length = 0;
+
+		counting = true;
+		mostWrites = 0;
+		await tom.setEnvironmentGitSigning(environment, {
+			privateKey: buildSshEd25519Key(),
+			allowedEmails: ["tom@example.com"],
+		});
+		expect(mostWrites).toBeGreaterThan(1);
+		expect(mostWrites).toBeLessThanOrEqual(8);
+		mark();
+		// Twice: the second change finds sends of the first still waiting their turn.
+		await tom.setEnvironmentVariable(environment, "TOKEN", { bindings: GITLAB });
+		await tom.putEnvironmentGrants(environment, { grants: [{ action: "deny", host: "evil.example" }] });
+		// All of the quick host's have both, with the slow one's still at its first.
+		await vi.waitFor(async () => {
+			for (const id of quick) {
+				expect(took).toContain(`signing ${id}`);
+				expect(took).toContain(`secrets ${id}`);
+				expect(revisions.get(id)).toBe((await store.sandboxes.get(id))?.egressRevision);
+			}
+		});
+		expect(took.filter((what) => slow.has(what.split(" ")[1] ?? ""))).toEqual([]);
+		expect(most).toBeLessThanOrEqual(8);
+		answer();
+		await api.service.idle();
+		expect(most).toBeLessThanOrEqual(8);
+		for (const id of slow) {
+			expect(took).toContain(`signing ${id}`);
+			const after = await store.sandboxes.get(id);
+			expect(revisions.get(id)).toBe(after?.egressRevision);
+			expect(after?.egressApplied).toBe(after?.egressRevision);
+		}
+	});
+});
+
 describe("a policy changed in an account with many sandboxes", () => {
 	it("is written to a few at a time, and after a failure to those left alone", async () => {
 		const store = createMemoryStore();
@@ -308,6 +460,39 @@ describe("a policy changed in an account with many sandboxes", () => {
 		);
 		expect(sent).toEqual([left]);
 		expect(secrets).toEqual([left]);
+		expect(await store.policyChanges.list()).toEqual([]);
+	});
+});
+
+describe.each(STORES)("a change tried again for the sandboxes an earlier try left, %s", (_name, open) => {
+	it.each(["stopped", "deleted"] as const)("reads those alone, and marks none that is %s by then", async (state) => {
+		const store = await open();
+		const { clock, sent, gateway } = gateways(store);
+		const { api, tom } = gateway();
+		const { id: environment } = await tom.createEnvironment({ name: "work" });
+		const ids: string[] = [];
+		for (let at = 0; at < 6; at++) {
+			ids.push((await tom.createSandbox({ environment, wait: true, autoStopMinutes: null })).id);
+		}
+		await api.service.idle();
+		const [left = "", gone = ""] = ids;
+		await store.sandboxes.update(gone, (current) => ({ ...current, state }));
+		const before = await store.sandboxes.get(gone);
+		const change = { id: "pch_left", accountId: before?.accountId ?? "", environmentId: environment, createdAt: 0 };
+		await store.policyChanges.insert({
+			...change,
+			left: [left, gone],
+			...(state === "deleted" ? { deleted: {} } : {}),
+		});
+		const list = vi.spyOn(store.sandboxes, "list");
+		sent.length = 0;
+		clock.at += LATER_MS;
+		await api.service.sweep();
+		await api.service.idle();
+		const read = (await Promise.all(list.mock.results.map(({ value }) => value))).flat();
+		expect(read.map(({ id }) => id).sort()).toEqual([left, gone].sort());
+		expect(sent.map(({ sandboxId }) => sandboxId)).toEqual([left]);
+		expect(await store.sandboxes.get(gone)).toEqual(before);
 		expect(await store.policyChanges.list()).toEqual([]);
 	});
 });

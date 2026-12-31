@@ -127,7 +127,18 @@ async function setup(routed = false) {
 	const agent = client((await root.createApiKey({ name: "agent", scopes: ["sandboxes:write", "exec"] })).secret);
 	const sandbox = await agent.createSandbox({ type: "microvm", wait: true });
 	await agent.runCommand(sandbox.id, { command: "echo warm" });
-	return { sql, host, join, own, backend, api, agent, sandbox, elsewhere: createSqlComputeStore(database.driver) };
+	return {
+		sql,
+		host,
+		join,
+		own,
+		backend,
+		api,
+		root,
+		agent,
+		sandbox,
+		elsewhere: createSqlComputeStore(database.driver),
+	};
 }
 
 describe("a command on a gateway with shared state", () => {
@@ -252,5 +263,40 @@ describe("a command on a gateway with shared state", () => {
 		FakeHost.endCommand(sandbox.id, commandId!, { exitCode: 0, stdout: "late\n", stderr: "" });
 		const settled = await running;
 		expect(settled.state).toBe("killed");
+	});
+});
+
+describe("a start on a gateway with shared state", () => {
+	it("reads its sandbox once before it moves it, and its environments only for its egress", async () => {
+		const { sql, api, root } = await setup();
+		const [one, two] = [await root.createEnvironment({ name: "one" }), await root.createEnvironment({ name: "two" })];
+		/** What a call took until it was answered, and until its boot had ended too. */
+		const spent = async (call: () => Promise<unknown>) => {
+			await api.service.idle();
+			sql.reset();
+			await call();
+			const answered = sql.statements.length;
+			await api.service.idle();
+			return [answered, sql.statements.length];
+		};
+		// Before: 24, 17 of 24, 25 and 16 of 23; with two environments 32, 23 of 32, 33 and 22 of 31.
+		for (const [environments, expected] of [
+			[[], { waited: [21, 21], started: [13, 20], resumed: [22, 22], recovered: [15, 21] }],
+			[[one.id, two.id], { waited: [25, 25], started: [15, 24], resumed: [26, 26], recovered: [17, 25] }],
+		] as const) {
+			const { id } = await root.createSandbox({
+				type: "microvm",
+				wait: true,
+				...(environments.length === 0 ? {} : { environments: [...environments] }),
+			});
+			await root.stopSandbox(id, { wait: true });
+			const waited = await spent(() => root.startSandbox(id, { wait: true }));
+			await root.stopSandbox(id, { wait: true });
+			const started = await spent(() => root.startSandbox(id, {}));
+			await root.stopSandbox(id, { keepMemory: true, wait: true });
+			const resumed = await spent(() => root.resumeSandbox(id, { wait: true }));
+			const recovered = await spent(() => root.recoverSandbox(id));
+			expect({ waited, started, resumed, recovered }).toEqual(expected);
+		}
 	});
 });

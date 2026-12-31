@@ -1815,6 +1815,8 @@ export interface HostReadingsQuery {
 	readonly since: {
 		readonly [key: string]: number;
 	};
+	/** The account the hosts are in, for a quicker answer. One in another account is answered all the same. */
+	readonly account?: string;
 }
 
 export interface HostReleaseCheck {
@@ -2014,6 +2016,8 @@ export interface ListSnapshotsQuery {
 	/** `automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted. */
 	readonly kind?: SnapshotKind;
 	readonly sandboxId?: string;
+	/** Give each saved snapshot its `hosts`, as its details have them. A gateway from before this leaves them out. */
+	readonly hosts?: boolean;
 	/** At most this many; default 50. */
 	readonly limit?: number;
 	/** A previous page's `nextCursor`. */
@@ -2780,6 +2784,8 @@ export interface SandboxReadingsQuery {
 	readonly since: {
 		readonly [key: string]: number;
 	};
+	/** The account the sandboxes are in, for a quicker answer. One in another account is answered all the same. */
+	readonly account?: string;
 }
 
 export interface SandboxResources {
@@ -3123,7 +3129,7 @@ export interface Snapshot {
 	readonly base?: SandboxBase;
 	/** The pool it belongs to (`Pool`): its host's when it was taken. A sandbox made or forked from it goes only in that pool. Absent for one taken before pools, which is in the pool of the host holding it. */
 	readonly poolId?: string;
-	/** Only in a saved snapshot's details (`getSnapshot`): the hosts it is on, the one it was taken on first, then each with a copy, or fetching one, as they last reported: none until its host has reported it, usually within a minute of the save. An isolate's is listed on the host it was taken on. Kantel keeps a saved snapshot on two hosts of its pool where the account's `snapshotCopies` is on and the pool has two or more that can hold it. */
+	/** Only in a saved snapshot's details (`getSnapshot`), and in a list asked for them (`listSnapshots` with `hosts`): the hosts it is on, the one it was taken on first, then each with a copy, or fetching one, as they last reported: none until its host has reported it, usually within a minute of the save. An isolate's is listed on the host it was taken on. Kantel keeps a saved snapshot on two hosts of its pool where the account's `snapshotCopies` is on and the pool has two or more that can hold it. */
 	readonly hosts?: readonly SnapshotHost[];
 }
 

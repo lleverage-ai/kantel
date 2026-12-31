@@ -168,7 +168,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 					byId.set(host.id, next);
 					if (hostChanged(known, next)) {
 						if (hostTemplateChanged(known, next)) templateInputsChanged = true;
-						writes.push(store.hosts.update(host.id, refresh).then(kept));
+						writes.push(store.hosts.update(host.id, refresh, known).then(kept));
 					}
 					continue;
 				}
@@ -217,7 +217,11 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 					byId.set(record.id, { ...(byId.get(record.id) ?? record), poolId });
 					writes.push(
 						store.hosts
-							.update(record.id, (current) => (current.poolId === record.poolId ? { ...current, poolId } : undefined))
+							.update(
+								record.id,
+								(current) => (current.poolId === record.poolId ? { ...current, poolId } : undefined),
+								record,
+							)
 							.then(() => undefined),
 					);
 				}
@@ -226,8 +230,10 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 				byId.set(record.id, { ...(byId.get(record.id) ?? record), state: "unreachable" });
 				writes.push(
 					store.hosts
-						.update(record.id, (current) =>
-							current.state === "online" ? { ...current, state: "unreachable" } : undefined,
+						.update(
+							record.id,
+							(current) => (current.state === "online" ? { ...current, state: "unreachable" } : undefined),
+							record,
 						)
 						.then(() => undefined),
 				);

@@ -49,24 +49,27 @@ export function createSandboxCalls({
 			const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
 			const hostId = knownHostId ?? placement!.hostId;
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
+			const applied = async (
+				state: string,
+				{ size, tier }: { readonly size?: unknown; readonly tier?: unknown } = {},
+			) => {
+				const placed = placement ?? (await placementOf(sandboxId));
+				await applyReport(placed, tier ?? placed.tier, { state, size }, await store.getHost(placed.hostId));
+			};
+			// What a host says of a stop is the answer whether or not its placement could be written too: the host's event
+			// writes it as well, or its next hello.
+			const unwritten = () => undefined;
 			let result: T;
 			try {
 				result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, hubOptions);
 			} catch (error) {
 				// A stop that failed with its machine down holds no more on its host than one that didn't.
-				if (leftOnHost(error) !== undefined) {
-					const placed = placement ?? (await placementOf(sandboxId));
-					await applyReport(placed, placed.tier, { state: "stopped" }, await store.getHost(placed.hostId));
-				}
+				if (leftOnHost(error) !== undefined) await applied("stopped").catch(unwritten);
 				throw error;
 			}
-			const state = method === HostMethods.stop ? "stopped" : (result as { state?: unknown } | undefined)?.state;
-			if (typeof state === "string" && (method === HostMethods.stop || (result as { id?: unknown }).id === sandboxId)) {
-				const placed = placement ?? (await placementOf(sandboxId));
-				const size = (result as { size?: unknown } | undefined)?.size;
-				const tier = (result as { tier?: unknown } | undefined)?.tier ?? placed.tier;
-				await applyReport(placed, tier, { state, size }, await store.getHost(placed.hostId));
-			}
+			const said = (result ?? {}) as { [field in "id" | "state" | "size" | "tier"]?: unknown };
+			if (method === HostMethods.stop) await applied("stopped", said).catch(unwritten);
+			else if (typeof said.state === "string" && said.id === sandboxId) await applied(said.state, said);
 			return result;
 		},
 		async openPort(sandboxId, port, sink) {

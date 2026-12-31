@@ -19,9 +19,12 @@ type UiSavedSnapshot = Awaited<ReturnType<SnapshotsSource["saved"]>>[number];
 /** How many sandboxes are asked for their names at once: what a browser sends one server side by side. */
 const NAMES_AT_ONCE = 6;
 
-/** How many of a lost sandbox's saved snapshots are looked at together, and in all, for one another host holds. */
-const SURVIVORS_AT_ONCE = 3;
+/**
+ * How many of a lost sandbox's saved snapshots are looked at for one another host holds, and how many are asked for one
+ * by one, side by side, where a list can't say.
+ */
 const SURVIVORS = 100;
+const SURVIVORS_ASKED = 6;
 
 /** Why a snapshot was taken: a sandbox's own is never the API's `save`, and one that doesn't say was taken as it ran. */
 function reasonOf(trigger: Snapshot["trigger"]): UiSnapshotReason {
@@ -97,23 +100,22 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 			return read.map(view);
 		},
 		survivor: async ({ id, accountId, hostId }) => {
-			// Newest first. Only a snapshot's details say which hosts hold it.
-			const { items } = await api.listSnapshots({ account: accountId, sandboxId: id, kind: "saved", limit: SURVIVORS });
-			const failed: unknown[] = [];
-			for (let from = 0; from < items.length; from += SURVIVORS_AT_ONCE) {
-				const read = await Promise.all(
-					items.slice(from, from + SURVIVORS_AT_ONCE).map(({ id }) =>
-						api.getSnapshot(id).catch((error: unknown) => {
-							failed.push(error);
-							return undefined;
-						}),
-					),
-				);
-				const left = read.find((snapshot) => heldElsewhere(snapshot?.hosts ?? [], hostId));
-				if (left !== undefined) return savedSnapshotOf(left, "");
-			}
-			// None that could be read: whether one is left isn't known.
-			if (failed.length > 0) throw failed[0];
+			// Newest first.
+			const { items } = await api.listSnapshots({
+				account: accountId,
+				sandboxId: id,
+				kind: "saved",
+				hosts: true,
+				limit: SURVIVORS,
+			});
+			// A gateway from before a list had their hosts: only a snapshot's details say.
+			const read = items.some(({ hosts }) => hosts !== undefined)
+				? items
+				: await Promise.all(items.slice(0, SURVIVORS_ASKED).map(({ id }) => api.getSnapshot(id)));
+			const left = read.find(({ hosts }) => heldElsewhere(hosts ?? [], hostId));
+			if (left !== undefined) return savedSnapshotOf(left, "");
+			// Whether an older one is left isn't known.
+			if (read.length < items.length) throw new Error("Only the newest saved snapshots could be checked.");
 			return undefined;
 		},
 		history: async (sandboxId, accountId) => {

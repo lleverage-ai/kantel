@@ -62,7 +62,8 @@ export function createSnapshotCopyKeeping(
 	 * pool syncs (`hostMeshAddress`).
 	 */
 	async function copyHosts(): Promise<Map<string, CopyHost>> {
-		const [records, capabilities] = await Promise.all([ensureHosts(), backend.capabilities()]);
+		const read = backend.capabilities();
+		const [records, capabilities] = await Promise.all([ensureHosts(read), read]);
 		const reported = new Map(capabilities.hosts.map((host) => [host.id, host]));
 		const hosts = new Map<string, CopyHost>();
 		for (const record of records) {
@@ -90,6 +91,68 @@ export function createSnapshotCopyKeeping(
 		return hosts;
 	}
 
+	/** Per-account saved snapshot byte usage by host, kept for one copy-keeping pass and updated as copies are claimed. */
+	interface AccountUsage {
+		readonly byHost: Map<string, { readonly refs: Map<string, number>; total: number }>;
+		readonly sizeByRef: Map<string, number>;
+	}
+
+	interface CopyPassRead {
+		readonly hosts: ReadonlyMap<string, CopyHost>;
+		readonly holders: Map<string, StoredDiskHolder[]>;
+		readonly accounts: Map<string, Promise<StoredAccount | undefined>>;
+		readonly savedByAccount: ReadonlyMap<string, readonly StoredSnapshot[]>;
+		readonly sandboxHosts: Map<string, string | undefined>;
+		readonly accountUsage: Map<string, AccountUsage>;
+	}
+
+	/** Batch-loads `hostId` for every snapshot in `snapshots` that names no host on its record or ref, memoised in `cache`. */
+	async function resolveSandboxHosts(
+		snapshots: readonly StoredSnapshot[],
+		cache: Map<string, string | undefined>,
+	): Promise<void> {
+		const missing: string[] = [];
+		for (const snapshot of snapshots) {
+			if (snapshot.hostId !== undefined || (snapshot.ref !== undefined && refHost(snapshot.ref) !== undefined))
+				continue;
+			if (snapshot.sandboxId === undefined || cache.has(snapshot.sandboxId)) continue;
+			missing.push(snapshot.sandboxId);
+		}
+		if (missing.length === 0) return;
+		const unique = [...new Set(missing)];
+		for (const id of unique) cache.set(id, undefined);
+		for (const sandbox of await store.sandboxesRead(unique)) cache.set(sandbox.id, sandbox.hostId);
+	}
+
+	/** The host `snapshot` was taken on, using `cache` where provided rather than reading its sandbox one by one. */
+	async function hostOf(
+		snapshot: StoredSnapshot,
+		cache?: Map<string, string | undefined>,
+	): Promise<string | undefined> {
+		const named = snapshot.hostId ?? (snapshot.ref === undefined ? undefined : refHost(snapshot.ref));
+		if (named !== undefined) return named;
+		if (snapshot.sandboxId === undefined) return undefined;
+		if (cache !== undefined) {
+			await resolveSandboxHosts([snapshot], cache);
+			return cache.get(snapshot.sandboxId);
+		}
+		return hostOfSnapshot(snapshot);
+	}
+
+	/** Adds `size` for `ref` on `hostId` into `usage`, keeping the largest full size seen for `ref` on that host. */
+	function recordHostRef(usage: AccountUsage, hostId: string, ref: string, size: number): void {
+		let entry = usage.byHost.get(hostId);
+		if (entry === undefined) {
+			entry = { refs: new Map(), total: 0 };
+			usage.byHost.set(hostId, entry);
+		}
+		const previous = entry.refs.get(ref) ?? 0;
+		if (size > previous) {
+			entry.refs.set(ref, size);
+			entry.total += size - previous;
+		}
+	}
+
 	/**
 	 * Keeps a saved snapshot on `SNAPSHOT_COPIES` hosts of its pool (`snapshot-copies.ts`): where it has fewer, the host
 	 * `copyTarget` picks is told to fetch it (`sendSnapshotFetch`). Only a saved snapshot named by its ID alone (an older
@@ -99,15 +162,7 @@ export function createSnapshotCopyKeeping(
 	 * next pick passes that host over by while it hasn't it.
 	 * `read` is a pass's one read of what it needs for every snapshot; absent, it is read for this one.
 	 */
-	async function keepSnapshotCopies(
-		snapshot: StoredSnapshot,
-		read?: {
-			readonly hosts: ReadonlyMap<string, CopyHost>;
-			readonly holders: Map<string, StoredDiskHolder[]>;
-			readonly accounts: Map<string, Promise<StoredAccount | undefined>>;
-			readonly saved: readonly StoredSnapshot[];
-		},
-	): Promise<void> {
+	async function keepSnapshotCopies(snapshot: StoredSnapshot, read?: CopyPassRead): Promise<void> {
 		const { ref } = snapshot;
 		if (backend.fetchDisk === undefined || !diskHolders.syncsSnapshots) return;
 		if (snapshot.kind !== "saved" || snapshot.state !== "ready" || ref === undefined || refHost(ref) !== undefined)
@@ -127,8 +182,11 @@ export function createSnapshotCopyKeeping(
 		// Nothing to copy from until its host has reported it.
 		if (!holders.some((holder) => holder.state === "held")) return;
 		const hosts = read?.hosts ?? (await copyHosts());
-		const taken = await hostOfSnapshot(snapshot);
-		const poolId = snapshot.poolId ?? (taken === undefined ? undefined : hosts.get(taken)?.poolId);
+		const poolId =
+			snapshot.poolId ??
+			(await hostOf(snapshot, read?.sandboxHosts).then((taken) =>
+				taken === undefined ? undefined : hosts.get(taken)?.poolId,
+			));
 		if (poolId === undefined) return;
 		const at = now();
 		if (keepingCopies(holders, hosts, poolId, at).length >= SNAPSHOT_COPIES) return;
@@ -144,9 +202,9 @@ export function createSnapshotCopyKeeping(
 		);
 		if (claimed === undefined) return;
 		// Counted as fetching it for the rest of the pass, so a host's allowance isn't spent twice.
-		read?.holders.set(ref, [
-			...(read.holders.get(ref) ?? []),
-			{
+		if (read !== undefined) {
+			const list = read.holders.get(ref) ?? [];
+			list.push({
 				id: diskHolderId("snapshot", refId(ref), "disk", target),
 				kind: "snapshot",
 				objectId: refId(ref),
@@ -155,8 +213,15 @@ export function createSnapshotCopyKeeping(
 				state: "fetching",
 				since: at,
 				ref,
-			},
-		]);
+			});
+			read.holders.set(ref, list);
+			const usage = read.accountUsage.get(snapshot.accountId);
+			if (usage !== undefined) {
+				const size = Math.max(usage.sizeByRef.get(ref) ?? 0, fullSize(snapshot));
+				usage.sizeByRef.set(ref, size);
+				recordHostRef(usage, target, ref, size);
+			}
+		}
 		// One that fails is asked of another host on a later pass: this one is passed over meanwhile.
 		await sendSnapshotFetch(target, ref).catch(() => undefined);
 	}
@@ -171,42 +236,44 @@ export function createSnapshotCopyKeeping(
 	async function withAllowances(
 		snapshot: StoredSnapshot,
 		hosts: ReadonlyMap<string, CopyHost>,
-		read?: {
-			readonly holders: ReadonlyMap<string, readonly StoredDiskHolder[]>;
-			readonly saved: readonly StoredSnapshot[];
-		},
+		read?: CopyPassRead,
 	): Promise<ReadonlyMap<string, CopyHost>> {
 		const limited = [...hosts.values()].filter((host) => host.savedSnapshotBytesLimit !== undefined);
 		if (limited.length === 0) return hosts;
-		const saved = (
-			read?.saved ?? (await store.snapshots.list({ accountId: snapshot.accountId, kind: "saved" }))
-		).filter(
-			(record) => record.accountId === snapshot.accountId && record.state !== "deleting" && record.ref !== undefined,
-		);
-		const used = new Map<string, Map<string, number>>();
-		for (const record of saved) {
-			const ref = record.ref ?? "";
-			// This one's own charge, where a host holds or is fetching it already, is the copy's: asked again (a fetch that
-			// ran too long), it costs nothing more there.
-			if (ref === snapshot.ref) continue;
-			const copies =
-				read?.holders.get(ref) ??
-				((await diskHolders.holdersOf("snapshot", refId(ref))).get("disk") ?? []).filter(
-					(holder) => holder.ref === ref,
+		let usage = read?.accountUsage.get(snapshot.accountId);
+		if (usage === undefined) {
+			const saved =
+				read?.savedByAccount.get(snapshot.accountId) ??
+				(await store.snapshots.list({ accountId: snapshot.accountId, kind: "saved" })).filter(
+					(record) => record.state !== "deleting" && record.ref !== undefined,
 				);
-			const on = new Set(copies.filter((holder) => holder.state !== "deleting").map((holder) => holder.hostId));
-			const taken = await hostOfSnapshot(record);
-			if (taken !== undefined) on.add(taken);
-			for (const hostId of on) {
-				const refs = used.get(hostId) ?? new Map<string, number>();
-				refs.set(ref, Math.max(refs.get(ref) ?? 0, fullSize(record)));
-				used.set(hostId, refs);
+			const sandboxHosts = read?.sandboxHosts ?? new Map<string, string | undefined>();
+			await resolveSandboxHosts(saved, sandboxHosts);
+			usage = { byHost: new Map(), sizeByRef: new Map() };
+			for (const record of saved) {
+				const ref = record.ref ?? "";
+				const size = fullSize(record);
+				usage.sizeByRef.set(ref, Math.max(usage.sizeByRef.get(ref) ?? 0, size));
+				const copies =
+					read !== undefined
+						? (read.holders.get(ref) ?? [])
+						: ((await diskHolders.holdersOf("snapshot", refId(ref))).get("disk") ?? []).filter(
+								(holder) => holder.ref === ref,
+							);
+				const on = new Set(copies.filter((holder) => holder.state !== "deleting").map((holder) => holder.hostId));
+				const taken = await hostOf(record, sandboxHosts);
+				if (taken !== undefined) on.add(taken);
+				for (const hostId of on) recordHostRef(usage, hostId, ref, size);
 			}
+			read?.accountUsage.set(snapshot.accountId, usage);
 		}
+		const selfRef = snapshot.ref ?? "";
 		const out = new Map(hosts);
 		for (const host of limited) {
-			let total = 0;
-			for (const size of used.get(host.id)?.values() ?? []) total += size;
+			const entry = usage.byHost.get(host.id);
+			// This one's own charge, where a host holds or is fetching it already, is the copy's: asked again (a fetch that
+			// ran too long), it costs nothing more there.
+			const total = entry === undefined ? 0 : entry.total - (entry.refs.get(selfRef) ?? 0);
 			out.set(host.id, { ...host, savedBytesLeft: (host.savedSnapshotBytesLimit ?? 0) - total });
 		}
 		return out;
@@ -218,28 +285,52 @@ export function createSnapshotCopyKeeping(
 	}
 
 	/**
-	 * Keeps every saved snapshot's copies (`keepSnapshotCopies`), each in turn, over one read of the hosts, the holders of
-	 * saved snapshots' disks and the accounts: run by the sweep every `SNAPSHOT_COPIES_EVERY_MS`, and on a host's
-	 * revocation, so a copy lost with a host revoked or away is made again from the one left.
+	 * Keeps every saved snapshot's copies (`keepSnapshotCopies`), each in turn, over one read of the hosts, the saved
+	 * snapshots, the holders of saved snapshots' disks and the accounts: run by the sweep every `SNAPSHOT_COPIES_EVERY_MS`,
+	 * and on a host's revocation, so a copy lost with a host revoked or away is made again from the one left.
 	 */
 	async function keepEverySnapshotsCopies(): Promise<void> {
 		if (backend.fetchDisk === undefined || !diskHolders.syncsSnapshots) return;
-		const saved = (await store.snapshots.list({ kind: "saved", state: "ready" })).filter(
-			(snapshot) => snapshot.ref !== undefined && refHost(snapshot.ref) === undefined,
+		const allSaved = await store.snapshots.list({ kind: "saved" });
+		const ready = allSaved.filter(
+			(snapshot) => snapshot.state === "ready" && snapshot.ref !== undefined && refHost(snapshot.ref) === undefined,
 		);
-		if (saved.length === 0) return;
-		const holders = new Map<string, StoredDiskHolder[]>();
-		for (const holder of await store.diskHolders.list()) {
-			if (holder.kind !== "snapshot" || holder.version !== "disk" || holder.ref === undefined) continue;
-			holders.set(holder.ref, [...(holders.get(holder.ref) ?? []), holder]);
+		if (ready.length === 0) return;
+		const savedByAccount = new Map<string, StoredSnapshot[]>();
+		const objectIds = new Set<string>();
+		for (const snapshot of allSaved) {
+			if (snapshot.state === "deleting" || snapshot.ref === undefined) continue;
+			objectIds.add(refId(snapshot.ref));
+			let list = savedByAccount.get(snapshot.accountId);
+			if (list === undefined) {
+				list = [];
+				savedByAccount.set(snapshot.accountId, list);
+			}
+			list.push(snapshot);
 		}
-		const read = {
+		const holderRows =
+			objectIds.size <= 80
+				? await store.diskHolders.list({ kind: "snapshot", version: "disk" }, { objectId: [...objectIds] })
+				: await store.diskHolders.list({ kind: "snapshot", version: "disk" });
+		const holders = new Map<string, StoredDiskHolder[]>();
+		for (const holder of holderRows) {
+			if (holder.kind !== "snapshot" || holder.version !== "disk" || holder.ref === undefined) continue;
+			let list = holders.get(holder.ref);
+			if (list === undefined) {
+				list = [];
+				holders.set(holder.ref, list);
+			}
+			list.push(holder);
+		}
+		const read: CopyPassRead = {
 			hosts: await copyHosts(),
 			holders,
 			accounts: new Map<string, Promise<StoredAccount | undefined>>(),
-			saved: await store.snapshots.list({ kind: "saved" }),
+			savedByAccount,
+			sandboxHosts: new Map(),
+			accountUsage: new Map(),
 		};
-		for (const snapshot of saved) {
+		for (const snapshot of ready) {
 			if (closed.aborted) return;
 			await keepSnapshotCopies(snapshot, read).catch(() => undefined);
 		}

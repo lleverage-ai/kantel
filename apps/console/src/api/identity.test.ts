@@ -844,6 +844,30 @@ describe("the console's sign-in with GitHub and Google", () => {
 });
 
 describe("the session token store", () => {
+	it("says a session ran out as the page loads, but not of one still good, a newer one to pick up, or none kept", () => {
+		const items = new Map<string, string>();
+		const storage = {
+			getItem: (key: string) => items.get(key) ?? null,
+			setItem: (key: string, value: string) => void items.set(key, value),
+			removeItem: (key: string) => void items.delete(key),
+		} as Storage;
+		let now = 1_000;
+		const lapsed = (search = "") =>
+			createConsoleIdentity({
+				tokens: storageTokens(storage, () => now),
+				keys: storageKeys(storage, () => now),
+				landing: landingAt(search),
+			}).lapsed;
+		// It may be signed in all the same, by a cookie of Access's that no script can read.
+		expect(lapsed()).toBe(false);
+		storageKeys(storage).set("key", 2_000);
+		expect(lapsed()).toBe(false);
+		now = 2_000;
+		expect(lapsed("?signed_in=github")).toBe(false);
+		storageKeys(storage).set("key", 2_000);
+		expect(lapsed()).toBe(true);
+	});
+
 	it("keeps the token until it expires, and drops what it can't read", () => {
 		let now = 1000;
 		const items = new Map<string, string>();

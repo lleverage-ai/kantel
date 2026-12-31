@@ -13,6 +13,7 @@ import { nextSecretsVersion } from "./environment-forms.ts";
 import { environmentIdsOf, signingVersionOf } from "./environment-resolution.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredEnvironment, StoredSandbox } from "./store.ts";
+import { createLanes } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type SandboxState = computeSchema.SandboxState;
@@ -20,27 +21,33 @@ type SandboxState = computeSchema.SandboxState;
 /** How long after a host failed to take a sandbox's egress or Git signing it is sent again. */
 const PUSH_AGAIN_MS = 10_000;
 
+/** How many sandboxes of an account are marked at once, and how many sends a host is given at once. */
+const AT_ONCE = 8;
+
 /**
- * The one answer to whether a sandbox's machine may be running: it runs, is starting or stopping, or is in `error`, which
- * says a step failed and not what its machine does (a pause whose snapshot failed leaves it running). A change to its
- * egress or its Git signing is marked on it in each.
+ * The one answer to whether a sandbox's machine may be running, `error` and `deleting` included, as either says a step
+ * failed or is under way and not what its machine does; and, in each such state, what its host is sent at once. A change
+ * to its egress or its Git signing is marked on it in all of them, and is sent once it is in a state that says so.
  */
-export const MAY_RUN_STATES: ReadonlySet<SandboxState> = new Set(["starting", "running", "stopping", "error"]);
+const SENT_AT_ONCE: { readonly [state in SandboxState]?: readonly ("egress" | "signing")[] } = {
+	running: ["egress", "signing"],
+	error: ["egress", "signing"],
+	// Not its egress, as a host refuses a stop from before an egress it has.
+	stopping: ["signing"],
+	// Its boot reconciles both before it runs.
+	starting: [],
+	// As a stop's. Should its delete fail and leave it in `error`, both are sent then.
+	deleting: [],
+};
+export const MAY_RUN_STATES: ReadonlySet<SandboxState> = new Set(Object.keys(SENT_AT_ONCE) as SandboxState[]);
 
 /** An account's sandboxes in those states: the only ones read, as an account keeps many more that are stopped. */
 export const liveIn = (store: Pick<ComputeStore, "sandboxes">, accountId: string): Promise<StoredSandbox[]> =>
 	store.sandboxes.list({ accountId }, { state: [...MAY_RUN_STATES] });
 
-/** Whether a sandbox's host is sent its Git signing now: a starting one's boot reconciles it before it runs. */
-const takesSigning = ({ state, type }: Pick<StoredSandbox, "state" | "type">): boolean =>
-	type === "microvm" && state !== "starting" && MAY_RUN_STATES.has(state);
-
-/**
- * Whether a sandbox's host is sent its egress now: as its signing, but not while it stops, as a host refuses a stop from
- * before an egress it has. Should that stop leave its machine running, it is sent then.
- */
-const takesEgress = ({ state }: Pick<StoredSandbox, "state">): boolean =>
-	state !== "starting" && state !== "stopping" && MAY_RUN_STATES.has(state);
+const takesEgress = ({ state }: StoredSandbox): boolean => SENT_AT_ONCE[state]?.includes("egress") === true;
+const takesSigning = ({ state, type }: StoredSandbox): boolean =>
+	type === "microvm" && SENT_AT_ONCE[state]?.includes("signing") === true;
 
 /** A sandbox in `error` its host doesn't have: no machine of it is left to hold what it had, and its next boot reads it. */
 const goneFrom = (sandbox: Pick<StoredSandbox, "state">, error: unknown): boolean =>
@@ -50,7 +57,7 @@ export interface EgressDeliveryOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
-	readonly work: Pick<GatewayWork, "keepGoing">;
+	readonly work: Pick<GatewayWork, "closed" | "keepGoing">;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox" | "undeleted">;
 	/** Asks the deployment to wake at a time, for an update to be sent again. */
 	readonly wake: (at: number) => Promise<void>;
@@ -62,10 +69,17 @@ export interface EgressDelivery {
 	// Changes, sent to the hosts of those of the sandboxes whose machine may be running.
 	pushEgress(sandboxes: readonly StoredSandbox[]): void;
 	pushSigning(sandboxes: readonly StoredSandbox[]): void;
+	/** Has the hosts of those that run drop the protected values they hold, for the ones of each one's `secretsFloor`. */
+	pushSecrets(sandboxes: readonly StoredSandbox[]): void;
 	pushEnvironmentSigning(environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">): Promise<void>;
 	deliverEgress(sandbox: StoredSandbox): Promise<void>;
 	deliverSigning(sandbox: StoredSandbox): Promise<{ version: number; state: string } | undefined>;
-	/** The sandboxes an update is on its way to from this gateway. */
+	/** Marks each of an account's sandboxes with a change, a few at a time, and answers those written. */
+	markEach(
+		sandboxes: readonly StoredSandbox[],
+		mark: (sandbox: StoredSandbox) => Promise<StoredSandbox | undefined>,
+	): Promise<StoredSandbox[]>;
+	/** The sandboxes an update is on its way to from this gateway, or waits its turn for. */
 	readonly delivering: { has(sandboxId: string): boolean };
 	readonly deliveringSigning: { has(sandboxId: string): boolean };
 
@@ -86,10 +100,26 @@ export interface EgressDelivery {
 
 export function createEgressDelivery(options: EgressDeliveryOptions): EgressDelivery {
 	const { store, backend, now, wake } = options;
-	const { keepGoing } = options.work;
+	const { closed, keepGoing } = options.work;
 	const { later, patchSandbox, undeleted } = options.records;
 	const { egressFor, environmentsOf, resolved, signingStateToken } = options.resolver;
 	const { enforceStop, unenforceable } = options.enforcement;
+
+	const inLane = createLanes(AT_ONCE);
+
+	const markEach: EgressDelivery["markEach"] = async (sandboxes, mark) => {
+		const marked = await Promise.all(
+			sandboxes.map((sandbox) => inLane(`account ${sandbox.accountId}`, () => mark(sandbox))),
+		);
+		return marked.filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined);
+	};
+
+	/**
+	 * Sends a sandbox's host something in its turn, so that a host slow to answer holds up only its own sandboxes'. What
+	 * hasn't had its turn as this gateway closes is left to the sweep.
+	 */
+	const toHostOf = <T>(sandbox: StoredSandbox, send: () => Promise<T>): Promise<T | undefined> =>
+		inLane(`host ${sandbox.hostId ?? ""}`, async () => (closed.aborted ? undefined : send()));
 
 	/** Records that a sandbox's backend took its egress at `revision`: `egressApplied` only moves on. */
 	const markApplied = (sandboxId: string, revision: number | undefined) =>
@@ -123,41 +153,61 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		throw error;
 	};
 
-	/** How many sends of each sandbox's egress are under way, by ID: the sweep leaves those sandboxes be. */
-	const delivering = new Map<string, number>();
-
 	/**
-	 * Sends each sandbox whose machine may be running its egress as it is now, to the backend, where it can take it while
-	 * the sandbox runs (`takesEgress`): the sandbox is read again first. One whose update fails (its host away) is sent
-	 * again by the sweep, as it is then.
+	 * One kind of update on its way to hosts: `push` sends each sandbox that `takes` it now what it is then, each read
+	 * again as its turn comes. One whose send fails (its host away) is sent again by the sweep, as it is then.
 	 */
-	const pushEgress = (sandboxes: readonly StoredSandbox[]) => {
-		if (backend.updateEgress === undefined) return;
-		for (const sandbox of sandboxes) {
-			if (!takesEgress(sandbox)) continue;
-			delivering.set(sandbox.id, (delivering.get(sandbox.id) ?? 0) + 1);
-			const work = (async () => {
-				const current = await store.sandboxes.get(sandbox.id);
-				if (current === undefined || !takesEgress(current)) return;
-				try {
-					await deliverEgress(current);
-				} catch (error) {
-					if (!unenforceable(error)) throw error;
+	function sender(
+		name: string,
+		takes: (sandbox: StoredSandbox) => boolean,
+		deliver: (sandbox: StoredSandbox) => Promise<unknown>,
+		unsupported: string,
+	) {
+		/** How many sends of each sandbox's are waiting or under way, by ID: the sweep leaves those sandboxes be. */
+		const delivering = new Map<string, number>();
+		/** Those with a send that hasn't had its turn, which will send any change made until then too. */
+		const waiting = new Set<string>();
+		/** Answers the sandbox where its host can't take what it was sent. */
+		const send = async ({ id }: StoredSandbox): Promise<StoredSandbox | undefined> => {
+			waiting.delete(id);
+			const current = await store.sandboxes.get(id);
+			if (current === undefined || !takes(current)) return undefined;
+			try {
+				await deliver(current);
+				return undefined;
+			} catch (error) {
+				if (!unenforceable(error)) throw error;
+				return current;
+			}
+		};
+		const push = (sandboxes: readonly StoredSandbox[]) => {
+			for (const sandbox of sandboxes) {
+				if (!takes(sandbox) || waiting.has(sandbox.id)) continue;
+				waiting.add(sandbox.id);
+				delivering.set(sandbox.id, (delivering.get(sandbox.id) ?? 0) + 1);
+				const work = async () => {
+					const refused = await toHostOf(sandbox, () => send(sandbox));
 					// Its host can't enforce what its egress now holds (a grant written as it was placed on a host without the
-					// feature): it doesn't run on without it. Stopped, its disk kept; it starts again only where it is enforced.
-					await enforceStop(current.id, UNENFORCED, true, current);
-				}
-			})();
-			keepGoing(
-				work.catch(againSoon).finally(() => {
-					const left = (delivering.get(sandbox.id) ?? 1) - 1;
-					if (left > 0) delivering.set(sandbox.id, left);
-					else delivering.delete(sandbox.id);
-				}),
-				"egress-delivery",
-			);
-		}
-	};
+					// feature), or sign: it doesn't run on without it. Stopped, its disk kept; it starts again only where it is
+					// enforced. After its turn, as a stop saves that disk.
+					if (refused !== undefined && refused.state !== "stopping") {
+						await enforceStop(refused.id, unsupported, true, refused);
+					}
+				};
+				keepGoing(
+					work()
+						.catch(againSoon)
+						.finally(() => {
+							const left = (delivering.get(sandbox.id) ?? 1) - 1;
+							if (left > 0) delivering.set(sandbox.id, left);
+							else delivering.delete(sandbox.id);
+						}),
+					name,
+				);
+			}
+		};
+		return { push, delivering };
+	}
 
 	/**
 	 * The sandboxes that have an environment, but deleted ones. Environments and their sandboxes share an account:
@@ -257,32 +307,24 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 		return { version, state };
 	}
 
-	/** How many sends of each sandbox's Git signing config are under way, by ID: the sweep leaves those sandboxes be. */
-	const deliveringSigning = new Map<string, number>();
-
+	const egress = sender("egress-delivery", takesEgress, deliverEgress, UNENFORCED);
+	const signing = sender("signing-delivery", takesSigning, deliverSigning, UNSUPPORTED_SIGNING);
+	const pushEgress = (sandboxes: readonly StoredSandbox[]) => {
+		if (backend.updateEgress !== undefined) egress.push(sandboxes);
+	};
 	const pushSigning = (sandboxes: readonly StoredSandbox[]) => {
-		if (backend.updateSigning === undefined) return;
+		if (backend.updateSigning !== undefined) signing.push(sandboxes);
+	};
+
+	const pushSecrets = (sandboxes: readonly StoredSandbox[]) => {
+		const update = backend.updateSecrets?.bind(backend);
+		if (update === undefined) return;
 		for (const sandbox of sandboxes) {
-			if (!takesSigning(sandbox)) continue;
-			deliveringSigning.set(sandbox.id, (deliveringSigning.get(sandbox.id) ?? 0) + 1);
-			const work = (async () => {
-				const current = await store.sandboxes.get(sandbox.id);
-				if (current === undefined || !takesSigning(current)) return;
-				try {
-					await deliverSigning(current);
-				} catch (error) {
-					if (!unenforceable(error)) throw error;
-					// Its host doesn't support host-side Git signing: don't leave a running VM pretending signing applied.
-					if (current.state !== "stopping") await enforceStop(current.id, UNSUPPORTED_SIGNING, true, current);
-				}
-			})();
+			const { id, secretsFloor, state } = sandbox;
+			if (state !== "running" || secretsFloor === undefined) continue;
 			keepGoing(
-				work.catch(againSoon).finally(() => {
-					const left = (deliveringSigning.get(sandbox.id) ?? 1) - 1;
-					if (left > 0) deliveringSigning.set(sandbox.id, left);
-					else deliveringSigning.delete(sandbox.id);
-				}),
-				"signing-delivery",
+				toHostOf(sandbox, () => update(id, secretsFloor)),
+				"secrets-delivery",
 			);
 		}
 	};
@@ -291,31 +333,28 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 	async function pushEnvironmentSigning(
 		environment: Pick<StoredEnvironment, "id" | "accountId" | "signingVersion">,
 	): Promise<void> {
-		const live = await liveFrom(environment);
-		const bumped = (
-			await Promise.all(
-				live.map(async (sandbox) => {
-					const currentVersion = signingVersionOf(await environmentsOf(sandbox), sandbox.signingFloor) ?? 0;
-					const floor = nextSecretsVersion(Math.max(currentVersion, environment.signingVersion ?? 0), now());
-					return patchSandbox(sandbox.id, (current) => ({
-						...current,
-						signingFloor: Math.max(floor, current.signingFloor ?? 0),
-						egressRevision: later(current.egressRevision),
-					}));
-				}),
-			)
-		).filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined);
+		const bumped = await markEach(await liveFrom(environment), async (sandbox) => {
+			const currentVersion = signingVersionOf(await environmentsOf(sandbox), sandbox.signingFloor) ?? 0;
+			const floor = nextSecretsVersion(Math.max(currentVersion, environment.signingVersion ?? 0), now());
+			return patchSandbox(sandbox.id, (current) => ({
+				...current,
+				signingFloor: Math.max(floor, current.signingFloor ?? 0),
+				egressRevision: later(current.egressRevision),
+			}));
+		});
 		pushSigning(bumped);
 	}
 
 	return {
 		pushEgress,
 		pushSigning,
+		pushSecrets,
 		pushEnvironmentSigning,
+		markEach,
 		deliverEgress,
 		deliverSigning,
-		delivering,
-		deliveringSigning,
+		delivering: egress.delivering,
+		deliveringSigning: signing.delivering,
 		sandboxesWith,
 		liveFrom,
 		shadowsProtected,

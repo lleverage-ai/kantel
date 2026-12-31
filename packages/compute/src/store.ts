@@ -116,6 +116,7 @@ export {
 	type HostAllocatedSandbox,
 	type ListedSandbox,
 	LOSS_RECOVERY_SANDBOX_STATES,
+	neverPlaced,
 	type OOMPending,
 	PLACED_SANDBOX_STATES,
 	type ProvisionWork,
