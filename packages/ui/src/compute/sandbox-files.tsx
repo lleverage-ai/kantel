@@ -4,8 +4,8 @@ import { useState } from "react";
 import { agoText } from "../primitives/format.ts";
 import type { Sandbox, SandboxesSource, SnapshotsSource } from "./compute-model.ts";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
+import { SandboxHistory } from "./sandbox-history.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
-import { SandboxHistory } from "./snapshots-page.tsx";
 
 /** Its own history, and the files in one of its snapshots in place. */
 export function SnapshotsTab({
@@ -44,7 +44,7 @@ export function SnapshotsTab({
 				sandbox={sandbox}
 				now={now}
 				onBrowse={(snap) => setBrowsing({ snapshotId: snap.id, at: {} })}
-				onNotice={onNotice}
+				say={(text) => onNotice({ level: "info", text })}
 			/>
 		</div>
 	);
