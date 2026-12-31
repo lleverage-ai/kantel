@@ -1780,7 +1780,7 @@ Update kantel to the latest release, or to --version.
 kantel update [flags]
 ```
 
-It downloads the release's kantel for this machine (kantel-&lt;os&gt;-&lt;arch&gt;), checks it against the release's SHA256SUMS and that it runs, and renames it over this one, and over kantel-admin where it is installed beside kantel. KANTEL_RELEASE_URL downloads from a mirror instead: a directory holding one release's files.
+It downloads the release's kantel for this machine (kantel-&lt;os&gt;-&lt;arch&gt;), checks it against the checksums kantel.dev has for that release and that it runs, and renames it over this one, and over kantel-admin where it is installed beside kantel. KANTEL_RELEASE_URL downloads from a mirror instead: a directory holding one release's files, checked the same way. For a build of your own, --allow-unverified takes the SHA256SUMS beside it instead.
 
 After a command, kantel says on stderr when a newer release is out, checking at most once a day. It never does with --json, when stderr isn't a terminal, in CI or under a coding agent; KANTEL_NO_UPDATE_NOTIFIER=1 turns it off.
 
@@ -1789,6 +1789,7 @@ After a command, kantel says on stderr when a newer release is out, checking at 
 | `--version <version>` | Install this release, such as 0.2.0 |
 | `--check` | Only say whether there is a newer release |
 | `--force` | Install it even when it is the version you have |
+| `--allow-unverified` | Check it only against the SHA256SUMS beside it, for a build of your own |
 
 ```sh
 # Say whether there is a newer release
