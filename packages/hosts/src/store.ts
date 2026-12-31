@@ -259,7 +259,7 @@ export interface HostStore {
 	insertPlacement(placement: PlacementRecord): Promise<boolean>;
 	/**
 	 * Puts a placement only over its own, judged in the same write: its sandbox's placement on the same host, written at
-	 * the same `createdAt`. Whether it did.
+	 * the same `createdAt`, by the same name (`admission`). Whether it did.
 	 */
 	replacePlacement(placement: PlacementRecord): Promise<boolean>;
 	/**
@@ -419,6 +419,7 @@ export function createMemoryHostStore(): HostStore {
 		async replacePlacement(placement) {
 			const current = placements.get(placement.sandboxId);
 			if (current?.hostId !== placement.hostId || current.createdAt !== placement.createdAt) return false;
+			if (current.admission !== placement.admission) return false;
 			placements.set(placement.sandboxId, copy(placement));
 			return true;
 		},
@@ -586,6 +587,8 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			values,
 		);
 	};
+	const admission =
+		driver.dialect === "postgres" ? "(data::jsonb ->> 'admission')" : "json_extract(data, '$.admission')";
 	/** What an admission does where its sandbox is placed already: writes over `over` as it was read, or nothing. */
 	const overOnly = (over: PlacementRecord | undefined) =>
 		over === undefined
@@ -753,8 +756,16 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		},
 		async replacePlacement(placement) {
 			const rows = await driver.query(
-				"UPDATE compute_placements SET data = ? WHERE sandbox_id = ? AND host_id = ? AND created_at = ? RETURNING sandbox_id",
-				[JSON.stringify(placement), placement.sandboxId, placement.hostId, placement.createdAt],
+				`UPDATE compute_placements SET data = ?
+				WHERE sandbox_id = ? AND host_id = ? AND created_at = ? AND COALESCE(${admission}, '') = ?
+				RETURNING sandbox_id`,
+				[
+					JSON.stringify(placement),
+					placement.sandboxId,
+					placement.hostId,
+					placement.createdAt,
+					placement.admission ?? "",
+				],
 			);
 			return rows.length > 0;
 		},

@@ -134,6 +134,12 @@ function behaves(open: () => Promise<HostStore>) {
 		expect(await store.replacePlacement({ ...placement("s1", "host_a", 1), state: "running" })).toBe(false);
 		expect(await store.replacePlacement({ ...placement("s1", "host_b", 5), state: "stopped" })).toBe(true);
 		expect(await store.getPlacement("s1")).toMatchObject({ hostId: "host_b", createdAt: 5, state: "stopped" });
+		// Nor over one placed at the same time by another name.
+		const named: PlacementRecord = { ...placement("s2", "host_b", 6), admission: "adm_2" };
+		await store.putPlacement(named);
+		expect(await store.replacePlacement({ ...named, admission: "adm_1", state: "running" })).toBe(false);
+		expect(await store.replacePlacement({ ...placement("s2", "host_b", 6), state: "running" })).toBe(false);
+		expect(await store.replacePlacement({ ...named, state: "stopped" })).toBe(true);
 	});
 
 	it("places a new sandbox only on a host that is neither draining nor revoked, in one write", async () => {

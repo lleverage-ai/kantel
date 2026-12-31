@@ -19,6 +19,8 @@ export interface SandboxReportsOptions {
 	readonly applyReport: PlacementRecords["applyReport"];
 	readonly forgetPlacement: LeftCopies["forgetPlacement"];
 	readonly compute: LinkedCompute;
+	/** Whether the connection a host is on now is still the one that holds it, whenever the answer is called. */
+	readonly stillHolds: (hostId: string) => () => Promise<boolean>;
 	/** Aborted as the service closes. */
 	readonly closing: Pick<AbortController, "signal">;
 	/** Resolves after `ms`, or at once when the service closes. */
@@ -54,13 +56,24 @@ export interface SandboxReports {
 	): Promise<HostSandbox | "none" | "unsure">;
 	/** Follows what the host's hello said it was still making. */
 	onWelcomed(hostId: string): void;
-	/** Settles once the `deleted` events of a sandbox that have come are applied. */
-	deletionApplied(sandboxId: string): Promise<void> | undefined;
+	/** Settles once the events of a sandbox that have come here are applied to its placement. */
+	eventsApplied(sandboxId: string): Promise<void> | undefined;
 }
 
 export function createSandboxReports(options: SandboxReportsOptions): SandboxReports {
-	const { store, onHost, applyReport, forgetPlacement, compute, closing, pauseUnlessClosed, clock, log, report } =
-		options;
+	const {
+		store,
+		onHost,
+		applyReport,
+		forgetPlacement,
+		compute,
+		stillHolds,
+		closing,
+		pauseUnlessClosed,
+		clock,
+		log,
+		report,
+	} = options;
 
 	/** A host sandbox's `baseAt`, when it says one. */
 	const baseAtOf = (sandbox: { baseAt?: unknown }): { baseAt?: number } =>
@@ -87,10 +100,11 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	/** Each host's events here whose exit report is still being taken (`onEvent`), which its next hello waits for. */
 	const exitsReporting = new Map<string, Set<Promise<void>>>();
 	/**
-	 * Hosts' `deleted` events still being applied, by sandbox: a delete whose answer was lost waits for them before it
-	 * judges, from the placement, whether its host said it was done (`sandboxes.delete`).
+	 * Hosts' events still being applied to their placement, by sandbox. A delete is answered here once they are, so none is
+	 * left to be taken for word on what is placed there next; and one whose answer was lost judges from the placement then
+	 * whether its host said it was done (`sandboxes.delete`).
 	 */
-	const deletionsApplying = new Map<string, Promise<void>>();
+	const eventsApplying = new Map<string, Promise<void>>();
 	/** When it last changed, when the host says. */
 	const healthAtOf = (sandbox: { healthAt?: unknown }): number | undefined =>
 		typeof sandbox.healthAt === "number" && Number.isSafeInteger(sandbox.healthAt) && sandbox.healthAt > 0
@@ -260,14 +274,27 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const sandbox = event.sandbox;
 			if (typeof sandbox !== "object" || sandbox === null) return;
 			if (typeof sandbox.id !== "string" || typeof sandbox.state !== "string") return;
-			const cameAt = clock.now();
+			const heldStill = stillHolds(hostId);
+			let applied: () => void = () => undefined;
+			const applying = Promise.all([
+				eventsApplying.get(sandbox.id),
+				new Promise<void>((resolve) => {
+					applied = resolve;
+				}),
+			]).then(() => undefined);
+			eventsApplying.set(sandbox.id, applying);
+			void applying.then(() => {
+				if (eventsApplying.get(sandbox.id) === applying) eventsApplying.delete(sandbox.id);
+			});
 			const work = (async () => {
 				const placement = await store.getPlacement(sandbox.id);
 				// A fenced one is lost, whatever its host says of it: its fence deletes it there.
 				if (placement === undefined || placement.hostId !== hostId || placement.fenced !== undefined) return;
-				// Nor is what an earlier attempt made this placement's, however late its word is read: it names another, or, from
-				// a host that names none, it came before this one was placed.
-				if (!madeFor(placement, sandbox) || placement.createdAt > cameAt) return;
+				// Nor is what an earlier attempt made this placement's, however late its word is read. It names another; or, from a
+				// host that names none, the host has another connection by then. Without one, nothing has been placed there since
+				// the event came: the earlier one's delete would still be waiting for it (`eventsApplied`).
+				if (!madeFor(placement, sandbox)) return;
+				if (typeof sandbox.admission !== "string" && !(await heldStill())) return;
 				const base = (sandbox as { base?: unknown }).base;
 				if (typeof base === "string" && base !== "" && sandbox.state !== "deleted") {
 					await compute.link?.recordBases?.(hostId, {
@@ -287,6 +314,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					return;
 				}
 				if (!(await applyReport(placement, tier, sandbox, await store.getHost(hostId)))) return;
+				applied();
 				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
 				if (sandbox.state === "running") {
 					await compute.link?.reportHealth?.(
@@ -301,17 +329,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				// running until told.
 				const exit = exitOf(sandbox);
 				if (exit !== undefined) await compute.link?.reportExit?.(hostId, sandbox.id, exit, healthAtOf(sandbox));
-			})();
-			if (sandbox.state === "deleted") {
-				const before = deletionsApplying.get(sandbox.id);
-				const applying = (before === undefined ? work : Promise.allSettled([before, work]).then(() => undefined)).catch(
-					() => undefined,
-				);
-				deletionsApplying.set(sandbox.id, applying);
-				void applying.finally(() => {
-					if (deletionsApplying.get(sandbox.id) === applying) deletionsApplying.delete(sandbox.id);
-				});
-			}
+			})().finally(() => applied());
 			// An exit's, until it is taken: the host's next hello here waits for it (`reconcile`).
 			if (exitOf(sandbox) !== undefined) {
 				const reporting = exitsReporting.get(hostId) ?? new Set<Promise<void>>();
@@ -337,6 +355,6 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				report(onHost(hostId, HostMethods.delete, { sandboxId, admission }));
 			}
 		},
-		deletionApplied: (sandboxId) => deletionsApplying.get(sandboxId),
+		eventsApplied: (sandboxId) => eventsApplying.get(sandboxId),
 	};
 }

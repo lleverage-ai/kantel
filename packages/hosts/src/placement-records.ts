@@ -47,9 +47,9 @@ export const madeFor = (placement: PlacementRecord, sandbox: { readonly admissio
 	placement.admission === undefined ||
 	sandbox.admission === placement.admission;
 
-/** Whether a placement is still the one read as `read`: on that host, and admitted then. */
+/** Whether a placement is still the one read as `read`: on that host, by the name it was admitted with, and then. */
 export const samePlacement = (latest: PlacementRecord, read: PlacementRecord): boolean =>
-	latest.hostId === read.hostId && latest.createdAt === read.createdAt;
+	latest.hostId === read.hostId && latest.createdAt === read.createdAt && latest.admission === read.admission;
 
 export interface PlacementRecordsOptions {
 	readonly store: HostStore;
