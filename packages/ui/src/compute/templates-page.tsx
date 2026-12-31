@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
+import { numberText } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EmptyState } from "../primitives/surface.tsx";
@@ -203,7 +204,7 @@ function TemplatesTable({
 										{shortFreshnessText(template, now)}
 									</span>
 								</td>
-								<td className={`${td} text-right tabular-nums`}>{template.sandboxCount.toLocaleString("en-GB")}</td>
+								<td className={`${td} text-right tabular-nums`}>{numberText(template.sandboxCount)}</td>
 							</tr>
 						);
 					})}

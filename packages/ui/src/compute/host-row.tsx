@@ -1,7 +1,7 @@
 // A host on the Hosts page: its row in the table or on a phone, its ⋯, and what opening it shows.
 
 import { useEffect, useState } from "react";
-import { compactAge, fullTime, plural } from "../primitives/format.ts";
+import { compactAge, fullTime, numberText, plural } from "../primitives/format.ts";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import {
 	DownloadIcon,
@@ -26,8 +26,6 @@ import { HostPeers } from "./host-peers.tsx";
 import { HostCpu, HostGraphs, HostMemory, useHostUsage } from "./host-usage.tsx";
 import { lineOf, ROW_SPAN_MS, seriesOf } from "./live-usage.ts";
 import { Sparkline } from "./parts.tsx";
-
-export const number = (value: number): string => value.toLocaleString("en-GB");
 
 export const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
 /** An opened row's cell: its graphs under it carry the hairline. */
@@ -143,7 +141,7 @@ function Capacity({ used, total }: { used: number; total: number }) {
 	return (
 		<span className="kt-capacity flex w-24 min-w-0 flex-col gap-1">
 			<span className="text-muted tabular-nums">
-				<span className="text-fg">{number(used)}</span> of {number(total)}
+				<span className="text-fg">{numberText(used)}</span> of {numberText(total)}
 			</span>
 			<span className="block h-1 w-full overflow-hidden rounded-mark bg-active" aria-hidden="true">
 				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
@@ -365,7 +363,7 @@ export function HostRow(props: HostRowProps) {
 				<td className={open ? cellOpen : cell} data-from="page">
 					<Capacity used={host.used.diskGb} total={host.diskGb} />
 				</td>
-				<td className={`${open ? cellOpen : cell} text-right tabular-nums`}>{number(host.sandboxes)}</td>
+				<td className={`${open ? cellOpen : cell} text-right tabular-nums`}>{numberText(host.sandboxes)}</td>
 				<td className={open ? cellOpen : cell} data-from="wide">
 					<span className="font-mono text-code text-muted">{host.version}</span>
 				</td>
@@ -435,7 +433,7 @@ export function HostPhoneRow(props: HostRowProps) {
 								{host.os}, {host.arch}
 							</span>
 							<span>
-								{number(host.used.vcpus)} of {number(host.vcpus)} vCPU
+								{numberText(host.used.vcpus)} of {numberText(host.vcpus)} vCPU
 							</span>
 							<span>{plural(host.sandboxes, "sandbox", "sandboxes")}</span>
 							{host.updating !== undefined ? (

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { keepingFocus } from "../primitives/focus.ts";
-import { plural } from "../primitives/format.ts";
+import { numberText, plural } from "../primitives/format.ts";
 import { StopIcon } from "../primitives/icons.tsx";
 import { CloseIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { type Sandbox, sandboxActions } from "./compute-model.ts";
@@ -107,7 +107,11 @@ export function useBulkActions({ selected, untick }: Selection, { source, onChan
 	const dialog = (
 		<DeleteDialog
 			sandboxes={deleting}
-			progress={bulk?.what === "delete" && bulk.of > 1 ? `Deleting, ${bulk.ended} of ${bulk.of}` : undefined}
+			progress={
+				bulk?.what === "delete" && bulk.of > 1
+					? `Deleting, ${numberText(bulk.ended)} of ${numberText(bulk.of)}`
+					: undefined
+			}
 			onClose={() => setDeleting(undefined)}
 			onDelete={remove}
 		/>
@@ -132,9 +136,7 @@ export function SelectionBar({
 }) {
 	const allId = useId();
 	const clear = () => keepingFocus(() => tickAll(false));
-	const words = (
-		<span className="whitespace-nowrap text-fg tabular-nums">{selected.length.toLocaleString("en-GB")} selected</span>
-	);
+	const words = <span className="whitespace-nowrap text-fg tabular-nums">{numberText(selected.length)} selected</span>;
 	return (
 		<div className="kt-selection-bar flex min-w-0 flex-wrap items-center gap-2 text-sm">
 			{narrow ? (
@@ -154,7 +156,7 @@ export function SelectionBar({
 				busy={bulk?.what === "stop"}
 				onClick={() => void stop()}
 			>
-				{bulk?.what === "stop" ? `Stopping, ${bulk.ended} of ${bulk.of}` : "Stop"}
+				{bulk?.what === "stop" ? `Stopping, ${numberText(bulk.ended)} of ${numberText(bulk.of)}` : "Stop"}
 			</Button>
 			<Button size="sm" variant="danger" icon={<TrashIcon />} disabled={bulk !== undefined} onClick={askDelete}>
 				Delete

@@ -1,3 +1,4 @@
+import { numberText } from "./format.ts";
 import { plainClick } from "./plain-click.ts";
 
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md).
@@ -61,7 +62,11 @@ export function PageTabs({ label, tabs, onSelect, className }: PageTabsProps) {
 					}}
 				>
 					{item.label}
-					{item.count === undefined ? null : <span className="text-sm text-faint tabular-nums">{item.count}</span>}
+					{item.count === undefined ? null : (
+						<span className="text-sm text-faint tabular-nums">
+							{typeof item.count === "number" ? numberText(item.count) : item.count}
+						</span>
+					)}
 				</a>
 			))}
 		</nav>

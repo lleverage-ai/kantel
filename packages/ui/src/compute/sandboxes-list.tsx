@@ -2,6 +2,7 @@
 
 import { memo, type ReactNode, useRef } from "react";
 import { Button } from "../primitives/button.tsx";
+import { numberText } from "../primitives/format.ts";
 import { type HostingMode, type Sandbox, showsHostUnreachable } from "./compute-model.ts";
 import type { Widths } from "./sandbox-columns.ts";
 import { SandboxPhoneRow } from "./sandbox-phone-row.tsx";
@@ -72,7 +73,7 @@ export function SandboxList({
 	const filterRow = (
 		<>
 			<span className="kt-sr-only" aria-live="polite">
-				{selected.length === 0 ? "" : `${selected.length.toLocaleString("en-GB")} selected`}
+				{selected.length === 0 ? "" : `${numberText(selected.length)} selected`}
 			</span>
 			{toolbar(
 				selected.length === 0 ? undefined : <SelectionBar narrow={narrow} selection={selection} actions={actions} />,

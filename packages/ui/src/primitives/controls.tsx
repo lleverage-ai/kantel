@@ -10,6 +10,7 @@ import {
 } from "react";
 import { Button, type ButtonProps } from "./button.tsx";
 import { describedBy, FormField, type FormFieldLayout } from "./form-layout.tsx";
+import { numberText } from "./format.ts";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon } from "./icons.tsx";
 import "./controls.css";
 
@@ -486,7 +487,7 @@ export function SegmentedControl<T extends string>({
 							<span
 								className={`kt-segment-count tabular-nums ${option.alert === true ? "text-status-error" : "text-faint"}`}
 							>
-								{option.count}
+								{typeof option.count === "number" ? numberText(option.count) : option.count}
 							</span>
 						)}
 					</button>
