@@ -202,10 +202,17 @@ export const FolderGoesOn: Story = () => {
 			},
 		};
 	});
-	const [at, setAt] = useState<FilesAt>({ path: "home/user/data" });
+	const [at, setAt] = useState<FilesAt>({});
 	return (
 		<div className={computePage}>
-			<SnapshotFiles source={source} snapshotId="ssn_dev_stack_warm" at={at} now={FIXTURE_NOW} onNavigate={setAt} />
+			<SnapshotFiles
+				source={source}
+				snapshotId="ssn_dev_stack_warm"
+				root={{ top: "", label: "Root", start: "home/user/data" }}
+				at={at}
+				now={FIXTURE_NOW}
+				onNavigate={setAt}
+			/>
 		</div>
 	);
 };

@@ -4,8 +4,8 @@
 // on the console, so Back, Forward and links work.
 //
 // Everything is read on demand through the `source` the host binds: a folder's first entries when it opens, the next on
-// Show more, and a file's first part only when it's picked, the next on Load more. Nothing is read ahead, and a file the preview can't show (a
-// binary, by its name or its bytes) is read no further. Stories bind the source to fixtures.
+// Show more, and a file's first part only when it's picked, the next on Load more. Nothing is read ahead, and a file the
+// preview can't show (a binary, by its name or its bytes) is read no further. Stories bind the source to fixtures.
 //
 // Where it may go depends on the sandbox (`filesRoot`): an isolate has only /workspace, so the browser starts there and
 // never goes above it; a microVM's opens at its person's home, /home/user, and may go up to /.
@@ -207,7 +207,8 @@ export function SnapshotFiles({
 		missingStart.snapshotId === snapshotId &&
 		missingStart.start === root.start;
 	const path = asked.path === undefined && startMissing ? root.top : folderIn(root, asked.path);
-	const readingStart = asked.path === undefined && path === root.start && root.start !== root.top;
+	// Whether or not the address names it, so opening a file in it, which does, doesn't read it again.
+	const readingStart = path === root.start && root.start !== root.top;
 	// A file named beside a folder that isn't shown isn't opened.
 	const at: FilesAt =
 		asked.file === undefined || (asked.path !== undefined && asked.path !== path)
