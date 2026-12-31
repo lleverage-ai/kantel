@@ -1,6 +1,6 @@
 // The compute plane's records behave the same in memory and on every SQL driver a target uses: records copied in and
 // out, `list` oldest first by first insertion, and `update` atomic, so several gateways can share one database.
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import type { SqlDriver } from "@kantel/sql";
 import { pgliteDatabase, testDatabaseKinds } from "@kantel/sql/testing";
@@ -1421,9 +1421,14 @@ describe("two compute APIs over one database", {
 // A record holding an escaped NUL or a lone surrogate, as a name or a command's output may, fails a plain cast, and with
 // it every query that makes one over that record.
 it("casts a record to jsonb only through compute_api_jsonb, but for the three unique indexes from before it", async () => {
-	const source = await readFile(new URL("../src/sql-store.ts", import.meta.url), "utf8");
-	const cast = source
-		.split("\n")
+	const parts = await readdir(new URL("../src/store/", import.meta.url));
+	const sources = await Promise.all(
+		["sql-store.ts", ...parts.map((part) => `store/${part}`)].map((file) =>
+			readFile(new URL(`../src/${file}`, import.meta.url), "utf8"),
+		),
+	);
+	const cast = sources
+		.flatMap((source) => source.split("\n"))
 		.filter((line) => /\bdata\b\)*::jsonb|\bdata AS jsonb/i.test(line) && !/^\s*\/?[/*]/.test(line));
 	expect(cast.map((line) => /INDEX IF NOT EXISTS (\w+)/.exec(line)?.[1] ?? line.trim())).toEqual([
 		"compute_api_records_environment_name",

@@ -21,6 +21,30 @@ import { type ListedCommand, listed, type SizedCommand } from "./command-output.
 import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "./github-runners.ts";
 import type { DiskKind } from "./grants.ts";
 import type { SealedValue } from "./secrets.ts";
+import type { Collection, CursorsStore, NewestCursor, NewestPage } from "./store/collection.ts";
+import {
+	type MemoryTable,
+	memoryCollection,
+	memoryCursors,
+	memoryTable,
+	recordsOf,
+	soonestDue,
+} from "./store/memory.ts";
+
+export {
+	type AnyOf,
+	type Collection,
+	hasLabels,
+	type Labels,
+	matches,
+	type NewestCursor,
+	type NewestPage,
+	type PagedBy,
+	type PagedKind,
+	replaceRecord,
+	UniqueViolation,
+} from "./store/collection.ts";
+export { memoryCollection } from "./store/memory.ts";
 
 /**
  * A `sandbox.oom_kill` taken and not yet stored (`StoredSandbox.oomKills`): its event's ID, how many kills it reports,
@@ -32,93 +56,6 @@ export interface OOMPending {
 	readonly memLimitBytes: number;
 	readonly at: number;
 }
-
-/** One kind of record. */
-export interface Collection<T extends { readonly id: string }> {
-	get(id: string): Promise<T | undefined>;
-	/** Inserts or replaces the record with its ID. */
-	put(record: T): Promise<void>;
-	/**
-	 * Inserts the record only when none has its ID, and answers whether it did. Of several writers inserting one ID at
-	 * once, on any gateway, exactly one wins: a claim, such as an idempotency key's.
-	 */
-	insert(record: T): Promise<boolean>;
-	/**
-	 * Changes the record as it is now, with nothing else written between the read and the write (the SQL store writes
-	 * only over the version it read, and reads again when another writer got there first), and answers what was written.
-	 * `change` answers `undefined` to write nothing; a missing record is never written. `change` may run more than once.
-	 *
-	 * `expected` is the record as the caller last wrote or read it, when it has it: a store may try `change` on it first
-	 * and write only if the record is still exactly that (the SQL store compares the stored JSON), which saves the read.
-	 * When the record is no longer `expected`, or `change` answers `undefined` for it, the store reads it as usual, so
-	 * the answer is the same as without it.
-	 */
-	update(id: string, change: (current: T) => T | undefined, expected?: T): Promise<T | undefined>;
-	/** Whether there was one to delete. */
-	delete(id: string): Promise<boolean>;
-	/**
-	 * Deletes the record only when `should` approves it as it is now, with nothing written between the read and the
-	 * delete (the SQL store deletes only the version it read, and reads again when another writer got there first), and
-	 * answers whether it did. `should` may run more than once.
-	 */
-	deleteIf(id: string, should: (current: T) => boolean): Promise<boolean>;
-	/**
-	 * The records whose fields equal each defined field of `where` and are one of each defined field's values in
-	 * `anyOf`, oldest first: one read, so a record that changes between two of the values is answered once.
-	 */
-	list(where?: Partial<T>, anyOf?: AnyOf<T>): Promise<T[]>;
-	/**
-	 * At most `limit` matching records, newest first (`seq` descending), starting strictly older than `beforeSeq` when
-	 * given, so callers can stream or page large kinds without reading every row into memory.
-	 *
-	 * `where` (and `anyOf`) name the indexed fields the store seeks by; `filter` names extra equality filters applied in
-	 * SQL after the seek so they never displace the index or hide `since`. With `since`, the store stops scanning once
-	 * records ordered by `seq` descending fall below `since.at` on `since.field`.
-	 */
-	listNewest(
-		where: Partial<T> | undefined,
-		options: {
-			readonly limit: number;
-			readonly beforeSeq?: number;
-			readonly anyOf?: AnyOf<T>;
-			readonly filter?: Partial<T>;
-			/** Only records whose `labels` have each of these, applied as `filter` is. */
-			readonly labels?: Labels;
-			readonly since?: { readonly field: keyof T & string; readonly at: number };
-		},
-	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
-}
-
-/**
- * Writes what `make` makes of the record with this ID as it is when it is written, or of none when there is none: so what
- * it keeps of the record is never from an earlier read, which another writer may have changed since. `make` may throw to
- * write nothing, and may run more than once. A record that comes and goes meanwhile, again and again, is a `conflict`.
- */
-export async function replaceRecord<T extends { readonly id: string }>(
-	collection: Pick<Collection<T>, "insert" | "update">,
-	id: string,
-	what: string,
-	make: (existing: T | undefined) => T,
-): Promise<T> {
-	for (let attempt = 0; attempt < 3; attempt++) {
-		const changed = await collection.update(id, make);
-		if (changed !== undefined) return changed;
-		const made = make(undefined);
-		if (await collection.insert(made)) return made;
-	}
-	throw new KantelError("conflict", `${what} keep changing; read them again and redo the change`);
-}
-
-export type Labels = { readonly [key: string]: string };
-
-/** Whether `record` has each of `labels` among its own. */
-export function hasLabels(record: object, labels: Labels | undefined): boolean {
-	const own = (record as { readonly labels?: Labels }).labels;
-	return Object.entries(labels ?? {}).every(([key, value]) => own?.[key] === value);
-}
-
-/** For a list, the values a field may have: a record with any one of them. An empty list matches nothing. */
-export type AnyOf<T> = { readonly [K in keyof T]?: readonly T[K][] };
 
 /**
  * Every sandbox state except `deleted`, for indexed queries (`compute_api_records_by_account_state`,
@@ -1007,14 +944,6 @@ export interface StoredEnvironment {
 export const environmentNameKey = (environment: { readonly accountId: string; readonly name: string }) =>
 	JSON.stringify([environment.accountId, environment.name]);
 
-/** A write the store refused because it would give a second record a key another holds (an environment's or template's name). */
-export class UniqueViolation extends Error {
-	constructor(kind: string) {
-		super(`Another ${kind} record has that key`);
-		this.name = "UniqueViolation";
-	}
-}
-
 /** A template: its current version and spec (every default filled in), and its versions beside it. */
 export interface StoredTemplate {
 	readonly id: string;
@@ -1574,12 +1503,6 @@ export interface StoredIdempotency {
 	readonly claimExpiresAt?: number;
 }
 
-/** Where a newest-first page ended: the last record's timestamp and its place in the store. */
-export interface NewestCursor {
-	readonly at: number;
-	readonly seq: number;
-}
-
 export interface CommandsPageOptions {
 	readonly limit: number;
 	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
@@ -1596,16 +1519,6 @@ export interface CommandsPageOptions {
 export interface CommandsPage {
 	readonly items: ListedCommand[];
 	/** Where the next page starts; absent when nothing follows. */
-	readonly next?: NewestCursor;
-}
-
-/** The kinds whose lists the API pages by a cursor, and whose each list is. */
-export type PagedKind = "sandboxes" | "events" | "snapshots" | "deliveries" | "commands" | "egress";
-export type PagedBy = { readonly accountId: string } | { readonly sandboxId: string } | { readonly webhookId: string };
-
-/** One newest-first batch keyed by `NewestCursor`, and where the next batch starts. */
-export interface NewestPage<T> {
-	readonly items: T[];
 	readonly next?: NewestCursor;
 }
 
@@ -1703,7 +1616,7 @@ export interface SandboxRunsCursor {
 }
 
 /** Every record the compute plane keeps. */
-export interface ComputeStore {
+export interface ComputeStore extends CursorsStore {
 	/**
 	 * The records outlast the process (SQL). Sealed values then need the deployment's own key: a key made at random for
 	 * one process would leave them unreadable after a restart.
@@ -1771,11 +1684,6 @@ export interface ComputeStore {
 	/** Batched egress writes, per-sandbox trims and dead-sandbox pruning. */
 	readonly egressWrites: EgressWrites;
 	readonly egressReads: EgressReads;
-	/**
-	 * The place among its kind's (`seq`) of the record a list's cursor names, if it is there and is `of`'s. A place in the
-	 * whole store: never to be answered, or read from what a caller sent.
-	 */
-	seqOf(kind: PagedKind, id: string, of: PagedBy): Promise<number | undefined>;
 	/** Removes what would otherwise be kept for ever (`expiry.ts`). */
 	readonly expiry: ExpiryWrites;
 	/** Mounts' bundles, bucket sources and signed file URLs (experimental). */
@@ -2009,21 +1917,6 @@ export interface ComputeStore {
 	listSandboxesForLossRecovery(): Promise<StoredSandbox[]>;
 }
 
-/**
- * Whether each defined field of `where` is `===` the record's top-level field of that name: what `list` answers by. The
- * SQL store (`sql-store.ts`) checks every row with it too, so both answer the same.
- */
-export function matches<T>(record: T, where: Partial<T> | undefined, anyOf?: AnyOf<T>): boolean {
-	const fields = record as { readonly [key: string]: unknown };
-	const equal = Object.entries(where ?? {}).every(([key, value]) => value === undefined || fields[key] === value);
-	return (
-		equal &&
-		Object.entries(anyOf ?? {}).every(
-			([key, values]) => values === undefined || (values as readonly unknown[]).includes(fields[key]),
-		)
-	);
-}
-
 /** A sticky disk: an account's named, versioned disk (docs/design/disk-store.md). */
 export interface StoredStickyDisk {
 	readonly id: string;
@@ -2232,119 +2125,6 @@ export function stickyRunNoted(disk: StoredStickyDisk, hostId: string, at: numbe
 	}
 	const recent = Object.entries(disk.ranOn ?? {}).filter(([, when]) => when > at - STICKY_PREFETCH_MS);
 	return { ...disk, ranOn: { ...Object.fromEntries(recent), [hostId]: at } };
-}
-
-/** A memory collection, its records and its unique-key check: for writes over two collections at once. */
-interface MemoryTable<T extends { readonly id: string }> {
-	readonly collection: Collection<T>;
-	readonly records: Map<string, T>;
-	/** Inserts or replaces `record`, assigning a monotonic `seq` on first insertion and preserving it on replace. */
-	set(record: T): void;
-	/** Deletes `id` and its `seq`; answers whether there was one. */
-	remove(id: string): boolean;
-	/** Every record paired with its `seq`, oldest first (`seq` ascending). */
-	entries(): { readonly seq: number; readonly record: T }[];
-	/** Throws `UniqueViolation` when `record` would share its unique key with another record. */
-	check(record: T): void;
-}
-
-/**
- * A collection in a `Map`, copying records in and out. With `unique`, no two records may share its key: a write that
- * would make two throws `UniqueViolation`, as the SQL store's unique index does.
- */
-export function memoryCollection<T extends { readonly id: string }>(unique?: (record: T) => string): Collection<T> {
-	return memoryTable(unique).collection;
-}
-
-function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => string): MemoryTable<T> {
-	const records = new Map<string, T>();
-	const seqs = new Map<string, number>();
-	let nextSeq = 0;
-	const set = (record: T) => {
-		if (!seqs.has(record.id)) seqs.set(record.id, ++nextSeq);
-		records.set(record.id, structuredClone(record));
-	};
-	const remove = (id: string) => {
-		seqs.delete(id);
-		return records.delete(id);
-	};
-	const entries = () =>
-		[...records.values()].map((record) => ({ seq: seqs.get(record.id) ?? 0, record })).sort((a, b) => a.seq - b.seq);
-	const check = (record: T) => {
-		if (unique === undefined) return;
-		const key = unique(record);
-		for (const other of records.values()) {
-			if (other.id !== record.id && unique(other) === key) throw new UniqueViolation("compute");
-		}
-	};
-	const collection: Collection<T> = {
-		async get(id) {
-			const record = records.get(id);
-			return record === undefined ? undefined : structuredClone(record);
-		},
-		async put(record) {
-			check(record);
-			set(record);
-		},
-		async insert(record) {
-			if (records.has(record.id)) return false;
-			check(record);
-			set(record);
-			return true;
-		},
-		async update(id, change) {
-			const current = records.get(id);
-			if (current === undefined) return undefined;
-			const next = change(structuredClone(current));
-			if (next === undefined) return undefined;
-			check(next);
-			set(next);
-			return structuredClone(next);
-		},
-		async delete(id) {
-			return remove(id);
-		},
-		async deleteIf(id, should) {
-			const current = records.get(id);
-			if (current === undefined || !should(structuredClone(current))) return false;
-			return remove(id);
-		},
-		async list(where, anyOf) {
-			return entries()
-				.filter(({ record }) => matches(record, where, anyOf))
-				.map(({ record }) => structuredClone(record));
-		},
-		async listNewest(where, options) {
-			const limit = Math.max(1, options.limit);
-			const items: T[] = [];
-			let lastSeq: number | undefined;
-			const ordered = entries();
-			let hitSince = false;
-			for (let index = ordered.length - 1; index >= 0; index--) {
-				const entry = ordered[index];
-				if (entry === undefined) continue;
-				const { seq, record } = entry;
-				if (options.beforeSeq !== undefined && seq >= options.beforeSeq) continue;
-				if (!matches(record, where, options.anyOf)) continue;
-				if (options.since !== undefined) {
-					const value = (record as { readonly [key: string]: unknown })[options.since.field];
-					if (typeof value === "number" && value < options.since.at) {
-						hitSince = true;
-						break;
-					}
-				}
-				if (!matches(record, options.filter) || !hasLabels(record, options.labels)) continue;
-				items.push(structuredClone(record));
-				lastSeq = seq;
-				if (items.length === limit) break;
-			}
-			return {
-				items,
-				...(!hitSince && items.length === limit && lastSeq !== undefined ? { nextBeforeSeq: lastSeq } : {}),
-			};
-		},
-	};
-	return { collection, records, set, remove, entries, check };
 }
 
 /** `TemplateWrites` over memory tables: each write is made in one turn, so nothing reads half of it. */
@@ -2681,18 +2461,6 @@ function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads 
 	};
 }
 
-/** A memory table's records, in the order they were first stored. */
-const recordsOf = <T extends { readonly id: string }>(table: MemoryTable<T>): T[] =>
-	table.entries().map(({ record }) => record);
-
-/** Copies of up to `limit` of `records` due by `at`, oldest due first. */
-const soonestDue = <T>(records: readonly T[], dueAt: (record: T) => number, at: number, limit: number): T[] =>
-	records
-		.filter((record) => dueAt(record) <= at)
-		.sort((a, b) => dueAt(a) - dueAt(b))
-		.slice(0, Math.max(1, limit))
-		.map((record) => structuredClone(record));
-
 /** A `ComputeStore` in memory. */
 export function createMemoryStore(): ComputeStore {
 	const templates = memoryTable<StoredTemplate>(templateNameKey);
@@ -2741,6 +2509,7 @@ export function createMemoryStore(): ComputeStore {
 	const writeSaid = memorySaid(sandboxes, putEvent);
 	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
+		...memoryCursors({ sandboxes, events, snapshots, deliveries, commands, egress }),
 		users: users.collection,
 		async loadPerson(userId, accountId) {
 			const [user, deletion, account, member] = await Promise.all([
@@ -2839,12 +2608,6 @@ export function createMemoryStore(): ComputeStore {
 		egress: egress.collection,
 		egressWrites: memoryEgressWrites(egress, sandboxes),
 		egressReads: memoryEgressReads(egress),
-		async seqOf(kind, id, of) {
-			const found = { sandboxes, events, snapshots, deliveries, commands, egress }[kind]
-				.entries()
-				.find(({ record }) => record.id === id);
-			return found !== undefined && matches(found.record, of) ? found.seq : undefined;
-		},
 		expiry: memoryExpiryWrites({ idempotency, deliveries }, commands, sandboxes),
 		bundles: memoryCollection(),
 		bucketSources: memoryCollection(),

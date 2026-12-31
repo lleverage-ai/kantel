@@ -72,7 +72,7 @@ Nothing in the store may be logged.
 
 ## 2. Reads and writes
 
-These hold for every collection (`Collection<T>` in `store.ts`), and the memory store is the reference.
+These hold for every collection (`Collection<T>` in `store/collection.ts`), and the memory store is the reference.
 
 - **Copies in and out.** `get` and `list` answer copies. A caller changes a record only by writing it back.
 - **`put` is an upsert.** It replaces the whole record and is last-writer-wins. It doesn't compare versions.
@@ -101,8 +101,8 @@ These hold for every collection (`Collection<T>` in `store.ts`), and the memory 
   - a join token's use, only while its account and its maker's membership and deletion are as they were read
     (`updateJoinToken`).
 - **`list(where)`** answers the records whose top-level fields are `===` to each defined field of `where` (`matches`
-  in `store.ts`), **oldest first by first insertion**. A replace (`put` over an existing ID) keeps the record's place.
-  A backend may narrow the query in its own query language, but it must answer exactly what `matches` would.
+  in `store/collection.ts`), **oldest first by first insertion**. A replace (`put` over an existing ID) keeps the
+  record's place. A backend may narrow the query in its own query language, but it must answer exactly what `matches` would.
 - **Reads after writes.** A write that has resolved is visible to every later read on every gateway. No backend may
   answer reads from a replica that lags or from a cache. The service caches no record either: every call reads the
   key, membership and account it acts on.
