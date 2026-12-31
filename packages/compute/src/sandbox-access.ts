@@ -70,6 +70,8 @@ export interface SandboxAccess {
 		accountId: string,
 	): Promise<{ readonly principal: Principal; readonly role: MemberRole } | undefined>;
 	canSee(principal: Principal, sandbox: SeenSandbox, role: MemberRole): Promise<boolean>;
+	/** `canSee` of several, in their order, with whether their people have left read together. */
+	canSeeEach(principal: Principal, sandboxes: readonly SeenSandbox[], role: MemberRole): Promise<boolean[]>;
 	sandboxFor(
 		principal: Principal,
 		sandboxId: string,
@@ -218,6 +220,21 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	type HasLeft = (sandbox: SeenSandbox) => boolean | Promise<boolean>;
 	const ownerLeft: HasLeft = async (sandbox) => (await store.members.get(ownerMembership(sandbox))) === undefined;
 
+	/** Whether the person of each of `sandboxes` has left: their memberships read together, each once. */
+	async function whoLeft(sandboxes: readonly SeenSandbox[]): Promise<HasLeft> {
+		const there = new Set((await store.members.list({}, { id: sandboxes.map(ownerMembership) })).map(({ id }) => id));
+		return (sandbox) => !there.has(ownerMembership(sandbox));
+	}
+
+	async function canSeeEach(
+		principal: Principal,
+		sandboxes: readonly SeenSandbox[],
+		role: MemberRole,
+	): Promise<boolean[]> {
+		const hasLeft = await whoLeft(sandboxes.filter((sandbox) => sees(principal, sandbox, role) === "left"));
+		return Promise.all(sandboxes.map((sandbox) => canSee(principal, sandbox, role, hasLeft)));
+	}
+
 	/** `sees`, with whether its person has left read here, or as `hasLeft` has it. */
 	async function canSee(
 		principal: Principal,
@@ -318,13 +335,12 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		const roles = new Map(
 			await Promise.all(accountIds.map(async (id) => [id, await roleIn(store, principal, id)] as const)),
 		);
-		// Their people's memberships together, each once, however many sandboxes are whose.
-		const asked = found.filter((sandbox) => {
-			const role = roles.get(sandbox.accountId);
-			return role !== undefined && sees(principal, sandbox, role) === "left";
-		});
-		const there = new Set((await store.members.list({}, { id: asked.map(ownerMembership) })).map(({ id }) => id));
-		const hasLeft: HasLeft = (sandbox) => !there.has(ownerMembership(sandbox));
+		const hasLeft = await whoLeft(
+			found.filter((sandbox) => {
+				const role = roles.get(sandbox.accountId);
+				return role !== undefined && sees(principal, sandbox, role) === "left";
+			}),
+		);
 		// And their hosts, for someone kept off the shared ones.
 		const hostIds = (await mayShare(principal)) ? [] : found.flatMap(({ hostId }) => hostId ?? []);
 		const hosts = new Map((await store.hosts.list({}, { id: unique(hostIds) })).map((host) => [host.id, host]));
@@ -468,6 +484,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		granteePrincipal,
 		watcherInAccount,
 		canSee,
+		canSeeEach,
 		sandboxFor,
 		recordedFor,
 		sandboxStillFor,
