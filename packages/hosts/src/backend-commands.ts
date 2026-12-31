@@ -125,9 +125,15 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		}
 	}
 
-	/** The sandbox's host and whether it runs commands by Kantel's ID (`execControl`): detached ones, and kills. */
-	async function commandHost(sandboxId: string): Promise<{ readonly hostId: string; readonly controls: boolean }> {
-		const { hostId } = await tierOf(sandboxId);
+	/**
+	 * The sandbox's host (`read`, where the caller has just read it) and whether it runs commands by Kantel's ID
+	 * (`execControl`): detached ones, and kills.
+	 */
+	async function commandHost(
+		sandboxId: string,
+		read?: string,
+	): Promise<{ readonly hostId: string; readonly controls: boolean }> {
+		const hostId = read ?? (await tierOf(sandboxId)).hostId;
 		return { hostId, controls: (await featuresOf(hostId)).includes(HOST_FEATURES.execControl) };
 	}
 
@@ -232,9 +238,9 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 
 	return {
 		async exec(sandboxId, request): Promise<ExecResult> {
-			const checked = request.commandId !== undefined ? await commandHost(sandboxId) : undefined;
+			const checked = request.commandId !== undefined ? await commandHost(sandboxId, request.hostId) : undefined;
 			const controls = checked?.controls === true;
-			const hostId = checked?.hostId;
+			const hostId = checked?.hostId ?? request.hostId;
 			const params: HostExecParams = {
 				command: request.command,
 				...(request.cwd === undefined ? {} : { cwd: request.cwd }),
@@ -314,7 +320,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId }, { hostId });
 		},
 		async commandResult(sandboxId, commandId, how) {
-			const { hostId, controls } = await commandHost(sandboxId);
+			const { hostId, controls } = await commandHost(sandboxId, how?.hostId);
 			if (!controls) {
 				throw new KantelError("not_supported", "This sandbox's host keeps no command results");
 			}

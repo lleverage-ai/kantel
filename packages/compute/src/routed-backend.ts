@@ -43,8 +43,8 @@ type Whole<T> = Exclude<keyof SandboxBackend, keyof T> extends never ? T : never
 export interface RoutedBackendOptions {
 	readonly primary: SandboxBackend;
 	readonly fallback: SandboxBackend;
-	/** Whether `primary` holds the sandbox (it was placed there). */
-	holds(sandboxId: string): Promise<boolean>;
+	/** The host `primary` placed the sandbox on, or none where it doesn't hold it. */
+	hostOf(sandboxId: string): Promise<string | undefined>;
 	/**
 	 * Whether `fallback` holds a sandbox `primary` doesn't (its placement there is recorded). Absent, it is taken to hold
 	 * every such sandbox. One `fallback` has just made here is taken as held before then, so the calls of its boot (its
@@ -75,17 +75,19 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 	const made = (backend: SandboxBackend, sandboxIds: readonly string[]) => {
 		if (backend === fallback && fallbackHolds !== undefined) for (const id of sandboxIds) madeOnFallback.add(id);
 	};
-	/** The backend that holds the sandbox, refused when neither does. */
-	const on = async (sandboxId: string): Promise<SandboxBackend> => {
-		if (await options.holds(sandboxId)) return primary;
-		if (fallbackHolds === undefined) return fallback;
+	/** The backend that holds the sandbox, with the host `primary` has it on, refused when neither does. */
+	const held = async (sandboxId: string): Promise<{ readonly backend: SandboxBackend; readonly hostId?: string }> => {
+		const hostId = await options.hostOf(sandboxId);
+		if (hostId !== undefined) return { backend: primary, hostId };
+		if (fallbackHolds === undefined) return { backend: fallback };
 		if (await fallbackHolds(sandboxId)) {
 			madeOnFallback.delete(sandboxId);
-			return fallback;
+			return { backend: fallback };
 		}
-		if (madeOnFallback.has(sandboxId)) return fallback;
+		if (madeOnFallback.has(sandboxId)) return { backend: fallback };
 		throw placementError("unavailable", "host_unavailable", NOT_HELD);
 	};
+	const on = async (sandboxId: string): Promise<SandboxBackend> => (await held(sandboxId)).backend;
 	const forRef = (ref: string): SandboxBackend => (options.holdsSnapshot(ref) ? primary : fallback);
 
 	/**
@@ -226,7 +228,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			// again once lost). It never goes to `fallback` too, which would leave two backends holding one ID: so whether it
 			// is held is asked only of one that would.
 			if (backend === primary && own.length > 0) return primary.create({ ...spec, eligibleHosts: own });
-			if (await options.holds(spec.sandboxId)) return primary.create(heldBy(spec, own));
+			if ((await options.hostOf(spec.sandboxId)) !== undefined) return primary.create(heldBy(spec, own));
 			const placement = await backend.create(await affine(backend, spec));
 			made(backend, [spec.sandboxId]);
 			return placement;
@@ -292,9 +294,9 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			? {}
 			: {
 					async settleCreate(id: string, attempt: number, gateway: CreateGateway): Promise<CreateOutcome> {
-						const held = await options.holds(id);
-						const outcome = await (held ? primary : fallback).settleCreate?.(id, attempt, gateway);
-						return outcome ?? { state: held ? "pending" : "unplaced" };
+						const placed = (await options.hostOf(id)) !== undefined;
+						const outcome = await (placed ? primary : fallback).settleCreate?.(id, attempt, gateway);
+						return outcome ?? { state: placed ? "pending" : "unplaced" };
 					},
 				}),
 		// A start is settled by the backend that holds the sandbox; one that can't say leaves it as it is.
@@ -333,12 +335,15 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		// for. Without `fallbackHolds`, `fallback` holds everything `primary` doesn't, and answers it.
 		async destroy(id, destroyOptions?: DestroyOptions) {
 			const made = madeOnFallback.delete(id);
-			if (await options.holds(id)) return primary.destroy(id, destroyOptions);
+			if ((await options.hostOf(id)) !== undefined) return primary.destroy(id, destroyOptions);
 			if (fallbackHolds !== undefined && !made && !(await fallbackHolds(id)))
 				return primary.destroy(id, destroyOptions);
 			return fallback.destroy(id, destroyOptions);
 		},
-		exec: async (id, request) => (await on(id)).exec(id, request),
+		async exec(id, request) {
+			const { backend, hostId } = await held(id);
+			return backend.exec(id, { ...request, hostId });
+		},
 		async killCommand(id, commandId) {
 			const backend = await on(id);
 			if (backend.killCommand === undefined) {
@@ -347,11 +352,11 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			await backend.killCommand(id, commandId);
 		},
 		async commandResult(id, commandId, how) {
-			const backend = await on(id);
+			const { backend, hostId } = await held(id);
 			if (backend.commandResult === undefined) {
 				throw new KantelError("not_supported", "This sandbox's backend keeps no command results");
 			}
-			return backend.commandResult(id, commandId, how);
+			return backend.commandResult(id, commandId, { ...how, hostId });
 		},
 		async commandOutput(id, commandId, stream, range, signal) {
 			const backend = await on(id);
@@ -467,7 +472,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			: {
 					// Where the backend holding it placed it, even while it boots there.
 					async placedOn(id: string) {
-						return ((await options.holds(id)) ? primary : fallback).placedOn?.(id);
+						return ((await options.hostOf(id)) === undefined ? fallback : primary).placedOn?.(id);
 					},
 				}),
 		async updateEgress(id, egress, revision) {
