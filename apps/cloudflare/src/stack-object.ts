@@ -193,10 +193,15 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 			console.error("kantel: the GitHub runner pass failed", error);
 			return Date.now() + 60_000;
 		});
-		const trimming = this.#bootTrimmer.trim();
-		if (trimming !== undefined) this.ctx.waitUntil(trimming);
+		const trimmer = this.#bootTrimmer;
+		const trimming = trimmer.trim();
+		if (trimming !== undefined) {
+			const ended = trimming.then(() => (trimmer.retryAt === undefined ? undefined : this.wakeAt(trimmer.retryAt)));
+			this.ctx.waitUntil(ended);
+		}
 		const reported = this.#storageReporter.report();
-		const next = [swept, deletion, runners, reported, await this.#indexBuilder.pass()].filter((at) => at !== undefined);
+		const built = await this.#indexBuilder.pass();
+		const next = [swept, deletion, runners, trimmer.retryAt, reported, built].filter((at) => at !== undefined);
 		await this.wakeAt(Math.min(...next));
 	}
 

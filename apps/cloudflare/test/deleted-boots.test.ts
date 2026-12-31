@@ -98,6 +98,7 @@ describe("trimming deleted sandboxes' records", () => {
 		const stopping = createBootTrimmer(storage, { now: () => at, pause: async () => fail(true) });
 		await stopping.trim();
 		expect(console.error).toHaveBeenCalledOnce();
+		expect(stopping.retryAt).toBe(at + TRIM_AGAIN_MS);
 		expect(withBoot()).toBe(all - TRIM_BATCH);
 		// It waits a while before it tries again.
 		fail(false);
@@ -111,6 +112,7 @@ describe("trimming deleted sandboxes' records", () => {
 		const going = later.trim();
 		expect(later.trim()).toBeUndefined();
 		await going;
+		expect(later.retryAt).toBeUndefined();
 		expect(withBoot()).toBe(0);
 		expect(console.log).toHaveBeenCalledWith(expect.stringContaining(`trimmed ${all - TRIM_BATCH * 2} deleted`));
 

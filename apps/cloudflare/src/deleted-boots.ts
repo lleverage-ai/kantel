@@ -27,6 +27,8 @@ const TRIM_SQL = `UPDATE compute_api_records SET data = json_remove(data, '$.tem
 export interface BootTrimmer {
 	/** Goes on with it unless it is running or finished: the promise is for the object to stay up for. It never fails. */
 	trim(): Promise<void> | undefined;
+	/** When to call again, once a batch has failed. */
+	readonly retryAt: number | undefined;
 }
 
 export function createBootTrimmer(
@@ -44,7 +46,7 @@ export function createBootTrimmer(
 	const pause = options.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, PAUSE_MS)));
 	let running = false;
 	let finished = false;
-	let notBefore = 0;
+	let retryAt: number | undefined;
 
 	/** One batch, kept together with its place: its last `seq` and how many it trimmed, or undefined once none is left. */
 	function batch(after: number): { readonly last: number; readonly trimmed: number } | undefined {
@@ -74,9 +76,13 @@ export function createBootTrimmer(
 	}
 
 	return {
+		get retryAt() {
+			return retryAt;
+		},
 		trim() {
-			if (running || finished || now() < notBefore) return undefined;
+			if (running || finished || (retryAt !== undefined && now() < retryAt)) return undefined;
 			running = true;
+			retryAt = undefined;
 			const go = async () => {
 				const place = storage.kv.get(PLACE_KEY);
 				if (place === true) finished = true;
@@ -84,7 +90,7 @@ export function createBootTrimmer(
 			};
 			return go()
 				.catch((error: unknown) => {
-					notBefore = now() + TRIM_AGAIN_MS;
+					retryAt = now() + TRIM_AGAIN_MS;
 					console.error("kantel: could not trim the deleted sandboxes' records", error);
 				})
 				.finally(() => {
