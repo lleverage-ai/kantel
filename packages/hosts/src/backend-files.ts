@@ -104,13 +104,14 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 
 	/**
 	 * Refuses a file stream with `not_supported` unless the sandbox's host can stream files, so the compute service falls
-	 * back to `readFile` and `writeFile`.
+	 * back to `readFile` and `writeFile`, returning its host ID so callers don't look it up again.
 	 */
-	async function streamingHost(sandboxId: string): Promise<void> {
+	async function streamingHost(sandboxId: string): Promise<string> {
 		const { hostId } = await tierOf(sandboxId);
 		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams)) {
 			throw new KantelError("not_supported", "This sandbox's host can't stream files");
 		}
+		return hostId;
 	}
 
 	/** Refuses a sandbox whose host doesn't take files in parts, returning its host ID so callers don't look it up again. */
@@ -172,7 +173,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			};
 		},
 		async readFileStream(sandboxId, path): Promise<FileStream> {
-			await streamingHost(sandboxId);
+			const hostId = await streamingHost(sandboxId);
 			// The sink is made before the stream is opened: the host may send a small file whole before `openFile`
 			// resolves. What arrives waits here until the reader takes it, and the reader's takings go back to the host
 			// (`stream.ack`), which sends no more than FILE_STREAM_WINDOW_BYTES past them: a slow client holds the host
@@ -291,7 +292,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 					queue.wake?.();
 				},
 			};
-			const opened = await hosts.sandboxes.openFile(sandboxId, { path, op: "read" }, sink);
+			const opened = await hosts.sandboxes.openFile(sandboxId, { path, op: "read" }, sink, hostId);
 			handle = opened.stream;
 			size = opened.size;
 			if (overran) handle.close();
@@ -308,7 +309,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 			await call(sandboxId, HostMethods.fileExtract, { archive, target }, undefined, 30 * 60_000, undefined, hostId);
 		},
 		async writeFileStream(sandboxId, path, body, mode) {
-			await streamingHost(sandboxId);
+			const hostId = await streamingHost(sandboxId);
 			let settle: (reason: string) => void = () => undefined;
 			const ended = new Promise<string>((resolve) => {
 				settle = resolve;
@@ -330,6 +331,7 @@ export function createBackendFiles({ hosts, now, calls }: BackendFilesOptions): 
 						if (!finished) reader?.cancel().catch(() => undefined);
 					},
 				},
+				hostId,
 			);
 			reader = body.getReader();
 			try {

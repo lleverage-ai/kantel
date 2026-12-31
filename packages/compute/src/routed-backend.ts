@@ -34,6 +34,12 @@ import type {
 	UpgradeSpec,
 } from "./backend.ts";
 
+/**
+ * `T`, or nothing where it doesn't name every method a backend may have: an optional one left out compiles anywhere else,
+ * and would only look as though neither backend had it.
+ */
+type Whole<T> = Exclude<keyof SandboxBackend, keyof T> extends never ? T : never;
+
 export interface RoutedBackendOptions {
 	readonly primary: SandboxBackend;
 	readonly fallback: SandboxBackend;
@@ -154,7 +160,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		return { ...spec, eligibleHosts: own };
 	}
 
-	return {
+	const routed = {
 		...templates,
 		// The backend that has the host says; one with no word (the stub) has every host it has connected.
 		...(primary.hostConnected === undefined && fallback.hostConnected === undefined
@@ -358,6 +364,51 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		writeFile: async (id, path, content, mode, options) => (await on(id)).writeFile(id, path, content, mode, options),
 		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
 		listFiles: async (id, path) => (await on(id)).listFiles(id, path),
+		...(primary.readFileStream === undefined && fallback.readFileStream === undefined
+			? {}
+			: {
+					async readFileStream(id: string, path: string) {
+						const backend = await on(id);
+						if (backend.readFileStream === undefined) {
+							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
+						}
+						return backend.readFileStream(id, path);
+					},
+				}),
+		// Refused with its body unread, which the caller may then send in parts.
+		...(primary.writeFileStream === undefined && fallback.writeFileStream === undefined
+			? {}
+			: {
+					async writeFileStream(id: string, path: string, body: ReadableStream<Uint8Array>, mode?: number) {
+						const backend = await on(id);
+						if (backend.writeFileStream === undefined) {
+							throw new KantelError("not_supported", "This sandbox's backend can't stream files");
+						}
+						return backend.writeFileStream(id, path, body, mode);
+					},
+				}),
+		...(primary.extractArchive === undefined && fallback.extractArchive === undefined
+			? {}
+			: {
+					async extractArchive(id: string, archive: string, target: string) {
+						const backend = await on(id);
+						if (backend.extractArchive === undefined) {
+							throw new KantelError("not_supported", "This sandbox's backend can't extract archives");
+						}
+						return backend.extractArchive(id, archive, target);
+					},
+				}),
+		...(primary.refreshMounts === undefined && fallback.refreshMounts === undefined
+			? {}
+			: {
+					async refreshMounts(id: string, path?: string) {
+						const backend = await on(id);
+						if (backend.refreshMounts === undefined) {
+							throw new KantelError("not_supported", "This sandbox's backend can't refresh its mounts");
+						}
+						return backend.refreshMounts(id, path);
+					},
+				}),
 		async writeFilePart(id, path, upload, offset, body) {
 			const backend = await on(id);
 			if (backend.writeFilePart === undefined) {
@@ -508,5 +559,6 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		...(primary.snapshotSizes === undefined && fallback.snapshotSizes === undefined
 			? {}
 			: { snapshotSizes: async (hostId: string) => (await forHost(hostId)).snapshotSizes?.(hostId) }),
-	};
+	} satisfies SandboxBackend;
+	return routed satisfies Whole<typeof routed>;
 }
