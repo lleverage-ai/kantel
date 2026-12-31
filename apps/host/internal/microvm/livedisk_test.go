@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,10 +30,14 @@ type fakeVMAPI struct {
 	mu           sync.Mutex
 	asked        []string
 	barriers     int
+	states       int
 	paused       bool
 	dropPause    bool
 	failResume   bool
 	failSnapshot bool
+	// holdResume, when set, is what a resume waits for.
+	holdResume chan struct{}
+	resuming   atomic.Bool
 }
 
 func (f *fakeVMAPI) serve(t *testing.T, dir string) {
@@ -50,6 +55,14 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 			_, _ = io.WriteString(w, `{"vcpu_count":2,"mem_size_mib":2048}`)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/" {
+			f.mu.Lock()
+			f.states++
+			state := map[bool]string{false: "Running", true: "Paused"}[f.paused]
+			f.mu.Unlock()
+			_, _ = io.WriteString(w, `{"app_name":"Firecracker","id":"vm","state":"`+state+`","vmm_version":"1.17.0"}`)
+			return
+		}
 		if r.URL.Path == "/snapshot/create" && f.failSnapshot {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"fault_message":"no space left on device"}`)
@@ -59,6 +72,10 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 			State string `json:"state"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.State == "Resumed" && f.holdResume != nil {
+			f.resuming.Store(true)
+			<-f.holdResume
+		}
 		f.mu.Lock()
 		f.asked = append(f.asked, body.State)
 		switch body.State {
@@ -84,6 +101,13 @@ func (f *fakeVMAPI) serve(t *testing.T, dir string) {
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { srv.Close() })
+}
+
+// wasAsked is how many times the VM's state was asked for.
+func (f *fakeVMAPI) wasAsked() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.states
 }
 
 func (f *fakeVMAPI) state() (asked []string, paused bool) {

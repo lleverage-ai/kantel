@@ -196,30 +196,37 @@ func (m *Machine) Pid() int { return m.proc.Pid }
 func (m *Machine) Done() <-chan struct{} { return m.done }
 
 func (m *Machine) call(ctx context.Context, method, path string, body any) error {
+	_, err := m.ask(ctx, method, path, body)
+	return err
+}
+
+// ask is call, with what the API answers.
+func (m *Machine) ask(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://firecracker"+path, reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("content-type", "application/json")
 	res, err := m.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("firecracker %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("firecracker %s %s: %w", method, path, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
 		raw, _ := io.ReadAll(res.Body)
-		return fmt.Errorf("firecracker %s %s: %d %s", method, path, res.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("firecracker %s %s: %d %s", method, path, res.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	_, _ = io.Copy(io.Discard, res.Body)
-	return nil
+	// What was asked is done, whatever becomes of its answer.
+	raw, _ := io.ReadAll(res.Body)
+	return raw, nil
 }
 
 // BootConfig is a cold boot's VM.
@@ -389,6 +396,22 @@ func (m *Machine) Pause(ctx context.Context) error {
 
 func (m *Machine) Resume(ctx context.Context) error {
 	return m.call(ctx, http.MethodPatch, "/vm", map[string]string{"state": "Resumed"})
+}
+
+// Paused says whether the vCPUs are stopped (Pause). Firecracker answers once it is done with what it was asked before,
+// a snapshot of the VM's memory included, however long that takes.
+func (m *Machine) Paused(ctx context.Context) (bool, error) {
+	raw, err := m.ask(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return false, err
+	}
+	var vm struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &vm); err != nil {
+		return false, fmt.Errorf("firecracker GET /: %w", err)
+	}
+	return vm.State == "Paused", nil
 }
 
 // Barrier returns once the VM's VMM thread has handled a request (GET /machine-config) sent now. Firecracker runs every

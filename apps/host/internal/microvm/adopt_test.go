@@ -22,6 +22,18 @@ import (
 // connection and never answer.
 func leftRunning(t *testing.T, ids ...string) string {
 	t.Helper()
+	return leftRunningWith(t, func(vm string) {
+		ln, err := net.Listen("unix", filepath.Join(vm, fc.APISocket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+	}, ids...)
+}
+
+// leftRunningWith is leftRunning with each VM's API served by serve, in the VM's directory.
+func leftRunningWith(t *testing.T, serve func(vm string), ids ...string) string {
+	t.Helper()
 	// A short directory: a Unix socket's path is at most 108 bytes.
 	root, err := os.MkdirTemp("", "kh")
 	if err != nil {
@@ -31,11 +43,7 @@ func leftRunning(t *testing.T, ids ...string) string {
 	for i, id := range ids {
 		dir := filepath.Join(root, "sandboxes", id)
 		cmd := startLeftover(t, filepath.Join(dir, "vm"))
-		ln, err := net.Listen("unix", filepath.Join(dir, "vm", fc.APISocket))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { ln.Close() })
+		serve(filepath.Join(dir, "vm"))
 		raw, _ := json.Marshal(meta{ID: id, Size: "default", State: proto.StateRunning, Slot: i + 1, Pid: cmd.Process.Pid})
 		if err := os.WriteFile(filepath.Join(dir, "meta.json"), raw, 0o600); err != nil {
 			t.Fatal(err)
@@ -118,4 +126,56 @@ func TestASandboxWithoutItsRulesSaysItsNetworkIsOff(t *testing.T) {
 	if now, _ := m.Get("sbx_a"); now.HealthReason != networkOffReason {
 		t.Fatalf("%+v", now)
 	}
+}
+
+// A VM the previous run left paused is resumed, and one left running isn't asked to; one that won't resume is stopped,
+// its disk kept, with an error that says why, rather than frozen and reported running.
+func TestAdoptResumesAVMLeftPaused(t *testing.T) {
+	adopt := func(t *testing.T, api *fakeVMAPI) (*Manager, *events) {
+		t.Helper()
+		root := leftRunningWith(t, func(vm string) { api.serve(t, vm) }, "sbx_a")
+		ev := &events{}
+		m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: dryNetwork(t), Events: ev.add, Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Close)
+		return m, ev
+	}
+	t.Run("paused", func(t *testing.T) {
+		api := &fakeVMAPI{paused: true, holdResume: make(chan struct{})}
+		m, _ := adopt(t, api)
+		// The hello's list has it while its resume is waited for.
+		waitFor(t, "the resume asked for", api.resuming.Load)
+		listed := make(chan []proto.SandboxInfo, 1)
+		go func() { listed <- m.List() }()
+		select {
+		case all := <-listed:
+			if len(all) != 1 || all[0].State != proto.StateRunning || all[0].HealthAt == 0 {
+				t.Errorf("%+v", all)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the list waited for the resume")
+		}
+		close(api.holdResume)
+		waitFor(t, "the resume", func() bool { _, paused := api.state(); return !paused })
+		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateRunning || info.Error != "" {
+			t.Fatalf("%+v, %v", info, err)
+		}
+	})
+	t.Run("running", func(t *testing.T) {
+		api := &fakeVMAPI{}
+		adopt(t, api)
+		waitFor(t, "its state asked", func() bool { return api.wasAsked() > 0 })
+		if asked, _ := api.state(); len(asked) != 0 {
+			t.Fatalf("asked for %v", asked)
+		}
+	})
+	t.Run("won't resume", func(t *testing.T) {
+		m, ev := adopt(t, &fakeVMAPI{paused: true, failResume: true})
+		waitFor(t, "its exit", func() bool { return len(ev.all()) > 0 })
+		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateStopped || info.Error != killedPaused {
+			t.Fatalf("%+v, %v", info, err)
+		}
+	})
 }
