@@ -41,7 +41,7 @@ func (h *Host) createSandbox(ctx context.Context, p proto.CreateParams) (any, er
 			return nil, err
 		}
 	}
-	h.requireProtected(p.SandboxID, p.Egress)
+	h.takeEgress(p.SandboxID, p.Egress)
 	h.requireSigningVersion(p.SandboxID, p.GitSigning, p.SigningVersion)
 	e, fresh, err := h.prepareEgress(h.tierName(p.Tier), p.SandboxID, p.Egress)
 	if err != nil {
@@ -154,7 +154,7 @@ func (h *Host) bootEgress(t Tier, name string, p proto.ResumeParams) (proto.Resu
 			return p, err
 		}
 	} else {
-		h.requireProtected(p.SandboxID, p.Egress)
+		h.takeEgress(p.SandboxID, p.Egress)
 		e, _, err := h.prepareEgress(name, p.SandboxID, p.Egress)
 		if err != nil {
 			return p, err
@@ -228,7 +228,7 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error)
 			return nil, err
 		}
 	}
-	h.requireProtected(p.NewID, p.Egress)
+	h.takeEgress(p.NewID, p.Egress)
 	h.requireSigningVersion(p.NewID, p.GitSigning, p.SigningVersion)
 	// The fork gets its own CA: its parent's would let one sandbox's key be used for another's traffic.
 	e, fresh, err := h.prepareEgress(name, p.NewID, p.Egress)

@@ -88,6 +88,7 @@ export function createWelcomes(options: WelcomesOptions): Welcomes {
 		// would be, so the host is told nothing and does as with an older Kantel.
 		...(compute.link?.recordUsage === undefined ? {} : { usageAcks: true }),
 		holdingsDelta: true,
+		...(compute.link === undefined ? {} : { upstreamFetch: true }),
 	});
 	/**
 	 * Whether a host may be in its pool's mesh as far as the host is concerned: it runs the mesh and is in a pool, with

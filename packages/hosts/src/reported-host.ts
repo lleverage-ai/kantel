@@ -11,6 +11,10 @@ export const enforcesPolicy = (host: HostRecord): boolean =>
 export const supportsGitSigning = (host: HostRecord): boolean =>
 	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.gitSigning) === true;
 
+/** Whether a host fetches upstreams' credentials itself, rather than being sent them. */
+export const fetchesUpstream = (host: HostRecord): boolean =>
+	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.upstreamFetch) === true;
+
 /** Whether a host reports templates (`HOST_FEATURES.templates`): only such a host is sent a build or a template create. */
 export const runsTemplates = (host: HostRecord): boolean =>
 	storedFacts(host.facts)?.features?.includes(HOST_FEATURES.templates) === true;

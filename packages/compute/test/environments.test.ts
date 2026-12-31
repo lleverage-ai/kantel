@@ -796,6 +796,26 @@ describe("protectedTable", () => {
 	});
 });
 
+describe("an upstream's credentials", () => {
+	it("are the sandbox's own host's alone, where it asks, with or without an environment", async () => {
+		const { api, tom } = setup();
+		const upstream = { url: "http://gateway.example:3128", headers: { "x-gateway-key": "hush-789" } };
+		await tom.putProxySettings({ enabled: true, upstream, attribution: true });
+		const environment = await githubEnvironment(tom);
+		const bare = await tom.createSandbox({ wait: true });
+		const sandbox = await tom.createSandbox({ environment: environment.id, wait: true });
+		for (const { id } of [bare, sandbox]) {
+			expect(await api.service.protectedTable(STUB_HOST_ID, id, { upstream: true })).toMatchObject({
+				upstream: { ...upstream, attribution: true },
+			});
+			expect(await api.service.protectedTable(STUB_HOST_ID, id)).not.toHaveProperty("upstream");
+			expect(await api.service.protectedTable("host_other", id, { upstream: true })).toBeUndefined();
+		}
+		await tom.putProxySettings({ enabled: false, upstream: { url: upstream.url } });
+		expect(await api.service.protectedTable(STUB_HOST_ID, bare.id, { upstream: true })).not.toHaveProperty("upstream");
+	});
+});
+
 describe("recordEgress", () => {
 	it("keeps a host's reports for its own sandboxes, without query strings, the newest 1000", async () => {
 		const { api, tom } = setup();

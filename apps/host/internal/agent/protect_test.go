@@ -153,7 +153,7 @@ func secretsAnswer(m proto.Message) *proto.Message {
 
 func TestFetchTable(t *testing.T) {
 	l := newFakeLink(secretsAnswer)
-	table, err := fetchTable(context.Background(), l.c.Call, "sbx_1")
+	table, err := fetchTable(context.Background(), l.c.Call, proto.SecretsFetch{SandboxID: "sbx_1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestFetchTable(t *testing.T) {
 	bad := newFakeLink(func(m proto.Message) *proto.Message {
 		return &proto.Message{Type: "result", ID: m.ID, Result: json.RawMessage(`{"entries":"` + testValue + `"}`)}
 	})
-	if _, err := fetchTable(context.Background(), bad.c.Call, "sbx_1"); err == nil || strings.Contains(err.Error(), testValue) {
+	if _, err := fetchTable(context.Background(), bad.c.Call, proto.SecretsFetch{SandboxID: "sbx_1"}); err == nil || strings.Contains(err.Error(), testValue) {
 		t.Fatalf("a bad answer: %v", err)
 	}
 }

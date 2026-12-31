@@ -6,7 +6,7 @@
  * package doesn't decide who may use which sandbox, only where it runs and how it is reached.
  */
 import { type Clock, isKantelError, KantelError, systemClock } from "@kantel/contracts";
-import { createCheckedCalls } from "./checked-calls.ts";
+import { createCheckedCalls, mayAttribute } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink } from "./compute-link.ts";
 import { parseHostCapacity, parseHostFacts, parseHostUsage } from "./facts.ts";
@@ -335,9 +335,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		onEvent(hostId, event) {
 			reports.onEvent(hostId, event);
 		},
-		async secrets(hostId, sandboxId) {
+		async secrets(hostId, sandboxId, asked) {
 			if (compute.link === undefined) throw new Error("The compute plane isn't linked yet");
-			return compute.link.secrets(hostId, sandboxId);
+			const secrets = await compute.link.secrets(hostId, sandboxId, asked);
+			if (secrets?.upstream === undefined) return secrets;
+			const { attributionKey, ...upstream } = secrets.upstream;
+			if (attributionKey === undefined || mayAttribute(await store.getHost(hostId))) return secrets;
+			return { ...secrets, upstream };
 		},
 		async env(hostId, sandboxId) {
 			if (compute.link?.env === undefined) throw new Error("The compute plane isn't linked yet");

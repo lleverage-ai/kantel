@@ -31,8 +31,11 @@ export interface LinkedCompute {
  * keeping their egress logs. Each is given the host the connection was checked against.
  */
 export interface HostComputeLink {
-	/** A sandbox's protected values, or `undefined` unless the sandbox is on `hostId`. */
-	secrets(hostId: string, sandboxId: string): Promise<HostSecrets | undefined>;
+	/**
+	 * A sandbox's protected values, with its upstream's credentials where `upstream` asks for them, or `undefined` unless
+	 * the sandbox is on `hostId`.
+	 */
+	secrets(hostId: string, sandboxId: string, options: { readonly upstream: boolean }): Promise<HostSecrets | undefined>;
 	/** A sandbox's env as the compute plane has it now, or `undefined` unless the sandbox is on `hostId`. */
 	env?(hostId: string, sandboxId: string): Promise<HostEnvAnswer | undefined>;
 	/** A sandbox's Git signing key for host memory only, or `undefined` unless the sandbox is on `hostId`. */

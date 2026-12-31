@@ -27,10 +27,15 @@ const LOCATE_NAME_LIMIT = 200;
 
 export interface HubAnswersOptions {
 	/**
-	 * A host's `secrets.fetch`: the sandbox's protected values, or `undefined` unless the sandbox is on `hostId` (answered
-	 * `not_found`). Absent, every fetch is answered `unavailable`.
+	 * A host's `secrets.fetch`: the sandbox's protected values, and its upstream's credentials where the host asks for
+	 * them, or `undefined` unless the sandbox is on `hostId` (answered `not_found`). Absent, every fetch is answered
+	 * `unavailable`.
 	 */
-	secrets?(hostId: string, sandboxId: string): Promise<HostSecrets | undefined>;
+	secrets?(
+		hostId: string,
+		sandboxId: string,
+		options: { readonly upstream: boolean },
+	): Promise<HostSecrets | undefined>;
 	/**
 	 * A host's `env.fetch`: the sandbox's env as Kantel has it now, or `undefined` unless the sandbox is on `hostId`
 	 * (answered `not_found`). Absent, every fetch is answered `unsupported`, and the host applies the env it was sent.
@@ -214,7 +219,8 @@ export function createHubAnswers(options: HubAnswersOptions): HubAnswers {
 			reply({ error: { code: "unsupported", message: `Kantel answers no ${String(message.method)} call` } });
 			return;
 		}
-		const sandboxId = (message.params as { readonly sandboxId?: unknown } | null | undefined)?.sandboxId;
+		const asked = message.params as { readonly sandboxId?: unknown; readonly upstream?: unknown } | null | undefined;
+		const sandboxId = asked?.sandboxId;
 		if (typeof sandboxId !== "string" || sandboxId === "") {
 			reply({ error: { code: "not_found", message: "secrets.fetch names no sandbox" } });
 			return;
@@ -224,7 +230,7 @@ export function createHubAnswers(options: HubAnswersOptions): HubAnswers {
 			return;
 		}
 		try {
-			const secrets = await options.secrets(connection.hostId, sandboxId);
+			const secrets = await options.secrets(connection.hostId, sandboxId, { upstream: asked?.upstream === true });
 			if (secrets === undefined) {
 				reply({ error: { code: "not_found", message: `No sandbox ${sandboxId} on this host` } });
 			} else {

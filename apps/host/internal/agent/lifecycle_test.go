@@ -121,6 +121,16 @@ func (f *lifecycleTier) Get(id string) (proto.SandboxInfo, error) {
 	return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrNotFound, Message: id}
 }
 
+func (f *lifecycleTier) List() []proto.SandboxInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []proto.SandboxInfo
+	for id := range f.egress {
+		out = append(out, proto.SandboxInfo{ID: id, Tier: microvm.Tier})
+	}
+	return out
+}
+
 func (f *lifecycleTier) Stop(_ context.Context, p proto.StopParams) (proto.SnapshotInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

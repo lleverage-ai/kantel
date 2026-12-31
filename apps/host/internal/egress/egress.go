@@ -64,6 +64,12 @@ type Rules struct {
 	AttributionKey string
 	// Headers go to the upstream on every request (never Kantel-* ones, which are the host's).
 	Headers map[string]string
+	// UpstreamCredentials says AttributionKey and Headers are Proxy.Secrets' to give, for each connection and request
+	// (withCredentials).
+	UpstreamCredentials bool
+	// noCredentials says it couldn't: nothing the rules allow goes on (decide), as without them the upstream can't
+	// tell whose it is, and past it is no way out the account's settings give.
+	noCredentials bool
 	// Allow and Deny are host patterns ("example.com", "*.example.com"); Deny wins. DefaultDeny refuses hosts no
 	// rule names.
 	Allow       []string
@@ -115,6 +121,8 @@ type Secrets interface {
 	protect.Provider
 	// Values answers a sandbox's entries, to scrub what comes back.
 	Values(ctx context.Context, sandboxID string) ([]protect.Entry, error)
+	// Upstream answers the credentials of a sandbox's upstream proxy at url.
+	Upstream(ctx context.Context, sandboxID, url string) (protect.Upstream, error)
 }
 
 // The headers a refusal carries, and the proxy check's.
@@ -245,6 +253,23 @@ func (p *Proxy) directTransport() *http.Transport {
 // Resolver names the sandbox a request is for, from its connection's source and (for a trusted forwarder such as
 // the isolate worker) the request.
 type Resolver func(req *http.Request) (Rules, bool)
+
+// withCredentials is resolve with the rules' upstream credentials put in, where they are to be fetched.
+func (p *Proxy) withCredentials(resolve Resolver) Resolver {
+	return func(req *http.Request) (Rules, bool) {
+		r, ok := resolve(req)
+		if !ok || !r.UpstreamCredentials {
+			return r, ok
+		}
+		r.noCredentials = true
+		if p.Secrets != nil {
+			if up, err := p.Secrets.Upstream(context.Background(), r.SandboxID, r.Upstream); err == nil {
+				r.Headers, r.AttributionKey, r.noCredentials = up.Headers, up.AttributionKey, false
+			}
+		}
+		return r, true
+	}
+}
 
 // ServeConn handles one connection whose sandbox the caller resolves (the isolate tier's vsock bridge).
 func (p *Proxy) ServeConn(conn net.Conn, resolve Resolver) {
@@ -621,6 +646,7 @@ func (p *Proxy) handle(conn net.Conn) {
 
 func (p *Proxy) handleWith(conn net.Conn, resolve Resolver) {
 	defer conn.Close()
+	resolve = p.withCredentials(resolve)
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	reader := bufio.NewReader(conn)
 	req, err := http.ReadRequest(reader)
@@ -704,7 +730,7 @@ func (p *Proxy) connect(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 	v := rules.decide(host, "", "", scope)
 	rec.Rule = v.rule
 	if !v.allowed {
-		p.refuseRecord(conn, rec, refusal{status: http.StatusForbidden, code: CodeDenied, rule: v.rule, message: v.reason})
+		p.refuseRecord(conn, rec, v.refusal())
 		return
 	}
 	rec.Allowed = true
@@ -723,7 +749,7 @@ func (p *Proxy) proxyForm(conn net.Conn, req *http.Request, rules Rules, attribu
 	v := rules.decide(host, req.Method, rec.Path, scopeRequest)
 	rec.Rule = v.rule
 	if !v.allowed {
-		p.refuseRecord(conn, rec, refusal{status: http.StatusForbidden, code: CodeDenied, rule: v.rule, message: v.reason})
+		p.refuseRecord(conn, rec, v.refusal())
 		return
 	}
 	rec.Allowed = true

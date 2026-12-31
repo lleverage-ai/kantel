@@ -477,7 +477,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			say({ kind: "mounts", sandboxId, mounts, ...(at === undefined ? {} : { at }) }),
 		welcomeNow: () => ask<HostWelcome>("welcomeNow"),
 		meshPeersNow: () => ask<readonly HostMeshPeer[] | undefined>("meshPeersNow"),
-		secrets: (_, sandboxId) => ask<HostSecrets | undefined>("secrets", sandboxId),
+		secrets: (_, sandboxId, asked) => ask<HostSecrets | undefined>("secrets", sandboxId, asked),
 		env: (_, sandboxId) => ask<HostEnvAnswer | undefined>("env", sandboxId),
 		signing: (_, sandboxId) => ask<HostSigningKey | undefined>("signing", sandboxId),
 		bucketSource: (_, sandboxId, id) => ask<HostBucketSource | undefined>("bucketSource", sandboxId, id),

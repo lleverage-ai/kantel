@@ -33,6 +33,9 @@ type Welcome struct {
 	// HoldingsDelta says Kantel carries forward omitted stickyDisks, holdings and fetches from earlier reports on this
 	// connection, so heartbeats may leave them out when unchanged. The connection's first welcome decides it.
 	HoldingsDelta bool `json:"holdingsDelta,omitempty"`
+	// UpstreamFetch says Kantel answers secrets.fetch with an upstream's credentials (FeatureUpstreamFetch), so the host
+	// needs none of those an earlier Kantel sent it, and takes them off its disk.
+	UpstreamFetch bool `json:"upstreamFetch,omitempty"`
 	// GrantKey is the control plane's Ed25519 public key for fetch grants, its 32 raw bytes in base64url: a host serves
 	// a peer's fetch only with a grant it signed (DiskLocateResult.Grant). Empty while the control plane has none. It is
 	// the first of GrantKeys, for hosts from before rotation.

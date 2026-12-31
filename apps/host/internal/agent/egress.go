@@ -36,8 +36,40 @@ func (h *Host) egressRules(sandboxID, account string, e *proto.Egress) egress.Ru
 		return r
 	}
 	r.Upstream, r.Token, r.AttributionKey, r.Headers = e.Upstream, e.Token, e.AttributionKey, e.Headers
-	r.UpstreamCACert = e.CACert
+	r.UpstreamCACert, r.UpstreamCredentials = e.CACert, e.UpstreamCredentials && e.Upstream != ""
 	return r
+}
+
+// dropCredentials takes the upstream credentials an earlier Kantel sent off the host's disk, now this one answers for
+// them (Welcome.UpstreamFetch): each sandbox's egress says instead that they are to be fetched. One whose record can't
+// be written is tried again at the next welcome.
+func (h *Host) dropCredentials() {
+	for _, name := range h.order {
+		t := h.tiers[name]
+		r, ok := t.(egressReader)
+		if !ok {
+			continue
+		}
+		for _, info := range t.List() {
+			if err := h.dropCredentialsOf(t, r, info.ID); err != nil {
+				h.log.Warn("a sandbox's upstream credentials are still on disk", "sandbox", info.ID, "error", err)
+			}
+		}
+	}
+}
+
+func (h *Host) dropCredentialsOf(t Tier, r egressReader, sandboxID string) error {
+	// Read without the lock first: most sandboxes have none, and a long create or stop holds it.
+	if e, err := r.EgressOf(sandboxID); err != nil || !e.HoldsCredentials() {
+		return nil
+	}
+	defer h.lifecycle.lock(sandboxID)()
+	e, err := r.EgressOf(sandboxID)
+	if err != nil || !e.HoldsCredentials() {
+		// Deleted, or given another egress, meanwhile.
+		return nil
+	}
+	return t.SetEgress(sandboxID, e.ByReference())
 }
 
 // destinations is where the egress proxy may connect: public addresses, and the private ranges the operator allows;

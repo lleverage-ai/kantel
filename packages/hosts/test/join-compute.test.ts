@@ -26,6 +26,7 @@ function joined(options: Partial<JoinComputeOptions> = {}) {
 	const given: HostComputeLink[] = [];
 	joinCompute({ useCompute: (link) => given.push(link) }, service, {
 		baseImages: undefined,
+		attributionKey: undefined,
 		onConnection: (hostId, connected) => calls.push(["onConnection", hostId, connected]),
 		onUsage: () => calls.push(["onUsage"]),
 		...options,

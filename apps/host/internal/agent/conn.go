@@ -345,6 +345,9 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 	h.usageAcks = welcome.Welcome.UsageAcks
 	holdingsDelta.enabled = welcome.Welcome.HoldingsDelta
 	h.mu.Unlock()
+	if welcome.Welcome.UpstreamFetch {
+		go h.dropCredentials()
+	}
 	// Mounts of sandboxes adopted at start can resolve their bucket sources now.
 	go h.reconcileMounts(ctx)
 	// Fetches a previous run left unfinished go on, now disk.locate can be asked.
