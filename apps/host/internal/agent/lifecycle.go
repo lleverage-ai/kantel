@@ -228,10 +228,16 @@ func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, er
 	if err == nil && p.Tier != "" && name != p.Tier {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no %s sandbox %s on this host", p.Tier, p.SandboxID)}
 	}
+	if err == nil && p.Admission != "" {
+		// What another attempt at making it made, perhaps while this waited for the lock: not what is to go.
+		if made := admissionOf(t, p.SandboxID); made != "" && made != p.Admission {
+			return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("sandbox %s on this host was made for another placement", p.SandboxID)}
+		}
+	}
 	if err != nil {
 		// A source's cleanup (exported, or of a tier) finds nothing of its own: an import under way here is a later
-		// move's, left as it is.
-		if p.Exported != "" || p.Tier != "" {
+		// move's, left as it is. So does the delete of what one attempt made.
+		if p.Exported != "" || p.Tier != "" || p.Admission != "" {
 			return nil, err
 		}
 		// Only an import of it from another host under way here (a move rolled back): that ends, and the delete is done.
@@ -247,6 +253,14 @@ func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, er
 	}
 	h.forgetSandbox(p.SandboxID)
 	return done(nil)
+}
+
+// admissionOf is the placement a sandbox was made for (proto.CreateParams.Admission), "" where its tier keeps none.
+func admissionOf(t Tier, id string) string {
+	if keeps, ok := t.(interface{ Admission(id string) string }); ok {
+		return keeps.Admission(id)
+	}
+	return ""
 }
 
 // removeSandbox deletes a sandbox from tier t. The isolate an upgrade to another host left goes as one upgraded here

@@ -44,11 +44,15 @@ function holding(method: string) {
 	};
 }
 
-async function setup(features: readonly string[] | undefined = [HOST_FEATURES.making]) {
+async function setup(
+	features: readonly string[] | undefined = [HOST_FEATURES.making],
+	options: { readonly callTimeoutMs?: number } = {},
+) {
 	let skew = 0;
 	const now = () => Date.now() + skew;
 	const store = createMemoryHostStore();
 	const service = createHostsService({
+		...options,
 		reconnectWaitMs: 0,
 		store,
 		publicUrl: "https://kantel.test",
@@ -356,8 +360,8 @@ describe("a create placed late, once a start has taken its place", () => {
 
 describe("the clean-ups of an attempt given up on", () => {
 	/** An attempt's machine on its host, and the calls that delete it there, each held until it is let go. */
-	async function leftOver() {
-		const made = await setup();
+	async function leftOver(options: { readonly callTimeoutMs?: number } = {}) {
+		const made = await setup(undefined, options);
 		const { service, host } = made;
 		const id = "sbx-again";
 		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
@@ -479,6 +483,42 @@ describe("the clean-ups of an attempt given up on", () => {
 			expect(await service.sandboxes.placement(id)).toMatchObject({ state, attempt: 2 });
 		},
 	);
+
+	it("leave a later attempt's machine where the gateway that claimed one first sends it once its claim is over", async () => {
+		const { service, store, host, id, asked, again, stands, later } = await leftOver();
+		host.hold = undefined;
+		const claims = holding("claimed");
+		const update = store.updatePlacement.bind(store);
+		vi.spyOn(store, "updatePlacement").mockImplementation(async (sandboxId, change) => {
+			const written = await update(sandboxId, change);
+			if (written?.deleter !== undefined && asked() === 0) await claims.hold("claimed");
+			return written;
+		});
+		const stalled = service.sandboxes.delete(id, { attempt: 0 });
+		await claims.held();
+		later(131_000);
+		vi.mocked(store.updatePlacement).mockImplementation(update);
+		await service.sandboxes.fence(host.hostId, [], undefined);
+		expect(asked()).toBe(1);
+		await again();
+		claims.letGo();
+		await stalled;
+		expect(asked()).toBe(2);
+		await stands();
+	});
+
+	it("leave a later attempt's machine where the host carries one out long after its caller gave up", async () => {
+		const { service, host, id, deletes, asked, again, stands } = await leftOver({ callTimeoutMs: 50 });
+		await service.sandboxes.delete(id, { attempt: 0 });
+		await deletes.held();
+		// Timed out, and still at the host. The next one overtakes it there.
+		host.hold = undefined;
+		await service.sandboxes.fence(host.hostId, [], undefined);
+		expect(asked()).toBe(2);
+		await again();
+		deletes.letGo();
+		await stands();
+	});
 
 	it("keep its place while a lost host's fence is deleting it there", async () => {
 		const { service, store, host, id, deletes, again, stands } = await leftOver();

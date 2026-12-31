@@ -36,7 +36,7 @@ func (m *Manager) create(ctx context.Context, p proto.CreateParams, takeDisk boo
 	if err != nil {
 		return proto.SandboxInfo{}, err
 	}
-	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Size: size.Name, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Egress: p.Egress, Env: p.Env, SSHKeys: p.SSHAuthorizedKeys, GitSigning: p.GitSigning, SigningVersion: signingVersionOf(p.GitSigning, p.SigningVersion), Owner: p.Owner, Mounts: p.Mounts}}
+	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Size: size.Name, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Egress: p.Egress, Env: p.Env, SSHKeys: p.SSHAuthorizedKeys, GitSigning: p.GitSigning, SigningVersion: signingVersionOf(p.GitSigning, p.SigningVersion), Owner: p.Owner, Admission: p.Admission, Mounts: p.Mounts}}
 	s.seen.Store(&proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: s.meta.Size, State: s.meta.State, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner})
 	s.mu.Lock()
 	defer s.mu.Unlock()

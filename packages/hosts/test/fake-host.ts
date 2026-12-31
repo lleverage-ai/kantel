@@ -63,6 +63,8 @@ export class FakeHost {
 	hold?: (method: string, params: { readonly [key: string]: unknown }) => Promise<void> | undefined;
 	/** For a test: a call of a method it answers true for never reaches it. */
 	loses?: (method: string) => boolean;
+	/** The placement each sandbox was made for, as its create or fork named it. */
+	private readonly admissions = new Map<string, string>();
 	/** What its creates and forks held (`hold`) are to make, which it names with `HOST_FEATURES.making`. */
 	private readonly making = new Set<string>();
 	/** For a test: `sandbox.delete` of one it has none of answers ok, not `not_found` as kantel-host does. */
@@ -402,6 +404,9 @@ export class FakeHost {
 					source: this.createSource,
 				};
 				this.sandboxes.set(id, sandbox);
+				const { admission } = message.params as { admission?: string };
+				if (admission !== undefined) this.admissions.set(id, admission);
+				else this.admissions.delete(id);
 				return answer(withMounts(sandbox));
 			}
 			case "sandbox.stop": {
@@ -533,6 +538,13 @@ export class FakeHost {
 					this.exportedBy.get(params.sandboxId) !== (message.params as { exported: string }).exported
 				) {
 					return fail("not_found", "not the copy that move exported");
+				}
+				{
+					const { admission } = message.params as { admission?: string };
+					const made = this.admissions.get(params.sandboxId);
+					if (admission !== undefined && made !== undefined && made !== admission) {
+						return fail("not_found", "made for another placement");
+					}
 				}
 				// One it has none of (`deletesMissing` off): `not_found`, as kantel-host answers.
 				if (!this.deletesMissing && !this.sandboxes.has(params.sandboxId)) return fail("not_found", "no such sandbox");

@@ -217,9 +217,14 @@ export interface PlacementRecord {
 	 */
 	readonly orphan?: true;
 	/**
+	 * Its name to its host: its create or fork carries it, and the host keeps it with the sandbox. So a delete of what
+	 * this placement's attempt made names that and nothing made since under the same ID (`HostMethods.delete`).
+	 */
+	readonly admission?: string;
+	/**
 	 * The gateway's run that is deleting a fenced copy on its host (`LeftCopies.runFences`), and when that is over
-	 * whatever became of the run. A delete names a sandbox by its ID alone, so one is at its host at a time and the
-	 * placement stays until it has ended: none is left to land on what is placed there next.
+	 * whatever became of the run. One is at its host at a time, and nothing is placed over it until that has ended: a host
+	 * from before `admission` deletes by the sandbox's ID alone.
 	 */
 	readonly deleter?: { readonly by: string; readonly until: number };
 }

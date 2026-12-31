@@ -32,7 +32,9 @@ type meta struct {
 	GitSigning     *proto.GitSigning `json:"gitSigning,omitempty"`
 	SigningVersion int64             `json:"signingVersion,omitempty"`
 	Owner          string            `json:"owner,omitempty"`
-	Error          string            `json:"error,omitempty"`
+	// Admission is the placement it was made for (proto.CreateParams.Admission).
+	Admission string `json:"admission,omitempty"`
+	Error     string `json:"error,omitempty"`
 	// HealthAt is the sandbox's healthAt as last written (FeatureExitStamps): its last machine's last health stamp, so a
 	// stopped sandbox's exit keeps naming the machine that ended across restarts of the host, and the next machine's
 	// stamps start above it.

@@ -13,8 +13,10 @@ import (
 )
 
 type meta struct {
-	ID        string            `json:"id"`
-	Owner     string            `json:"owner"`
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	// Admission is the placement it was made for (proto.CreateParams.Admission).
+	Admission string            `json:"admission,omitempty"`
 	State     string            `json:"state"`
 	CreatedAt int64             `json:"createdAt"`
 	Env       map[string]string `json:"env,omitempty"`
@@ -143,7 +145,7 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	t := timings{}
 	began := time.Now()
 	dir := filepath.Join(m.cfg.Root, "sandboxes", p.SandboxID)
-	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
+	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, Admission: p.Admission, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
 	m.info(s)
 	m.mu.Lock()
 	if _, ok := m.sandboxes[p.SandboxID]; ok {
@@ -316,7 +318,7 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		return proto.SandboxInfo{}, err
 	}
 	m.pruneAuto(src.meta.ID)
-	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Tier: Tier, From: snapID, Env: env, Egress: eg, Owner: owner, MemoryMiB: memoryMiB})
+	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Tier: Tier, From: snapID, Env: env, Egress: eg, Owner: owner, MemoryMiB: memoryMiB})
 	if err != nil {
 		return info, err
 	}
@@ -326,6 +328,15 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 	}
 	info.Timings, info.Source = t, "fork"
 	return info, nil
+}
+
+// Admission is the placement sandbox id was made for ("" where none was named).
+func (m *Manager) Admission(id string) string {
+	s, err := m.get(id)
+	if err != nil {
+		return ""
+	}
+	return s.meta.Admission
 }
 
 func (m *Manager) Delete(_ context.Context, id string) error {
