@@ -915,9 +915,9 @@ func TestStickyMapsLateAndOld(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-held.opened // the old file is open
-	m.stickyMapMu.Lock()
-	old := m.stickyMaps["ci/v3"]
-	m.stickyMapMu.Unlock()
+	m.stickyMaps.mu.Lock()
+	old := m.stickyMaps.making["ci/v3"]
+	m.stickyMaps.mu.Unlock()
 	if err := m.DeleteSticky(proto.StickyDeleteParams{DiskID: "ci", Version: "v3"}); err != nil {
 		t.Fatal(err)
 	}
@@ -981,9 +981,9 @@ func TestStickyKeepsAVersionUntilItsCommitIsAnswered(t *testing.T) {
 	// An answer that never comes keeps it only so long.
 	commit("v5", false)
 	commit("v6", true)
-	m.stickyMu.Lock()
-	m.stickyAnswering["ci/v5"] = time.Now().Add(-time.Second)
-	m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	m.sticky.answering["ci/v5"] = time.Now().Add(-time.Second)
+	m.sticky.mu.Unlock()
 	commit("v7", true)
 	if fileExists(m.stickyVersionFile("ci", "v5")) {
 		t.Fatal("a pin past its time kept its version")

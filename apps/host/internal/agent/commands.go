@@ -596,3 +596,21 @@ func (h *Host) killCommand(ctx context.Context, p proto.ExecRef) (any, error) {
 	}
 	return proto.ExecKilled{Killed: killed}, nil
 }
+
+// execCommand is sandbox.exec; onEvent receives a streamed command's output.
+func (h *Host) execCommand(ctx context.Context, p proto.ExecParams, onEvent func(proto.Event)) (any, error) {
+	t, err := h.tierOf(p.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	var onOutput func(string, string)
+	if p.Stream && onEvent != nil {
+		onOutput = func(stdout, stderr string) {
+			onEvent(proto.Event{Kind: "exec.output", Stdout: stdout, Stderr: stderr})
+		}
+	}
+	if p.CommandID != "" {
+		return h.runCommand(ctx, t, p, onOutput)
+	}
+	return t.Exec(ctx, p, onOutput)
+}

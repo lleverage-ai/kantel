@@ -21,7 +21,7 @@ func TestSaveSnapshotNeedsRoom(t *testing.T) {
 	m, s := stoppedSandbox(t)
 	size := diskUsage(filepath.Join(s.vmDir(), fc.DiskFile))
 	free := int64(snapshotHeadroom) + size - 1
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(free)
 		return nil
 	}
@@ -41,8 +41,8 @@ func TestSaveSnapshotNeedsRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	present(t, filepath.Join(m.snapshotDir(snap.ID), fc.DiskFile))
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved after the save", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved after the save", m.room.reserved)
 	}
 }
 
@@ -50,7 +50,7 @@ func TestSaveSnapshotNeedsRoom(t *testing.T) {
 func TestSnapshotRoomCountsSpooledMemory(t *testing.T) {
 	m, s := stoppedSandbox(t)
 	size := diskUsage(filepath.Join(s.vmDir(), fc.DiskFile))
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(int64(snapshotHeadroom)+size+(1<<20))
 		return nil
 	}
@@ -85,7 +85,7 @@ func TestSnapshotRoomReadsTheSpoolFirst(t *testing.T) {
 	m.spool = testSpool(t)
 	spooled := placeSpooled(t, m.spool, 2<<20)
 	// The file system as measured before the flush, room for the copy alone; the flush finishes as it is measured.
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(int64(snapshotHeadroom)+size+(1<<20))
 		m.spool.mu.Lock()
 		delete(m.spool.targets, spooled)
@@ -125,7 +125,7 @@ func TestSnapshotRoomIsReservedOncePaused(t *testing.T) {
 	m, s := stoppedSandbox(t)
 	disk := filepath.Join(s.vmDir(), fc.DiskFile)
 	size := diskUsage(disk)
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(int64(snapshotHeadroom)+size+(1<<20))
 		return nil
 	}
@@ -165,21 +165,21 @@ func TestSnapshotRoomIsReservedOncePaused(t *testing.T) {
 	if !resumed {
 		t.Fatal("the machine was left paused")
 	}
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved", m.room.reserved)
 	}
 	// With room, it is reserved until released.
 	if err := os.WriteFile(disk, make([]byte, 64<<10), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	resume, release, err := pausedForCopy(pause, barrier, func() (func(), error) { return m.roomToSave(s, false) })
-	if err != nil || m.snapshotReserved == 0 {
-		t.Fatalf("with room: %v, %d reserved", err, m.snapshotReserved)
+	if err != nil || m.room.reserved == 0 {
+		t.Fatalf("with room: %v, %d reserved", err, m.room.reserved)
 	}
 	release()
 	_ = resume()
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved once released", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved once released", m.room.reserved)
 	}
 }
 
@@ -192,8 +192,8 @@ func TestSnapshotRoomFailsWithItsBarrier(t *testing.T) {
 		t.Fatal("measured after a failed barrier")
 		return nil, nil
 	})
-	if err == nil || !resumed || m.snapshotReserved != 0 {
-		t.Fatalf("a failed barrier: %v, resumed %v, %d reserved", err, resumed, m.snapshotReserved)
+	if err == nil || !resumed || m.room.reserved != 0 {
+		t.Fatalf("a failed barrier: %v, resumed %v, %d reserved", err, resumed, m.room.reserved)
 	}
 	_ = s
 }
@@ -214,7 +214,7 @@ func TestSnapshotRoomCountsStickyDrives(t *testing.T) {
 		t.Fatalf("the sticky drives aren't counted: %d", size)
 	}
 	free := int64(snapshotHeadroom) + size - 1
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(free)
 		return nil
 	}
@@ -231,8 +231,8 @@ func TestSnapshotRoomCountsStickyDrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	present(t, filepath.Join(m.snapshotDir(snap.ID), stickyDriveFile(1)))
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved after the save", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved after the save", m.room.reserved)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestStickyFullCopiesReserveRoom(t *testing.T) {
 	}
 	size := diskUsage(src)
 	free := int64(snapshotHeadroom) + size - 1
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(free)
 		return nil
 	}
@@ -304,7 +304,7 @@ func TestStickyFullCopiesReserveRoom(t *testing.T) {
 	if _, err := m.cloneStickyFile(src, filepath.Join(dir, "gone", "clone")); err == nil {
 		t.Fatal("a copy into a missing directory")
 	}
-	if m.snapshotReserved != 0 {
-		t.Fatalf("%d bytes still reserved", m.snapshotReserved)
+	if m.room.reserved != 0 {
+		t.Fatalf("%d bytes still reserved", m.room.reserved)
 	}
 }

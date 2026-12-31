@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,6 +39,18 @@ const (
 	// NativePids is a native runtime's pids.max: its threads (one per isolate, and its pools') with room.
 	NativePids = 4096
 )
+
+// nativeState is what the native runtime keeps for the tier: the uids its live runtimes run as, whether kantel-isolate
+// takes unix: addresses, and what is logged or done once.
+type nativeState struct {
+	uidMu        sync.Mutex
+	uids         map[uint32]bool
+	unixOnce     sync.Once
+	unixOK       bool
+	noUnix       sync.Once
+	noCgroup     sync.Once
+	readableOnce sync.Once
+}
 
 // prepareNative fills the native runtime's defaults, and makes its run directory and cgroup root, clearing what an
 // earlier run of the host left (its runtimes end with it, or are ended here).
@@ -102,78 +115,25 @@ func (m *Manager) startNative(ctx context.Context, r *runtime) error {
 			return err
 		}
 	}
-	own := func(p string) error {
-		if cred == nil {
-			return nil
-		}
-		return os.Lchown(p, int(cred.Uid), int(cred.Gid))
-	}
-	if err := own(r.dir); err != nil {
+	if err := own(r.dir, cred); err != nil {
 		return err
 	}
 	tmp := filepath.Join(r.dir, "tmp")
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return err
 	}
-	if err := own(tmp); err != nil {
+	if err := own(tmp, cred); err != nil {
 		return err
 	}
-	var listen, storeAt, egressAt, network, address string
-	if m.unixSockets() {
-		bridge := func(name string) (net.Listener, string, error) {
-			p := filepath.Join(r.dir, name)
-			l, err := m.listen(r, "unix", p)
-			if err != nil {
-				return nil, "", err
-			}
-			if err := os.Chmod(p, 0o600); err != nil {
-				return nil, "", err
-			}
-			return l, "unix:" + p, own(p)
-		}
-		store, at, err := bridge("store.sock")
-		if err != nil {
-			return err
-		}
-		storeAt = at
-		go m.serveStore(r, store)
-		egressL, at, err := bridge("egress.sock")
-		if err != nil {
-			return err
-		}
-		egressAt = at
-		go m.serveEgress(r, egressL)
-		network, address = "unix", filepath.Join(r.dir, "runtime.sock")
-		listen = "unix:" + address
-	} else {
-		m.noUnix.Do(func() {
-			m.log.Warn("kantel-isolate doesn't say it takes unix: addresses: its runtimes' bridges are on loopback TCP, which any process on the host can reach; update it", "binary", m.cfg.Binary)
-		})
-		store, err := m.listen(r, "tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
-		egressL, err := m.listen(r, "tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
-		go m.serveStore(r, store)
-		go m.serveEgress(r, egressL)
-		storeAt, egressAt = "http://"+store.Addr().String(), "http://"+egressL.Addr().String()
-		// A free port for the runtime to listen on: taken and given back, as the runtime binds it itself.
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return err
-		}
-		network, address = "tcp", l.Addr().String()
-		listen = address
-		l.Close()
+	at, err := m.nativeBridges(r, cred)
+	if err != nil {
+		return err
 	}
 	logFile, err := os.Create(filepath.Join(r.dir, "kantel-isolate.log"))
 	if err != nil {
 		return err
 	}
-	argv := nativeArgs(m.cfg.Binary, listen, storeAt, egressAt, m.cfg.Assets)
+	argv := nativeArgs(m.cfg.Binary, at.listen, at.store, at.egress, m.cfg.Assets)
 	// Its own environment, not the host's (no KANTEL_ISOLATE_* setting the host's process happens to have).
 	env := []string{"PATH=/usr/bin:/bin", "TMPDIR=" + tmp, "HOME=" + r.dir}
 	sys := &syscall.SysProcAttr{Setpgid: true, Credential: cred}
@@ -186,14 +146,7 @@ func (m *Manager) startNative(ctx context.Context, r *runtime) error {
 	if err != nil {
 		return err
 	}
-	r.proc = proc
-	done := make(chan struct{})
-	go func() { _, _ = proc.Wait(); close(done) }()
-	r.done = done
-	r.client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, network, address)
-	}}}
+	r.runs(proc, at.network, at.address)
 	readyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := m.ready(readyCtx, r); err != nil {
@@ -205,6 +158,92 @@ func (m *Manager) startNative(ctx context.Context, r *runtime) error {
 	return nil
 }
 
+// own gives p to the user a runtime runs as (cred; nil is the host's own user, whose it is already).
+func own(p string, cred *syscall.Credential) error {
+	if cred == nil {
+		return nil
+	}
+	return os.Lchown(p, int(cred.Uid), int(cred.Gid))
+}
+
+// nativeAddresses are a native runtime's ways in and out: the addresses it is told to listen on and to find the host's
+// blob store and egress proxy at, and the network and address the host dials it on.
+type nativeAddresses struct {
+	listen, store, egress string
+	network, address      string
+}
+
+// nativeBridges serves the runtime the host's blob store and egress proxy, on unix sockets in its directory where
+// kantel-isolate takes them, else on loopback TCP, and picks where it listens.
+func (m *Manager) nativeBridges(r *runtime, cred *syscall.Credential) (nativeAddresses, error) {
+	if !m.unixSockets() {
+		m.native.noUnix.Do(func() {
+			m.log.Warn("kantel-isolate doesn't say it takes unix: addresses: its runtimes' bridges are on loopback TCP, which any process on the host can reach; update it", "binary", m.cfg.Binary)
+		})
+		return m.tcpBridges(r)
+	}
+	bridge := func(name string) (net.Listener, string, error) {
+		p := filepath.Join(r.dir, name)
+		l, err := m.listen(r, "unix", p)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			return nil, "", err
+		}
+		return l, "unix:" + p, own(p, cred)
+	}
+	store, storeAt, err := bridge("store.sock")
+	if err != nil {
+		return nativeAddresses{}, err
+	}
+	go m.serveStore(r, store)
+	egressL, egressAt, err := bridge("egress.sock")
+	if err != nil {
+		return nativeAddresses{}, err
+	}
+	go m.serveEgress(r, egressL)
+	address := filepath.Join(r.dir, "runtime.sock")
+	return nativeAddresses{listen: "unix:" + address, store: storeAt, egress: egressAt, network: "unix", address: address}, nil
+}
+
+// tcpBridges is nativeBridges on loopback TCP.
+func (m *Manager) tcpBridges(r *runtime) (nativeAddresses, error) {
+	store, err := m.listen(r, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nativeAddresses{}, err
+	}
+	egressL, err := m.listen(r, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nativeAddresses{}, err
+	}
+	go m.serveStore(r, store)
+	go m.serveEgress(r, egressL)
+	// A free port for the runtime to listen on: taken and given back, as the runtime binds it itself.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nativeAddresses{}, err
+	}
+	address := l.Addr().String()
+	l.Close()
+	return nativeAddresses{
+		listen: address, store: "http://" + store.Addr().String(), egress: "http://" + egressL.Addr().String(),
+		network: "tcp", address: address,
+	}, nil
+}
+
+// runs notes the process a native start made for the runtime, and reaches it at address on network.
+func (r *runtime) runs(proc *os.Process, network, address string) {
+	r.proc = proc
+	done := make(chan struct{})
+	go func() { _, _ = proc.Wait(); close(done) }()
+	r.done = done
+	r.client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}}}
+}
+
 // nativeArgs is kantel-isolate's command line on the host (the contract in apps/host/isolate-runtime: serve, where to
 // listen, the host's two bridges and its assets).
 func nativeArgs(binary, listen, store, egress, assets string) []string {
@@ -214,15 +253,15 @@ func nativeArgs(binary, listen, store, egress, assets string) []string {
 // unixSockets says whether kantel-isolate takes unix: addresses for --listen, --store and --egress: its `version`
 // says "unixSockets": true. Asked once.
 func (m *Manager) unixSockets() bool {
-	m.unixOnce.Do(func() {
+	m.native.unixOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, m.cfg.Binary, "version")
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		out, err := cmd.Output()
-		m.unixOK = err == nil && versionTakesUnix(out)
+		m.native.unixOK = err == nil && versionTakesUnix(out)
 	})
-	return m.unixOK
+	return m.native.unixOK
 }
 
 func versionTakesUnix(out []byte) bool {
@@ -234,21 +273,21 @@ func versionTakesUnix(out []byte) bool {
 
 // takeUID gives the runtime the lowest uid of the range no live runtime has, until it closes.
 func (m *Manager) takeUID(r *runtime) (uint32, error) {
-	m.uidMu.Lock()
-	defer m.uidMu.Unlock()
-	if m.uids == nil {
-		m.uids = map[uint32]bool{}
+	m.native.uidMu.Lock()
+	defer m.native.uidMu.Unlock()
+	if m.native.uids == nil {
+		m.native.uids = map[uint32]bool{}
 	}
 	for i := uint32(0); i < m.cfg.UIDs; i++ {
 		uid := m.cfg.UIDBase + i
-		if m.uids[uid] {
+		if m.native.uids[uid] {
 			continue
 		}
-		m.uids[uid] = true
+		m.native.uids[uid] = true
 		r.cleanup = append(r.cleanup, func() {
-			m.uidMu.Lock()
-			delete(m.uids, uid)
-			m.uidMu.Unlock()
+			m.native.uidMu.Lock()
+			delete(m.native.uids, uid)
+			m.native.uidMu.Unlock()
 		})
 		return uid, nil
 	}
@@ -259,7 +298,7 @@ func (m *Manager) takeUID(r *runtime) (uint32, error) {
 // traversable (o+x, which lists nothing), and them readable (o+r, and o+x on directories and the binary). They are
 // kantel-host's install, released files with nothing secret in them.
 func (m *Manager) readableBy(binary, assets string) error {
-	m.readableOnce.Do(func() {
+	m.native.readableOnce.Do(func() {
 		for _, p := range []string{binary, assets} {
 			for dir := filepath.Dir(p); ; dir = filepath.Dir(dir) {
 				if st, err := os.Stat(dir); err == nil && st.Mode().Perm()&0o001 == 0 {
@@ -301,7 +340,7 @@ func (m *Manager) nativeCgroup(r *runtime) int {
 		return -1
 	}
 	fail := func(err error) int {
-		m.noCgroup.Do(func() {
+		m.native.noCgroup.Do(func() {
 			m.log.Warn("isolate runtimes run without a cgroup of their own (no memory or pids limit)", "cgroupRoot", m.cfg.CgroupRoot, "error", err)
 		})
 		return -1
@@ -398,14 +437,7 @@ func (m *Manager) startNativeWorkerd(ctx context.Context, r *runtime) error {
 	if err != nil {
 		return err
 	}
-	r.proc = proc
-	done := make(chan struct{})
-	go func() { _, _ = proc.Wait(); close(done) }()
-	r.done = done
-	r.client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", workerAddr)
-	}}}
+	r.runs(proc, "tcp", workerAddr)
 	readyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	_, err = m.ready(readyCtx, r)

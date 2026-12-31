@@ -1,0 +1,445 @@
+package isolate
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+type meta struct {
+	ID        string            `json:"id"`
+	Owner     string            `json:"owner"`
+	State     string            `json:"state"`
+	CreatedAt int64             `json:"createdAt"`
+	Env       map[string]string `json:"env,omitempty"`
+	Egress    *proto.Egress     `json:"egress,omitempty"`
+	Error     string            `json:"error,omitempty"`
+	// MemoryMiB is the memory the sandbox asked for (DefaultMemoryMiB when it asked for none; 0 in a sandbox made
+	// before it was recorded). kantel-isolate enforces it per isolate (heap, ArrayBuffers and wasm memory together;
+	// its /healthz says memoryEnforced), and the account VM's memory (Config.MemoryMiB), shared by the owner's
+	// isolates, is the ceiling besides.
+	MemoryMiB int `json:"memoryMiB,omitempty"`
+	// Frozen is the upgrade (its operation ID) that holds the sandbox still while its files go into a microVM
+	// (Freeze): its commands and file writes are refused until the upgrade commits (Dispose) or rolls back (Thaw).
+	// Kept on disk, so a host restart in the middle doesn't let a write in that the microVM would never get.
+	Frozen string `json:"frozen,omitempty"`
+}
+
+// An isolate's memory: what a sandbox gets when it asks for none, and the range it may ask for.
+const (
+	DefaultMemoryMiB = 256
+	minMemoryMiB     = 128
+	maxMemoryMiB     = 512
+	stepMemoryMiB    = 64
+)
+
+// memoryLimit is the memory the runtime gives the isolate: meta.MemoryMiB, or DefaultMemoryMiB for a sandbox made
+// before memory was recorded.
+func (mt *meta) memoryLimit() int {
+	if mt.MemoryMiB == 0 {
+		return DefaultMemoryMiB
+	}
+	return mt.MemoryMiB
+}
+
+// validMemory says memoryMiB is a memory an isolate may ask for (0 is none asked).
+func validMemory(memoryMiB int) bool {
+	return memoryMiB == 0 || (memoryMiB >= minMemoryMiB && memoryMiB <= maxMemoryMiB && memoryMiB%stepMemoryMiB == 0)
+}
+
+type sandbox struct {
+	mu   sync.Mutex
+	meta meta
+	dir  string
+	// exec runs one command at a time (each takes the manifest the last one left). Held without mu, so the
+	// command's egress can look the sandbox up meanwhile.
+	exec sync.Mutex
+	// unsaved: meta differs from meta.json (a write failed). A call that would otherwise change nothing, a retried
+	// start, writes it before it answers.
+	unsaved bool
+	// busy is the time the sandbox's commands have run in its runtime so far, and busySince when the one running now
+	// began (zero when none is), for the host's usage samples (usage.go). Under mu.
+	busy      time.Duration
+	busySince time.Time
+	// held is the manifest as the upgrade holding the sandbox still (heldBy, meta.Frozen) first read it, for that
+	// upgrade's reads: nothing changes it until a thaw, and a move to another host reads every file in its own call, so
+	// parsing a manifest of thousands of entries for each one made the move quadratic. Under mu; read only.
+	held   Manifest
+	heldBy string
+	// seen is what info last answered, or its start: what a List says of one an operation holds.
+	seen atomic.Pointer[proto.SandboxInfo]
+}
+
+// saveMeta writes the sandbox's meta.json, noting whether it is behind meta. Held under mu.
+func (s *sandbox) saveMeta() error {
+	err := writeJSONFile(filepath.Join(s.dir, "meta.json"), s.meta)
+	s.unsaved = err != nil
+	return err
+}
+
+func validID(id string) bool {
+	if id == "" || len(id) > 100 {
+		return false
+	}
+	for _, r := range id {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) info(s *sandbox) proto.SandboxInfo {
+	info := proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
+	seen := info
+	s.seen.Store(&seen)
+	return info
+}
+
+func (m *Manager) emit(s *sandbox) {
+	if m.cfg.Events != nil {
+		m.cfg.Events(m.info(s))
+	}
+}
+
+func (m *Manager) get(id string) (*sandbox, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sandboxes[id]
+	if !ok {
+		return nil, notFound(id)
+	}
+	return s, nil
+}
+
+// Owner is the account a sandbox belongs to (the egress proxy's check on the isolate runtime's claims).
+func (m *Manager) Owner(id string) (string, bool) {
+	s, err := m.get(id)
+	if err != nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta.Owner, s.meta.State == proto.StateRunning
+}
+
+func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.SandboxInfo, error) {
+	if !validID(p.SandboxID) {
+		return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad sandbox ID"}
+	}
+	if !validMemory(p.MemoryMiB) {
+		return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrInvalid, Message: "an isolate's memory is 128 to 512 MiB in steps of 64"}
+	}
+	memoryMiB := p.MemoryMiB
+	if memoryMiB == 0 {
+		memoryMiB = DefaultMemoryMiB
+	}
+	t := timings{}
+	began := time.Now()
+	dir := filepath.Join(m.cfg.Root, "sandboxes", p.SandboxID)
+	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
+	m.info(s)
+	m.mu.Lock()
+	if _, ok := m.sandboxes[p.SandboxID]; ok {
+		m.mu.Unlock()
+		return proto.SandboxInfo{}, conflict("sandbox %s already exists on this host", p.SandboxID)
+	}
+	m.sandboxes[p.SandboxID] = s
+	m.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fail := func(err error) (proto.SandboxInfo, error) {
+		_ = os.RemoveAll(dir)
+		m.mu.Lock()
+		delete(m.sandboxes, p.SandboxID)
+		m.mu.Unlock()
+		return proto.SandboxInfo{}, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fail(err)
+	}
+	manifest := Manifest{}
+	if p.From != "" {
+		var err error
+		if manifest, err = m.snapshotManifest(p.From, p.Owner); err != nil {
+			return fail(err)
+		}
+	}
+	if err := writeJSONFile(filepath.Join(dir, "manifest.json"), manifest); err != nil {
+		return fail(err)
+	}
+	source, err := m.load(ctx, s, t)
+	if err != nil {
+		return fail(err)
+	}
+	s.meta.State = proto.StateRunning
+	if err := writeJSONFile(filepath.Join(dir, "meta.json"), s.meta); err != nil {
+		return fail(err)
+	}
+	t["total"] = float64(time.Since(began).Microseconds()) / 1000
+	info := m.info(s)
+	info.Timings, info.Source = t, source
+	m.emit(s)
+	return info, nil
+}
+
+// load makes sure the sandbox's isolate is loaded in its account's runtime.
+func (m *Manager) load(ctx context.Context, s *sandbox, t timings) (string, error) {
+	start := time.Now()
+	r, source, err := m.runtimeFor(ctx, s.meta.Owner)
+	if err != nil {
+		return "", err
+	}
+	t.step("runtime", &start)
+	var res struct {
+		Hit any `json:"hit"`
+	}
+	// The isolate's limit where the runtime enforces it. /exec sends it too (see Exec).
+	if err := r.call(ctx, "/load", map[string]any{"sandboxId": s.meta.ID, "memoryMiB": s.meta.memoryLimit()}, &res); err != nil {
+		return "", err
+	}
+	t.step("isolate", &start)
+	if source == "new" {
+		return "boot", nil
+	}
+	if res.Hit == true {
+		return "pool", nil
+	}
+	return "snapshot", nil
+}
+
+type timings map[string]float64
+
+func (t timings) step(name string, since *time.Time) {
+	now := time.Now()
+	t[name] = float64(now.Sub(*since).Microseconds()) / 1000
+	*since = now
+}
+
+func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (proto.SnapshotInfo, error) {
+	if p.Memory != nil && *p.Memory {
+		return proto.SnapshotInfo{}, unsupported("keeping memory")
+	}
+	s, err := m.get(p.SandboxID)
+	if err != nil {
+		return proto.SnapshotInfo{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.State != proto.StateRunning {
+		return proto.SnapshotInfo{}, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
+	}
+	s.meta.State = proto.StateStopped
+	if err := s.saveMeta(); err != nil {
+		return proto.SnapshotInfo{}, err
+	}
+	m.emit(s)
+	snap := proto.SnapshotInfo{ID: p.SnapshotID, SandboxID: s.meta.ID, Kind: "auto", CreatedAt: time.Now().UnixMilli(), Tier: Tier}
+	if p.SnapshotID != "" {
+		if err := m.saveSnapshot(s, &snap); err != nil {
+			return snap, err
+		}
+		m.pruneAuto(s.meta.ID)
+	}
+	return snap, nil
+}
+
+func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, _ bool) (proto.SandboxInfo, error) {
+	s, err := m.get(p.SandboxID)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.State == proto.StateRunning {
+		// Running already (a retry, say). What it holds is on disk before it says so: an earlier boot that couldn't
+		// write it failed, and a restart mustn't bring back the egress before it.
+		if s.unsaved {
+			if err := s.saveMeta(); err != nil {
+				return proto.SandboxInfo{}, err
+			}
+		}
+		return m.info(s), nil
+	}
+	t := timings{}
+	began := time.Now()
+	if p.Egress != nil {
+		s.meta.Egress = p.Egress
+		s.unsaved = true
+	}
+	source, err := m.load(ctx, s, t)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	s.meta.State = proto.StateRunning
+	s.meta.Error = ""
+	if err := s.saveMeta(); err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	t["total"] = float64(time.Since(began).Microseconds()) / 1000
+	info := m.info(s)
+	info.Timings, info.Source = t, source
+	m.emit(s)
+	return info, nil
+}
+
+func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxInfo, error) {
+	src, err := m.get(p.SandboxID)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	began := time.Now()
+	src.mu.Lock()
+	snapID := p.SnapshotID
+	if snapID == "" {
+		snapID = "fork-" + p.NewID
+	}
+	snap := proto.SnapshotInfo{ID: snapID, SandboxID: src.meta.ID, Kind: "auto", CreatedAt: time.Now().UnixMilli(), Tier: Tier}
+	err = m.saveSnapshot(src, &snap)
+	owner, env, memoryMiB := src.meta.Owner, src.meta.Env, src.meta.MemoryMiB
+	if p.Env != nil {
+		// The fork's own: its protected placeholders aren't its source's.
+		env = p.Env
+	}
+	eg := p.Egress
+	if eg == nil {
+		eg = src.meta.Egress
+	}
+	src.mu.Unlock()
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	m.pruneAuto(src.meta.ID)
+	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Tier: Tier, From: snapID, Env: env, Egress: eg, Owner: owner, MemoryMiB: memoryMiB})
+	if err != nil {
+		return info, err
+	}
+	t := timings{"total": float64(time.Since(began).Microseconds()) / 1000}
+	for k, v := range info.Timings {
+		t["clone."+k] = v
+	}
+	info.Timings, info.Source = t, "fork"
+	return info, nil
+}
+
+func (m *Manager) Delete(_ context.Context, id string) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m.autoMu.Lock()
+	for _, snap := range m.snapshotsOf(id) {
+		if snap.Kind == "auto" {
+			_ = os.RemoveAll(m.snapshotDir(snap.ID))
+		}
+	}
+	m.autoMu.Unlock()
+	if err := os.RemoveAll(s.dir); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.sandboxes, id)
+	m.mu.Unlock()
+	s.meta.State = proto.StateDeleted
+	m.emit(s)
+	return nil
+}
+
+func (m *Manager) Get(id string) (proto.SandboxInfo, error) {
+	s, err := m.get(id)
+	if err != nil {
+		return proto.SandboxInfo{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return m.info(s), nil
+}
+
+// List is every sandbox of the tier; one an operation holds is answered as it was last seen, not waited for (as the
+// microVM tier's).
+func (m *Manager) List() []proto.SandboxInfo {
+	m.mu.Lock()
+	list := make([]*sandbox, 0, len(m.sandboxes))
+	for _, s := range m.sandboxes {
+		list = append(list, s)
+	}
+	m.mu.Unlock()
+	out := make([]proto.SandboxInfo, 0, len(list))
+	for _, s := range list {
+		if !s.mu.TryLock() {
+			if seen := s.seen.Load(); seen != nil {
+				out = append(out, *seen)
+				continue
+			}
+			s.mu.Lock()
+		}
+		out = append(out, m.info(s))
+		s.mu.Unlock()
+	}
+	return out
+}
+
+func (m *Manager) Usage() (memoryMiB int64, running int, stopped int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sandboxes {
+		switch s.meta.State {
+		case proto.StateRunning:
+			running++
+		case proto.StateStopped:
+			stopped++
+		}
+	}
+	memoryMiB = int64(len(m.runtimes)) * int64(m.cfg.MemoryMiB)
+	return
+}
+
+// EgressOf answers a sandbox's egress as it keeps it in meta.json.
+func (m *Manager) EgressOf(id string) (*proto.Egress, error) {
+	s, err := m.get(id)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.Egress == nil {
+		return nil, nil
+	}
+	e := *s.meta.Egress
+	return &e, nil
+}
+
+// SetEnv replaces a sandbox's env, which its next command and a fork with none of its own take.
+func (m *Manager) SetEnv(id string, env map[string]string) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.meta.Env = nil
+	if len(env) > 0 {
+		s.meta.Env = maps.Clone(env)
+	}
+	return s.saveMeta()
+}
+
+// SetEgress replaces a sandbox's egress; the runtime's next request for it sees it.
+func (m *Manager) SetEgress(id string, e *proto.Egress) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.meta.Egress = e
+	return s.saveMeta()
+}

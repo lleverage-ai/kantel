@@ -20,8 +20,8 @@ func TestAdmitMemoryByUse(t *testing.T) {
 		"sbx_run":     {meta: meta{ID: "sbx_run", Size: "default", State: proto.StateRunning}},
 		"sbx_stopped": {meta: meta{ID: "sbx_stopped", Size: "large", State: proto.StateStopped}},
 	}
-	m.resuming = map[string]proto.Size{"sbx_res": {MemoryMiB: 1024}}
-	m.builds = map[string]proto.Size{"tsn_a": {MemoryMiB: 2048}}
+	m.held.resuming = map[string]proto.Size{"sbx_res": {MemoryMiB: 1024}}
+	m.held.builds = map[string]proto.Size{"tsn_a": {MemoryMiB: 2048}}
 	// A budget with no memory at all: by reservation nothing fits.
 	m.cfg.Budget = func() (int64, int64) { return 0, 80 }
 	var asked memplan.VM

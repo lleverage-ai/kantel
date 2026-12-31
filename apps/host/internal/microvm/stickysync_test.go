@@ -130,7 +130,7 @@ func TestStickyFetchStore(t *testing.T) {
 // A fetch's room is held beside the host's other copies, with the headroom kept free, and given back.
 func TestStickyFetchRoom(t *testing.T) {
 	m := &Manager{cfg: Config{Root: t.TempDir()}, log: slog.New(slog.DiscardHandler)}
-	m.statfs = func(_ string, st *syscall.Statfs_t) error {
+	m.room.statfs = func(_ string, st *syscall.Statfs_t) error {
 		st.Bsize, st.Bavail = 1, uint64(snapshotHeadroom+(10<<30))
 		return nil
 	}

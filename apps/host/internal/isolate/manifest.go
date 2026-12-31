@@ -1,0 +1,131 @@
+package isolate
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// Entry is one path in a manifest (the same shape as images/isolate-host/src/sandbox.ts's ManifestEntry).
+type Entry struct {
+	Kind   string `json:"kind"`
+	SHA    string `json:"sha,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	Mode   uint32 `json:"mode,omitempty"`
+	Target string `json:"target,omitempty"`
+}
+
+// Manifest is a sandbox's files: path (relative to /workspace) → entry.
+type Manifest map[string]Entry
+
+// manifest is the sandbox's manifest, for a read (write false) or to change and write back. A read while it is frozen
+// is answered from held. Under mu.
+func (s *sandbox) manifest(write bool) (Manifest, error) {
+	if write || s.meta.Frozen == "" {
+		s.held, s.heldBy = nil, ""
+		return readManifest(filepath.Join(s.dir, "manifest.json"))
+	}
+	if s.held == nil || s.heldBy != s.meta.Frozen {
+		man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+		if err != nil {
+			return nil, err
+		}
+		s.held, s.heldBy = man, s.meta.Frozen
+	}
+	return s.held, nil
+}
+
+func readManifest(path string) (Manifest, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Manifest{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m Manifest
+	return m, json.Unmarshal(raw, &m)
+}
+
+func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Manifest) error) error {
+	s, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	if write {
+		// Not between a command's read of the manifest and its write.
+		s.exec.Lock()
+		defer s.exec.Unlock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if write && s.meta.Frozen != "" {
+		return beingUpgraded(id)
+	}
+	man, err := s.manifest(write)
+	if err != nil {
+		return err
+	}
+	if err := fn(s, man); err != nil {
+		return err
+	}
+	if write {
+		return writeJSONFile(filepath.Join(s.dir, "manifest.json"), man)
+	}
+	return nil
+}
+
+// relPath turns an absolute or relative path into a manifest key (relative to /workspace), or false if it leaves it.
+func relPath(p string) (string, bool) {
+	if !strings.HasPrefix(p, "/") {
+		p = "/workspace/" + p
+	}
+	p = path.Clean(p)
+	if p == "/workspace" {
+		return "", true
+	}
+	if !strings.HasPrefix(p, "/workspace/") {
+		return "", false
+	}
+	return strings.TrimPrefix(p, "/workspace/"), true
+}
+
+func badPath(p string) error {
+	return &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s is outside /workspace, an isolate's only files", p)}
+}
+
+func listManifest(man Manifest, p string) ([]proto.FileEntry, error) {
+	key, ok := relPath(p)
+	if !ok {
+		return nil, badPath(p)
+	}
+	if key != "" {
+		if e, ok := man[key]; !ok || e.Kind != "dir" {
+			return nil, &proto.Error{Code: proto.ErrNotFound, Message: "no directory " + p}
+		}
+	}
+	prefix := key
+	if prefix != "" {
+		prefix += "/"
+	}
+	out := []proto.FileEntry{}
+	for k, e := range man {
+		if !strings.HasPrefix(k, prefix) || strings.Contains(k[len(prefix):], "/") || k == key {
+			continue
+		}
+		entry := proto.FileEntry{Name: k[len(prefix):], Path: "/workspace/" + k, Type: e.Kind, Size: e.Size, Mode: e.Mode, Target: e.Target}
+		if e.Kind == "symlink" {
+			entry.Type = "symlink"
+		}
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}

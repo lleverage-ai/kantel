@@ -1073,8 +1073,8 @@ func TestAResumeIsAdmittedAgainstTheBudgetCreatesAndBuildsShare(t *testing.T) {
 		_, err = m.Resume(context.Background(), proto.ResumeParams{SandboxID: "sbx_stopped", Egress: &proto.Egress{Mode: "proxy"}}, coldBoot)
 		refused(err)
 	}
-	if stopped.meta.State != proto.StateStopped || stopped.meta.Egress != nil || stopped.link != nil || len(m.resuming) != 0 {
-		t.Fatalf("a refused resume changed it: %+v, resuming %v", stopped.meta, m.resuming)
+	if stopped.meta.State != proto.StateStopped || stopped.meta.Egress != nil || stopped.link != nil || len(m.held.resuming) != 0 {
+		t.Fatalf("a refused resume changed it: %+v, resuming %v", stopped.meta, m.held.resuming)
 	}
 	// One build ended: the resume is admitted, and until it runs its memory and disk are held.
 	releaseB()
@@ -1089,8 +1089,8 @@ func TestAResumeIsAdmittedAgainstTheBudgetCreatesAndBuildsShare(t *testing.T) {
 	_, err = m.holdBuild("tsn_c", proto.Size{VCPUs: 1, MemoryMiB: 128, DiskGiB: 1})
 	refused(err)
 	release()
-	if memory, _, _ := m.Usage(); memory != 2048 || len(m.resuming) != 0 {
-		t.Fatalf("after the resume: %d MiB, resuming %v", memory, m.resuming)
+	if memory, _, _ := m.Usage(); memory != 2048 || len(m.held.resuming) != 0 {
+		t.Fatalf("after the resume: %d MiB, resuming %v", memory, m.held.resuming)
 	}
 	// Disk: 50 GiB held by the build and 20 by a create starting leave 10, too few for an 11 GiB build.
 	if err := m.register(&sandbox{meta: meta{ID: "sbx_new", Size: "default", State: proto.StateStarting}}, DefaultSizes[1]); err != nil {

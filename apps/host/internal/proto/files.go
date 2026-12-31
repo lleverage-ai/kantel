@@ -1,0 +1,102 @@
+package proto
+
+// FeatureFileStreams: the host serves sandbox.files.open (FileOpenParams), a file's bytes on a port stream, for the
+// sandboxes of a tier that streams files (the microVM tier), and acks a write's bytes as the sandbox takes them
+// (stream.ack).
+const FeatureFileStreams = "file-streams"
+
+// FeatureFilesExtract: the host serves sandbox.files.extract (FileExtractParams) for the sandboxes of a tier that
+// extracts archives (the microVM tier), with its own code: never the sandbox's tar, shell or environment.
+const FeatureFilesExtract = "files-extract"
+
+// FeatureFileParts: the host serves sandbox.files.part, sandbox.files.complete and sandbox.files.abort (FilePartParams)
+// for the sandboxes of a tier that takes files in parts (the microVM tier): a large file written a part at a time at
+// its offsets into a staged file beside it, moved into place only once its size and SHA-256 are checked.
+const FeatureFileParts = "file-parts"
+
+// FileParams is sandbox.files.read/write/delete/list. Data is base64. A read with a Length reads at most that many
+// bytes from Offset (a ranged read); its answer's fileSize is the whole file's size.
+type FileParams struct {
+	SandboxID string `json:"sandboxId"`
+	Path      string `json:"path"`
+	Data      string `json:"data,omitempty"`
+	Mode      uint32 `json:"mode,omitempty"`
+	Recursive bool   `json:"recursive,omitempty"`
+	Offset    int64  `json:"offset,omitempty"`
+	Length    int64  `json:"length,omitempty"`
+	// Fence orders a write (sandbox.files.write) among those Kantel's environment set-ups make: one with a fence below
+	// the highest the host has taken for the sandbox is from an older set-up, delivered late, and is dropped (answered
+	// {ok, fenced}), so it never lands over a newer one. 0 is unfenced.
+	Fence int64 `json:"fence,omitempty"`
+}
+
+type FileEntry struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Type    string `json:"type"`
+	Size    int64  `json:"size"`
+	Mode    uint32 `json:"mode"`
+	ModTime int64  `json:"modTimeMs,omitempty"`
+	Target  string `json:"target,omitempty"`
+}
+
+// FilePartParams is sandbox.files.part's, sandbox.files.complete's and sandbox.files.abort's (FeatureFileParts): the
+// upload Upload (8 to 64 of A-Z, a-z, 0-9, - and _, the client's name for it) of the file at Path (absolute).
+//
+// sandbox.files.part writes Data (base64, at most FilePartMaxBytes decoded) at Offset into the upload's staged file,
+// beside Path, making it and Path's directories; answered {"size": n}. Parts may come in any order, at once, and again.
+// sandbox.files.complete checks the staged file is Size bytes with SHA256 (hex), then gives it Mode (permissions,
+// default 0644) and the sandbox's user, and renames it over Path; answered {"size": n, "mode": "644"}. A failed check
+// is invalid and discards the upload; one unknown (none written, discarded, or completed) is conflict unless Path
+// already has that size and SHA-256, so a repeat answers as the first. sandbox.files.abort discards the upload;
+// answered {}.
+type FilePartParams struct {
+	SandboxID string `json:"sandboxId"`
+	Path      string `json:"path"`
+	Upload    string `json:"upload"`
+	Offset    int64  `json:"offset,omitempty"`
+	Data      string `json:"data,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	Mode      uint32 `json:"mode,omitempty"`
+}
+
+// FilePartMaxBytes is the most one sandbox.files.part carries, decoded: its message stays well inside what a gateway
+// replica relays to another (4 MiB) and keeps the host's link free for its other sandboxes' calls.
+const FilePartMaxBytes = 2 << 20
+
+// FileExtractParams is sandbox.files.extract's: the tar at Archive (absolute, already checked by Kantel) extracted
+// into the directory Target (absolute, made if missing), its entries owned by the sandbox's user, then deleted. With
+// RealTarget, a link at Target or above it is refused rather than followed (an upgrade's), by guest agents that report
+// GuestFeatureRealTarget: an older one ignores it, so whoever needs it requires that feature first (GuestFeatures).
+type FileExtractParams struct {
+	SandboxID  string `json:"sandboxId"`
+	Archive    string `json:"archive"`
+	Target     string `json:"target"`
+	RealTarget bool   `json:"realTarget,omitempty"`
+}
+
+// FileOpenParams' ops.
+const (
+	FileOpRead  = "read"
+	FileOpWrite = "write"
+)
+
+// FileOpenParams is sandbox.files.open: a file's bytes on Stream, in binary frames as port.open's.
+//
+// Op "read": the call is answered {"size": n}, the file's bytes follow on the stream, and a stream.close ends it with
+// the reason "ok <size>", or "error <code>: <message>". Op "write": the call is answered {} once the host is ready;
+// Kantel sends the bytes, then an empty frame for the end; the host writes them beside the file, moves them over it once
+// all have arrived, and ends the stream with a stream.close as for a read. A stream.close from Kantel aborts either
+// (for a write, nothing is moved into place).
+type FileOpenParams struct {
+	SandboxID string `json:"sandboxId"`
+	Stream    uint32 `json:"stream"`
+	Path      string `json:"path"`
+	Op        string `json:"op"`
+	// Mode is a write's permissions, such as 0o644 (the default).
+	Mode uint32 `json:"mode,omitempty"`
+	// Acks, on a read, is Kantel acking what its reader takes (stream.ack): the host keeps within FileStreamWindowBytes
+	// of it. False (an older Kantel), the host sends as fast as it can.
+	Acks bool `json:"acks,omitempty"`
+}

@@ -1,0 +1,124 @@
+package isolate
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// Exec runs a command line in the sandbox's shell (just-bash) over its files, and keeps the files it leaves.
+func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(stdout, stderr string)) (proto.ExecResult, error) {
+	if p.Detached {
+		return proto.ExecResult{}, unsupported("a detached command")
+	}
+	s, err := m.get(p.SandboxID)
+	if err != nil {
+		return proto.ExecResult{}, err
+	}
+	s.exec.Lock()
+	defer s.exec.Unlock()
+	s.mu.Lock()
+	state, owner, frozen, memoryMiB := s.meta.State, s.meta.Owner, s.meta.Frozen, s.meta.memoryLimit()
+	env := map[string]string{}
+	for k, v := range s.meta.Env {
+		env[k] = v
+	}
+	s.mu.Unlock()
+	if frozen != "" {
+		return proto.ExecResult{}, beingUpgraded(p.SandboxID)
+	}
+	if state != proto.StateRunning {
+		return proto.ExecResult{}, conflict("sandbox %s is %s, not running", p.SandboxID, state)
+	}
+	if p.Stdin != "" {
+		return proto.ExecResult{}, unsupported("stdin")
+	}
+	manifest, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	if err != nil {
+		return proto.ExecResult{}, err
+	}
+	r, _, err := m.runtimeFor(ctx, owner)
+	if err != nil {
+		return proto.ExecResult{}, err
+	}
+	for k, v := range p.Env {
+		env[k] = v
+	}
+	timeout := time.Duration(p.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	started := time.Now()
+	var res execAnswer
+	cwd := p.Cwd
+	if strings.HasPrefix(cwd, "/workspace") {
+		cwd = strings.TrimPrefix(strings.TrimPrefix(cwd, "/workspace"), "/")
+	}
+	done := s.markBusy()
+	// memoryMiB as on /load: the runtime drops an idle session (idle expiry, eviction at its cap, /reseed) and this
+	// /exec makes it again, with the runtime's default unless it's told the sandbox's.
+	err = r.call(callCtx, "/exec", map[string]any{"sandboxId": p.SandboxID, "command": commandLine(p), "cwd": cwd, "env": env, "manifest": manifest, "timeoutMs": timeout.Milliseconds(), "memoryMiB": memoryMiB}, &res)
+	done()
+	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		return proto.ExecResult{ExitCode: 124, TimedOut: true, DurationMs: time.Since(started).Milliseconds()}, nil
+	}
+	if err != nil {
+		return proto.ExecResult{}, err
+	}
+	if res.Manifest != nil {
+		s.mu.Lock()
+		err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest)
+		s.mu.Unlock()
+		if err != nil {
+			return proto.ExecResult{}, err
+		}
+	}
+	if onOutput != nil {
+		onOutput(res.Stdout, res.Stderr)
+	}
+	return res.result(started), nil
+}
+
+// commandLine is the command as the isolate's shell takes it: p.Command, or p.Argv quoted into one.
+func commandLine(p proto.ExecParams) string {
+	if p.Command != "" || len(p.Argv) == 0 {
+		return p.Command
+	}
+	quoted := make([]string, len(p.Argv))
+	for i, a := range p.Argv {
+		quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(quoted, " ")
+}
+
+// execAnswer is the runtime's answer to /exec.
+type execAnswer struct {
+	ExitCode int      `json:"exitCode"`
+	Stdout   string   `json:"stdout"`
+	Stderr   string   `json:"stderr"`
+	Manifest Manifest `json:"manifest"`
+	Changed  []string `json:"changed"`
+	// From a runtime that says (the deno_core one): what the command needed a microVM for, and why it stopped it.
+	NeedsMicrovm *proto.NeedsMicrovm `json:"needsMicrovm,omitempty"`
+	Terminated   string              `json:"terminated,omitempty"`
+}
+
+// result is the answer as the host gives it, for a command started at started.
+func (res execAnswer) result(started time.Time) proto.ExecResult {
+	out := proto.ExecResult{ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr, DurationMs: time.Since(started).Milliseconds(), NeedsMicrovm: res.NeedsMicrovm}
+	if out.NeedsMicrovm == nil {
+		// A runtime that doesn't say (workerd's): read from its shell's answer.
+		out.NeedsMicrovm = needsMicrovm(res.ExitCode, res.Stderr)
+	}
+	switch res.Terminated {
+	case "cpu", "memory", "wall":
+		out.Terminated = res.Terminated
+	}
+	return out
+}

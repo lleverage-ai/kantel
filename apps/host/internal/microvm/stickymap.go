@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/blockmap"
@@ -28,6 +29,14 @@ var stickyMapWait = 45 * time.Second
 
 func (m *Manager) stickyMapFile(diskID, version string) string {
 	return filepath.Join(m.stickyRoot(), diskID, version+".map")
+}
+
+// stickyMaps are the sticky disk versions' block maps being made now, by "<disk>/<version>" (startStickyMap), and each
+// map's digest as last read (stickyMapDigest).
+type stickyMaps struct {
+	mu      sync.Mutex
+	making  map[string]*stickyMapJob
+	digests map[string]stickyDigest
 }
 
 // stickyMapJob is a map being made: done closes when it is, with its digest or why not. cancel stops it (its version
@@ -65,9 +74,9 @@ func (m *Manager) StickyMapDigest(ctx context.Context, diskID, version string) s
 		return ""
 	}
 	defer m.unpinStickyAnswer(diskID, version)
-	m.stickyMapMu.Lock()
-	job := m.stickyMaps[diskID+"/"+version]
-	m.stickyMapMu.Unlock()
+	m.stickyMaps.mu.Lock()
+	job := m.stickyMaps.making[diskID+"/"+version]
+	m.stickyMaps.mu.Unlock()
 	if job == nil {
 		// Made already, or never started.
 		return m.stickyMapDigest(diskID, version)
@@ -94,27 +103,27 @@ func (m *Manager) StickyMapDigest(ctx context.Context, diskID, version string) s
 // then it answers that one.
 func (m *Manager) startStickyMap(diskID, version, parent string) *stickyMapJob {
 	key := diskID + "/" + version
-	m.stickyMapMu.Lock()
-	defer m.stickyMapMu.Unlock()
-	if job := m.stickyMaps[key]; job != nil {
+	m.stickyMaps.mu.Lock()
+	defer m.stickyMaps.mu.Unlock()
+	if job := m.stickyMaps.making[key]; job != nil {
 		return job
 	}
-	if m.stickyMaps == nil {
-		m.stickyMaps = map[string]*stickyMapJob{}
+	if m.stickyMaps.making == nil {
+		m.stickyMaps.making = map[string]*stickyMapJob{}
 	}
 	ctx, cancel := context.WithCancel(m.background())
 	job := &stickyMapJob{done: make(chan struct{}), cancel: cancel}
-	m.stickyMaps[key] = job
+	m.stickyMaps.making[key] = job
 	hold := m.holdMaps
 	go func() {
 		defer cancel()
 		job.digest, job.err = m.mapSticky(ctx, diskID, version, parent, hold)
-		m.stickyMapMu.Lock()
+		m.stickyMaps.mu.Lock()
 		// Unless a delete, or a new commit of the name, let it go already (forgetStickyMap).
-		if m.stickyMaps[key] == job {
-			delete(m.stickyMaps, key)
+		if m.stickyMaps.making[key] == job {
+			delete(m.stickyMaps.making, key)
 		}
-		m.stickyMapMu.Unlock()
+		m.stickyMaps.mu.Unlock()
 		close(job.done)
 	}()
 	return job
@@ -153,8 +162,8 @@ func (m *Manager) mapSticky(ctx context.Context, diskID, version, parent string,
 	if err != nil {
 		return "", err
 	}
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
 	// Still the file it read: not deleted, nor deleted and committed again.
 	now, err := os.Stat(m.stickyVersionFile(diskID, version))
 	if err != nil {
@@ -176,8 +185,8 @@ func (m *Manager) mapSticky(ctx context.Context, diskID, version, parent string,
 // openStickyForMap opens a version's file, and the base its map is made from (nil: none), read-locked so neither is
 // removed meanwhile; open, each stays readable whatever is deleted after.
 func (m *Manager) openStickyForMap(diskID, version, parent string) (*os.File, *blockmap.Base, error) {
-	m.stickyMu.RLock()
-	defer m.stickyMu.RUnlock()
+	m.sticky.mu.RLock()
+	defer m.sticky.mu.RUnlock()
 	f, err := os.Open(m.stickyVersionFile(diskID, version))
 	if err != nil {
 		return nil, nil, err
@@ -217,8 +226,8 @@ func (m *Manager) OpenStickyVersion(diskID, version string, withMap bool) (*os.F
 	if !validID(diskID) || !validID(version) {
 		return nil, nil, fs.ErrNotExist
 	}
-	m.stickyMu.RLock()
-	defer m.stickyMu.RUnlock()
+	m.sticky.mu.RLock()
+	defer m.sticky.mu.RUnlock()
 	var raw []byte
 	var err error
 	if withMap {
@@ -237,7 +246,7 @@ func (m *Manager) OpenStickyVersion(diskID, version string, withMap bool) (*os.F
 }
 
 // removeStickyMap removes a version's map, with the version or before it is committed (one an older version of that
-// name left). Called with stickyMu held.
+// name left). Called with sticky.mu held.
 func (m *Manager) removeStickyMap(diskID, version string) {
 	if err := os.Remove(m.stickyMapFile(diskID, version)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		m.log.Warn("deleting a sticky disk version's map", "disk", diskID, "version", version, "error", err)
@@ -253,9 +262,9 @@ func (m *Manager) stickyMapDigest(diskID, version string) string {
 		return ""
 	}
 	key := diskID + "/" + version
-	m.stickyMapMu.Lock()
-	cached, ok := m.stickyDigests[key]
-	m.stickyMapMu.Unlock()
+	m.stickyMaps.mu.Lock()
+	cached, ok := m.stickyMaps.digests[key]
+	m.stickyMaps.mu.Unlock()
 	if ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
 		return cached.digest
 	}
@@ -263,12 +272,12 @@ func (m *Manager) stickyMapDigest(diskID, version string) string {
 	if err != nil {
 		return ""
 	}
-	m.stickyMapMu.Lock()
-	if m.stickyDigests == nil {
-		m.stickyDigests = map[string]stickyDigest{}
+	m.stickyMaps.mu.Lock()
+	if m.stickyMaps.digests == nil {
+		m.stickyMaps.digests = map[string]stickyDigest{}
 	}
-	m.stickyDigests[key] = stickyDigest{size: info.Size(), modTime: info.ModTime(), digest: digest}
-	m.stickyMapMu.Unlock()
+	m.stickyMaps.digests[key] = stickyDigest{size: info.Size(), modTime: info.ModTime(), digest: digest}
+	m.stickyMaps.mu.Unlock()
 	return digest
 }
 
@@ -276,46 +285,46 @@ func (m *Manager) stickyMapDigest(diskID, version string) string {
 // disk's: the version is gone, or a new one of the name is being committed, whose map is made afresh. A map still being
 // made of the old file finds it gone and writes nothing.
 func (m *Manager) forgetStickyMap(diskID, version string) {
-	m.stickyMapMu.Lock()
-	defer m.stickyMapMu.Unlock()
+	m.stickyMaps.mu.Lock()
+	defer m.stickyMaps.mu.Unlock()
 	mine := func(key string) bool {
 		d, v, _ := strings.Cut(key, "/")
 		return d == diskID && (version == "" || v == version)
 	}
-	for key := range m.stickyDigests {
+	for key := range m.stickyMaps.digests {
 		if mine(key) {
-			delete(m.stickyDigests, key)
+			delete(m.stickyMaps.digests, key)
 		}
 	}
-	for key, job := range m.stickyMaps {
+	for key, job := range m.stickyMaps.making {
 		if mine(key) {
 			job.cancel()
-			delete(m.stickyMaps, key)
+			delete(m.stickyMaps.making, key)
 		}
 	}
 }
 
 // pinStickyAnswer keeps a version just published from being pruned until its commit is answered (StickyMapDigest
 // unpins it), or, should that never come, past the longest the answer waits: a commit answered after a later commit
-// had pruned it would make the control plane's head a version no host has. Called with stickyMu held.
+// had pruned it would make the control plane's head a version no host has. Called with sticky.mu held.
 func (m *Manager) pinStickyAnswer(diskID, version string) {
-	if m.stickyAnswering == nil {
-		m.stickyAnswering = map[string]time.Time{}
+	if m.sticky.answering == nil {
+		m.sticky.answering = map[string]time.Time{}
 	}
-	m.stickyAnswering[diskID+"/"+version] = time.Now().Add(stickyMapWait + time.Minute)
+	m.sticky.answering[diskID+"/"+version] = time.Now().Add(stickyMapWait + time.Minute)
 }
 
 func (m *Manager) unpinStickyAnswer(diskID, version string) {
-	m.stickyMu.Lock()
-	defer m.stickyMu.Unlock()
-	delete(m.stickyAnswering, diskID+"/"+version)
+	m.sticky.mu.Lock()
+	defer m.sticky.mu.Unlock()
+	delete(m.sticky.answering, diskID+"/"+version)
 }
 
-// stickyPinned says whether a version's commit is still to be answered (pinStickyAnswer). Called with stickyMu held.
+// stickyPinned says whether a version's commit is still to be answered (pinStickyAnswer). Called with sticky.mu held.
 func (m *Manager) stickyPinned(diskID, version string) bool {
-	until, ok := m.stickyAnswering[diskID+"/"+version]
+	until, ok := m.sticky.answering[diskID+"/"+version]
 	if ok && time.Now().After(until) {
-		delete(m.stickyAnswering, diskID+"/"+version)
+		delete(m.sticky.answering, diskID+"/"+version)
 		return false
 	}
 	return ok
