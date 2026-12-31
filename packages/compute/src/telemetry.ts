@@ -68,8 +68,6 @@ export interface TelemetryExporterOptions {
 export interface TelemetryExporter {
 	/** Queues an event as a log record for its account, if it exports logs. */
 	record(entry: TelemetryLogEntry): void;
-	/** Queues a usage reading for its account's metrics, if it exports metrics. */
-	recordUsage(sample: TelemetryUsageSample): void;
 	/** Sends every account's queued records (and fresh usage, with `collect`) now. */
 	flush(): Promise<void>;
 	/** Sends an empty export to a target, as saving it does, and answers what the collector said. */
@@ -89,10 +87,17 @@ const text = (key: string, value: string): KeyValue => ({ key, value: { stringVa
 /** Epoch milliseconds as OTLP's nanoseconds, a decimal string. */
 const nanos = (ms: number): string => `${Math.round(ms)}000000`;
 const SCOPE = { name: "kantel.compute", version: "0" };
-/** The most records of one signal queued for an account between flushes; its oldest go first. */
+/** The most events queued for an account between flushes; its oldest go first. */
 export const MAX_QUEUED_PER_ACCOUNT = 1_000;
 /** The most queued for all of them; past it, the account with the most loses its oldest. */
 export const MAX_QUEUED_TOTAL = 10_000;
+/** The most readings kept of an account, and of all, to send again: some 10 minutes of 80 sandboxes. */
+export const MAX_KEPT_READINGS = 10_000;
+const MAX_KEPT_READINGS_TOTAL = 50_000;
+/** The most records in one request. */
+export const MAX_SENT_AT_ONCE = 1_000;
+/** The answers OTLP has a sender try again after. */
+const RETRIED_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
 /** How many accounts are sent side by side in one flush, so a slow collector holds up only its own. */
 const EXPORTS_AT_ONCE = 16;
 
@@ -200,33 +205,70 @@ export function otlpMetrics(accountId: string, samples: readonly TelemetryUsageS
 	};
 }
 
+/** An account's records waiting for the next flush: those that couldn't be sent before, then the new ones. */
+interface Queue<T> {
+	again: T[];
+	readonly fresh: T[];
+}
+
 /**
- * Records of one signal waiting for the next flush, by account, so a busy account never pushes out another's. Those of an
- * account that exports nothing wait too, and go unsent: who exports is read once, as they are flushed.
+ * Records of one signal waiting for the next flush, by account, so a busy account never pushes out another's: at most
+ * `each` of an account's and `all` together. Those of an account that exports nothing wait too, and go unsent. What is
+ * to be sent again never takes the place of a new record.
  */
-function createQueues<T>() {
-	let queues = new Map<string, T[]>();
+function createQueues<T>(each: number, all: number, at: (item: T) => number) {
+	let queues = new Map<string, Queue<T>>();
 	let total = 0;
+	const lengthOf = ({ again, fresh }: Queue<T>) => again.length + fresh.length;
+	const queueOf = (accountId: string): Queue<T> => {
+		const queue = queues.get(accountId) ?? { again: [], fresh: [] };
+		queues.set(accountId, queue);
+		return queue;
+	};
 	return {
 		push(accountId: string, item: T): void {
-			let from = (queues.get(accountId)?.length ?? 0) >= MAX_QUEUED_PER_ACCOUNT ? accountId : undefined;
-			if (from === undefined && total >= MAX_QUEUED_TOTAL) {
-				let most = 0;
-				for (const [id, { length }] of queues) if (length > most) [from, most] = [id, length];
+			const queue = queueOf(accountId);
+			let from = lengthOf(queue) >= each ? queue : undefined;
+			if (from === undefined && total >= all) {
+				from = queue;
+				for (const other of queues.values()) if (lengthOf(other) > lengthOf(from)) from = other;
 			}
-			const full = from === undefined ? undefined : queues.get(from);
-			if (from === undefined || full === undefined) total += 1;
-			else if (full.length === 1) queues.delete(from);
-			else full.shift();
-			const queue = queues.get(accountId);
-			if (queue === undefined) queues.set(accountId, [item]);
-			else queue.push(item);
+			if (from === undefined) total += 1;
+			else if (from.again.length > 0) from.again.shift();
+			else from.fresh.shift();
+			queue.fresh.push(item);
 		},
 		take(): ReadonlyMap<string, readonly T[]> {
-			const taken = queues;
+			const taken = new Map([...queues].map(([accountId, { again, fresh }]) => [accountId, [...again, ...fresh]]));
 			queues = new Map();
 			total = 0;
 			return taken;
+		},
+		/**
+		 * Queues again what couldn't be sent, its newest (`at`) in the room the new records leave. With too much for that,
+		 * the accounts with the most of it lose their oldest until all fit, so when each is put back makes no difference.
+		 */
+		putBack(accountId: string, items: readonly T[]): void {
+			const queue = queueOf(accountId);
+			queue.again = [...queue.again, ...items].sort((a, b) => at(a) - at(b));
+			let left = all;
+			const roomIn = ({ again, fresh }: Queue<T>) => Math.min(again.length, each - fresh.length);
+			for (const { fresh } of queues.values()) left -= fresh.length;
+			let most = each;
+			const lengths = [...queues.values()].map(roomIn).sort((a, b) => a - b);
+			for (const [index, length] of lengths.entries()) {
+				const share = Math.floor(left / (lengths.length - index));
+				if (length > share) {
+					most = share;
+					break;
+				}
+				left -= length;
+			}
+			total = 0;
+			for (const waiting of queues.values()) {
+				waiting.again.splice(0, waiting.again.length - Math.min(roomIn(waiting), most));
+				total += lengthOf(waiting);
+			}
 		},
 	};
 }
@@ -244,18 +286,30 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	const now = options.now ?? (() => Date.now());
 	const outbound = options.outbound ?? createOutbound(options.fetch === undefined ? {} : { fetch: options.fetch });
 	const timeoutMs = options.timeoutMs ?? 10_000;
-	const logs = createQueues<TelemetryLogEntry>();
-	const usage = createQueues<TelemetryUsageSample>();
+	const logs = createQueues<TelemetryLogEntry>(
+		MAX_QUEUED_PER_ACCOUNT,
+		MAX_QUEUED_TOTAL,
+		({ event }) => event.createdAt,
+	);
+	/** Readings a collector couldn't take. Fresh ones don't queue: `collect` answers all there are at a flush. */
+	const unsent = createQueues<TelemetryUsageSample>(MAX_KEPT_READINGS, MAX_KEPT_READINGS_TOTAL, ({ at }) => at);
 	let timer: ReturnType<typeof setInterval> | undefined;
 
-	/** What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value. */
-	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
+	/**
+	 * Sends a body once; `retry` where it may be taken later, as OTLP has it: the collector was busy or didn't answer.
+	 * What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value.
+	 */
+	async function post(
+		target: TelemetryTarget,
+		path: string,
+		body: unknown,
+	): Promise<TelemetryResult & { readonly retry?: boolean }> {
 		try {
 			new Headers(target.headers);
 		} catch {
 			return { ok: false, error: "Not sent: a header has a name or value HTTP doesn't allow, such as a line break" };
 		}
-		const { ok, status, error } = await outbound.post(
+		const { ok, status, error, refused } = await outbound.post(
 			`${withoutTrailingSlashes(target.endpoint)}${path}`,
 			"The collector",
 			{
@@ -264,26 +318,55 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 				timeoutMs,
 			},
 		);
-		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }) };
+		const retry = !ok && refused !== true && (status === undefined || RETRIED_STATUSES.has(status));
+		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }), retry };
 	}
 
-	/** Sends one signal of an account's to its collector, and keeps what came of it on the export: that as it is then. */
-	async function send(config: StoredTelemetry, path: string, body: unknown): Promise<StoredTelemetry | undefined> {
-		const result = await secrets.telemetry.open(config).then(
-			(headers) => post({ ...config, headers }, path, body),
-			(error: unknown): TelemetryResult => ({
-				ok: false,
-				error: error instanceof Error ? error.message : "The export's header values can't be read",
-			}),
-		);
-		const lastExport = {
-			at: now(),
-			ok: result.ok,
-			...(result.status === undefined ? {} : { status: result.status }),
-			...(result.error === undefined ? {} : { error: result.error }),
-		};
-		// Onto the export as it is now: a change made while the request was out stays, its headers above all.
-		return store.telemetry.update(config.accountId, (current) => ({ ...current, lastExport }), config);
+	/**
+	 * Sends an account's records of one signal, some at a time, and keeps what came of the last request on the export. The
+	 * export is read before each: one removed or changed since the flush began gets nothing more, or gets it where it is
+	 * now. `putBack` takes what is to be sent again at the next flush.
+	 */
+	async function send<T>(
+		accountId: string,
+		signal: TelemetrySignal,
+		records: readonly T[],
+		body: (accountId: string, records: readonly T[]) => unknown,
+		putBack: (accountId: string, records: readonly T[]) => void,
+	): Promise<void> {
+		let sent: { readonly config: StoredTelemetry; readonly result: TelemetryResult } | undefined;
+		for (let from = 0; from < records.length; from += MAX_SENT_AT_ONCE) {
+			const read = await store.telemetry.get(accountId).then(
+				(config) => ({ config }),
+				() => undefined,
+			);
+			if (read === undefined) {
+				putBack(accountId, records.slice(from));
+				break;
+			}
+			const { config } = read;
+			if (config === undefined || !config.signals.includes(signal)) return;
+			const { retry, ...result } = await secrets.telemetry.open(config).then(
+				(headers) =>
+					post({ ...config, headers }, `/v1/${signal}`, body(accountId, records.slice(from, from + MAX_SENT_AT_ONCE))),
+				(error: unknown) => ({
+					ok: false,
+					error: error instanceof Error ? error.message : "The export's header values can't be read",
+					retry: false,
+				}),
+			);
+			sent = { config, result };
+			if (retry === true) putBack(accountId, records.slice(from));
+			// Refused, the rest would be too.
+			if (!result.ok) break;
+		}
+		if (sent === undefined) return;
+		const lastExport = { at: now(), ...sent.result };
+		// Onto the export as it is now: a change made while the request was out stays, its headers above all. It is only a
+		// note: what was sent was sent, whether or not it can be kept.
+		await store.telemetry
+			.update(accountId, (current) => ({ ...current, lastExport }), sent.config)
+			.catch(() => undefined);
 	}
 
 	const exporter: TelemetryExporter = {
@@ -291,38 +374,37 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 			logs.push(entry.event.accountId, entry);
 		},
 
-		recordUsage(sample) {
-			usage.push(sample.accountId, sample);
-		},
-
 		async flush() {
 			const configs = await store.telemetry.list();
-			if (options.collect !== undefined) {
-				// With no account taking metrics too: collecting is also what keeps the last means of sandboxes that stopped.
-				const metrics = configs.filter((config) => config.signals.includes("metrics"));
-				for (const sample of await options.collect(new Set(metrics.map((config) => config.accountId)))) {
-					usage.push(sample.accountId, sample);
-				}
+			const metrics = new Set(
+				configs.filter(({ signals }) => signals.includes("metrics")).map(({ accountId }) => accountId),
+			);
+			// With no account taking metrics too: collecting is also what keeps the last means of sandboxes that stopped.
+			const fresh = (await options.collect?.(metrics)) ?? [];
+			const readings = new Map<string, TelemetryUsageSample[]>();
+			for (const [accountId, kept] of unsent.take()) readings.set(accountId, [...kept]);
+			for (const sample of fresh) {
+				const of = readings.get(sample.accountId);
+				if (of === undefined) readings.set(sample.accountId, [sample]);
+				else of.push(sample);
 			}
-			const [entries, samples] = [logs.take(), usage.take()];
-			await inTurns(configs, EXPORTS_AT_ONCE, async (config) => {
-				const { accountId, signals } = config;
-				const events = signals.includes("logs") ? entries.get(accountId) : undefined;
-				const readings = signals.includes("metrics") ? samples.get(accountId) : undefined;
+			const events = logs.take();
+			await inTurns(configs, EXPORTS_AT_ONCE, async ({ accountId, signals }) => {
 				// One that can't be sent, or whose account closed meanwhile, holds up no other.
 				try {
-					const latest = events === undefined ? config : await send(config, "/v1/logs", otlpLogs(accountId, events));
-					if (readings !== undefined && latest?.signals.includes("metrics") === true) {
-						await send(latest, "/v1/metrics", otlpMetrics(accountId, readings));
+					if (signals.includes("logs")) {
+						await send(accountId, "logs", events.get(accountId) ?? [], otlpLogs, logs.putBack);
 					}
+					await send(accountId, "metrics", readings.get(accountId) ?? [], otlpMetrics, unsent.putBack);
 				} catch {}
 			});
 		},
 
 		async test(target) {
-			return target.signals.includes("logs")
-				? post(target, "/v1/logs", { resourceLogs: [] })
-				: post(target, "/v1/metrics", { resourceMetrics: [] });
+			const { retry: _, ...result } = target.signals.includes("logs")
+				? await post(target, "/v1/logs", { resourceLogs: [] })
+				: await post(target, "/v1/metrics", { resourceMetrics: [] });
+			return result;
 		},
 
 		start(intervalMs = 60_000) {

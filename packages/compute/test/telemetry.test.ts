@@ -13,6 +13,7 @@ import {
 	MAX_QUEUED_TOTAL,
 	otlpLogs,
 	otlpMetrics,
+	type TelemetryUsageSample,
 } from "../src/telemetry.ts";
 
 const event: computeSchema.Event = {
@@ -246,9 +247,8 @@ describe("the exporter", () => {
 			expect(sent.map((request) => request.url)).toEqual(["https://logs.example/v1/logs"]);
 			const body = JSON.parse(sent[0]?.body ?? "{}") as ReturnType<typeof otlpLogs>;
 			expect(body.resourceLogs[0]?.scopeLogs[0]?.logRecords).toHaveLength(1);
-			// One list for all telemetry configs, plus one conditional update for acc_logs's lastExport; zero per-account gets.
-			expect(queries).toHaveLength(2);
-			expect(queries.filter((sql) => sql.startsWith("SELECT data FROM compute_api_records"))).toHaveLength(0);
+			// Who exports, then acc_logs's export as it is sent to, and what came of it: nothing for the others.
+			expect(queries).toHaveLength(3);
 		} finally {
 			await database.close();
 		}
@@ -440,6 +440,274 @@ describe("the exporter", () => {
 		await flushing;
 		expect(finished).toEqual(["acc_fast", "acc_slow"]);
 		expect((await store.telemetry.get("acc_slow"))?.lastExport).toEqual({ at: 99, ok: true, status: 200 });
+	});
+
+	it("sends again what a busy collector, or none, didn't take, and not what it refused", async () => {
+		const store = createMemoryStore();
+		await store.telemetry.put({
+			id: "acc_1",
+			accountId: "acc_1",
+			endpoint: "https://collector.example",
+			headerNames: [],
+			headers: {},
+			signals: ["logs", "metrics"],
+			updatedAt: 0,
+		});
+		const answers: (number | Error)[] = [];
+		const got: string[] = [];
+		const fakeFetch: typeof fetch = async (input, init) => {
+			const body = String(init?.body);
+			const ids = [...new Set(body.match(/(?:evt|sbx)_[a-z0-9]+/g))];
+			got.push(`${new URL(String(input)).pathname} ${ids.join(" ")}`);
+			const answer = answers.shift() ?? 200;
+			if (answer instanceof Error) throw answer;
+			return new Response("{}", { status: answer });
+		};
+		const fresh: TelemetryUsageSample[] = [];
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: fakeFetch,
+			now: () => 99,
+			collect: async () => fresh.splice(0),
+		});
+		const happened = (id: string) =>
+			exporter.record({ event: { ...event, id, sandboxId: undefined, accountId: "acc_1" } });
+		const flushed = async (...answered: (number | Error)[]) => {
+			answers.push(...answered);
+			got.length = 0;
+			await exporter.flush();
+			return [...got];
+		};
+
+		happened("evt_a");
+		expect(await flushed(503)).toEqual(["/v1/logs evt_a"]);
+		expect((await store.telemetry.get("acc_1"))?.lastExport).toMatchObject({ ok: false, status: 503 });
+		happened("evt_b");
+		expect(await flushed(new Error("no route"))).toEqual(["/v1/logs evt_a evt_b"]);
+		expect(await flushed(200)).toEqual(["/v1/logs evt_a evt_b"]);
+		expect(await flushed()).toEqual([]);
+
+		fresh.push({
+			accountId: "acc_1",
+			sandboxId: "sbx_a",
+			sandboxType: "isolate",
+			cpu: 0.5,
+			memoryBytes: 1,
+			runningSeconds: 1,
+			at: 1,
+		});
+		expect(await flushed(429)).toEqual(["/v1/metrics sbx_a"]);
+		expect(await flushed(200)).toEqual(["/v1/metrics sbx_a"]);
+
+		happened("evt_c");
+		expect(await flushed(400)).toEqual(["/v1/logs evt_c"]);
+		expect(await flushed()).toEqual([]);
+	});
+
+	it("never drops a new event for one to be sent again, whatever their times and whoever has most", async () => {
+		const store = createMemoryStore();
+		const ids = Array.from({ length: 1 + MAX_QUEUED_TOTAL / MAX_QUEUED_PER_ACCOUNT }, (_, i) => `acc_${i}`);
+		for (const id of ids) {
+			const endpoint = `https://${id.replace("_", "-")}.example`;
+			const common = { headerNames: [], headers: {}, signals: ["logs" as const], updatedAt: 0 };
+			await store.telemetry.put({ ...common, id, accountId: id, endpoint });
+		}
+		/** Each account's events, by when it was sent them. */
+		let sent = new Map<string, string[]>();
+		let answer = Promise.resolve(200);
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (input, init) => {
+				const names = [...String(init?.body).matchAll(/"((?:old|new)_\d+)"/g)].map(([, name]) => name ?? "");
+				sent.set(new URL(String(input)).hostname.replace("-", "_").replace(".example", ""), names);
+				return new Response("{}", { status: await answer });
+			},
+		});
+		const happened = (accountId: string, name: string, count: number, createdAt: number) => {
+			for (let i = 0; i < count; i++)
+				exporter.record({ event: { ...event, id: `${name}_${i}`, accountId, createdAt } });
+		};
+		/** What is sent after a flush that `failing` had events in, while whose requests were out `meanwhile` went on. */
+		const afterFailing = async (failing: readonly string[], each: number, meanwhile: () => void) => {
+			for (const id of failing) happened(id, "old", each, 100);
+			sent = new Map();
+			let fail: (status: number) => void = () => undefined;
+			answer = new Promise((resolve) => {
+				fail = resolve;
+			});
+			const flushing = exporter.flush();
+			await vi.waitFor(() => expect(sent.size).toBe(failing.length));
+			meanwhile();
+			fail(503);
+			await flushing;
+			answer = Promise.resolve(200);
+			sent = new Map();
+			await exporter.flush();
+			return sent;
+		};
+		const numbered = (name: string, from: number, to: number) =>
+			Array.from({ length: to - from }, (_, i) => `${name}_${from + i}`);
+
+		// An account's own queue full: one new event of the same time, and one of an earlier time.
+		for (const createdAt of [100, 50]) {
+			const after = await afterFailing(["acc_0"], MAX_QUEUED_PER_ACCOUNT, () => happened("acc_0", "new", 1, createdAt));
+			expect(after.get("acc_0")).toEqual([...numbered("old", 1, MAX_QUEUED_PER_ACCOUNT), "new_0"]);
+		}
+		// All queues full of new events: none goes, and nothing is sent again.
+		const [failing = "", ...others] = ids;
+		const full = await afterFailing([failing], 10, () => {
+			for (const id of others) happened(id, "new", MAX_QUEUED_PER_ACCOUNT, 50);
+		});
+		expect(full.get(failing)).toBeUndefined();
+		for (const id of others) expect(full.get(id)).toEqual(numbered("new", 0, MAX_QUEUED_PER_ACCOUNT));
+		// Room for some: those that failed share it, their newest, whatever each had.
+		const shared = await afterFailing([failing, "acc_1", "acc_2"], 300, () => {
+			for (const id of others.slice(2)) happened(id, "new", MAX_QUEUED_PER_ACCOUNT, 50);
+			happened("acc_2", "new", MAX_QUEUED_PER_ACCOUNT, 50);
+			happened("acc_1", "new", 800, 50);
+		});
+		expect(shared.get(failing)).toEqual(numbered("old", 200, 300));
+		expect(shared.get("acc_1")).toEqual([...numbered("old", 200, 300), ...numbered("new", 0, 800)]);
+		expect(shared.get("acc_2")).toEqual(numbered("new", 0, MAX_QUEUED_PER_ACCOUNT));
+	});
+
+	it("sends all of a busy account's readings, some at a time, and again from where a collector stopped taking them", async () => {
+		const store = createMemoryStore();
+		const taking = { id: "acc_1", accountId: "acc_1", headerNames: [], headers: {}, updatedAt: 0 };
+		await store.telemetry.put({ ...taking, endpoint: "https://collector.example", signals: ["metrics"] });
+		let fresh = 0;
+		const answers: number[] = [];
+		const sizes: number[] = [];
+		const points: number[] = [];
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (_, init) => {
+				const { resourceMetrics } = JSON.parse(String(init?.body)) as {
+					resourceMetrics: { scopeMetrics: { metrics: MetricShape[] }[] }[];
+				};
+				const cpu = resourceMetrics[0]?.scopeMetrics[0]?.metrics[0]?.gauge?.dataPoints ?? [];
+				sizes.push(cpu.length);
+				const status = answers.shift() ?? 200;
+				if (status === 200) points.push(...cpu.map(({ asDouble }) => asDouble ?? -1));
+				return new Response("{}", { status });
+			},
+			collect: async () =>
+				Array.from({ length: 2_500 }, () => ({
+					accountId: "acc_1",
+					sandboxId: "sbx_a",
+					sandboxType: "isolate" as const,
+					cpu: fresh++,
+					memoryBytes: 1,
+					runningSeconds: 1,
+					at: 1,
+				})),
+		});
+		answers.push(200, 503);
+		await exporter.flush();
+		expect(sizes).toEqual([1_000, 1_000]);
+		expect((await store.telemetry.get("acc_1"))?.lastExport).toMatchObject({ ok: false, status: 503 });
+		await exporter.flush();
+		expect(sizes).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 1_000]);
+		// Each once, in order.
+		expect(points).toEqual(Array.from({ length: 5_000 }, (_, i) => i));
+	});
+
+	it("keeps every account's newest readings while no collector answers, however they come and whoever fails first", async () => {
+		const store = createMemoryStore();
+		const busy = ["acc_1", "acc_2", "acc_3", "acc_4", "acc_5", "acc_6"];
+		for (const accountId of [...busy, "acc_quiet"]) {
+			await store.telemetry.put({
+				id: accountId,
+				accountId,
+				endpoint: `https://${accountId.replace("_", "-")}.example`,
+				headerNames: [],
+				headers: {},
+				signals: ["metrics"],
+				updatedAt: 0,
+			});
+		}
+		let up = false;
+		const got = new Map<string, number[]>();
+		const reading = (accountId: string, sandbox: number, at: number) => ({
+			accountId,
+			sandboxId: `sbx_${sandbox}`,
+			sandboxType: "isolate" as const,
+			cpu: at,
+			memoryBytes: 1,
+			runningSeconds: 1,
+			at,
+		});
+		let fresh = [
+			// A sandbox's all together, as they are collected: 1,200 sandboxes', 10 each.
+			...busy.flatMap((accountId) =>
+				Array.from({ length: 12_000 }, (_, i) => reading(accountId, Math.floor(i / 10), i % 10)),
+			),
+			...Array.from({ length: 5 }, (_, i) => reading("acc_quiet", 0, i)),
+		];
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (input, init) => {
+				const host = new URL(String(input)).hostname;
+				// The quiet account's fails last.
+				if (!up && host.startsWith("acc-quiet")) await new Promise((resolve) => setTimeout(resolve, 20));
+				if (!up) return new Response("{}", { status: 503 });
+				const body = JSON.parse(String(init?.body)) as {
+					resourceMetrics: { scopeMetrics: { metrics: MetricShape[] }[] }[];
+				};
+				const points = body.resourceMetrics[0]?.scopeMetrics[0]?.metrics[0]?.gauge?.dataPoints ?? [];
+				got.set(host, [...(got.get(host) ?? []), ...points.map(({ asDouble }) => asDouble ?? -1)]);
+				return new Response("{}", { status: 200 });
+			},
+			collect: async () => {
+				const taken = fresh;
+				fresh = [];
+				return taken;
+			},
+		});
+		await exporter.flush();
+		up = true;
+		await exporter.flush();
+		expect(got.get("acc-quiet.example")).toEqual([0, 1, 2, 3, 4]);
+		const lengths = busy.map((id) => got.get(`${id.replace("_", "-")}.example`)?.length ?? 0);
+		expect(new Set(lengths).size).toBe(1);
+		expect(lengths[0]).toBe(Math.floor((50_000 - 5) / 6));
+		// The oldest of every sandbox went, none of the newest: 8,332 of the 12,000, 1,200 to a time.
+		const kept = got.get("acc-1.example") ?? [];
+		expect(kept.filter((at) => at >= 4)).toHaveLength(6 * 1_200);
+		expect(Math.min(...kept)).toBe(3);
+	});
+
+	it("sends nothing more to an export removed or changed since the flush began", async () => {
+		const store = createMemoryStore();
+		const taking = { id: "acc_1", accountId: "acc_1", headerNames: [], headers: {}, updatedAt: 0 };
+		const { sent, fakeFetch } = fakeCollector(200);
+		let meanwhile: () => Promise<unknown> = async () => undefined;
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: fakeFetch,
+			collect: async () => {
+				await meanwhile();
+				return [];
+			},
+		});
+		const flushedWith = async (change: () => Promise<unknown>) => {
+			await store.telemetry.put({ ...taking, endpoint: "https://old.example", signals: ["logs"] });
+			exporter.record({ event: { ...event, accountId: "acc_1" } });
+			meanwhile = change;
+			sent.length = 0;
+			await exporter.flush();
+			return sent.map(({ url }) => url);
+		};
+		expect(await flushedWith(async () => undefined)).toEqual(["https://old.example/v1/logs"]);
+		expect(await flushedWith(() => store.telemetry.delete("acc_1"))).toEqual([]);
+		expect(
+			await flushedWith(() => store.telemetry.put({ ...taking, endpoint: "https://new.example", signals: ["logs"] })),
+		).toEqual(["https://new.example/v1/logs"]);
+		expect(
+			await flushedWith(() =>
+				store.telemetry.put({ ...taking, endpoint: "https://new.example", signals: ["metrics"] }),
+			),
+		).toEqual([]);
 	});
 
 	it("still exports other accounts when one account's store update fails during flush", async () => {
