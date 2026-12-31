@@ -50,6 +50,9 @@ function becomesNewest(snapshot: StoredSnapshot, asked: StoredSandbox, latest: S
 	);
 }
 
+/** The states a sandbox runs again from by its newest snapshot, or is doing so from. */
+const RESUMES_FROM_NEWEST: readonly Sandbox["state"][] = ["stopped", "paused", "error", "starting"];
+
 type SnapshotRoutes =
 	| "listSnapshots"
 	| "takeSnapshot"
@@ -396,6 +399,44 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		return host?.poolId ?? sandbox.poolId;
 	}
 
+	/**
+	 * Moves a running sandbox's newest back from `from`, being deleted, to the one before it, by `adopt` (another delete,
+	 * or expiry, may be at that one): the first still there, else none; a pointer another write moved meanwhile is left as
+	 * it is. Only one of what the sandbox is now: an upgraded sandbox's from before are an isolate's, which its microVM
+	 * never starts from.
+	 */
+	async function moveNewestBack(sandboxId: string, from: string): Promise<void> {
+		const current = await store.sandboxes.get(sandboxId);
+		if (current?.latestSnapshotId !== from) return;
+		const older = newestFirst(
+			(await store.snapshots.list({ sandboxId, kind: "automatic" })).filter(
+				(entry) => entry.id !== from && entry.state === "ready" && entry.sandboxType === current.type,
+			),
+		);
+		const pointAt = async (to: StoredSnapshot | undefined, was: string | undefined) =>
+			(await patchSandbox(sandboxId, (latest) =>
+				latest.latestSnapshotId === was
+					? { ...latest, latestSnapshotId: to?.id, latestSnapshotAt: to?.createdAt }
+					: undefined,
+			)) !== undefined;
+		let was: string | undefined = from;
+		for (const candidate of older) {
+			let wrote = false;
+			const kept = await adopt(
+				candidate.id,
+				async () => {
+					wrote = await pointAt(candidate, was);
+				},
+				async () => {
+					if (wrote) await pointAt(undefined, candidate.id);
+				},
+			);
+			if (!wrote || kept) return;
+			was = undefined;
+		}
+		await pointAt(undefined, was);
+	}
+
 	const handlers: SnapshotHandlers = {
 		listSnapshots: async (principal, { query }) => {
 			const acting = await actingAccount(store, principal, query.account);
@@ -496,7 +537,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				const at = now();
 				const taken = await backend.takeSnapshot(current.id, { memory: body.memory === true });
 				await requireSameTier(current, taken);
-				const snapshot: StoredSnapshot = {
+				const snapshot = {
 					id: randomId("snap"),
 					accountId: current.accountId,
 					kind: "automatic",
@@ -518,14 +559,18 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					...(taken.base === undefined ? {} : { base: taken.base }),
 					...madeOnOf(taken),
 					...pooled(await poolOfTaken(current, taken.ref)),
-				};
-				await store.snapshots.put(snapshot);
-				await holdSnapshot(snapshot);
-				await patchSandbox(current.id, (latest) =>
+				} satisfies StoredSnapshot;
+				// Named as it is stored: of a sandbox that runs, one found that its record doesn't name never will be, so a
+				// delete on any gateway goes by that record alone (`deleteSnapshot`).
+				await store.putSnapshotOf(snapshot, (latest) =>
 					becomesNewest(snapshot, current, latest)
 						? { ...latest, latestSnapshotId: snapshot.id, latestSnapshotAt: snapshot.createdAt }
 						: undefined,
 				);
+				await holdSnapshot(snapshot).catch(async (error: unknown) => {
+					await moveNewestBack(current.id, snapshot.id);
+					throw error;
+				});
 				return snapshotView(snapshot);
 			});
 		},
@@ -717,50 +762,21 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:write");
 			const sandbox = snapshot.sandboxId === undefined ? undefined : await store.sandboxes.get(snapshot.sandboxId);
 			if (sandbox !== undefined) await settledOn(sandbox.id);
+			// Read after the snapshot was: one a stop on another gateway took is found either with its sandbox `stopping`
+			// still, about to name it, or named.
 			const current = sandbox === undefined ? undefined : await mustGetSandbox(sandbox.id);
-			if (current !== undefined && current.latestSnapshotId === snapshot.id) {
-				if (current.state === "stopped" || current.state === "paused" || current.state === "error") {
-					throw new KantelError("conflict", "A stopped sandbox's newest snapshot is what it resumes from");
-				}
+			if (current?.state === "stopping" && snapshot.kind === "automatic") {
+				throw new KantelError("conflict", "The sandbox is stopping: delete its snapshots once it has stopped");
 			}
+			if (current?.latestSnapshotId === snapshot.id && RESUMES_FROM_NEWEST.includes(current.state)) {
+				throw new KantelError("conflict", "A stopped sandbox's newest snapshot is what it resumes from");
+			}
+			// Before it goes, so that a gateway that dies here leaves none named that isn't there; and again once it has, for a
+			// delete on another gateway that moved the sandbox's newest back to this one meanwhile.
+			if (current?.latestSnapshotId === snapshot.id) await moveNewestBack(current.id, snapshot.id);
 			await forgetSnapshot(snapshot);
+			if (sandbox !== undefined) await moveNewestBack(sandbox.id, snapshot.id);
 			await releaseRef(snapshot);
-			// Its running sandbox's newest moves back to the one before it, by `adopt` (expiry may be deleting that one): the
-			// first still there, else none; a pointer another write moved meanwhile is left as it is. Only one of what the
-			// sandbox is now: an upgraded sandbox's from before are an isolate's, which its microVM never starts from.
-			if (current !== undefined && current.latestSnapshotId === snapshot.id) {
-				const older = newestFirst(
-					(await store.snapshots.list({ sandboxId: current.id, kind: "automatic" })).filter(
-						(entry) => entry.state === "ready" && entry.sandboxType === current.type,
-					),
-				);
-				const pointAt = async (to: StoredSnapshot | undefined, was: string | undefined) =>
-					(await patchSandbox(current.id, (latest) =>
-						latest.latestSnapshotId === was
-							? { ...latest, latestSnapshotId: to?.id, latestSnapshotAt: to?.createdAt }
-							: undefined,
-					)) !== undefined;
-				let was: string | undefined = snapshot.id;
-				let pointed = false;
-				for (const candidate of older) {
-					let wrote = false;
-					const kept = await adopt(
-						candidate.id,
-						async () => {
-							wrote = await pointAt(candidate, was);
-						},
-						async () => {
-							if (wrote) await pointAt(undefined, candidate.id);
-						},
-					);
-					if (!wrote || kept) {
-						pointed = true;
-						break;
-					}
-					was = undefined;
-				}
-				if (!pointed) await pointAt(undefined, was);
-			}
 			if (snapshot.kind === "saved") {
 				await emit("snapshot.deleted", snapshot.accountId, {
 					snapshotId: snapshot.id,

@@ -1561,6 +1561,48 @@ for (const kind of testDatabaseKinds()) {
 			}
 		});
 
+		it("stores a sandbox's snapshot and what it makes of the sandbox together, over a write between", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const between: (() => Promise<unknown>)[] = [];
+			const store = createSqlComputeStore({
+				...database.driver,
+				async batchQuery(statements) {
+					await between.shift()?.();
+					return (await database.driver.batchQuery?.(statements)) ?? [];
+				},
+			});
+			const other = createSqlComputeStore(database.driver);
+			await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as unknown as StoredSandbox);
+			const taken = (id: string) => ({
+				id,
+				accountId: "acc_a",
+				sandboxId: "sbx_1",
+				sandboxType: "microvm" as const,
+				kind: "automatic" as const,
+				state: "ready" as const,
+				memory: false,
+				createdAt: 100,
+			});
+			const name = (id: string) => (current: StoredSandbox) =>
+				current.state === "running" ? { ...current, latestSnapshotId: id } : undefined;
+			between.push(async () => {
+				expect(await other.snapshots.get("snap_1")).toBeUndefined();
+				await other.sandboxes.update("sbx_1", (current) => ({ ...current, name: "renamed" }));
+			});
+			const written = await store.putSnapshotOf(taken("snap_1"), name("snap_1"));
+			expect(written).toMatchObject({ name: "renamed", latestSnapshotId: "snap_1" });
+			expect(await store.sandboxes.get("sbx_1")).toEqual(written);
+			expect(await store.snapshots.get("snap_1")).toEqual(taken("snap_1"));
+
+			// Stopped by another meanwhile: kept, and not named.
+			between.push(() => other.sandboxes.update("sbx_1", (current) => ({ ...current, state: "stopped" })));
+			expect(await store.putSnapshotOf(taken("snap_2"), name("snap_2"))).toBeUndefined();
+			expect(await store.sandboxes.get("sbx_1")).toMatchObject({ state: "stopped", latestSnapshotId: "snap_1" });
+			expect(ids(await store.snapshots.list({ sandboxId: "sbx_1" }))).toEqual(["snap_1", "snap_2"]);
+		});
+
 		it("leaves one saved snapshot ready where saves, and a change of the one replaced, meet as they write", async () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
@@ -1657,6 +1699,14 @@ for (const kind of testDatabaseKinds()) {
 				["listCommandsPage", () => store.listCommandsPage("sbx_1", { limit: 10, outputBytes: 10, maxBytes: 1e6 })],
 				["commandHead", () => store.commandHead("cmd_1")],
 				["pendingKills", () => store.pendingKills("sbx_1")],
+				[
+					"putSnapshotOf",
+					() =>
+						store.putSnapshotOf(
+							{ ...({ id: "snap_1", accountId: "acc_a" } as StoredSnapshot), sandboxId: "sbx_1" },
+							(current) => current,
+						),
+				],
 				["admitSavedSnapshot", () => store.admitSavedSnapshot({ id: "snap_1", accountId: "acc_a" }, () => [])],
 				[
 					"listSnapshotsPage",
