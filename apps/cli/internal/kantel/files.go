@@ -938,12 +938,13 @@ func runFollowed(c *cli.Context, client *api.Client, sandboxID string, body api.
 			o.limitSeconds = api.Ptr(*body.TimeoutMs / 1000)
 		}
 		err = follow(c, client, sandboxID, first.ID, o)
-	} else if by != 0 {
-		c.Note("kantel: " + err.Error())
 	}
 	stop()
 	<-listening
 	if by != 0 {
+		if first == nil {
+			c.Note("kantel: " + err.Error())
+		}
 		return cli.ExitCode(128 + int(by))
 	}
 	return err
