@@ -108,7 +108,7 @@ While a call waits, the server sends the client a progress notification every 15
 
 For a command that might outlast the client's tool timeout, the agent runs `sandbox_exec` with `detached`, which answers the command's ID at once. `command_get` with `waitMs` then waits up to that long for it to end, and answers its exit code and output. If it's still running, the answer says so and tells the agent to call `command_get` again. `command_list` finds a command whose call the client gave up on.
 
-A detached command has no time limit unless `sandbox_exec` gives it a `timeoutMs`, and `command_kill` stops it and every process it started. On a host whose kantel-host predates `exec-control`, the old limits still apply: a detached command ends after about 2 minutes on a microVM, and `command_kill` only marks it killed, so end it with `sandbox_exec` too, such as `pkill -f`. The command's stderr says when that happened. An isolate runs a command for at most 30 seconds unless its `timeoutMs` says otherwise, detached or not.
+A detached command has no time limit unless `sandbox_exec` gives it a `timeoutMs`, and `command_kill` stops it and every process it started. On a host whose kantel-host predates `exec-control`, the old limits still apply: a detached command ends after about 2 minutes on a microVM, and `command_kill` only marks it killed, so end it with `sandbox_exec` too, such as `pkill -f`. A kill also doesn't arrive while the sandbox's host is out of reach, or while it is paused, when it goes as the sandbox resumes. `command_kill` and `command_get` say when a killed command may still be running, and what to do. An isolate runs a command for at most 30 seconds unless its `timeoutMs` says otherwise, detached or not.
 
 ## Check it by hand
 
