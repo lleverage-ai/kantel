@@ -3,6 +3,7 @@
 // for; what these hosts, pools and templates make of it is worked out as each is read, so a read never writes to it.
 // The dialog is new-sandbox.tsx's.
 
+import { minutesText } from "../primitives/format.ts";
 import {
 	type CreateSandboxInput,
 	customShapes,
@@ -21,7 +22,6 @@ import {
 	unlikeTemplate,
 	vcpuRangeFor,
 } from "./compute-model.ts";
-import { minutesText } from "./sandbox-actions.tsx";
 
 /** What New sandbox is set to. */
 export interface NewSandboxForm {

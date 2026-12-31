@@ -7,7 +7,7 @@ import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { plural } from "../primitives/format.ts";
+import { minutesText } from "../primitives/format.ts";
 import { ClockIcon, ForkIcon } from "../primitives/icons.tsx";
 import { MoveHostIcon, ReplayIcon, ServerIcon, SnapshotIcon, TrashIcon } from "../primitives/lucide.tsx";
 import type { MenuEntry } from "../primitives/menu.tsx";
@@ -553,13 +553,6 @@ function RestartOnLatestDialog({
 			</p>
 		</ConfirmDialog>
 	);
-}
-
-/** "1 minute", "45 minutes", "2 hours", "1 day": an auto-stop's or idle stop's minutes as its choice reads. */
-export function minutesText(minutes: number): string {
-	const [count, unit] =
-		minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
-	return plural(count, unit);
 }
 
 type StopChoice = { readonly value: string; readonly label: string };

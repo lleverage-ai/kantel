@@ -33,6 +33,13 @@ export function duration(ms: number): string {
 	return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
 }
 
+/** "1 minute", "45 minutes", "2 hours", "1 day": an auto-stop's or idle stop's minutes as its choice reads. */
+export function minutesText(minutes: number): string {
+	const [count, unit] =
+		minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+	return plural(count, unit);
+}
+
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "numeric" });
 const dayMonthYear = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "numeric", year: "numeric" });

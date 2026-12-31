@@ -506,9 +506,10 @@ each change made on it.
 
 ### New sandbox's pool picker
 
-New sandbox (`NewSandboxDialog` in `src/compute/new-sandbox.tsx`, its form one value in `new-sandbox-form.ts`) picks the pool a sandbox goes in with the Hosts
-page's `PoolPicker`, where the `SandboxesSource` has `pools` and the account has more than one, starting on the default
-(or on the page's `pool`). With one pool, while the pools are being read, or with none (account hosts off) there is no
+New sandbox (`NewSandboxDialog` in `src/compute/new-sandbox.tsx`, its form one value in `new-sandbox-form.ts`, its
+rules in `new-sandbox-view.ts`) picks the pool a sandbox goes in with the Hosts page's `PoolPicker`, where the
+`SandboxesSource` has `pools` and the account has more than one, starting on the default (or on the page's `pool`).
+With one pool, while the pools are being read, or with none (account hosts off) there is no
 picker and nothing else changes: the sandbox goes in the default pool. The default sends no `pool`, so a create goes
 where one naming none goes, the deployment's shared hosts included; another pool goes as `pool`, and the sandbox runs on
 that pool's hosts and stays in it. Picking a pool reads the sizes again for its hosts (`shapes` with the pool), and the
