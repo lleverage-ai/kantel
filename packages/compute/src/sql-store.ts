@@ -2113,33 +2113,20 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			}
 			const wanted = [...new Set(snapshotIds)];
 			if (wanted.length === 0) return uses;
-			const chunkSize = Math.floor((SQL_IN_CHUNK - 2) / 2);
-			for (const chunk of chunksOf(wanted, chunkSize)) {
-				const placeholders = chunk.map(() => "?").join(", ");
-				const rows = await driver.query(
-					`SELECT snap_id, COUNT(*) AS uses FROM (
-						SELECT ${snapshotSrcExpr} AS snap_id
-						FROM compute_api_records
-						WHERE kind = 'sandboxes'
-							AND ${accountIs}
-							AND (${snapshotSrcExpr} IS NOT NULL OR ${snapshotUpgExpr} IS NOT NULL)
-							AND ${snapshotSrcExpr} IN (${placeholders})
-						UNION ALL
-						SELECT ${snapshotUpgExpr} AS snap_id
-						FROM compute_api_records
-						WHERE kind = 'sandboxes'
-							AND ${accountIs}
-							AND (${snapshotSrcExpr} IS NOT NULL OR ${snapshotUpgExpr} IS NOT NULL)
-							AND ${snapshotUpgExpr} IN (${placeholders})
-					) AS matched
-					GROUP BY snap_id`,
-					[accountId, ...chunk, accountId, ...chunk],
-				);
-				for (const row of rows) {
-					if (typeof row.snap_id === "string")
-						uses.set(row.snap_id, (uses.get(row.snap_id) ?? 0) + sqlNumber(row.uses));
-				}
-			}
+			// The IDs as one JSON array, so one statement whatever their number: those upgraded into one can only be found by
+			// going over the account's sandboxes made from snapshots.
+			const ids = postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)";
+			const naming = (snapshotId: string) => `SELECT ${snapshotId} AS snap_id FROM compute_api_records
+				WHERE kind = 'sandboxes' AND ${accountIs}
+					AND (${snapshotSrcExpr} IS NOT NULL OR ${snapshotUpgExpr} IS NOT NULL)
+					AND ${snapshotId} IN (${ids})`;
+			const named = JSON.stringify(wanted);
+			const rows = await driver.query(
+				`SELECT snap_id, COUNT(*) AS uses FROM (${naming(snapshotSrcExpr)} UNION ALL ${naming(snapshotUpgExpr)}) AS named
+				GROUP BY snap_id`,
+				[accountId, named, accountId, named],
+			);
+			for (const row of rows) uses.set(String(row.snap_id), sqlNumber(row.uses));
 			return uses;
 		},
 		async sandboxRuns(accountId, since, { limit, after }) {

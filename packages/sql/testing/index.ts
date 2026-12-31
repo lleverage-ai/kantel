@@ -157,8 +157,7 @@ const D1_WORKER = `export default {
 		const prepare = ({ sql, params }) => (params.length === 0 ? db.prepare(sql) : db.prepare(sql).bind(...params));
 		try {
 			if (batch) {
-				await db.batch(statements.map(prepare));
-				return Response.json({ results: [] });
+				return Response.json({ results: await db.batch(statements.map(prepare)) });
 			}
 			const { results } = await prepare(statements[0]).all();
 			return Response.json({ results });
@@ -220,14 +219,15 @@ function miniflareD1(miniflare: Miniflare, binding: string): D1Like {
 	return {
 		prepare: (sql) => new D1FixtureStatement(sql, [], run),
 		async batch(statements) {
-			await run({
-				batch: true,
-				statements: statements.map((statement) => {
-					if (!(statement instanceof D1FixtureStatement)) throw new TypeError("Not a statement this D1 prepared");
-					return { sql: statement.sql, params: statement.params };
-				}),
-			});
-			return [];
+			return [
+				...(await run({
+					batch: true,
+					statements: statements.map((statement) => {
+						if (!(statement instanceof D1FixtureStatement)) throw new TypeError("Not a statement this D1 prepared");
+						return { sql: statement.sql, params: statement.params };
+					}),
+				})),
+			];
 		},
 	};
 }

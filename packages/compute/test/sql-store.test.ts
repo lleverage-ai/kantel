@@ -419,6 +419,10 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		}
 
 		expect(await store.listSandboxesForSweep()).toEqual([sweepSummaryOf(sRun), sweepSummaryOf(sErr)]);
+		// Those asked for, however many, and none of another account's.
+		const many = Array.from({ length: 300 }, (_, at) => `snap_none_${at}`);
+		expect(await store.snapshotUses("acc_a", ["snap_2", ...many])).toEqual(new Map([["snap_2", 1]]));
+		expect(await store.snapshotUses("acc_a", [])).toEqual(new Map());
 		expect(await store.snapshotUses("acc_a")).toEqual(
 			new Map([
 				["snap_1", 2],

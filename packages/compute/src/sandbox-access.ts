@@ -7,6 +7,7 @@ import { KantelError } from "@kantel/contracts";
 import type { Activity } from "./activity.ts";
 import {
 	decodeGrantee,
+	liveKeyIn,
 	liveKeyPrincipal,
 	liveTokenPrincipal,
 	memberId,
@@ -150,10 +151,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		accountId: string,
 	): Promise<{ readonly principal: Principal; readonly role: MemberRole } | undefined> {
 		if (principal.kind === "key") {
-			const current = await liveKeyPrincipal(store, principal.keyId, now());
-			if (current === undefined || current.accountId !== accountId) return undefined;
-			const role = current.acting?.role ?? (await roleIn(store, current, accountId));
-			return role === undefined ? undefined : { principal: current, role };
+			return liveKeyIn(store, principal.keyId, accountId, now());
 		}
 		if (principal.token !== undefined) {
 			const token = await store.personalTokens.get(principal.token.id);

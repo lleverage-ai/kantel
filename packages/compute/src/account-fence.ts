@@ -3,7 +3,7 @@
  * something new, and what is stored first and then held here undone where it no longer does.
  */
 import { KantelError } from "@kantel/contracts";
-import { type Acting, ownerRemains, type Principal, roleIn } from "./auth.ts";
+import { type Acting, ownerRemains, type Principal, roleNow } from "./auth.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { ComputeStore, StoredAccount, StoredApiKey, StoredSandbox, StoredSnapshot } from "./store.ts";
@@ -90,7 +90,7 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 		const reading = store.accounts.get(accountId);
 		const [open, role] = await Promise.all([
 			takesNew(accountId, reading),
-			roleIn(store, principal, accountId, reading, { fresh: true }),
+			roleNow(store, principal, accountId, reading),
 		]);
 		if (open && role !== undefined) return;
 		await undo();

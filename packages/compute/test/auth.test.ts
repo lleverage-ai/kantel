@@ -3,7 +3,16 @@
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { describe, expect, it } from "vitest";
-import { API_KEY_PREFIX, authenticate, ensurePerson } from "../src/auth.ts";
+import {
+	API_KEY_PREFIX,
+	actingAccount,
+	authenticate,
+	ensurePerson,
+	liveKeyIn,
+	liveKeyPrincipal,
+	roleIn,
+	roleNow,
+} from "../src/auth.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, type StoredAccount, type StoredApiKey } from "../src/store.ts";
 import { sha256Hex } from "../src/util.ts";
@@ -61,14 +70,14 @@ describe("recording a key's use", () => {
 		const { store } = await withKey(T - MINUTE);
 		// Ten calls read the key stale at once (none answers its read until all have read), each a millisecond later than
 		// the last.
-		const list = store.apiKeys.list.bind(store.apiKeys);
+		const load = store.loadApiKey.bind(store);
 		let reading = 10;
 		let allRead!: () => void;
 		const barrier = new Promise<void>((resolve) => {
 			allRead = resolve;
 		});
-		store.apiKeys.list = async (where) => {
-			const found = await list(where);
+		store.loadApiKey = async (by) => {
+			const found = await load(by);
 			if (--reading === 0) allRead();
 			await barrier;
 			return found;
@@ -105,6 +114,37 @@ describe("recording a key's use", () => {
 		const stored = await store.apiKeys.get("key_1");
 		expect(stored?.revokedAt).toBe(T);
 		expect(stored?.lastUsedAt).toBe(T - MINUTE);
+	});
+});
+
+describe("what signing in with a key read", () => {
+	it("answers the call's first check, and no later one, however its principal is kept", async () => {
+		const { store } = await withKey();
+		await store.members.put({
+			id: "acc_1:usr_1",
+			accountId: "acc_1",
+			userId: "usr_1",
+			role: "admin",
+			joinedAt: T - MINUTE,
+		});
+		await store.accounts.update("acc_1", (account) => ({ ...account, kind: "organisation" }));
+		await store.apiKeys.update("key_1", (key) => ({ ...key, createdAt: T }));
+		const signedIn = () => authenticate(call(), { store, now: T });
+		const [first, second, third] = [await signedIn(), await signedIn(), await signedIn()];
+		const [broker, unused] = [await liveKeyPrincipal(store, "key_1", T), await signedIn()];
+		expect((await liveKeyIn(store, "key_1", "acc_1", T))?.role).toBe("admin");
+		// Their person leaves, while each call goes on.
+		await store.members.delete("acc_1:usr_1");
+		expect((await actingAccount(store, first, undefined)).role).toBe("admin");
+		await expect(actingAccount(store, first, undefined)).rejects.toMatchObject({ code: "forbidden" });
+		expect(await roleIn(store, second, "acc_1")).toBe("admin");
+		expect(await roleIn(store, second, "acc_1")).toBeUndefined();
+		// Another account's check doesn't take it, nor give it away.
+		expect(await roleIn(store, third, "acc_2")).toBeUndefined();
+		// The runner broker's, kept over a job, and the check that follows a write, are never answered from it.
+		expect(await roleIn(store, broker!, "acc_1")).toBeUndefined();
+		expect(await roleNow(store, unused, "acc_1")).toBeUndefined();
+		expect(await liveKeyIn(store, "key_1", "acc_1", T)).toBeUndefined();
 	});
 });
 

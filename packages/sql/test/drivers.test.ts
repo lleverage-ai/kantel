@@ -55,6 +55,24 @@ for (const kind of testDatabaseKinds()) {
 			}
 		});
 
+		it("answers each statement's rows from a batch that reads, in order, and undoes all of one that fails", async (test) => {
+			const { driver, close } = await kind.open();
+			try {
+				if (driver.batchQuery === undefined) return test.skip();
+				await driver.query("CREATE TABLE items (id TEXT PRIMARY KEY)");
+				const insert = "INSERT INTO items (id) VALUES (?) ON CONFLICT (id) DO NOTHING RETURNING id";
+				expect(
+					await driver.batchQuery([sql(insert, "a"), sql(insert, "a"), sql(insert, "b"), sql("SELECT id FROM items")]),
+				).toEqual([[{ id: "a" }], [], [{ id: "b" }], [{ id: "a" }, { id: "b" }]]);
+				await expect(
+					driver.batchQuery([sql(insert, "c"), sql("INSERT INTO items (id) VALUES (?)", "a")]),
+				).rejects.toThrow(/UNIQUE constraint failed/);
+				expect(await driver.query("SELECT id FROM items ORDER BY id")).toEqual([{ id: "a" }, { id: "b" }]);
+			} finally {
+				await close();
+			}
+		});
+
 		it("throws the database's own error, with its message, when a constraint fails", async () => {
 			const { driver, close } = await kind.open();
 			try {
