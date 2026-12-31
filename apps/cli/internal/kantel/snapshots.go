@@ -119,31 +119,6 @@ func snapshotHostsText(hosts []api.SnapshotHost) string {
 	return strings.Join(parts, ", ")
 }
 
-// fileListTable is a directory's listing: its kind, size, age and name, a directory's with a slash.
-func fileListTable(c *cli.Context, list api.FileList) string {
-	if len(list.Items) == 0 {
-		return list.Path + " is empty."
-	}
-	var rows [][]string
-	for _, e := range list.Items {
-		kind, size, name := "file", "", e.Name
-		switch e.Kind {
-		case api.FileEntryKindDirectory:
-			kind, name = "dir", e.Name+"/"
-		case api.FileEntryKindSymlink:
-			kind = "link"
-		default:
-			size = cli.Bytes(float64(e.Size))
-		}
-		modified := ""
-		if e.ModifiedAt != nil {
-			modified = cli.Ago(*e.ModifiedAt, now(c))
-		}
-		rows = append(rows, []string{kind, size, modified, name})
-	}
-	return cli.Table(c.Style, []string{"KIND", "SIZE", "MODIFIED", "NAME"}, rows)
-}
-
 func snapshots() cli.Section {
 	return cli.Section{Title: "Snapshots", Commands: []*cli.Command{
 		{
@@ -318,7 +293,7 @@ func snapshots() cli.Section {
 					return err
 				}
 				next := More(list.NextCursor, "kantel snapshot files "+snapshotID+" "+list.Path)
-				c.Emit(raw, list, func() string { return fileListTable(c, *list) + next })
+				c.Emit(raw, list, func() string { return fileTable(c, list) + next })
 				return nil
 			},
 		},

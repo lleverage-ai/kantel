@@ -426,7 +426,7 @@ func commandOf(s api.CommandStatus, stdout, stderr string) *api.Command {
 		StartedAt: s.StartedAt, State: s.State, Terminated: s.Terminated, Stdout: stdout, Stderr: stderr}
 }
 
-// fileTable is a directory's listing.
+// fileTable is a directory's listing: its kind, size, age and name, a directory's with a slash.
 func fileTable(c *cli.Context, list *api.FileList) string {
 	if len(list.Items) == 0 {
 		return list.Path + " is empty."
