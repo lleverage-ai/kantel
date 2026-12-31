@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import type { HostingMode, HostsSource } from "./compute-model.ts";
+import { useHostsRead } from "./console-access.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 import { HostsPage, type HostsPageProps } from "./hosts-page.tsx";
 
@@ -53,9 +54,11 @@ function Scenario({
 		if (usage === "none" || live === undefined) return hosts;
 		return { ...hosts, usage: usage === "loading" ? () => new Promise<never>(() => {}) : live };
 	});
+	const read = useHostsRead(source);
 	return (
 		<HostsPage
 			source={source}
+			read={read}
 			hosting={hosting}
 			now={FIXTURE_NOW}
 			adding={adding}

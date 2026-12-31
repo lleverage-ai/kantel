@@ -62,6 +62,33 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the sidebar's count and the Hosts page share one read, made again on the way in and when a host goes",
+		story: "compute--console--hosts",
+		run: async (page) => {
+			const reads = () =>
+				page.evaluate(() =>
+					["hosts", "pools"].map((what) => performance.getEntriesByName(`${what} read`).length).join(" and "),
+				);
+			const remove = page.getByRole("button", { name: /^Actions for hetzner/ }).first();
+			await remove.waitFor();
+			await page.waitForTimeout(500);
+			is("reads of hosts and pools, opened on Hosts", await reads(), "1 and 1");
+			await page.getByRole("link", { name: "Console", exact: true }).click();
+			await page.getByRole("link", { name: "api-server", exact: true }).waitFor();
+			await page.waitForTimeout(500);
+			is("after leaving", await reads(), "1 and 1");
+			await page.getByRole("link", { name: "Admin" }).click();
+			await remove.waitFor();
+			await page.waitForTimeout(500);
+			is("after coming back", await reads(), "2 and 2");
+			await remove.click();
+			await page.getByRole("menuitem", { name: "Remove" }).click();
+			await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
+			await page.getByRole("link", { name: "Hosts 3" }).waitFor();
+			is("after removing one", await reads(), "3 and 3");
+		},
+	},
+	{
 		name: "a page that can't be drawn leaves the console around it, and Try again draws it afresh",
 		story: "compute--console--page-stopped",
 		run: async (page) => {

@@ -1,8 +1,9 @@
 // Reading the hosts and their pools for the Hosts page, with what the page changed shown until a read has it.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLoad, useReloadOn } from "../primitives/load.ts";
-import type { Host, HostsSource, Pool } from "./compute-model.ts";
+import { useLoad } from "../primitives/load.ts";
+import type { HostsSource, Pool } from "./compute-model.ts";
+import type { HostsRead } from "./console-access.ts";
 
 /** How long after a read the page reads the hosts again while one is updating, and otherwise. */
 const UPDATE_POLL_MS = 5000;
@@ -36,9 +37,15 @@ function useChanges<T extends { readonly id: string }>(listed: readonly T[] | un
 	return { values, local, change };
 }
 
-/** The hosts by name, read again while the page is open unless `poll` is off. */
-export function useHosts(source: HostsSource, poll: boolean) {
-	const { state, reload, pending } = useLoad(() => source.list(), [source]);
+/**
+ * The hosts by name, read again while the page is open unless `poll` is off, and the pools with them (`reloadPools`), so
+ * a pool made or a host moved elsewhere shows in its place.
+ */
+export function useHosts({ state, reload: reloadHosts, pending }: HostsRead, reloadPools: () => void, poll: boolean) {
+	const reload = useCallback(() => {
+		reloadHosts();
+		reloadPools();
+	}, [reloadHosts, reloadPools]);
 	const listed = state.status === "ready" ? state.value : undefined;
 	// Hosts changed here, ahead of the next read: a drain shows at once.
 	const { values, change } = useChanges(listed);
@@ -55,11 +62,11 @@ export function useHosts(source: HostsSource, poll: boolean) {
 		return () => clearTimeout(timer);
 	}, [awaiting, poll, pending, reload, state]);
 
-	return { hosts, listed, failed: state.status === "error" ? state : undefined, reload, change };
+	return { hosts, failed: state.status === "error" ? state : undefined, reload, change };
 }
 
-/** The pools, where the source has them, read with every read of the hosts (`listed`) and after each change here. */
-export function usePools(source: HostsSource, listed: readonly Host[] | undefined) {
+/** The pools, where the source has them, read as the page opens, with the hosts from then on, and after each change here. */
+export function usePools(source: HostsSource) {
 	const { state, reload } = useLoad(
 		() => (source.pools === undefined ? Promise.resolve(undefined) : source.pools.list()),
 		[source],
@@ -80,8 +87,6 @@ export function usePools(source: HostsSource, listed: readonly Host[] | undefine
 				: pool,
 		);
 	}, [values, local]);
-	// So a pool made or a host moved elsewhere shows in its place.
-	useReloadOn(listed, reload);
 	return {
 		pools,
 		loading: source.pools !== undefined && state.status === "loading",

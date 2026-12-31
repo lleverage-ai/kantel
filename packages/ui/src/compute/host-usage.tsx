@@ -120,7 +120,11 @@ export function HostGraphs({ host, live, narrow = false }: { host: Host; live: L
 				/>
 				<UsageGraph
 					title="Memory"
-					{...figure(last && `${gbText(last.memUsedBytes)} of ${gbText(memTotal)} GB`, memory.values, gbText)}
+					{...figure(
+						last && `${gbText(last.memUsedBytes)} of ${gbText(memTotal)} GB`,
+						memory.values,
+						(bytes) => `${gbText(bytes)} GB`,
+					)}
 					values={memory.values}
 					max={memTotal}
 					timed={memory.timed}
