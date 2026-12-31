@@ -198,14 +198,19 @@ export function createCreates(options: CreatesOptions): Creates {
 		return forget;
 	}
 
-	/** Says a new sandbox was created, once nothing can refuse it any more. Answers its record as that left it. */
+	/**
+	 * Says a new sandbox was created, once nothing can refuse it any more. Answers its record as that left it. One that
+	 * couldn't be said is owed still (`createdOwed`), and goes with what its boot says: no reason to take back what stands.
+	 */
 	async function announce(sandbox: StoredSandbox): Promise<StoredSandbox> {
-		const said = await store.sandboxes.update(
-			sandbox.id,
-			(current) => (current.createdOwed === undefined ? undefined : { ...current, createdOwed: undefined }),
-			sandbox,
-			saying(() => []),
-		);
+		const said = await store.sandboxes
+			.update(
+				sandbox.id,
+				(current) => (current.createdOwed === undefined ? undefined : { ...current, createdOwed: undefined }),
+				sandbox,
+				saying(() => []),
+			)
+			.catch(() => undefined);
 		return said ?? sandbox;
 	}
 
@@ -303,10 +308,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		}
 		// Its egress is read once it is stored: a change to its environment or the proxy settings from then on moves its
 		// revision on (and its boot reconciles), which one read before couldn't promise.
-		const [egress, stored] = await Promise.all([
-			bootEgressFor(sandbox.accountId, sandbox),
-			announce(sandbox).catch(refused),
-		]);
+		const [egress, stored] = await Promise.all([bootEgressFor(sandbox.accountId, sandbox), announce(sandbox)]);
 		return { stored, egress };
 	}
 
@@ -451,11 +453,11 @@ export function createCreates(options: CreatesOptions): Creates {
 		try {
 			if (mounts !== undefined && first?.mounts !== undefined) await mounts.holdSources(first);
 			for (const fork of forks) await dropDeleted(fork);
-			for (const fork of forks) await announce(fork);
 		} catch (error) {
 			await forget().catch(() => undefined);
 			throw error;
 		}
+		for (const fork of forks) await announce(fork);
 		// The forks' egress is alike: their placeholders differ, but not the variables they stand for.
 		return bootEgressFor(plan.source.accountId, first ?? plan.source);
 	}
