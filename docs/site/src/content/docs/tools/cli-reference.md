@@ -827,11 +827,17 @@ kantel snapshot files <snapshotId> [path] [flags]
 
 ### kantel snapshot rm
 
-Delete a snapshot.
+Delete a snapshot for good (needs --yes).
 
 ```sh
-kantel snapshot rm <snapshotId> [flags]
+kantel snapshot rm <snapshot> [flags]
 ```
+
+Give a snapshot's ID, or a saved snapshot's name.
+
+| Flag | What it does |
+| --- | --- |
+| `-y, --yes` | Yes, delete it: this can't be undone |
 
 ## Environments and egress
 
@@ -881,11 +887,15 @@ kantel env show <env> [flags]
 
 ### kantel env delete
 
-Delete an environment, with its sealed values and files.
+Delete an environment for good, with its sealed values and files (needs --yes).
 
 ```sh
 kantel env delete <env> [flags]
 ```
+
+| Flag | What it does |
+| --- | --- |
+| `-y, --yes` | Yes, delete it: this can't be undone |
 
 ### kantel env attach
 
