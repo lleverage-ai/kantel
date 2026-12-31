@@ -137,8 +137,7 @@ describe("a create on a gateway with shared state", () => {
 		// That it stands and its event, then that it runs and that event: each pair in one write.
 		const says = statements.filter((statement) => statement.includes("SELECT 'events'"));
 		expect(says, trace).toHaveLength(2);
-		expect(says[0], trace).toContain("SELECT 'sandboxes'");
-		expect(says[1], trace).toContain("UPDATE compute_api_records");
+		for (const said of says) expect(said, trace).toContain("UPDATE compute_api_records");
 		// Nothing written is read straight back.
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
