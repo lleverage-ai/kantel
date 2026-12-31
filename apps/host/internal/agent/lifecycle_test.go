@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -952,5 +953,55 @@ func TestStickyCommitWaitsForItsMapOutsideTheLock(t *testing.T) {
 	tier.mapped <- "sha256:abc"
 	if res := <-answered; res.MapDigest != "sha256:abc" || res.Version != "v1" {
 		t.Fatalf("answer %+v", res)
+	}
+}
+
+// Forks of one microVM are made beside each other, and whatever changes their source waits for them all, as they do for
+// it. On a host that keeps their snapshots, each one's is pruned by the next one's, so they go one at a time.
+func TestForksOfOneSourceAreMadeSideBySide(t *testing.T) {
+	for _, keeps := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keeps=%v", keeps), func(t *testing.T) {
+			tier := newLifecycleTier()
+			h := newLifecycleHost(t, tier)
+			h.cfg.KeepForkSnapshots = keeps
+			if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_p", Egress: &proto.Egress{Mode: "proxy", Revision: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			hold := make(chan struct{})
+			tier.mu.Lock()
+			tier.hold = hold
+			tier.mu.Unlock()
+			forks := []<-chan error{}
+			for i := range 4 {
+				forks = append(forks, goCall(h, proto.MethodFork, proto.ForkParams{SandboxID: "sbx_p", NewID: fmt.Sprintf("sbx_%d", i)}))
+			}
+			want := int32(4)
+			if keeps {
+				want = 1
+			}
+			for deadline := time.Now().Add(5 * time.Second); tier.inside.Load() < want; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d forks being made at once, want %d", tier.inside.Load(), want)
+				}
+			}
+			changed := goCall(h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_p", Egress: &proto.Egress{Mode: "proxy", Revision: 2}})
+			select {
+			case err := <-changed:
+				t.Fatalf("the source's egress changed under its forks: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			if n := tier.inside.Load(); n != want {
+				t.Fatalf("%d inside, want %d", n, want)
+			}
+			close(hold)
+			for _, fork := range forks {
+				if err := <-fork; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := <-changed; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

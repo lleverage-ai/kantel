@@ -180,10 +180,29 @@ func (h *Host) bootSigning(t Tier, p proto.ResumeParams) proto.ResumeParams {
 	return p
 }
 
+// lockFork takes a fork's locks: its own, and its source's, so nothing changes the source until the fork has all it
+// takes of it. Forks of one microVM share the source's where each has its own snapshot of it (proto.FeatureLiveForks).
+// Any others may drop the snapshot another is still being made from, so they go one at a time.
+func (h *Host) lockFork(p proto.ForkParams) func() {
+	if h.liveForks() {
+		if _, name, err := h.tierOfNamed(p.SandboxID); err == nil && name == microvm.Tier {
+			return h.lifecycle.lockSharing(p.SandboxID, p.NewID)
+		}
+	}
+	return h.lifecycle.lock(p.SandboxID, p.NewID)
+}
+
+// liveForks is whether several live forks of one microVM may be made at once: those a host keeps the snapshots of
+// (Config.KeepForkSnapshots) are pruned, each fork's by the next one's.
+func (h *Host) liveForks() bool {
+	_, ok := h.tiers[microvm.Tier]
+	return ok && !h.cfg.KeepForkSnapshots
+}
+
 // forkSandbox is sandbox.fork.
 func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (any, error) {
 	defer h.making.begin(p.NewID)()
-	defer h.lifecycle.lock(p.SandboxID, p.NewID)()
+	defer h.lockFork(p)()
 	t, name, err := h.tierOfNamed(p.SandboxID)
 	if err != nil {
 		return nil, err
