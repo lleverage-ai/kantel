@@ -135,4 +135,26 @@ export async function inTurns<T, R>(items: readonly T[], atOnce: number, work: (
 	return answers;
 }
 
+/**
+ * Runs work in lanes, `atOnce` of each lane's at a time and the rest in the order given: slow work holds up its own lane
+ * alone.
+ */
+export function createLanes(atOnce: number): <T>(lane: string, work: () => Promise<T>) => Promise<T> {
+	const lanes = new Map<string, { running: number; readonly waiting: (() => void)[] }>();
+	return async (name, work) => {
+		const lane = lanes.get(name) ?? { running: 0, waiting: [] };
+		lanes.set(name, lane);
+		if (lane.running < atOnce) lane.running++;
+		else await new Promise<void>((resolve) => lane.waiting.push(resolve));
+		try {
+			return await work();
+		} finally {
+			// Its place goes to the next waiting, or is given up.
+			const next = lane.waiting.shift();
+			if (next !== undefined) next();
+			else if (--lane.running === 0) lanes.delete(name);
+		}
+	};
+}
+
 export const clip = (text: string, length: number) => (text.length > length ? text.slice(0, length) : text);
