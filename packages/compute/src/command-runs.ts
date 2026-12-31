@@ -66,15 +66,14 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	const { awaitedEnd } = options.results;
 
 	/**
-	 * Waits, for at most `STOP_SETTLE_MS`, while a sandbox is `stopping`: a stop kills its commands before it begins, and
-	 * a pause brings them up to date and leaves them running, unless its host stops it cold, which kills them once it
-	 * says so.
+	 * Waits, for at most `STOP_SETTLE_MS`, while a sandbox is being stopped or deleted: that kills its commands once its
+	 * machine is down (a pause doesn't, unless its host stops it cold), and leaves them running where it fails.
 	 */
 	async function stopSettled(sandboxId: string): Promise<void> {
 		const until = Date.now() + STOP_SETTLE_MS;
 		while (Date.now() < until) {
 			const state = (await store.sandboxes.get(sandboxId).catch(() => undefined))?.state;
-			if (state !== "stopping") return;
+			if (state !== "stopping" && state !== "deleting") return;
 			await delay(startPollMs).done;
 		}
 	}
@@ -215,8 +214,13 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			// on for its end, as recorded or as its backend says.
 			// `memoryGeneration` never changes after admission, and any concurrent kill/progress is caught atomically by
 			// `settleCommand` (inside `endedWithMemory` and `endCommand`) or `awaitedEnd` (on `hold`), so no pre-read here.
-			const read = async () => endable(currentCommand, answered);
+			const read = async () => endable(currentCommand, answered, answered && result.exitCode === 0);
 			let may = await read();
+			// Its sandbox being stopped or deleted, which may be what ended it: whether that kills it is waited for.
+			if (may === "hold") {
+				await stopSettled(current.id);
+				may = await read();
+			}
 			// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
 			// this gateway closes, which lets it go, left running for the next read.
 			for (let wait = EXEC_FOLLOW_MIN_MS; may === "unknown"; wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS)) {
