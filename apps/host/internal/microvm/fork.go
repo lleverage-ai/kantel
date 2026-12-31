@@ -21,7 +21,12 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		return proto.SandboxInfo{}, err
 	}
 	began := time.Now()
-	c, err := m.captures.join(ctx, p.SandboxID, func(c *capture, begin func()) error { return m.capture(ctx, src, p.SnapshotID, c, begin) }, m.dropCapture)
+	of := p.SandboxID
+	if m.cfg.KeepForkSnapshots {
+		// Each fork's own is kept in the source's history, so none is shared.
+		of = p.NewID
+	}
+	c, err := m.captures.join(ctx, of, func(c *capture, begin func()) error { return m.capture(ctx, src, p.SnapshotID, c, begin) }, m.dropCapture)
 	if err != nil {
 		return proto.SandboxInfo{}, err
 	}
@@ -86,10 +91,6 @@ func (m *Manager) capture(ctx context.Context, src *sandbox, snapshotID string, 
 		start := time.Now()
 		snap := proto.SnapshotInfo{ID: snapshotID, SandboxID: src.meta.ID, Kind: "auto", CreatedAt: start.UnixMilli(), Memory: true, Tier: Tier}
 		c.timings, c.own = timings{}, !m.cfg.KeepForkSnapshots
-		if !c.own {
-			// Kept in the source's history, so it is this fork's: another has its own there.
-			begin()
-		}
 		spooled, err := m.liveSnapshot(ctx, src, &snap, c.timings, c.own, begin, nil)
 		if err != nil {
 			return err

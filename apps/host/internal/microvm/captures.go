@@ -12,7 +12,7 @@ import (
 // too. One asked for later takes its own, so a fork never has less of its source than when it was asked for.
 type captures struct {
 	mu   sync.Mutex
-	open map[string]*capture // by source: the one a fork asked for now joins
+	open map[string]*capture // by source (or the fork, where none is shared): the one a fork asked for now joins
 }
 
 // capture is a source as its forks are made from it: a snapshot of its own that goes with the last of them, or, of a
