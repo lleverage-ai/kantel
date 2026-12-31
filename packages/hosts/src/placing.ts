@@ -218,7 +218,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			if (await store.replacePlacement(settled)) return settled;
 		} else {
 			const written = await store.updatePlacement(admitted.sandboxId, (latest) =>
-				latest.hostId === admitted.hostId && latest.createdAt === admitted.createdAt && latest.fenced === undefined
+				samePlacement(latest, admitted) && latest.fenced === undefined
 					? { ...asReported(latest, sandbox, host, clock.now()), updatedAt: clock.now() }
 					: undefined,
 			);
@@ -393,8 +393,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * own. One the host's hello didn't name is `lost` by it, which it isn't while it is asked for again.
 	 */
 	const stillStarting = async (admitted: PlacementRecord): Promise<boolean> => {
-		const ours = (latest: PlacementRecord) =>
-			latest.hostId === admitted.hostId && latest.createdAt === admitted.createdAt && latest.fenced === undefined;
+		const ours = (latest: PlacementRecord) => samePlacement(latest, admitted) && latest.fenced === undefined;
 		const again = await store.updatePlacement(admitted.sandboxId, (latest) =>
 			ours(latest) && latest.state === "lost" ? { ...latest, state: "starting", updatedAt: clock.now() } : undefined,
 		);
@@ -467,8 +466,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * owed. Where there was none, the create's goes.
 	 */
 	const putBackLost = async (written: PlacementRecord, previous: PlacementRecord | undefined): Promise<void> => {
-		const ours = (latest: PlacementRecord) =>
-			latest.hostId === written.hostId && latest.createdAt === written.createdAt && latest.state === "starting";
+		const ours = (latest: PlacementRecord) => samePlacement(latest, written) && latest.state === "starting";
 		// The fenced copy's removal, done meanwhile (its host back): not owed again.
 		const cleaned = (latest: PlacementRecord) => written.cleanup !== undefined && latest.cleanup === undefined;
 		// Nothing to put back: there was none, or what was there was that fenced copy, deleted now.

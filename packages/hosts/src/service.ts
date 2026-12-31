@@ -34,7 +34,7 @@ import { createJoining, type Joining, labelsOf } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { runsMesh } from "./mesh.ts";
 import { createMoves, type Moves, moveLiveVersion } from "./moves.ts";
-import { createPlacementRecords } from "./placement-records.ts";
+import { createPlacementRecords, samePlacement } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { HOST_CLOSE_REVOKED, type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
@@ -253,8 +253,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	/** Which of its connections here each host is on. */
 	const links = new Map<string, number>();
 	/**
-	 * Whether the connection a host is on here now is still the one that holds it, whenever the answer is called: no other
-	 * has been taken since, here or on another replica. Kept by counting connections, never by comparing clocks.
+	 * Whether the connection a host is on here now is still its last, whenever the answer is called: no other has been taken
+	 * since, here or on another replica, though this one may have ended (what it said before it did still counts). Kept by
+	 * counting connections, never by comparing clocks.
 	 */
 	const stillHolds = (hostId: string): (() => Promise<boolean>) => {
 		const link = links.get(hostId);
@@ -828,8 +829,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					const said = await askHost(placement.hostId);
 					if (said === "forgotten") return;
 					const read = placement;
-					const ours = (latest: PlacementRecord) =>
-						latest.hostId === read.hostId && latest.createdAt === read.createdAt;
+					const ours = (latest: PlacementRecord) => samePlacement(latest, read);
 					const ended = (latest: PlacementRecord) =>
 						ours(latest) && (said === "deleted" || latest.state === read.state);
 					if (await forgetPlacement(sandboxId, ended)) return;

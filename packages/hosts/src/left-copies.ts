@@ -9,6 +9,7 @@ import type { LinkedCompute } from "./compute-link.ts";
 import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
 import { shortId } from "./ids.ts";
+import { samePlacement } from "./placement-records.ts";
 import { HostMethods, type HostSandbox } from "./protocol.ts";
 import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
@@ -220,8 +221,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 		const by = shortId("del");
 		const ours = (latest: PlacementRecord) => latest.deleter?.by === by;
 		const taken = await store.updatePlacement(fenced.sandboxId, (latest) => {
-			const same =
-				latest.hostId === fenced.hostId && latest.createdAt === fenced.createdAt && latest.fenced === fenced.fenced;
+			const same = samePlacement(latest, fenced) && latest.fenced === fenced.fenced;
 			const now = clock.now();
 			if (!same || (latest.deleter !== undefined && latest.deleter.until > now)) return undefined;
 			return { ...latest, deleter: { by, until: now + callTimeoutMs + DELETER_GRACE_MS } };
@@ -368,7 +368,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			if (host === undefined || host.revoked) {
 				// It never connects again to delete it: written off, as a delete of the sandbox does.
 				log(`[hosts] sandbox ${sandboxId}'s attempt ${attempt} written off: its host ${hostId} is revoked`);
-				await forgetPlacement(sandboxId, (latest) => latest.hostId === hostId && latest.createdAt === left.createdAt);
+				await forgetPlacement(sandboxId, (latest) => samePlacement(latest, left));
 				return;
 			}
 			log(`[hosts] sandbox ${sandboxId}'s attempt ${attempt} was given up on: what it made on host ${hostId} goes`);
