@@ -122,7 +122,7 @@ export const OPTIONAL_DEPLOY_VARIABLES = [
 	"KANTEL_SIGN_IN_FROM",
 	"KANTEL_SIGN_IN_DAILY_CAP",
 	// Experimental: `experimental` lets anyone signed in add machines of their own, which dial out to KANTEL_PUBLIC_URL
-	// (so it needs that) and run only their account's sandboxes (src/compute.ts). Unset or `off`, it stays off.
+	// (so it needs that) and run only their account's sandboxes (src/account-hosts.ts). Unset or `off`, it stays off.
 	"KANTEL_ACCOUNT_HOSTS",
 	// Experimental: the hosts whose links objects of their own hold (src/host-object.ts), `on` for all of them. Unset, the
 	// objects' class isn't deployed; `off` deploys it and uses none.

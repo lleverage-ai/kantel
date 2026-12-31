@@ -8,10 +8,10 @@ import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { syncSqliteDriver } from "@kantel/sql/sqlite";
 import { describe, expect, it } from "vitest";
-import { COMPUTE_MEMBERS_ONLY } from "../src/compute.ts";
 import { DEFAULT_DAILY_MAIL_CAP, type GatewayVars, gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
 import { dailyMailBudget, memoryMailCounts, type SendEmailBinding } from "../src/mail.ts";
+import { COMPUTE_MEMBERS_ONLY } from "../src/members.ts";
 import { createMemorySignUpStore, openSignUp, type SignUpRecord, type SignUpStore } from "../src/sign-up.ts";
 import { createStack } from "../src/stack.ts";
 
