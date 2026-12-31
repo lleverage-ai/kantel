@@ -211,6 +211,11 @@ export interface ComputeServiceOptions {
 	 */
 	readonly sharedHosts?: (userId: string) => Promise<boolean>;
 	/**
+	 * Whether a host several accounts share takes a new microVM only once it says that it confines each VM's process
+	 * (`Host.vmsConfined`): `KANTEL_REQUIRE_CONFINED_VMS`. Absent, off: hosts from before they said so are used as before.
+	 */
+	readonly requireConfinedVms?: boolean;
+	/**
 	 * Removes a person from the deployment's sign-in once `deleteCaller` has removed them here: their user, the ways
 	 * they sign in and their sessions, so they are signed out everywhere. Absent, only the compute plane's records go.
 	 */
@@ -839,6 +844,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		templates,
 		...(options.sharedHosts === undefined ? {} : { sharedHosts: options.sharedHosts }),
 		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
+		...(options.requireConfinedVms === undefined ? {} : { requireConfinedVms: options.requireConfinedVms }),
 	});
 	const {
 		ensureHosts,

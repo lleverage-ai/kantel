@@ -303,6 +303,8 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 		os: "just-bash",
 		arch: "x86_64",
 		tiers: types,
+		// It starts no VMs, so none that isn't confined.
+		vmsConfined: true,
 		kvm: types.includes("microvm"),
 		nestedVirtualisation: false,
 		capacity: { vcpus: 64, memoryMb: 262_144, diskGb: 2048 },

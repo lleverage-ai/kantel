@@ -1560,6 +1560,8 @@ export interface Host {
 	readonly runtimeFingerprints?: readonly string[];
 	/** Whether each VM the host starts has its Firecracker process run as a user of its own, seeing only that VM's files. `false`: the machine couldn't do that, so they run as the host agent's own user, and only the VM itself keeps a sandbox in. Absent for a host that runs no VMs, or one from before it said. */
 	readonly vmsConfined?: boolean;
+	/** `true` when the deployment puts no new microVM on this host: it asks a shared host for `vmsConfined: true` first (`KANTEL_REQUIRE_CONFINED_VMS`), and this one says `false` or nothing. MicroVMs already on it run on, start again and fork there, and move off it. Absent otherwise. */
+	readonly refusesNewMicrovms?: boolean;
 	readonly capacity: HostCapacity;
 	readonly allocated: HostAllocated;
 	readonly labels: {

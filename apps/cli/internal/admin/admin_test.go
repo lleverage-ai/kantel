@@ -247,9 +247,34 @@ func TestHostList(t *testing.T) {
 	contains(t, "info", info.Out, "machine    linux x86_64")
 	contains(t, "info", info.Out, "labels     zone=ams")
 	contains(t, "info", info.Out, "joined     2026-11-01 00:00 UTC")
+	if strings.Contains(info.Out, "VMs confined") {
+		t.Errorf("says of its VMs what the host hasn't: %q", info.Out)
+	}
 	missing := tt.run([]string{"host", "info"}, opts{})
 	eq(t, "missing id", missing.Code, 2)
 	contains(t, "missing id", missing.Err, "host info needs <hostId>\nUsage: kantel-admin host info <hostId> [flags]")
+}
+
+// A shared host the deployment puts no new microVM on, as it hasn't said that it confines them, is marked as one.
+func TestHostsLeftOut(t *testing.T) {
+	tt := newTester(t)
+	for name, c := range map[string]struct {
+		said map[string]any
+		runs string
+		info string
+	}{
+		"confined":             {map[string]any{"vmsConfined": true}, "microvm,isolate ", "VMs confined  yes\n"},
+		"not, and nobody asks": {map[string]any{"vmsConfined": false}, "microvm,isolate ", "VMs confined  no: see why with sudo kantel-host doctor on it\n"},
+		"not, and left out":    {map[string]any{"vmsConfined": false, "refusesNewMicrovms": true}, "microvm (no new ones),isolate ", "doctor on it. New microVMs go only on"},
+		"says nothing":         {map[string]any{"refusesNewMicrovms": true}, "microvm (no new ones),isolate ", "not said: update kantel-host on it. New microVMs go only on"},
+	} {
+		served := routes{
+			"GET /v1/admin/hosts":             func(call) any { return map[string]any{"items": []any{host(c.said)}} },
+			"GET /v1/admin/hosts/host_6t5r4e": func(call) any { return host(c.said) },
+		}
+		contains(t, name, tt.run([]string{"host", "list"}, opts{routes: served}).Out, c.runs)
+		contains(t, name, tt.run([]string{"host", "info", "host_6t5r4e"}, opts{routes: served}).Out, c.info)
+	}
 }
 
 func TestHostAdd(t *testing.T) {

@@ -117,7 +117,7 @@ export interface BootsOptions {
 	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "patchSandbox" | "transition" | "withState">;
 	readonly claims: Pick<SandboxClaims, "takeOver">;
-	readonly hosts: Pick<HostRegistry, "ensureHosts" | "mayShare" | "poolOfSandbox" | "requireHosts">;
+	readonly hosts: Pick<HostRegistry, "ensureHosts" | "mayShare" | "poolOfSandbox" | "refusesNewVms" | "requireHosts">;
 	readonly commands: Pick<Commands, "killDroppedOf" | "sendPendingKills">;
 	readonly egress: Pick<
 		Egress,
@@ -192,7 +192,7 @@ export function createBoots(options: BootsOptions): Boots {
 	const { store, backend, now, claims, emit } = options;
 	const { keepGoing, track } = options.work;
 	const { droppedMemory, patchSandbox, transition, withState } = options.records;
-	const { ensureHosts, mayShare, poolOfSandbox, requireHosts } = options.hosts;
+	const { ensureHosts, mayShare, poolOfSandbox, refusesNewVms, requireHosts } = options.hosts;
 	const { killDroppedOf, sendPendingKills } = options.commands;
 	const {
 		deliverEgress,
@@ -291,7 +291,14 @@ export function createBoots(options: BootsOptions): Boots {
 		if (source?.ref !== undefined && (refHost(source.ref) !== undefined || source.hostId !== undefined)) {
 			const known = await ensureHosts();
 			const poolId = sandbox.poolId ?? source.poolId;
-			fromCopies = { fromSnapshot: source.ref, snapshotCopies: await snapshotCopiesOf(source, known, poolId) };
+			const copies = await snapshotCopiesOf(source, known, poolId);
+			fromCopies = { fromSnapshot: source.ref, snapshotCopies: copies };
+			// On a host that would fetch it, it is a new VM there.
+			if (sandbox.type === "microvm") {
+				const refusing = new Set(known.filter(refusesNewVms).map((host) => host.id));
+				for (const holder of copies.holders) refusing.delete(holder.hostId);
+				eligibleHosts = eligibleHosts.filter((hostId) => !refusing.has(hostId));
+			}
 			if (poolId !== undefined) {
 				const inPool = new Set(known.filter((host) => host.poolId === poolId).map((host) => host.id));
 				eligibleHosts = eligibleHosts.filter((hostId) => inPool.has(hostId));

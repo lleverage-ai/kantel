@@ -475,6 +475,8 @@ export interface StackComputeOptions {
 	readonly stickyDisks?: boolean;
 	/** Expiry of automatic snapshots (KANTEL_SNAPSHOT_EXPIRY=on). Default off. */
 	readonly snapshotExpiry?: boolean;
+	/** New microVMs only on shared hosts that confine their VMs (KANTEL_REQUIRE_CONFINED_VMS=on). Default off. */
+	readonly requireConfinedVms?: boolean;
 	/** How long a host may stay disconnected before it is lost (KANTEL_HOST_LOST_AFTER_MINUTES). Default 5 minutes. */
 	readonly hostLostAfterMs?: number;
 	/**
@@ -682,6 +684,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			: {}),
 		...(options.stickyDisks === true ? { stickyDisks: true } : {}),
 		...(options.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
+		...(options.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
 		onRequest: options.onRequest ?? createRequestTimingLogger(),

@@ -154,7 +154,7 @@ curl -s -X POST "$KANTEL_URL/v1/admin/hosts/join-tokens" \
 ```
 
 ```text
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://kantel.example.com --token kth_...
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://kantel.example.com --token kth_...
 ```
 
 That downloads `kantel-host` from Kantel's latest GitHub Release, checks it against the release's `SHA256SUMS` and runs its `install`, as [Hosts](/hosts/#get-kantel-host-and-the-images) explains. The kernel and sandbox images are published, and the installer fetches them on its own.
@@ -249,6 +249,7 @@ The stack reads its settings from `~/.kantel/src/deploy/compose/.env`, which upg
 | `KANTEL_MOUNTS` | `experimental` turns on read-only [mounts](/api/reference/mounts/) (bundles and bucket prefixes), signed file URLs and archive extraction. Bundles are kept in the gateway's volume, or in `KANTEL_BUNDLES_DIR` when it's set. That's a path inside the gateway's container, so a directory elsewhere also needs a volume mounted there (a Compose override). Gateway replicas sharing one database must share one bundle directory; a gateway with a directory of its own refuses to upload, serve or delete bundles (503) |
 | `KANTEL_TEMPLATES` | `experimental` turns templates on: microVM profiles (image, size, variables, setup, egress) Kantel builds once and restores from a snapshot |
 | `KANTEL_SNAPSHOT_EXPIRY` | `on` deletes automatic snapshots past their `expiresAt` (7 days), on hosts that keep a saved snapshot's own copy. Off by default. A gateway with it on waits 15 minutes after it starts before its first pass. With several gateways on one database, turn it on only once every gateway runs this version: an older one doesn't coordinate its creates and forks with expiry |
+| `KANTEL_REQUIRE_CONFINED_VMS` | `on` puts new microVMs only on shared hosts that say they [confine each VM's process](/hosts/#what-each-vms-process-can-reach). Off by default. MicroVMs already on other hosts carry on there. Update your hosts first: one from before it could say is left out |
 | `KANTEL_HOST_LOST_AFTER_MINUTES` | How long a host may stay disconnected before it counts as lost, in minutes: `5` by default, at least `1`. Its sandboxes then move to `lost` with a `sandbox.lost` event each, and the host deletes them when it connects again, before it's used. The time never counts from before the gateway started, so a restart alone loses nothing. See [When its host is lost](/sandboxes/lifecycle/#when-its-host-is-lost) |
 | `KANTEL_COMPUTE_BACKEND` | `stub` runs sandboxes on a built-in stand-in instead of your hosts. See [Add a host](#add-a-host) |
 | `KANTEL_COMPUTE_IMAGES` | An http(s) URL with the kernel and images hosts install from, instead of Kantel's published ones, or `off`. See [Hosts](/hosts/#get-kantel-host-and-the-images) |

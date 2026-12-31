@@ -61,8 +61,29 @@ func tiers(h api.Host, sep string) string {
 	names := make([]string, len(h.Tiers))
 	for i, t := range h.Tiers {
 		names[i] = string(t)
+		if t == api.SandboxTypeMicrovm && refusesNewMicrovms(h) {
+			names[i] += " (no new ones)"
+		}
 	}
 	return strings.Join(names, sep)
+}
+
+// refusesNewMicrovms is whether the deployment puts no new microVM on h, a shared host that hasn't said it confines them.
+func refusesNewMicrovms(h api.Host) bool { return h.RefusesNewMicrovms != nil && *h.RefusesNewMicrovms }
+
+// confined says whether h confines each VM's process, and what comes of it where it hasn't said it does.
+func confined(h api.Host) string {
+	said := ""
+	if h.VmsConfined != nil {
+		said = map[bool]string{true: "yes", false: "no: see why with sudo kantel-host doctor on it"}[*h.VmsConfined]
+	}
+	if !refusesNewMicrovms(h) {
+		return said
+	}
+	if said == "" {
+		said = "not said: update kantel-host on it"
+	}
+	return said + ". New microVMs go only on shared hosts that confine them, so none are placed here; those here carry on"
 }
 
 func hostTable(c *cli.Context, hosts []api.Host) string {
@@ -122,6 +143,7 @@ func describeHost(c *cli.Context, h api.Host) string {
 		{"machine", strings.Join(machine, " ")},
 		{"runs", tiers(h, ", ")},
 		{"kvm", kvm},
+		{"VMs confined", confined(h)},
 		{"sandboxes", strconv.FormatInt(h.Allocated.Sandboxes, 10)},
 		{"pool", deref(h.PoolID)},
 		{"labels", strings.Join(labels, ", ")},

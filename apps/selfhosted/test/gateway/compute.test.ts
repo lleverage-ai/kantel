@@ -273,6 +273,7 @@ describe("the compute plane on the gateway", () => {
 		const compose = readFileSync(new URL("../../../../deploy/compose/compose.yaml", import.meta.url), "utf8");
 		for (const name of [
 			"KANTEL_SNAPSHOT_EXPIRY",
+			"KANTEL_REQUIRE_CONFINED_VMS",
 			"KANTEL_HOST_LOST_AFTER_MINUTES",
 			"KANTEL_OUTBOUND_ALLOW",
 			"KANTEL_SEAL_STORED_SECRETS",
@@ -292,6 +293,12 @@ describe("the compute plane on the gateway", () => {
 			computeConfig({ KANTEL_SNAPSHOT_EXPIRY: "on", KANTEL_COMPUTE_PUBLIC_URL: "http://127.0.0.1:58090" }),
 		).toMatchObject({ snapshotExpiry: true, hosts: { publicUrl: "http://127.0.0.1:58090" } });
 		expect(() => computeConfig({ KANTEL_SNAPSHOT_EXPIRY: "yes" })).toThrow(/KANTEL_SNAPSHOT_EXPIRY/);
+	});
+
+	it("asks shared hosts to confine their VMs only for KANTEL_REQUIRE_CONFINED_VMS=on", () => {
+		expect(computeConfig({ KANTEL_REQUIRE_CONFINED_VMS: "off" })).toEqual({});
+		expect(computeConfig({ KANTEL_REQUIRE_CONFINED_VMS: "on" })).toEqual({ requireConfinedVms: true });
+		expect(() => computeConfig({ KANTEL_REQUIRE_CONFINED_VMS: "true" })).toThrow(/KANTEL_REQUIRE_CONFINED_VMS/);
 	});
 
 	it("seals stored secrets only for KANTEL_SEAL_STORED_SECRETS=on, off by default, and stops on anything else", () => {

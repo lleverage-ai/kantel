@@ -86,6 +86,8 @@ export interface GatewayVars {
 	 * after the object starts, past a deploy's overlap with the instance it replaces).
 	 */
 	readonly KANTEL_SNAPSHOT_EXPIRY?: string;
+	/** `on` puts new microVMs only on shared hosts that say they confine each VM's process. Unset, empty or `off`: off. */
+	readonly KANTEL_REQUIRE_CONFINED_VMS?: string;
 	/**
 	 * How long a host may stay disconnected before it counts as lost, in minutes (at least 1): its sandboxes move to
 	 * `lost`, and it deletes them when it connects again. Unset or empty: 5.
@@ -172,6 +174,8 @@ export interface GatewayConfig {
 	readonly stickyDisks?: boolean;
 	/** Expiry of automatic snapshots, from KANTEL_SNAPSHOT_EXPIRY=on. Absent, off. */
 	readonly snapshotExpiry?: boolean;
+	/** New microVMs only on shared hosts that confine their VMs, from KANTEL_REQUIRE_CONFINED_VMS=on. Absent, off. */
+	readonly requireConfinedVms?: boolean;
 	/** How long a host may be away before it is lost, from KANTEL_HOST_LOST_AFTER_MINUTES. Absent, 5 minutes. */
 	readonly hostLostAfterMs?: number;
 	/** KANTEL_SECRETS_KEY, checked: 32 bytes in base64. Absent, protected values and secret files are refused. */
@@ -233,6 +237,7 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 	const githubRunners = experimentalSwitch(vars.KANTEL_GITHUB_RUNNERS, "KANTEL_GITHUB_RUNNERS");
 	const stickyDisks = experimentalSwitch(vars.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS");
 	const snapshotExpiry = onOffSwitch(vars.KANTEL_SNAPSHOT_EXPIRY, "KANTEL_SNAPSHOT_EXPIRY");
+	const requireConfinedVms = onOffSwitch(vars.KANTEL_REQUIRE_CONFINED_VMS, "KANTEL_REQUIRE_CONFINED_VMS");
 	// Left out when unset, so a config without it is as it was; a value that isn't one is refused.
 	const hostLostAfterMs =
 		trimmed(vars.KANTEL_HOST_LOST_AFTER_MINUTES) === ""
@@ -273,6 +278,7 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 		...(githubRunners ? { githubRunners } : {}),
 		...(stickyDisks ? { stickyDisks } : {}),
 		...(snapshotExpiry ? { snapshotExpiry } : {}),
+		...(requireConfinedVms ? { requireConfinedVms } : {}),
 		...(hostLostAfterMs === undefined ? {} : { hostLostAfterMs }),
 		...(secretsKey === "" ? {} : { secretsKey }),
 		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),

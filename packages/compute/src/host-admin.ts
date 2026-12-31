@@ -168,8 +168,16 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	const { store, backend, now, pools, templates, diskHolders, once, emit, tellRunnersOfHost } = options;
 	const { keepGoing } = options.work;
 	const { withState } = options.records;
-	const { accountHostFor, ensureHosts, hostFor, hostMemoryOf, hostMeshOf, moveHost, requireAccountHosts } =
-		options.hosts;
+	const {
+		accountHostFor,
+		ensureHosts,
+		hostFor,
+		hostMemoryOf,
+		hostMeshOf,
+		moveHost,
+		refusesNewVms,
+		requireAccountHosts,
+	} = options.hosts;
 	const { keepEverySnapshotsCopies, savedRefsOn } = options.snapshotBytes;
 	const { catchUpUsage, hostSparklines } = options.usage;
 
@@ -213,6 +221,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			// One under way again says nothing of the last.
 			...(pending ? { updating } : updateFailed === undefined ? {} : { updateFailed }),
 			usage: hostSparklines(host.id),
+			...(refusesNewVms(host) ? { refusesNewMicrovms: true } : {}),
 			...hostMemoryOf(host.id),
 			// A revoked or dropped host's last report says nothing about now (a revoke answers before the next read).
 			...(host.state === "revoked" || host.state === "unreachable" ? {} : hostMeshOf(host.id)),

@@ -68,6 +68,7 @@ const TEMPLATES = [
 async function plans(
 	hosts: readonly Partial<BackendHost>[] = [{ id: "host_full" }, { id: "host_isolates", tiers: ["isolate"] }],
 	source: Partial<StoredSandbox> = {},
+	{ requireConfinedVms, fetch = false }: { readonly requireConfinedVms?: boolean; readonly fetch?: boolean } = {},
 ) {
 	const store = createMemoryStore();
 	const base = await createStubBackend().capabilities();
@@ -86,6 +87,7 @@ async function plans(
 		work: { keepGoing: () => {} },
 		pools,
 		templates: { markDirty: () => {} },
+		...(requireConfinedVms === undefined ? {} : { requireConfinedVms }),
 	});
 	for (const account of [ORG, PERSONAL]) await store.accounts.put(account);
 	for (const each of SNAPSHOTS) await store.snapshots.put(each);
@@ -127,7 +129,7 @@ async function plans(
 			hostOfSnapshot: async (each) => each.hostId,
 			snapshotCopiesOf: async (each) => ({
 				holders: [{ hostId: each.hostId ?? "", memory: false }],
-				fetch: false,
+				fetch,
 				memory: false,
 			}),
 		},
@@ -208,6 +210,45 @@ describe("a create's plan", () => {
 	];
 	it.each(refused)("refuses %s", async (_what, body, as) => {
 		expect(await refusal((await plans()).create(body))).toMatch(as);
+	});
+
+	describe("where shared hosts are asked to confine their VMs", () => {
+		const silent = { id: "host_full", vmsConfined: undefined };
+		const not = { id: "host_not", vmsConfined: false };
+		const confined = { id: "host_confined", vmsConfined: true };
+		const own = { ...not, id: "host_own", accountId: ORG.id };
+		const asking = (hosts: readonly Partial<BackendHost>[], fetch = false) =>
+			plans(hosts, {}, { requireConfinedVms: true, fetch });
+
+		it("puts a new microVM only on one that says it does, and says why where none has", async () => {
+			const { create } = await asking([silent, not, confined]);
+			expect((await create({ type: "microvm" })).eligibleHosts).toEqual(["host_confined"]);
+			const none = await asking([silent, not]);
+			expect(await refusal(none.create({ type: "microvm" }))).toMatch(
+				/^unavailable: no_host_for_type: .*confines each VM's process/,
+			);
+			expect(await refusal(none.create({ type: "microvm", host: "host_not" }, ORG, ROOT))).toMatch(
+				/^unavailable: host_unavailable: The host host_not is shared .*confines each VM's process/,
+			);
+			const away = await asking([silent, { ...not, connected: false }]);
+			expect(await refusal(away.create({ type: "microvm", host: "host_not" }, ORG, ROOT))).toMatch(/it is offline/);
+			// Labels no host has are why, whatever the hosts that lack them say of their VMs.
+			expect(await refusal(none.create({ type: "microvm", hostLabels: { site: "moon" } }))).toMatch(
+				/no_host_with_labels/,
+			);
+		});
+
+		it("asks nothing of an account's own hosts, of isolates, or while the deployment doesn't", async () => {
+			expect((await (await asking([not, own])).create({ type: "microvm" })).eligibleHosts).toEqual(["host_own"]);
+			expect((await (await asking([silent, not])).create({ type: "isolate" })).eligibleHosts).toHaveLength(2);
+			expect((await (await plans([silent, not])).create({ type: "microvm" })).eligibleHosts).toHaveLength(2);
+		});
+
+		it("makes one from a snapshot where its disk is, or on a confined host that fetches it, and forks where it is", async () => {
+			const { create, fork } = await asking([silent, not, confined], true);
+			expect((await create({ from: "snap_vm" })).eligibleHosts).toEqual(["host_full", "host_confined"]);
+			expect((await fork({})).eligibleHosts).toContain("host_full");
+		});
 	});
 
 	it("refuses a personal account's sandbox shared, and a template's setup to a key that may not exec", async () => {

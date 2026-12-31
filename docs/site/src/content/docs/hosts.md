@@ -291,6 +291,14 @@ A microVM is kept in by the CPU's virtualisation (KVM), and the Firecracker proc
 
 Updating a host, or running install again, never changes the setting. A host that several accounts share should have it: once its record says `vmsConfined: true`, set `requireConfinedVMs` to `true` and restart `kantel-host`.
 
+On a deployment whose shared hosts run several accounts' sandboxes, set `KANTEL_REQUIRE_CONFINED_VMS=on` once they do. New microVMs then go only on shared hosts whose record says `vmsConfined: true`:
+
+- A host that says `false`, or says nothing (`kantel-host` from before it could), gets no new microVMs. Its record has `refusesNewMicrovms: true`, and the console's Hosts page, `kantel-admin host list` and `kantel-admin host info` mark it.
+- What is on such a host already carries on. It starts, resumes and forks there, and a sandbox can still be made there from a snapshot the host holds. Moves off it work, but only to a host that qualifies.
+- A sandbox [made again](/sandboxes/lifecycle/) after its host is lost goes only on a host that qualifies.
+- A create with no host left is refused with `503 unavailable`, and its message says why. One of type `auto` becomes an isolate.
+- An account's [own hosts](/own-hosts/) aren't asked, since they run that account's sandboxes only. Isolates aren't affected.
+
 VMs already running when a host is updated carry on as they are, until they next stop and start.
 
 After going back to a version of `kantel-host` from before this, VMs started this way can be stopped, resumed, saved without their memory and deleted as usual. Until each is next stopped and started, it can't be forked or saved with its memory, and its mounts and Git signing don't answer.

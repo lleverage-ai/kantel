@@ -143,7 +143,7 @@ export function createMoves(options: MovesOptions): Moves {
 			current.accountId,
 			"microvm",
 			{ ...current.hostLabels },
-			true,
+			current.hostId === undefined ? [] : [current.hostId],
 			await mayShare(principal),
 			undefined,
 			await poolOfSandbox(current),
@@ -254,7 +254,7 @@ export function createMoves(options: MovesOptions): Moves {
 			throw placementError(
 				"unavailable",
 				"host_unavailable",
-				"The host asked for isn't one this sandbox may use: an online host in its pool, within its host labels and pin",
+				"The host asked for isn't one this sandbox may use: an online host in its pool, within its host labels and pin, that takes new microVMs",
 			);
 		}
 		if (body.hostId !== undefined && body.hostId === current.hostId) {

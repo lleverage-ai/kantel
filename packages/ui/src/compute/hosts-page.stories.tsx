@@ -133,8 +133,21 @@ export const UpdateFailed: Story = () => <Scenario options={FAILED_UPDATE} opene
 
 const UNCONFINED: ComputeFixtureOptions = { hostOverrides: { hst_home: { vmsConfined: false } } };
 
+const LEFT_OUT: ComputeFixtureOptions = {
+	hostOverrides: {
+		hst_home: { vmsConfined: false, refusesNewMicrovms: true },
+		hst_hetzner_2: { refusesNewMicrovms: true },
+	},
+};
+
 /** A host whose VMs aren't confined: said in its row, and where to see why once it's opened. */
 export const VmsNotConfined: Story = () => <Scenario options={UNCONFINED} opened="hst_home" />;
+
+/** Hosts the deployment puts no new microVM on: one whose VMs aren't confined, opened, and one that hasn't said. */
+export const NoNewMicrovms: Story = () => <Scenario options={LEFT_OUT} opened="hst_home" />;
+
+/** The one that hasn't said, opened: an older host agent. */
+export const NoNewMicrovmsUnsaid: Story = () => <Scenario options={LEFT_OUT} opened="hst_hetzner_2" />;
 
 /** Where the source has no live usage: what's allocated on each, as bars. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
@@ -190,6 +203,10 @@ MobileUpdateFailed.meta = { width: 390 };
 /** A phone with a host whose VMs aren't confined, opened. */
 export const MobileVmsNotConfined: Story = () => <Scenario narrow options={UNCONFINED} opened="hst_home" />;
 MobileVmsNotConfined.meta = { width: 390 };
+
+/** A phone with hosts the deployment puts no new microVM on, one opened. */
+export const MobileNoNewMicrovms: Story = () => <Scenario narrow options={LEFT_OUT} opened="hst_home" />;
+MobileNoNewMicrovms.meta = { width: 390 };
 
 /** The saved snapshot limit dialog on a phone. */
 export const MobileSnapshotLimit: Story = () => <Scenario narrow limiting="hst_home" />;

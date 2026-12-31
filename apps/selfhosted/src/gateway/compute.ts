@@ -73,6 +73,8 @@
  *                                in KANTEL_BUNDLES_DIR, which replicas over one database must share: one whose store
  *                                isn't the deployment's refuses bundles' bytes (`BundleBlobStore.mark`).
  *                                Default off: their routes answer 501 not_supported
+ *   KANTEL_REQUIRE_CONFINED_VMS  `on` puts new microVMs only on those of the deployment's shared hosts that say they
+ *                                confine each VM's process (`vmsConfined`). Default off
  *   KANTEL_SNAPSHOT_EXPIRY       `on` deletes automatic snapshots past their expiry, on hosts that keep their own copies
  *                                (off by default; a replicated install turns it on once every gateway runs this version)
  *   KANTEL_OUTBOUND_ALLOW        where webhooks and OpenTelemetry exports may go besides public HTTPS endpoints: host
@@ -241,6 +243,8 @@ export interface ComputeConfig {
 	 * once every gateway runs a version that has it.
 	 */
 	readonly snapshotExpiry?: boolean;
+	/** New microVMs only on shared hosts that confine their VMs (KANTEL_REQUIRE_CONFINED_VMS=on). Default off. */
+	readonly requireConfinedVms?: boolean;
 	/** Whether webhook secrets and header values are kept sealed, from KANTEL_SEAL_STORED_SECRETS. Absent, `off`. */
 	readonly sealStoredSecrets?: SealMode;
 	/**
@@ -275,7 +279,10 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 	const expiry = {
 		...(allow.length === 0 ? {} : { outboundAllow: allow }),
 		...(sealing === "off" ? {} : { sealStoredSecrets: sealing }),
-		...(snapshotExpirySwitch(env.KANTEL_SNAPSHOT_EXPIRY) ? { snapshotExpiry: true } : {}),
+		...(onOffSwitch(env.KANTEL_SNAPSHOT_EXPIRY, "KANTEL_SNAPSHOT_EXPIRY") ? { snapshotExpiry: true } : {}),
+		...(onOffSwitch(env.KANTEL_REQUIRE_CONFINED_VMS, "KANTEL_REQUIRE_CONFINED_VMS")
+			? { requireConfinedVms: true }
+			: {}),
 		...hostLostAfter(env[HOST_LOST_AFTER_SETTING]),
 	};
 	if (backend === "stub") return { ...(mounts ? { mounts } : {}), ...templates, ...runners, ...patching, ...expiry };
@@ -349,15 +356,12 @@ export function hostLostAfter(raw: string | undefined): { readonly hostLostAfter
 	}
 }
 
-/**
- * KANTEL_SNAPSHOT_EXPIRY: `on` expires automatic snapshots past their `expiresAt`; unset, empty or `off` leaves them be.
- * A replicated install turns it on only once every gateway runs a version that has it. Anything else stops the gateway.
- */
-export function snapshotExpirySwitch(raw: string | undefined): boolean {
+/** A switch that is `on` or off (unset, empty or `off`). Anything else stops the gateway. */
+function onOffSwitch(raw: string | undefined, name: string): boolean {
 	const value = raw?.trim().toLowerCase() ?? "";
 	if (value === "" || value === "off") return false;
 	if (value === "on") return true;
-	throw new Error("KANTEL_SNAPSHOT_EXPIRY is `on` or `off`");
+	throw new Error(`${name} is \`on\` or \`off\``);
 }
 
 /** The registry of hosts (`@kantel/hosts`) the `hosts` backend places sandboxes on. */
@@ -599,6 +603,8 @@ export async function gatewayCompute(options: {
 	readonly stickyDisks?: boolean;
 	/** Expiry of automatic snapshots (KANTEL_SNAPSHOT_EXPIRY=on). Default off. */
 	readonly snapshotExpiry?: boolean;
+	/** New microVMs only on shared hosts that confine their VMs (KANTEL_REQUIRE_CONFINED_VMS=on). Default off. */
+	readonly requireConfinedVms?: boolean;
 	/** Where webhooks and exports may go besides public HTTPS endpoints (KANTEL_OUTBOUND_ALLOW). Default nowhere. */
 	readonly outboundAllow?: OutboundAllow;
 	/** Whether webhook secrets and header values are kept sealed (KANTEL_SEAL_STORED_SECRETS). Default `off`. */
@@ -671,6 +677,7 @@ export async function gatewayCompute(options: {
 		...(options.githubRunners === true ? { githubRunners: { log: (message: string) => console.log(message) } } : {}),
 		...(options.stickyDisks === true ? { stickyDisks: true } : {}),
 		...(options.snapshotExpiry === true ? { snapshotExpiry: true } : {}),
+		...(options.requireConfinedVms === true ? { requireConfinedVms: true } : {}),
 		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
