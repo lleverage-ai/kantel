@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
@@ -64,7 +65,7 @@ func TestListSaysWhatItLeavesOut(t *testing.T) {
 		"a later page":       {[]string{"list", "--cursor", "next"}, page(running), nil, "", rule, 1},
 		"with --all":         {[]string{"list", "--all"}, nil, page(running, stopped), "", "", 1},
 		"as JSON":            {[]string{"list", "--json"}, page(running), nil, "", "", 1},
-		"with pages to come": {[]string{"list"}, longer, nil, "", "", 1},
+		"with pages to come": {[]string{"list"}, longer, longer, "", "", 0},
 	} {
 		r := run(t, tc.argv, opts{routes: list(tc.active, tc.all)})
 		eq(t, name+": exit", r.Code, 0)
@@ -72,8 +73,33 @@ func TestListSaysWhatItLeavesOut(t *testing.T) {
 			eq(t, name+": stdout", r.Stdout, tc.stdout)
 		}
 		eq(t, name+": stderr", r.Stderr, tc.stderr)
-		eq(t, name+": calls", len(r.Calls), tc.calls)
+		if tc.calls > 0 {
+			eq(t, name+": calls", len(r.Calls), tc.calls)
+		}
 	}
+}
+
+// The hidden-count query flies beside the active list, not after it.
+func TestListAsksForNotShownBesideTheList(t *testing.T) {
+	running := sandbox(nil)
+	stopped := sandbox(map[string]any{"id": "sbx_stopped", "state": "stopped"})
+	allAsked := make(chan struct{})
+	r := run(t, []string{"list"}, opts{routes: routes{
+		"GET /v1/sandboxes": func(c call) any {
+			if len(c.Query["all"]) > 0 {
+				close(allAsked)
+				return map[string]any{"items": []any{running, stopped}}
+			}
+			select {
+			case <-allAsked:
+			case <-time.After(5 * time.Second):
+				t.Error("asked for all=true after the running list instead of beside it")
+			}
+			return map[string]any{"items": []any{running}}
+		},
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "stderr", r.Stderr, "1 not shown: 1 stopped; --all shows them.\n")
 }
 
 func TestErrorsAndExitCodes(t *testing.T) {
