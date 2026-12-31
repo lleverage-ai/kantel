@@ -5,7 +5,8 @@
 import type { BackendFileEntry, FileStream, SandboxBackend } from "@kantel/compute";
 import { type ErrorCode, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
-import { type FileStreamHandle, HOST_DISCONNECTED, type PortSink } from "./hub.ts";
+import { HOST_DISCONNECTED } from "./hub-connections.ts";
+import type { FileStreamHandle, PortSink } from "./hub-streams.ts";
 import {
 	FILE_PART_CALL_MAX_BYTES,
 	FILE_STREAM_ACK_BYTES,

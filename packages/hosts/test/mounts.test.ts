@@ -6,15 +6,10 @@ import { isKantelError, type KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend, fileStreamEnd } from "../src/backend.ts";
 import type { HostComputeLink } from "../src/compute-link.ts";
+import { HostCallError } from "../src/host-call-error.ts";
 import { createHostsApi, HOSTS_BUNDLES_PATH } from "../src/http.ts";
-import {
-	createHostHub,
-	FILE_STREAM_BUFFER_BYTES,
-	HostCallError,
-	type HostHub,
-	type HostHubOptions,
-	type PortSink,
-} from "../src/hub.ts";
+import { createHostHub, type HostHub, type HostHubOptions } from "../src/hub.ts";
+import { FILE_STREAM_BUFFER_BYTES, type PortSink } from "../src/hub-streams.ts";
 import {
 	decodeStreamFrame,
 	encodeStreamFrame,

@@ -5,7 +5,7 @@
  * sandbox (Chromium's DevTools) message by message.
  */
 import type { BudgetShare } from "./fair-budget.ts";
-import type { PortSink, PortStream } from "./hub.ts";
+import type { PortSink, PortStream } from "./hub-streams.ts";
 import { preOpenBuffer } from "./pre-open-buffer.ts";
 
 export interface PortWebSocketHandlers {

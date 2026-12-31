@@ -14,17 +14,10 @@
  * What fails after a send that went unanswered says so (`HostCallError.unanswered`), as it does without this: whether it
  * was carried out isn't known. Nothing here is Node-only.
  */
-import {
-	type CallOptions,
-	HostCallError,
-	type HostHub,
-	OPEN_TIMEOUT_MS,
-	type OpenedFile,
-	type OpenOptions,
-	type PortSink,
-	type PortStream,
-	UNKNOWN_OPERATION,
-} from "./hub.ts";
+import { HostCallError } from "./host-call-error.ts";
+import type { HostHub } from "./hub.ts";
+import { type CallOptions, UNKNOWN_OPERATION } from "./hub-calls.ts";
+import { OPEN_TIMEOUT_MS, type OpenedFile, type OpenOptions, type PortSink, type PortStream } from "./hub-streams.ts";
 import { FILE_STREAM_FRAME_MAX_BYTES, FILE_STREAM_WINDOW_BYTES, HostMethods, type HostSandbox } from "./protocol.ts";
 
 /**

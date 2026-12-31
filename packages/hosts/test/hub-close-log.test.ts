@@ -3,7 +3,8 @@
 // `onCallDone` runs inside the caller's async context even though the host's result arrives on the WebSocket listener.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostHub, type HostHub, type HostLinkClose } from "../src/hub.ts";
+import { createHostHub, type HostHub } from "../src/hub.ts";
+import type { HostLinkClose } from "../src/hub-connections.ts";
 import { HOST_CLOSE_REPLACED, HOST_CLOSE_SILENT, type HostMessage } from "../src/protocol.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";

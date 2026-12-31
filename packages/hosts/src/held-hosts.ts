@@ -26,17 +26,11 @@ import {
 	type StreamDone,
 	type StreamSaid,
 } from "./held-link.ts";
-import {
-	type CallOptions,
-	createHostHub,
-	type FileStreamHandle,
-	HOST_DISCONNECTED,
-	HostCallError,
-	type HostHub,
-	type HostHubOptions,
-	type OpenOptions,
-	type PortSink,
-} from "./hub.ts";
+import { HostCallError } from "./host-call-error.ts";
+import { createHostHub, type HostHub, type HostHubOptions } from "./hub.ts";
+import type { CallOptions } from "./hub-calls.ts";
+import { HOST_DISCONNECTED } from "./hub-connections.ts";
+import type { FileStreamHandle, OpenOptions, PortSink } from "./hub-streams.ts";
 import {
 	HOST_CLOSE_PROTOCOL,
 	HOST_CLOSE_REPLACED,

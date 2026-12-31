@@ -14,7 +14,7 @@ import {
 	HOSTS_DESKTOP_PATH,
 	viewerMessage,
 } from "../src/desktop.ts";
-import type { PortSink } from "../src/hub.ts";
+import type { PortSink } from "../src/hub-streams.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { SELKIES_WEB } from "../src/selkies-web.ts";
 import { createTunnelTickets, type DesktopMode } from "../src/tunnel.ts";

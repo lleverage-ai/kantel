@@ -2,7 +2,8 @@
 // gives up minutes later: a welcomed connection that carries nothing for longer than it is closed with 4009, the host
 // shows disconnected, and its calls fail at once. Anything from the host keeps the connection, not only heartbeats.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createHostHub, HostCallError, type HostHub, type HostHubOptions } from "../src/hub.ts";
+import { HostCallError } from "../src/host-call-error.ts";
+import { createHostHub, type HostHub, type HostHubOptions } from "../src/hub.ts";
 import { HOST_CLOSE_SILENT, type HostMessage } from "../src/protocol.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";

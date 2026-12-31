@@ -17,7 +17,7 @@
  *   role, whatever the client asks for, and the gateway drops every message from it but the few a viewer needs to
  *   watch (`viewerMessage`), so no client, modified or not, can type, click, paste or change the desktop through it.
  */
-import type { PortSink, PortStream } from "./hub.ts";
+import type { PortSink, PortStream } from "./hub-streams.ts";
 import { proxyHttp } from "./port-http.ts";
 import { SELKIES_WEB } from "./selkies-web.ts";
 import type { DesktopMode, IssuedGrant, TunnelTickets } from "./tunnel.ts";

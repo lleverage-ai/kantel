@@ -1,7 +1,8 @@
 // What Kantel sends a host of its streams ahead of what their sandboxes have taken: bounded per stream and per link, so
 // the host's one reader never waits for a slow sandbox, and let go of however a stream ends.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostHub, type PortSink } from "../src/hub.ts";
+import { createHostHub } from "../src/hub.ts";
+import type { PortSink } from "../src/hub-streams.ts";
 import { decodeStreamFrame, HOST_FEATURES, type HostMessage } from "../src/protocol.ts";
 import { PORT_LEAST_BYTES, PORT_WAITING_BYTES, PORT_WINDOW_BYTES } from "../src/stream-window.ts";
 import { facts } from "./fake-host.ts";

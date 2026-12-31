@@ -5,7 +5,7 @@
 import v8 from "node:v8";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import type { PortSink, PortStream } from "../src/hub.ts";
+import type { PortSink, PortStream } from "../src/hub-streams.ts";
 import { proxyHttp, requestBytes } from "../src/port-http.ts";
 import { createPortRouter, PORT_COOKIE, portCookieName } from "../src/ports.ts";
 import { createMemoryRelayStore, type RelayStore } from "../src/relay-store.ts";
