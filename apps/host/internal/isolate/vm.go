@@ -19,10 +19,7 @@ import (
 
 const bootArgs = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/usr/sbin/kantel-init quiet loglevel=3 systemd.show_status=false"
 
-// templateDir returns the isolate VM's template snapshot, cold-booting one if there is none: a VM with kantel-isolate
-// up and Preload isolates loaded, paused and snapshotted. Every account's VM is restored from it, so whatever the
-// template's memory holds is the same in each until changed: startVM sets the restored VM's clock and reseeds its
-// kernel's random pool (SetIdentity) before the host uses it.
+// templateDir returns the isolate VM's template snapshot, making one (buildTemplate) if there is none for these images.
 func (m *Manager) templateDir(ctx context.Context) (string, error) {
 	m.template.Lock()
 	defer m.template.Unlock()
@@ -34,65 +31,76 @@ func (m *Manager) templateDir(ctx context.Context) (string, error) {
 		}
 		m.log.Info("isolate VM template is for other images; rebuilding")
 	}
+	if err := m.buildTemplate(ctx, dir, fingerprint); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// buildTemplate cold-boots an isolate VM into the template snapshot dir: a VM with kantel-isolate up and Preload
+// isolates loaded, paused and snapshotted. Every account's VM is restored from it, so whatever the template's memory
+// holds is the same in each until changed: startVM sets the restored VM's clock and reseeds its kernel's random pool
+// (SetIdentity) before the host uses it. Called with m.template held.
+func (m *Manager) buildTemplate(ctx context.Context, dir, fingerprint string) error {
 	start := time.Now()
 	building := dir + ".building"
 	_ = os.RemoveAll(building)
 	_ = os.RemoveAll(dir)
 	vm := filepath.Join(building, "vm")
 	if err := os.MkdirAll(vm, 0o700); err != nil {
-		return "", err
+		return err
 	}
 	if err := os.Symlink(m.cfg.Rootfs, filepath.Join(vm, fc.RootfsFile)); err != nil {
-		return "", err
+		return err
 	}
 	if err := newDisk(filepath.Join(vm, fc.DiskFile), 1); err != nil {
-		return "", err
+		return err
 	}
 	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Images: []string{m.cfg.Kernel}})
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer machine.Kill()
 	if err := machine.Boot(ctx, fc.BootConfig{VCPUs: m.cfg.VCPUs, MemoryMiB: m.cfg.MemoryMiB, Kernel: m.cfg.Kernel, BootArgs: bootArgs, GuestCID: 3}); err != nil {
-		return "", err
+		return err
 	}
 	client := guest.NewClient(filepath.Join(vm, fc.VsockSocket))
 	defer client.Close()
 	bootCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if _, err := client.WaitFor(bootCtx, "isolate"); err != nil {
-		return "", fmt.Errorf("isolate VM boot: %w", err)
+		return fmt.Errorf("isolate VM boot: %w", err)
 	}
 	r := &runtime{guest: client, done: machine.Done()}
 	r.client = runtimeClient(client)
 	h, err := r.waitRuntime(bootCtx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := r.call(bootCtx, "/warm", map[string]int{"size": m.cfg.Preload}, nil); err != nil {
-		return "", fmt.Errorf("preload isolates: %w", err)
+		return fmt.Errorf("preload isolates: %w", err)
 	}
 	// The runtime warm before the snapshot: every VM restored from it starts where the snapshot left it, so work the
 	// runtime still had in hand (its node and python isolates still loading, its idle collections due) would be
 	// done again, at once, in each one's first command.
 	if h, err = r.settled(bootCtx, m.cfg.Preload, settleLimit); err != nil {
-		return "", err
+		return err
 	}
 	_ = client.Sync(ctx)
 	client.Close()
 	if err := machine.Pause(ctx); err != nil {
-		return "", err
+		return err
 	}
 	if err := machine.Snapshot(ctx, filepath.Join(building, "state"), filepath.Join(building, "mem")); err != nil {
-		return "", err
+		return err
 	}
 	machine.Kill()
 	if err := os.Rename(filepath.Join(vm, fc.DiskFile), filepath.Join(building, fc.DiskFile)); err != nil {
-		return "", err
+		return err
 	}
 	_ = os.RemoveAll(vm)
 	if err := os.Rename(building, dir); err != nil {
-		return "", err
+		return err
 	}
 	raw, _ := json.Marshal(map[string]any{"bootMs": time.Since(start).Milliseconds(), "at": time.Now().UnixMilli()})
 	info := h.info()
@@ -101,7 +109,7 @@ func (m *Manager) templateDir(ctx context.Context) (string, error) {
 	_ = writeJSONFile(m.runtimeFile(), info)
 	_ = os.WriteFile(filepath.Join(dir, "ready"), raw, 0o600)
 	m.log.Info("isolate VM template ready", "ms", time.Since(start).Milliseconds())
-	return dir, nil
+	return nil
 }
 
 // settleTime is how long a template's runtime is left once its pool is full, when its /healthz doesn't say it is
@@ -276,13 +284,7 @@ func (m *Manager) reseed(ctx context.Context, r *runtime) error {
 
 // ResetTemplates forgets the template snapshot and every runtime (a benchmark's cold start).
 func (m *Manager) ResetTemplates() {
-	m.mu.Lock()
-	rts := m.runtimes
-	m.runtimes = map[string]*runtime{}
-	m.mu.Unlock()
-	for _, r := range rts {
-		r.close()
-	}
+	m.closeRuntimes()
 	m.template.Lock()
 	_ = os.RemoveAll(filepath.Join(m.cfg.Root, "template"))
 	m.template.Unlock()

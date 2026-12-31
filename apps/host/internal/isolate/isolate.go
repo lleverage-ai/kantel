@@ -113,15 +113,8 @@ type Manager struct {
 	prepareOnce sync.Once
 	// noReseed logs, once, a runtime without /reseed.
 	noReseed sync.Once
-	// The native runtime's (native.go): the uids live runtimes run as, whether kantel-isolate takes unix: addresses,
-	// and what is logged or done once.
-	uidMu        sync.Mutex
-	uids         map[uint32]bool
-	unixOnce     sync.Once
-	unixOK       bool
-	noUnix       sync.Once
-	noCgroup     sync.Once
-	readableOnce sync.Once
+	// native is what the native runtime alone keeps (native.go).
+	native nativeState
 }
 
 func New(cfg Config) (*Manager, error) {
@@ -203,11 +196,5 @@ func (m *Manager) Close() {
 		return
 	}
 	close(m.stopReap)
-	m.mu.Lock()
-	rts := m.runtimes
-	m.runtimes = map[string]*runtime{}
-	m.mu.Unlock()
-	for _, r := range rts {
-		r.close()
-	}
+	m.closeRuntimes()
 }

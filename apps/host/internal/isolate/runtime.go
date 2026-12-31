@@ -264,6 +264,17 @@ func (m *Manager) runtimeFor(ctx context.Context, account string) (*runtime, str
 	return r, source, nil
 }
 
+// closeRuntimes ends every account's runtime.
+func (m *Manager) closeRuntimes() {
+	m.mu.Lock()
+	rts := m.runtimes
+	m.runtimes = map[string]*runtime{}
+	m.mu.Unlock()
+	for _, r := range rts {
+		r.close()
+	}
+}
+
 // reap ends the runtimes of accounts with no running sandbox for IdleVM.
 func (m *Manager) reap() {
 	ticker := time.NewTicker(30 * time.Second)
