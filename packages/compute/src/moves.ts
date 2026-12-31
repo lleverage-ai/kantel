@@ -74,7 +74,7 @@ export interface MovesOptions {
 	readonly access: Pick<SandboxAccess, "sandboxFor" | "settledFor">;
 	readonly fence: Pick<AccountFence, "holdAccount">;
 	readonly egress: Pick<Egress, "backendEgressOf" | "bootEgressFor" | "egressFor">;
-	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills">;
+	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills" | "unendedCommands">;
 	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: EnvironmentSetup;
 	readonly once: Idempotency["once"];
@@ -107,7 +107,7 @@ export function createMoves(options: MovesOptions): Moves {
 	const { sandboxFor, settledFor } = options.access;
 	const { holdAccount } = options.fence;
 	const { backendEgressOf, bootEgressFor, egressFor } = options.egress;
-	const { killCommandsOf, reconciledCommands, sendPendingKills } = options.commands;
+	const { killCommandsOf, reconciledCommands, sendPendingKills, unendedCommands } = options.commands;
 	const { boot } = options.boots;
 	const { provision, provisionedAgain, requireSetupScope } = options.environmentSetup;
 
@@ -357,9 +357,9 @@ export function createMoves(options: MovesOptions): Moves {
 											// keeps its end, and the rest, listed now it is `starting` (none starts until it runs on its new
 											// machine), end with its stop (`onFinalCopy`).
 											if (!keptMemory) {
-												stoppedWith = (await reconciledCommands(sandboxId).catch(() => [])).filter(
-													(command) => command.state === "running",
-												);
+												stoppedWith = await unendedCommands(sandboxId)
+													.then((listed) => reconciledCommands(sandboxId, listed))
+													.catch(() => []);
 											}
 										},
 									}

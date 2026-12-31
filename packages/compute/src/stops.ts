@@ -26,7 +26,7 @@ export interface StopsOptions {
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
 	readonly claims: Pick<SandboxClaims, "keep" | "stale">;
 	readonly failures: Failures;
-	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands">;
+	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "unendedCommands">;
 	readonly snapshots: Pick<Snapshots, "poolOfTaken">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
 	readonly fence: Pick<AccountFence, "holdSnapshot">;
@@ -88,7 +88,7 @@ export function createStops(options: StopsOptions): Stops {
 	const { keepGoing, pending, track } = options.work;
 	const { droppedMemory, transition, withState } = options.records;
 	const { fail } = options.failures;
-	const { killCommandsOf, reconciledCommands } = options.commands;
+	const { killCommandsOf, reconciledCommands, unendedCommands } = options.commands;
 	const { poolOfTaken } = options.snapshots;
 	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
 	const { holdSnapshot } = options.fence;
@@ -294,7 +294,7 @@ export function createStops(options: StopsOptions): Stops {
 			return current !== undefined && ours(current);
 		};
 		// Listed before the check, so those ended with it are the run's this stops, never a later one's.
-		const listed = await store.commands.list({ sandboxId: stopping.id, state: "running" });
+		const listed = await unendedCommands(stopping.id);
 		if (!(await stillOurs())) return undefined;
 		// A paused sandbox's guest can't be asked.
 		if (was.state === "paused" || listed.length === 0) return listed;

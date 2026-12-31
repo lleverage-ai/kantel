@@ -6,7 +6,7 @@ import { DetachedWaitEnded, type ExecRequest, type ExecResult, type SandboxBacke
 import { mayBeRunning } from "../src/command-views.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createMemoryStore, type StoredCommand } from "../src/store.ts";
-import { createStubBackend } from "../src/stub-backend.ts";
+import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { BASE_URL, failure, opened, PEOPLE, setup } from "./service-fixture.ts";
 
 const MiB = 2 ** 20;
@@ -555,6 +555,42 @@ describe("sandboxes", () => {
 		expect(kill).toHaveBeenCalledTimes(1);
 		await tom.startSandbox(id, { wait: true });
 		expect(await tom.getCommand(id, held.id)).not.toHaveProperty("mayBeRunning");
+	});
+
+	it("leaves an undelivered kill of the next machine's alone as the last one's commands are ended late", async () => {
+		const store = createMemoryStore();
+		let answer: (() => void) | undefined;
+		const asked = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			exec: (_id, request) =>
+				new Promise((_resolve, reject) =>
+					request.signal?.addEventListener("abort", () => reject(new DetachedWaitEnded())),
+				),
+			killCommand: async () => {
+				throw new KantelError("unavailable", "the host disconnected");
+			},
+		};
+		// Two gateways over one store. The first hears that the machine ended, and is slow to hear of its command.
+		const slow = setup({ ...backend, commandResult: () => asked.then(() => ({ running: true }) as never) }, { store });
+		const other = setup(backend, { store }).tom;
+		const { id } = await other.createSandbox({ wait: true });
+		const run = async () => (await other.runCommand(id, { command: "sleep 600", detached: true })).id;
+		const [old, unheard] = [await run(), await run()];
+		expect((await other.killCommand(id, unheard)).mayBeRunning).toBe(true);
+		await slow.api.service.reportExit(STUB_HOST_ID, id, "it ended");
+		expect((await other.getSandbox(id)).state).toBe("error");
+		await other.startSandbox(id, { wait: true });
+		const next = await run();
+		expect((await other.killCommand(id, next)).mayBeRunning).toBe(true);
+		answer?.();
+		await slow.api.service.idle();
+		const said = async (command: string) => (await other.getCommand(id, command)).mayBeRunning;
+		expect((await other.getCommand(id, old)).state).toBe("killed");
+		expect([await said(old), await said(unheard), await said(next)]).toEqual([undefined, undefined, true]);
 	});
 
 	it("doesn't reopen a delivered kill when an older attempt fails after it", async () => {

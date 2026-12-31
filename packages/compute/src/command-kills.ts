@@ -25,6 +25,8 @@ export interface CommandKillsOptions {
 export interface CommandKills {
 	killStored(sandboxId: string, stored: StoredCommand): Promise<StoredCommand>;
 	sendPendingKills(sandboxId: string): Promise<void>;
+	/** What goes with a sandbox's machine: its commands that run, and those killed whose kill hasn't reached them. */
+	unendedCommands(sandboxId: string): Promise<readonly StoredCommand[]>;
 	killCommandsOf(
 		sandboxId: string,
 		how?: { readonly listed?: readonly StoredCommand[]; readonly note?: string; readonly reconcile?: boolean },
@@ -144,38 +146,40 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		}
 	}
 
+	async function unendedCommands(sandboxId: string): Promise<readonly StoredCommand[]> {
+		const [running, pending] = await Promise.all([
+			store.commands.list({ sandboxId, state: "running" }),
+			store.pendingKills(sandboxId),
+		]);
+		const killed = await Promise.all(pending.map((id) => store.commands.get(id)));
+		return [...running, ...killed.flatMap((command) => (command?.state === "killed" ? [command] : []))];
+	}
+
 	/**
 	 * Marks a sandbox's running commands killed, and stops waiting for them, once what they ran in has gone: never as a
 	 * stop or delete is only asked for, which may fail and leave them running. (A pause keeps them, as it keeps the rest
 	 * of the sandbox's memory, until something lets that memory go.)
-	 * `listed`: those to kill, fixed before its next machine was published (a command started on that machine is never
-	 * one of them); else all of them now. `note`, added to each one's stderr, says why. Each is first asked of its
+	 * `listed`: those to end (`unendedCommands`), fixed before its next machine was published (a command started on that
+	 * machine is never one of them); else all of them now. `note`, added to each one's stderr, says why. Each is first asked of its
 	 * backend, so one that ended keeps its end (`reconciledCommands`), unless `reconcile` is false: the sandbox's memory
-	 * is gone, and the machine its backend would ask now is a new one, which doesn't know them. Those killed before, whose
-	 * kill hadn't reached them, need none now.
+	 * is gone, and the machine its backend would ask now is a new one, which doesn't know them. One killed already needs
+	 * its kill to reach it no more.
 	 */
 	async function killCommandsOf(
 		sandboxId: string,
 		how: { readonly listed?: readonly StoredCommand[]; readonly note?: string; readonly reconcile?: boolean } = {},
 	): Promise<void> {
 		const { note } = how;
-		/** Lets go of a kill that hadn't reached a command, of the memory it was listed in where that is known. */
-		const letGo = (id: string, listed?: StoredCommand) =>
-			store.commands.update(id, ({ killPending, killUnsupported: _, ...latest }) =>
-				killPending === true &&
-				(listed === undefined || (latest.memoryGeneration ?? 0) === (listed.memoryGeneration ?? 0))
-					? latest
-					: undefined,
+		/** Lets go of a kill that hadn't reached a command, in the memory it was listed in. */
+		const letGo = (listed: StoredCommand) =>
+			store.commands.update(listed.id, ({ killPending, killUnsupported: _, ...latest }) =>
+				killPending === true && (latest.memoryGeneration ?? 0) === (listed.memoryGeneration ?? 0) ? latest : undefined,
 			);
-		// Read first: a command its next machine runs may be killed as this goes on.
-		for (const id of await store.pendingKills(sandboxId)) await letGo(id);
-		const reconciled =
-			how.reconcile === false
-				? (how.listed ?? (await store.commands.list({ sandboxId, state: "running" })))
-				: await reconciledCommands(sandboxId, how.listed);
+		const listed = how.listed ?? (await unendedCommands(sandboxId));
+		const reconciled = how.reconcile === false ? listed : await reconciledCommands(sandboxId, listed);
 		for (const command of reconciled) {
 			if (command.state !== "running") {
-				if (command.killPending === true) await letGo(command.id, command);
+				if (command.killPending === true) await letGo(command);
 				continue;
 			}
 			const at = now();
@@ -194,7 +198,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			);
 			if (killed === undefined) {
 				// Ended since it was listed, perhaps by a kill of its own.
-				await letGo(command.id, command);
+				await letGo(command);
 				continue;
 			}
 			runningCommands.get(command.id)?.abort();
@@ -229,5 +233,5 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, and when, in order. */
 	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
-	return { killStored, sendPendingKills, killCommandsOf, killDroppedOf };
+	return { killStored, sendPendingKills, unendedCommands, killCommandsOf, killDroppedOf };
 }
