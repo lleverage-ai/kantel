@@ -308,6 +308,19 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("deleted");
 	});
 
+	it("is deleted when its host is revoked before it answered its create, its delete owed", async () => {
+		const { api, root, service, a, pass } = await setup({ second: false });
+		a.host.hold = (method) => (method === "sandbox.create" ? new Promise(() => {}) : undefined);
+		const { id } = await root.createSandbox({ type: "microvm" });
+		await vi.waitFor(async () => expect((await service.sandboxes.placement(id))?.hostId).toBe(a.hostId));
+		a.host.connection.closed(1006, "gone");
+		await expect(root.deleteSandbox(id)).rejects.toMatchObject({ code: "unavailable" });
+		expect(await api.store.sandboxes.get(id)).toMatchObject({ state: "error", deleteOwed: {} });
+		await root.revokeHost(a.hostId);
+		for (let round = 0; round < 3; round += 1) await pass(6 * 60_000);
+		expect((await api.store.sandboxes.get(id))?.state).toBe("deleted");
+	});
+
 	for (const [claim, claimed] of [
 		["whose delete failed", false],
 		["whose delete's gateway went", true],

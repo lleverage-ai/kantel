@@ -169,7 +169,11 @@ export function createStops(options: StopsOptions): Stops {
 		if (sandbox.state === "error" && owed.previousState !== "lost" && backend.hostConnected !== undefined) {
 			// Where its record names no host, its create's answer never seen, the one it was placed on.
 			const hostId = sandbox.hostId ?? (await backend.placedOn?.(sandbox.id).catch(() => undefined));
-			if (hostId !== undefined && !(await backend.hostConnected(hostId).catch(() => false))) return;
+			if (hostId !== undefined && !(await backend.hostConnected(hostId).catch(() => false))) {
+				// A revoked one never comes back, and its placements are written off without it.
+				const host = await store.hosts.get(hostId).catch(() => undefined);
+				if (host?.state !== "revoked") return;
+			}
 		}
 		const began = await transition(
 			sandbox.id,
