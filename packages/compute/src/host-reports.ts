@@ -11,7 +11,7 @@ import type { DiskHolders } from "./disk-holders.ts";
 import type { Events } from "./events.ts";
 import type { LiveFeed } from "./live.ts";
 import type { LostHosts } from "./lost-hosts.ts";
-import { reportMountStatuses } from "./mounts-service.ts";
+import { reportMountStatuses } from "./mount-statuses.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeService } from "./service-types.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";

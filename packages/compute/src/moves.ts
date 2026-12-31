@@ -17,7 +17,7 @@ import { MOVE_OUTCOME_UNKNOWN, MOVE_UNSUPPORTED, MOVED_ELSEWHERE } from "./evacu
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
-import { backendMounts, pendingMounts } from "./mounts-service.ts";
+import { backendMounts, pendingMounts } from "./mount-statuses.ts";
 import { restartedByMove } from "./move-notes.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
