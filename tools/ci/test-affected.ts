@@ -109,6 +109,10 @@ const plan = changed === undefined ? everything("a change that can't be listed",
 const summary = describePlan(plan, changed?.length ?? 0);
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Tests\n\n${summary}\n`);
+// For the job's later steps: the self-hosted gateway's tests run on Bun as well.
+if (process.env.GITHUB_OUTPUT) {
+	appendFileSync(process.env.GITHUB_OUTPUT, `selfhosted=${plan.units.has("apps/selfhosted")}\n`);
+}
 if (!values.list) {
 	const ok = await runTests(units.filter((unit) => plan.units.has(unit.dir)));
 	process.exitCode = ok ? 0 : 1;
