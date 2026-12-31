@@ -66,9 +66,12 @@ export interface TelemetryExporterOptions {
 }
 
 export interface TelemetryExporter {
-	/** Queues an event as a log record for its account, if it exports logs. */
+	/** Queues an event as a log record for its account, sent if it exports logs. */
 	record(entry: TelemetryLogEntry): void;
-	/** Sends every account's queued records (and fresh usage, with `collect`) now. */
+	/**
+	 * Sends every account's queued records (and fresh usage, with `collect`) now. An account an earlier flush is still
+	 * sending to is left for the next, so a collector slower than the interval holds up only its own.
+	 */
 	flush(): Promise<void>;
 	/** Sends an empty export to a target, as saving it does, and answers what the collector said. */
 	test(target: TelemetryTarget): Promise<TelemetryResult>;
@@ -205,70 +208,94 @@ export function otlpMetrics(accountId: string, samples: readonly TelemetryUsageS
 	};
 }
 
-/** An account's records waiting for the next flush: those that couldn't be sent before, then the new ones. */
-interface Queue<T> {
-	again: T[];
-	readonly fresh: T[];
+/** Records by account, oldest first, and which account has the most without looking at each. */
+function createLane<T>() {
+	const waiting = new Map<string, T[]>();
+	/** The accounts by how many records they have; one with none is in neither map. */
+	const byLength = new Map<number, Set<string>>();
+	let longest = 0;
+	let total = 0;
+	const moved = (accountId: string, from: number, to: number): void => {
+		const left = byLength.get(from);
+		left?.delete(accountId);
+		if (left?.size === 0) byLength.delete(from);
+		if (to > 0) byLength.set(to, (byLength.get(to) ?? new Set()).add(accountId));
+		longest = Math.max(longest, to);
+		while (longest > 0 && !byLength.has(longest)) longest -= 1;
+		total += to - from;
+	};
+	return {
+		total: () => total,
+		accounts: () => [...waiting.keys()],
+		lengthOf: (accountId: string) => waiting.get(accountId)?.length ?? 0,
+		/** The account with the most; of several, the one that has had that many longest. */
+		most: (): string | undefined => byLength.get(longest)?.values().next().value,
+		add(accountId: string, items: readonly T[]): void {
+			if (items.length === 0) return;
+			const queue = waiting.get(accountId) ?? [];
+			waiting.set(accountId, queue);
+			for (const item of items) queue.push(item);
+			moved(accountId, queue.length - items.length, queue.length);
+		},
+		/** Takes an account's oldest `count`, or all it has. */
+		take(accountId: string, count = Number.POSITIVE_INFINITY): T[] {
+			const queue = waiting.get(accountId);
+			if (queue === undefined) return [];
+			const before = queue.length;
+			const taken = queue.splice(0, Math.min(count, before));
+			if (queue.length === 0) waiting.delete(accountId);
+			moved(accountId, before, queue.length);
+			return taken;
+		},
+	};
 }
 
 /**
- * Records of one signal waiting for the next flush, by account, so a busy account never pushes out another's: at most
- * `each` of an account's and `all` together. Those of an account that exports nothing wait too, and go unsent. What is
- * to be sent again never takes the place of a new record.
+ * Records of one signal waiting to be sent, by account: at most `each` of an account's and `all` together. Past that the
+ * first of the lanes with any gives way: records of accounts not known to export (kept until the next flush, as another
+ * gateway may have saved an export since the last), then those to be sent again, then new ones. In a lane it is the
+ * account with the most that loses its oldest, so a busy one never pushes out another's.
  */
 function createQueues<T>(each: number, all: number, at: (item: T) => number) {
-	let queues = new Map<string, Queue<T>>();
-	let total = 0;
-	const lengthOf = ({ again, fresh }: Queue<T>) => again.length + fresh.length;
-	const queueOf = (accountId: string): Queue<T> => {
-		const queue = queues.get(accountId) ?? { again: [], fresh: [] };
-		queues.set(accountId, queue);
-		return queue;
+	const unknown = createLane<T>();
+	const again = createLane<T>();
+	const fresh = createLane<T>();
+	const lanes = [unknown, again, fresh];
+	let exporting: ReadonlySet<string> = new Set();
+	/** Drops what is too much once records of `accountId` were added. */
+	const trim = (accountId: string): void => {
+		let over = lanes.reduce((sum, lane) => sum + lane.lengthOf(accountId), 0) - each;
+		for (const lane of lanes) if (over > 0) over -= lane.take(accountId, over).length;
+		over = lanes.reduce((sum, lane) => sum + lane.total(), 0) - all;
+		for (; over > 0; over -= 1) {
+			const lane = lanes.find((lane) => lane.total() > 0);
+			lane?.take(lane.most() ?? "", 1);
+		}
 	};
 	return {
 		push(accountId: string, item: T): void {
-			const queue = queueOf(accountId);
-			let from = lengthOf(queue) >= each ? queue : undefined;
-			if (from === undefined && total >= all) {
-				from = queue;
-				for (const other of queues.values()) if (lengthOf(other) > lengthOf(from)) from = other;
+			(exporting.has(accountId) ? fresh : unknown).add(accountId, [item]);
+			trim(accountId);
+		},
+		/** Who exports, as just read: what waits of anyone else is dropped. */
+		keepOnly(accountIds: ReadonlySet<string>): void {
+			exporting = accountIds;
+			for (const accountId of unknown.accounts()) {
+				const items = unknown.take(accountId);
+				if (accountIds.has(accountId)) fresh.add(accountId, items);
 			}
-			if (from === undefined) total += 1;
-			else if (from.again.length > 0) from.again.shift();
-			else from.fresh.shift();
-			queue.fresh.push(item);
+			for (const lane of [again, fresh]) {
+				for (const accountId of lane.accounts()) if (!accountIds.has(accountId)) lane.take(accountId);
+			}
 		},
-		take(): ReadonlyMap<string, readonly T[]> {
-			const taken = new Map([...queues].map(([accountId, { again, fresh }]) => [accountId, [...again, ...fresh]]));
-			queues = new Map();
-			total = 0;
-			return taken;
-		},
-		/**
-		 * Queues again what couldn't be sent, its newest (`at`) in the room the new records leave. With too much for that,
-		 * the accounts with the most of it lose their oldest until all fit, so when each is put back makes no difference.
-		 */
+		take: (accountId: string): readonly T[] => lanes.flatMap((lane) => lane.take(accountId)),
+		/** Queues again what couldn't be sent, among what waits to be sent again already by its time (`at`). */
 		putBack(accountId: string, items: readonly T[]): void {
-			const queue = queueOf(accountId);
-			queue.again = [...queue.again, ...items].sort((a, b) => at(a) - at(b));
-			let left = all;
-			const roomIn = ({ again, fresh }: Queue<T>) => Math.min(again.length, each - fresh.length);
-			for (const { fresh } of queues.values()) left -= fresh.length;
-			let most = each;
-			const lengths = [...queues.values()].map(roomIn).sort((a, b) => a - b);
-			for (const [index, length] of lengths.entries()) {
-				const share = Math.floor(left / (lengths.length - index));
-				if (length > share) {
-					most = share;
-					break;
-				}
-				left -= length;
-			}
-			total = 0;
-			for (const waiting of queues.values()) {
-				waiting.again.splice(0, waiting.again.length - Math.min(roomIn(waiting), most));
-				total += lengthOf(waiting);
-			}
+			again.add(
+				accountId,
+				[...again.take(accountId), ...items].sort((a, b) => at(a) - at(b)),
+			);
+			trim(accountId);
 		},
 	};
 }
@@ -291,8 +318,13 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 		MAX_QUEUED_TOTAL,
 		({ event }) => event.createdAt,
 	);
-	/** Readings a collector couldn't take. Fresh ones don't queue: `collect` answers all there are at a flush. */
+	/** Readings a collector couldn't take, or that their account's turn didn't come for before the next were read. */
 	const unsent = createQueues<TelemetryUsageSample>(MAX_KEPT_READINGS, MAX_KEPT_READINGS_TOTAL, ({ at }) => at);
+	/** The last readings collected, by account: all of them, as they are sent within the flush unless it is held up. */
+	let readings = new Map<string, TelemetryUsageSample[]>();
+	/** The accounts being sent to. One is sent to by one flush at a time, so its records arrive in order. */
+	const sending = new Set<string>();
+	let collecting: Promise<readonly StoredTelemetry[]> | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	/**
@@ -369,35 +401,53 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 			.catch(() => undefined);
 	}
 
+	/** Reads who exports, and the readings since the last time, for those whose turns come next. */
+	async function collect(): Promise<readonly StoredTelemetry[]> {
+		const configs = await store.telemetry.list();
+		const taking = (signal: TelemetrySignal) =>
+			new Set(configs.filter(({ signals }) => signals.includes(signal)).map(({ accountId }) => accountId));
+		const metrics = taking("metrics");
+		logs.keepOnly(taking("logs"));
+		unsent.keepOnly(metrics);
+		// With no account taking metrics too: collecting is also what keeps the last means of sandboxes that stopped.
+		const fresh = (await options.collect?.(metrics)) ?? [];
+		for (const [accountId, left] of readings) if (metrics.has(accountId)) unsent.putBack(accountId, left);
+		readings = new Map();
+		for (const sample of fresh) {
+			const of = readings.get(sample.accountId);
+			if (of === undefined) readings.set(sample.accountId, [sample]);
+			else of.push(sample);
+		}
+		return configs;
+	}
+
+	/** Sends an account what waits for it, unless an earlier flush still is: then it waits for the next. */
+	async function sendWaiting({ accountId, signals }: StoredTelemetry): Promise<void> {
+		if (sending.has(accountId)) return;
+		sending.add(accountId);
+		try {
+			if (signals.includes("logs")) await send(accountId, "logs", logs.take(accountId), otlpLogs, logs.putBack);
+			const waiting = [...unsent.take(accountId), ...(readings.get(accountId) ?? [])];
+			readings.delete(accountId);
+			await send(accountId, "metrics", waiting, otlpMetrics, unsent.putBack);
+		} catch {
+			// One that can't be sent, or whose account closed meanwhile, holds up no other.
+		} finally {
+			sending.delete(accountId);
+		}
+	}
+
 	const exporter: TelemetryExporter = {
 		record(entry) {
 			logs.push(entry.event.accountId, entry);
 		},
 
 		async flush() {
-			const configs = await store.telemetry.list();
-			const metrics = new Set(
-				configs.filter(({ signals }) => signals.includes("metrics")).map(({ accountId }) => accountId),
-			);
-			// With no account taking metrics too: collecting is also what keeps the last means of sandboxes that stopped.
-			const fresh = (await options.collect?.(metrics)) ?? [];
-			const readings = new Map<string, TelemetryUsageSample[]>();
-			for (const [accountId, kept] of unsent.take()) readings.set(accountId, [...kept]);
-			for (const sample of fresh) {
-				const of = readings.get(sample.accountId);
-				if (of === undefined) readings.set(sample.accountId, [sample]);
-				else of.push(sample);
-			}
-			const events = logs.take();
-			await inTurns(configs, EXPORTS_AT_ONCE, async ({ accountId, signals }) => {
-				// One that can't be sent, or whose account closed meanwhile, holds up no other.
-				try {
-					if (signals.includes("logs")) {
-						await send(accountId, "logs", events.get(accountId) ?? [], otlpLogs, logs.putBack);
-					}
-					await send(accountId, "metrics", readings.get(accountId) ?? [], otlpMetrics, unsent.putBack);
-				} catch {}
+			// One at a time: two at once would both take the same readings, as a claim to them is the process's.
+			collecting ??= collect().finally(() => {
+				collecting = undefined;
 			});
+			await inTurns(await collecting, EXPORTS_AT_ONCE, sendWaiting);
 		},
 
 		async test(target) {
