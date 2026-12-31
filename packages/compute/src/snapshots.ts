@@ -332,9 +332,9 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				throw new KantelError("conflict", "The snapshot isn't ready");
 			return byId;
 		}
-		// Not a refused save of the name still having its bytes deleted (`withdrawSave`).
+		// Not a save of the name still being let through, or one refused or replaced still having its bytes deleted.
 		const [byName] = (await store.snapshots.list({ accountId, kind: "saved", name: from })).filter(
-			(record) => record.state !== "deleting",
+			(record) => record.state === "ready",
 		);
 		if (byName === undefined || byName.ref === undefined) throw notFound(`snapshot named ${from}`);
 		return byName;
@@ -523,13 +523,24 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				// Its host away: refused before waiting behind what's queued on it (a stop waits minutes for the host).
 				await requireHostReachable(sandbox);
 				const current = await settledFor(principal, sandbox.id);
-				// Not a refused save of the name still having its bytes deleted (`withdrawSave`).
-				const [existing] = (
-					await store.snapshots.list({ accountId: current.accountId, kind: "saved", name: body.name })
-				).filter((saved) => saved.state !== "deleting");
-				if (existing !== undefined && body.replace !== true) {
-					throw new KantelError("conflict", `A saved snapshot is already named ${body.name}`);
-				}
+				/** Those of its account's saved snapshots it replaces: refused where its name is taken, or there are too many. */
+				const replaces = (saved: readonly StoredSnapshot[]): readonly StoredSnapshot[] => {
+					const named = saved.filter((record) => record.name === body.name);
+					if (named.length > 0 && body.replace !== true) {
+						throw new KantelError("conflict", `A saved snapshot is already named ${body.name}`);
+					}
+					if (named.length === 0 && limits.savedSnapshots !== undefined && saved.length >= limits.savedSnapshots) {
+						throw new KantelError("exhausted", `The account may keep ${limits.savedSnapshots} saved snapshots`);
+					}
+					return named;
+				};
+				// Before anything is taken for it, and again as it is let through (`admitSave`): one still being saved holds no
+				// name or place yet, nor does one having its bytes deleted.
+				const [existing] = replaces(
+					(await store.snapshots.list({ accountId: current.accountId, kind: "saved" })).filter(
+						(saved) => saved.state === "ready",
+					),
+				);
 				// A history entry, or a stopped sandbox's newest snapshot: its bytes kept under a ref of the saved snapshot's
 				// own (`keepSnapshot`), since a host prunes automatic snapshots, and removes them with their sandbox. The
 				// entry stays in the sandbox's history, automatic, on its own ref.
@@ -551,14 +562,6 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				// The least memory a sandbox made from it may have: as given, 0 for none, else the one it replaces keeps its own.
 				const minMemoryMb =
 					body.minMemoryMb === undefined ? existing?.minMemoryMb : body.minMemoryMb > 0 ? body.minMemoryMb : undefined;
-				if (existing === undefined && limits.savedSnapshots !== undefined) {
-					const saved = (await store.snapshots.list({ accountId: current.accountId, kind: "saved" })).filter(
-						(record) => record.state !== "deleting",
-					);
-					if (saved.length >= limits.savedSnapshots) {
-						throw new KantelError("exhausted", `The account may keep ${limits.savedSnapshots} saved snapshots`);
-					}
-				}
 				let ref: string;
 				// The host its bytes were taken on, where the backend said: where its ref names none, its first holder.
 				let takenOn: string | undefined;
@@ -644,14 +647,13 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					// A copy's is its source's: the pool it was taken in.
 					...pooled(source?.poolId ?? (await poolOfTaken(current, ref))),
 				};
-				await admitSave(snapshot, existing);
-				await holdSnapshot(snapshot);
-				if (existing !== undefined) {
-					await forgetSnapshot(existing);
-					await releaseRef(existing);
-					await emit("snapshot.deleted", existing.accountId, {
-						snapshotId: existing.id,
-						data: { name: existing.name, actor: actorOf(principal) },
+				const replaced = await admitSave(snapshot, { replacing: existing, hold: holdSnapshot, replaces });
+				for (const gone of replaced) {
+					await forgetSnapshot(gone);
+					await releaseRef(gone);
+					await emit("snapshot.deleted", gone.accountId, {
+						snapshotId: gone.id,
+						data: { name: gone.name, actor: actorOf(principal) },
 					});
 				}
 				await emit("snapshot.saved", snapshot.accountId, {

@@ -8,7 +8,17 @@ import {
 	type StoredSnapshot,
 	sandboxSnapshotDependencies,
 } from "./snapshots.ts";
-import { fieldsObject, numberField, parse, snapshotOf, sqlCollection, textField, withoutNulls } from "./sql.ts";
+import {
+	fieldsObject,
+	numberField,
+	parse,
+	SELECT_VERSIONED,
+	snapshotOf,
+	sqlCollection,
+	textField,
+	UPDATE_ATTEMPTS,
+	withoutNulls,
+} from "./sql.ts";
 
 const SAVED_SNAPSHOT_DISK_FIELDS = ["ref", "hostId", "sandboxId", "sandboxType", "sizeBytes"] as const;
 
@@ -21,6 +31,12 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 	const snapshotNotDeleting = `${textField(postgres, "state")} != 'deleting'`;
 	const snapshotBySandbox = `${textField(postgres, "sandboxId")} = ?`;
 	const snapshotByKind = `${textField(postgres, "kind")} = ?`;
+	const savedOfAccount = `kind = 'snapshots' AND ${accountIs} AND ${snapshotByKind}`;
+	const writeAsRead =
+		"UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = 'snapshots' AND id = ? AND version = ?";
+	/** Whether an account's saved snapshots are all as they were read: none is there that wasn't, or has changed since. */
+	const savedAsRead = `NOT EXISTS (SELECT 1 FROM compute_api_records WHERE ${savedOfAccount}
+		AND (id || ':' || version) NOT IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"}))`;
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const expiredAutomaticSql = `SELECT data FROM compute_api_records
 		WHERE kind = 'snapshots'
@@ -171,6 +187,57 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		},
 		async listExpiredAutomaticSnapshots(at) {
 			return (await driver.query(expiredAutomaticSql, [at])).map((row) => parse<StoredSnapshot>(row));
+		},
+		async admitSavedSnapshot({ id, accountId }, admit) {
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const rows = (
+					await driver.query(
+						`SELECT id, version, data FROM compute_api_records WHERE ${savedOfAccount} ORDER BY +seq`,
+						[accountId, "saved"],
+					)
+				).map((row) => ({ version: sqlNumber(row.version), record: parse<StoredSnapshot>(row) }));
+				const versions = new Map(rows.map(({ version, record }) => [record.id, version]));
+				const versionOf = (snapshotId: string) => versions.get(snapshotId) ?? 0;
+				const saving = rows.find(({ record }) => record.id === id)?.record;
+				if (saving?.state !== "creating") return undefined;
+				const replaced = admit(rows.flatMap(({ record }) => (record.state === "ready" ? [record] : [])));
+				const data = JSON.stringify({ ...saving, state: "ready" } satisfies StoredSnapshot);
+				const written = [id, ...replaced.map((record) => record.id)];
+				await driver.batch([
+					// On Postgres, saves of one account take turns, and what is to be written is held from here: so what the first
+					// write finds as read still is for the rest. SQLite has one writer at a time.
+					...(postgres
+						? [
+								{ sql: "SELECT pg_advisory_xact_lock(731610203, hashtext(?))", params: [accountId] },
+								{
+									sql: `SELECT id FROM compute_api_records WHERE kind = 'snapshots' AND id IN (${written.map(() => "?").join(", ")}) ORDER BY id FOR UPDATE`,
+									params: written,
+								},
+							]
+						: []),
+					{
+						sql: `${writeAsRead} AND ${savedAsRead}`,
+						params: [
+							data,
+							id,
+							versionOf(id),
+							accountId,
+							"saved",
+							JSON.stringify([...versions].map(([snapshotId, version]) => `${snapshotId}:${version}`)),
+						],
+					},
+					...replaced.map((record) => ({
+						sql: `${writeAsRead} AND EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'snapshots' AND id = ? AND version = ? AND data = ?)`,
+						params: [JSON.stringify(record), record.id, versionOf(record.id), id, versionOf(id) + 1, data],
+					})),
+				]);
+				// A batch answers nothing, so whether it landed is read back: only this makes the save `ready`.
+				const [after] = await driver.query(SELECT_VERSIONED, ["snapshots", id]);
+				if (after !== undefined && parse<StoredSnapshot>(after).state === "ready") return replaced;
+			}
+			throw new Error(
+				`The account's saved snapshots kept changing as one was saved; gave up after ${UPDATE_ATTEMPTS} tries`,
+			);
 		},
 		async snapshotDependents(snapshotIds) {
 			const needed = new Set<string>();

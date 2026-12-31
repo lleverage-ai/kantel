@@ -19,7 +19,8 @@
  *   host that can't delete them leaves it settling, and the sweep tries again.
  * - `withdrawSave` moves a save's own record that its host's limit refused (`admitSave`) from `creating` straight to
  *   settling: nothing can depend on a snapshot that was never ready. The sweep retries these with expiry off too, and
- *   takes back a save left `creating` past `SAVE_ADMISSION_LEASE_MS` the same way.
+ *   takes back a save left `creating` past `SAVE_ADMISSION_LEASE_MS` the same way. A saved snapshot that another replaces
+ *   goes straight to settling too, in the write that makes the other `ready`.
  *
  * A delete by hand, a save and a sandbox's delete are as they were: a delete of a snapshot expiry has marked simply
  * wins (expiry's compare-and-sets then find no record and do nothing), and a record a delete removes is no holder.
@@ -50,6 +51,8 @@ export const SAVE_ADMISSION_LEASE_MS = 10 * 60_000;
 export interface SnapshotExpiry {
 	/** Takes back a save that wasn't admitted, or, given a time, one left `creating` past its lease by then. */
 	withdrawSave(snapshotId: string, expiredBy?: number): Promise<void>;
+	/** A snapshot as it is marked settling: never put back, its bytes and record this process's to delete, or the sweep's. */
+	settling(snapshot: StoredSnapshot): StoredSnapshot;
 	expireSnapshots(): void;
 }
 
@@ -269,6 +272,12 @@ export function createSnapshotExpiry(
 		);
 	}
 
+	const settling = (snapshot: StoredSnapshot): StoredSnapshot => ({
+		...snapshot,
+		state: "deleting",
+		retiring: { by: retireOwner, token: randomId("ret"), at: now(), settling: true },
+	});
+
 	/**
 	 * Takes back a save's record that wasn't admitted (`admitSave`) as expiry deletes a snapshot: settling, then its
 	 * bytes deleted unless another record has their ref (a save that shares its source's), then the record
@@ -276,17 +285,13 @@ export function createSnapshotExpiry(
 	 * again, so bytes taken for a refused save are never left on the host unrecorded.
 	 */
 	async function withdrawSave(snapshotId: string, expiredBy?: number): Promise<void> {
-		const settling = await store.snapshots.update(snapshotId, (latest) =>
+		const withdrawn = await store.snapshots.update(snapshotId, (latest) =>
 			latest.state !== "creating" || (expiredBy !== undefined && latest.createdAt + SAVE_ADMISSION_LEASE_MS > expiredBy)
 				? undefined
-				: {
-						...latest,
-						state: "deleting",
-						retiring: { by: retireOwner, token: randomId("ret"), at: now(), settling: true },
-					},
+				: settling(latest),
 		);
-		if (settling !== undefined) await releaseBytes(settling);
+		if (withdrawn !== undefined) await releaseBytes(withdrawn);
 	}
 
-	return { withdrawSave, expireSnapshots };
+	return { withdrawSave, settling, expireSnapshots };
 }

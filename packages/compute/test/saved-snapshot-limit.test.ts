@@ -197,6 +197,10 @@ describe("hosts", () => {
 					return memory.snapshots.update(id, change);
 				},
 			},
+			admitSavedSnapshot: async (saving, admit) => {
+				if (died.yes) throw new Error("the gateway died");
+				return memory.admitSavedSnapshot(saving, admit);
+			},
 		};
 		const { backend, next, released } = sizedBackend();
 		const clock = { at: Date.UTC(2026, 0, 1) };

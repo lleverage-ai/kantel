@@ -41,10 +41,21 @@ export interface SnapshotBytesOptions {
 	readonly neverPlaced: (sandbox: StoredSandbox) => boolean;
 }
 
+/** What a save is let through on (`admitSave`). */
+export interface SaveTerms {
+	/** The saved snapshot it replaces, as last read, whose bytes don't count against it. */
+	readonly replacing: StoredSnapshot | undefined;
+	/** Refuses it, once stored, where its account takes nothing new (`AccountFence.holdSnapshot`). */
+	readonly hold: (snapshot: StoredSnapshot) => Promise<void>;
+	/** Those it replaces, of its account's saved snapshots there are as it is let through; throws to refuse it. */
+	readonly replaces: (saved: readonly StoredSnapshot[]) => readonly StoredSnapshot[];
+}
+
 export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<SnapshotExpiry, "expireSnapshots"> {
 	hostOfSnapshot(snapshot: StoredSnapshot): Promise<string | undefined>;
 	holdsMemory(snapshot: StoredSnapshot): Promise<boolean>;
-	admitSave(snapshot: StoredSnapshot, replacing: StoredSnapshot | undefined): Promise<StoredSnapshot>;
+	/** Lets a stored save through or refuses it; answers the saved snapshots it replaced, still to be deleted. */
+	admitSave(snapshot: StoredSnapshot, terms: SaveTerms): Promise<readonly StoredSnapshot[]>;
 	adopt(snapshotId: string, depend: () => Promise<void>, undo: () => Promise<void>): Promise<boolean>;
 	deletedMeanwhile(): KantelError;
 	forgetSnapshot(snapshot: StoredSnapshot): Promise<void>;
@@ -146,7 +157,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 
 	const copies = createSnapshotCopyKeeping({ ...options, hostOfSnapshot, holdsMemory });
 	const sizes = createSnapshotSizes({ ...options, hostOfSnapshot });
-	const { expireSnapshots, withdrawSave } = createSnapshotExpiry({ ...options, releaseBytes });
+	const { expireSnapshots, settling, withdrawSave } = createSnapshotExpiry({ ...options, releaseBytes });
 
 	/**
 	 * Makes something depend on an existing snapshot (the model in `snapshot-expiry.ts`): `depend` writes the dependency,
@@ -174,19 +185,24 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * (`withdrawSave`) and the error thrown. One whose gateway died on the way is taken back by the sweep once it is
 	 * `SAVE_ADMISSION_LEASE_MS` old; `ready` is written only over `creating` (compare-and-set), so an admission the sweep
 	 * took back meanwhile fails, `conflict`, its bytes already released.
+	 *
+	 * Those it replaces are marked settling in the write that makes it `ready` (`admitSavedSnapshot`), so one is ready
+	 * under its name whatever is cut short: they are the caller's to delete, or else the sweep's.
 	 */
-	async function admitSave(snapshot: StoredSnapshot, replacing: StoredSnapshot | undefined): Promise<StoredSnapshot> {
+	async function admitSave(
+		snapshot: StoredSnapshot,
+		{ replacing, hold, replaces }: SaveTerms,
+	): Promise<readonly StoredSnapshot[]> {
 		await store.snapshots.put({ ...snapshot, state: "creating" });
 		try {
+			await hold(snapshot);
 			const over = await sizes.savedBytesOver(snapshot.accountId, await hostOfSnapshot(snapshot), replacing, snapshot);
 			if (over !== undefined) throw over;
-			const ready = await store.snapshots.update(snapshot.id, (latest) =>
-				latest.state === "creating" ? { ...latest, state: "ready" } : undefined,
-			);
-			if (ready === undefined) {
+			const replaced = await store.admitSavedSnapshot(snapshot, (saved) => replaces(saved).map(settling));
+			if (replaced === undefined) {
 				throw new KantelError("conflict", "The snapshot was deleted, or given up on, while it was being saved");
 			}
-			return ready;
+			return replaced;
 		} catch (error) {
 			await withdrawSave(snapshot.id).catch(() => undefined);
 			throw error;
