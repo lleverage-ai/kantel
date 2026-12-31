@@ -42,6 +42,11 @@ export type StoredSnapshot = Omit<computeSchema.Snapshot, "base" | "hosts" | "sa
 	readonly copying?: { readonly hostId: string; readonly at: number };
 } & SnapshotMadeOn;
 
+/** The fields of a saved snapshot `diskView` needs to attribute a host's snapshot bytes. */
+export type SavedSnapshotDisk = Pick<StoredSnapshot, "hostId" | "sandboxId" | "sandboxType" | "sizeBytes"> & {
+	readonly ref: string;
+};
+
 /** The snapshots, and how many sandboxes use each. */
 export interface SnapshotsStore {
 	readonly snapshots: Collection<StoredSnapshot>;
@@ -59,6 +64,11 @@ export interface SnapshotsStore {
 		where: { readonly accountId: string; readonly sandboxId?: string; readonly kind?: computeSchema.SnapshotKind },
 		options: { readonly limit: number; readonly after?: NewestCursor },
 	): Promise<NewestPage<StoredSnapshot>>;
+	/**
+	 * Non-deleting saved snapshots with a `ref`, projecting only the fields `diskView` needs so a host list reads them
+	 * once rather than once per host.
+	 */
+	listSavedSnapshotsForDisk(): Promise<SavedSnapshotDisk[]>;
 }
 
 /** `SnapshotsStore` over memory tables. */
@@ -94,5 +104,19 @@ export function memorySnapshots(
 					record.state !== "deleting",
 				page,
 			),
+		async listSavedSnapshotsForDisk() {
+			const found: SavedSnapshotDisk[] = [];
+			for (const record of snapshots.records.values()) {
+				if (record.kind !== "saved" || record.state === "deleting" || record.ref === undefined) continue;
+				found.push({
+					ref: record.ref,
+					...(record.hostId === undefined ? {} : { hostId: record.hostId }),
+					...(record.sandboxId === undefined ? {} : { sandboxId: record.sandboxId }),
+					sandboxType: record.sandboxType,
+					...(record.sizeBytes === undefined ? {} : { sizeBytes: record.sizeBytes }),
+				});
+			}
+			return found;
+		},
 	};
 }

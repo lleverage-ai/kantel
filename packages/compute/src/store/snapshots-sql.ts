@@ -1,8 +1,10 @@
 /** Snapshots in SQL (`snapshots.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
-import type { SnapshotsStore, StoredSnapshot } from "./snapshots.ts";
-import { numberField, parse, snapshotOf, sqlCollection, textField } from "./sql.ts";
+import type { SavedSnapshotDisk, SnapshotsStore, StoredSnapshot } from "./snapshots.ts";
+import { fieldsObject, numberField, parse, snapshotOf, sqlCollection, textField, withoutNulls } from "./sql.ts";
+
+const SAVED_SNAPSHOT_DISK_FIELDS = ["ref", "hostId", "sandboxId", "sandboxType", "sizeBytes"] as const;
 
 /** `SnapshotsStore` in SQL. */
 export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
@@ -86,6 +88,19 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
 					: {}),
 			};
+		},
+		async listSavedSnapshotsForDisk() {
+			const refField = textField(postgres, "ref");
+			const stateField = textField(postgres, "state");
+			const where = `kind = 'snapshots' AND ${textField(postgres, "kind")} = 'saved' AND ${stateField} IN ('creating', 'ready', 'failed') AND ${refField} IS NOT NULL`;
+			const sql = postgres
+				? `WITH matched AS MATERIALIZED (
+					SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${where}
+				)
+				SELECT ${fieldsObject(true, SAVED_SNAPSHOT_DISK_FIELDS)} AS data FROM matched`
+				: `SELECT ${fieldsObject(false, SAVED_SNAPSHOT_DISK_FIELDS)} AS data FROM compute_api_records WHERE ${where}`;
+			const rows = await driver.query(sql);
+			return rows.map((row) => withoutNulls(parse<SavedSnapshotDisk>(row)));
 		},
 	};
 }
