@@ -284,7 +284,12 @@ export function createFileUrls(
 			}
 			// One that is starting is waited for, as for any call that needs it running; a stopped one stays stopped.
 			const sandbox = await deps.requireRunningByToken(grant.sandboxId);
-			const headers = { "cache-control": "no-store" };
+			// The URL is the permission: no page it is opened from, or goes on to, is told it.
+			const headers = {
+				"cache-control": "no-store",
+				"referrer-policy": "no-referrer",
+				"x-content-type-options": "nosniff",
+			};
 			if (grant.method === "PUT") {
 				refuseUnderMount(sandbox, grant.path);
 				if (request.body === null) throw new KantelError("invalid", "Send the file as the request's body");
