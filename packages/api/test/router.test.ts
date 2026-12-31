@@ -91,7 +91,7 @@ function setUp() {
 			"caller",
 			new Request(`https://kantel.test${path}`, { method, headers, ...(body === undefined ? {} : { body }) }),
 		);
-	return { calls, send };
+	return { calls, send, router };
 }
 
 async function refusal(promise: Promise<unknown>): Promise<KantelError> {
@@ -105,6 +105,20 @@ async function refusal(promise: Promise<unknown>): Promise<KantelError> {
 }
 
 describe("router", () => {
+	it("finds a request's route by its path as defined, and answers it only when asked", async () => {
+		const { router, calls } = setUp();
+		const find = (method: string, path: string) => router.find(new Request(`https://kantel.test${path}`, { method }));
+		const found = find("POST", "/v1/things/a%20b/drop");
+		expect(found?.template).toBe("/v1/things/{thingId}/drop");
+		expect(calls).toEqual([]);
+		expect((await found?.answer?.("caller"))?.status).toBe(204);
+		expect(calls).toMatchObject([{ route: "dropThing", ctx: "caller", input: { params: { thingId: "a b" } } }]);
+		// A path of the routes in no method of theirs, and none of their paths.
+		expect(find("PUT", "/v1/things")).toEqual({ template: "/v1/things" });
+		expect(find("POST", "/v1/things/a/b/drop")).toBeUndefined();
+		expect(find("POST", "/things")).toBeUndefined();
+	});
+
 	it("answers a route with its status and the handler's output as JSON", async () => {
 		const { send, calls } = setUp();
 		const response = await send("POST", "/v1/things", JSON.stringify({ size: 3 }));
