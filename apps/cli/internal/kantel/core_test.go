@@ -277,6 +277,8 @@ func TestHelpOpensShort(t *testing.T) {
 		}
 	}
 	contains(t, "the rest", short, `"kantel help --all" lists every command`)
+	contains(t, "logs", short, "\n  logs <sandbox> [command] ")
+	contains(t, "recover", short, "\n  recover <sandbox…>")
 }
 
 func TestHelpDescribesAGroupAsJSON(t *testing.T) {

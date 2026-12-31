@@ -209,14 +209,15 @@ A detached command keeps running after `kantel` answers. Follow it, see what is 
 
 ```sh
 cmd=$(kantel exec sbx_g2yy5jhyqr -d -- 'cd app && npm run dev')
-kantel attach sbx_g2yy5jhyqr "$cmd"     # its output so far, then more as it comes; Ctrl-C stops following
+kantel logs sbx_g2yy5jhyqr              # the newest command's output so far, then more as it comes; Ctrl-C stops following
+kantel logs sbx_g2yy5jhyqr "$cmd"       # one command's, as kantel attach does
 kantel ps sbx_g2yy5jhyqr                # the sandbox's commands, newest first
 kantel kill sbx_g2yy5jhyqr "$cmd"
 ```
 
 `kantel ps --json` has the end of each command's output, with `outputCut` where there is more; `attach` prints it from the start.
 
-`attach` exits with the command's exit code once it ends. It prints all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
+`logs` and `attach` exit with the command's exit code once it ends. They print all Kantel keeps of the output: up to 64 MiB of each stream from a microVM, and the first 1 MiB from an isolate or a microVM whose host runs an older kantel-host ([what is kept, and where](/sandboxes/commands-and-files/#read-output-past-1-mib)). `kantel` says when some was cut: send a job's output to a file and copy the file out when it writes more than that.
 
 `kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.
 

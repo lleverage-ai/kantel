@@ -131,8 +131,6 @@ func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 	r := run(t, []string{"shell", "sbx_1"}, opts{})
 	eq(t, "exit", r.Code, 2)
 	contains(t, "shell", r.Stderr, "Did you mean kantel ssh?")
-	r = run(t, []string{"logs", "sbx_1"}, opts{})
-	contains(t, "logs", r.Stderr, "Did you mean kantel ps <sandbox>, then kantel attach <sandbox> <command>?")
 	r = run(t, []string{"exec", "sbx_1", "ls", "-la"}, opts{})
 	contains(t, "its own flag", r.Stderr, "A flag of the command's own goes after --.\nUsage: kantel exec <sandbox> [flags] -- <command…>\n")
 }

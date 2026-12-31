@@ -473,6 +473,14 @@ func logPath(c *cli.Context) func(string) {
 	}
 }
 
+// shortLine is a command line cut to fit a table's row.
+func shortLine(line string) string {
+	if utf8.RuneCountInString(line) > 60 {
+		return string([]rune(line)[:59]) + "…"
+	}
+	return line
+}
+
 var commandArgs = []cli.Arg{{Name: "sandbox"}, {Name: "command"}}
 
 func commandsAndFiles() cli.Section {
@@ -489,6 +497,40 @@ func commandsAndFiles() cli.Section {
 					return err
 				}
 				return follow(c, client, c.Arg(0), c.Arg(1), followOptions{})
+			},
+		},
+		{
+			Name:    "logs",
+			Summary: "A command's output, the newest one's by default, following it while it runs",
+			Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true}},
+			Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the\n" +
+				"command's code; Ctrl-C stops following, and the command carries on.",
+			Examples: []cli.Example{
+				{What: "What the newest command has written, and what it writes next", Line: "kantel logs sbx_4kq9x2mt"},
+				{What: "An earlier one's", Line: "kantel logs sbx_4kq9x2mt cmd_9a8b7c"},
+			},
+			Run: func(c *cli.Context) error {
+				id := c.Arg(0)
+				client, err := Client(c)
+				if err != nil {
+					return err
+				}
+				if command, ok := c.Optional(1); ok {
+					return follow(c, client, id, command, followOptions{})
+				}
+				page, err := client.ListCommands(c.Ctx, id, &api.ListCommandsQuery{Limit: intp(1), OutputBytes: intp(0)})
+				if err != nil {
+					return err
+				}
+				if len(page.Items) == 0 {
+					return &cli.Error{Message: id + " has run no commands yet", Code: "not_found",
+						Hint: "Run one with: kantel exec " + id + " -- <command>", Exit: cli.ExitFailed}
+				}
+				newest := page.Items[0]
+				if !c.JSON {
+					c.Note("kantel: " + newest.ID + ": " + shortLine(newest.Command))
+				}
+				return follow(c, client, id, newest.ID, followOptions{})
 			},
 		},
 		{
@@ -531,11 +573,7 @@ func commandsAndFiles() cli.Section {
 						if command.DurationMs != nil {
 							took = cli.Duration(float64(*command.DurationMs) / 1000)
 						}
-						line := command.Command
-						if utf8.RuneCountInString(line) > 60 {
-							line = string([]rune(line)[:59]) + "…"
-						}
-						rows = append(rows, []string{command.ID, c.Style.State(state), cli.Ago(command.StartedAt, now(c)), took, line})
+						rows = append(rows, []string{command.ID, c.Style.State(state), cli.Ago(command.StartedAt, now(c)), took, shortLine(command.Command)})
 					}
 					return cli.Table(c.Style, []string{"ID", "STATE", "STARTED", "TOOK", "COMMAND"}, rows) +
 						More(page.NextCursor, "kantel ps "+id)
