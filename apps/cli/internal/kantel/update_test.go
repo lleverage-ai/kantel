@@ -18,13 +18,18 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// A fake release: GitHub's releases/latest redirect to v<latest>, and each release's files, SHA256SUMS among them.
+// A fake GitHub and kantel.dev: each release's files, SHA256SUMS among them, and what kantel.dev publishes of them: the
+// latest release's version and each one's checksums.
 
 type fakeRelease struct {
 	server *httptest.Server
 	// files are each release's, by version then name.
 	files  map[string]map[string]string
 	latest string
+	// site is kantel.dev's own files, by path, where they aren't what the releases have; "" is a 404.
+	site map[string]string
+	// answer, when set, answers for kantel.dev instead.
+	answer http.HandlerFunc
 	heads  atomic.Int32
 	// hold, when set, keeps releases/latest from answering until it is closed.
 	hold chan struct{}
@@ -50,9 +55,24 @@ func releaseFiles(version string) map[string]string {
 }
 
 func newRelease(t *testing.T, latest string) *fakeRelease {
-	r := &fakeRelease{files: map[string]map[string]string{latest: releaseFiles(latest)}, latest: latest}
+	r := &fakeRelease{files: map[string]map[string]string{latest: releaseFiles(latest)}, latest: latest, site: map[string]string{}}
 	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/lleverage-ai/kantel/releases/latest" {
+		if path, ok := strings.CutPrefix(req.URL.Path, "/kantel.dev/releases/"); ok && path != "latest.txt" {
+			version, _, _ := strings.Cut(strings.TrimPrefix(path, "v"), "/")
+			body, changed := r.site[path]
+			if !changed {
+				body = r.files[version]["SHA256SUMS"]
+			}
+			switch {
+			case r.answer != nil:
+				r.answer(w, req)
+			case body == "":
+				http.NotFound(w, req)
+			default:
+				_, _ = w.Write([]byte(body))
+			}
+			return
+		} else if ok {
 			r.heads.Add(1)
 			if r.hold != nil {
 				select {
@@ -61,7 +81,11 @@ func newRelease(t *testing.T, latest string) *fakeRelease {
 					return
 				}
 			}
-			http.Redirect(w, req, "/lleverage-ai/kantel/releases/tag/v"+r.latest, http.StatusFound)
+			if r.answer != nil {
+				r.answer(w, req)
+				return
+			}
+			_, _ = w.Write([]byte(r.latest + "\n"))
 			return
 		}
 		rest, ok := strings.CutPrefix(req.URL.Path, "/lleverage-ai/kantel/releases/download/v")
@@ -74,9 +98,9 @@ func newRelease(t *testing.T, latest string) *fakeRelease {
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(r.server.Close)
-	old := releasesURL
-	releasesURL = r.server.URL + "/lleverage-ai/kantel/releases"
-	t.Cleanup(func() { releasesURL = old })
+	oldReleases, oldChecksums := releasesURL, checksumsURL
+	releasesURL, checksumsURL = r.server.URL+"/lleverage-ai/kantel/releases", r.server.URL+"/kantel.dev/releases"
+	t.Cleanup(func() { releasesURL, checksumsURL = oldReleases, oldChecksums })
 	return r
 }
 
@@ -181,7 +205,7 @@ func TestUpdateReplacesKantelAndAdmin(t *testing.T) {
 	r := runUpdateCLI(t, []string{"update"}, updateRun{self: filepath.Join(bin, "kantel")})
 	eq(t, "exit", r.Code, 0)
 	contains(t, "stderr", r.Stderr, "Updating kantel 0.4.2 to 0.5.0")
-	contains(t, "stderr", r.Stderr, "Checked the download against SHA256SUMS")
+	contains(t, "stderr", r.Stderr, "Checked the download against kantel.dev's checksums for kantel 0.5.0")
 	contains(t, "stdout", r.Stdout, "Updated kantel to 0.5.0: "+filepath.Join(real, "kantel"))
 	contains(t, "stdout", r.Stdout, "Updated kantel-admin to 0.5.0: "+filepath.Join(real, "kantel-admin"))
 	eq(t, "kantel", read(t, filepath.Join(real, "kantel")), binary("0.5.0"))
@@ -239,7 +263,7 @@ func TestUpdateJSONAndCheck(t *testing.T) {
 	eq(t, "downgraded", read(t, filepath.Join(dir, "kantel")), binary("0.4.0"))
 	r = runUpdateCLI(t, []string{"update", "--version", "0.3.0"}, updateRun{self: filepath.Join(dir, "kantel")})
 	eq(t, "exit", r.Code, 1)
-	contains(t, "no release", r.Stderr, "there is no release v0.3.0")
+	contains(t, "no release", r.Stderr, "kantel.dev has no checksums for kantel 0.3.0")
 	r = runUpdateCLI(t, []string{"update", "--version", "soon"}, updateRun{})
 	eq(t, "bad version", r.Code, 2)
 }
@@ -254,9 +278,81 @@ func TestUpdateRefusesABadChecksum(t *testing.T) {
 	r := runUpdateCLI(t, []string{"update"}, updateRun{self: filepath.Join(dir, "kantel")})
 	eq(t, "exit", r.Code, 1)
 	contains(t, "says why", r.Stderr, "kantel-"+platform+"'s SHA-256 is ")
-	contains(t, "says why", r.Stderr, "but SHA256SUMS says")
+	contains(t, "says why", r.Stderr, "SHA256SUMS says")
 	eq(t, "unchanged", read(t, filepath.Join(dir, "kantel")), binary("0.4.2"))
 	eq(t, "leftovers", len(leftovers(t, dir)), 0)
+}
+
+// Whoever replaces a release's files, SHA256SUMS too, doesn't replace kantel.
+func TestUpdateHoldsAReleaseToKantelDevsChecksums(t *testing.T) {
+	withVersion(t, "0.4.2")
+	release := newRelease(t, "0.5.0")
+	release.site["v0.5.0/SHA256SUMS"] = release.files["0.5.0"]["SHA256SUMS"]
+	files := map[string]string{"kantel-" + platform: binary("0.5.0") + "# another\n"}
+	files["SHA256SUMS"] = sumsOf(files)
+	release.files["0.5.0"] = files
+	dir := t.TempDir()
+	writeFileT(t, filepath.Join(dir, "kantel"), binary("0.4.2"), 0o755)
+
+	r := runUpdateCLI(t, []string{"update"}, updateRun{self: filepath.Join(dir, "kantel")})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "says why", r.Stderr, "/kantel.dev/releases/v0.5.0/SHA256SUMS says")
+	eq(t, "unchanged", read(t, filepath.Join(dir, "kantel")), binary("0.4.2"))
+	eq(t, "leftovers", len(leftovers(t, dir)), 0)
+}
+
+// Until kantel.dev has a new release's checksums, it isn't the latest, and asking for it by name installs nothing.
+func TestUpdateBetweenAReleaseAndItsChecksums(t *testing.T) {
+	withVersion(t, "0.4.2")
+	release := newRelease(t, "0.5.0")
+	release.files["0.6.0"] = releaseFiles("0.6.0")
+	release.site["v0.6.0/SHA256SUMS"] = ""
+	dir := t.TempDir()
+	writeFileT(t, filepath.Join(dir, "kantel"), binary("0.4.2"), 0o755)
+
+	r := runUpdateCLI(t, []string{"update", "--version", "0.6.0"}, updateRun{self: filepath.Join(dir, "kantel")})
+	eq(t, "exit", r.Code, 1)
+	contains(t, "says why", r.Stderr, "kantel.dev has no checksums for kantel 0.6.0")
+	eq(t, "unchanged", read(t, filepath.Join(dir, "kantel")), binary("0.4.2"))
+	r = runUpdateCLI(t, []string{"update"}, updateRun{self: filepath.Join(dir, "kantel")})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "the release before", read(t, filepath.Join(dir, "kantel")), binary("0.5.0"))
+}
+
+func TestUpdateSaysWhatAnsweredForKantelDev(t *testing.T) {
+	withVersion(t, "0.4.2")
+	page := func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html>\n0.5.0\nSign in to the network</html>\n"))
+	}
+	for name, c := range map[string]struct {
+		answer http.HandlerFunc
+		latest string // what it says of latest.txt
+		sums   string // and of a release's checksums
+	}{
+		"a sign-in page": {page, "isn't a version, so something else answered", "isn't a list of checksums, so something else answered"},
+		"a redirect to one": {func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/page" {
+				http.Redirect(w, req, "/page", http.StatusFound)
+			}
+		}, "HTTP 302", "HTTP 302"},
+		"nothing there":   {http.NotFound, "doesn't say which release is the latest", "has no checksums"},
+		"a proxy's error": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, "HTTP 502", "HTTP 502"},
+		"no answer":       {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "couldn't download", "couldn't download"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := newRelease(t, "0.5.0")
+			release.answer = c.answer
+			dir := t.TempDir()
+			writeFileT(t, filepath.Join(dir, "kantel"), binary("0.4.2"), 0o755)
+			for says, argv := range map[string][]string{c.latest: {"update"}, c.sums: {"update", "--version", "0.5.0"}} {
+				r := runUpdateCLI(t, argv, updateRun{self: filepath.Join(dir, "kantel")})
+				eq(t, "exit", r.Code, 1)
+				contains(t, strings.Join(argv, " "), r.Stderr, says)
+				contains(t, "names the address", r.Stderr, "/kantel.dev/releases/")
+				eq(t, "unchanged", read(t, filepath.Join(dir, "kantel")), binary("0.4.2"))
+			}
+		})
+	}
 }
 
 func TestUpdateRefusesABinaryThatIsntTheRelease(t *testing.T) {
@@ -298,6 +394,7 @@ func TestUpdateSaysHowWhenTheDirectoryIsntWritable(t *testing.T) {
 
 func TestUpdateFromAMirror(t *testing.T) {
 	withVersion(t, "0.4.2")
+	newRelease(t, "0.5.0")
 	mirrorDir := t.TempDir()
 	for name, body := range releaseFiles("0.5.0") {
 		writeFileT(t, filepath.Join(mirrorDir, name), body, 0o644)
@@ -321,6 +418,18 @@ func TestUpdateFromAMirror(t *testing.T) {
 		t.Errorf("kantel-admin is still a link: %v", err)
 	}
 	eq(t, "kantel-admin", read(t, filepath.Join(dir, "kantel-admin")), binary("0.5.0"))
+
+	// A build of one's own isn't what kantel.dev has the checksums of, so it takes saying so.
+	own := binary("0.5.0") + "# our own\n"
+	writeFileT(t, filepath.Join(mirrorDir, "kantel-"+platform), own, 0o644)
+	writeFileT(t, filepath.Join(mirrorDir, "SHA256SUMS"), sumsOf(map[string]string{"kantel-" + platform: own}), 0o644)
+	r = runUpdateCLI(t, []string{"update"}, updateRun{self: filepath.Join(dir, "kantel"), env: env})
+	eq(t, "exit", r.Code, 1)
+	eq(t, "unchanged", read(t, filepath.Join(dir, "kantel")), binary("0.5.0"))
+	r = runUpdateCLI(t, []string{"update", "--allow-unverified"}, updateRun{self: filepath.Join(dir, "kantel"), env: env})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "says so", r.Stderr, "Not checked who built it")
+	eq(t, "our own", read(t, filepath.Join(dir, "kantel")), own)
 }
 
 func TestUpdateRefusesADevelopmentBuild(t *testing.T) {

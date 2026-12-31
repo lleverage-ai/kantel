@@ -2,7 +2,9 @@ package kantel
 
 // Kantel's releases, for `kantel update` and the update notice. Each GitHub Release v<version> carries
 // kantel-<os>-<arch> and kantel-admin-<os>-<arch> (static Go binaries for linux and darwin, amd64 and arm64),
-// install-cli.sh stamped with its version, and SHA256SUMS (tools/release/pack.sh).
+// install-cli.sh stamped with its version, and SHA256SUMS (tools/release/pack.sh). Which is the latest, and the checksums
+// a download is held to, come from kantel.dev, which is deployed apart from the releases and publishes only what the
+// release workflow signed (tools/release/site-checksums.ts): replacing kantel on someone's machine takes both.
 
 import (
 	"context"
@@ -26,6 +28,9 @@ import (
 
 // releasesURL is Kantel's GitHub Releases; a test points it at a fake.
 var releasesURL = "https://github.com/lleverage-ai/kantel/releases"
+
+// checksumsURL is what kantel.dev publishes of them; a test points it at a fake.
+var checksumsURL = "https://kantel.dev/releases"
 
 // platform is this binary's in the release's file names: linux-amd64, darwin-arm64…
 var platform = runtime.GOOS + "-" + runtime.GOARCH
@@ -143,10 +148,47 @@ func fetchText(ctx context.Context, client *http.Client, u string) (string, erro
 }
 
 var stampedVersion = regexp.MustCompile(`(?m)^KANTEL_RELEASE_VERSION="([^"]+)"$`)
-var tagLocation = regexp.MustCompile(`/releases/tag/v([^/?#]+)$`)
 
-// latestRelease is the latest release's version: the one a mirror holds (stamped in its install-cli.sh), or where
-// GitHub's releases/latest redirects (no API, so no rate limit).
+// published is kantel.dev's file at path under checksumsURL: errNotFound when there is none. Redirects aren't followed:
+// kantel.dev has none here, but a network's sign-in page does.
+func published(ctx context.Context, client *http.Client, path string) (string, error) {
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	u := checksumsURL + "/" + path
+	text, err := fetchText(ctx, &direct, u)
+	var unreachable *url.Error
+	switch {
+	case err == nil || errors.Is(err, errNotFound):
+		return text, err
+	case errors.As(err, &unreachable):
+		return "", &cli.Error{Message: fmt.Sprintf("couldn't download %s: %v", u, unreachable.Err), Code: "unreachable", Exit: cli.ExitFailed}
+	}
+	return "", cli.Fail(fmt.Sprintf("couldn't download %s: %v", u, err))
+}
+
+// notOurs is what is wrong with an answer from kantel.dev that isn't the file asked for.
+const notOurs = "so something else answered for kantel.dev, such as a proxy or a network's sign-in page"
+
+// publishedSums is the SHA-256 of each of version's files, by name, from kantel.dev.
+func publishedSums(ctx context.Context, client *http.Client, version string) (map[string]string, error) {
+	path := "v" + version + "/SHA256SUMS"
+	text, err := published(ctx, client, path)
+	if errors.Is(err, errNotFound) {
+		return nil, cli.Fail(fmt.Sprintf("kantel.dev has no checksums for kantel %s (%s/%s), so it can't be checked; not installing it. "+
+			"There is no such release, or it came out in the last few minutes: try again soon", version, checksumsURL, path))
+	}
+	if err != nil {
+		return nil, err
+	}
+	sums := parseSums(text)
+	if len(sums) == 0 {
+		return nil, cli.Fail(fmt.Sprintf("%s/%s isn't a list of checksums, %s; not installing anything", checksumsURL, path, notOurs))
+	}
+	return sums, nil
+}
+
+// latestRelease is the latest release's version: the one a mirror holds (stamped in its install-cli.sh), or the one
+// kantel.dev names, whose checksums it has.
 func latestRelease(ctx context.Context, client *http.Client, env cli.Env) (string, error) {
 	if m := mirror(env); m != "" {
 		script, err := fetchText(ctx, client, m+"/install-cli.sh")
@@ -159,23 +201,18 @@ func latestRelease(ctx context.Context, client *http.Client, env cli.Env) (strin
 		}
 		return match[1], nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, releasesURL+"/latest", nil)
+	text, err := published(ctx, client, "latest.txt")
+	if errors.Is(err, errNotFound) {
+		return "", cli.Fail(fmt.Sprintf("kantel.dev doesn't say which release is the latest (%s/latest.txt isn't there)", checksumsURL))
+	}
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", UserAgent())
-	noRedirect := *client
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := noRedirect.Do(req)
-	if err != nil {
-		return "", &cli.Error{Message: "couldn't reach GitHub to find the latest release: " + err.Error(), Code: "unreachable", Exit: cli.ExitFailed}
+	version := strings.TrimSpace(text)
+	if !versionPattern.MatchString(version) {
+		return "", cli.Fail(fmt.Sprintf("%s/latest.txt isn't a version, %s", checksumsURL, notOurs))
 	}
-	res.Body.Close()
-	match := tagLocation.FindStringSubmatch(res.Header.Get("Location"))
-	if match == nil || !versionPattern.MatchString(match[1]) {
-		return "", cli.Fail(fmt.Sprintf("couldn't tell the latest release from %s/latest (HTTP %d)", releasesURL, res.StatusCode))
-	}
-	return match[1], nil
+	return version, nil
 }
 
 // parseSums reads sha256sum's output: "<hex>  <name>" a line ("*<name>" in binary mode).
@@ -190,9 +227,9 @@ func parseSums(text string) map[string]string {
 	return sums
 }
 
-// download writes the release file at u to a new file in dir, executable, checking its SHA-256 is want. It answers
-// the new file's path; on any failure it leaves nothing behind.
-func download(ctx context.Context, client *http.Client, u, want, dir string) (string, error) {
+// download writes the release file at u to a new file in dir, executable, checking its SHA-256 is want, which the
+// checksums at from say. It answers the new file's path; on any failure it leaves nothing behind.
+func download(ctx context.Context, client *http.Client, u, want, from, dir string) (string, error) {
 	body, err := open(ctx, client, u)
 	if errors.Is(err, errNotFound) {
 		return "", cli.Fail("there is no " + u)
@@ -222,7 +259,7 @@ func download(ctx context.Context, client *http.Client, u, want, dir string) (st
 	}
 	name := u[strings.LastIndex(u, "/")+1:]
 	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
-		return "", cli.Fail(fmt.Sprintf("%s's SHA-256 is %s, but SHA256SUMS says %s; not installing it", name, got, want))
+		return "", cli.Fail(fmt.Sprintf("%s's SHA-256 is %s, but %s says %s; not installing it", name, got, from, want))
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		return "", err
