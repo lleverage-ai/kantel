@@ -8,6 +8,7 @@
  * grows, and someone following it by offset never finds that what comes next was put before where they are.
  */
 import { KantelError } from "@kantel/contracts";
+import type { CommandOutputPart, FileRange } from "./backend.ts";
 import type { StoredCommand } from "./store.ts";
 
 /** The most of each stream a record keeps. */
@@ -177,4 +178,27 @@ export function outputCut(command: StoredCommand, stream: CommandStream): boolea
 	const said = command.cut?.[stream];
 	if (said?.cut === true || said?.length === command[stream].length) return said.cut;
 	return filled(command[stream]);
+}
+
+/**
+ * A part of a command's stream as its record holds it (`stdout` or `stderr`): as much of its start as a record keeps
+ * (`keptOutput`), and what followed it when Kantel ended the command.
+ */
+export function recordedOutput(
+	command: StoredCommand,
+	stream: "stdout" | "stderr",
+	range: FileRange,
+): CommandOutputPart {
+	const text = command[stream];
+	const bytes = new TextEncoder().encode(text);
+	const offset = Math.min(range.offset, bytes.byteLength);
+	const truncated = outputCut(command, stream);
+	return {
+		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
+		offset,
+		size: bytes.byteLength,
+		ended: command.state !== "running",
+		truncated,
+		limit: truncated ? Math.min(MAX_OUTPUT_CHARS, bytes.byteLength) : MAX_OUTPUT_CHARS,
+	};
 }
