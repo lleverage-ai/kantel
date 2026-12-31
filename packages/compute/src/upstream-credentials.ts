@@ -24,7 +24,10 @@ export function splitUpstream(given: string): { readonly url: string; readonly c
 	);
 	parsed.username = "";
 	parsed.password = "";
-	const url = parsed.href === `${parsed.origin}/` ? parsed.origin : parsed.href;
+	// As it was given, a default port it names too, which a host from before reads its address by. One written in a way
+	// only a URL parser takes is as that writes it.
+	const rest = given.replace(/^(https?:\/\/)[^/?#\\]*@/i, "$1");
+	const url = URL.canParse(rest) && new URL(rest).href === parsed.href ? rest : parsed.href;
 	return { url, credentials: { [AUTHORISATION]: `Basic ${btoa(userinfo)}` } };
 }
 
@@ -43,6 +46,10 @@ export function upstreamView(proxy: StoredProxy): StoredProxy["upstream"] {
 		proxy.sealedUpstreamHeaders === undefined ? Object.keys(proxy.upstreamHeaders ?? {}) : proxy.upstream.headerNames;
 	return { url, headerNames: Object.keys(withCredentials(Object.fromEntries(names.map((n) => [n, ""])), credentials)) };
 }
+
+/** Whether a record still has its upstream's credentials in its URL, as a gateway from before writes them. */
+export const holdsCredentials = (proxy: StoredProxy | undefined): boolean =>
+	proxy?.upstream !== undefined && splitUpstream(proxy.upstream.url).credentials !== undefined;
 
 /** An upstream's URL and header values as text, which another writer's change of either makes different. */
 export const upstreamKey = (proxy: StoredProxy | undefined): string =>

@@ -2,12 +2,14 @@
  * An account's proxy settings: read, and replaced, which sends its running sandboxes their egress again.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
+import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope } from "./auth.ts";
-import { checkUrl, proxyKey, requireUnchanged, unsetProxy } from "./environment-forms.ts";
+import { changedSince, checkUrl, proxyKey, requireUnchanged, unsetProxy } from "./environment-forms.ts";
 import type { PolicyChanges } from "./policy-changes.ts";
 import { type ComputeStore, replaceRecord, type StoredProxy } from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
 import {
+	holdsCredentials,
 	isAuthorisation,
 	type ReadProxy,
 	splitUpstream,
@@ -120,6 +122,10 @@ export function createProxyHandlers(
 							requireSameOrigin({ url: saved.url, headerNames }, body.upstream, "The upstream");
 						}
 						requireUnchanged(addedTo, upstreamKey(existing), what);
+						// Kept header values are those just read, but for ones an older gateway has put in the URL since.
+						if (body.upstream && given === undefined && holdsCredentials(existing)) {
+							throw new KantelError("conflict", changedSince(what));
+						}
 						return replacing(existing);
 					},
 				),

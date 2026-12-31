@@ -236,10 +236,11 @@ export const proxyKey = (settings: {
 
 /** Refuses a write made from a read of `what` that is out of date: `expected` isn't what is there now. */
 export function requireUnchanged(expected: string | undefined, now: string, what: string): void {
-	if (expected !== undefined && expected !== now) {
-		throw new KantelError("conflict", `${what} changed since you read them; read them again and redo the change`);
-	}
+	if (expected !== undefined && expected !== now) throw new KantelError("conflict", changedSince(what));
 }
+
+export const changedSince = (what: string): string =>
+	`${what} changed since you read them; read them again and redo the change`;
 
 /** Where a repository is cloned: its path, or `~/<name>` after the URL's last segment. */
 export function clonePath(repo: computeSchema.EnvironmentRepo): string {

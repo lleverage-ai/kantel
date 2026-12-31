@@ -162,12 +162,40 @@ describe("credentials in an upstream's URL", () => {
 		expect(await sent()).toEqual({ "x-team": "blue", "Proxy-Authorization": BASIC });
 	});
 
+	it.each(["off", "on"] as const)(
+		"aren't lost to one an older gateway writes as others are kept, sealed %s",
+		async (mode) => {
+			const { client, store, put, sent } = await setup(mode);
+			await put({ url: URL_WITH, headers: { "x-team": "blue" } });
+			const { get } = store.proxies;
+			store.proxies.get = async (id) => {
+				const read = await get(id);
+				store.proxies.get = get;
+				await store.proxies.update(id, (current) => ({
+					...current,
+					upstream: { url: URL_WITH, headerNames: ["x-team"] },
+				}));
+				return read;
+			};
+			expect(await refusal(put({ url: URL_WITHOUT }))).toMatchObject({ code: "conflict" });
+			// Asked again, they are read out of the URL first.
+			await put({ url: URL_WITHOUT });
+			expect(await sent()).toEqual({ "x-team": "blue", "Proxy-Authorization": BASIC });
+			expect((await client.getProxySettings()).upstream?.url).toBe(URL_WITHOUT);
+		},
+	);
+
 	it("are what a proxy client would send", async () => {
 		const basic = (userinfo: string) => `Basic ${Buffer.from(userinfo).toString("base64")}`;
 		for (const [given, url, sentAs] of [
 			["https://team:p%40ss%C3%A9@proxy.example", "https://proxy.example", basic("team:p@ssé")],
 			["https://team:é%zz@proxy.example/a?b=c", "https://proxy.example/a?b=c", basic("team:é%zz")],
-			["http://token@proxy.example:3128/", "http://proxy.example:3128", basic("token:")],
+			["http://token@proxy.example:3128/", "http://proxy.example:3128/", basic("token:")],
+			// A port that is its scheme's own is part of the address, which a host dials as it is.
+			["http://team:a@b@proxy.example:80", "http://proxy.example:80", basic("team:a@b")],
+			["https://team:x@proxy.example:443", "https://proxy.example:443", basic("team:x")],
+			// Written as only a URL parser would take it, it still loses them.
+			[" http:/team:x@proxy.example:3128", "http://proxy.example:3128/", basic("team:x")],
 		] as const) {
 			expect(splitUpstream(given)).toEqual({ url, credentials: { "Proxy-Authorization": sentAs } });
 		}
