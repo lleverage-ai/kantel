@@ -532,6 +532,7 @@ export function useFileReading(
 		}
 		let current = true;
 		// In place of what shows, all at once and as far as it did, so the preview stays where it was scrolled to.
+		// A part `more` has on its way goes on from the bytes this replaces, so it does nothing when it comes, or fails.
 		const shown = () => {
 			const now = latest.current;
 			return now.status !== "text" ? 0 : now.bytes.byteLength + (now.more === "loading" ? PREVIEW_PART_BYTES : 0);
