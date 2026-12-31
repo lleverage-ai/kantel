@@ -4,7 +4,8 @@
 // only once the microVM has them, and a failure leaving the isolate where and as it was. And a command's needsMicrovm,
 // passed through from the host. apps/host/test/upgrade-crosshost.sh moves one between real hosts.
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
-import { type ComputeApi, createComputeApi, joinTokenSpender } from "@kantel/compute";
+import { type ComputeApi, createComputeApi, isUpgradeOutcomeUnknown, joinTokenSpender } from "@kantel/compute";
+import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { GUEST_FEATURES, HOST_FEATURES, type HostFacts, type HostMessage } from "../src/protocol.ts";
@@ -88,6 +89,8 @@ class Host {
 	refuseExtract?: { code: string; message: string };
 	/** What an isolate's command answers. */
 	isolateExec?: (command: string) => unknown;
+	/** What a command in a microVM ends with (an upgrade's link of `/workspace`). */
+	microvmExitCode = 0;
 	/** An error a method answers instead, by method. */
 	refuseMethod?: (method: string) => { code: string; message: string } | undefined;
 	/** `sandbox.upgrade` is done but its answer `drop`ped, or sent this many milliseconds late. */
@@ -130,11 +133,11 @@ class Host {
 		readonly facts: HostFacts,
 	) {}
 
-	heartbeat() {
+	heartbeat(freeMemoryMiB = 30_000) {
 		this.receive(
 			JSON.stringify({
 				type: "heartbeat",
-				heartbeat: { capacity: { freeMemoryMiB: 30_000, freeDiskGiB: 400, running: 0, stopped: 0, load1: 0 } },
+				heartbeat: { capacity: { freeMemoryMiB, freeDiskGiB: 400, running: 0, stopped: 0, load1: 0 } },
 			}),
 		);
 	}
@@ -312,7 +315,7 @@ class Host {
 					}
 					return answer(result);
 				}
-				return answer({ exitCode: 0, stdout: "", stderr: "", durationMs: 1 });
+				return answer({ exitCode: this.microvmExitCode, stdout: "", stderr: "", durationMs: 1 });
 			}
 			case "sandbox.exec.get": {
 				const result = this.ended.get(String(p.commandId));
@@ -1164,6 +1167,223 @@ describe("an upgrade that fails after its irreversible step", () => {
 		const placement = await service.sandboxes.placement(sandbox.id);
 		expect(placement).toMatchObject({ tier: "microvm", hostId: host.hostId });
 		expect(placement?.upgrade).toBeUndefined();
+	});
+});
+
+describe("an upgrade asked of the hosts", () => {
+	const inPlace = (name = "both", more: readonly string[] = []) => ({
+		name,
+		facts: factsOf(BOTH, [
+			HOST_FEATURES.egressPolicy,
+			HOST_FEATURES.isolateUpgrade,
+			HOST_FEATURES.isolateFreeze,
+			...more,
+		]),
+	});
+	const isolatesOnly = (more: readonly string[] = [HOST_FEATURES.isolateFreeze]) => ({
+		name: "isolates",
+		facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, ...more]),
+	});
+	const vmsOnly = {
+		name: "vms",
+		facts: factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]),
+	};
+
+	/** An isolate on the first of `each`, upgraded as compute asks: by an operation, whose failure is `caught`. */
+	async function asked(each: Parameters<typeof setup>[0], store: HostStore = createMemoryHostStore()) {
+		const made = await setup(each, { store });
+		const [first, other] = made.hosts;
+		if (first === undefined) throw new Error("no host");
+		const { id } = await made.root.createSandbox({ type: "isolate", wait: true });
+		const { sandboxes } = made.service;
+		const upgrade = (input: Partial<Parameters<typeof sandboxes.upgrade>[1]> = {}) =>
+			sandboxes.upgrade(id, { operationId: "upg_1", ...input });
+		const caught = async (input: Parameters<typeof upgrade>[0] = {}) => {
+			const error: unknown = await upgrade(input).then(
+				() => undefined,
+				(failed: unknown) => failed,
+			);
+			if (!(error instanceof KantelError)) throw new Error(`Expected the upgrade to fail, not ${String(error)}`);
+			return error;
+		};
+		/** The isolate is where and as it was, with no upgrade left on it. */
+		const kept = async () => {
+			const placement = await store.getPlacement(id);
+			expect(placement).toMatchObject({ tier: "isolate", hostId: first.hostId });
+			expect(placement?.upgrade).toBeUndefined();
+			expect(first.sandboxes.get(id)?.tier).toBe("isolate");
+			expect(first.frozen.has(id)).toBe(false);
+			expect(other?.sandboxes.has(id) ?? false).toBe(false);
+		};
+		return { ...made, first, other: other as Host, id, store, upgrade, caught, kept };
+	}
+
+	it("is refused of a microVM, while another is under way, and from a snapshot on no host", async () => {
+		const { store, id, caught, upgrade, first } = await asked([inPlace()]);
+		expect(await caught({ from: "snap_1" })).toMatchObject({ code: "invalid" });
+		const under = { operationId: "upg_other", target: first.hostId, phase: "host" as const };
+		await store.updatePlacement(id, (latest) => ({ ...latest, upgrade: under }));
+		expect(await caught()).toMatchObject({ code: "conflict", message: expect.stringContaining("under way") });
+		expect((await store.getPlacement(id))?.upgrade).toEqual(under);
+		await store.updatePlacement(id, (latest) => ({ ...latest, upgrade: undefined }));
+		expect(first.methods()).not.toContain("sandbox.upgrade");
+		await upgrade();
+		expect(await caught()).toMatchObject({ code: "conflict", message: "The sandbox is a microVM already" });
+	});
+
+	it("goes to another host only where its own has no room or can't, not for any other refusal", async () => {
+		for (const [code, moves] of [
+			["capacity", true],
+			["unsupported", true],
+			["conflict", false],
+			["internal", false],
+		] as const) {
+			const { first, other, upgrade, caught, kept } = await asked([inPlace(), vmsOnly]);
+			first.refuseUpgrade = { code, message: "not here" };
+			if (moves) {
+				expect(await upgrade()).toMatchObject({ path: "control-plane", hostId: other.hostId });
+			} else {
+				expect((await caught()).message).toContain("not here");
+				expect(other.methods()).not.toContain("sandbox.create");
+				await kept();
+			}
+		}
+	});
+
+	it("isn't asked of its own host where that is full, but of another; from a snapshot there, of none", async () => {
+		const full = async () => {
+			const made = await asked([inPlace("both", [HOST_FEATURES.isolateUpgradeFrom]), vmsOnly]);
+			made.first.heartbeat(100);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return made;
+		};
+		const moved = await full();
+		expect(await moved.upgrade()).toMatchObject({ path: "control-plane", hostId: moved.other.hostId });
+		expect(moved.first.methods()).not.toContain("sandbox.upgrade");
+		const pinned = await full();
+		expect(await pinned.caught({ from: "snap_1", hostIds: [pinned.first.hostId] })).toMatchObject({
+			code: "exhausted",
+			message: "The isolate's host, where the snapshot is, has no room for the microVM",
+		});
+		await pinned.kept();
+	});
+
+	it("says it didn't happen where its host didn't answer, and says since that it undid it", async () => {
+		const { service, first, caught, kept } = await asked([inPlace()]);
+		// The link drops as the upgrade is sent, before the host has begun it.
+		first.refuseMethod = (method) => {
+			if (method === "sandbox.upgrade") {
+				first.refuseMethod = undefined;
+				void first.connect();
+				throw new Error("unsent");
+			}
+			return undefined;
+		};
+		const error = await caught();
+		expect(error.message).toBe("The upgrade didn't happen: rolled back");
+		expect(isUpgradeOutcomeUnknown(error)).toBe(false);
+		expect(service.hub.connected(first.hostId)).toBe(true);
+		await kept();
+	});
+
+	it("is refused where no other host may take it, or its own can't hold it still", async () => {
+		const gone = await asked([isolatesOnly(), vmsOnly]);
+		expect(await gone.caught({ from: "snap_1", hostIds: ["hst_gone"] })).toMatchObject({ code: "exhausted" });
+		await gone.kept();
+		const old = await asked([isolatesOnly([]), vmsOnly]);
+		expect(await old.caught()).toMatchObject({
+			code: "not_supported",
+			message: expect.stringContaining("can't hold it still"),
+		});
+		expect(old.other.methods()).not.toContain("sandbox.create");
+		await old.kept();
+	});
+
+	it("isn't begun on a placement a lost host's fence holds, though another host would make the microVM", async () => {
+		const { store, id, first, other, caught } = await asked([isolatesOnly(), vmsOnly]);
+		await store.updatePlacement(id, (latest) => ({ ...latest, state: "lost", fenced: 1 }));
+		expect(await caught()).toMatchObject({ code: "conflict" });
+		expect((await store.getPlacement(id))?.upgrade).toBeUndefined();
+		expect([...first.methods(), ...other.methods()]).not.toContain("sandbox.upgrade.freeze");
+	});
+
+	it("isn't begun on a host drained as it was chosen, but a retry carries on there", async () => {
+		for (const retry of [false, true]) {
+			const memory = createMemoryHostStore();
+			const store: HostStore = {
+				...memory,
+				updatePlacement: async (sandboxId, change) => {
+					const written = await memory.updatePlacement(sandboxId, change);
+					// Drained just after its intent is written.
+					if (written?.upgrade?.phase === "copy") {
+						await memory.updateHost(written.upgrade.target, (host) => ({ ...host, draining: true }));
+					}
+					return written;
+				},
+			};
+			const { id, other, upgrade, caught, kept, first } = await asked([isolatesOnly(), vmsOnly], store);
+			if (retry) {
+				const upgrading = { operationId: "upg_1", target: other.hostId, phase: "copy" as const };
+				await memory.updatePlacement(id, (latest) => ({ ...latest, upgrade: upgrading }));
+				expect(await upgrade()).toMatchObject({ hostId: other.hostId });
+				continue;
+			}
+			expect(await caught()).toMatchObject({ code: "unavailable", message: expect.stringContaining("is draining") });
+			expect(first.methods()).not.toContain("sandbox.upgrade.freeze");
+			await kept();
+		}
+	});
+
+	it("is rolled back where /workspace can't be linked in the microVM", async () => {
+		const { other, caught, kept } = await asked([isolatesOnly(), vmsOnly]);
+		other.microvmExitCode = 1;
+		const error = await caught();
+		expect(error.message).toContain("/workspace couldn't be linked");
+		expect(isUpgradeOutcomeUnknown(error)).toBe(false);
+		await kept();
+	});
+
+	it("isn't known to have failed where another gateway is rolling it back", async () => {
+		const { store, id, other, caught } = await asked([isolatesOnly(), vmsOnly]);
+		const settling = { by: "rbk_other", until: Date.now() + 60_000 };
+		const claimed = store.updatePlacement.bind(store);
+		other.microvmExitCode = 1;
+		store.updatePlacement = async (sandboxId, change) => {
+			const read = await store.getPlacement(sandboxId);
+			if (read !== undefined && change(read)?.upgrade?.settling !== undefined) {
+				await claimed(sandboxId, (latest) =>
+					latest.upgrade === undefined ? undefined : { ...latest, upgrade: { ...latest.upgrade, settling } },
+				);
+			}
+			return claimed(sandboxId, change);
+		};
+		const error = await caught();
+		expect(isUpgradeOutcomeUnknown(error)).toBe(true);
+		expect(error.message).toContain("another gateway is settling it");
+		expect(other.sandboxes.has(id)).toBe(true);
+	});
+
+	it("isn't known to have failed where the microVM can't be recorded, nor its placement read", async () => {
+		let broken = false;
+		const memory = failingStore((placement) => {
+			if (placement.tier !== "microvm" || placement.cleanup === undefined) return undefined;
+			broken = true;
+			return "before";
+		});
+		const store: HostStore = {
+			...memory,
+			getPlacement: async (id) => {
+				if (broken) throw new Error("the database went away");
+				return memory.getPlacement(id);
+			},
+		};
+		const { id, first, other, caught } = await asked([isolatesOnly(), vmsOnly], store);
+		const error = await caught();
+		expect(isUpgradeOutcomeUnknown(error)).toBe(true);
+		expect(error.message).toContain("nor read back yet");
+		// Neither is touched: which of them the sandbox is isn't known.
+		expect(other.sandboxes.has(id)).toBe(true);
+		expect(first.frozen.has(id)).toBe(true);
 	});
 });
 
