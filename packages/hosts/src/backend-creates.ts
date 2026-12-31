@@ -60,7 +60,7 @@ export interface BackendCreatesOptions {
 	readonly warn: (message: string) => void;
 	/** How long a create waits for a snapshot's fetch (default `SNAPSHOT_FETCH_TIMEOUT_MS`). */
 	readonly snapshotFetchTimeoutMs?: number;
-	readonly calls: Pick<BackendCalls, "tierOf">;
+	readonly calls: Pick<BackendCalls, "featuresOf" | "tierOf">;
 	readonly settings: Pick<BackendSettings, "egressOf">;
 	readonly placements: BackendPlacements;
 }
@@ -69,7 +69,7 @@ export type BackendCreates = Pick<SandboxBackend, "create" | "fork" | "settleCre
 
 export function createBackendCreates(options: BackendCreatesOptions): BackendCreates {
 	const { hosts, now, warn } = options;
-	const { tierOf } = options.calls;
+	const { featuresOf, tierOf } = options.calls;
 	const { egressOf } = options.settings;
 	const { placed, reportedRunning } = options.placements;
 
@@ -372,9 +372,30 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 		}
 	}
 
+	/**
+	 * Ends an earlier attempt's placement of a sandbox made again as `attempt`: that attempt was given up on before its
+	 * gateway came back and placed it, so what it made, or may be making, goes. Whether there was one.
+	 */
+	async function endEarlier({ sandboxId, attempt = 0 }: SandboxSpec): Promise<boolean> {
+		const placement = await hosts.sandboxes.placement(sandboxId);
+		const earlier = placement?.attempt ?? 0;
+		if (placement === undefined || placement.fenced !== undefined || earlier >= attempt) return false;
+		await hosts.sandboxes.delete(sandboxId, { attempt: earlier });
+		return true;
+	}
+
 	return {
 		async create(spec) {
-			return settledLater(() => createOne(spec));
+			return settledLater(async () => {
+				try {
+					return await createOne(spec);
+				} catch (error) {
+					// Never for one made again after its host was lost, whose tries are all the same attempt.
+					if (!isKantelError(error, "conflict") || spec.replacesLost !== undefined) throw error;
+					if (!(await endEarlier(spec))) throw error;
+					return createOne(spec);
+				}
+			});
 		},
 		async settleCreate(sandboxId, attempt, { lastAt, gone }): Promise<CreateOutcome> {
 			const placement = await hosts.sandboxes.placement(sandboxId);
@@ -384,16 +405,18 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 			// Lost with its host (`fenceHost`): the loss settles it, never a retry or a fail here.
 			if (placement.fenced !== undefined) return { state: "pending" };
 			const reportedAt = placement.updatedAt;
-			// Its host said it has none: never made, or gone with its create. Before its gateway was last at it, that says
-			// nothing of what the gateway has asked of the host since.
-			if (placement.state === "lost" && reportedAt >= lastAt) {
-				return { state: "lost", reason: CREATE_LOST, reportedAt };
-			}
-			// Its host hasn't said, and the gateway that asked it may be waiting for its answer.
+			// Its host hasn't said, or said it had none (`lost`) before its gateway was last at it, which says nothing of what
+			// the gateway has asked of the host since: that gateway may be waiting for its answer.
 			const unsaid = placement.state === "starting" || placement.state === "lost";
-			if (unsaid && !gone) return { state: "pending" };
-			// As the host has it now.
-			const sandbox = await hosts.sandboxes.ask(placement, unsaid ? { noneFrom: lastAt + HOST_UNASKED_MS } : {});
+			const said = placement.state === "lost" && reportedAt > lastAt;
+			if (unsaid && !said && !gone) return { state: "pending" };
+			// As the host has it now, never on its earlier word that it had none. One that can't say what it is making may be
+			// at it for a while yet, unless it said hello without it since and ends its calls with their link (no `operations`).
+			const over = said && !(await featuresOf(placement.hostId)).includes(HOST_FEATURES.operations);
+			const sandbox = await hosts.sandboxes.ask(
+				placement,
+				unsaid && !over ? { noneFrom: lastAt + HOST_UNASKED_MS } : {},
+			);
 			if (sandbox === "none") return { state: "lost", reason: CREATE_LOST, reportedAt };
 			if (sandbox === "unsure" || sandbox.state === "starting") return { state: "pending" };
 			const templateOutcome =
