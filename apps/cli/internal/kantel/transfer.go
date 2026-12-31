@@ -838,6 +838,34 @@ func modeFromInfo(info fs.FileInfo) string {
 	return fmt.Sprintf("%04o", uint32(perm))
 }
 
+// spooled is a source's content in a private temporary file, whose parts can be read at any offset.
+type spooled struct {
+	*os.File
+	size int64
+}
+
+func (s *spooled) discard() {
+	_ = s.Close()
+	_ = os.Remove(s.Name())
+}
+
+// spool keeps what was read from a source, and all that is left in it, in a temporary file only its owner can read.
+func spool(ctx context.Context, read []byte, rest io.Reader) (*spooled, error) {
+	f, err := os.CreateTemp("", "kantel-upload-*")
+	if err != nil {
+		return nil, err
+	}
+	s := &spooled{File: f}
+	// Gone from its folder at once where an open file can be, so nothing is left however kantel ends.
+	_ = os.Remove(f.Name())
+	s.size, err = untilStopped(ctx, func() (int64, error) { return io.Copy(f, io.MultiReader(bytes.NewReader(read), rest)) })
+	if err != nil {
+		s.discard()
+		return nil, err
+	}
+	return s, nil
+}
+
 // uploadFile copies a local file into the sandbox, reading from the file as it goes and answering its size.
 func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remote string) (int64, error) {
 	// It may be a pipe, as <(command) is: both opening and reading one wait for whoever writes it.
@@ -861,11 +889,14 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 			_, err = client.WriteFile(ctx, sandboxID, writeBody(remote, content, mode))
 			return int64(len(content)), err
 		}
-		// Grew past 1 MiB between Stat and ReadAll: re-stat and stream in parts.
-		if info, err = f.Stat(); err != nil {
+		// More came than its size says: a pipe, a file under /proc, one still being written. What it holds is what is read
+		// from it, once, so that is kept and sent.
+		kept, err := spool(ctx, content, f)
+		if err != nil {
 			return 0, err
 		}
-		size = info.Size()
+		defer kept.discard()
+		f, size = kept.File, kept.size
 	}
 	if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
 		return size, err

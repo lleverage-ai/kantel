@@ -886,6 +886,57 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 	}
 }
 
+// A pipe's size is 0 and it is read once, so what is sent is what came out of it, in raw parts and in base64 ones.
+func TestScpSendsAllOfAPipe(t *testing.T) {
+	big := bigPattern(maxFile + rawPartSize + 10)
+	sum := sha256.Sum256(big)
+	for name, raw := range map[string]bool{"raw parts": true, "base64 parts": false} {
+		t.Run(name, func(t *testing.T) {
+			dir, temp := t.TempDir(), t.TempDir()
+			t.Setenv("TMPDIR", temp)
+			pipe := filepath.Join(dir, "pipe")
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Skip(err)
+			}
+			go func() { _ = os.WriteFile(pipe, big, 0) }()
+			var mu sync.Mutex
+			got := make([]byte, len(big))
+			var parts []byte
+			r := run(t, []string{"scp", "pipe", "sbx_test1:/srv/x"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+				"PUT /v1/sandboxes/sbx_test1/files/parts": func(c call) any {
+					if !raw {
+						return kantelError(501, "not_supported", "This sandbox's host can't take files in parts")
+					}
+					offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+					mu.Lock()
+					defer mu.Unlock()
+					copy(got[offset:], c.Raw)
+					return map[string]any{"path": "/srv/x", "upload": "u", "offset": offset, "size": len(c.Raw)}
+				},
+				"POST /v1/sandboxes/sbx_test1/files/parts/complete": func(c call) any {
+					eq[any](t, "size", c.Body["size"], float64(len(big)))
+					eq[any](t, "sha256", c.Body["sha256"], hex.EncodeToString(sum[:]))
+					return map[string]any{"name": "x", "path": "/srv/x", "kind": "file", "size": len(big)}
+				},
+				"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
+					part, _ := base64.StdEncoding.DecodeString(c.Body["content"].(string))
+					parts = append(parts, part...)
+					return map[string]any{"path": "x", "size": len(part)}
+				},
+				commands: func(call) any { return command(nil) },
+			}})
+			if !raw {
+				got = parts
+			}
+			eq(t, "exit", r.Code, 0)
+			eq(t, "all of it was sent", bytes.Equal(got, big), true)
+			left, _ := os.ReadDir(temp)
+			eq(t, "left behind", len(left), 0)
+		})
+	}
+}
+
 func TestScpDownloadsAFileIntoADirectoryAndADirectoryWithR(t *testing.T) {
 	dir := t.TempDir()
 	rs := routes{
@@ -1585,25 +1636,30 @@ func TestCtrlCEndsADownloadThatWaitsOnAPipe(t *testing.T) {
 }
 
 func TestCtrlCEndsAnUploadThatWaitsOnAPipe(t *testing.T) {
-	for name, writes := range map[string]bool{"nobody opened it": false, "nobody writes": true} {
+	// Written -1 is a pipe nobody opened to write.
+	for name, written := range map[string]int{"nobody opened it": -1, "nobody writes": 0, "it stops past 1 MiB": maxFile + 1000} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir, temp := t.TempDir(), t.TempDir()
+			t.Setenv("TMPDIR", temp)
 			pipe := filepath.Join(dir, "pipe")
 			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 				t.Skip(err)
 			}
-			if writes {
+			if written >= 0 {
 				held, err := os.OpenFile(pipe, os.O_RDWR, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer held.Close()
+				go func() { _, _ = held.Write(make([]byte, written)) }()
 			}
 			time.AfterFunc(300*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
 			r := run(t, []string{"scp", "pipe", "sbx_test1:/srv/x"}, opts{configDir: dir, routes: routes{
 				"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
 			}})
 			eq(t, "exit", r.Code, 130)
+			left, _ := os.ReadDir(temp)
+			eq(t, "left behind", len(left), 0)
 		})
 	}
 }
