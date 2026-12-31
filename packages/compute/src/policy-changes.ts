@@ -16,11 +16,13 @@ import { environmentFields, environmentIdsOf, secretsVersionOf, signingVersionOf
 import { pendingWithout } from "./environment-setup.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, StoredPolicyChange, StoredSandbox } from "./store.ts";
-import { randomId } from "./util.ts";
+import { inTurns, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 /** How long a change is left to the gateway that made it, which normally takes milliseconds. One made twice is harmless. */
 const POLICY_GRACE_MS = 30_000;
+/** How many sandboxes a change is marked on at once: an account may run many. */
+const MARKS_AT_ONCE = 8;
 
 /** What a change is to: an environment, or with none the account's proxy settings. */
 type Changed = Pick<StoredPolicyChange, "accountId" | "environmentId">;
@@ -55,6 +57,7 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 
 	/** Whether a change is for a sandbox: a deleted environment is taken off every one, and the rest matter to a live one. */
 	const isFor = (change: StoredPolicyChange, sandbox: StoredSandbox): boolean =>
+		(change.left?.includes(sandbox.id) ?? true) &&
 		(change.environmentId === undefined || environmentIdsOf(sandbox).includes(change.environmentId)) &&
 		(change.deleted !== undefined || POLICY_LIVE_STATES.has(sandbox.state));
 
@@ -95,14 +98,25 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 		}));
 	}
 
-	/** Marks every sandbox a change is for, tells the hosts of those that run, and forgets the change. */
+	/**
+	 * Marks every sandbox a change is for, tells the hosts of those that run, and forgets the change. Where some can't be
+	 * marked, the rest are all the same, and the change is kept for those `left`: the next attempt is at them alone.
+	 */
 	async function carryOut(change: StoredPolicyChange): Promise<void> {
 		const { accountId, deleted } = change;
 		const listed = await (deleted === undefined ? liveIn(store, accountId) : undeleted({ accountId }));
 		const sandboxes = listed.filter((sandbox) => isFor(change, sandbox));
-		const marked = (await Promise.all(sandboxes.map((sandbox) => mark(change, sandbox)))).filter(
-			(sandbox): sandbox is StoredSandbox => sandbox !== undefined,
-		);
+		const left: string[] = [];
+		let failure: unknown;
+		const marked = (
+			await inTurns(sandboxes, MARKS_AT_ONCE, (sandbox) =>
+				mark(change, sandbox).catch((error: unknown) => {
+					left.push(sandbox.id);
+					failure = error;
+					return undefined;
+				}),
+			)
+		).filter((sandbox): sandbox is StoredSandbox => sandbox !== undefined);
 		const running = marked.filter((sandbox) => sandbox.state === "running");
 		const updateSecrets = backend.updateSecrets?.bind(backend);
 		if (change.secretsVersion !== undefined && updateSecrets !== undefined) {
@@ -114,6 +128,10 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 			pushSigning(marked.filter((sandbox) => SIGNING_LIVE_STATES.has(sandbox.state)));
 		}
 		pushEgress(running);
+		if (left.length > 0) {
+			await store.policyChanges.update(change.id, (current) => ({ ...current, left }));
+			throw failure;
+		}
 		await store.policyChanges.delete(change.id);
 	}
 

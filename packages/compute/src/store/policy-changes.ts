@@ -22,6 +22,8 @@ export interface StoredPolicyChange {
 	readonly secretsVersion?: number;
 	/** The environment was deleted: it is taken off its sandboxes, whose signing versions move past `signingVersion`. */
 	readonly deleted?: { readonly signingVersion?: number };
+	/** The sandboxes it has yet to be marked on, once an attempt marked the rest; absent, every one it is for. */
+	readonly left?: readonly string[];
 }
 
 /** The records a sandbox's policy is made of: a write of one takes the change it `owes`, stored with it or not at all. */
