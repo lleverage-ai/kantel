@@ -172,12 +172,16 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			["sbx_all", labels],
 			["sbx_but_last", { ...labels, "label-119": "no" }],
 		] as const) {
-			await store.sandboxes.put({ id, accountId: "acc_a", state: "running", labels: own } as unknown as StoredSandbox);
+			const sandbox = { id, accountId: "acc_a", state: "running", createdAt: 5, labels: own };
+			await store.sandboxes.put(sandbox as unknown as StoredSandbox);
 		}
 		for (const state of [["running"], ["running", "stopped"]] as const) {
 			const page = await store.sandboxes.listNewest({ accountId: "acc_a" }, { limit: 7, labels, anyOf: { state } });
 			expect(ids(page.items)).toEqual(["sbx_all"]);
 		}
+		const since = { field: "createdAt", at: 1 } as const;
+		const recent = await store.sandboxes.listNewest({ accountId: "acc_a" }, { limit: 7, labels, since });
+		expect(ids(recent.items)).toEqual(["sbx_all"]);
 	});
 
 	it("answers the soonest due deliveries, some webhooks left out, as the memory store does", async () => {
