@@ -159,9 +159,8 @@ const START_LOST_MEMORY =
 	"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
 
 /**
- * How long a create with no lease (one a gateway from before creates kept them may be at) is left before it counts as
- * quiet, beyond what one with a lease is: as long as that gateway may wait for a host to fetch its snapshot, with
- * nothing placed yet to show for it.
+ * How much longer a create with no lease is left before it counts as quiet than a create with one. A gateway from before
+ * creates kept leases may still be at it, waiting this long for a host to fetch a snapshot with nothing placed yet.
  */
 const UNLEASED_CREATE_MS = 15 * 60_000;
 
@@ -291,11 +290,17 @@ export function createBoots(options: BootsOptions): Boots {
 	const { noteStickyRuns, stickyAfter, stickySpecOf } = options.stickyDisks;
 
 	/**
-	 * The snapshot a start or recovery makes the sandbox from: its newest, or, when it was never placed (its create or
-	 * fork failed), the one it was to be made from (none for a plain create: its image, as its create had). A sandbox
-	 * made from another that has no such snapshot (a running sandbox's fork) can't be made again here, so it is refused
-	 * rather than started empty under its source's name; the same keeps an account's own host's snapshot with the host
-	 * (routed there, or refused while it is unreachable).
+	 * The snapshot a start or recovery makes the sandbox from:
+	 *
+	 * | Sandbox | Snapshot |
+	 * | --- | --- |
+	 * | has a snapshot of its own | its newest |
+	 * | placed before, with none | none: its host has its disk |
+	 * | never placed, a plain create | none: its image, as its create had |
+	 * | never placed, made from a snapshot | that snapshot |
+	 * | never placed, made from a running sandbox, or its source's snapshot has gone | refused, rather than started empty |
+	 *
+	 * A snapshot on an account's own host stays there: the boot is routed to that host, or refused while it is unreachable.
 	 */
 	async function latestRef(sandbox: StoredSandbox): Promise<string | undefined> {
 		if (sandbox.latestSnapshotId !== undefined) {
@@ -453,9 +458,9 @@ export function createBoots(options: BootsOptions): Boots {
 		});
 
 	/**
-	 * Boots a sandbox in `starting` with `run`, and records `running`, or `error` when it fails; either only while it is
-	 * still `starting` in the lifecycle `began` has, so a delete that landed meanwhile (on any gateway) is kept, and one
-	 * given up on and started again since is that start's alone, whatever this one comes to.
+	 * Boots a sandbox in `starting` with `run`, and records `running`, or `error` when the boot fails. Either is recorded
+	 * only while the sandbox is still `starting` in the lifecycle `began` has. A delete that landed meanwhile, on any
+	 * gateway, therefore stands, and a later start of the sandbox is never overwritten by this one.
 	 */
 	async function boot(
 		began: StoredSandbox,
@@ -578,11 +583,11 @@ export function createBoots(options: BootsOptions): Boots {
 	}
 
 	/**
-	 * Publishes a booted machine's sandbox, first sending the machine what its egress or Git signing is made of that
-	 * changed while it started (a grant, its environment, the proxy settings, a signing key): a change skips a starting
-	 * sandbox, so it is sent now, before it is running, and again for each change made while that was sent. Answers the
-	 * last try's outcome. One whose egress or signing can't be got there (`stoppedForLacking`) never runs: it is stopped,
-	 * as `enforceStop` does, never given up on, and answered undefined.
+	 * Publishes a booted machine's sandbox once the machine has the sandbox's egress and Git signing as they are now. A
+	 * change to either (a grant, an environment, the proxy settings, a signing key) isn't sent to a sandbox that is
+	 * `starting`, so this sends what changed during the boot, and then what changed during that sending. Answers the last
+	 * try's outcome. A machine that can't be given them (`stoppedForLacking`) is stopped rather than published, and the
+	 * answer is undefined.
 	 */
 	async function publishOnceSent(
 		machine: BootedMachine,
@@ -668,25 +673,24 @@ export function createBoots(options: BootsOptions): Boots {
 	}
 
 	/**
-	 * The sweep's settling of an ordinary boot whose gateway has gone quiet (`booting.heartbeatAt`): its publish failed,
-	 * its host's answer was lost (`isStartOutcomeUnknown`), or the gateway went, leaving it `starting`. Taken from what its
-	 * host has now (`SandboxBackend.settleStart`), never by acting on the host:
+	 * Settles an ordinary boot that was left `starting` and whose lease has gone quiet (`booting.heartbeatAt`): its publish
+	 * failed, its host's answer was lost (`isStartOutcomeUnknown`), or its gateway went. The sweep calls this. It asks the
+	 * host what it has now (`SandboxBackend.settleStart`), and never acts on the host:
 	 *
-	 * - running there, it runs, published as its boot would have (`boot`: its egress sent again, a memory drop it was due
-	 *   recorded and its commands killed, its `sandbox.running` event, its pending set-up);
-	 * - stopped there, still holding the memory it was paused with, it is `paused` again, as it was before (its pause's
-	 *   time, snapshot, size and mounts), with the host's word on why;
-	 * - otherwise (failed there, stopped without that memory, or no longer there) it is `error` with the host's reason, and
-	 *   one started from paused that lost that memory has the drop recorded and the commands it ran killed, saying why.
+	 * | The host has the sandbox | The sandbox becomes |
+	 * | --- | --- |
+	 * | running | `running`, published as its own boot would have done (`boot`) |
+	 * | stopped, with the memory it was paused with | `paused`, with its pause's time, snapshot, size and mounts |
+	 * | stopped but not known to hold that memory, failed, or not at all | `error`, with the host's reason |
+	 * | starting or stopping, or the host doesn't answer | still `starting`, for a later sweep |
 	 *
-	 * One whose host can't say yet (starting or stopping it, away, not answering) is left `starting`, quiet again, for a
-	 * later sweep.
+	 * Where the host says the memory of a paused sandbox went, the `error` records that, and the commands that ran in that
+	 * memory are killed, saying why.
 	 *
-	 * Taken on first, as a stuck upgrade is: its lease moved on from the quiet one this sweep read, and kept moving while
-	 * its host is asked, so another gateway's sweep leaves it. Each outcome is one write conditional on the boot it read
-	 * (its `lifecycle`) and on the lease being this sweep's still, so it never lands over a publish or stop that got there
-	 * first, a later boot, the original gateway coming back to it (whose heartbeat moves the lease on), or another
-	 * gateway's settling once this one's hold lapsed.
+	 * This gateway takes the lease first and keeps it while it asks the host, so another gateway's sweep leaves the boot
+	 * alone. Each outcome is one write, made only while the record is still of the boot this read (its `lifecycle`) and the
+	 * lease is still this gateway's. The write therefore never lands over a publish, a stop, a later boot, the original
+	 * gateway coming back, or another gateway's settling.
 	 */
 	async function settleStuckStart(sandbox: StoredSandbox): Promise<void> {
 		const settleStart = backend.settleStart;

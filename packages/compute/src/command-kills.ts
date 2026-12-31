@@ -48,25 +48,30 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	const { fetchedCommand, reconciledCommands } = options.results;
 
 	/**
-	 * `killCommand`: a running command marked killed and its kill sent to its backend; one ended is answered with its end.
-	 * A command its sandbox's upgrade runs again (`autoUpgrade`) has its run again killed with it, whether the kill finds
-	 * it running with its run again starting (`rerunStarting`), or ended naming its run again (`rerunAs`): a kill never
-	 * leaves its run again running.
+	 * Kills a command for a caller (`killCommand`), by the state the kill finds the command in:
+	 *
+	 * | Command | What the kill does |
+	 * | --- | --- |
+	 * | running | marks it killed, then sends the kill to its backend |
+	 * | running, its sandbox paused | marks it killed; the sandbox's resume sends the kill |
+	 * | killed, its kill not taken (`killPending`) | sends the kill again |
+	 * | ended | nothing: the caller is answered with its end |
+	 *
+	 * A command that an upgrade runs again (`autoUpgrade`) has its rerun killed too, in every state (`reachRerun`).
 	 */
 	async function killStored(sandboxId: string, stored: StoredCommand): Promise<StoredCommand> {
-		// Killed before, but its kill never reached its backend: sent again.
 		if (stored.state === "killed" && stored.killPending === true) {
 			return reachRerun(sandboxId, await deliverKill(sandboxId, stored));
 		}
-		// One that ended where no gateway here saw it is answered with its end, not killed.
+		// The command may have ended without any gateway seeing it.
 		const command = await fetchedCommand(stored);
 		if (command.state !== "running") return reachRerun(sandboxId, command);
 		noteActivity(sandboxId);
 		const at = now();
-		// Recorded first, so the end its process now comes to (137) isn't recorded as an exit; and only by the kill
-		// that moved it out of running, so an end recorded meanwhile is kept, and its process isn't sent a kill. Its
-		// kill is pending from then until its backend takes it, so a gateway that dies before sending it, or a send
-		// that fails, leaves it for the next kill to send.
+		// The record is marked killed before the kill is sent, so the process's exit code from the kill (137) isn't recorded
+		// as an ordinary exit. Only the kill that moves the record out of `running` goes on: an end recorded meanwhile
+		// stands, and no kill is sent. `killPending` stays until the backend takes the kill, so if this gateway dies or the
+		// send fails, the next kill sends it.
 		const killed = await settleCommand(command.id, (latest) => ({
 			...latest,
 			state: "killed",
@@ -84,14 +89,14 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		if (killed.killPending === true && (await store.sandboxes.get(sandboxId))?.state === "paused") {
 			return reachRerun(sandboxId, killed);
 		}
-		// Its process, which the gateway that started it may not be: the kill goes to its host whichever it is.
+		// The kill goes to the sandbox's host, so it works from any gateway, not only the one that started the command.
 		return reachRerun(sandboxId, await deliverKill(sandboxId, killed));
 	}
 
 	/**
-	 * A killed or ended command's run again (`autoUpgrade`), killed too while it runs. One whose run again isn't recorded
-	 * yet is left to that run's start, which runs it only while this one still runs (`runCommandOnce`). A killed one gets
-	 * the `rerunAs` its owner can no longer record.
+	 * Kills the rerun of a killed or ended command (`autoUpgrade`), where the rerun may still run. A rerun not recorded yet
+	 * needs no kill: it starts only while the original command still runs (`runCommandOnce`). The original is given its
+	 * `rerunAs` here if the kill came first, as the call that ran it then no longer records one.
 	 */
 	async function reachRerun(sandboxId: string, command: StoredCommand): Promise<StoredCommand> {
 		const rerunId = command.rerunAs ?? (command.state === "killed" ? command.rerunStarting : undefined);
@@ -110,10 +115,10 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	}
 
 	/**
-	 * Sends a killed command's kill to its backend (`killCommand`), the record's `killPending` until it is done: the
-	 * backend took it, or what it ran in has gone (`killCommandsOf`). One that failed stays pending, its stderr saying so,
-	 * and the next kill of it, on any gateway, sends it again; so does a resume, but where its host can't stop a command at
-	 * all (`killUnsupported`, an older one).
+	 * Sends a killed command's kill to its backend, and clears the record's `killPending` once the backend takes it. After
+	 * a failed send the kill stays pending and the command's stderr says so. The next kill of the command, on any gateway,
+	 * or the sandbox's next resume sends it again. A resume skips a command whose host can't stop commands at all
+	 * (`killUnsupported`, an older host).
 	 */
 	async function deliverKill<C extends CommandHead>(sandboxId: string, command: C): Promise<C | StoredCommand> {
 		if (backend.killCommand === undefined) return command;
@@ -131,8 +136,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			: `Kantel marked this command killed but couldn't stop it, so it may still be running: ${messageOf(failure)}${
 					unsupported ? "" : "; kill it again to retry"
 				}\n`;
-		// Only while it is still pending: once another attempt has delivered it, or its machine has gone, a late failure
-		// changes nothing.
+		// A late answer changes nothing once another attempt has delivered the kill, or the command's machine has gone.
 		const written = await store.commands.update(command.id, (latest) => {
 			if (latest.state !== "killed" || latest.killPending !== true) return undefined;
 			const next = note === undefined || latest.stderr.includes(note) ? latest : { ...latest, ...noted(latest, note) };
@@ -169,14 +173,20 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		);
 
 	/**
-	 * Marks a sandbox's running commands killed, and stops waiting for them, once what they ran in has gone: never as a
-	 * stop or delete is only asked for, which may fail and leave them running. (A pause keeps them, as it keeps the rest
-	 * of the sandbox's memory, until something lets that memory go.)
-	 * `listed`: those to end (`ComputeStore.unendedCommands`), fixed before its next machine was published (a command
-	 * started on that machine is never one of them); else all of them now. `note`, added to each one's stderr, says why.
-	 * Each is first asked of its backend, so one that ended keeps its end (`reconciledCommands`), unless `reconcile` is
-	 * false: the sandbox's memory is gone, and the machine its backend would ask now is a new one, which doesn't know
-	 * them. A command killed before has its kill let go of, as nothing is left for it to reach.
+	 * Ends a sandbox's commands once the machine they ran on has gone. Call it after the machine is down, never when a stop
+	 * or delete is only asked for: that may fail and leave the commands running. A pause ends no commands.
+	 *
+	 * | Command | What becomes of it |
+	 * | --- | --- |
+	 * | ended, as its backend says | keeps its own end |
+	 * | running | killed, and this gateway stops waiting for it |
+	 * | killed before, its kill not taken | its pending kill is cleared: there is nothing left to stop |
+	 *
+	 * - `listed`: the commands to end, read before the sandbox's next machine is published, so that a command started on
+	 *   the next machine is never among them. Absent: the sandbox's unended commands now.
+	 * - `note`: why, added to each killed command's stderr.
+	 * - `reconcile`: false where the backend can't be asked how the commands ended, because the sandbox's memory is gone
+	 *   and any machine it has now doesn't know them.
 	 */
 	async function killCommandsOf(
 		sandboxId: string,
@@ -191,8 +201,8 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 				continue;
 			}
 			const at = now();
-			// Only in the memory it was listed in: one moved on to a later memory since (`runCommandOnce`, sent after its
-			// sandbox's next boot) runs there, and isn't this kill's.
+			// A command listed before it was sent may have moved on to the sandbox's next memory since (`runCommandOnce`): it
+			// runs there, and isn't ended here.
 			const killed = await settleCommand(command.id, (latest) =>
 				(latest.memoryGeneration ?? 0) !== (command.memoryGeneration ?? 0)
 					? undefined
