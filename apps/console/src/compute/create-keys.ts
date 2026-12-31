@@ -41,28 +41,51 @@ const KEY_REFUSALS: Readonly<Record<string, string>> = {
 const newKey = (): string =>
 	Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+/**
+ * 53 bits of `text`, to know the same again by without keeping it: a call may hold a private key or a password. Not
+ * `crypto.subtle`, which plain HTTP doesn't have either.
+ */
+function digest(text: string): number {
+	let [a, b] = [0xdeadbeef, 0x41c6ce57];
+	for (let at = 0; at < text.length; at++) {
+		const code = text.charCodeAt(at);
+		a = Math.imul(a ^ code, 2_654_435_761);
+		b = Math.imul(b ^ code, 1_597_334_677);
+	}
+	a = Math.imul(a ^ (a >>> 16), 2_246_822_507) ^ Math.imul(b ^ (b >>> 13), 3_266_489_909);
+	b = Math.imul(b ^ (b >>> 16), 2_246_822_507) ^ Math.imul(a ^ (a >>> 13), 3_266_489_909);
+	return 2 ** 32 * (b & 0x1fffff) + (a >>> 0);
+}
+
 /** `api`, whose creates send a key: the last go's while its outcome isn't known and it asked for the same, or a new one. */
 export function withCreateKeys(api: KantelClient): KantelClient {
-	const lost = new Map<string, { readonly asked: string; readonly key: string; readonly at: number }>();
+	/** Each one's last go whose outcome isn't known, for `SAME_GO_MS`: its key, and what it asked for by its digest. */
+	const lost = new Map<string, { readonly asked: number; readonly key: string }>();
 	/** How many times each has been pressed: only the last press's failure is remembered, whatever order they end in. */
 	const presses = new Map<string, number>();
 	const keyed = (name: (typeof CREATES)[number]) => {
 		const call = api[name] as (...args: unknown[]) => Promise<unknown>;
 		return async (...args: unknown[]): Promise<unknown> => {
-			const asked = JSON.stringify(args);
+			const asked = digest(JSON.stringify(args));
 			const press = (presses.get(name) ?? 0) + 1;
 			presses.set(name, press);
 			const last = lost.get(name);
 			// Taken, so a second press while this one is on its way is one of its own.
 			lost.delete(name);
-			const key = last?.asked === asked && Date.now() - last.at < SAME_GO_MS ? last.key : newKey();
+			const key = last?.asked === asked ? last.key : newKey();
 			try {
 				return await call(...args, { idempotencyKey: key });
 			} catch (error) {
 				const refusal = error instanceof KantelApiError ? String(error.details?.idempotencyKey) : "";
 				// An answer that can't be read (cut short, or something else's in between) says nothing of what was made.
 				const unknown = gotNoAnswer(error) || error instanceof SyntaxError || refusal === "in_progress";
-				if (unknown && presses.get(name) === press) lost.set(name, { asked, key, at: Date.now() });
+				if (unknown && presses.get(name) === press) {
+					const go = { asked, key };
+					lost.set(name, go);
+					setTimeout(() => {
+						if (lost.get(name) === go) lost.delete(name);
+					}, SAME_GO_MS);
+				}
 				const said = KEY_REFUSALS[refusal];
 				if (said === undefined || !(error instanceof KantelApiError)) throw error;
 				throw new KantelApiError(error.status, error.code, said, error.details);
