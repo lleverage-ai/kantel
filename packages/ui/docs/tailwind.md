@@ -96,9 +96,16 @@ Keep a rule in CSS, with a comment saying why, for:
   drawn once for every `input[type="checkbox"]` in the base layer;
 - keyframes and the animations that use them (`kt-pulse`, `kt-spin` and `kt-shimmer` are in base.css);
 - complex selectors: rendered Markdown and other HTML the component doesn't write element by element, state on
-  another element (`.kt-sidebar[data-collapsed] .kt-signed-in-as`), long `:has()` chains;
+  another element (`.kt-sidebar[data-collapsed] .kt-signed-in-as`), `:has()` on a class;
 - syntax-highlighting colours (src/code/syntax.css maps Highlight.js's classes onto `--kt-syntax-*`);
 - print styles (documents/document-print.css).
+
+## No `:has()` on an attribute
+
+Not `:has([aria-expanded="true"])`, `has-aria-expanded:` or `has-[[data-open]]:`, in CSS or a utility; the token lint
+fails on them. With one such rule anywhere in the styles, adding a row that holds the attribute (any row with a menu)
+makes the browser restyle the whole list: at 1,000 rows, hundreds of milliseconds for one row instead of a few. Keep the
+state in the component, as `ListRow` does for a menu open from its actions. `:has()` on a class costs nothing there.
 
 ## Motion on live rows
 
@@ -141,8 +148,7 @@ Their .css files keep only what utilities can't say, each with a comment:
   on raw lucide-react icons too), and the six `.kt-status-<status>` classes that set `--kt-status-current` and
   `--kt-status-current-soft` (status.css);
 - container queries at sizes the theme has no name for (breadcrumbs.css, form-layout.css);
-- state on another component's elements (sidebar.css reaching `SignedInAs` on the rail) and `:has()` rules
-  (list-row.css);
+- state on another component's elements (sidebar.css reaching `SignedInAs` on the rail);
 - an `\200b` `content` the scanner can't take from a class (list-row.css, menu.css), an `@property` (surface.css),
   and a focus ring that must beat base.css's unlayered `.kt-focusable` rule (controls.css);
 - HTML the component doesn't write: docx-preview's pages (presented/office-view.css).

@@ -22,6 +22,11 @@ const THEME_PALETTES = new Set(["src/tokens/dark.css", "src/tokens/light.css"]);
 const namedColours =
 	/\b(white|black|red|green|blue|yellow|orange|purple|pink|gray|grey|silver|navy|teal|aqua|fuchsia|lime|maroon|olive)\b/i;
 
+// A `:has()` that asks about an attribute, in CSS or as a Tailwind variant (`has-aria-…`, `has-[[…]]`).
+const hasAttribute = /:has\([^)]*\[|\bhas-(?:aria|data)-|\bhas-\[[^\s"'`]*\[/;
+const hasAttributeRule =
+	"`:has()` on an attribute restyles long lists on every new row: keep the state in the component";
+
 const cssRules: { rule: string; test: (line: string) => boolean }[] = [
 	{ rule: "raw colour: use a --kt- colour token", test: (line) => /#[0-9a-f]{3,8}\b/i.test(line) },
 	{
@@ -53,6 +58,7 @@ const cssRules: { rule: string; test: (line: string) => boolean }[] = [
 		test: (line) =>
 			/^\s*border-radius\s*:/.test(line) && !/var\(--kt-|inherit|^\s*border-radius\s*:\s*0\s*;/.test(line),
 	},
+	{ rule: hasAttributeRule, test: (line) => hasAttribute.test(line) },
 	{ rule: "copy: capitals only through label-caps", test: (line) => /text-transform\s*:\s*uppercase/.test(line) },
 	{
 		rule: "copy: letter spacing only through label-caps or a size",
@@ -101,6 +107,7 @@ const tsxRules: { rule: string; test: (line: string) => boolean }[] = [
 				stripComment(line),
 			),
 	},
+	{ rule: hasAttributeRule, test: (line) => hasAttribute.test(classesIn(stripComment(line))) },
 	{
 		rule: "copy: capitals and letter spacing only through label-caps",
 		// Any variant before it (`sm:`, `data-[state=open]:`), and each way to write a value: a name, `[0.06em]`, `(--kt-...)`.

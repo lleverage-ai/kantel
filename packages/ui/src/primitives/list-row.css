@@ -7,18 +7,3 @@
 .kt-list-row-leading::before {
 	content: "\200b";
 }
-
-/*
- * A static row's actions always show (list-row.tsx), so its trailing slot stays beside them: hidden only while a menu
- * opened from the actions is open and the row is neither hovered nor focused, shown (inline-flex) while it is. Hover
- * and an open menu at once must show it, which two utilities on one property can't say without relying on the order
- * Tailwind sorts their variants in.
- */
-.kt-list-row-static.kt-list-row-has-actions:has([aria-expanded="true"]) .kt-list-row-trailing {
-	display: none;
-}
-
-.kt-list-row-static.kt-list-row-has-actions:hover .kt-list-row-trailing,
-.kt-list-row-static.kt-list-row-has-actions:focus-within .kt-list-row-trailing {
-	display: inline-flex;
-}

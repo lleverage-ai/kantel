@@ -14,6 +14,7 @@ import {
 import { PlusIcon, StopIcon } from "./icons.tsx";
 import { ListRow } from "./list-row.tsx";
 import { EllipsisIcon, ShieldCheckIcon } from "./lucide.tsx";
+import { Menu, type MenuEntry } from "./menu.tsx";
 import { Kbd, Skeleton, Spinner } from "./spinner.tsx";
 import { Badge, StatusDot, StatusLabel } from "./status.tsx";
 import { EmptyState, Field, FieldList, Notice, Panel } from "./surface.tsx";
@@ -265,6 +266,8 @@ export const Controls: Story = () => <ControlsDemo />;
 
 const now = Date.now();
 
+const rowMenu: readonly MenuEntry[] = [{ kind: "item", id: "rename", label: "Rename", onSelect: () => {} }];
+
 function ListDemo() {
 	const [selected, setSelected] = useState("b");
 	const rows = [
@@ -340,6 +343,23 @@ function ListDemo() {
 									Rotate
 								</Button>
 							}
+						/>
+					</div>
+				</Column>
+			</Section>
+			<Section title="With a menu in the actions: they stay while it is open">
+				<Column>
+					<div>
+						<ListRow
+							title="api-server"
+							trailing="Running"
+							actions={<Menu label="Actions for api-server" icon={<EllipsisIcon />} entries={rowMenu} />}
+							onSelect={() => {}}
+						/>
+						<ListRow
+							title="DATABASE_URL"
+							trailing="Yesterday"
+							actions={<Menu label="Actions for DATABASE_URL" icon={<EllipsisIcon />} entries={rowMenu} />}
 						/>
 					</div>
 				</Column>
