@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,8 +24,8 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// lifecycleTier is a microVM tier that keeps each sandbox's egress as microvm keeps it in meta.json, inherits it on
-// a fork with none, and can fail or hold its calls for a test.
+// lifecycleTier is a microVM tier that keeps each sandbox's egress as microvm keeps it in meta.json, and can fail or
+// hold its calls for a test.
 type lifecycleTier struct {
 	Tier // unimplemented methods panic
 
@@ -86,13 +87,7 @@ func (f *lifecycleTier) Create(_ context.Context, p proto.CreateParams) (proto.S
 }
 
 func (f *lifecycleTier) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxInfo, error) {
-	f.mu.Lock()
-	e := p.Egress
-	if e == nil {
-		e = f.egress[p.SandboxID]
-	}
-	f.mu.Unlock()
-	return f.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Egress: e})
+	return f.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Egress: p.Egress})
 }
 
 func (f *lifecycleTier) EgressOf(id string) (*proto.Egress, error) {
@@ -1000,6 +995,50 @@ func TestAForkIsNumberedApartFromItsSource(t *testing.T) {
 	}
 }
 
+// A fork whose gateway says it has no egress has none, in either tier, whatever its source's host still holds for the
+// source: said by its revision alone, or by an egress with no rules (what a host from before that is told). One whose
+// gateway says nothing has its source's.
+func TestAForkHasTheEgressItsGatewayStates(t *testing.T) {
+	for _, name := range []string{microvm.Tier, isolate.Tier} {
+		for _, c := range []struct {
+			says     string
+			params   proto.ForkParams
+			inherits bool
+		}{
+			{"none, by its revision", proto.ForkParams{Revision: 30}, false},
+			{"none, by an empty egress", proto.ForkParams{Egress: &proto.Egress{Revision: 30}, Revision: 30}, false},
+			{"nothing", proto.ForkParams{}, true},
+		} {
+			t.Run(name+" "+c.says, func(t *testing.T) {
+				tier := newLifecycleTier()
+				h := newLifecycleHost(t, tier)
+				h.tiers, h.order = map[string]Tier{name: tier}, []string{name}
+				held := protectedEgress(1, "api.github.com")
+				held.Revision, held.Upstream = 25, "http://upstream.example:3128"
+				held.Grants = []proto.Grant{{Action: "deny", Host: "a.example", Rule: "deny a.example"}}
+				if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_p", Tier: name, Egress: held}); err != nil {
+					t.Fatal(err)
+				}
+				c.params.SandboxID, c.params.NewID = "sbx_p", "sbx_2"
+				if err := call(t, h, proto.MethodFork, c.params); err != nil {
+					t.Fatal(err)
+				}
+				e, _ := tier.EgressOf("sbx_2")
+				r := h.egressRules("sbx_2", "", e)
+				if has := r.Protected || r.Upstream != "" || len(r.Grants) > 0; has != c.inherits {
+					t.Errorf("the fork's rules: %+v", r)
+				}
+				if _, err := h.cas.Get("sbx_2"); (err == nil) != (c.inherits && name == microvm.Tier) {
+					t.Errorf("the fork's CA: %v", err)
+				}
+				if c.params.Revision > 0 && h.revisionFloor("sbx_2") != c.params.Revision {
+					t.Errorf("the fork is numbered %d", h.revisionFloor("sbx_2"))
+				}
+			})
+		}
+	}
+}
+
 // A fork that inherits its parent's egress is ordered by the inherited revision, in either tier: after a newer
 // attempt for its ID saved its floor and failed, an inheriting fork read before it makes nothing.
 func TestAnInheritingForkIsOrderedInEveryTier(t *testing.T) {
@@ -1027,6 +1066,78 @@ func TestAnInheritingForkIsOrderedInEveryTier(t *testing.T) {
 		if _, err := tier.Get("sbx_2"); err == nil {
 			t.Fatalf("%s: a stale inheriting fork made the sandbox", name)
 		}
+	}
+}
+
+// A sandbox whose floor is slow to write holds up its own next change, which is then the one a restarted host reads
+// back, and no other sandbox's boot, rules or delete.
+func TestASlowFloorWriteHoldsUpItsOwnSandboxAlone(t *testing.T) {
+	tier := newLifecycleTier()
+	h := newLifecycleHost(t, tier)
+	soon := func(what string, ended <-chan error) {
+		t.Helper()
+		select {
+		case err := <-ended:
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s waited for another sandbox's write", what)
+		}
+	}
+	for _, id := range []string{"sbx_slow", "sbx_1"} {
+		if err := call(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: id, Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Opening a FIFO to write waits for its reader: the write is held until the test reads (and, as a FIFO can't be
+	// synced, fails then, and is tried again).
+	held := filepath.Join(h.floorDir(), "sbx_slow.tmp")
+	if err := syscall.Mkfifo(held, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := goCall(h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_slow", Egress: &proto.Egress{Mode: "proxy", Revision: 10}})
+	// Its write is under way once the host has taken its revision.
+	taken := make(chan error, 1)
+	go func() {
+		for h.revisionFloor("sbx_slow") != 10 {
+			time.Sleep(time.Millisecond)
+		}
+		taken <- nil
+	}()
+	soon("reading a floor", taken)
+	next := goCall(h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_slow", Egress: &proto.Egress{Mode: "none", Revision: 20}})
+	soon("a create", goCall(h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_2", Revision: 1}))
+	soon("a change of rules", goCall(h, proto.MethodEgress, proto.ResumeParams{SandboxID: "sbx_1", Revision: 2}))
+	soon("a stop", goCall(h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", Revision: 2}))
+	soon("a start", goCall(h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Revision: 3}))
+	soon("a delete", goCall(h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_2", Revision: 1}))
+	select {
+	case err := <-first:
+		t.Fatalf("a change was answered before its revision was on disk: %v", err)
+	case err := <-next:
+		t.Fatalf("a sandbox's next change went ahead of the one being written: %v", err)
+	default:
+	}
+	if e, _ := tier.EgressOf("sbx_slow"); e != nil {
+		t.Fatalf("an egress was applied before its revision was on disk: %+v", e)
+	}
+	reader, err := os.Open(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	soon("the slow change", first)
+	soon("the one after it", next)
+	restarted := newLifecycleHost(t, tier)
+	restarted.cfg = h.cfg
+	for id, want := range map[string]int64{"sbx_slow": 20, "sbx_1": 3, "sbx_2": 0} {
+		if got := restarted.revisionFloor(id); got != want {
+			t.Errorf("a restarted host has %s at %d, want %d", id, got, want)
+		}
+	}
+	if e, _ := tier.EgressOf("sbx_slow"); e == nil || e.Mode != "none" {
+		t.Errorf("the slow sandbox's egress: %+v", e)
 	}
 }
 

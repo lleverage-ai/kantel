@@ -68,7 +68,10 @@ export function sqlCommands(driver: SqlDriver): CommandsStore {
 	};
 	return {
 		commands: sqlCollection(driver, "commands"),
-		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
+		async listCommandsPage(
+			sandboxId,
+			{ limit, after, offset = 0, since, also = [], except = [], outputBytes, maxBytes },
+		) {
 			const take = Math.max(1, limit);
 			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq < ?)`;
 			const pastParams: SqlValue[] = after === undefined ? [] : [after.at, after.at, after.seq];
@@ -79,14 +82,15 @@ export function sqlCommands(driver: SqlDriver): CommandsStore {
 				}${past} ${order} LIMIT ? OFFSET ?`,
 				since === undefined
 					? [sandboxId, ...pastParams, take + 1, offset]
-					: [sandboxId, since, ...pastParams, offset + take + 1, 0],
+					: [sandboxId, since, ...pastParams, offset + take + 1 + except.length, 0],
 			);
-			const found = rows.map((row) => String(row.id));
+			const skipped = since === undefined ? new Set<string>() : new Set(except);
+			const found = rows.map((row) => String(row.id)).filter((id) => !skipped.has(id));
 			// Then those named that started before `since`, which come after every one since it: one list, in one order, with
 			// one cursor.
 			if (since !== undefined && found.length <= offset + take) {
 				const older: { readonly id: string; readonly at: number; readonly seq: number }[] = [];
-				for (const named of chunksOf(also)) {
+				for (const named of chunksOf(also.filter((id) => !skipped.has(id)))) {
 					const chunk = await driver.query(
 						`SELECT id, ${commandStarted} AS started_at, seq FROM compute_api_records
 						WHERE kind = 'commands' AND id IN (${named.map(() => "?").join(", ")})

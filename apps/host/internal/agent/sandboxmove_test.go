@@ -122,20 +122,13 @@ func TestSandboxMove(t *testing.T) {
 	// A cancel that deleted the sandbox its move made here lets go of what the host kept of it; one of another move's
 	// sandbox leaves that.
 	for _, id := range []string{"sb4", "sb5"} {
-		h.floors.mu.Lock()
-		if h.floors.taken == nil {
-			h.floors.taken = map[string]int64{}
-		}
-		h.floors.taken[id] = 7
-		h.floors.mu.Unlock()
+		h.floors.set(id, 7, 7)
 		if err := call(t, h, proto.MethodSandboxImportCancel, proto.SandboxExportParams{SandboxID: id, Version: "mov_4"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h.floors.mu.Lock()
-	_, kept4 := h.floors.taken["sb4"]
-	_, kept5 := h.floors.taken["sb5"]
-	h.floors.mu.Unlock()
+	_, _, kept4 := h.floors.get("sb4")
+	_, _, kept5 := h.floors.get("sb5")
 	if kept4 || !kept5 {
 		t.Fatalf("after the cancels, sb4's floor kept %v, sb5's %v", kept4, kept5)
 	}

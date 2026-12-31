@@ -1343,7 +1343,7 @@ export interface HostSandbox {
 	 */
 	readonly phases?: HostStartPhases;
 	/**
-	 * How a create was served: `snapshot` or `boot`; for an isolate, `pool` (one its account's VM had pre-loaded) or
+	 * How a create was served, or a microVM's resume: `snapshot` (restored) or `boot`; for an isolate, `pool` (one its account's VM had pre-loaded) or
 	 * `account` (its account's VM already ran).
 	 */
 	readonly source?: string;
@@ -1854,6 +1854,8 @@ export const HostMethods = {
 	/**
 	 * With `live`, of the source as it runs: a microVM's fork is refused (`conflict`) once its source has stopped, which
 	 * without it (and on a host from before, which ignores it) is made from the source's newest snapshot there.
+	 * With no `egress` and no `revision` the fork has its source's egress. With a `revision` alone it has the host's
+	 * default, but on a host from before that, its source's: `{ revision }` as its `egress` says none to either.
 	 */
 	fork: "sandbox.fork",
 	/** Replaces a sandbox's egress: `{ sandboxId, egress }` (null for the host's default). */

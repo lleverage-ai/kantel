@@ -2,6 +2,7 @@ package microvm
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,5 +91,22 @@ func TestAFailedRestoreLeavesNothing(t *testing.T) {
 				t.Errorf("the snapshot lost its disk: %v", err)
 			}
 		})
+	}
+}
+
+// A fork has the egress it is given, none included: what one inherits is resolved before it comes to the tier.
+func TestAForkTakesNoEgressOfItsSource(t *testing.T) {
+	m, _ := standInHost(t, "", "")
+	src := pausedSandbox(t, m)
+	src.meta.Egress = &proto.Egress{Mode: "none"}
+	raw, _ := json.Marshal(snapshotMeta{SnapshotInfo: proto.SnapshotInfo{ID: "snap_1", SandboxID: src.meta.ID, Kind: "auto", Memory: true, Tier: Tier}, Size: "default"})
+	writeFiles(t, m.snapshotDir("snap_1"), map[string]string{"meta.json": string(raw), "state": "state", "mem": "mem", fc.DiskFile: "disk"})
+	for id, given := range map[string]*proto.Egress{"sbx_2": nil, "sbx_3": {Mode: "proxy"}} {
+		if _, err := m.Fork(context.Background(), proto.ForkParams{SandboxID: src.meta.ID, NewID: id, Egress: given}); err != nil {
+			t.Fatal(err)
+		}
+		if e, err := m.EgressOf(id); err != nil || (e == nil) != (given == nil) || e != nil && e.Mode != given.Mode {
+			t.Errorf("%s has %+v (%v), want %+v", id, e, err, given)
+		}
 	}
 }

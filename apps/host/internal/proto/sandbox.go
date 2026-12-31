@@ -249,9 +249,11 @@ type ForkParams struct {
 	SandboxID string `json:"sandboxId"`
 	NewID     string `json:"newId"`
 	// Admission is the fork's own, as CreateParams.Admission.
-	Admission string  `json:"admission,omitempty"`
-	Egress    *Egress `json:"egress,omitempty"`
-	// Revision orders the fork, as Egress.Revision does, and the egress it has of its source where it names none.
+	Admission string `json:"admission,omitempty"`
+	// Egress is the fork's own. None with a Revision is the host's default, as for a boot (ResumeParams.Revision); none
+	// without one (an older control plane) is its source's. A tier is given what that comes to, and inherits nothing.
+	Egress *Egress `json:"egress,omitempty"`
+	// Revision orders the fork, as Egress.Revision does.
 	Revision int64 `json:"revision,omitempty"`
 	// SnapshotID names the snapshot a running source's fork takes (kept as an automatic snapshot of the source).
 	SnapshotID string `json:"snapshotId,omitempty"`

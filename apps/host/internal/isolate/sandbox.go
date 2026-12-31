@@ -341,16 +341,12 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 		// The fork's own: its protected placeholders aren't its source's.
 		env = p.Env
 	}
-	eg := p.Egress
-	if eg == nil {
-		eg = src.meta.Egress
-	}
 	src.mu.Unlock()
 	if err != nil {
 		return proto.SandboxInfo{}, err
 	}
 	m.pruneAuto(src.meta.ID)
-	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Tier: Tier, From: snapID, Env: env, Egress: eg, Owner: owner, MemoryMiB: memoryMiB})
+	info, err := m.Create(ctx, proto.CreateParams{SandboxID: p.NewID, Admission: p.Admission, Tier: Tier, From: snapID, Env: env, Egress: p.Egress, Owner: owner, MemoryMiB: memoryMiB})
 	if err != nil {
 		return info, err
 	}
