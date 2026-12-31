@@ -709,6 +709,16 @@ describe("the compute API on kantel-host hosts", () => {
 			host.connect();
 			await vi.waitFor(async () => expect((await root.getHost(hostId)).vmsConfined).toBe(vmsConfined));
 		}
+		// The first that is heard of a host says it too, before anything has refreshed its record.
+		const first = setup();
+		const joining = await first.root.createHostJoinToken({});
+		const unconfined = { ...facts, vmsConfined: false };
+		const seen = await first.service.register({ token: joining.token, facts: unconfined });
+		const host = new FakeHost(first.service, seen.hostId);
+		host.facts = unconfined;
+		host.connect();
+		await vi.waitFor(async () => expect((await first.service.list())[0]?.state).toBe("online"));
+		expect((await first.root.listHosts()).items[0]?.vmsConfined).toBe(false);
 	});
 
 	it("runs neither node nor python in an isolate on a host from before kantel-isolate", async () => {
