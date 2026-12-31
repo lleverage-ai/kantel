@@ -30,7 +30,7 @@ import {
 	type SandboxKind,
 	type SnapshotEntry,
 } from "./compute-model.ts";
-import { ShowMore, useHistory } from "./history.tsx";
+import { ShowMore, useFolder } from "./history.tsx";
 import { messageOf, None, table, tableFrame, td, th } from "./parts.tsx";
 
 /** Where the browser is: the open folder and its open file. */
@@ -214,7 +214,7 @@ export function SnapshotFiles({
 		asked.file === undefined || (asked.path !== undefined && asked.path !== path)
 			? { path }
 			: { path, file: asked.file };
-	const read = useHistory(() => {
+	const read = useFolder(() => {
 		const first = source.list(snapshotId, path);
 		if (!readingStart) return first;
 		// What this read was of, as it was asked: its refusal is about this start and nothing shown since.

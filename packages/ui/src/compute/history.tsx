@@ -7,20 +7,16 @@ import { type Loaded, useLoad } from "../primitives/load.ts";
 import type { HistoryPage } from "./compute-model.ts";
 import { messageOf } from "./parts.tsx";
 
-/** What a list read in parts holds: each known by its ID, or a file or folder by its path. */
-type Listed = { readonly id: string } | { readonly path: string };
-const keyOf = (item: Listed): string => ("id" in item ? item.id : item.path);
-
 /**
  * `newest` read again, with what had been `read` past it. Nothing in common means another history, or more new entries
  * than a page holds: it starts over. An entry gone from `newest`'s span was deleted.
  */
-export function joinHistory<T extends Listed>(
+export function joinHistory<T extends { readonly id: string }>(
 	newest: HistoryPage<T>,
 	read: HistoryPage<T> | undefined,
 ): HistoryPage<T> {
-	const ids = new Set(newest.items.map(keyOf));
-	const last = read?.items.findLastIndex((item) => ids.has(keyOf(item))) ?? -1;
+	const ids = new Set(newest.items.map((item) => item.id));
+	const last = read?.items.findLastIndex((item) => ids.has(item.id)) ?? -1;
 	if (read === undefined || last < 0) return newest;
 	return { ...read, items: [...newest.items, ...read.items.slice(last + 1)] };
 }
@@ -37,10 +33,29 @@ export interface HistoryRead<T> {
 	readonly failed?: unknown;
 }
 
-/** `useLoad` for a history. What was read past its newest part goes when `deps` change: it's another history's. */
-export function useHistory<T extends Listed>(
+/** `useLoad` for a history. */
+export const useHistory = <T extends { readonly id: string }>(
 	load: () => Promise<HistoryPage<T>>,
 	deps: DependencyList,
+): HistoryRead<T> => useParts(load, deps, joinHistory);
+
+const joinFolder = <T,>(first: HistoryPage<T>, read: HistoryPage<T> | undefined): HistoryPage<T> => read ?? first;
+
+/**
+ * `useLoad` for a folder: every entry of every part, in the order they were read. One can come twice, where files were
+ * made between two reads, with new ones before it: none is dropped, and the later of the two is the newer.
+ */
+export const useFolder = <T,>(load: () => Promise<HistoryPage<T>>, deps: DependencyList): HistoryRead<T> =>
+	useParts(load, deps, joinFolder);
+
+/**
+ * `join` puts the first part and what was read since together, `read` having begun as the first part. It goes when
+ * `deps` change: it's another list's.
+ */
+function useParts<T>(
+	load: () => Promise<HistoryPage<T>>,
+	deps: DependencyList,
+	join: (first: HistoryPage<T>, read: HistoryPage<T> | undefined) => HistoryPage<T>,
 ): HistoryRead<T> {
 	const { state, reload, pending } = useLoad(load, deps);
 	const [read, setRead] = useState<HistoryPage<T>>();
@@ -55,7 +70,7 @@ export function useHistory<T extends Listed>(
 			shown.current += 1;
 		};
 	}, [...deps]);
-	const joined = useMemo(() => (state.status === "ready" ? joinHistory(state.value, read) : undefined), [state, read]);
+	const joined = useMemo(() => (state.status === "ready" ? join(state.value, read) : undefined), [state, read, join]);
 	if (state.status !== "ready") return { state, reload, pending, reading };
 	const { items, more } = joined ?? state.value;
 	const next =
