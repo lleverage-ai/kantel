@@ -83,9 +83,19 @@ export interface Collection<T extends { readonly id: string }> {
 			readonly beforeSeq?: number;
 			readonly anyOf?: AnyOf<T>;
 			readonly filter?: Partial<T>;
+			/** Only records whose `labels` have each of these, applied as `filter` is. */
+			readonly labels?: Labels;
 			readonly since?: { readonly field: keyof T & string; readonly at: number };
 		},
 	): Promise<{ readonly items: T[]; readonly seqs: readonly number[]; readonly nextBeforeSeq?: number }>;
+}
+
+export type Labels = { readonly [key: string]: string };
+
+/** Whether `record` has each of `labels` among its own. */
+export function hasLabels(record: object, labels: Labels | undefined): boolean {
+	const own = (record as { readonly labels?: Labels }).labels;
+	return Object.entries(labels ?? {}).every(([key, value]) => own?.[key] === value);
 }
 
 /** For a list, the values a field may have: a record with any one of them. An empty list matches nothing. */
@@ -1771,10 +1781,9 @@ export interface ComputeStore {
 	listSandboxesForSweep(): Promise<SweepSandboxSummary[]>;
 	/**
 	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
-	 * `upgradedFrom.snapshotId`. When `snapshotIds` is given, counts only those snapshots so a page read never returns
-	 * every snapshot-backed sandbox in the account.
+	 * `upgradedFrom.snapshotId`, of `snapshotIds`.
 	 */
-	snapshotUses(accountId: string, snapshotIds?: readonly string[]): Promise<Map<string, number>>;
+	snapshotUses(accountId: string, snapshotIds: readonly string[]): Promise<Map<string, number>>;
 	/**
 	 * The running time of `accountId`'s sandboxes since `since`: every undeleted one, then the deleted ones whose last run
 	 * ended after it, at most `limit` a page, `after` being the last page's `next`. A sandbox deleted between the two
@@ -2300,7 +2309,7 @@ function memoryTable<T extends { readonly id: string }>(unique?: (record: T) => 
 						break;
 					}
 				}
-				if (!matches(record, options.filter)) continue;
+				if (!matches(record, options.filter) || !hasLabels(record, options.labels)) continue;
 				items.push(structuredClone(record));
 				seqs.push(seq);
 				if (items.length === limit) break;
@@ -2826,16 +2835,15 @@ export function createMemoryStore(): ComputeStore {
 		},
 		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();
-			const filter = snapshotIds === undefined ? undefined : new Set(snapshotIds);
-			if (filter !== undefined && filter.size === 0) return uses;
+			const wanted = new Set(snapshotIds);
 			for (const sandbox of sandboxes.records.values()) {
 				if (sandbox.accountId !== accountId) continue;
 				const from = sandbox.source?.snapshotId;
-				if (from !== undefined && (filter === undefined || filter.has(from))) {
+				if (from !== undefined && wanted.has(from)) {
 					uses.set(from, (uses.get(from) ?? 0) + 1);
 				}
 				const into = sandbox.upgradedFrom?.snapshotId;
-				if (into !== undefined && (filter === undefined || filter.has(into))) {
+				if (into !== undefined && wanted.has(into)) {
 					uses.set(into, (uses.get(into) ?? 0) + 1);
 				}
 			}

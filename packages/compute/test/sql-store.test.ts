@@ -18,6 +18,7 @@ import {
 	memoryCollection,
 	type NewestCursor,
 	type StoredCommand,
+	type StoredDelivery,
 	type StoredSandbox,
 	sweepSummaryOf,
 } from "../src/store.ts";
@@ -37,6 +38,15 @@ type Mutable = { id: string; group: string; done: boolean; count: number; tags: 
 const item = (id: string, group = "a", done = false, count = 0): Item => ({ id, group, done, count, tags: [] });
 
 const ids = (records: readonly { readonly id: string }[]) => records.map((record) => record.id);
+
+/** Picks from lists, the same each run. */
+function randomFrom(seed: number) {
+	let state = seed;
+	return <T>(list: readonly T[]): T => {
+		state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff;
+		return list[(state >> 8) % list.length] as T;
+	};
+}
 
 interface Opened {
 	readonly store: ComputeStore;
@@ -90,6 +100,135 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(await items.get("odd")).toEqual(odd);
 		expect(await items.list({ group: "a" })).toEqual([odd]);
 		expect(ids(await items.list({ group: "b" }))).toEqual(["plain"]);
+	});
+
+	it("lists sandboxes by label, state and place as the memory store does, whatever the labels are made of", async () => {
+		const { store } = await open();
+		const memory = createMemoryStore();
+		const random = randomFrom(26);
+		const keys = [
+			"team",
+			"a.b",
+			'quo"te',
+			"",
+			"$",
+			"[0]",
+			"é",
+			"back\\slash",
+			"line\nbreak",
+			"nul\u0000",
+			"\ud800",
+			"🧪",
+		];
+		const values = ["a", "b", "", "true", 'x"y', "\u0000", "\ud800", "é🧪", '"team":"a"'];
+		const states = ["running", "stopped", "paused", "error", "deleted"] as const;
+		for (let at = 0; at < 150; at++) {
+			const sandbox = {
+				id: `sbx_${at}`,
+				accountId: random(["acc_a", "acc_a", "acc_b"]),
+				ownerUserId: random(["usr_1", "usr_2"]),
+				// Text that reads as a label, but isn't one.
+				name: random(["box", '"team":"a"']),
+				state: random(states),
+				labels: Object.fromEntries([random(keys), random(keys), "team"].map((key) => [key, random(values)])),
+			} as unknown as StoredSandbox;
+			await store.sandboxes.put(sandbox);
+			await memory.sandboxes.put(sandbox);
+		}
+		/** Every page there is, as a list walks them. */
+		const all = async (from: ComputeStore, labels: Readonly<Record<string, string>>, mine: boolean) => {
+			const found: string[] = [];
+			let beforeSeq: number | undefined;
+			for (;;) {
+				const page = await from.sandboxes.listNewest(
+					{ accountId: "acc_a" },
+					{
+						limit: 7,
+						labels,
+						anyOf: { state: states.filter((state) => state !== "deleted") },
+						...(mine ? { filter: { ownerUserId: "usr_1" } } : {}),
+						...(beforeSeq === undefined ? {} : { beforeSeq }),
+					},
+				);
+				found.push(...ids(page.items));
+				if (page.nextBeforeSeq === undefined) return found;
+				beforeSeq = page.nextBeforeSeq;
+			}
+		};
+		for (const key of keys) {
+			for (const value of values) {
+				const labels = { [key]: value };
+				expect(await all(store, labels, false), JSON.stringify(labels)).toEqual(await all(memory, labels, false));
+			}
+			const both = { team: "a", [key]: random(values) };
+			expect(await all(store, both, true), JSON.stringify(both)).toEqual(await all(memory, both, true));
+		}
+	});
+
+	it("lists sandboxes by more labels than a statement takes values", async () => {
+		const { store } = await open();
+		const labels = Object.fromEntries(Array.from({ length: 120 }, (_, at) => [`label-${at}`, "yes"]));
+		for (const [id, own] of [
+			["sbx_all", labels],
+			["sbx_but_last", { ...labels, "label-119": "no" }],
+		] as const) {
+			await store.sandboxes.put({ id, accountId: "acc_a", state: "running", labels: own } as unknown as StoredSandbox);
+		}
+		for (const state of [["running"], ["running", "stopped"]] as const) {
+			const page = await store.sandboxes.listNewest({ accountId: "acc_a" }, { limit: 7, labels, anyOf: { state } });
+			expect(ids(page.items)).toEqual(["sbx_all"]);
+		}
+	});
+
+	it("answers the soonest due deliveries, some webhooks left out, as the memory store does", async () => {
+		const { store } = await open();
+		const memory = createMemoryStore();
+		const random = randomFrom(27);
+		const webhooks = Array.from({ length: 6 }, (_, at) => `whk_${at}`);
+		for (let at = 0; at < 200; at++) {
+			const due = random([undefined, 1, 2, 3, 4, 5, 6]);
+			const delivery = {
+				id: `dlv_${at}`,
+				accountId: "acc_a",
+				webhookId: random([...webhooks, "whk_0", "whk_0", "whk_0"]),
+				state: random(["pending", "pending", "delivered", "failed"]),
+				createdAt: at,
+				...(due === undefined ? {} : { nextAttemptAt: due }),
+			} as unknown as StoredDelivery;
+			await store.deliveries.put(delivery);
+			await memory.deliveries.put(delivery);
+		}
+		for (const limit of [1, 8, 500]) {
+			for (const at of [0, 3, Number.MAX_SAFE_INTEGER]) {
+				for (const excludeWebhookIds of [undefined, [], ["whk_0"], ["whk_0", "whk_3", "whk_none"], webhooks]) {
+					const options = excludeWebhookIds === undefined ? undefined : { excludeWebhookIds };
+					const expected = ids(await memory.listDueDeliveries(at, limit, options));
+					expect(ids(await store.listDueDeliveries(at, limit, options))).toEqual(expected);
+				}
+			}
+		}
+	});
+
+	it("counts snapshots' uses as the memory store does", async () => {
+		const { store } = await open();
+		const memory = createMemoryStore();
+		const random = randomFrom(28);
+		const snapshots = [undefined, "snap_0", "snap_1", "snap_2", "snap_3"];
+		for (let at = 0; at < 120; at++) {
+			const [from, into] = [random(snapshots), random([undefined, undefined, ...snapshots])];
+			const sandbox = {
+				id: `sbx_${at}`,
+				accountId: random(["acc_a", "acc_b"]),
+				state: random(["running", "deleted"]),
+				...(from === undefined ? {} : { source: { snapshotId: from } }),
+				...(into === undefined ? {} : { upgradedFrom: { snapshotId: into } }),
+			} as unknown as StoredSandbox;
+			await store.sandboxes.put(sandbox);
+			await memory.sandboxes.put(sandbox);
+		}
+		for (const asked of [["snap_0"], ["snap_1", "snap_3"], ["snap_none"], ["snap_0", "snap_0", "snap_2"]]) {
+			expect(await store.snapshotUses("acc_a", asked)).toEqual(await memory.snapshotUses("acc_a", asked));
+		}
 	});
 
 	it("lists records with any of a field's values in one read, beside equal fields", async () => {
@@ -423,7 +562,7 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const many = Array.from({ length: 300 }, (_, at) => `snap_none_${at}`);
 		expect(await store.snapshotUses("acc_a", ["snap_2", ...many])).toEqual(new Map([["snap_2", 1]]));
 		expect(await store.snapshotUses("acc_a", [])).toEqual(new Map());
-		expect(await store.snapshotUses("acc_a")).toEqual(
+		expect(await store.snapshotUses("acc_a", ["snap_1", "snap_2"])).toEqual(
 			new Map([
 				["snap_1", 2],
 				["snap_2", 1],
@@ -1055,7 +1194,7 @@ for (const kind of testDatabaseKinds()) {
 				],
 				["listNewest", () => store.events.listNewest?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve()],
 				["listSandboxesForSweep", () => store.listSandboxesForSweep?.() ?? Promise.resolve()],
-				["snapshotUses", () => store.snapshotUses?.("acc_a") ?? Promise.resolve()],
+				["snapshotUses", () => store.snapshotUses("acc_a", ["snap_1"])],
 				["sandboxRuns", () => store.sandboxRuns?.("acc_a", 0, { limit: 10 }) ?? Promise.resolve()],
 				["pruneUsageClaims", () => store.pruneUsageClaims?.(100, 10) ?? Promise.resolve()],
 				["listRecentGithubRunnerJobs", () => store.listRecentGithubRunnerJobs?.("ghr_1", 10) ?? Promise.resolve()],

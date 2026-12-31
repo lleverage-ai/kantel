@@ -1939,7 +1939,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				...(onHost !== undefined ? { hostId: onHost } : {}),
 			};
 			const hasFilter = Object.keys(filter).length > 0;
-			const labels = Object.entries(query.label ?? {});
 			const page = await collectPage({
 				size,
 				start: beforeSeq,
@@ -1948,7 +1947,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				fetch: async (limit, cursor) => {
 					const batch = await store.sandboxes.listNewest(
 						{ accountId: account.id },
-						{ limit, beforeSeq: cursor, anyOf: { state: states }, ...(hasFilter ? { filter } : {}) },
+						{
+							limit,
+							beforeSeq: cursor,
+							anyOf: { state: states },
+							...(hasFilter ? { filter } : {}),
+							...(query.label === undefined ? {} : { labels: query.label }),
+						},
 					);
 					return { items: batch.items, cursors: batch.seqs, next: batch.nextBeforeSeq };
 				},
@@ -1964,7 +1969,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 									? publicState(sandbox) === query.state
 									: query.all === true || active.includes(sandbox.state);
 							if (!wanted) return false;
-							if (!labels.every(([key, value]) => sandbox.labels[key] === value)) return false;
 							return canSee(principal, sandbox, role);
 						}),
 					),

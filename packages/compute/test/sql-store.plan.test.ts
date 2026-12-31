@@ -573,7 +573,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			source: { snapshotId: "snap_1" },
 		});
 
-		const uses = await store.snapshotUses?.("acc_a");
+		const uses = await store.snapshotUses("acc_a", ["snap_1", "snap_2"]);
 		expect(uses).toEqual(
 			new Map([
 				["snap_1", 2],
@@ -582,7 +582,12 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		);
 		const planRows = await database.driver.query(`EXPLAIN QUERY PLAN ${lastSql}`, lastParams);
 		const details = planRows.map((row) => String(row.detail));
-		expect(details[0]).toContain("USING COVERING INDEX compute_api_records_sandboxes_by_snapshot_source");
+		// Never from the records: those made from the snapshots named are sought by them, those upgraded passed over for.
+		const seek = "SEARCH compute_api_records USING COVERING INDEX compute_api_records_sandboxes_by_snapshot_source";
+		expect(details.filter((step) => step.includes("compute_api_records"))).toEqual([
+			`${seek} (kind=? AND <expr>=? AND <expr>=? AND <expr>=?)`,
+			`${seek} (kind=? AND <expr>=?)`,
+		]);
 	});
 
 	it("reads an account's running time through indexes, its deleted sandboxes by when they ended, with nothing sorted", async () => {
@@ -1184,6 +1189,11 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		);
 		expect(duePlan[0]).toContain("USING INDEX compute_api_records_deliveries_pending_due");
 		expect(duePlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
+		// Whose each is comes from the index, so passing over a webhook left out reads none of its deliveries.
+		const [index] = await database.driver.query("SELECT sql FROM sqlite_master WHERE name = ?", [
+			"compute_api_records_deliveries_pending_due",
+		]);
+		expect(index?.sql).toContain("json_extract(data, '$.webhookId')");
 
 		// One an older gateway wrote says no more than when its event was.
 		await store.eventOutbox.put({ id: "evt_older", accountId: "acc_a", createdAt: 1_500 });
@@ -1718,7 +1728,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 
 		// 2. snapshotUses
 		captured.splice(0);
-		const uses = await tracedStore.snapshotUses("acc_0");
+		const uses = await tracedStore.snapshotUses("acc_0", ["snap_hot"]);
 		expect(uses.get("snap_hot")).toBe(1);
 		await expectIndexed("snapshotUses", captured[0]!, "compute_api_records_sandboxes_by_snapshot_source");
 
