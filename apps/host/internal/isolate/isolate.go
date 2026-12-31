@@ -771,7 +771,7 @@ func (m *Manager) templateDir(ctx context.Context) (string, error) {
 	if err := newDisk(filepath.Join(vm, fc.DiskFile), 1); err != nil {
 		return "", err
 	}
-	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: []string{m.cfg.Kernel}})
+	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Images: []string{m.cfg.Kernel}})
 	if err != nil {
 		return "", err
 	}
@@ -931,7 +931,7 @@ func (m *Manager) startVM(ctx context.Context, r *runtime) error {
 	go m.serveStore(r, store)
 	go m.serveEgress(r, egressL)
 	state, mem := filepath.Join(tpl, "state"), filepath.Join(tpl, "mem")
-	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: []string{state, mem}})
+	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Snapshot: []string{state, mem}})
 	if err != nil {
 		return err
 	}
