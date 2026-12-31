@@ -297,7 +297,7 @@ export interface BackendHost {
 	readonly version?: string;
 	/** The version it should run (`Host.latestVersion`); absent when the backend knows none. */
 	readonly latestVersion?: string;
-	/** It runs an older version than `latestVersion`, so `updateHostAgent` can move it. */
+	/** It runs an older version than `latestVersion`, so `BackendJoinedHosts.updateAgent` can move it. */
 	readonly updateAvailable?: boolean;
 	/** How the last update asked of it failed, once it has said (`Host.updateFailed`). */
 	readonly updateFailed?: { readonly version: string; readonly reason: string; readonly at: number };
@@ -433,9 +433,9 @@ export interface SandboxSpec {
 	readonly stickyDisks?: readonly BackendStickyDisk[];
 	/**
 	 * A sandbox made again under its ID after its host was lost (`onHostLost` `recreate`): `hostId`, whose fence
-	 * (`fenceHost`) holds its placement there. It goes on another host, and the lost host's copy stays fenced, deleted
+	 * (`BackendScheduler.fence`) holds its placement there. It goes on another host, and the lost host's copy stays fenced, deleted
 	 * when that host connects again and before it is used. Refused (`conflict`) where its placement is anything else; a
-	 * create that fails leaves the fence as it was. A backend whose hosts are never lost (no `fenceHost`) ignores it.
+	 * create that fails leaves the fence as it was. A backend whose hosts are never lost (no `scheduler`) ignores it.
 	 */
 	readonly replacesLost?: { readonly hostId: string };
 }
@@ -492,7 +492,7 @@ export interface BackendStickyDiskStatus {
 	readonly reason?: string;
 }
 
-/** A fetch of a disk store object's version (`fetchDisk`): what `disk.locate` would answer the host. */
+/** A fetch of a disk store object's version (`BackendDiskSync.fetch`): what `disk.locate` would answer the host. */
 export interface BackendDiskFetch {
 	readonly kind: string;
 	readonly objectId: string;
@@ -1227,7 +1227,7 @@ export interface DestroyOptions {
 }
 
 /**
- * A sandbox placed on a host (`SandboxBackend.hostSandboxes`, `fenceHost`), and the create attempt it was admitted for
+ * A sandbox placed on a host (`BackendScheduler.sandboxesOn`, `fence`), and the create attempt it was admitted for
  * (`SandboxSpec`'s attempt, its record's `lifecycle`): absent for a placement that names none (a fork, or one from
  * before attempts were kept).
  */
@@ -1274,6 +1274,86 @@ export interface BackendMoves {
 	plan(sandboxId: string, spec: MovePlanSpec): Promise<readonly MoveOption[] | undefined>;
 }
 
+/** Where the backend's scheduler has placed sandboxes, and the fencing of those on a host that is lost. */
+export interface BackendScheduler {
+	/**
+	 * The host a sandbox is placed on now, even while it is being booted there: what a host's fetch of a starting sandbox's
+	 * protected values, signing key, env and mounts' sources is checked against (`isServedBy`).
+	 */
+	placedOn(sandboxId: string): Promise<string | undefined>;
+	/** Whether it has a sandbox placed on the host, one being made there included: what a move to another pool waits for. */
+	holds(hostId: string): Promise<boolean>;
+	/**
+	 * The sandboxes it has placed on a host, what `fence` may cover there: among them one whose create or fork was
+	 * admitted there but whose answer was never seen, which its record doesn't place on any host yet. Not one moving, nor
+	 * one its host said it no longer had (unless fenced).
+	 */
+	sandboxesOn(hostId: string): Promise<readonly HostSandboxRef[]>;
+	/**
+	 * Fences a lost host's sandboxes (`ComputeServiceOptions.hostLostAfterMs`): each of `sandboxIds` it has placed on
+	 * `hostId` is kept there as lost, and the host deletes it when it connects again, before it is used. Resolves once that
+	 * is recorded, with those fenced (now or before). Only while the host hasn't been seen since `seenAt`, the `lastSeenAt`
+	 * it was judged lost by (`BackendHost.lastSeenAt`; absent, never seen), judged in the fence's own write: refused
+	 * (`conflict`) once it has, as it does when it connects, so a fence for a loss its host came back from never lands, even
+	 * one under way as it did.
+	 */
+	fence(hostId: string, sandboxIds: readonly string[], seenAt: number | undefined): Promise<readonly HostSandboxRef[]>;
+	/**
+	 * Where a lost host's fence holds a sandbox's placement: that host and the attempt it was admitted for. Undefined when
+	 * none does.
+	 */
+	fencedOn(sandboxId: string): Promise<(HostSandboxRef & { readonly hostId: string }) | undefined>;
+}
+
+/** What hosts that joined are told and asked. */
+export interface BackendJoinedHosts {
+	/** The super-admin renamed, relabelled, drained or moved a host to another pool. */
+	update(
+		hostId: string,
+		change: {
+			readonly name?: string;
+			readonly labels?: { readonly [key: string]: string };
+			readonly draining?: boolean;
+			/** The drain's or undrain's place in order (`StoredHost.drainEpoch`): an older one than the registry's is passed over. */
+			readonly drainEpoch?: number;
+			readonly poolId?: string;
+		},
+	): Promise<void>;
+	/** The super-admin revoked a host: refuse its credential and drop its connection. */
+	revoke(hostId: string): Promise<void>;
+	/**
+	 * Asks a connected host to update its host agent to `latestVersion`, answering once it has the new one in place,
+	 * with the version it's moving to.
+	 */
+	updateAgent(hostId: string): Promise<{ readonly version: string }>;
+	/**
+	 * Reads Kantel's latest kantel-host release again now, so hosts behind it show `updateAvailable` at once; at most
+	 * once every 30 seconds (`checked` false within it).
+	 */
+	checkUpdates(): Promise<{ readonly checked: boolean; readonly latestVersion?: string }>;
+}
+
+/** Hosts of a pool fetching what each other's disks hold. */
+export interface BackendDiskSync {
+	/**
+	 * Has a host fetch a version of a disk store object from the hosts that hold it (`disk.fetch`), with where it is and a
+	 * grant naming the host; resolves once the fetch has started. `not_supported` for a host that doesn't fetch from its
+	 * peers.
+	 */
+	fetch(hostId: string, fetch: BackendDiskFetch): Promise<void>;
+	/**
+	 * A pool's sync was set, on or off (changed, or set again by a call that retries one whose telling failed). The hosts
+	 * in it that run the pool's mesh are brought into it or taken out (`ComputeService.poolSync` says which pools have
+	 * sync on).
+	 */
+	poolChanged(poolId: string, change: { readonly sync: boolean }): Promise<void>;
+	/**
+	 * The control plane's grant keys changed (`ComputeService.grantKeys`): a rotation, or a key that couldn't be opened
+	 * replaced. Connected hosts are sent them.
+	 */
+	grantKeysChanged(): Promise<void>;
+}
+
 /**
  * What every backend does, then what one may: each of those a whole object, absent where the backend can't do it, so its
  * callers ask once.
@@ -1291,30 +1371,6 @@ export interface SandboxBackend {
 	 * back in moments, and a call that needs one waits rather than fail.
 	 */
 	hostReached(hostId: string): Promise<boolean>;
-	/**
-	 * Fences a lost host's sandboxes (`ComputeServiceOptions.hostLostAfterMs`): each of `sandboxIds` it has placed on
-	 * `hostId` is kept there as lost, and the host deletes it when it connects again, before it is used. Resolves once that
-	 * is recorded, with those fenced (now or before). Only while the host hasn't been seen since `seenAt`, the `lastSeenAt`
-	 * it was judged lost by (`BackendHost.lastSeenAt`; absent, never seen), judged in the fence's own write: refused
-	 * (`conflict`) once it has, as it does when it connects, so a fence for a loss its host came back from never lands, even
-	 * one under way as it did. Absent: its hosts are never lost (the stub).
-	 */
-	fenceHost?(
-		hostId: string,
-		sandboxIds: readonly string[],
-		seenAt: number | undefined,
-	): Promise<readonly HostSandboxRef[]>;
-	/**
-	 * The sandboxes it has placed on a host, what `fenceHost` may cover there: among them one whose create or fork was
-	 * admitted there but whose answer was never seen, which its record doesn't place on any host yet. Not one moving, nor
-	 * one its host said it no longer had (unless fenced).
-	 */
-	hostSandboxes?(hostId: string): Promise<readonly HostSandboxRef[]>;
-	/**
-	 * Where a lost host's fence (`fenceHost`) holds a sandbox's placement: that host and the attempt it was admitted for.
-	 * Undefined when none does. Absent: none ever does (the stub).
-	 */
-	fencedOn?(sandboxId: string): Promise<(HostSandboxRef & { readonly hostId: string }) | undefined>;
 	/**
 	 * Places and boots a new machine. `createOutcomeUnknown` when its host was sent it and didn't answer
 	 * (`settling` says what came of it).
@@ -1444,17 +1500,6 @@ export interface SandboxBackend {
 	 * aren't extracted there.
 	 */
 	extractArchive?(sandboxId: string, archive: string, target: string): Promise<void>;
-	/**
-	 * The host a sandbox is placed on now, as the backend's scheduler recorded it, even while it is being booted there:
-	 * what a host's fetch of a starting sandbox's protected values, signing key, env and mounts' sources is checked
-	 * against (`isServedBy`). Absent, they go to no host until its record names one.
-	 */
-	placedOn?(sandboxId: string): Promise<string | undefined>;
-	/**
-	 * Whether the backend's scheduler has a sandbox placed on the host, one being made there included: what a host's move
-	 * to another pool waits for. Absent, the compute plane's own records alone say.
-	 */
-	hostHolds?(hostId: string): Promise<boolean>;
 	/** Runs a command line and answers when it ends, or at its timeout. */
 	exec(sandboxId: string, request: ExecRequest): Promise<ExecResult>;
 	/**
@@ -1630,8 +1675,6 @@ export interface SandboxBackend {
 	 * snapshot's (`deleteSnapshot`).
 	 */
 	deleteTemplateSnapshot(bytes: TemplateSnapshotBytes): Promise<void>;
-	/** The super-admin revoked a host: refuse its credential and drop its connection. Absent, nothing to do. */
-	revokeHost?(hostId: string): Promise<void>;
 	/** Makes a running sandbox's copy of a sticky disk the disk's `version`, on its host (`sticky.commit`). */
 	commitStickyDisk(sandboxId: string, diskId: string, version: string): Promise<CommittedStickyDisk>;
 	/**
@@ -1639,49 +1682,16 @@ export interface SandboxBackend {
 	 * that may hold some still: those away, and those the delete failed on. One revoked is never asked nor named.
 	 */
 	deleteStickyDisk(diskId: string): Promise<readonly string[]>;
-	/**
-	 * Has a host fetch a version of a disk store object from the hosts that hold it (`disk.fetch`), with where it is and a
-	 * grant naming the host; resolves once the fetch has started. `not_supported` for a host that doesn't fetch from its
-	 * peers. Absent: the backend's hosts don't sync.
-	 */
-	fetchDisk?(hostId: string, fetch: BackendDiskFetch): Promise<void>;
 	/** What each connected host last reported holding of sticky disks. The catalogue keeps every version of one not here. */
 	stickyHoldings(): Promise<readonly BackendStickyHoldings[]>;
-	/**
-	 * Asks a connected host to update its host agent to `latestVersion`, answering once it has the new one in place,
-	 * with the version it's moving to. Absent: hosts aren't updated from the control plane (the stub).
-	 */
-	updateHostAgent?(hostId: string): Promise<{ readonly version: string }>;
-	/**
-	 * Reads Kantel's latest kantel-host release again now, so hosts behind it show `updateAvailable` at once; at most
-	 * once every 30 seconds (`checked` false within it). Absent: no release is read here (the stub).
-	 */
-	checkHostUpdates?(): Promise<{ readonly checked: boolean; readonly latestVersion?: string }>;
-	/**
-	 * A pool's sync was set, on or off (changed, or set again by a call that retries one whose telling failed). The
-	 * backend's hosts in it that run the pool's mesh are brought into it or taken out (`ComputeService.poolSync` says
-	 * which pools have sync on). Absent, nothing to do.
-	 */
-	updatePool?(poolId: string, change: { readonly sync: boolean }): Promise<void>;
-	/**
-	 * The control plane's grant keys changed (`ComputeService.grantKeys`): a rotation, or a key that couldn't be opened
-	 * replaced. The backend's connected hosts are sent them. Absent, nothing to do.
-	 */
-	grantKeysChanged?(): Promise<void>;
-	/** The super-admin renamed, relabelled, drained or moved a host to another pool. Absent, nothing to do. */
-	updateHost?(
-		hostId: string,
-		change: {
-			readonly name?: string;
-			readonly labels?: { readonly [key: string]: string };
-			readonly draining?: boolean;
-			/** The drain's or undrain's place in order (`StoredHost.drainEpoch`): an older one than the registry's is passed over. */
-			readonly drainEpoch?: number;
-			readonly poolId?: string;
-		},
-	): Promise<void>;
 	/** Absent: creates and boots are always answered (the stub), and one left starting stays as it is. */
 	readonly settling?: BackendSettling;
 	/** Absent: sandboxes don't move here (`not_supported`). */
 	readonly moves?: BackendMoves;
+	/** Absent: it has one host, always there, which is never lost (the stub). */
+	readonly scheduler?: BackendScheduler;
+	/** Absent: no host joins it (the stub), so there is nothing to tell one, and none is updated from here. */
+	readonly joinedHosts?: BackendJoinedHosts;
+	/** Absent: hosts don't sync. */
+	readonly diskSync?: BackendDiskSync;
 }

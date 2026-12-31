@@ -25,6 +25,7 @@ import {
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { bytesToBase64 } from "../src/util.ts";
+import { whole } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 
@@ -697,10 +698,12 @@ describe("what is one sandbox's", () => {
 		const { backend } = recordingBackend();
 		const held: SandboxBackend = {
 			...backend,
-			placedOn: async () => {
-				if (placed === undefined) throw new Error("the database is away");
-				return placed;
-			},
+			scheduler: whole({
+				placedOn: async () => {
+					if (placed === undefined) throw new Error("the database is away");
+					return placed;
+				},
+			}),
 			start: async (...args) => {
 				await booting;
 				return backend.start(...args);

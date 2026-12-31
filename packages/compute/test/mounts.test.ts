@@ -19,6 +19,7 @@ import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { entryPath, linkStaysInside, MAX_LINK_NODES, TarCheck } from "../src/tar.ts";
 import { bytesToBase64, sha256Hex } from "../src/util.ts";
 import { streaming } from "./streaming.ts";
+import { whole } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
@@ -1675,7 +1676,7 @@ describe.each(STORES)("sources and the sandboxes mounting them, stored $name", s
 					await booting;
 					return stub.create(spec);
 				},
-				placedOn: async () => "host_selected",
+				scheduler: whole({ placedOn: async () => "host_selected" }),
 			}),
 		});
 		const bundle = await tom.uploadBundle(SKILLS.slice().buffer);

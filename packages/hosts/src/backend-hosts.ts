@@ -2,8 +2,16 @@
  * The hosts themselves, as the compute API sees them: what each is and can do, whether it is there, and the changes the
  * API tells the hosts service of. It needs that service, and keeps nothing.
  */
-import type { BackendCapabilities, BackendDiskUsage, BackendHost, BackendSize, SandboxBackend } from "@kantel/compute";
-import { KantelError } from "@kantel/contracts";
+import type {
+	BackendCapabilities,
+	BackendDiskSync,
+	BackendDiskUsage,
+	BackendHost,
+	BackendScheduler,
+	BackendSize,
+	SandboxBackend,
+} from "@kantel/compute";
+import { isKantelError } from "@kantel/contracts";
 import { withoutAdmission } from "./facts.ts";
 import type { HostDiskUsage, SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
@@ -27,22 +35,21 @@ function diskByRef(hostId: string, usage: HostDiskUsage): BackendDiskUsage {
 	};
 }
 
-export type BackendHosts = Pick<
-	Required<SandboxBackend>,
-	| "capabilities"
-	| "checkHostUpdates"
-	| "fencedOn"
-	| "fenceHost"
-	| "grantKeysChanged"
-	| "hostConnected"
-	| "hostHolds"
-	| "hostReached"
-	| "hostSandboxes"
-	| "revokeHost"
-	| "updateHost"
-	| "updateHostAgent"
-	| "updatePool"
->;
+/** A change to a host, which is done where the registry no longer has the host. */
+const unlessGone = (change: Promise<unknown>): Promise<void> =>
+	change.then(
+		() => undefined,
+		(error: unknown) => {
+			if (!isKantelError(error, "not_found")) throw error;
+		},
+	);
+
+export interface BackendHosts
+	extends Pick<Required<SandboxBackend>, "capabilities" | "hostConnected" | "hostReached" | "joinedHosts"> {
+	/** The scheduler's, but where a sandbox is placed (`createBackendMoves`, whose moves change it). */
+	readonly scheduler: Omit<BackendScheduler, "placedOn">;
+	readonly diskSync: Omit<BackendDiskSync, "fetch">;
+}
 
 export function createBackendHosts({ hosts }: { readonly hosts: HostsService }): BackendHosts {
 	return {
@@ -112,21 +119,20 @@ export function createBackendHosts({ hosts }: { readonly hosts: HostsService }):
 			}
 			return { types: [...types], sizes: [...sizes.values()], hosts: backendHosts };
 		},
-		fenceHost(hostId, sandboxIds, seenAt) {
-			return hosts.sandboxes.fence(hostId, sandboxIds, seenAt);
-		},
-		hostSandboxes(hostId) {
-			return hosts.sandboxes.placedOnHost(hostId);
-		},
-		async fencedOn(sandboxId) {
-			const placement = await hosts.sandboxes.placement(sandboxId);
-			// A late copy of a deleted sandbox, fenced only to be deleted (`orphan`), is no loss's fence.
-			if (placement?.fenced === undefined || placement.orphan === true) return undefined;
-			return {
-				sandboxId,
-				hostId: placement.hostId,
-				...(placement.attempt === undefined ? {} : { attempt: placement.attempt }),
-			};
+		scheduler: {
+			fence: (hostId, sandboxIds, seenAt) => hosts.sandboxes.fence(hostId, sandboxIds, seenAt),
+			sandboxesOn: (hostId) => hosts.sandboxes.placedOnHost(hostId),
+			async fencedOn(sandboxId) {
+				const placement = await hosts.sandboxes.placement(sandboxId);
+				// A late copy of a deleted sandbox, fenced only to be deleted (`orphan`), is no loss's fence.
+				if (placement?.fenced === undefined || placement.orphan === true) return undefined;
+				return {
+					sandboxId,
+					hostId: placement.hostId,
+					...(placement.attempt === undefined ? {} : { attempt: placement.attempt }),
+				};
+			},
+			holds: async (hostId) => hosts.holds(hostId),
 		},
 		async hostConnected(hostId) {
 			if (hosts.hub.connected(hostId)) return true;
@@ -140,30 +146,19 @@ export function createBackendHosts({ hosts }: { readonly hosts: HostsService }):
 				: undefined;
 		},
 		hostReached: (hostId) => hosts.hub.reached(hostId),
-		async revokeHost(hostId) {
-			await hosts.revoke(hostId).catch((error: unknown) => {
-				if (!(error instanceof KantelError && error.code === "not_found")) throw error;
-			});
+		joinedHosts: {
+			update: (hostId, change) => unlessGone(hosts.update(hostId, change)),
+			revoke: (hostId) => unlessGone(hosts.revoke(hostId)),
+			updateAgent: async (hostId) => hosts.updateAgent(hostId),
+			checkUpdates: async () => hosts.checkForUpdates(),
 		},
-		async updateHostAgent(hostId) {
-			return hosts.updateAgent(hostId);
-		},
-		async checkHostUpdates() {
-			return hosts.checkForUpdates();
-		},
-		async hostHolds(hostId) {
-			return hosts.holds(hostId);
-		},
-		async updatePool(poolId) {
-			await hosts.poolChanged(poolId);
-		},
-		async grantKeysChanged() {
-			await hosts.grantKeysChanged();
-		},
-		async updateHost(hostId, change) {
-			await hosts.update(hostId, change).catch((error: unknown) => {
-				if (!(error instanceof KantelError && error.code === "not_found")) throw error;
-			});
+		diskSync: {
+			async poolChanged(poolId) {
+				await hosts.poolChanged(poolId);
+			},
+			async grantKeysChanged() {
+				await hosts.grantKeysChanged();
+			},
 		},
 	};
 }

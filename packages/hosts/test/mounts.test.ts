@@ -914,8 +914,8 @@ describe("the backend's file streams", () => {
 		// Never a command.
 		expect(host.calls.some((call) => call.method === "sandbox.exec")).toBe(false);
 		// And the host a sandbox is placed on, as the scheduler recorded it.
-		expect(await backend.placedOn?.("sbx_one")).toBe(hostId);
-		expect(await backend.placedOn?.("sbx_none")).toBeUndefined();
+		expect(await backend.scheduler.placedOn("sbx_one")).toBe(hostId);
+		expect(await backend.scheduler.placedOn("sbx_none")).toBeUndefined();
 	});
 
 	it("send a file's part to its host in calls of at most 2 MiB, only to a host that takes parts", async () => {

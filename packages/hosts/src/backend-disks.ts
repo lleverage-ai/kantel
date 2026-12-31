@@ -2,7 +2,7 @@
  * Sticky disks on hosts, committed, deleted and counted, and what a host is asked to fetch from its peers. It needs the
  * hosts service and calls to a sandbox's host, and keeps nothing.
  */
-import type { SandboxBackend } from "@kantel/compute";
+import type { BackendDiskSync, SandboxBackend } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import type { BackendCalls } from "./backend-calls.ts";
 import { isMapDigest } from "./facts.ts";
@@ -17,8 +17,8 @@ export interface BackendDisksOptions {
 
 export type BackendDisks = Pick<
 	Required<SandboxBackend>,
-	"commitStickyDisk" | "deleteStickyDisk" | "fetchDisk" | "stickyHoldings"
->;
+	"commitStickyDisk" | "deleteStickyDisk" | "stickyHoldings"
+> & { readonly fetchDisk: BackendDiskSync["fetch"] };
 
 export function createBackendDisks({ hosts, calls, warn }: BackendDisksOptions): BackendDisks {
 	const { featuresOf, tierOf } = calls;

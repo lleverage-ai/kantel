@@ -4,6 +4,7 @@
  */
 import { KantelError } from "@kantel/contracts";
 import type { SnapshotCopies } from "./backend.ts";
+import { diskSyncOf } from "./capabilities.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
 import { COPY_RETRY_MS, type CopyHost, copyTarget, keepingCopies, SNAPSHOT_COPIES } from "./snapshot-copies.ts";
 import { refHost, refId } from "./snapshot-refs.ts";
@@ -43,9 +44,7 @@ export function createSnapshotCopyKeeping(
 	 * publishes one. `conflict` when no other host there holds it.
 	 */
 	async function sendSnapshotFetch(hostId: string, ref: string): Promise<void> {
-		if (backend.fetchDisk === undefined) {
-			throw new KantelError("not_supported", "This deployment's hosts don't fetch disks from each other");
-		}
+		const sync = diskSyncOf(backend);
 		const objectId = refId(ref);
 		const request = { kind: "snapshot", objectId, version: "disk" };
 		const location = await diskHolders.locate(hostId, request);
@@ -53,7 +52,7 @@ export function createSnapshotCopyKeeping(
 			throw new KantelError("conflict", "No other host in the host's pool holds that snapshot where it can fetch it");
 		}
 		await diskHolders.recordSnapshotFetch(objectId, "disk", hostId, ref);
-		await backend.fetchDisk(hostId, { ...request, ...location });
+		await sync.fetch(hostId, { ...request, ...location });
 	}
 
 	/**
@@ -164,7 +163,7 @@ export function createSnapshotCopyKeeping(
 	 */
 	async function keepSnapshotCopies(snapshot: StoredSnapshot, read?: CopyPassRead): Promise<void> {
 		const { ref } = snapshot;
-		if (backend.fetchDisk === undefined || !diskHolders.syncsSnapshots) return;
+		if (backend.diskSync === undefined || !diskHolders.syncsSnapshots) return;
 		if (snapshot.kind !== "saved" || snapshot.state !== "ready" || ref === undefined || refHost(ref) !== undefined)
 			return;
 		let account = read?.accounts.get(snapshot.accountId);
@@ -290,7 +289,7 @@ export function createSnapshotCopyKeeping(
 	 * and on a host's revocation, so a copy lost with a host revoked or away is made again from the one left.
 	 */
 	async function keepEverySnapshotsCopies(): Promise<void> {
-		if (backend.fetchDisk === undefined || !diskHolders.syncsSnapshots) return;
+		if (backend.diskSync === undefined || !diskHolders.syncsSnapshots) return;
 		const allSaved = await store.snapshots.list({ kind: "saved" });
 		const ready = allSaved.filter(
 			(snapshot) => snapshot.state === "ready" && snapshot.ref !== undefined && refHost(snapshot.ref) === undefined,

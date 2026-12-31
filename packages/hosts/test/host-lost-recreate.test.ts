@@ -232,10 +232,13 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 			// Another takes its place as its loss is being finished.
 			wrap: (backend) => ({
 				...backend,
-				fenceHost: async (...args) => {
-					const fenced = await backend.fenceHost?.(...args);
-					await another();
-					return fenced ?? [];
+				scheduler: {
+					...backend.scheduler,
+					fence: async (...args) => {
+						const fenced = await backend.scheduler.fence(...args);
+						await another();
+						return fenced;
+					},
 				},
 			}),
 		});
@@ -767,12 +770,15 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 			onHostLost: "recreate",
 			wrap: (backend) => ({
 				...backend,
-				fencedOn: async (sandboxId) => {
-					if (held !== undefined) {
-						reached();
-						await held;
-					}
-					return backend.fencedOn?.(sandboxId);
+				scheduler: {
+					...backend.scheduler,
+					fencedOn: async (sandboxId) => {
+						if (held !== undefined) {
+							reached();
+							await held;
+						}
+						return backend.scheduler.fencedOn(sandboxId);
+					},
 				},
 				settling: {
 					...backend.settling,
@@ -928,13 +934,16 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 					}
 					return placement;
 				},
-				fencedOn: async (sandboxId) => {
-					if (holdsFence) {
-						holdsFence = false;
-						fenced();
-						await settling;
-					}
-					return backend.fencedOn?.(sandboxId);
+				scheduler: {
+					...backend.scheduler,
+					fencedOn: async (sandboxId) => {
+						if (holdsFence) {
+							holdsFence = false;
+							fenced();
+							await settling;
+						}
+						return backend.scheduler.fencedOn(sandboxId);
+					},
 				},
 			}),
 		});

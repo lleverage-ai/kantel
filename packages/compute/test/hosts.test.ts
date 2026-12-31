@@ -8,6 +8,7 @@ import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 import { refOf } from "./snapshot-fixture.ts";
+import { whole } from "./whole.ts";
 
 describe("hosts", () => {
 	it("needs hosts:admin", async () => {
@@ -324,10 +325,13 @@ describe("hosts", () => {
 					})),
 				};
 			},
-			async updateHostAgent(hostId) {
-				asked.push(hostId);
-				return { version: "0.4.2" };
-			},
+			joinedHosts: whole({
+				update: async () => undefined,
+				async updateAgent(hostId) {
+					asked.push(hostId);
+					return { version: "0.4.2" };
+				},
+			}),
 		};
 		const { root, tom } = setup(backend);
 		const listed = await root.listHosts();
@@ -375,7 +379,10 @@ describe("hosts", () => {
 					})),
 				};
 			},
-			updateHostAgent: async () => ({ version: "0.4.2" }),
+			joinedHosts: whole({
+				update: async () => undefined,
+				updateAgent: async () => ({ version: "0.4.2" }),
+			}),
 		});
 		await root.listHosts();
 		// Its last one's failure, which its next report no longer has, doesn't end this one.
@@ -397,10 +404,13 @@ describe("hosts", () => {
 		let checks = 0;
 		const { root, tom } = setup({
 			...stub,
-			async checkHostUpdates() {
-				checks += 1;
-				return checks === 1 ? { checked: true, latestVersion: "0.3.1" } : { checked: false };
-			},
+			joinedHosts: whole({
+				update: async () => undefined,
+				async checkUpdates() {
+					checks += 1;
+					return checks === 1 ? { checked: true, latestVersion: "0.3.1" } : { checked: false };
+				},
+			}),
 		});
 		expect((await failure(tom.checkHostUpdates())).code).toBe("forbidden");
 		expect(checks).toBe(0);

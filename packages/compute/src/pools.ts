@@ -53,7 +53,7 @@ export interface PoolServiceOptions {
 	readonly hosts: () => Promise<readonly StoredHost[]>;
 	/**
 	 * A call set a pool's sync, on or off, changed or not: its hosts are brought into its mesh or taken out
-	 * (`SandboxBackend.updatePool`). A rejection is answered `unavailable`, the sync kept. Absent, nothing is told.
+	 * (`BackendDiskSync.poolChanged`). A rejection is answered `unavailable`, the sync kept. Absent, nothing is told.
 	 */
 	readonly syncChanged?: (poolId: string, sync: boolean) => Promise<void>;
 	/** An account's pools' GitHub runner kinds, where the deployment runs GitHub runners. */

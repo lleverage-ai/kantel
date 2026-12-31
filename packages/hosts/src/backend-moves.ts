@@ -2,7 +2,7 @@
  * A sandbox made a microVM, or moved to another host, by the hosts service: what each is asked with, and its placement
  * once done. It needs that service, how settings and placements are said, and the ports a move ends, and keeps nothing.
  */
-import type { Placement, SandboxBackend, UpgradedPlacement } from "@kantel/compute";
+import type { BackendScheduler, Placement, SandboxBackend, UpgradedPlacement } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import { type BackendCalls, mayUse } from "./backend-calls.ts";
 import type { BackendPlacements } from "./backend-placements.ts";
@@ -20,7 +20,9 @@ export interface BackendMovesOptions {
 	readonly placements: Pick<BackendPlacements, "placed">;
 }
 
-export type BackendMoves = Pick<Required<SandboxBackend>, "moves" | "placedOn" | "settleUpgrade" | "upgrade">;
+export type BackendMoves = Pick<Required<SandboxBackend>, "moves" | "settleUpgrade" | "upgrade"> & {
+	readonly placedOn: BackendScheduler["placedOn"];
+};
 
 export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 	const { hosts } = options;

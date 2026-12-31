@@ -10,6 +10,7 @@ import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type Collection, type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
+import { whole } from "./whole.ts";
 
 const PEOPLE: { readonly [token: string]: PersonIdentity } = {
 	"tom-token": { userId: "usr_tom", name: "Tom", email: "tom@example.com" },
@@ -71,10 +72,13 @@ describe.each(STORES)("deleting an organisation, stored in $name", sqlTimeout, (
 				const base = await stub.capabilities();
 				return { ...base, hosts: own === undefined ? base.hosts : [...base.hosts, own] };
 			},
-			revokeHost: async (hostId) => {
-				revoked.push(hostId);
-				own = undefined;
-			},
+			joinedHosts: whole({
+				update: async () => undefined,
+				revoke: async (hostId) => {
+					revoked.push(hostId);
+					own = undefined;
+				},
+			}),
 		};
 		const gateway = (over: Partial<ComputeStore> = {}) => {
 			const api = createComputeApi({

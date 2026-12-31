@@ -23,22 +23,23 @@ export function createHostPoolMoves(options: HostPoolMovesOptions): HostPoolMove
 	const { store, backend, now, templates } = options;
 
 	/**
-	 * Whether a host holds a sandbox. Its backend's scheduler says first where it can (`hostHolds`: a placement, one
+	 * Whether a host holds a sandbox. Its backend's scheduler says first where it can (`holds`: a placement, one
 	 * being made included, which a drained host takes no more of). Then the records here: a create, fork or upgrade that
 	 * doesn't name the host yet (starting, or `error` from a call never answered, which the host may still have made),
 	 * found by where its backend placed it, as `strandOn` finds them; and one whose record names the host, in any state
 	 * but `deleted`. Read in that order, so one that comes to name it between the reads is found by the last.
 	 */
 	async function holdsSandboxes(hostId: string): Promise<boolean> {
-		if ((await backend.hostHolds?.(hostId)) === true) return true;
-		if (backend.placedOn !== undefined) {
+		const { scheduler } = backend;
+		if (scheduler !== undefined) {
+			if (await scheduler.holds(hostId)) return true;
 			const unnamed = (
 				await Promise.all([store.sandboxes.list({ state: "starting" }), store.sandboxes.list({ state: "error" })])
 			)
 				.flat()
 				.filter((sandbox) => sandbox.hostId === undefined);
 			for (const sandbox of unnamed) {
-				if ((await backend.placedOn(sandbox.id)) === hostId) return true;
+				if ((await scheduler.placedOn(sandbox.id)) === hostId) return true;
 			}
 		}
 		// Only the states it asks about, so a host's deleted sandboxes (a runner pool's host has thousands) aren't read.
@@ -81,7 +82,7 @@ export function createHostPoolMoves(options: HostPoolMovesOptions): HostPoolMove
 		if (refused !== undefined) throw new KantelError("conflict", refused);
 		if (moved === undefined) throw new KantelError("not_found", "No such host");
 		templates.markDirty();
-		await backend.updateHost?.(host.id, { poolId: into.id }).catch(() => undefined);
+		await backend.joinedHosts?.update(host.id, { poolId: into.id }).catch(() => undefined);
 		return moved;
 	}
 

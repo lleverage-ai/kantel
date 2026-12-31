@@ -11,6 +11,7 @@ import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BackendDiskSync } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
 import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
@@ -36,6 +37,7 @@ import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
 import { fakeGithub, testPem } from "./github-runners-fixture.ts";
 import { setup } from "./service-fixture.ts";
 import { streaming } from "./streaming.ts";
+import { whole } from "./whole.ts";
 
 interface ReadStats {
 	readonly statements: number;
@@ -1799,9 +1801,11 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			const backend = {
 				...stub,
 				capabilities: async () => ({ ...baseCaps, hosts: [hostA, hostB] }),
-				fetchDisk: async (hostId: string, request: { readonly objectId: string }) => {
-					fetches.push(`${hostId}:${request.objectId}`);
-				},
+				diskSync: whole<BackendDiskSync>({
+					fetch: async (hostId, request) => {
+						fetches.push(`${hostId}:${request.objectId}`);
+					},
+				}),
 			};
 			let clock = NOW;
 			const api = createComputeApi({

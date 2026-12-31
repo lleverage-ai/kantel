@@ -1,11 +1,12 @@
 // Which host is given what is one sandbox's, in each state its record can be in: the one it is on or is booting on, and
 // none once it is lost, or its host fenced off it, until it is placed again.
 import { describe, expect, it } from "vitest";
-import type { SandboxBackend } from "../src/backend.ts";
+import type { BackendScheduler } from "../src/backend.ts";
 import { isServedBy } from "../src/serving-host.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
+import { whole } from "./whole.ts";
 
 type Recorded = Partial<StoredSandbox> & Pick<StoredSandbox, "state">;
 
@@ -24,10 +25,11 @@ const upgrading = { upgrading: { operationId: "upg_1" } } as Partial<StoredSandb
 
 /** Whether `OWN` and `NEXT` are each given a sandbox recorded so, its backend's scheduler placing and fencing it so. */
 async function served(sandbox: Recorded, { placed, fenced }: { placed?: string; fenced?: string } = {}) {
-	const backend: Pick<SandboxBackend, "fencedOn" | "placedOn"> = {
+	const scheduler = whole<BackendScheduler>({
 		placedOn: async () => placed,
 		fencedOn: async (sandboxId) => (fenced === undefined ? undefined : { sandboxId, hostId: fenced }),
-	};
+	});
+	const backend = { scheduler };
 	const stored = { id: "sbx_1", hostId: OWN, ...sandbox };
 	return [await isServedBy(backend, OWN, stored), await isServedBy(backend, NEXT, stored)];
 }

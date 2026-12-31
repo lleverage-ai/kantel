@@ -301,7 +301,7 @@ export function createSweep(options: SweepOptions): Sweep {
 		}
 		const environments = await scan.environmentsOf(summary);
 		if (!hasPendingSigning(summary, environments)) return;
-		const hostId = summary.hostId ?? (await backend.placedOn?.(summary.id).catch(() => undefined));
+		const hostId = summary.hostId ?? (await backend.scheduler?.placedOn(summary.id).catch(() => undefined));
 		if (hostId === undefined) {
 			if (summary.state === "error") {
 				const state = signingStateToken(environments, summary.signingFloor);

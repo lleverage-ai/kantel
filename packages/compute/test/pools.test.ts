@@ -2,7 +2,7 @@ import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
-import type { BackendHost, SandboxBackend } from "../src/backend.ts";
+import type { BackendHost, BackendJoinedHosts, SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { firstPoolId } from "../src/pools.ts";
@@ -10,6 +10,7 @@ import type { ComputeServiceOptions } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore, OPERATOR_POOLS } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { whole } from "./whole.ts";
 
 const BASE_URL = "http://compute.test/v1";
 
@@ -41,7 +42,7 @@ const STORES: readonly { readonly name: string; readonly make: () => Promise<Com
 const sqlTimeout = pgliteDatabase.testTimeoutMs === undefined ? {} : { timeout: pgliteDatabase.testTimeoutMs };
 
 /** A host change the backend was told of (`updateHost`). */
-type Told = { readonly hostId: string } & Parameters<NonNullable<SandboxBackend["updateHost"]>>[1];
+type Told = { readonly hostId: string } & Parameters<BackendJoinedHosts["update"]>[1];
 
 /**
  * The stub backend with more hosts beside its own (`extra`, read on every call), recording what it is told of hosts,
@@ -65,10 +66,13 @@ function hostsBackend(extra: () => readonly BackendHost[] = () => []) {
 				}),
 			};
 		},
-		updateHost: async (hostId, change) => {
-			told.push({ hostId, ...change });
-			if (change.poolId !== undefined) registry.set(hostId, change.poolId);
-		},
+		joinedHosts: whole({
+			revoke: async () => undefined,
+			update: async (hostId, change) => {
+				told.push({ hostId, ...change });
+				if (change.poolId !== undefined) registry.set(hostId, change.poolId);
+			},
+		}),
 	};
 	return { backend, told, registry, stub };
 }
@@ -214,10 +218,12 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		let refuse = false;
 		const { api, root, tom } = setup(store, {
 			...backend,
-			updatePool: async (poolId, change) => {
-				if (refuse) throw new Error("the registry is away");
-				pools.push({ poolId, ...change });
-			},
+			diskSync: whole({
+				poolChanged: async (poolId, change) => {
+					if (refuse) throw new Error("the registry is away");
+					pools.push({ poolId, ...change });
+				},
+			}),
 		});
 		const ci = await root.createPool({ name: "ci" });
 		expect(ci.sync).toBe(false);
@@ -406,17 +412,24 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		const order: string[] = [];
 		const backend: SandboxBackend = {
 			...made.backend,
-			hostHolds: async () => {
-				const run = meanwhile;
-				meanwhile = undefined;
-				await run?.();
-				return false;
-			},
-			updateHost: async (hostId, change) => {
-				// An undrain ends the drain here before the registry takes sandboxes again.
-				if (change.draining === false) order.push(`registry undrained, here ${(await store.hosts.get(hostId))?.state}`);
-				await made.backend.updateHost?.(hostId, change);
-			},
+			scheduler: whole({
+				placedOn: async () => undefined,
+				holds: async () => {
+					const run = meanwhile;
+					meanwhile = undefined;
+					await run?.();
+					return false;
+				},
+			}),
+			joinedHosts: whole({
+				revoke: async () => undefined,
+				update: async (hostId, change) => {
+					// An undrain ends the drain here before the registry takes sandboxes again.
+					if (change.draining === false)
+						order.push(`registry undrained, here ${(await store.hosts.get(hostId))?.state}`);
+					await made.backend.joinedHosts?.update(hostId, change);
+				},
+			}),
 		};
 		const { root } = setup(store, backend);
 		const ci = await root.createPool({ name: "ci" });
@@ -443,7 +456,10 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		let placing: string | undefined;
 		const backend: SandboxBackend = {
 			...made.backend,
-			placedOn: async (sandboxId) => (sandboxId === placing ? STUB_HOST_ID : undefined),
+			scheduler: whole({
+				holds: async () => false,
+				placedOn: async (sandboxId) => (sandboxId === placing ? STUB_HOST_ID : undefined),
+			}),
 		};
 		const { root, tom } = setup(store, backend);
 		await root.createPool({ name: "ci" });
@@ -526,13 +542,16 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		let refuse = false;
 		const backend: SandboxBackend = {
 			...made.backend,
-			updateHost: async (hostId, change) => {
-				if (change.poolId !== undefined && change.draining === undefined && refuse) {
-					refuse = false;
-					throw new Error("the registry is away");
-				}
-				await made.backend.updateHost?.(hostId, change);
-			},
+			joinedHosts: whole({
+				revoke: async () => undefined,
+				update: async (hostId, change) => {
+					if (change.poolId !== undefined && change.draining === undefined && refuse) {
+						refuse = false;
+						throw new Error("the registry is away");
+					}
+					await made.backend.joinedHosts?.update(hostId, change);
+				},
+			}),
 		};
 		const { api, root } = setup(store, backend);
 		const ci = await root.createPool({ name: "ci" });

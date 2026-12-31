@@ -12,14 +12,14 @@ import type { StoredSandbox } from "./store.ts";
  * written first, so only a sandbox with one is asked about.
  */
 export async function isServedBy(
-	backend: Pick<SandboxBackend, "fencedOn" | "placedOn">,
+	{ scheduler }: Pick<SandboxBackend, "scheduler">,
 	hostId: string,
 	sandbox: Pick<StoredSandbox, "id" | "state" | "hostId" | "losing" | "deleteOwed">,
 ): Promise<boolean> {
 	const { id, state, losing, deleteOwed } = sandbox;
 	if (state === "deleted" || state === "lost" || deleteOwed?.previousState === "lost") return false;
 	// A fenced placement isn't where it is placed.
-	if (state === "starting" && backend.placedOn !== undefined) return (await backend.placedOn(id)) === hostId;
+	if (state === "starting" && scheduler !== undefined) return (await scheduler.placedOn(id)) === hostId;
 	if (sandbox.hostId !== hostId) return false;
-	return losing === undefined || (await backend.fencedOn?.(id))?.hostId !== hostId;
+	return losing === undefined || (await scheduler?.fencedOn(id))?.hostId !== hostId;
 }
