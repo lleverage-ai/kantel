@@ -353,111 +353,108 @@ func toolsIn(t *testing.T, dir string, more ...string) string {
 	return tools
 }
 
-// Who built what the CLI's installer downloads, where the machine can tell: over a release in a directory, with stand-ins
-// for curl, gh and cosign as the only ones there are.
-func TestCLIInstallerChecksWhoBuiltIt(t *testing.T) {
+// What the CLI's installer holds a download to: kantel.dev's checksums for that release, never the ones beside it. With a
+// stand-in for curl, the only way out there is.
+func TestCLIInstallerHoldsAReleaseToKantelDevsChecksums(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("its stand-ins are Linux's")
 	}
-	const (
-		yes     = "exit 0"
-		no      = "echo 'it was built by someone else'; exit 1"
-		noKeysG = "echo 'error creating Sigstore verifier: no valid Sigstore verifiers could be initialized'; exit 1"
-		noKeysC = "echo 'Error: setting trusted material: no route to host'; exit 1"
-		beside  = "attestation.sigstore.json"
-		listed  = "but not checked: its signature"
-	)
-	attested, none := `{"attestations":[{"bundle":{}}]}`, `{"message":"Not Found","status":"404"}`
+	ran := "echo ran >>\"$RAN\"\n"
+	ours, older, theirs := "#!/bin/sh\n"+ran, "#!/bin/sh\n# older\n"+ran, "#!/bin/sh\n# theirs\n"+ran
+	asset := "kantel-linux-" + archName()
+	sums := func(file string) string { return "200" + sumOf(file) + "  " + asset + "\n" }
+	const page = "200<html>\n1.2.3\nSign in to the network</html>\n"
+	const latest, latestSums, olderSums = "latest.txt", "v1.2.3/SHA256SUMS", "v1.2.2/SHA256SUMS"
 	for name, c := range map[string]struct {
-		gh, cosign, cosignVersion string
-		beside                    bool
-		github                    string // GitHub's answer about the SHA-256: "" when it can't be reached.
-		mirror                    bool
-		args                      []string
-		installs                  bool
-		says                      string
+		file     string            // what GitHub or the mirror has for this machine, with its SHA256SUMS; "": ours
+		site     map[string]string // kantel.dev's answers, a status and a body, where they aren't 1.2.3's; "": no answer
+		stamp    string            // the version stamped in the script; "": as kantel.dev serves it
+		mirror   string            // the version stamped in the mirror's install-cli.sh, when the files are from one
+		args     []string
+		installs bool
+		says     string
 	}{
-		"gh says yes":                      {gh: yes, beside: true, github: none, installs: true, says: "Checked with gh"},
-		"gh says no":                       {gh: no, beside: true, github: attested, says: "someone else"},
-		"cosign says yes":                  {cosign: yes, beside: true, github: none, installs: true, says: "Checked with cosign"},
-		"cosign says no":                   {cosign: no, beside: true, github: attested, says: "someone else"},
-		"gh can't tell, cosign says no":    {gh: noKeysG, cosign: no, beside: true, github: attested, says: "someone else"},
-		"neither can tell, GitHub knows":   {gh: noKeysG, cosign: noKeysC, beside: true, github: attested, installs: true, says: listed},
-		"a cosign too old to ask":          {cosign: no, cosignVersion: "v2.4.1", beside: true, github: attested, installs: true, says: listed},
-		"no verifier, GitHub knows":        {beside: true, github: attested, installs: true, says: listed},
-		"no verifier, GitHub has none":     {beside: true, github: none, says: "GitHub has no attestation"},
-		"no attestation beside it":         {gh: yes, github: attested, installs: true, says: listed},
-		"nothing can tell":                 {installs: true, says: "Not checked who built"},
-		"nothing can tell, and it must":    {args: []string{"--require-attestation"}, says: "couldn't check who built"},
-		"it must, and GitHub knows":        {args: []string{"--require-attestation"}, beside: true, github: attested, says: "no gh or cosign 3 here"},
-		"it must, gh, none beside it":      {args: []string{"--require-attestation"}, gh: yes, github: attested, says: "no attestation.sigstore.json beside it"},
-		"it must, and gh says yes":         {args: []string{"--require-attestation"}, gh: yes, beside: true, installs: true, says: "Checked with gh"},
-		"a mirror, nothing beside it":      {mirror: true, gh: yes, github: none, installs: true, says: "Not checked who built"},
-		"a mirror, and it must":            {mirror: true, github: attested, args: []string{"--require-attestation"}, says: "couldn't check who built"},
-		"a mirror with it, gh says no":     {mirror: true, gh: no, beside: true, says: "someone else"},
-		"a mirror with it, cosign says so": {mirror: true, cosign: yes, beside: true, installs: true, says: "Checked with cosign"},
+		"the latest":                       {installs: true, says: "kantel.dev's checksums for Kantel 1.2.3"},
+		"replaced, SHA256SUMS too":         {file: theirs, says: "releases/v1.2.3/SHA256SUMS says"},
+		"an older release in its place":    {file: older, says: "releases/v1.2.3/SHA256SUMS says"},
+		"an older one asked for":           {file: older, args: []string{"--version", "v1.2.2"}, installs: true, says: "checksums for Kantel 1.2.2"},
+		"one kantel.dev doesn't have":      {args: []string{"--version=1.2.4"}, says: "kantel.dev has no checksums for Kantel 1.2.4"},
+		"not a version":                    {args: []string{"--version", "../x"}, says: "isn't a version"},
+		"a release's own copy":             {file: older, stamp: "1.2.2", installs: true, says: "checksums for Kantel 1.2.2"},
+		"a release's own copy, too soon":   {stamp: "1.2.4", says: "try again soon"},
+		"with an older command's option":   {args: []string{"--require-attestation"}, installs: true, says: "kantel.dev's checksums"},
+		"no network":                       {site: map[string]string{latest: ""}, says: "couldn't download https://kantel.dev/releases/latest.txt"},
+		"no network for the checksums":     {site: map[string]string{latestSums: ""}, says: "couldn't download https://kantel.dev/releases/v1.2.3/SHA256SUMS"},
+		"no latest":                        {site: map[string]string{latest: "404"}, says: "doesn't say which release is the latest"},
+		"a page for the latest":            {site: map[string]string{latest: page}, says: "latest.txt isn't a version"},
+		"a page for the checksums":         {site: map[string]string{latestSums: page}, says: "isn't a list of checksums"},
+		"a redirect to a page":             {site: map[string]string{latestSums: "302"}, says: "answered HTTP 302"},
+		"a proxy's error":                  {site: map[string]string{latestSums: "502"}, says: "answered HTTP 502"},
+		"no file for this machine":         {site: map[string]string{latestSums: "200" + sumOf(ours) + "  kantel-plan9-mips\n"}, says: "has no kantel for this machine"},
+		"a mirror":                         {mirror: "1.2.2", file: older, installs: true, says: "checksums for Kantel 1.2.2"},
+		"a mirror, replaced":               {mirror: "1.2.3", file: theirs, says: "--allow-unverified installs it unchecked"},
+		"a mirror that doesn't say":        {mirror: "__KANTEL_VERSION__", says: "give --version"},
+		"a mirror that doesn't, asked for": {mirror: "__KANTEL_VERSION__", args: []string{"--version", "1.2.3"}, installs: true, says: "checksums for Kantel 1.2.3"},
+		"one's own build":                  {mirror: "9.9.9", file: theirs, says: "--allow-unverified installs it unchecked"},
+		"one's own build, unchecked":       {mirror: "9.9.9", file: theirs, args: []string{"--allow-unverified"}, installs: true, says: "Not checked who built it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			const command = "kantel"
+			t.Parallel()
 			dir := t.TempDir()
-			release, tools, bin := filepath.Join(dir, "release"), toolsIn(t, dir), filepath.Join(dir, "bin")
-			write := func(path, text string) { t.Helper(); writeProgram(t, path, text) }
-			asset := command + "-linux-" + archName()
-			ran := filepath.Join(dir, "ran")
-			stand := "#!/bin/sh\necho ran >>" + ran + "\n"
-			write(filepath.Join(release, asset), stand)
-			write(filepath.Join(release, "SHA256SUMS"), sumOf(stand)+"  "+asset+"\n")
-			if c.beside {
-				write(filepath.Join(release, beside), "{}")
+			release, site, tools, bin := filepath.Join(dir, "release"), filepath.Join(dir, "site"), toolsIn(t, dir), filepath.Join(dir, "bin")
+			if c.file == "" {
+				c.file = ours
 			}
-			if c.github != "" {
-				write(filepath.Join(dir, "github"), c.github)
+			writeProgram(t, filepath.Join(release, asset), c.file)
+			writeProgram(t, filepath.Join(release, "SHA256SUMS"), sums(c.file)[3:])
+			writeProgram(t, filepath.Join(release, "install-cli.sh"), "#!/bin/sh\nKANTEL_RELEASE_VERSION=\""+c.mirror+"\"\n")
+			for path, answer := range map[string]string{latest: "2001.2.3\n", latestSums: sums(ours), olderSums: sums(older), "v1.2.4/SHA256SUMS": "404", "v9.9.9/SHA256SUMS": "404"} {
+				if other, ok := c.site[path]; ok {
+					answer = other
+				}
+				writeProgram(t, filepath.Join(site, path), answer)
 			}
-			// Reads the last URL's file: GitHub's API by the SHA-256 it is asked about, anything else from the release.
-			write(filepath.Join(tools, "curl"), `#!/bin/sh
+			// kantel.dev's answers go with their status, as asked for with -w; GitHub's and the mirror's fail as with -f.
+			writeProgram(t, filepath.Join(tools, "curl"), `#!/bin/sh
 while [ $# -gt 0 ]; do
-	case "$1" in -o) out=$2; shift ;; https://* | http://*) url=$1 ;; esac
+	case "$1" in -o) out=$2; shift ;; https://*) url=$1 ;; esac
 	shift
 done
 case "$url" in
-https://api.github.com/repos/lleverage-ai/kantel/attestations/sha256:`+sumOf(stand)+`)
-	[ -f '`+dir+`/github' ] || { printf 000; exit 6; }
-	cat '`+dir+`/github' >"$out"
-	case "$(cat "$out")" in *404*) printf 404 ;; *) printf 200 ;; esac ;;
-https://github.com/lleverage-ai/kantel/releases/* | https://mirror.invalid/*)
+https://kantel.dev/releases/*)
+	from="`+site+`/${url#https://kantel.dev/releases/}"
+	[ -s "$from" ] || { printf 000; exit 6; }
+	awk 'NR == 1 { $0 = substr($0, 4) } { print }' "$from" >"$out"
+	awk 'NR == 1 { printf "%s", substr($0, 1, 3) }' "$from" ;;
+https://github.com/lleverage-ai/kantel/releases/download/v1.2.[234]/* | https://mirror.invalid/*)
 	[ -f "`+release+`/$(basename "$url")" ] || exit 22
 	cat "`+release+`/$(basename "$url")" >"$out" ;;
 *) exit 3 ;;
 esac
 `)
-			// Each answers only when asked for exactly the release workflow on main.
-			const signer = "https://github.com/lleverage-ai/kantel/.github/workflows/release.yml@refs/heads/main"
-			if c.gh != "" {
-				write(filepath.Join(tools, "gh"), "#!/bin/sh\ncase \"$*\" in *--help) echo '--cert-identity'; exit 0 ;; *'--cert-identity "+signer+"') "+c.gh+" ;; esac\nexit 9\n")
+			script, err := os.ReadFile("../../../cli/install-cli.sh")
+			if err != nil {
+				t.Fatal(err)
 			}
-			if c.cosign != "" {
-				version := c.cosignVersion
-				if version == "" {
-					version = "v3.1.4"
-				}
-				write(filepath.Join(tools, "cosign"), "#!/bin/sh\ncase \"$*\" in version) echo 'GitVersion:    "+version+"'; exit 0 ;; *'--certificate-identity "+signer+" '*) "+c.cosign+" ;; esac\nexit 9\n")
+			text := string(script)
+			if c.stamp != "" {
+				text = strings.Replace(text, `KANTEL_RELEASE_VERSION="__KANTEL_VERSION__"`, `KANTEL_RELEASE_VERSION="`+c.stamp+`"`, 1)
 			}
-			cmd := exec.Command(filepath.Join(tools, "sh"), append([]string{"../../../cli/install-cli.sh"}, c.args...)...)
-			cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "KANTEL_BIN_DIR=" + bin}
-			if c.mirror {
+			writeProgram(t, filepath.Join(dir, "install-cli.sh"), text)
+			cmd := exec.Command(filepath.Join(tools, "sh"), append([]string{filepath.Join(dir, "install-cli.sh")}, c.args...)...)
+			cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "KANTEL_BIN_DIR=" + bin, "RAN=" + filepath.Join(dir, "ran")}
+			if c.mirror != "" {
 				cmd.Env = append(cmd.Env, "KANTEL_RELEASE_URL=https://mirror.invalid/kantel")
 			}
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != c.installs || !strings.Contains(string(out), c.says) {
 				t.Errorf("err = %v, want installed %v, saying %q:\n%s", err, c.installs, c.says, out)
 			}
-			if verified := c.installs && (c.gh == yes || c.cosign == yes) && c.beside; strings.Contains(string(out), "release workflow built") && !verified && c.installs {
-				t.Errorf("claims who built it, which nothing checked:\n%s", out)
+			got, _ := os.ReadFile(filepath.Join(bin, "kantel"))
+			if want := map[bool]string{true: c.file}[c.installs]; string(got) != want {
+				t.Errorf("installed %q, want %q", got, want)
 			}
-			if _, err := os.Stat(filepath.Join(bin, command)); (err == nil) != c.installs {
-				t.Errorf("installed: %v, want %v", err == nil, c.installs)
-			}
-			if _, err := os.Stat(ran); err == nil && !c.installs {
+			if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil && !c.installs {
 				t.Error("it was run before it was checked")
 			}
 		})

@@ -8,6 +8,7 @@ served from Cloudflare Workers static assets.
 | `/` | The marketing page, `src/pages/index.astro` |
 | `/install.sh` | The self-hosted installer, `public/install.sh`, served as is |
 | `/cli.sh`, `/install-cli.sh` | The CLI's installer, `apps/cli/install-cli.sh`, copied in at build time (see below) |
+| `/releases/latest.txt`, `/releases/v<version>/SHA256SUMS` | The latest release's version and every release's checksums, which `cli.sh` and `kantel update` read (see below) |
 | `/host.sh` | The host installer the join command runs, `apps/host/install.sh`, copied in at build time (see below) |
 | `/privacy/`, `/terms/` | The privacy policy and terms of service, Markdown in `src/pages` with `src/layouts/Legal.astro` |
 | `/docs/` | The usage docs in `docs/site`, copied in at build time (see below) |
@@ -59,13 +60,22 @@ curl -fsSL https://kantel.dev/install.sh | sh -s -- --repo your-name/kantel
 
 `curl -fsSL https://kantel.dev/cli.sh | sh` installs `kantel`, the CLI, for the person running it (no sudo; one binary
 for Linux or macOS, in `~/.local/bin`). `scripts/sync-installers.mjs` copies `apps/cli/install-cli.sh` into `public/` as `cli.sh` and
-`install-cli.sh` before every dev and build, so the site serves the repository's one copy: edit it there. The copies
-are git-ignored, `_headers` serves them as text, and `scripts/check-links.mjs` fails the build if `dist/` doesn't
-hold the same file.
+`install-cli.sh` before every dev and build, so the site serves the repository's one copy, never a release's: edit it
+there. The copies are git-ignored, `_headers` serves them as text, and `scripts/check-links.mjs` fails the build if
+`dist/` doesn't hold the same file.
 
 The copy is unstamped (`tools/release/pack.sh` stamps a release's version into the release's own copy), so it
-downloads the latest GitHub Release's `kantel-<os>-<arch>` and checks it against that release's `SHA256SUMS`. `sh -s -- --admin` adds `kantel-admin`, for self-hosting; the comment at the script's top lists the
-rest. The deploy runs when `apps/cli/install-cli.sh` changes, as for the site's own files.
+downloads the latest GitHub Release's `kantel-<os>-<arch>` and checks it against the checksums below. `sh -s -- --admin`
+adds `kantel-admin`, for self-hosting; the comment at the script's top lists the rest. The deploy runs when `apps/cli/install-cli.sh` changes, as for the site's own files.
+
+## The releases' checksums
+
+`tools/release/site-checksums.ts` writes `public/releases/` before every dev and build. In site-deploy.yml, which sets
+`KANTEL_RELEASE_CHECKSUMS=1`, it verifies the attestation of every GitHub Release with `gh` and writes what each one
+attests; if one doesn't verify, or GitHub or Sigstore can't be asked, the build fails and nothing is deployed, so
+kantel.dev keeps what it has. Any other build publishes none and says so: a site deployed from one would leave `cli.sh`
+and `kantel update` installing nothing. Every CLI since they were added reads these addresses, and follows no redirect
+from them, so they must stay served.
 
 ## The host installer
 
@@ -103,5 +113,5 @@ repository has the `KANTEL_SITE_CLOUDFLARE_API_TOKEN` secret (the comment at its
 without it, it builds and runs `wrangler deploy --dry-run` only. `gh workflow run site-deploy.yml --ref main`
 redeploys main by hand.
 
-By hand, from a clean checkout of main: `pnpm --dir apps/site build`, then `wrangler deploy` from `apps/site` with an
-account that holds the `kantel.dev` zone. `pnpm --dir apps/site deploy:dry-run` checks the config without deploying.
+By hand, from a clean checkout of main: `KANTEL_RELEASE_CHECKSUMS=1 pnpm --dir apps/site build` with `gh` signed in, then
+`wrangler deploy` from `apps/site` with an account that holds the `kantel.dev` zone. `pnpm --dir apps/site deploy:dry-run` checks the config without deploying.

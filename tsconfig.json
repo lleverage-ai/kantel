@@ -12,6 +12,7 @@
 		"images/isolate-host/test/**/*.ts",
 		"tools/base-images/**/*.ts",
 		"tools/ci/**/*.ts",
+		"tools/release/**/*.ts",
 		"vitest.config.ts",
 		"docs/site/scripts/*.ts"
 	],

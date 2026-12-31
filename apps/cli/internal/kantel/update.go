@@ -2,7 +2,6 @@ package kantel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,9 +13,9 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// updateCommand is `kantel update`: it replaces this binary with a release's, checked against the release's
-// SHA256SUMS, and kantel-admin too where it is installed beside it. The new binary is written beside the old one and
-// renamed over it, so a command that is running keeps its file and an update cut short changes nothing.
+// updateCommand is `kantel update`: it replaces this binary with a release's, checked against the checksums
+// kantel.dev has for it, and kantel-admin too where it is installed beside it. The new binary is written beside the old
+// one and renamed over it, so a command that is running keeps its file and an update cut short changes nothing.
 func updateCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "update",
@@ -25,10 +24,13 @@ func updateCommand() *cli.Command {
 			{Name: "version", Type: cli.String, Value: "<version>", Description: "Install this release, such as 0.2.0"},
 			{Name: "check", Type: cli.Bool, Description: "Only say whether there is a newer release"},
 			{Name: "force", Type: cli.Bool, Description: "Install it even when it is the version you have"},
+			{Name: "allow-unverified", Type: cli.Bool, Description: "Check it only against the SHA256SUMS beside it, for a build of your own"},
 		},
-		Details: "It downloads the release's kantel for this machine (kantel-<os>-<arch>), checks it against the release's\n" +
-			"SHA256SUMS and that it runs, and renames it over this one, and over kantel-admin where it is installed beside\n" +
-			"kantel. KANTEL_RELEASE_URL downloads from a mirror instead: a directory holding one release's files.\n" +
+		Details: "It downloads the release's kantel for this machine (kantel-<os>-<arch>), checks it against the checksums\n" +
+			"kantel.dev has for that release and that it runs, and renames it over this one, and over kantel-admin where\n" +
+			"it is installed beside kantel. KANTEL_RELEASE_URL downloads from a mirror instead: a directory holding one\n" +
+			"release's files, checked the same way. For a build of your own, --allow-unverified takes the SHA256SUMS\n" +
+			"beside it instead.\n" +
 			"\n" +
 			"After a command, kantel says on stderr when a newer release is out, checking at most once a day. It never does\n" +
 			"with --json, when stderr isn't a terminal, in CI or under a coding agent; KANTEL_NO_UPDATE_NOTIFIER=1 turns it\n" +
@@ -121,14 +123,18 @@ func runUpdate(c *cli.Context) error {
 	base := releaseBase(target, env)
 	ctx, cancel := context.WithTimeout(c.Ctx, 10*time.Minute)
 	defer cancel()
-	text, err := fetchText(ctx, client, base+"/SHA256SUMS")
-	if errors.Is(err, errNotFound) {
-		return cli.Fail(fmt.Sprintf("there is no release v%s (%s/SHA256SUMS)", target, base))
+	var sums map[string]string
+	from := fmt.Sprintf("%s/v%s/SHA256SUMS", checksumsURL, target)
+	if c.Bool("allow-unverified") {
+		from = base + "/SHA256SUMS"
+		text, err := fetchText(ctx, client, from)
+		if err != nil {
+			return cli.Fail(fmt.Sprintf("couldn't download %s: %v", from, err))
+		}
+		sums = parseSums(text)
+	} else if sums, err = publishedSums(ctx, client, target); err != nil {
+		return err
 	}
-	if err != nil {
-		return cli.Fail(fmt.Sprintf("couldn't download %s/SHA256SUMS: %v", base, err))
-	}
-	sums := parseSums(text)
 	defer func() {
 		for _, t := range targets {
 			if t.tmp != "" {
@@ -146,10 +152,10 @@ func runUpdate(c *cli.Context) error {
 				c.Note(fmt.Sprintf("Release %s has no %s, so %s stays as it is", target, t.asset, t.path))
 				continue
 			}
-			return cli.Fail(fmt.Sprintf("release %s has no %s (its SHA256SUMS has no line for it)", target, t.asset))
+			return cli.Fail(fmt.Sprintf("release %s has no %s (%s has no line for it)", target, t.asset, from))
 		}
 		c.Note(fmt.Sprintf("Downloading %s from %s", t.asset, base))
-		if t.tmp, err = download(ctx, client, base+"/"+t.asset, want, filepath.Dir(t.path)); err != nil {
+		if t.tmp, err = download(ctx, client, base+"/"+t.asset, want, from, filepath.Dir(t.path)); err != nil {
 			return err
 		}
 		if err := runsAs(ctx, t.tmp, target); err != nil {
@@ -157,7 +163,11 @@ func runUpdate(c *cli.Context) error {
 		}
 		ready = append(ready, t)
 	}
-	c.Note("Checked the download against SHA256SUMS")
+	if c.Bool("allow-unverified") {
+		c.Note("Not checked who built it, only that it matches the SHA256SUMS beside it, as --allow-unverified says")
+	} else {
+		c.Note("Checked the download against kantel.dev's checksums for kantel " + target)
+	}
 	var lines []string
 	for _, t := range ready {
 		if err := os.Rename(t.tmp, t.path); err != nil {

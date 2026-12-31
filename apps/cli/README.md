@@ -42,10 +42,10 @@ arm64 (`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X …/internal/kantel.
 into the GitHub Release with `SHA256SUMS`; [tools/release/README.md](../../tools/release/README.md) has the rest.
 
 - `install-cli.sh` (served as `https://kantel.dev/cli.sh` by apps/site, and stamped into each release) installs the
-  binary for the machine into `~/.local/bin`, checked against `SHA256SUMS`.
-- `kantel update` (`internal/kantel/update.go`, with `release.go`) finds the latest release from where GitHub's
-  `releases/latest` redirects, downloads this platform's binary, checks its SHA-256 and that it runs and prints the
-  version, and renames it over `IO.Self` (its links resolved), and over `kantel-admin` beside it. A directory it can't
+  binary for the machine into `~/.local/bin`, checked against the checksums kantel.dev publishes.
+- `kantel update` (`internal/kantel/update.go`, with `release.go`) reads the latest release's version and its
+  checksums from kantel.dev, downloads this platform's binary from GitHub, checks its SHA-256 and that it runs and
+  prints the version, and renames it over `IO.Self` (its links resolved), and over `kantel-admin` beside it. A directory it can't
   write to fails with the fix: `sudo <path> update`, or reinstall for yourself with `cli.sh`.
 - The update notice (`internal/kantel/notice.go`): `Program.Before` reads
   `${XDG_CACHE_HOME:-~/.cache}/kantel/update-check.json` and, when it is a day old, asks for the latest release in
@@ -53,4 +53,5 @@ into the GitHub Release with `SHA256SUMS`; [tools/release/README.md](../../tools
   known by then, never waiting for the check. Off for a development build (`Version` 0.0.0), `--json`, stderr not a
   terminal, `CI`, `KANTEL_NO_UPDATE_NOTIFIER` or `NO_UPDATE_NOTIFIER`, a coding agent (`CLAUDECODE`, `CODEX_*`,
   `CURSOR_AGENT`, `AI_AGENT`, `GEMINI_CLI`, `OPENCODE`), and `update`, `mcp` and `completion`.
-- `KANTEL_RELEASE_URL` points all three at a mirror directory (`https://` or `file://`) holding one release's files.
+- `KANTEL_RELEASE_URL` points all three at a mirror directory (`https://` or `file://`) holding one release's files, held to
+  kantel.dev's checksums too unless `--allow-unverified` says otherwise.

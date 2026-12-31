@@ -29,9 +29,14 @@ on:
       - "docs/site/**"
       - "apps/cli/install-cli.sh"
       - "apps/host/install.sh"
+      - "tools/release/site-checksums.ts"
       - "packages/ui/src/tokens/**"
       - ".github/workflows/site-deploy.yml"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      release:
+        description: A release that has just come out, such as 0.1.0, which this must publish the checksums of
+        type: string
 
 # One run at a time, never cancelled half way: a newer one waits, and replaces any that is still pending, so the last
 # push to main is the one that ends up live.
@@ -41,6 +46,7 @@ concurrency:
 
 permissions:
   contents: read
+  attestations: read
 
 jobs:
   deploy:
@@ -95,8 +101,15 @@ jobs:
       - name: Install
         run: pnpm --dir apps/site install --frozen-lockfile --ignore-workspace
 
-      # Syncs the docs and the CLI's installer in, builds, checks every internal link and writes llms.txt.
+      # Syncs the docs and the CLI's installer in, builds, checks every internal link and writes llms.txt. It verifies every
+      # release too, and publishes their checksums (tools/release/site-checksums.ts), which cli.sh and `kantel update` hold
+      # a download to. When one doesn't verify, or GitHub can't be asked, nothing is deployed: kantel.dev keeps the
+      # checksums it has, and the CLI installs the release before.
       - name: Build
+        env:
+          KANTEL_RELEASE_CHECKSUMS: "1"
+          KANTEL_RELEASE_EXPECTED: ${{ inputs.release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           sh -n apps/site/public/install.sh
           sh -n apps/cli/install-cli.sh

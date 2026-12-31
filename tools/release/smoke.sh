@@ -128,25 +128,27 @@ if [[ "$(id -u)" != 0 ]]; then
 	echo "ok      install.sh needs root to join"
 fi
 
-# install-cli.sh: for a user of its own, with curl reading the files from disk. It installs kantel alone, then
+# install-cli.sh: for a user of its own, with curl reading the files from disk. kantel.dev has no checksums for a release
+# that isn't out yet, so with --allow-unverified, as for `kantel update` below; install_script_test.go and
+# apps/cli/internal/kantel/update_test.go have the check it skips. It installs kantel alone, then
 # kantel-admin with --admin, then again with no flag (an update), which keeps kantel-admin up to date.
 cli_home="$work/cli-home"
 mkdir -p "$cli_home"
-HOME="$cli_home" sh "$github/install-cli.sh" 2>"$work/err" || fail "install-cli.sh failed: $(cat "$work/err")"
+HOME="$cli_home" sh "$github/install-cli.sh" --allow-unverified 2>"$work/err" || fail "install-cli.sh failed: $(cat "$work/err")"
 expect "install-cli.sh, then kantel" "$cli_home/.local/bin/kantel" --version
 [[ -f "$cli_home/.local/bin/kantel" && ! -L "$cli_home/.local/bin/kantel" ]] || fail "install-cli.sh didn't install a binary"
 [[ ! -e "$cli_home/.local/bin/kantel-admin" ]] || fail "install-cli.sh installed kantel-admin without --admin"
 grep -q "isn't on your PATH" "$work/err" || fail "install-cli.sh didn't say ~/.local/bin isn't on the PATH"
 grep -q "fish_add_path $cli_home/.local/bin" "$work/err" || fail "install-cli.sh didn't say how to add it in fish"
 if [[ "$admin" == 1 ]]; then
-	HOME="$cli_home" sh "$github/install-cli.sh" --admin 2>"$work/err" ||
+	HOME="$cli_home" sh "$github/install-cli.sh" --allow-unverified --admin 2>"$work/err" ||
 		fail "install-cli.sh --admin failed: $(cat "$work/err")"
 	expect "install-cli.sh --admin, then kantel-admin" "$cli_home/.local/bin/kantel-admin" --version
 	touch -d 2000-01-01 "$cli_home/.local/bin/kantel-admin"
 fi
 touch -d 2000-01-01 "$cli_home/.local/bin/kantel"
 touch -d 2001-01-01 "$work/before-update"
-HOME="$cli_home" sh "$github/install-cli.sh" 2>"$work/err" || fail "install-cli.sh (update) failed: $(cat "$work/err")"
+HOME="$cli_home" sh "$github/install-cli.sh" --allow-unverified 2>"$work/err" || fail "install-cli.sh (update) failed: $(cat "$work/err")"
 [[ "$cli_home/.local/bin/kantel" -nt "$work/before-update" ]] || fail "install-cli.sh (update) didn't update kantel"
 if [[ "$admin" == 1 ]]; then
 	[[ "$cli_home/.local/bin/kantel-admin" -nt "$work/before-update" ]] ||
@@ -155,7 +157,7 @@ if [[ "$admin" == 1 ]]; then
 fi
 expect "install-cli.sh (update), then kantel" "$cli_home/.local/bin/kantel" --version
 
-HOME="$cli_home" sh "$github/install-cli.sh" --no-admin --dir "$work/cli-bin" 2>"$work/err" ||
+HOME="$cli_home" sh "$github/install-cli.sh" --allow-unverified --no-admin --dir "$work/cli-bin" 2>"$work/err" ||
 	fail "install-cli.sh --dir failed: $(cat "$work/err")"
 expect "install-cli.sh --dir, then kantel" "$work/cli-bin/kantel" --version
 [[ ! -e "$work/cli-bin/kantel-admin" ]] || fail "install-cli.sh --no-admin installed kantel-admin"
@@ -166,7 +168,7 @@ node_home="$work/node-home"
 mkdir -p "$node_home/.local/share/kantel" "$node_home/.local/bin"
 printf '#!/usr/bin/env node\n' >"$node_home/.local/share/kantel/kantel.mjs"
 ln -s "$node_home/.local/share/kantel/kantel.mjs" "$node_home/.local/bin/kantel"
-HOME="$node_home" sh "$github/install-cli.sh" 2>"$work/err" ||
+HOME="$node_home" sh "$github/install-cli.sh" --allow-unverified 2>"$work/err" ||
 	fail "install-cli.sh over a Node.js install failed: $(cat "$work/err")"
 [[ ! -L "$node_home/.local/bin/kantel" ]] || fail "install-cli.sh left the Node.js release's link"
 [[ ! -e "$node_home/.local/share/kantel" ]] || fail "install-cli.sh left the Node.js release's files"
@@ -176,7 +178,7 @@ echo "ok      install-cli.sh replaces a Node.js release's install"
 # A link it didn't make is left alone.
 mkdir -p "$work/other-bin"
 ln -s /bin/true "$work/other-bin/kantel"
-if HOME="$work/other-home" sh "$github/install-cli.sh" --dir "$work/other-bin" 2>"$work/err"; then
+if HOME="$work/other-home" sh "$github/install-cli.sh" --allow-unverified --dir "$work/other-bin" 2>"$work/err"; then
 	fail "install-cli.sh replaced a link it didn't make"
 fi
 grep -q "that this script didn't make" "$work/err" || fail "install-cli.sh failed, but not on the link: $(cat "$work/err")"
@@ -184,7 +186,7 @@ echo "ok      install-cli.sh leaves a link it didn't make alone"
 
 # A binary that doesn't match SHA256SUMS must not be installed.
 printf 'x' >>"$work/bad/kantel-linux-$arch"
-if KANTEL_RELEASE_URL="file://$work/bad" HOME="$work/cli-bad" sh "$github/install-cli.sh" 2>"$work/err"; then
+if KANTEL_RELEASE_URL="file://$work/bad" HOME="$work/cli-bad" sh "$github/install-cli.sh" --allow-unverified 2>"$work/err"; then
 	fail "install-cli.sh installed a kantel whose SHA-256 doesn't match"
 fi
 grep -q "SHA256SUMS says" "$work/err" || fail "install-cli.sh failed, but not on the checksum: $(cat "$work/err")"
@@ -202,7 +204,7 @@ got=$(KANTEL_RELEASE_URL="file://$github" "$up/bin/kantel" update 2>"$work/err")
 	fail "kantel update failed: $(cat "$work/err")"
 [[ "$got" == "kantel $version is up to date." ]] || fail "kantel update said '$got'"
 touch -d 2000-01-01 "$up/real/kantel"
-KANTEL_RELEASE_URL="file://$github" "$up/bin/kantel" update --force >"$work/out" 2>"$work/err" ||
+KANTEL_RELEASE_URL="file://$github" "$up/bin/kantel" update --force --allow-unverified >"$work/out" 2>"$work/err" ||
 	fail "kantel update --force failed: $(cat "$work/err")"
 [[ "$up/real/kantel" -nt "$work/before-update" && -L "$up/bin/kantel" ]] || fail "kantel update didn't replace kantel"
 grep -q "Updated kantel to $version: $up/real/kantel" "$work/out" || fail "kantel update said: $(cat "$work/out")"
@@ -212,7 +214,7 @@ fi
 expect "kantel update --force, then kantel" "$up/bin/kantel" --version
 [[ -z "$(find "$up" -name '.kantel-update-*')" ]] || fail "kantel update left a temporary file"
 touch -d 2000-01-01 "$up/real/kantel"
-if KANTEL_RELEASE_URL="file://$work/bad" "$up/bin/kantel" update --force 2>"$work/err" >/dev/null; then
+if KANTEL_RELEASE_URL="file://$work/bad" "$up/bin/kantel" update --force --allow-unverified 2>"$work/err" >/dev/null; then
 	fail "kantel update installed a kantel whose SHA-256 doesn't match"
 fi
 grep -q "SHA256SUMS says" "$work/err" || fail "kantel update failed, but not on the checksum: $(cat "$work/err")"
