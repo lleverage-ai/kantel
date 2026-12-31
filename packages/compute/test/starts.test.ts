@@ -522,6 +522,23 @@ describe("a start whose preparation fails", () => {
 		expect(now?.ports.map(({ port }) => port)).toEqual(left);
 	});
 
+	it("answers a recovery that waits once it runs or has failed, and one that doesn't at once", async () => {
+		const stub = createStubBackend();
+		let failing = false;
+		const backend: SandboxBackend = {
+			...stub,
+			recover: (id, how) =>
+				failing ? Promise.reject(new KantelError("unavailable", "the host is full")) : stub.recover(id, how),
+		};
+		const { api, tom } = setup(backend);
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		expect((await tom.recoverSandbox(id, { wait: true })).state).toBe("running");
+		expect((await tom.recoverSandbox(id)).state).toBe("starting");
+		await api.service.idle();
+		failing = true;
+		expect(await tom.recoverSandbox(id, { wait: true })).toMatchObject({ state: "error", reason: "the host is full" });
+	});
+
 	it("ends a recovered sandbox's ports once its boot is ready to go", async () => {
 		const { store } = preparing();
 		const { api, tom } = setup(createStubBackend(), { store });

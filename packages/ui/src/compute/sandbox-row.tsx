@@ -44,7 +44,7 @@ function RowButtons({
 	actions: RowActions;
 	onRename: () => void;
 }) {
-	const { can, href, busy, act } = actions;
+	const { can, step, href, busy, act } = actions;
 	const windows = can.connect && sandbox.kind === "microvm";
 	// Its one screen: the desktop, where it has one (the browser runs on it), or else its browser.
 	const screen = sandboxScreen(sandbox);
@@ -74,7 +74,8 @@ function RowButtons({
 					</a>
 				</Tooltip>
 			) : null}
-			{can.resume ? (
+			{/* One that failed has its button beside what went wrong. */}
+			{step.first === "resume" && sandbox.state !== "error" ? (
 				<IconButton
 					size="xs"
 					variant="ghost"
@@ -120,7 +121,7 @@ export const SandboxRow = memo(function SandboxRow({
 }) {
 	const [editing, setEditing] = useState(false);
 	const actions = useRowActions(sandbox, calls);
-	const { row, shown, busy, pending, can, act, href, onLink } = actions;
+	const { row, shown, busy, pending, step, act, href, onLink } = actions;
 	// What went wrong gets a line of its own under the row, across the columns, rather than being cut short in one.
 	const failure = failureOf(sandbox);
 	const tone = ticked ? "bg-selected" : "hover:bg-hover";
@@ -203,12 +204,7 @@ export const SandboxRow = memo(function SandboxRow({
 			<tr className={`kt-sandbox-row-failure flex ${hairline} ${ticked ? "bg-selected" : ""}`}>
 				<td className={column.tick} />
 				<td className="min-w-0 flex-1 px-2.5 pb-2.5" colSpan={hosting === "hosted" ? 9 : 8}>
-					<Failure
-						sandbox={sandbox}
-						text={failure}
-						recover={can.recover ? () => void act("recover") : undefined}
-						busy={busy === "recover"}
-					/>
+					<Failure sandbox={sandbox} text={failure} step={step.first} act={(what) => void act(what)} busy={busy} />
 				</td>
 			</tr>
 		</>

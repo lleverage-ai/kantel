@@ -33,7 +33,7 @@ import {
 	type StoredEventOutbox,
 } from "./store/events.ts";
 import { type ExpiryStore, memoryExpiry } from "./store/expiry.ts";
-import { type HostsStore, memoryHosts } from "./store/hosts.ts";
+import { type HostsStore, memoryHosts, type StoredJoinToken } from "./store/hosts.ts";
 import { type IdempotencyStore, memoryIdempotency, type StoredIdempotency } from "./store/idempotency.ts";
 import { type KeysStore, memoryKeys, type StoredApiKey } from "./store/keys.ts";
 import { memoryCollection, memoryCursors, memoryTable } from "./store/memory.ts";
@@ -225,6 +225,7 @@ export function createMemoryStore(): ComputeStore {
 	const webhooks = memoryTable<StoredWebhook>();
 	const deliveries = memoryTable<StoredDelivery>();
 	const idempotency = memoryTable<StoredIdempotency>();
+	const joinTokens = memoryTable<StoredJoinToken>();
 	const egress = memoryTable<StoredEgressEntry>();
 	const sandboxSamples = memoryTable<StoredSandboxSamples>();
 	const policyChanges = memoryTable<StoredPolicyChange>();
@@ -233,7 +234,7 @@ export function createMemoryStore(): ComputeStore {
 	return {
 		...people,
 		...memoryKeys(apiKeys, accounts, members, deletions, people.loadPerson),
-		...memoryHosts(accounts, members, deletions),
+		...memoryHosts(accounts, members, deletions, joinTokens),
 		...memoryRunners(apiKeys),
 		...memoryMounts(),
 		...memorySandboxes(sandboxes, putEvent),
@@ -249,7 +250,17 @@ export function createMemoryStore(): ComputeStore {
 		...memoryStickyDisks(stickyDiskVersions, diskHolders),
 		...memoryDiskHolders(diskHolders, stickyDiskVersions),
 		...memoryIdempotency(idempotency),
-		...memoryExpiry({ commands, sandboxes, idempotency, deliveries, events, eventOutbox, egress, sandboxSamples }),
+		...memoryExpiry({
+			commands,
+			sandboxes,
+			idempotency,
+			joinTokens,
+			deliveries,
+			events,
+			eventOutbox,
+			egress,
+			sandboxSamples,
+		}),
 		...memoryCursors({ sandboxes, events, snapshots, deliveries, commands, egress }),
 		accounts: accounts.collection,
 		members: members.collection,

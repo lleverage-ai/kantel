@@ -15,6 +15,8 @@ function viewerOf(caller: Caller): ComputeViewer {
 		// The API has an email only for a person who signed in with one.
 		email: caller.user?.email ?? "",
 		superAdmin: caller.superAdmin,
+		// A gateway from before it doesn't say: the console takes it that they may, as it did.
+		...(caller.sharedHosts === undefined ? {} : { sharedHosts: caller.sharedHosts }),
 	};
 }
 

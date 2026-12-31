@@ -143,7 +143,13 @@ describe("apiCompute", () => {
 		expect(adminSource.mounts).toBeUndefined();
 		expect(adminSource.images).toBeUndefined();
 		// Viewer and accounts are available immediately from `/v1/whoami` without extra round trips.
-		expect(adminSource.accounts.initialViewer).toEqual({ id: "u_ada", name: "Ada", email: "", superAdmin: true });
+		expect(adminSource.accounts.initialViewer).toEqual({
+			id: "u_ada",
+			name: "Ada",
+			email: "",
+			superAdmin: true,
+			sharedHosts: true,
+		});
 		expect(adminSource.accounts.initialAccounts?.map((a) => a.kind)).toEqual(["personal"]);
 
 		paths.length = 0;
@@ -357,7 +363,13 @@ describe("accounts", () => {
 		expect(accounts.map((account) => account.kind)).toEqual(["personal", "organisation"]);
 		expect(accounts[1]?.id).toBe(organisation.id);
 
-		expect(await source.accounts.viewer()).toEqual({ id: "u_ada", name: "Ada", email: "", superAdmin: true });
+		expect(await source.accounts.viewer()).toEqual({
+			id: "u_ada",
+			name: "Ada",
+			email: "",
+			superAdmin: true,
+			sharedHosts: true,
+		});
 	});
 });
 
@@ -373,6 +385,7 @@ describe("sandboxes", () => {
 		const [listed] = await source.sandboxes.list(accountId);
 		expect(listed?.state).toBe("running");
 		expect(listed?.unresponsive).toContain("out of memory");
+		expect(listed?.nextStep).toBe("recover");
 		expect(sandboxActions("running", listed?.unresponsive !== undefined)).toMatchObject({
 			connect: false,
 			fork: false,
@@ -1314,6 +1327,77 @@ describe("snapshots", () => {
 		expect(await source.snapshots.kindOf?.(taken.id)).toBe("isolate");
 		const gone = await source.snapshots.list(taken.id, "home/user/nowhere").catch((error: unknown) => error);
 		expect(gone).toBeInstanceOf(FilesRefusedError);
+	});
+
+	it("asks for LIST_PAGE snapshots per page and skips GET /v1/sandboxes/{id} when saving a known sandbox", async () => {
+		const { api, fetchApi } = setup();
+		const requests: { readonly method: string; readonly path: string; readonly search: string }[] = [];
+		const traced: typeof fetch = (input, init) => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
+			const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+			requests.push({ method, path: url.pathname, search: url.search });
+			return fetchApi(input, init);
+		};
+		const source = await open(traced);
+		const accountId = await personalAccount(source);
+		const sandbox = await source.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+
+		// Saving a sandbox this source already read needs only POST /v1/snapshots (0 GET /v1/sandboxes/{id}).
+		requests.length = 0;
+		const saved = await source.snapshots.save(sandbox.id, "golden");
+		expect(saved.sandboxName).toBe(sandbox.name);
+		expect(requests).toEqual([{ method: "POST", path: "/v1/snapshots", search: "" }]);
+
+		// After a rename, the updated name is used without an extra GET.
+		const renamed = await source.sandboxes.rename?.(sandbox.id, "renamed-box");
+		expect(renamed?.name).toBe("renamed-box");
+		requests.length = 0;
+		const afterRename = await source.snapshots.save(sandbox.id, "silver");
+		expect(afterRename.sandboxName).toBe("renamed-box");
+		expect(requests).toEqual([{ method: "POST", path: "/v1/snapshots", search: "" }]);
+
+		// Every saved snapshot is read, so in the longest pages; a sandbox's history a short page at a time, as it is shown.
+		requests.length = 0;
+		await source.snapshots.saved(accountId);
+		expect(requests).toHaveLength(1);
+		expect(new URLSearchParams(requests[0]?.search).get("limit")).toBe("500");
+
+		requests.length = 0;
+		await source.snapshots.history(sandbox.id, accountId);
+		expect(requests).toHaveLength(1);
+		expect(new URLSearchParams(requests[0]?.search).get("limit")).toBeNull();
+
+		// A fresh source that has never read the sandbox falls back to GET /v1/sandboxes/{id} when the gateway omits sandboxName,
+		// and skips the GET when the gateway includes sandboxName on the save response.
+		const coldRequests: string[] = [];
+		const cold = await open((input, init) => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
+			const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+			coldRequests.push(`${method} ${url.pathname}`);
+			return fetchApi(input, init);
+		});
+		coldRequests.length = 0;
+		const coldSaved = await cold.snapshots.save(sandbox.id, "bronze");
+		expect(coldSaved.sandboxName).toBe("renamed-box");
+		expect(coldRequests).toEqual(["POST /v1/snapshots", `GET /v1/sandboxes/${sandbox.id}`]);
+
+		const withNameRequests: string[] = [];
+		const withName = await open(async (input, init) => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
+			const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+			withNameRequests.push(`${method} ${url.pathname}`);
+			const response = await fetchApi(input, init);
+			if (method === "POST" && url.pathname === "/v1/snapshots" && response.ok) {
+				const body = (await response.json()) as Record<string, unknown>;
+				return Response.json({ ...body, sandboxName: "from-gateway" }, { status: response.status });
+			}
+			return response;
+		});
+		withNameRequests.length = 0;
+		const fromGateway = await withName.snapshots.save(sandbox.id, "platinum");
+		expect(fromGateway.sandboxName).toBe("from-gateway");
+		expect(withNameRequests).toEqual(["POST /v1/snapshots"]);
 	});
 });
 

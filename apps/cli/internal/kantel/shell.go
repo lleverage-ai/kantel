@@ -327,6 +327,10 @@ func isolateShell(c *cli.Context, client *api.Client, sandbox *api.Sandbox, remo
 		case api.SandboxStateStopping:
 			hint = " Once it has stopped, resume it with " + resume + ", then run " + then + " again."
 		case api.SandboxStateStopped, api.SandboxStatePaused, api.SandboxStateError:
+			if nextStep(*sandbox) == api.SandboxNextStepDelete {
+				hint = " It can't be started again: delete it with kantel delete " + sandboxID + " --yes."
+				break
+			}
 			hint = " Resume it with " + resume + ", then run " + then + " again."
 		}
 		c.Note("kantel: " + sandbox.Name + " (" + sandboxID + ") is " + string(sandbox.State) + "." + hint)

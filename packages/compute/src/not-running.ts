@@ -8,6 +8,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { nextStepOf } from "./next-step.ts";
 
 /** How long a call waits for a sandbox that is starting to run, before it answers `sandbox_starting`. */
 export const START_HOLD_MS = 60_000;
@@ -35,11 +36,13 @@ const CODES: { readonly [state in computeSchema.SandboxState]?: computeSchema.Sa
 };
 
 /** The parts of a sandbox the refusal reports. */
-interface NotRunningSandbox {
-	readonly id: string;
-	readonly state: computeSchema.SandboxState;
-	readonly reason?: string;
-}
+type NotRunningSandbox = { readonly id: string } & Parameters<typeof nextStepOf>[0];
+
+/** `nextStepOf`, as a refusal's details carry it. */
+const nextStep = (sandbox: NotRunningSandbox): Pick<computeSchema.SandboxNotRunning, "nextStep"> => {
+	const step = nextStepOf(sandbox);
+	return step === undefined ? {} : { nextStep: step };
+};
 
 /** Why a sandbox stopped, in words, from its recorded `reason`: its auto-stop, its idle stop, a rule's, or nobody's. */
 export function stoppedBecause(
@@ -80,8 +83,11 @@ export function portNotRunningText(
 			return `${named} is being deleted.`;
 		case "lost":
 			return `${named} was lost with its host, which stayed disconnected too long. It can only be deleted.`;
-		default:
-			return `${named} is in error${sandbox.reason === undefined ? "" : ` (${sandbox.reason.replace(/\.$/, "")})`}. Whoever runs it can resume it (${resume}).`;
+		default: {
+			const does =
+				nextStepOf(sandbox) === "delete" ? "It can only be deleted." : `Whoever runs it can resume it (${resume}).`;
+			return `${named} is in error${sandbox.reason === undefined ? "" : ` (${sandbox.reason.replace(/\.$/, "")})`}. ${does}`;
+		}
 	}
 }
 
@@ -98,6 +104,7 @@ export function sandboxUnresponsive(sandbox: NotRunningSandbox, apiBasePath: str
 		state: sandbox.state,
 		...(sandbox.reason === undefined ? {} : { stopReason: sandbox.reason }),
 		hint: `Recover it with ${recover} (a restart that keeps its disk), or wait for its agent to answer again`,
+		...nextStep(sandbox),
 	};
 	return new KantelError("conflict", `The sandbox's guest agent isn't answering${why}; recover it first`, {
 		...details,
@@ -126,6 +133,7 @@ export function startDropsMemory(sandbox: NotRunningSandbox, apiBasePath: string
 export function sandboxNotRunning(sandbox: NotRunningSandbox, apiBasePath: string, heldMs?: number): KantelError {
 	const code = CODES[sandbox.state] ?? "sandbox_error";
 	const resume = `kantel resume ${sandbox.id} or POST ${apiBasePath.replace(/\/+$/, "")}/sandboxes/${sandbox.id}/resume`;
+	const onlyDelete = `It can only be deleted: kantel delete ${sandbox.id}, or DELETE ${apiBasePath.replace(/\/+$/, "")}/sandboxes/${sandbox.id}`;
 	const why = sandbox.reason === undefined || sandbox.reason === "" ? "" : ` (${sandbox.reason.replace(/\.$/, "")})`;
 	let message: string;
 	let hint: string;
@@ -147,9 +155,14 @@ export function sandboxNotRunning(sandbox: NotRunningSandbox, apiBasePath: strin
 			break;
 		case "sandbox_lost":
 			message = "The sandbox is lost: its host stayed disconnected past the deadline. It can only be deleted";
-			hint = `It can only be deleted: kantel delete ${sandbox.id}, or DELETE ${apiBasePath.replace(/\/+$/, "")}/sandboxes/${sandbox.id}`;
+			hint = onlyDelete;
 			break;
 		default:
+			if (nextStepOf(sandbox) === "delete") {
+				message = `The sandbox is in error${why}; it can only be deleted`;
+				hint = onlyDelete;
+				break;
+			}
 			message = `The sandbox is ${sandbox.state === "error" ? "in error" : sandbox.state}${why}; resume it first`;
 			hint = `Resume it with ${resume}, then try again`;
 	}
@@ -159,6 +172,7 @@ export function sandboxNotRunning(sandbox: NotRunningSandbox, apiBasePath: strin
 		state: sandbox.state,
 		...(sandbox.reason === undefined || code === "sandbox_starting" ? {} : { stopReason: sandbox.reason }),
 		hint,
+		...nextStep(sandbox),
 	};
 	return new KantelError("conflict", message, { ...details });
 }

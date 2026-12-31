@@ -21,6 +21,7 @@ import {
 	type StoredDelivery,
 	type StoredSandbox,
 	sweepSummaryOf,
+	UNDELETED_SANDBOX_STATES,
 } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -626,6 +627,48 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		]);
 	});
 
+	it("finds what a sandbox depends on as the memory store does, in every state and with every reference", async () => {
+		const { store } = await open();
+		const memory = createMemoryStore();
+		const asked: string[] = [];
+		const states = [...UNDELETED_SANDBOX_STATES, "deleted"] as const;
+		for (const [at, state] of states.entries()) {
+			// Which of its host and its references it has, by the bits of `has`, each snapshot its own.
+			for (let has = 0; has < 32; has++) {
+				const named = (bit: number, kind: string) => {
+					if ((has & bit) === 0) return undefined;
+					asked.push(`snap_${kind}_${at}_${has}`);
+					return `snap_${kind}_${at}_${has}`;
+				};
+				const [latest, paused, source, upgrading] = [
+					named(2, "latest"),
+					named(4, "paused"),
+					named(8, "source"),
+					named(16, "upgrading"),
+				];
+				const sandbox = {
+					id: `sbx_${at}_${has}`,
+					accountId: `acc_${has % 3}`,
+					state,
+					...((has & 1) === 0 ? {} : { hostId: "host_1" }),
+					latestSnapshotId: latest,
+					pausedSnapshotId: paused,
+					source: source === undefined ? undefined : { snapshotId: source },
+					upgrading: upgrading === undefined ? undefined : { operationId: "op_1", snapshotId: upgrading },
+				} as unknown as StoredSandbox;
+				await store.sandboxes.put(sandbox);
+				await memory.sandboxes.put(sandbox);
+			}
+		}
+		const expected = await memory.snapshotDependents(asked);
+		expect(expected.size).toBeGreaterThan(200);
+		expect(expected.size).toBeLessThan(asked.length);
+		expect([...(await store.snapshotDependents(asked))].sort()).toEqual([...expected].sort());
+		// Only of those asked for.
+		const [some] = expected;
+		expect(await store.snapshotDependents([some ?? "", "snap_none"])).toEqual(new Set([some]));
+	});
+
 	it("finds expired automatic snapshots and undeleted sandbox dependents alike in every store", async () => {
 		const { store } = await open();
 		const putSnap = (id: string, fields: Partial<Parameters<typeof store.snapshots.put>[0]> = {}) =>
@@ -651,6 +694,18 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		await putSnap("snap_deleting", { state: "deleting", expiresAt: 100 });
 		expect(ids(await store.listExpiredAutomaticSnapshots(1_000))).toEqual(["snap_due_1", "snap_due_2"]);
 		expect(ids(await store.listExpiredAutomaticSnapshots(499))).toEqual([]);
+
+		// Ref counts: single, shared across automatic and saved, missing, and empty.
+		await putSnap("snap_shared_save", { kind: "saved", ref: "host_1/snap_due_1", expiresAt: undefined });
+		expect(await store.snapshotRefCounts([])).toEqual(new Map());
+		expect(
+			await store.snapshotRefCounts(["host_1/snap_due_1", "host_1/snap_due_2", "host_1/missing", "host_1/snap_due_1"]),
+		).toEqual(
+			new Map([
+				["host_1/snap_due_1", 2],
+				["host_1/snap_due_2", 1],
+			]),
+		);
 
 		const baseSandbox = (id: string, fields: Partial<StoredSandbox> = {}): StoredSandbox => ({
 			id,

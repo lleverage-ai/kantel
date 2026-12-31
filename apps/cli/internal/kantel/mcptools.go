@@ -276,8 +276,8 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name: "sandbox_resume",
-		Description: "Resume a stopped or paused sandbox and wait until it runs. Same id; files are as they were. With recover, " +
-			"restart the machine of one in error or whose agent isn't answering, when an answer says to recover it.",
+		Description: "Resume a stopped or paused sandbox, or one in error, and wait until it runs. Same id; files are as they were. With " +
+			"recover, restart the machine of one whose agent isn't answering, or that a resume couldn't start.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			boolean("recover", "Restart its machine, for one that is running or in error: its disk is kept and its programs end."),
@@ -290,11 +290,11 @@ var mcpTools = []mcpTool{
 			}
 			var raw json.RawMessage
 			if a.isTrue("recover") {
-				s, err := t.client.RecoverSandbox(ctx, id, api.Raw(&raw))
+				s, err := recoverAndWait(ctx, t.client, id, &raw, recoverWait)
 				if err != nil {
 					return toolResult{}, err
 				}
-				return jsonResult(raw, fmt.Sprintf("Sandbox %s is %s. A command run in it now waits for it to start.", s.ID, stateLine(*s))), nil
+				return sandboxAnswer(raw, s), nil
 			}
 			s, err := t.client.ResumeSandbox(ctx, id, api.ResumeSandboxBody{Wait: api.Ptr(true)}, api.Raw(&raw))
 			if err != nil {
@@ -356,7 +356,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "sandbox_fork",
-		Description: "Make copies of a sandbox and wait until they run: of a running one as it is now, of a stopped one from its newest snapshot. The source is unchanged.",
+		Description: "Make copies of a sandbox and wait until they run: of a running one as it is now, of a stopped one from its newest snapshot. The source is unchanged. The answer says which copies couldn't start.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			integer("count", "How many copies; default 1.", intp(1), intp(50)),
@@ -374,11 +374,19 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return toolResult{}, err
 			}
-			ids := make([]string, len(forked.Items))
-			for i, s := range forked.Items {
-				ids[i] = s.ID
+			var made, failed []string
+			for _, s := range forked.Items {
+				if s.State == api.SandboxStateError {
+					failed = append(failed, fmt.Sprintf("%s couldn't start: %s", s.ID, stateLine(s)))
+				} else {
+					made = append(made, s.ID)
+				}
 			}
-			return jsonResult(raw, "Made "+strings.Join(ids, ", ")+"."), nil
+			var lines []string
+			if len(made) > 0 {
+				lines = append(lines, "Made "+strings.Join(made, ", ")+".")
+			}
+			return jsonResult(raw, strings.Join(append(lines, failed...), "\n")), nil
 		},
 	},
 	{
