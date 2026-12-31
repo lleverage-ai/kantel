@@ -323,30 +323,29 @@ func snapshots() cli.Section {
 			},
 		},
 		{
-			Name: "snapshot rm", Summary: "Delete a snapshot", Args: []cli.Arg{{Name: "snapshotId"}},
+			Name: "snapshot rm", Summary: "Delete a snapshot for good (needs --yes)", Args: []cli.Arg{{Name: "snapshot"}},
+			Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+			Details: "Give a snapshot's ID, or a saved snapshot's name.",
 			Run: func(c *cli.Context) error {
-				client, err := Client(c)
-				if err != nil {
-					return err
+				wanted := c.Arg(0)
+				if !c.Bool("yes") {
+					return cli.Usage(fmt.Sprintf("deleting a snapshot is permanent: it erases %s. To delete it, run: kantel snapshot rm %s --yes",
+						wanted, ShellQuote(wanted)))
 				}
-				if err := client.DeleteSnapshot(c.Ctx, c.Arg(0)); err != nil {
-					return err
-				}
-				c.Emit(nil, map[string]string{"deleted": c.Arg(0)}, func() string { return "Deleted " + c.Arg(0) + "." })
-				return nil
+				return withSnapshot(c, wanted, func(client *api.Client, id string) error {
+					if err := client.DeleteSnapshot(c.Ctx, id); err != nil {
+						return err
+					}
+					c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted " + idAndName(id, wanted) + "." })
+					return nil
+				})
 			},
 		},
 	}}
 }
 
-// snapshotInfo is snapshot info: by ID first, as --from takes one, then by a saved snapshot's name.
 func snapshotInfo(c *cli.Context) error {
-	client, err := Client(c)
-	if err != nil {
-		return err
-	}
-	wanted := c.Arg(0)
-	show := func(id string) error {
+	return withSnapshot(c, c.Arg(0), func(client *api.Client, id string) error {
 		var raw json.RawMessage
 		snapshot, err := client.GetSnapshot(c.Ctx, id, api.Raw(&raw))
 		if err != nil {
@@ -354,10 +353,27 @@ func snapshotInfo(c *cli.Context) error {
 		}
 		c.Emit(raw, snapshot, func() string { return DescribeSnapshot(c, *snapshot) })
 		return nil
+	})
+}
+
+// idAndName is what a command did something to: its ID, and its name where that is what was typed.
+func idAndName(id, typed string) string {
+	if typed == id {
+		return id
+	}
+	return id + " (" + typed + ")"
+}
+
+// withSnapshot calls do with the ID of the snapshot wanted names: by ID first, as --from takes one, then by a saved
+// snapshot's name.
+func withSnapshot(c *cli.Context, wanted string, do func(client *api.Client, id string) error) error {
+	client, err := Client(c)
+	if err != nil {
+		return err
 	}
 	// A saved name may start with snap_ too, so not found falls through to the names.
 	if strings.HasPrefix(wanted, "snap_") {
-		err := show(wanted)
+		err := do(client, wanted)
 		var apiErr *api.Error
 		if err == nil || !errors.As(err, &apiErr) || apiErr.Code != "not_found" {
 			return err
@@ -377,7 +393,7 @@ func snapshotInfo(c *cli.Context) error {
 		}
 		for _, s := range page.Items {
 			if s.Name != nil && *s.Name == wanted {
-				return show(s.ID)
+				return do(client, s.ID)
 			}
 		}
 		if page.NextCursor == nil {
@@ -385,5 +401,6 @@ func snapshotInfo(c *cli.Context) error {
 		}
 		cursor = page.NextCursor
 	}
-	return cli.Fail(fmt.Sprintf(`there is no snapshot %s, or saved one called "%s": kantel snapshot list shows them`, wanted, wanted))
+	return &cli.Error{Message: fmt.Sprintf(`there is no snapshot %s, or saved one called "%s": kantel snapshot list shows them`, wanted, wanted),
+		Code: "not_found", Exit: cli.ExitFailed}
 }

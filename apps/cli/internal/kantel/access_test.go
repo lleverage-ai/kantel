@@ -273,10 +273,30 @@ func TestSnapshotFilesAndRm(t *testing.T) {
 	contains(t, "503", r.Stderr, "kantel: unavailable: The compute API failed")
 	eq(t, "503 calls", len(r.Calls), 1)
 
-	r = run(t, []string{"snapshot", "rm", "snap_1"}, opts{routes: routes{"DELETE /v1/snapshots/snap_1": func(call) any { return nil }}})
+	r = run(t, []string{"snapshot", "rm", "snap_1", "--yes"}, opts{routes: routes{"DELETE /v1/snapshots/snap_1": func(call) any { return nil }}})
 	eq(t, "rm", r.Stdout, "Deleted snap_1.\n")
-	r = run(t, []string{"snapshot", "delete", "snap_1", "--json"}, opts{routes: routes{"DELETE /v1/snapshots/snap_1": func(call) any { return nil }}})
+	r = run(t, []string{"snapshot", "delete", "snap_1", "-y", "--json"}, opts{routes: routes{"DELETE /v1/snapshots/snap_1": func(call) any { return nil }}})
 	eq(t, "rm json", r.Stdout, "{\n  \"deleted\": \"snap_1\"\n}\n")
+
+	// Without --yes it erases nothing, at a terminal or not, and says what to run.
+	for _, tty := range []bool{false, true} {
+		r = run(t, []string{"snapshot", "rm", "checks-warm"}, opts{tty: tty, stdinTTY: tty})
+		eq(t, "unasked exit", r.Code, 2)
+		contains(t, "unasked", r.Stderr, "kantel snapshot rm checks-warm --yes")
+		eq(t, "unasked calls", len(r.Calls), 0)
+	}
+
+	// A saved one by its name, and a name no snapshot has.
+	named := routes{
+		"GET /v1/snapshots":           func(call) any { return map[string]any{"items": []any{savedSnapshot}} },
+		"DELETE /v1/snapshots/snap_1": func(call) any { return nil },
+	}
+	r = run(t, []string{"snapshot", "rm", "checks-warm", "--yes"}, opts{routes: named})
+	eq(t, "by name", r.Stdout, "Deleted snap_1 (checks-warm).\n")
+	eq(t, "only saved ones", query(r.Calls[0], "kind"), "saved")
+	r = run(t, []string{"snapshot", "rm", "snap_gone", "--yes", "--json"}, opts{routes: named})
+	eq(t, "missing exit", r.Code, 1)
+	contains(t, "missing", r.Stderr, `"code":"not_found"`)
 }
 
 // query is one of a call's query parameters.
