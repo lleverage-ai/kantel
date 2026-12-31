@@ -23,6 +23,8 @@ export interface Listening {
 
 /** The largest request body read; the APIs refuse bodies over 1 MiB themselves, this only bounds memory. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** How long the rest of a body refused for its size is read and dropped before the connection is closed on it. */
+const REFUSED_BODY_MS = 2_000;
 
 /**
  * How long a client may take to send its request body. Only the request: a response, such as an
@@ -175,11 +177,35 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 		outgoing.on("close", () => {
 			if (!outgoing.writableFinished) controller.abort();
 		});
+		const chunks: Buffer[] = [];
 		const refuse = (status: number, message: string) => {
 			if (outgoing.headersSent) return;
 			outgoing.writeHead(status, { "content-type": "application/json", connection: "close" });
 			outgoing.end(JSON.stringify({ error: { code: "invalid", message } }));
 			incoming.destroy();
+		};
+		/**
+		 * As `refuse`, to a client still sending: the rest is read and dropped for a moment first. Closing on it at once
+		 * resets the connection, and the client may never see why.
+		 */
+		const refuseWhileSending = (status: number, message: string) => {
+			if (outgoing.headersSent) return;
+			chunks.length = 0;
+			const body = JSON.stringify({ error: { code: "invalid", message } });
+			outgoing.writeHead(status, {
+				"content-type": "application/json",
+				"content-length": Buffer.byteLength(body),
+				connection: "close",
+			});
+			outgoing.write(body);
+			const done = () => {
+				clearTimeout(timer);
+				outgoing.end();
+				incoming.destroy();
+			};
+			const timer = setTimeout(done, REFUSED_BODY_MS);
+			incoming.on("end", done);
+			incoming.on("close", () => clearTimeout(timer));
 		};
 		// Making the Request is in the try too: a Host header that makes no URL is a 500, never a throw out of the server.
 		const answer = async (request: () => Request): Promise<Response> => {
@@ -237,7 +263,6 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 			})().catch(() => outgoing.destroy());
 			return;
 		}
-		const chunks: Buffer[] = [];
 		let size = 0;
 		// The deadline covers receiving the request only; Node's own requestTimeout is checked only every 30 s, and
 		// Bun's node:http may not check it at all.
@@ -246,7 +271,7 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 			size += chunk.length;
 			if (size > MAX_BODY_BYTES) {
 				clearTimeout(deadline);
-				refuse(413, "Request body too large");
+				refuseWhileSending(413, "Request body too large");
 				return;
 			}
 			chunks.push(chunk);
