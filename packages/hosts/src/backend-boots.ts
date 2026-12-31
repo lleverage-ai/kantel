@@ -265,8 +265,7 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 						memory: keepMemory,
 						...(egressRevision === undefined ? {} : { revision: egressRevision }),
 					},
-					undefined,
-					DISK_COPY_TIMEOUT_MS,
+					{ timeoutMs: DISK_COPY_TIMEOUT_MS },
 				);
 			const snap = await (waitForHost === true ? whileHostAway(hostId, send) : send());
 			// Whether it kept the memory, said either way: a host that couldn't pause the machine stopped it cold.

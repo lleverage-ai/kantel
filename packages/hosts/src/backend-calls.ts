@@ -3,20 +3,18 @@
  * the call itself. It needs the hosts service, and keeps nothing.
  */
 import { base64ToBytes, bytesToBase64, KantelError, placementError } from "@kantel/contracts";
-import type { HostEvent, SandboxTier } from "./protocol.ts";
+import type { CallOptions } from "./hub-calls.ts";
+import type { SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
+export interface BackendCallOptions extends Pick<CallOptions, "signal" | "timeoutMs" | "onEvent"> {
+	/** The sandbox's host, when the caller just read it: skips looking up placement again. */
+	readonly hostId?: string;
+}
+
 export interface BackendCalls {
-	/** A call relayed to the sandbox's host. `hostId`, when the caller just read it, skips looking up placement again. */
-	call<T>(
-		sandboxId: string,
-		method: string,
-		params?: object,
-		signal?: AbortSignal,
-		timeoutMs?: number,
-		onEvent?: (event: HostEvent) => void,
-		hostId?: string,
-	): Promise<T>;
+	/** A call relayed to the sandbox's host. */
+	call<T>(sandboxId: string, method: string, params?: object, options?: BackendCallOptions): Promise<T>;
 	/** The sandbox's type and host; `not_found` for one on no host. */
 	tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }>;
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
@@ -61,21 +59,8 @@ export function createBackendCalls({
 }: {
 	readonly hosts: Pick<HostsService, "get" | "sandboxes">;
 }): BackendCalls {
-	const call = <T>(
-		sandboxId: string,
-		method: string,
-		params: object = {},
-		signal?: AbortSignal,
-		timeoutMs?: number,
-		onEvent?: (event: HostEvent) => void,
-		hostId?: string,
-	) =>
-		hosts.sandboxes.call<T>(sandboxId, method, params, {
-			...(signal === undefined ? {} : { signal }),
-			...(timeoutMs === undefined ? {} : { timeoutMs }),
-			...(onEvent === undefined ? {} : { onEvent }),
-			...(hostId === undefined ? {} : { hostId }),
-		});
+	const call = <T>(sandboxId: string, method: string, params: object = {}, options: BackendCallOptions = {}) =>
+		hosts.sandboxes.call<T>(sandboxId, method, params, options);
 
 	async function tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }> {
 		const placement = await hosts.sandboxes.placement(sandboxId);
