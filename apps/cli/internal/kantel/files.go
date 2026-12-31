@@ -363,7 +363,8 @@ func (f *follower) hold() (*api.Command, error) {
 			}
 			continue
 		}
-		if c.JSON {
+		// A killed one's own record, as what was shown of its stderr isn't kept: a kill that failed says there what to do.
+		if c.JSON || (out.ended && errs.ended && answer.Command.State == api.CommandStateKilled) {
 			return f.look()
 		}
 		if out.ended && errs.ended {
