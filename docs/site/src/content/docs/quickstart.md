@@ -50,16 +50,17 @@ The first line installs `kantel` in `~/.local/bin`, with no sudo, and works in b
 ## 4. Your first sandbox
 
 ```sh
-kantel new --type microvm --name first
+kantel new --name first
 ```
 
 ```text
-Created sbx_4kq9x2mt (first): microvm default, running.
+Created sbx_4kq9x2mt (first): microvm default, 20 GB disk, running.
   Run a command:  kantel exec sbx_4kq9x2mt -- echo hello
+  Open a shell:   kantel ssh sbx_4kq9x2mt
   Stop it:        kantel stop sbx_4kq9x2mt
 ```
 
-Without `--type` you get an isolate, which starts in milliseconds. You can also press **New** on the console's **Sandboxes** page. Run commands in it, open a shell, and look at its desktop:
+This is a microVM, a full Linux machine, because your host can run one. `--type isolate` asks for an [isolate](/sandboxes/types/) instead, which starts in milliseconds and does less. You can also press **New** on the console's **Sandboxes** page. Run commands in it, open a shell, and look at its desktop:
 
 ```sh
 kantel exec sbx_4kq9x2mt -- uname -a
