@@ -26,6 +26,8 @@ type capture struct {
 	// "" where that went to the disk.
 	from, spooled string
 	own           bool
+	// live is whether the source ran as it was taken.
+	live bool
 	// source is the source's record then.
 	source meta
 	// timings are the live snapshot's steps, and ms all of it.

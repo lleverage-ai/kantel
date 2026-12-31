@@ -174,6 +174,8 @@ export interface Placing {
 			readonly newId?: string;
 			/** The caller's attempt at making it, as a create's (`CreateSandboxInput.attempt`). */
 			readonly attempt?: number;
+			/** Of its source as it runs: refused (`conflict`) once that has stopped. */
+			readonly live?: boolean;
 			readonly egress?: HostEgress;
 			/** Orders it as its egress's revision does, and the egress its host gives it of its source's where it names none. */
 			readonly revision?: number;
@@ -836,6 +838,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						newId,
 						admission: placement.admission,
 						snapshotId: shortId("snap"),
+						...(input.live === true ? { live: true } : {}),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
 						...(input.revision === undefined ? {} : { revision: input.revision }),
 						...(source.tier !== "microvm"

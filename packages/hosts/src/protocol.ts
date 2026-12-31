@@ -1846,6 +1846,10 @@ export const HostMethods = {
 	stop: "sandbox.stop",
 	resume: "sandbox.resume",
 	start: "sandbox.start",
+	/**
+	 * With `live`, of the source as it runs: a microVM's fork is refused (`conflict`) once its source has stopped, which
+	 * without it (and on a host from before, which ignores it) is made from the source's newest snapshot there.
+	 */
 	fork: "sandbox.fork",
 	/** Replaces a sandbox's egress: `{ sandboxId, egress }` (null for the host's default). */
 	egress: "sandbox.egress",
