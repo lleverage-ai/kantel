@@ -21,6 +21,7 @@ import {
 import { isKantelError } from "@kantel/contracts";
 import { logFailure } from "@kantel/contracts/failure-log";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
+import { COMPUTE_BODY_LIMIT, FILE_URL, GITHUB_WEBHOOK } from "./body-limits.ts";
 import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due.ts";
 import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
@@ -32,17 +33,11 @@ import { createTelemetryExporter, type TelemetryExporter } from "./telemetry.ts"
 import { type RequestTiming, timeRequest } from "./timing.ts";
 import { createWebhookDispatcher, type WebhookDispatcher } from "./webhooks.ts";
 
-/** The longest body a compute route reads: a 1 MiB file in base64, with room for the rest. */
-export const COMPUTE_BODY_LIMIT = 2 * 1024 * 1024;
 /**
  * The host agent's own paths beside the account hosts' `/hosts/{hostId}` (`@kantel/hosts/http`): never the compute API's,
  * so a gateway with no host routes answers them 404 rather than asking for a sign-in. A host's ID starts `host_`.
  */
 const HOST_AGENT_PATH = /^\/hosts\/(?:register|connect)$/;
-/** A signed file URL's path under the base path: its token is one path segment. */
-const FILE_URL = new RegExp(`^${FILE_URL_PATH}/([A-Za-z0-9_-]+)$`);
-/** A GitHub App's webhook for a runner integration: no sign-in, its signature is the check (`githubWebhook`). */
-const GITHUB_WEBHOOK = /^\/github-runners\/(ghr_[a-z0-9]+)\/webhook$/;
 /** The methods a signed file URL answers: a download's GET (and HEAD), an upload's PUT. */
 const FILE_URL_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "PUT"]);
 
