@@ -131,6 +131,11 @@ const FAILED_UPDATE: ComputeFixtureOptions = {
 /** A host whose update failed: marked in its row, and why once it's opened. */
 export const UpdateFailed: Story = () => <Scenario options={FAILED_UPDATE} opened="hst_hetzner_2" />;
 
+const UNCONFINED: ComputeFixtureOptions = { hostOverrides: { hst_home: { vmsConfined: false } } };
+
+/** A host whose VMs aren't confined: said in its row, and where to see why once it's opened. */
+export const VmsNotConfined: Story = () => <Scenario options={UNCONFINED} opened="hst_home" />;
+
 /** Where the source has no live usage: what's allocated on each, as bars. */
 export const NoLiveUsage: Story = () => <Scenario usage="none" />;
 
@@ -181,6 +186,10 @@ MobileUpdating.meta = { width: 390 };
 /** A phone with a host whose update failed, opened. */
 export const MobileUpdateFailed: Story = () => <Scenario narrow options={FAILED_UPDATE} opened="hst_hetzner_2" />;
 MobileUpdateFailed.meta = { width: 390 };
+
+/** A phone with a host whose VMs aren't confined, opened. */
+export const MobileVmsNotConfined: Story = () => <Scenario narrow options={UNCONFINED} opened="hst_home" />;
+MobileVmsNotConfined.meta = { width: 390 };
 
 /** The saved snapshot limit dialog on a phone. */
 export const MobileSnapshotLimit: Story = () => <Scenario narrow limiting="hst_home" />;

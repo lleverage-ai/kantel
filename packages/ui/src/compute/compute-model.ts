@@ -2087,6 +2087,8 @@ export interface Host {
 	readonly kvm: boolean;
 	/** MicroVMs on it get /dev/kvm of their own. */
 	readonly nestedVirtualisation: boolean;
+	/** Each VM's process runs as a user of its own. Absent when it runs no VMs or hasn't said; only false is shown. */
+	readonly vmsConfined?: boolean;
 	readonly labels: Readonly<Record<string, string>>;
 	readonly lastSeenAt: number;
 	readonly joinedAt: number;

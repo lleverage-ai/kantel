@@ -177,10 +177,11 @@ The installer hands its options to `kantel-host install`, which:
 1. checks for `/dev/kvm` and nested virtualisation;
 2. copies itself to `/usr/local/bin/kantel-host`;
 3. downloads Firecracker v1.17.0 from GitHub, checked against the release's `SHA256SUMS`, then the kernel and the images into `/var/lib/kantel-host/images`. A file that is already there with the right digest isn't fetched again;
-4. registers with the control plane, and saves the host's ID and credential in `/etc/kantel-host/config.json`;
-5. writes the `kantel-host` systemd unit, then enables and starts it.
+4. tries out [what each VM's process is kept to](#what-each-vms-process-can-reach), and stops here if this machine can't do it, before the token is used, unless you add `--allow-unconfined-vms`;
+5. registers with the control plane, and saves the host's ID and credential in `/etc/kantel-host/config.json`;
+6. writes the `kantel-host` systemd unit, then enables and starts it.
 
-Without systemd, such as in a container, install stops after step 4: run `kantel-host run` as root under a supervisor of your own, and restart it when it exits.
+Without systemd, such as in a container, install stops after step 5: run `kantel-host run` as root under a supervisor of your own, and restart it when it exits.
 
 Install adds no users or groups, since `kantel-host` runs as root, and changes no sysctl settings. For microVMs, `kantel-host` sets up its own network when it registers (it starts its tiers for a moment to report what the host can run) and each time the service starts: iptables chains `KANTEL-INPUT` and `KANTEL-FORWARD`, jumped to from `INPUT`, `FORWARD` and, on a host with Docker, `DOCKER-USER`, and ip6tables rules that drop its devices' traffic. The service adds a TAP device for each microVM in `10.231.0.0/16`, with IPv6 off on it.
 
@@ -218,6 +219,7 @@ curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/insta
   get    https://kantel.example.com/v1/hosts/images/vmlinux-x86_64 to /var/lib/kantel-host/images/vmlinux (sha256 6ae3…, mode 0644)
   get    https://kantel.example.com/v1/hosts/images/sandbox-amd64.ext4.gz to /var/lib/kantel-host/images/sandbox.ext4 (sha256 8500…, unpacked as it downloads, mode 0644)
   get    https://kantel.example.com/v1/hosts/images/isolate-amd64.ext4.gz to /var/lib/kantel-host/images/isolate.ext4 (sha256 e670…, unpacked as it downloads, mode 0644)
+  check  each VM's process can run as a user of its own, tried with that Firecracker: install stops here if not (--allow-unconfined-vms goes on)
 ==> Register with https://kantel.example.com
   mkdir  /etc/kantel-host (mode 0755)
   post   https://kantel.example.com/v1/hosts/register as "builder-1", which uses the token up
@@ -249,6 +251,7 @@ It ends with what install leaves to the service, as above. The real output has t
 | `--sync-rate MBIT` | The most the host moves to and from its pool peers over the mesh, in Mbit/s, each way. Default: half the speed of the link its default route uses (half of 1 Gbit/s when that isn't known); `-1` sets no limit |
 | `--root DIR` | Where sandboxes live. Default `/var/lib/kantel-host` |
 | `--config FILE` | The settings file. Default `/etc/kantel-host/config.json` |
+| `--allow-unconfined-vms` | Install on a machine that can't [confine each VM's process](#what-each-vms-process-can-reach), and run them as `kantel-host`'s own user. For sandboxes you trust |
 | `--no-start` | Install and register, but don't start the service |
 | `--dry-run` | Print what the install would do, and change nothing. See [See what install will do](#see-what-install-will-do) |
 
@@ -274,7 +277,14 @@ Every isolate of an account then runs in one process on the host, with no VM aro
 
 A microVM is kept in by the CPU's virtualisation (KVM), and the Firecracker process around it by what it is given. Each one runs as a user of its own (from 1910000001), with no capabilities, and sees only its own VM's directory, the files it boots or restores from, `/dev/kvm` and its own network device. It can't open another VM's files, the host's settings or anything else on the machine. The files themselves stay root's, let to a VM through its group.
 
-`kantel-host` tries this when it starts. On a machine where it can't be done, such as a container that may not mount, it says so once in its log and in `sudo kantel-host doctor`, and runs Firecracker as itself. Set `requireConfinedVMs` to `true` to have it refuse to start there instead. VMs already running when a host is updated carry on as they are, until they next stop and start.
+`kantel-host` tries this when it starts. Some machines can't do it, such as a container that may not mount. What happens there depends on `requireConfinedVMs`:
+
+- **`true`**, which a new install sets: `kantel-host` doesn't start, and its log says why. The install itself checks first and stops before using the token.
+- **`false`**, for a host installed before that or with `--allow-unconfined-vms`: `kantel-host` runs Firecracker as its own user, so only the VM itself keeps a sandbox in. It warns in its log, in `sudo kantel-host doctor` and on the console's Hosts page, and the host's record has `vmsConfined: false`.
+
+Updating a host, or running install again, never changes the setting. A host that several accounts share should have it: once its record says `vmsConfined: true`, set `requireConfinedVMs` to `true` and restart `kantel-host`.
+
+VMs already running when a host is updated carry on as they are, until they next stop and start.
 
 After going back to a version of `kantel-host` from before this, VMs started this way can be stopped, resumed, saved without their memory and deleted as usual. Until each is next stopped and started, it can't be forked or saved with its memory, and its mounts and Git signing don't answer.
 
@@ -513,7 +523,7 @@ Uninstalling doesn't tell the control plane, so revoke the host as well.
 | `autoUpdate` | `true` | Whether the control plane may move the host to another version |
 | `allowUnverifiedUpdates` | `false` | Install updates without [checking who built them](#what-an-update-checks), for hosts you serve your own builds |
 | `usageIntervalSeconds` | `5` | How often the host sends its and its sandboxes' usage, up to `300`. Below `0`, never |
-| `requireConfinedVMs` | `false` | Refuse to start where VMs' processes [can't be confined](#what-each-vms-process-can-reach), rather than run them as `kantel-host` itself |
+| `requireConfinedVMs` | `true` on a new install, else `false` | Refuse to start where VMs' processes [can't be confined](#what-each-vms-process-can-reach), rather than run them as `kantel-host` itself |
 | `keepForkSnapshots` | `false` | Keep the snapshot a running microVM's fork is made from as one of its source's automatic snapshots, its disk copied into the fork. By default the fork takes that snapshot's disk, one copy of the disk fewer, and the snapshot, which nothing restores again, is deleted once the fork has started |
 | `microvm.sharedTemplate` | `true` | One template snapshot per vCPU count, serving every memory and disk, rather than one per size (see above) |
 | `microvm.minDiskGiB` | the smallest size's disk | The least disk a create may ask for apart from its size (`resources.diskGb`). Less than the smallest size's boots from scratch, as the templates are made with that |

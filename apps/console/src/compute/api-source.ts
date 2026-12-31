@@ -1919,6 +1919,7 @@ function hostOf(host: Host): UiHost {
 		sandboxes: microvmsOnly ? { isolates: 0, microvms: total } : { isolates: total, microvms: 0 },
 		kvm: host.kvm,
 		nestedVirtualisation: host.nestedVirtualisation,
+		...(host.vmsConfined === undefined ? {} : { vmsConfined: host.vmsConfined }),
 		labels: host.labels,
 		// A host not seen since it joined.
 		lastSeenAt: host.lastSeenAt ?? host.joinedAt,

@@ -1365,6 +1365,7 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 							}),
 					...(host.cpuFingerprint === undefined ? {} : { cpuFingerprint: host.cpuFingerprint }),
 					...(host.runtimeFingerprints === undefined ? {} : { runtimeFingerprints: [...host.runtimeFingerprints] }),
+					...(host.vmsConfined === undefined ? {} : { vmsConfined: host.vmsConfined }),
 					capacity: { ...host.capacity },
 					...(host.freeDiskGb === undefined ? {} : { freeDiskGb: host.freeDiskGb }),
 					...(host.diskUsage === undefined ? {} : { diskUsage: diskByRef(host.id, host.diskUsage) }),

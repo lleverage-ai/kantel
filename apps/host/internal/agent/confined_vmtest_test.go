@@ -67,6 +67,9 @@ func testConfinedVMs(t *testing.T, dir string) {
 		return h
 	}
 	h := start()
+	if said := h.Facts().VMsConfined; said == nil || !*said {
+		t.Error("its facts don't say its VMs are confined")
+	}
 	t.Cleanup(func() { h.Close() })
 	vmDir := func(id string) string { return filepath.Join(cfg.Root, "microvm", "sandboxes", id, "vm") }
 	// Its Firecracker's user, once it is shown to be one of its own with nothing more than its VM's files.

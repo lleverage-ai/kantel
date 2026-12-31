@@ -286,6 +286,7 @@ function facts(value: unknown): HostFacts {
 		...(cpu === undefined ? {} : { cpu }),
 		...(runtimes === undefined ? {} : { runtimes }),
 		...(mesh === undefined ? {} : { mesh }),
+		...(typeof value.vmsConfined === "boolean" ? { vmsConfined: value.vmsConfined } : {}),
 	};
 }
 

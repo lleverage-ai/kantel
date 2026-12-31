@@ -163,6 +163,9 @@ type Facts struct {
 	Runtimes []HostRuntime `json:"runtimes,omitempty"`
 	// Mesh is the host's WireGuard side of its pool's mesh (FeatureMesh): absent from a host without the feature.
 	Mesh *MeshFacts `json:"mesh,omitempty"`
+	// VMsConfined is whether each VM the host starts has its Firecracker run as a user of its own, seeing only that VM's
+	// files (fc.Confiner), or as the host agent's own. Absent on a host that runs no VMs, or from before it said.
+	VMsConfined *bool `json:"vmsConfined,omitempty"`
 }
 
 // CPUFingerprint is what a CPU is to a guest: its vendor (`AuthenticAMD`), family and model as /proc/cpuinfo has them,
