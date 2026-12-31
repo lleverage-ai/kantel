@@ -12,7 +12,10 @@ afterEach(async () => {
 	for (const close of closing.splice(0)) await close();
 });
 
-/** The console's source, and `lose()`: the next POST is done, and its answer lost on the way back. */
+/**
+ * The console's source, and `lose()`: the next POST is done, and its answer lost on the way back, or another given in its
+ * place, once `instead` says. It answers once that POST is done.
+ */
 async function setup() {
 	const api = createComputeApi({
 		backend: createStubBackend(),
@@ -20,14 +23,16 @@ async function setup() {
 		fetch: async () => new Response(null, { status: 204 }),
 	});
 	closing.push(() => api.close());
-	let losing: Response | true | undefined;
+	let losing: { readonly instead: Promise<Response | true>; readonly done: () => void } | undefined;
 	const source = await apiCompute({
 		headers: () => ({ authorization: "Bearer person-ada" }),
 		fetch: async (input, init) => {
 			const response = await api.fetch(new Request(new URL(String(input), "https://kantel.test"), init));
 			if (init?.method === "POST" && losing !== undefined) {
-				const instead = losing;
+				const { instead: given, done } = losing;
 				losing = undefined;
+				done();
+				const instead = await given;
 				if (instead === true) throw new TypeError("Failed to fetch");
 				return instead;
 			}
@@ -39,9 +44,10 @@ async function setup() {
 		api,
 		source,
 		accountId: account?.id as string,
-		lose: (instead: Response | true = true) => {
-			losing = instead;
-		},
+		lose: (instead: Response | true | Promise<true> = true) =>
+			new Promise<void>((done) => {
+				losing = { instead: Promise.resolve(instead), done };
+			}),
 	};
 }
 
@@ -109,6 +115,41 @@ describe("a create whose answer was lost", () => {
 		const error = { code: "conflict", message: "A call with this Idempotency-Key", details: { idempotencyKey } };
 		lose(Response.json({ error }, { status: 409 }));
 		await expect(source.sandboxes.create({ accountId, kind: "isolate" })).rejects.toThrow(said);
+	});
+
+	it("is answered it too where the answer came but can't be read", async () => {
+		const { source, accountId, lose } = await setup();
+		const input = { accountId, name: "lab", kind: "isolate" as const };
+		lose(new Response('{"id":"sbx_', { status: 201, headers: { "content-type": "application/json" } }));
+		await expect(source.sandboxes.create(input)).rejects.toThrow(SyntaxError);
+		await source.sandboxes.create(input);
+		expect(await names(source, accountId)).toEqual(["lab"]);
+	});
+
+	it("goes by the last press, whatever order two on their way at once are lost in", async () => {
+		const { source, accountId, lose } = await setup();
+		const [a, b] = [
+			{ accountId, name: "a", kind: "isolate" as const },
+			{ accountId, name: "b", kind: "isolate" as const },
+		];
+		let loseFirst = (_: true) => {};
+		const made = lose(
+			new Promise<true>((resolve) => {
+				loseFirst = resolve;
+			}),
+		);
+		const first = source.sandboxes.create(a);
+		first.catch(() => undefined);
+		await made;
+		lose();
+		await expect(source.sandboxes.create(b)).rejects.toThrow("Failed to fetch");
+		loseFirst(true);
+		await expect(first).rejects.toThrow("Failed to fetch");
+		await source.sandboxes.create(b);
+		expect(await names(source, accountId)).toEqual(["a", "b"]);
+		// Nor, once the last press is answered, is the one before it remembered: this is one more.
+		await source.sandboxes.create(a);
+		expect(await names(source, accountId)).toHaveLength(3);
 	});
 
 	it("starts afresh after a refusal, which made nothing", async () => {
