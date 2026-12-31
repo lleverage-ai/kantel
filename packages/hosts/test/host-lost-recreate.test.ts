@@ -360,8 +360,10 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		});
 		expect(sandbox).toMatchObject({ onHostLost: "recreate" });
 		expect((await service.sandboxes.placement(sandbox.id))?.hostId).toBe(a.hostId);
-		await save("older");
+		const older = await save("older");
 		const newest = await save("newest");
+		// Of one millisecond, as two saves on a fast machine may be: the later saved is still the newest.
+		await api.store.snapshots.update(newest.id, (current) => ({ ...current, createdAt: older.createdAt }));
 
 		a.host.connection.closed(1006, "gone");
 		await pass(LOST_AFTER_MS + 1_000);

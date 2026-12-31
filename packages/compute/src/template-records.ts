@@ -138,5 +138,6 @@ export const thrownAway = (entry: StoredTemplateSnapshot) => entry.state === "di
 export const live = (template: StoredTemplate | undefined): StoredTemplate | undefined =>
 	template?.retiredAt === undefined ? template : undefined;
 
+/** Newest first by `at`, of items in the order they were recorded: of two of one millisecond, the later. */
 export const newestFirst = <T>(items: readonly T[], at: (item: T) => number): T[] =>
-	[...items].sort((a, b) => at(b) - at(a));
+	[...items].reverse().sort((a, b) => at(b) - at(a));
