@@ -610,8 +610,7 @@ func commandsAndFiles() cli.Section {
 					c.Out(cli.IndentJSON(raw, file))
 					return nil
 				}
-				_, _, err = downloadToWriter(c.Ctx, client, c.Arg(0), c.Arg(1), c.IO.Stdout)
-				return err
+				return copyRemote(c.Ctx, client, c.Arg(0), c.Arg(1), c.IO.Stdout)
 			},
 		},
 		{
@@ -679,8 +678,7 @@ func commandsAndFiles() cli.Section {
 					return err
 				}
 				if local == "-" {
-					_, _, err := downloadToWriter(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
-					return err
+					return copyRemote(c.Ctx, client, c.Arg(0), remote, c.IO.Stdout)
 				}
 				filePath, target, size, err := downloadToFile(c.Ctx, client, c.Arg(0), remote, func(filePath string) (string, error) {
 					name := filePath

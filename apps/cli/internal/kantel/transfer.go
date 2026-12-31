@@ -2,8 +2,7 @@ package kantel
 
 // Copying files between this computer and a sandbox for kantel scp and kantel push, over the files API only (no SSH,
 // so it works on isolates as well as microVMs). The API reads and writes at most 1 MiB a call. A larger file comes
-// down streamed from a signed download URL when the control plane serves them, else in parallel 1 MiB ranged reads,
-// written to a temporary file and renamed into place once whole; it goes up read from disk as it goes in raw parts
+// down in one stream from a signed URL, or in 1 MiB ranged reads, to a new file renamed into place once whole; it goes up read from disk as it goes in raw parts
 // (files/parts) checked by their SHA-256 on the way in, or where those aren't taken, in 768 KiB base64 parts that one
 // command joins, which needs a microVM's shell. A directory is copied file by file, a few at a time, into an isolate;
 // into a microVM it goes as one gzipped tar.
@@ -23,7 +22,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -49,7 +47,7 @@ const (
 	// downloadPart is a part of a larger file coming down through a command, from a control plane before ranged
 	// reads: 512 KiB, whose base64 fits well inside a command's 1 MiB of output.
 	downloadPart = 512 * 1024
-	// transferConcurrency is how many files go at once, and how many ranged download parts run side by side.
+	// transferConcurrency is how many files go at once, and how many parts of one are read at once.
 	transferConcurrency = 6
 )
 
@@ -184,9 +182,6 @@ const (
 // errPartsUnsupported is putParts' answer when the sandbox, its host or Kantel doesn't take files in parts.
 var errPartsUnsupported = errors.New("files in parts aren't supported here")
 
-// errDownloadURLUnsupported is downloadByURL's answer when the control plane doesn't serve signed download URLs.
-var errDownloadURLUnsupported = errors.New("signed download URLs aren't supported here")
-
 // putPartsFile writes size bytes from f to p as raw parts (files/parts), four at a time, streaming each part straight
 // from f without holding the whole file in memory, then completes it with its size and SHA-256, so nothing is at p
 // until all of it has arrived and been checked. errPartsUnsupported when the first part is refused as not_supported
@@ -232,10 +227,10 @@ func putPartsFile(ctx context.Context, client *api.Client, sandboxID, p string, 
 		offsets = append(offsets, offset)
 	}
 	uploadErr := eachLimited(offsets, 4, func(offset int64) error { return write(offset, rawPartSize) })
-	d := <-hashed
 	if uploadErr != nil {
 		return abort(uploadErr)
 	}
+	d := <-hashed
 	if d.err != nil {
 		return abort(d.err)
 	}
@@ -291,257 +286,187 @@ func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p st
 
 var largerThan = regexp.MustCompile(`larger than`)
 
-// openTempBeside opens a new temporary file beside target, never following links. When target already exists as a
-// regular file, the temporary file is created 0600 so downloaded bytes are never exposed under broader permissions and
-// its existing mode is returned to apply before commit; otherwise it uses 0666 (subject to umask).
-func openTempBeside(target string) (*os.File, *fs.FileMode, error) {
-	createMode := fs.FileMode(0o666)
-	var commitMode *fs.FileMode
-	if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
-		perm := info.Mode().Perm()
-		commitMode = &perm
-		createMode = 0o600
-	}
-	dir, base := filepath.Dir(target), filepath.Base(target)
-	for range 16 {
-		name := filepath.Join(dir, "."+base+".kantel-"+randomSuffix())
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, createMode)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		return f, commitMode, err
-	}
-	return nil, nil, cli.Fail("couldn't create a temporary file beside " + target)
+// remoteFile is a file in a sandbox, up to the first 1 MiB of it already read.
+type remoteFile struct {
+	client    *api.Client
+	sandboxID string
+	// path is its absolute path as the API answers it; as it was asked for, where the API doesn't say.
+	path string
+	head []byte
+	// size is all of it; -1 where a control plane from before ranged reads refused a file over 1 MiB, which commands
+	// read instead.
+	size int64
 }
 
-// downloadByURL streams p from sandboxID into dst through a signed download URL (no Authorization header, refusing
-// cross-origin redirects). errDownloadURLUnsupported when the control plane doesn't serve download URLs.
-func downloadByURL(ctx context.Context, client *api.Client, sandboxID, p string, dst io.Writer) (int64, error) {
-	signed, err := client.CreateDownloadURL(ctx, sandboxID, api.FileURLBody{Path: p})
+// openRemote reads the start of the file at p in the sandbox.
+func openRemote(ctx context.Context, client *api.Client, sandboxID, p string) (*remoteFile, error) {
+	r := &remoteFile{client: client, sandboxID: sandboxID, path: p}
+	first, err := client.ReadFile(ctx, sandboxID, &api.ReadFileQuery{
+		Path: &p, Encoding: api.Ptr(api.FileEncodingBase64), Offset: api.Ptr(int64(0)), Length: api.Ptr(int64(maxFile)),
+	})
 	if err != nil {
 		var apiErr *api.Error
-		if errors.As(err, &apiErr) && (apiErr.Code == "not_supported" || apiErr.Status == 404 || apiErr.Status == 405) {
-			return 0, errDownloadURLUnsupported
+		if !errors.As(err, &apiErr) || apiErr.Code != "invalid" || !largerThan.MatchString(apiErr.Message) {
+			return nil, err
 		}
-		return 0, err
+		r.size = -1
+		return r, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signed.URL, nil)
-	if err != nil {
-		return 0, err
+	if r.head, err = base64.StdEncoding.DecodeString(first.Content); err != nil {
+		return nil, err
 	}
-	if client.UserAgent != "" {
-		req.Header.Set("User-Agent", client.UserAgent)
+	if first.Path != "" {
+		r.path = first.Path
 	}
-	base := client.HTTP
-	if base == nil {
-		base = http.DefaultClient
+	r.size = first.Size
+	if first.Offset == nil {
+		// One from before ranged reads answers the whole file, with no offset.
+		r.size = int64(len(r.head))
 	}
-	httpClient := *base
-	from := "Kantel"
-	if parsed, err := url.Parse(signed.URL); err == nil && parsed.Host != "" {
-		from = parsed.Scheme + "://" + parsed.Host
-		httpClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-			to := next.URL.Scheme + "://" + next.URL.Host
-			if to != from {
-				return &api.RedirectError{From: from, To: to}
-			}
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if base.CheckRedirect != nil {
-				return base.CheckRedirect(next, via)
-			}
-			return nil
-		}
-	}
-	res, err := httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		var redirect *api.RedirectError
-		if errors.As(err, &redirect) {
-			return 0, redirect
-		}
-		// Strip *url.Error so the signed download URL capability never leaks into diagnostics.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return 0, &api.UnreachableError{Origin: from, Err: err}
-	}
-	defer res.Body.Close()
-	if res.StatusCode >= 400 {
-		body, _ := io.ReadAll(io.LimitReader(res.Body, 64*1024))
-		var parsed struct {
-			Error *struct {
-				Code    string         `json:"code"`
-				Message string         `json:"message"`
-				Details map[string]any `json:"details"`
-			} `json:"error"`
-		}
-		if strings.Contains(res.Header.Get("Content-Type"), "application/json") && json.Unmarshal(body, &parsed) == nil && parsed.Error != nil {
-			return 0, &api.Error{Status: res.StatusCode, Code: parsed.Error.Code, Message: parsed.Error.Message, Details: parsed.Error.Details}
-		}
-		return 0, &api.Error{Status: res.StatusCode, Code: "unavailable", Message: fmt.Sprintf("Kantel answered %d", res.StatusCode)}
-	}
-	n, err := io.Copy(dst, res.Body)
-	if err != nil {
-		if ctx.Err() != nil {
-			return n, ctx.Err()
-		}
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			return n, &api.UnreachableError{Origin: from, Err: urlErr.Err}
-		}
-		return n, err
-	}
-	if res.ContentLength >= 0 && n != res.ContentLength {
-		return n, cli.Fail(fmt.Sprintf("%s came back short: %d of %d bytes", p, n, res.ContentLength))
-	}
-	return n, nil
+	return r, nil
 }
 
-// downloadRanged finishes reading a file over 1 MiB whose first bytes are head, fetching the rest in parallel 1 MiB
-// ranged reads without holding the whole file in memory. When positional is non-nil (an owned temporary file), workers
-// write ranges straight at their offsets; otherwise bytes go sequentially to dst (safe for pipes, terminals and
-// redirected stdout with an existing file offset).
-func downloadRanged(ctx context.Context, client *api.Client, sandboxID, p string, head []byte, size int64, dst io.Writer, positional io.WriterAt) (int64, error) {
-	readSlice := func(rctx context.Context, start, end int64) ([]byte, error) {
-		out := make([]byte, 0, end-start)
-		for at := start; at < end; {
-			offset := at
-			length := min(int64(maxFile), end-at)
-			part, err := client.ReadFile(rctx, sandboxID, &api.ReadFileQuery{
-				Path: &p, Encoding: api.Ptr(api.FileEncodingBase64), Offset: &offset, Length: &length,
-			})
-			if err != nil {
-				return nil, err
-			}
-			chunk, err := base64.StdEncoding.DecodeString(part.Content)
-			if err != nil {
-				return nil, err
-			}
-			if part.Size != size {
-				return nil, cli.Fail(p + " changed size while it was copied")
-			}
-			if len(chunk) == 0 {
-				return nil, cli.Fail(fmt.Sprintf("%s came back short at byte %d", p, at))
-			}
-			take := min(int64(len(chunk)), end-at)
-			out = append(out, chunk[:take]...)
-			at += take
-		}
-		return out, nil
+// copyTo writes the file to dst in order, holding a few MiB of it at most, and answers how much it wrote. One over
+// 1 MiB comes in one stream from a signed URL; what that doesn't bring (a control plane without them, a stream cut
+// part way) comes in ranged reads from where it stopped.
+func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
+	if r.size < 0 {
+		return r.copyByCommands(ctx, dst)
 	}
-
-	var offsets []int64
-	for offset := int64(len(head)); offset < size; offset += maxFile {
-		offsets = append(offsets, offset)
-	}
-
-	// Into an owned temporary file: workers write their ranges straight at their offsets.
-	if positional != nil {
-		if len(head) > 0 {
-			if _, err := positional.WriteAt(head, 0); err != nil {
-				return 0, err
-			}
-		}
-		rctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		err := eachLimited(offsets, transferConcurrency, func(offset int64) error {
-			end := min(offset+maxFile, size)
-			chunk, err := readSlice(rctx, offset, end)
-			if err != nil {
-				cancel()
-				return err
-			}
-			if _, err := positional.WriteAt(chunk, offset); err != nil {
-				cancel()
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			return 0, err
-		}
-		return size, nil
-	}
-
-	// Into a stream (stdout): prefetch up to transferConcurrency chunks ahead, writing each in order as it lands.
-	if len(head) > 0 {
-		if _, err := dst.Write(head); err != nil {
-			return 0, err
+	var written int64
+	if int64(len(r.head)) < r.size {
+		var whole bool
+		if written, whole = r.copyBySignedURL(ctx, dst); whole {
+			return written, nil
 		}
 	}
-	rctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type piece struct {
-		data []byte
-		err  error
-	}
-	slots := make(chan struct{}, transferConcurrency)
-	results := make([]chan piece, len(offsets))
-	for i := range results {
-		results[i] = make(chan piece, 1)
-	}
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for i, offset := range offsets {
-			select {
-			case <-rctx.Done():
-				return
-			case slots <- struct{}{}:
-			}
-			idx, off := i, offset
-			wg.Go(func() {
-				chunk, err := readSlice(rctx, off, min(off+maxFile, size))
-				results[idx] <- piece{chunk, err}
-			})
-		}
-	})
-	var written int64 = int64(len(head))
-	for i := range offsets {
-		p := <-results[i]
-		<-slots
-		if p.err != nil {
-			cancel()
-			wg.Wait()
-			return written, p.err
-		}
-		n, err := dst.Write(p.data)
+	if written < int64(len(r.head)) {
+		n, err := dst.Write(r.head[written:])
 		written += int64(n)
 		if err != nil {
-			cancel()
-			wg.Wait()
 			return written, err
 		}
 	}
-	wg.Wait()
-	return written, nil
+	return r.copyByRanges(ctx, dst, written)
 }
 
-// downloadWithCommands streams a file over 1 MiB in parts by commands (a control plane from before ranged reads):
-// needs a microVM, with tail, head and base64.
-func downloadWithCommands(ctx context.Context, client *api.Client, sandboxID, p string, dst io.Writer) (int64, error) {
-	out, err := runIn(ctx, client, sandboxID, "stat -c %s "+shellPath(p), 120_000)
+// copyBySignedURL streams the file from a signed download URL: how much it wrote, and whether that was all of it. Its
+// failure is no error, as ranged reads go on from there and say what is wrong; and an HTTP error would name the URL,
+// which is a secret. For that reason no redirect is followed either (it would send the URL on as its referrer).
+func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool) {
+	signed, err := r.client.CreateDownloadURL(ctx, r.sandboxID, api.FileURLBody{Path: r.path})
+	if err != nil {
+		return 0, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signed.URL, nil)
+	if err != nil {
+		return 0, false
+	}
+	if r.client.UserAgent != "" {
+		req.Header.Set("User-Agent", r.client.UserAgent)
+	}
+	var client http.Client
+	if r.client.HTTP != nil {
+		client = *r.client.HTTP
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return 0, false
+	}
+	n, err := io.Copy(dst, res.Body)
+	return n, err == nil
+}
+
+// copyByRanges writes the file from an offset on, in 1 MiB ranged reads: written in order, the next few read ahead.
+func (r *remoteFile) copyByRanges(ctx context.Context, dst io.Writer, from int64) (int64, error) {
+	reading, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type part struct {
+		data []byte
+		err  error
+	}
+	// The parts being read, in order. One more is being waited for or written.
+	parts := make(chan chan part, transferConcurrency-1)
+	go func() {
+		defer close(parts)
+		for at := from; at < r.size; at += maxFile {
+			read := make(chan part, 1)
+			select {
+			case parts <- read:
+			case <-reading.Done():
+				return
+			}
+			go func() {
+				data, err := r.readRange(reading, at, min(at+maxFile, r.size))
+				read <- part{data, err}
+			}()
+		}
+	}()
+	written := from
+	for read := range parts {
+		got := <-read
+		if got.err != nil {
+			return written, got.err
+		}
+		n, err := dst.Write(got.data)
+		written += int64(n)
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, ctx.Err()
+}
+
+// readRange is the file's bytes from one offset to another.
+func (r *remoteFile) readRange(ctx context.Context, from, to int64) ([]byte, error) {
+	out := make([]byte, 0, to-from)
+	for at := from; at < to; at = from + int64(len(out)) {
+		part, err := r.client.ReadFile(ctx, r.sandboxID, &api.ReadFileQuery{
+			Path: &r.path, Encoding: api.Ptr(api.FileEncodingBase64), Offset: &at, Length: api.Ptr(to - at),
+		})
+		if err != nil {
+			return nil, err
+		}
+		chunk, err := base64.StdEncoding.DecodeString(part.Content)
+		if err != nil {
+			return nil, err
+		}
+		if part.Size != r.size {
+			return nil, cli.Fail(r.path + " changed size while it was copied")
+		}
+		if len(chunk) == 0 {
+			return nil, cli.Fail(fmt.Sprintf("%s came back short at byte %d", r.path, at))
+		}
+		out = append(out, chunk[:min(int64(len(chunk)), to-at)]...)
+	}
+	return out, nil
+}
+
+// copyByCommands writes a file over 1 MiB, read in parts by commands: needs a microVM, with tail, head and base64.
+func (r *remoteFile) copyByCommands(ctx context.Context, dst io.Writer) (int64, error) {
+	out, err := runIn(ctx, r.client, r.sandboxID, "stat -c %s "+shellPath(r.path), 120_000)
 	if err != nil {
 		return 0, err
 	}
 	size, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
 	if err != nil || size < 0 {
-		return 0, cli.Fail("couldn't read the size of " + p)
+		return 0, cli.Fail("couldn't read the size of " + r.path)
 	}
 	var written int64
-	for offset := int64(0); offset < size; offset += downloadPart {
-		encoded, err := runIn(ctx, client, sandboxID,
-			fmt.Sprintf("tail -c +%d %s | head -c %d | base64 -w0", offset+1, shellPath(p), downloadPart), 120_000)
+	for written < size {
+		encoded, err := runIn(ctx, r.client, r.sandboxID,
+			fmt.Sprintf("tail -c +%d %s | head -c %d | base64 -w0", written+1, shellPath(r.path), downloadPart), 120_000)
 		if err != nil {
 			return written, err
 		}
 		part, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
-		if int64(len(part)) != min(downloadPart, size-offset) {
-			return written, cli.Fail(fmt.Sprintf("%s came back short at byte %d: it needs tail, head and base64 in the sandbox", p, offset))
+		if int64(len(part)) != min(downloadPart, size-written) {
+			return written, cli.Fail(fmt.Sprintf("%s came back short at byte %d: it needs tail, head and base64 in the sandbox", r.path, written))
 		}
 		n, err := dst.Write(part)
 		written += int64(n)
@@ -552,114 +477,78 @@ func downloadWithCommands(ctx context.Context, client *api.Client, sandboxID, p 
 	return written, nil
 }
 
-// downloadToWriter streams p from sandboxID into dst: in one call up to 1 MiB; above, through a signed download URL
-// where the control plane serves them, else in parallel 1 MiB ranged reads, or commands for a control plane from before
-// ranged reads. Answers the resolved remote path and bytes written.
-func downloadToWriter(ctx context.Context, client *api.Client, sandboxID, p string, dst io.Writer) (string, int64, error) {
-	offset := int64(0)
-	first, err := client.ReadFile(ctx, sandboxID, &api.ReadFileQuery{
-		Path: &p, Encoding: api.Ptr(api.FileEncodingBase64), Offset: &offset, Length: api.Ptr(int64(maxFile)),
-	})
+// copyRemote writes the file at p in the sandbox to dst as it comes.
+func copyRemote(ctx context.Context, client *api.Client, sandboxID, p string, dst io.Writer) error {
+	r, err := openRemote(ctx, client, sandboxID, p)
 	if err != nil {
-		var apiErr *api.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != "invalid" || !largerThan.MatchString(apiErr.Message) {
-			return "", 0, err
-		}
-		n, err := downloadWithCommands(ctx, client, sandboxID, p, dst)
-		return p, n, err
+		return err
 	}
-	head, err := base64.StdEncoding.DecodeString(first.Content)
-	if err != nil {
-		return "", 0, err
-	}
-	filePath := first.Path
-	if filePath == "" {
-		filePath = p
-	}
-	// One from before ranged reads answers the whole file, with no offset.
-	if first.Offset == nil || int64(len(head)) >= first.Size {
-		n, err := dst.Write(head)
-		return filePath, int64(n), err
-	}
-	if n, err := downloadByURL(ctx, client, sandboxID, filePath, dst); !errors.Is(err, errDownloadURLUnsupported) {
-		return filePath, n, err
-	}
-	n, err := downloadRanged(ctx, client, sandboxID, p, head, first.Size, dst, nil)
-	return filePath, n, err
+	_, err = r.copyTo(ctx, dst)
+	return err
 }
 
-// downloadToFile copies p from sandboxID to the local path targetFor(resolvedRemotePath) chooses, writing into a
-// temporary file beside it and renaming it into place only once all of it has arrived. A cut transfer removes its
-// temporary file and never leaves a file that looks whole.
-func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(filePath string) (string, error)) (string, string, int64, error) {
-	offset := int64(0)
-	first, err := client.ReadFile(ctx, sandboxID, &api.ReadFileQuery{
-		Path: &p, Encoding: api.Ptr(api.FileEncodingBase64), Offset: &offset, Length: api.Ptr(int64(maxFile)),
-	})
-	legacy := false
+// downloadToFile copies the file at p in the sandbox to where targetFor says, given its absolute path: that path, the
+// local one and its size. The local file is replaced only once all of it has arrived, keeping its permissions.
+func downloadToFile(ctx context.Context, client *api.Client, sandboxID, p string, targetFor func(remote string) (string, error)) (string, string, int64, error) {
+	r, err := openRemote(ctx, client, sandboxID, p)
 	if err != nil {
-		var apiErr *api.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != "invalid" || !largerThan.MatchString(apiErr.Message) {
-			return "", "", 0, err
-		}
-		legacy = true
+		return "", "", 0, err
 	}
-	filePath := p
-	var head []byte
-	if !legacy {
-		head, err = base64.StdEncoding.DecodeString(first.Content)
+	target, err := targetFor(r.path)
+	if err != nil {
+		return "", "", 0, err
+	}
+	size, err := r.save(ctx, target)
+	return r.path, target, size, err
+}
+
+// save writes the file to a new one beside target and renames it into place, so a transfer that is cut leaves target
+// as it was. Through a link it is the file linked to that is replaced; a device or a pipe is written to.
+func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
+	if real, err := filepath.EvalSymlinks(target); err == nil {
+		target = real
+	}
+	mode := fs.FileMode(0o666)
+	// Opened as writing over it would, so one that may not be written to is refused.
+	existing, err := os.OpenFile(target, os.O_WRONLY, 0)
+	replaces := err == nil
+	if replaces {
+		info, err := existing.Stat()
+		if err == nil && !info.Mode().IsRegular() {
+			n, err := r.copyTo(ctx, existing)
+			return n, errors.Join(err, existing.Close())
+		}
+		_ = existing.Close()
 		if err != nil {
-			return "", "", 0, err
+			return 0, err
 		}
-		if first.Path != "" {
-			filePath = first.Path
-		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
 	}
-	target, err := targetFor(filePath)
+	// Until it has the permissions of the file it replaces, only its owner reads it. A new one's are the umask's.
+	created := mode
+	if replaces {
+		created = 0o600
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".kantel-"+randomSuffix()),
+		os.O_WRONLY|os.O_CREATE|os.O_EXCL, created)
 	if err != nil {
-		return "", "", 0, err
+		return 0, err
 	}
-	tmp, commitMode, err := openTempBeside(target)
-	if err != nil {
-		return "", "", 0, err
+	n, err := r.copyTo(ctx, f)
+	if err == nil && replaces {
+		err = f.Chmod(mode)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	var n int64
-	switch {
-	case legacy:
-		n, err = downloadWithCommands(ctx, client, sandboxID, p, tmp)
-	case first.Offset == nil || int64(len(head)) >= first.Size:
-		var wrote int
-		wrote, err = tmp.Write(head)
-		n = int64(wrote)
-	default:
-		n, err = downloadByURL(ctx, client, sandboxID, filePath, tmp)
-		if errors.Is(err, errDownloadURLUnsupported) {
-			n, err = downloadRanged(ctx, client, sandboxID, p, head, first.Size, tmp, tmp)
-		}
+	err = errors.Join(err, f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), target)
 	}
 	if err != nil {
-		return "", "", 0, err
+		_ = os.Remove(f.Name())
+		return 0, err
 	}
-	if commitMode != nil {
-		if err := tmp.Chmod(*commitMode); err != nil {
-			return "", "", 0, err
-		}
-	}
-	if err := tmp.Close(); err != nil {
-		return "", "", 0, err
-	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
-		return "", "", 0, err
-	}
-	committed = true
-	return filePath, target, n, nil
+	return n, nil
 }
 
 // executableMode is a local file's mode for the API when it is executable, such as 0755; else "".

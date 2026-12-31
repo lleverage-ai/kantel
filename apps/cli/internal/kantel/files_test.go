@@ -814,6 +814,16 @@ func TestScpReadsAFileOverOneMiBInRangedReads(t *testing.T) {
 	eq(t, "remaining reads", strings.Join(rest, " "), "1048576:1048576 2097152:300")
 }
 
+// ranged answers ranged reads of content, as GET /files does.
+func ranged(path string, content []byte) func(call) any {
+	return func(c call) any {
+		offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+		length, _ := strconv.Atoi(url.Values(c.Query).Get("length"))
+		return map[string]any{"path": path, "encoding": "base64", "size": len(content), "offset": offset,
+			"content": base64.StdEncoding.EncodeToString(content[offset:min(offset+length, len(content))])}
+	}
+}
+
 func TestScpStreamsALargeFileFromASignedDownloadURL(t *testing.T) {
 	dir := t.TempDir()
 	big := bigPattern(2*1024*1024 + 513)
@@ -861,78 +871,91 @@ func TestScpStreamsALargeFileFromASignedDownloadURL(t *testing.T) {
 	eq(t, "ranged calls", ranged, 1)
 }
 
-func TestDownloadCutTransferLeavesNoPartialOrTempFile(t *testing.T) {
+func TestDownloadGoesOnInRangedReadsFromWhereItsStreamWasCut(t *testing.T) {
 	dir := t.TempDir()
+	big := bigPattern(3*1024*1024 + 100)
+	const sent = maxFile + 128*1024
+	cutServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(big)))
+		_, _ = w.Write(big[:sent])
+		panic(http.ErrAbortHandler)
+	}))
+	defer cutServer.Close()
+	signed := func(call) any {
+		return map[string]any{"url": cutServer.URL + "/v1/files/kfu_secret", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
+	}
+	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "got.bin"}, opts{configDir: dir, routes: routes{
+		"GET /v1/sandboxes/sbx_test1/files":               ranged("/srv/big.bin", big),
+		"POST /v1/sandboxes/sbx_test1/files/download-url": signed,
+	}})
+	eq(t, "exit", r.Code, 0)
+	got, _ := os.ReadFile(filepath.Join(dir, "got.bin"))
+	eq(t, "same", bytes.Equal(got, big), true)
+	for _, c := range r.Calls {
+		offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+		if c.Method == "GET" && offset > 0 && offset < maxFile {
+			t.Errorf("read again from %d", offset)
+		}
+	}
+
+	// With those failing too, the file there stays as it was, nothing is left beside it, and the URL isn't told.
 	existing := filepath.Join(dir, "keep.bin")
 	if err := os.WriteFile(existing, []byte("original"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	big := bigPattern(2*1024*1024 + 100)
-	// Signed URL advertises the full Content-Length, writes part of it, then cuts the connection.
-	cutServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hj, ok := w.(http.Hijacker)
-		if !ok {
-			http.Error(w, "no hijack", 500)
-			return
-		}
-		conn, buf, err := hj.Hijack()
-		if err != nil {
-			return
-		}
-		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n", len(big))
-		_, _ = buf.Write(big[:128*1024])
-		_ = buf.Flush()
-		_ = conn.Close()
-	}))
-	defer cutServer.Close()
-
-	baseRoutes := func() routes {
-		return routes{
+	for _, name := range []string{"keep.bin", "fresh.bin"} {
+		r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", name}, opts{configDir: dir, routes: routes{
 			"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
-				offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
-				length, _ := strconv.Atoi(url.Values(c.Query).Get("length"))
-				return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": offset,
-					"content": base64.StdEncoding.EncodeToString(big[offset:min(offset+length, len(big))])}
+				if url.Values(c.Query).Get("offset") != "0" {
+					return kantelError(503, "unavailable", "host went away")
+				}
+				return ranged("/srv/big.bin", big)(c)
 			},
-			"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-				return map[string]any{"url": cutServer.URL + "/v1/files/kfu_cut", "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
-			},
+			"POST /v1/sandboxes/sbx_test1/files/download-url": signed,
+		}})
+		eq(t, "exit", r.Code, 1)
+		contains(t, "says why", r.Stderr, "host went away")
+		if strings.Contains(r.Stderr+r.Stdout, "kfu_secret") {
+			t.Errorf("the signed URL was told: %s", r.Stderr)
 		}
 	}
-
-	// Overwriting an existing file: fails, keeps the original untouched, leaves no temp files.
-	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "keep.bin"}, opts{configDir: dir, routes: baseRoutes()})
-	if r.Code == 0 {
-		t.Fatal("expected cut signed download to fail")
-	}
-	got, _ := os.ReadFile(existing)
-	eq(t, "existing untouched", string(got), "original")
-
-	// Writing a new file when a ranged fallback part fails mid-way: fails, leaves neither destination nor temp file.
-	r2 := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "fresh.bin"}, opts{configDir: dir, routes: routes{
-		"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
-			offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
-			if offset > 0 {
-				return kantelError(503, "unavailable", "host went away")
-			}
-			return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": 0,
-				"content": base64.StdEncoding.EncodeToString(big[:maxFile])}
-		},
-		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-			return kantelError(501, "not_supported", "mounts off")
-		},
-	}})
-	if r2.Code == 0 {
-		t.Fatal("expected cut ranged download to fail")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "fresh.bin")); err == nil {
-		t.Error("fresh.bin exists after failed download")
-	}
+	kept, _ := os.ReadFile(existing)
+	eq(t, "existing untouched", string(kept), "original")
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
-		if strings.Contains(entry.Name(), ".kantel-") {
-			t.Errorf("leftover temp file: %s", entry.Name())
+		if entry.Name() == "fresh.bin" || strings.Contains(entry.Name(), ".kantel-") {
+			t.Errorf("left behind: %s", entry.Name())
 		}
+	}
+}
+
+func TestDownloadWritesThroughLinks(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(real, []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.txt", filepath.Join(dir, "link.txt")); err != nil {
+		t.Skip("no links here")
+	}
+	get := func(target string) result {
+		return run(t, []string{"files", "get", "sbx_test1", "/srv/a.txt", target}, opts{configDir: dir, routes: routes{
+			"GET /v1/sandboxes/sbx_test1/files": ranged("/srv/a.txt", []byte("new")),
+		}})
+	}
+	eq(t, "exit", get("link.txt").Code, 0)
+	got, _ := os.ReadFile(real)
+	eq(t, "the file linked to", string(got), "new")
+	link, err := os.Lstat(filepath.Join(dir, "link.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "still a link", link.Mode()&os.ModeSymlink != 0, true)
+	if err := os.Chmod(real, 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		eq(t, "a read-only file is refused", get("link.txt").Code, 1)
 	}
 }
 
@@ -968,7 +991,7 @@ func TestFilesGetStreamsParallelRangedReadsToStdout(t *testing.T) {
 	}
 }
 
-func TestDownloadToWriterStreamsToPipeAndPreservesFileOffset(t *testing.T) {
+func TestCopyRemoteWritesToAPipeAndWhereAFileIs(t *testing.T) {
 	big := bigPattern(2*1024*1024 + 123)
 	f := newFake(t, routes{
 		"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
@@ -995,7 +1018,7 @@ func TestDownloadToWriterStreamsToPipeAndPreservesFileOffset(t *testing.T) {
 		defer close(done)
 		gotPipe, readErr = io.ReadAll(pr)
 	}()
-	if _, _, err := downloadToWriter(context.Background(), client, "sbx_test1", "/srv/big.bin", pw); err != nil {
+	if err := copyRemote(context.Background(), client, "sbx_test1", "/srv/big.bin", pw); err != nil {
 		t.Fatalf("download to pipe: %v", err)
 	}
 	_ = pw.Close()
@@ -1016,7 +1039,7 @@ func TestDownloadToWriterStreamsToPipeAndPreservesFileOffset(t *testing.T) {
 	if _, err := outFile.Write(prefix); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := downloadToWriter(context.Background(), client, "sbx_test1", "/srv/big.bin", outFile); err != nil {
+	if err := copyRemote(context.Background(), client, "sbx_test1", "/srv/big.bin", outFile); err != nil {
 		t.Fatalf("download to redirected file: %v", err)
 	}
 	if _, err := outFile.Write(footer); err != nil {
@@ -1074,33 +1097,6 @@ func TestDownloadPreservesExistingPermissionsWithoutBroadTempFile(t *testing.T) 
 		}
 		eq(t, fmt.Sprintf("committed mode %04o", wantMode), info.Mode().Perm(), wantMode)
 	}
-}
-
-func TestSignedDownloadTransportErrorDoesNotLeakCapability(t *testing.T) {
-	dir := t.TempDir()
-	big := bigPattern(1024*1024 + 64)
-	// Start and immediately close a server so requests to its URL fail at transport level.
-	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	deadURL := dead.URL
-	dead.Close()
-
-	secretToken := "kfu_super_secret_download_capability_12345"
-	r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "out.bin"}, opts{configDir: dir, routes: routes{
-		"GET /v1/sandboxes/sbx_test1/files": func(c call) any {
-			return map[string]any{"path": "/srv/big.bin", "encoding": "base64", "size": len(big), "offset": 0,
-				"content": base64.StdEncoding.EncodeToString(big[:maxFile])}
-		},
-		"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any {
-			return map[string]any{"url": deadURL + "/v1/files/" + secretToken, "method": "GET", "path": "/srv/big.bin", "expiresAt": time.Now().Add(time.Hour).UnixMilli()}
-		},
-	}})
-	if r.Code == 0 {
-		t.Fatal("expected failure against closed download server")
-	}
-	if strings.Contains(r.Stderr, secretToken) || strings.Contains(r.Stdout, secretToken) {
-		t.Fatalf("signed download token leaked in diagnostics:\nstderr=%s\nstdout=%s", r.Stderr, r.Stdout)
-	}
-	contains(t, "reports origin", r.Stderr, deadURL)
 }
 
 func TestFilesGetStopsWhenAFileChangesSize(t *testing.T) {
