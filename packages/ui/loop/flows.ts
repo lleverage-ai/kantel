@@ -266,6 +266,23 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "Add host opened again after hours has a command that is good for its hour",
+		story: "compute--hosts-page--adding-reachable",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const add = page.getByRole("button", { name: "Add host", exact: true });
+			const dialog = page.getByRole("dialog", { name: "Add host" });
+			await dialog.getByText(/expires in/).waitFor();
+			const first = await dialog.getByText(/expires in/).textContent();
+			await page.keyboard.press("Escape");
+			await dialog.waitFor({ state: "hidden" });
+			await page.clock.fastForward(2 * 3_600_000);
+			await add.click();
+			await dialog.getByText(/expires in/).waitFor();
+			is("the time left", await dialog.getByText(/expires in/).textContent(), first);
+		},
+	},
+	{
 		name: "a clock far ahead doesn't make one join command after another",
 		story: "compute--host-join--clock-ahead",
 		before: (page) => page.clock.install(),

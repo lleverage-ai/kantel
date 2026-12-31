@@ -112,8 +112,9 @@ export function HostJoinCommand({
 
 	const shown = usePageShown();
 	const tick = useNow(1000, shown);
-	const ahead = useRef((nowAtFirst ?? tick) - tick);
-	const now = tick + ahead.current;
+	// Against the real time: the shared clock's is an old one until it has been listened to.
+	const [ahead] = useState(() => (nowAtFirst === undefined ? 0 : nowAtFirst - Date.now()));
+	const now = tick + ahead;
 	const age = made.at === undefined ? 0 : tick - made.at;
 	const ranOut = made.join !== undefined && now >= made.join.expiresAt && age >= AGAIN_MS;
 	useEffect(() => {
