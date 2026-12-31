@@ -1252,7 +1252,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		}
 	});
 
-	it("skips empty also= lookups on listCommands and answers forks without re-reading them", async () => {
+	it("skips empty also= lookups on listCommands and answers forks that start without re-reading them", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
 		await migrateComputeStore(database.driver);
@@ -1311,7 +1311,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(queries.filter((q) => q.sql.includes("kind = 'commands' AND id IN"))).toEqual([]);
 		}
 
-		// Forks (both wait: false and wait: true) answer from the records just written without per-fork SELECTs.
+		// Forks answer from the records just written; waited for, each is read once more after the last has booted.
 		const sandboxSelects = () =>
 			queries.filter((q) => q.sql.startsWith("SELECT") && q.params[0] === "sandboxes").length;
 
@@ -1338,7 +1338,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(syncForks.status).toBe(201);
 		expect(syncForks.body.items).toHaveLength(4);
 		expect(syncForks.body.items.every((item) => item.state === "running")).toBe(true);
-		expect(sandboxSelects()).toBeLessThanOrEqual(3);
+		expect(sandboxSelects()).toBeLessThanOrEqual(3 + 4);
 		for (const item of syncForks.body.items) {
 			const fetched = await call("GET", `/sandboxes/${item.id}`);
 			expect(fetched.body).toEqual(item);

@@ -483,7 +483,7 @@ export function createCreates(options: CreatesOptions): Creates {
 		{ atOnce, eligibleHosts, ref, source }: ForkPlan,
 		forks: readonly StoredSandbox[],
 		egress: BootEgress,
-	): Promise<(StoredSandbox | undefined)[]> {
+	): Promise<void> {
 		// The source's exposed ports, as they are now: each fork gets them once it runs (`copyPorts`).
 		// Only for a caller who may open them (`access`): a port is exposed as its caller, and stops working once they
 		// may not (`stillAllowed`), so one copied for a key without the scope would be listed but refuse everyone. Such a
@@ -510,7 +510,7 @@ export function createCreates(options: CreatesOptions): Creates {
 				}
 			}
 		};
-		const bootFork = async (fork: StoredSandbox): Promise<StoredSandbox | undefined> => {
+		const bootFork = async (fork: StoredSandbox): Promise<void> => {
 			const booted = await boot(
 				fork,
 				() =>
@@ -542,7 +542,7 @@ export function createCreates(options: CreatesOptions): Creates {
 				fork,
 				{ egressRevision: fork.egressRevision, ...egress.signing },
 			);
-			if (booted?.state !== "running") return booted;
+			if (booted?.state !== "running") return;
 			// An environment attached to its source while stopped: its files and repositories, which the copied disk
 			// never had.
 			if ((booted.pendingProvision?.length ?? 0) > 0) {
@@ -552,7 +552,6 @@ export function createCreates(options: CreatesOptions): Creates {
 			// Best effort, as each port is: a failure here (its records' store down, say) leaves this fork running without
 			// them.
 			if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(() => undefined);
-			return booted;
 		};
 		const leased = forks.map((fork) => ({ fork, lease: claims.keep("booting", fork) }));
 		return track([source.id, ...forks.map((fork) => fork.id)], async () => {
@@ -560,12 +559,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			const ended = await inTurns(leased, atOnce, async ({ fork, lease }) =>
 				Promise.allSettled([lease.over(() => bootFork(fork))]),
 			);
-			const booted: (StoredSandbox | undefined)[] = [];
-			for (const [end] of ended) {
-				if (end.status === "rejected") throw end.reason;
-				booted.push(end.value);
-			}
-			return booted;
+			for (const [end] of ended) if (end.status === "rejected") throw end.reason;
 		});
 	}
 
@@ -581,20 +575,14 @@ export function createCreates(options: CreatesOptions): Creates {
 			const forks = forkRecords(principal, plan);
 			const { stored, egress } = await storeForks(principal, plan, forks);
 			const work = bootForks(principal, role, plan, stored, egress);
+			if (body.wait === true) await work;
+			else keepGoing(work, "fork");
 			// Their host's record read once for them all.
 			const hosts = new Map<string, Promise<StoredHost | undefined>>();
-			if (body.wait !== true) {
-				keepGoing(work, "fork");
-				// As written, with none of its environments that went meanwhile: they are starting.
-				const items = await inTurns(stored, RECORDS_AT_ONCE, (fork) => sandboxView(fork, principal, hosts));
-				return { items };
-			}
-			const booted = await work;
-			// As each boot wrote it (`running` or `error`), unless something else moved it meanwhile, such as a delete.
-			const items = await inTurns(
-				stored.map((fork, index) => ({ fork, booted: booted[index] })),
-				RECORDS_AT_ONCE,
-				async ({ fork, booted: latest }) => sandboxView(latest ?? (await mustGetSandbox(fork.id)), principal, hosts),
+			// As written while they start, without the environments that went meanwhile. Waited for, each is read once all have
+			// booted: one may have been stopped or deleted while the others did.
+			const items = await inTurns(stored, RECORDS_AT_ONCE, async (fork) =>
+				sandboxView(body.wait === true ? await mustGetSandbox(fork.id) : fork, principal, hosts),
 			);
 			return { items };
 		});
