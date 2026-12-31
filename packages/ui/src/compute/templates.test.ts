@@ -16,6 +16,7 @@ import {
 	templateVariableProblems,
 } from "./template-draft.ts";
 import { BASE_STABLE, createTemplateFixtures, sampleTemplateBases, sampleTemplates } from "./template-fixtures.ts";
+import { resourcesText, templatePickHint, waitsForImage } from "./template-summary.ts";
 import { buildPollMs } from "./template-view.ts";
 import {
 	baseText,
@@ -24,11 +25,8 @@ import {
 	freshnessText,
 	imageText,
 	rebuildText,
-	resourcesText,
 	shortFreshnessText,
-	templatePickHint,
-	waitsForImage,
-} from "./templates-page.tsx";
+} from "./template-words.ts";
 
 const MINUTE = 60_000;
 const byName = (name: string): Template => {
