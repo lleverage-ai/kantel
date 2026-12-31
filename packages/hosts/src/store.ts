@@ -212,9 +212,16 @@ export interface PlacementRecord {
 	/**
 	 * A copy its host made after the sandbox's placement went (a create's or fork's late answer, `fenceOrphan`), fenced
 	 * only so it is deleted there as a lost host's copy is: never a loss of the sandbox, so it is never reported to the
-	 * compute plane (`ComputeHooks.sandboxLost`) nor offered to its loss passes. It names no attempt.
+	 * compute plane (`ComputeHooks.sandboxLost`) nor offered to its loss passes. So too for the copy of an attempt at
+	 * making the sandbox that was given up on (`LeftCopies.letGo`). It names no attempt, and nothing is placed over it.
 	 */
 	readonly orphan?: true;
+	/**
+	 * The gateway's run that is deleting a fenced copy on its host (`LeftCopies.runFences`), and when that is over
+	 * whatever became of the run. A delete names a sandbox by its ID alone, so one is at its host at a time and the
+	 * placement stays until it has ended: none is left to land on what is placed there next.
+	 */
+	readonly deleter?: { readonly by: string; readonly until: number };
 }
 
 /** What placement needs from each host's placements: its booked microVM vCPUs and isolate owners. */
@@ -258,14 +265,16 @@ export interface HostStore {
 	 * writing nothing, when it didn't. With `maxVcpus` (its pool's vCPU cap, `Placement.maxVcpus`), a microVM is put only
 	 * while the host's live microVMs' vCPUs (`bookedOn`) and its own are at most that, or the host has none booked, checked
 	 * in the same write: else it answers "vcpus", writing nothing, so creates at once can't both take the last of it.
-	 * Never over a late copy's fence (`PlacementRecord.orphan`), judged in the same write: it answers "orphan", writing
-	 * nothing, until that copy is deleted.
+	 * Only over the placement its caller read and may replace (`over`, exactly as it was), or none, judged in the same
+	 * write: with any other there it answers "taken", writing nothing. So a create that was overtaken since it looked
+	 * never writes over what a later one placed.
 	 */
 	placeOnTakingHost(
 		placement: PlacementRecord,
 		poolId?: string,
 		maxVcpus?: number,
-	): Promise<{ readonly poolId?: string } | "vcpus" | "orphan" | undefined>;
+		over?: PlacementRecord,
+	): Promise<{ readonly poolId?: string } | "vcpus" | "taken" | undefined>;
 	/**
 	 * Everything that has something on `hostId`, in one read: its own placements (a lost one not), and placements on
 	 * other hosts with an upgrade under way whose microVM is (or may be) there, or an upgraded isolate there still to be
@@ -330,6 +339,11 @@ function occupies(placement: PlacementRecord, hostId: string): boolean {
 	return (
 		placement.upgrade?.target === hostId || placement.move?.target === hostId || placement.cleanup?.hostId === hostId
 	);
+}
+
+/** Whether a placement is as `other` was read, as it is kept (`JSON.stringify`). */
+function sameRecord(placement: PlacementRecord, other: PlacementRecord | undefined): boolean {
+	return other !== undefined && JSON.stringify(placement) === JSON.stringify(other);
 }
 
 /** Placements grouped by their host, in the order given. */
@@ -416,10 +430,11 @@ export function createMemoryHostStore(): HostStore {
 				.sort((a, b) => a.createdAt - b.createdAt || a.sandboxId.localeCompare(b.sandboxId))
 				.map(copy);
 		},
-		async placeOnTakingHost(placement, poolId, maxVcpus) {
+		async placeOnTakingHost(placement, poolId, maxVcpus, over) {
 			const host = hosts.get(placement.hostId);
+			const there = placements.get(placement.sandboxId);
+			if (there !== undefined && !sameRecord(there, over)) return "taken";
 			if (!admits(host, poolId)) return undefined;
-			if (placements.get(placement.sandboxId)?.orphan === true) return "orphan";
 			if (maxVcpus !== undefined && placement.tier === "microvm") {
 				const booked = bookedOn([...placements.values()], placement.hostId, placement.sandboxId);
 				if (booked > 0 && booked + placement.vcpus > maxVcpus) return "vcpus";
@@ -566,13 +581,16 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			values,
 		);
 	};
-	/**
-	 * An admission's upsert never writes over a late copy's fence (`PlacementRecord.orphan`): the row it would replace.
-	 */
-	const notOrphan =
-		driver.dialect === "postgres"
-			? "(compute_placements.data::jsonb ->> 'orphan') IS NULL"
-			: "json_extract(compute_placements.data, '$.orphan') IS NULL";
+	/** What an admission does where its sandbox is placed already: writes over `over` as it was read, or nothing. */
+	const overOnly = (over: PlacementRecord | undefined) =>
+		over === undefined
+			? { sql: "ON CONFLICT (sandbox_id) DO NOTHING", params: [] }
+			: {
+					sql: `ON CONFLICT (sandbox_id) DO UPDATE SET host_id = excluded.host_id, created_at = excluded.created_at,
+					data = excluded.data
+				WHERE compute_placements.data = ?`,
+					params: [JSON.stringify(over)],
+				};
 	/** Whether `table`'s host is none of `flags`, by the record's own fields, read once. */
 	const hostIsnt = (table: string, ...flags: ("draining" | "revoked")[]) =>
 		driver.dialect === "postgres"
@@ -589,7 +607,9 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		placement: PlacementRecord,
 		poolId: string | undefined,
 		maxVcpus: number,
-	): Promise<{ readonly poolId?: string } | "vcpus" | "orphan" | undefined> => {
+		over: PlacementRecord | undefined,
+	): Promise<{ readonly poolId?: string } | "vcpus" | "taken" | undefined> => {
+		const replaces = overOnly(over);
 		const postgres = driver.dialect === "postgres";
 		const field = (name: string, table: string) =>
 			postgres ? `(${table}.data::jsonb ->> '${name}')` : `json_extract(${table}.data, '$.${name}')`;
@@ -608,9 +628,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				FROM compute_hosts h, booked b
 				WHERE h.id = ? AND ${hostIsnt("h", "draining", "revoked")}${pooled}
 					AND (b.total = 0 OR b.total + ? <= ?)
-				ON CONFLICT (sandbox_id) DO UPDATE SET host_id = excluded.host_id, created_at = excluded.created_at,
-					data = excluded.data
-				WHERE ${notOrphan}`,
+				${replaces.sql}`,
 			params: [
 				placement.hostId,
 				placement.sandboxId,
@@ -623,6 +641,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				...(poolId === undefined ? [] : [poolId]),
 				placement.vcpus,
 				maxVcpus,
+				...replaces.params,
 			] satisfies SqlValue[],
 		};
 		await driver.batch([
@@ -638,7 +657,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		const host = hostRow === undefined ? undefined : parse<HostRecord>(hostRow);
 		if (row !== undefined && String(row.data) === data)
 			return host?.poolId === undefined ? {} : { poolId: host.poolId };
-		if (row !== undefined && parse<PlacementRecord>(row).orphan === true) return "orphan";
+		if (row !== undefined && !sameRecord(parse<PlacementRecord>(row), over)) return "taken";
 		return admits(host, poolId) ? "vcpus" : undefined;
 	};
 
@@ -734,8 +753,11 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			);
 			return rows.length > 0;
 		},
-		async placeOnTakingHost(placement, poolId, maxVcpus) {
-			if (maxVcpus !== undefined && placement.tier === "microvm") return placeWithinVcpus(placement, poolId, maxVcpus);
+		async placeOnTakingHost(placement, poolId, maxVcpus, over) {
+			if (maxVcpus !== undefined && placement.tier === "microvm") {
+				return placeWithinVcpus(placement, poolId, maxVcpus, over);
+			}
+			const replaces = overOnly(over);
 			// The host's row is read locked on Postgres (`FOR UPDATE`), so a drain writing it waits for this placement, and
 			// one already writing it is waited for and read as it then is (draining, and refused): a move's check, made after
 			// its drain, sees every placement that got in. SQLite (D1 too) has one writer at a time, so needs no lock.
@@ -751,9 +773,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				)
 				INSERT INTO compute_placements (sandbox_id, host_id, created_at, data)
 				SELECT ?, ?, ?, ? FROM taking WHERE true
-				ON CONFLICT (sandbox_id) DO UPDATE SET host_id = excluded.host_id, created_at = excluded.created_at,
-					data = excluded.data
-				WHERE ${notOrphan}
+				${replaces.sql}
 				RETURNING sandbox_id, (SELECT pool FROM taking) AS pool`,
 				[
 					placement.hostId,
@@ -762,6 +782,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 					placement.hostId,
 					placement.createdAt,
 					JSON.stringify(placement),
+					...replaces.params,
 				],
 			);
 			const [row] = rows;
@@ -769,7 +790,7 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				const [held] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [
 					placement.sandboxId,
 				]);
-				return held !== undefined && parse<PlacementRecord>(held).orphan === true ? "orphan" : undefined;
+				return held !== undefined && !sameRecord(parse<PlacementRecord>(held), over) ? "taken" : undefined;
 			}
 			return typeof row.pool === "string" ? { poolId: row.pool } : {};
 		},

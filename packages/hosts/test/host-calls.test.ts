@@ -347,6 +347,19 @@ describe("a call's time limit", () => {
 		expect(doneOf(host, HostMethods.stop)).toBe(0);
 	});
 
+	it.each(["unsent", "received"] as const)(
+		"is never waited with nor asked again where it is once only, %s",
+		async (at) => {
+			const { service, hostId, host } = await setup(NEW, 5_000);
+			cutOnce(host, HostMethods.delete, at);
+			await expect(
+				service.hub.call(hostId, HostMethods.delete, { sandboxId: "sbx-1" }, { once: true }),
+			).rejects.toMatchObject({ disconnected: true });
+			await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
+			expect(host.calls.filter((call) => call.method === HostMethods.delete)).toHaveLength(at === "unsent" ? 0 : 1);
+		},
+	);
+
 	it("is still unanswered when it ends before the host is back", async () => {
 		const { service, hostId, host } = await setup(NEW, 5_000);
 		host.returnsInMs = 400;

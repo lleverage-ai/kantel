@@ -5,6 +5,14 @@
 import { KantelError, placementError } from "@kantel/contracts";
 import { HostCallError } from "./hub.ts";
 
+/** Refusals of a create because its sandbox is placed already, before anything was asked of a host (`refusedTaken`). */
+export const takenErrors = new WeakSet<object>();
+
+/** Whether a create was refused because its sandbox is placed already. */
+export function refusedTaken(error: unknown): boolean {
+	return error instanceof Object && takenErrors.has(error);
+}
+
 /** Kantel's errors for host calls that were sent and never answered (`HostCallError.unanswered`). */
 export const unansweredErrors = new WeakSet<object>();
 

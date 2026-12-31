@@ -17,7 +17,7 @@ import type { BackendPlacements } from "./backend-placements.ts";
 import { type BackendSettings, mountsOf } from "./backend-settings.ts";
 import { onHostRef, parseRef } from "./backend-snapshots.ts";
 import { hostTemplateBoot } from "./backend-templates.ts";
-import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
+import { kantelErrorFromHost, refusedTaken, unanswered } from "./host-errors.ts";
 import type { CreateSandboxInput } from "./placing.ts";
 import { HOST_FEATURES, HOST_UNASKED_MS, type HostSandbox, SNAPSHOT_VERSIONS } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
@@ -38,6 +38,9 @@ export const SNAPSHOT_FETCH_TIMEOUT_MS = 15 * 60_000;
 const SNAPSHOT_FETCH_TRIES = 3;
 /** How often a create waiting for a snapshot's fetch reads whether its host has reported it. */
 const SNAPSHOT_FETCH_POLL_MS = 1_000;
+/** How long a create waits for what an earlier attempt left in its place to be deleted, by whichever gateway is at it. */
+const ENDING_WAIT_MS = 30_000;
+const ENDING_POLL_MS = 100;
 
 /**
  * Whether a create from a snapshot restored its memory, as its host's timings say (kantel-host's create from a snapshot
@@ -373,15 +376,25 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 	}
 
 	/**
-	 * Ends an earlier attempt's placement of a sandbox made again as `attempt`: that attempt was given up on before its
-	 * gateway came back and placed it, so what it made, or may be making, goes. Whether there was one.
+	 * Frees the place of a sandbox made again as `attempt`: an earlier attempt was given up on before its gateway came
+	 * back and placed it, so what it made, or may be making, goes, and what is being deleted there already is waited for.
+	 * Whether the place is free.
 	 */
 	async function endEarlier({ sandboxId, attempt = 0 }: SandboxSpec): Promise<boolean> {
-		const placement = await hosts.sandboxes.placement(sandboxId);
-		const earlier = placement?.attempt ?? 0;
-		if (placement === undefined || placement.fenced !== undefined || earlier >= attempt) return false;
-		await hosts.sandboxes.delete(sandboxId, { attempt: earlier });
-		return true;
+		const until = now() + ENDING_WAIT_MS;
+		for (let ended = false; ; ) {
+			const placement = await hosts.sandboxes.placement(sandboxId);
+			if (placement === undefined) return true;
+			if (placement.orphan === true) {
+				if (now() >= until) return false;
+				await pause(ENDING_POLL_MS, undefined);
+				continue;
+			}
+			const earlier = placement.attempt ?? 0;
+			if (ended || placement.fenced !== undefined || earlier >= attempt) return false;
+			await hosts.sandboxes.delete(sandboxId, { attempt: earlier });
+			ended = true;
+		}
 	}
 
 	return {
@@ -391,7 +404,7 @@ export function createBackendCreates(options: BackendCreatesOptions): BackendCre
 					return await createOne(spec);
 				} catch (error) {
 					// Never for one made again after its host was lost, whose tries are all the same attempt.
-					if (!isKantelError(error, "conflict") || spec.replacesLost !== undefined) throw error;
+					if (!refusedTaken(error) || spec.replacesLost !== undefined) throw error;
 					if (!(await endEarlier(spec))) throw error;
 					return createOne(spec);
 				}

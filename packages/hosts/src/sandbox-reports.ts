@@ -270,7 +270,11 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					if (await store.removePlacementIf(sandbox.id, (latest) => isLeftover(latest) && latest.hostId === hostId)) {
 						return;
 					}
-					await forgetPlacement(sandbox.id, (latest) => latest.hostId === hostId && latest.tier === tier);
+					// Only the placement it was said of: one made there since is another machine's.
+					await forgetPlacement(
+						sandbox.id,
+						(latest) => latest.hostId === hostId && latest.tier === tier && latest.createdAt === placement.createdAt,
+					);
 					return;
 				}
 				await applyReport(sandbox.id, hostId, tier, sandbox, await store.getHost(hostId));
