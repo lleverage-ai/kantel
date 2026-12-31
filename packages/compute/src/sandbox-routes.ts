@@ -17,7 +17,13 @@ import type { SandboxViews } from "./sandbox-view.ts";
 import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
 import { microvmShapes } from "./shapes.ts";
 import type { Snapshots } from "./snapshots.ts";
-import type { ComputeStore, StoredHost, StoredSandbox } from "./store.ts";
+import {
+	type ComputeStore,
+	type ListedSandbox,
+	type StoredHost,
+	type StoredSandbox,
+	UNLISTED_SANDBOX_FIELDS,
+} from "./store.ts";
 import { UPGRADE_IN_POOL } from "./upgrades.ts";
 import type { RateTable, Usage } from "./usage.ts";
 import { notFound } from "./util.ts";
@@ -123,9 +129,11 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 							anyOf: { state: states },
 							...(hasFilter ? { filter } : {}),
 							...(query.label === undefined ? {} : { labels: query.label }),
+							without: UNLISTED_SANDBOX_FIELDS,
 						},
 					);
-					return { items: batch.items, next: batch.nextBeforeSeq };
+					const items: readonly ListedSandbox[] = batch.items;
+					return { items, next: batch.nextBeforeSeq };
 				},
 				filterBatch: (items) =>
 					Promise.all(

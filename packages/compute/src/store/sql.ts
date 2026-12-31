@@ -252,6 +252,9 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
+			const without = postgres ? [] : (options.without ?? []).map((name) => `'$.${name}'`);
+			const kept = (column: string) =>
+				without.length === 0 ? column : `json_remove(${column}, ${without.join(", ")}) AS data`;
 			const eqClauses = (fields: Partial<T> | undefined): { clauses: string[]; params: SqlValue[] } => {
 				const clauses: string[] = [];
 				const params: SqlValue[] = [];
@@ -392,7 +395,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 							[...multi.values.flatMap((value) => [...base.params, value, ...extra.params, ...seqParam, limit]), limit],
 						)
 					: await driver.query(
-							`SELECT r.seq, r.data FROM (
+							`SELECT r.seq, ${kept("r.data")} FROM (
 								SELECT place.value AS seq FROM json_each(?) AS asked, json_each((
 									SELECT json_group_array(seq) FROM (${newestOf("seq", "asked.value")})
 								)) AS place ORDER BY place.value DESC LIMIT ?
@@ -408,7 +411,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 					limit,
 				];
 				rows = await driver.query(
-					`SELECT seq, data FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")} ORDER BY seq DESC LIMIT ?`,
+					`SELECT seq, ${kept("data")} FROM compute_api_records WHERE ${[ofKind, ...clauses].join(" AND ")} ORDER BY seq DESC LIMIT ?`,
 					params,
 				);
 			}

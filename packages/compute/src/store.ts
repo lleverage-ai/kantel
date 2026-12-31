@@ -110,6 +110,7 @@ export type { PersonWrites, StoredUser } from "./store/people.ts";
 export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
 export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
 export {
+	type ListedSandbox,
 	LOSS_RECOVERY_SANDBOX_STATES,
 	type OOMPending,
 	PLACED_SANDBOX_STATES,
@@ -122,6 +123,7 @@ export {
 	type SeenSandbox,
 	type StoredSandbox,
 	UNDELETED_SANDBOX_STATES,
+	UNLISTED_SANDBOX_FIELDS,
 } from "./store/sandboxes.ts";
 export type { StoredProxy, StoredSetting, StoredTelemetry } from "./store/settings.ts";
 export type { StoredSnapshot } from "./store/snapshots.ts";

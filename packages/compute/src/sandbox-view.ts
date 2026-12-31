@@ -9,7 +9,7 @@ import { environmentFields, environmentIdsOf } from "./environment-resolution.ts
 import type { HostRegistry } from "./host-registry.ts";
 import type { ImagePatching } from "./image-patching.ts";
 import { pooled } from "./pools.ts";
-import type { StoredHost, StoredSandbox } from "./store.ts";
+import type { ListedSandbox, StoredHost } from "./store.ts";
 import { type RateTable, round, runningMs, type Usage } from "./usage.ts";
 
 type Sandbox = computeSchema.Sandbox;
@@ -17,7 +17,7 @@ type SandboxState = computeSchema.SandboxState;
 type SandboxType = computeSchema.SandboxType;
 
 /** When a running sandbox was last used, for its idle stop: its latest recorded use, else its start. */
-function lastUse(sandbox: Pick<StoredSandbox, "lastActiveAt" | "startedAt">): number | undefined {
+function lastUse(sandbox: Pick<ListedSandbox, "lastActiveAt" | "startedAt">): number | undefined {
 	return sandbox.lastActiveAt ?? sandbox.startedAt;
 }
 
@@ -46,10 +46,10 @@ export interface SandboxViewsOptions {
 }
 
 export interface SandboxViews {
-	publicState(sandbox: StoredSandbox): SandboxState;
+	publicState(sandbox: ListedSandbox): SandboxState;
 	/** `hosts` and `reach`: what was read for the others of a list, shared by them. */
 	sandboxView(
-		sandbox: StoredSandbox,
+		sandbox: ListedSandbox,
 		principal: Principal,
 		hosts?: Map<string, Promise<StoredHost | undefined>>,
 		reach?: Map<string, Promise<boolean | undefined>>,
@@ -62,7 +62,7 @@ export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
 	const { costOf, guestMemoryView, meanCpu, peakOf, peakView, rateOf, sparklines } = options.usage;
 
 	/** Its idle stop, and while it runs with one, its last use and when the stop comes if nothing uses it first. */
-	function idleView(sandbox: StoredSandbox): Pick<Sandbox, "idleStopMinutes" | "lastActiveAt" | "idleStopsAt"> {
+	function idleView(sandbox: ListedSandbox): Pick<Sandbox, "idleStopMinutes" | "lastActiveAt" | "idleStopsAt"> {
 		const minutes = sandbox.idleStopMinutes ?? null;
 		if (minutes === null || sandbox.state !== "running") return { idleStopMinutes: minutes };
 		const last = lastUse(sandbox);
@@ -75,16 +75,16 @@ export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
 	 * Whether a sandbox is moving as the API answers it: a move under way is `starting` here, as a boot is, and `running`
 	 * while a running sandbox's first copy is made.
 	 */
-	const movingNow = (sandbox: StoredSandbox): boolean =>
+	const movingNow = (sandbox: ListedSandbox): boolean =>
 		sandbox.moving !== undefined && (sandbox.state === "starting" || sandbox.state === "running");
 
 	/** Its state as the API answers it: a move under way is answered `moving`. */
-	function publicState(sandbox: StoredSandbox): SandboxState {
+	function publicState(sandbox: ListedSandbox): SandboxState {
 		return movingNow(sandbox) ? "moving" : sandbox.state;
 	}
 
 	/** A move under way, as the API answers it: its target only where the caller may know the host. */
-	function moveView(sandbox: StoredSandbox, host: { readonly hostId?: string }): { readonly move?: Sandbox["move"] } {
+	function moveView(sandbox: ListedSandbox, host: { readonly hostId?: string }): { readonly move?: Sandbox["move"] } {
 		const moving = sandbox.moving;
 		if (moving === undefined || !movingNow(sandbox)) return {};
 		// Its new host only for a caller who may know its host.
@@ -101,7 +101,7 @@ export function createSandboxViews(options: SandboxViewsOptions): SandboxViews {
 	}
 
 	async function sandboxView(
-		sandbox: StoredSandbox,
+		sandbox: ListedSandbox,
 		principal: Principal,
 		hosts?: Map<string, Promise<StoredHost | undefined>>,
 		reach?: Map<string, Promise<boolean | undefined>>,
