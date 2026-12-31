@@ -36,12 +36,9 @@ export interface Context {
 	readonly live: LiveSandboxes;
 }
 
-/** The most pages a folder's listing follows before it stops, saying so: 20 of the API's default 50 is 1000 entries. */
-const MAX_PAGES = 20;
-
 /**
- * The most a sandbox list asks for at once, the API's longest page: each page is a request of its own, read in turn, so
- * an organisation with hundreds of sandboxes loads in one rather than one per 50.
+ * The most a sandbox list or a folder asks for at once, the API's longest page: each page is a request of its own, read
+ * in turn, so an organisation with hundreds of sandboxes loads in one rather than one per 50.
  */
 export const LIST_PAGE = 500;
 
@@ -64,7 +61,7 @@ export async function allPages<T>(
 	return items;
 }
 
-/** One page of a history, as the UI has it, with the next to read when it's asked for. */
+/** One page of a history or a folder, as the UI has it, with the next to read when it's asked for. */
 export async function historyPage<T, U>(
 	read: ReadPage<T>,
 	view: (item: T) => U,
@@ -75,19 +72,6 @@ export async function historyPage<T, U>(
 		items: items.map(view),
 		...(nextCursor === undefined ? {} : { more: () => historyPage(read, view, nextCursor) }),
 	};
-}
-
-/** A folder's first pages, up to `MAX_PAGES`, and whether it goes on past them. */
-export async function firstPages<T>(read: ReadPage<T>): Promise<{ items: T[]; more: boolean }> {
-	const items: T[] = [];
-	let cursor: string | undefined;
-	for (let page = 0; page < MAX_PAGES; page += 1) {
-		const answer = await read(cursor);
-		items.push(...answer.items);
-		if (answer.nextCursor === undefined) return { items, more: false };
-		cursor = answer.nextCursor;
-	}
-	return { items, more: true };
 }
 
 /** A page query's cursor, when there is one. */

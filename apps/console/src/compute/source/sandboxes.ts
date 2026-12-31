@@ -3,7 +3,7 @@
 import { type CreateSandboxBody, KantelApiError, type KantelClient, type Sandbox } from "@kantel/api/sdk";
 import { cliLoginCommand, type FilePart, type FileRange, type SandboxesSource, sshWithoutCliCommand } from "@kantel/ui";
 import { sandboxEnvironmentsOf } from "./environments.ts";
-import { absolute, contentBytes, entryOf, foldersFirst, refusing } from "./files.ts";
+import { absolute, contentBytes, folderPages, refusing } from "./files.ts";
 import { accountPools } from "./hosts.ts";
 import { hostChoices, moveTargets } from "./sandbox-hosts.ts";
 import {
@@ -16,7 +16,7 @@ import {
 	sandboxOf,
 	shapesOf,
 } from "./sandbox-records.ts";
-import { after, allPages, type Context, firstPages, historyPage, isCode, LIST_PAGE, type UiSandbox } from "./shared.ts";
+import { after, allPages, type Context, historyPage, isCode, LIST_PAGE, type UiSandbox } from "./shared.ts";
 
 /** Every sandbox of the account, `show` getting what is read so far as each page comes. */
 async function listSandboxes(
@@ -264,13 +264,7 @@ export function sandboxesSource(context: Context): SandboxesSource {
 		// Read on demand, a folder or a part of a file at a time, and kept nowhere: not here, nor by the gateway. The
 		// gateway's API reads them from the host.
 		files: {
-			list: (id, path) =>
-				refusing(async () => {
-					const { items, more } = await firstPages((cursor) =>
-						api.listFiles(id, { path: absolute(path), ...after(cursor) }),
-					);
-					return { entries: items.map(entryOf).sort(foldersFirst), more };
-				}),
+			list: (id, path) => folderPages(path, (query) => api.listFiles(id, query)),
 			read: (id, path, range) => refusing(() => readSandboxFile(context, id, path, range)),
 		},
 	};

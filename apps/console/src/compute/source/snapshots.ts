@@ -2,9 +2,9 @@
 
 import type { Snapshot } from "@kantel/api/sdk";
 import { FilesRefusedError, FileTooLargeError, heldElsewhere, type SnapshotsSource } from "@kantel/ui";
-import { absolute, contentBytes, entryOf, foldersFirst, refusedPath, refusing } from "./files.ts";
+import { absolute, contentBytes, folderPages, refusedPath } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
-import { actorName, after, allPages, type Context, firstPages, historyPage, isCode } from "./shared.ts";
+import { actorName, after, allPages, type Context, historyPage, isCode } from "./shared.ts";
 
 type UiSandboxSnapshot = Awaited<ReturnType<SnapshotsSource["history"]>>["items"][number];
 type UiSnapshotReason = UiSandboxSnapshot["reason"];
@@ -128,13 +128,7 @@ export function snapshotsSource({ api }: Context): SnapshotsSource {
 		},
 		removeSaved: (id) => api.deleteSnapshot(id),
 		removeSnapshot: (id) => api.deleteSnapshot(id),
-		list: (snapshotId, path) =>
-			refusing(async () => {
-				const { items, more } = await firstPages((cursor) =>
-					api.listSnapshotFiles(snapshotId, { path: absolute(path), ...after(cursor) }),
-				);
-				return { entries: items.map(entryOf).sort(foldersFirst), more };
-			}),
+		list: (snapshotId, path) => folderPages(path, (query) => api.listSnapshotFiles(snapshotId, query)),
 		// A snapshot's file comes whole, up to the API's 1 MiB, however little the preview asks for; a larger one is
 		// `invalid`, and shows with its name and size only. Nothing is kept: a second look reads it again.
 		read: async (snapshotId, path) => {

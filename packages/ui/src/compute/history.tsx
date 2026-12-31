@@ -1,7 +1,7 @@
 // A history read as far as someone looks: its newest part when it opens, and the next each time they ask for more. For a
-// sandbox's commands and snapshots, and a webhook's deliveries, which grow for as long as they are kept.
+// sandbox's commands and snapshots, and a webhook's deliveries, which grow for as long as they are kept, and for a folder.
 
-import { type DependencyList, useState } from "react";
+import { type DependencyList, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { type Loaded, useLoad } from "../primitives/load.ts";
 import type { HistoryPage } from "./compute-model.ts";
@@ -34,30 +34,61 @@ export interface HistoryRead<T> {
 }
 
 /** `useLoad` for a history. */
-export function useHistory<T extends { readonly id: string }>(
+export const useHistory = <T extends { readonly id: string }>(
 	load: () => Promise<HistoryPage<T>>,
 	deps: DependencyList,
+): HistoryRead<T> => useParts(load, deps, joinHistory);
+
+const joinFolder = <T,>(first: HistoryPage<T>, read: HistoryPage<T> | undefined): HistoryPage<T> => read ?? first;
+
+/**
+ * `useLoad` for a folder: every entry of every part, in the order they were read. One can come twice, where files were
+ * made between two reads, with new ones before it: none is dropped, and the later of the two is the newer.
+ */
+export const useFolder = <T,>(load: () => Promise<HistoryPage<T>>, deps: DependencyList): HistoryRead<T> =>
+	useParts(load, deps, joinFolder);
+
+/**
+ * `join` puts the first part and what was read since together, `read` having begun as the first part. It goes when
+ * `deps` change: it's another list's.
+ */
+function useParts<T>(
+	load: () => Promise<HistoryPage<T>>,
+	deps: DependencyList,
+	join: (first: HistoryPage<T>, read: HistoryPage<T> | undefined) => HistoryPage<T>,
 ): HistoryRead<T> {
 	const { state, reload, pending } = useLoad(load, deps);
 	const [read, setRead] = useState<HistoryPage<T>>();
 	const [reading, setReading] = useState(false);
 	const [failed, setFailed] = useState<unknown>();
+	const shown = useRef(0);
+	useEffect(() => {
+		setRead(undefined);
+		setReading(false);
+		setFailed(undefined);
+		return () => {
+			shown.current += 1;
+		};
+	}, [...deps]);
+	const joined = useMemo(() => (state.status === "ready" ? join(state.value, read) : undefined), [state, read, join]);
 	if (state.status !== "ready") return { state, reload, pending, reading };
-	const { items, more } = joinHistory(state.value, read);
+	const { items, more } = joined ?? state.value;
 	const next =
 		more === undefined
 			? undefined
 			: async () => {
+					const asked = shown.current;
 					setReading(true);
 					setFailed(undefined);
 					try {
 						const part = await more();
+						if (shown.current !== asked) return;
 						setRead({ ...part, items: [...items, ...part.items] });
 					} catch (error) {
+						if (shown.current !== asked) return;
 						setFailed(error);
-					} finally {
-						setReading(false);
 					}
+					setReading(false);
 				};
 	return {
 		state: { status: "ready", value: items },

@@ -883,6 +883,39 @@ const FLOWS: readonly Flow[] = [
 			await said.waitFor({ state: "hidden" });
 		},
 	},
+	{
+		name: "Show more in a long folder keeps the open file and the place it's at, with the new folders above it",
+		story: "compute--snapshots-page--folder-goes-on",
+		run: async (page) => {
+			const row = (name: string) => page.locator(`[data-entry="home/user/data/${name}"]`);
+			const top = async (name: string) => Math.round((await row(name).boundingBox())?.y ?? Number.NaN);
+			const more = page.getByRole("button", { name: "Show more" });
+			await more.scrollIntoViewIfNeeded();
+			const first = await top("00490-reading.json");
+			await more.click();
+			await page.getByText("The gateway didn't answer.").waitFor();
+			is("the row after a failed read", await top("00490-reading.json"), first);
+			await more.click();
+			await row("00501-reading.json").waitFor();
+			is("the row after the next part", await top("00490-reading.json"), first);
+			is(
+				"a new folder's place",
+				await page.locator("tbody tr").nth(20).getAttribute("data-entry"),
+				"home/user/data/00500-batch",
+			);
+			// Opening a file doesn't read the folder again: all that was shown of it stays.
+			await row("00990-reading.json").getByRole("button").click();
+			await page.getByText('"celsius"').waitFor();
+			is("the rows with a file open", await page.locator("tbody tr").count(), 1_000);
+			await more.scrollIntoViewIfNeeded();
+			const second = await top("00990-reading.json");
+			await more.click();
+			await more.waitFor({ state: "detached" });
+			is("the open file's row after the last part", await top("00990-reading.json"), second);
+			is("its state", await row("00990-reading.json").getAttribute("data-row"), "selected");
+			is("the rows", await page.locator("tbody tr").count(), 1_200);
+		},
+	},
 ];
 
 /** Every flow at once, or those of the chosen stories. */

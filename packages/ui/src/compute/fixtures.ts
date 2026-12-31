@@ -3194,8 +3194,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 			files: {
 				list: (id, path) =>
 					gate(() => ({
-						entries: sampleFolder(sandboxes.get(id)?.kind, path).map((entry) => moved(entry, ["modifiedAt"])),
-						more: false,
+						items: sampleFolder(sandboxes.get(id)?.kind, path).map((entry) => moved(entry, ["modifiedAt"])),
 					})),
 				read: (_id, path, range) => gate(() => samplePart(path, range)),
 			},
@@ -3247,8 +3246,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 				}),
 			list: (snapshotId, path) =>
 				gate(() => ({
-					entries: sampleFolder(snapshotKind(snapshotId), path).map((entry) => moved(entry, ["modifiedAt"])),
-					more: false,
+					items: sampleFolder(snapshotKind(snapshotId), path).map((entry) => moved(entry, ["modifiedAt"])),
 				})),
 			kindOf: (snapshotId) => gate(() => snapshotKind(snapshotId) ?? "microvm"),
 			survivor: ({ id, hostId }) =>

@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
-import type { HistoryPage } from "./compute-model.ts";
-import { joinHistory } from "./history.tsx";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HistoryPage, SnapshotEntry } from "./compute-model.ts";
+import { type HistoryRead, joinHistory, useFolder } from "./history.tsx";
 import { historiesShown, sandboxTimeline } from "./sandbox-logs.tsx";
+import { sortEntries } from "./snapshot-files.tsx";
 
 const page = (ids: string, more = true): HistoryPage<{ readonly id: string }> => ({
 	items: [...ids].map((id) => ({ id })),
@@ -21,6 +24,55 @@ describe("a history read again", () => {
 	it("starts over where the two have nothing in common, so another sandbox's isn't added to it", () => {
 		expect(ids(joinHistory(page("fed"), page("cba")))).toBe("fed");
 		expect(ids(joinHistory(page("fed"), undefined))).toBe("fed");
+	});
+});
+
+/** What the hook gives for the folder that shows. */
+let folderShown: HistoryRead<SnapshotEntry> | undefined;
+function Folder({ first, name }: { first: HistoryPage<SnapshotEntry>; name: string }) {
+	folderShown = useFolder(async () => first, [name]);
+	return null;
+}
+
+describe("a folder read in parts", () => {
+	// The hook runs in React itself, in a page that needs no more than somewhere to listen for events.
+	const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+	beforeEach(() => {
+		const document = { ...listens, nodeType: 9, activeElement: null };
+		vi.stubGlobal("window", { ...listens, document, HTMLIFrameElement: class {} });
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	const part = (names: string, sizeBytes: number, more?: HistoryPage<SnapshotEntry>): HistoryPage<SnapshotEntry> => ({
+		items: [...names].map((name) => ({ name, path: name, kind: "file", sizeBytes })),
+		...(more === undefined ? {} : { more: async () => more }),
+	});
+
+	it("shows every entry of every part, new ones before a repeated one too, and none of another folder's", async () => {
+		// Files made before the second and third reads push entries already read into them.
+		const folders = {
+			one: part("bdf", 1, part("efh", 2, part("ghk", 3))),
+			two: part("xz", 1),
+		};
+		const shown = () =>
+			folderShown?.state.status === "ready"
+				? sortEntries(folderShown.state.value)
+						.map((entry) => `${entry.name}${entry.sizeBytes}`)
+						.join(" ")
+				: folderShown?.state.status;
+		const { document } = window;
+		const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
+		await act(async () => root.render(createElement(Folder, { name: "one", first: folders.one })));
+		expect(shown()).toBe("b1 d1 f1");
+		await act(async () => folderShown?.more?.());
+		expect(shown()).toBe("b1 d1 e2 f2 h2");
+		await act(async () => folderShown?.more?.());
+		expect(shown()).toBe("b1 d1 e2 f2 g3 h3 k3");
+		expect(folderShown?.more).toBeUndefined();
+		await act(async () => root.render(createElement(Folder, { name: "two", first: folders.two })));
+		expect(shown()).toBe("x1 z1");
+		await act(async () => root.unmount());
 	});
 });
 

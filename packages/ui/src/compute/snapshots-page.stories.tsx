@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
+import type { HistoryPage, SnapshotEntry } from "./compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -159,6 +160,62 @@ export const FileLoading: Story = () => (
 
 /** An empty folder, in one line. */
 export const FolderEmpty: Story = () => <Browser initial={{ path: "home/user/app/node_modules" }} />;
+
+/**
+ * A folder of thousands, read a part at a time by name: Show more reads the next, which here can't be read the first
+ * time, and its folders go among the first ones without moving what's on screen.
+ */
+export const FolderGoesOn: Story = () => {
+	const [source] = useState(() => {
+		const { snapshots } = createComputeFixtures();
+		const sample = (index: number): SnapshotEntry => {
+			const folder = index % 25 === 0;
+			const name = `${String(index).padStart(5, "0")}${folder ? "-batch" : "-reading.json"}`;
+			return {
+				name,
+				path: `home/user/data/${name}`,
+				kind: folder ? "folder" : "file",
+				...(folder ? {} : { sizeBytes: 900 + ((index * 37) % 4000) }),
+				modifiedAt: FIXTURE_NOW - index * 60_000,
+			};
+		};
+		let tries = 0;
+		const part = (from: number): HistoryPage<SnapshotEntry> => ({
+			items: Array.from({ length: Math.min(500, 1_200 - from) }, (_, index) => sample(from + index)),
+			...(from + 500 >= 1_200
+				? {}
+				: {
+						more: async () => {
+							tries += 1;
+							await new Promise((resolve) => setTimeout(resolve, 200));
+							if (tries === 1) throw new Error("The gateway didn't answer.");
+							return part(from + 500);
+						},
+					}),
+		});
+		return {
+			...snapshots,
+			list: async (id: string, path: string) => (path === "home/user/data" ? part(0) : snapshots.list(id, path)),
+			read: async () => {
+				const bytes = new TextEncoder().encode('{\n  "celsius": 21.4\n}\n');
+				return { bytes, size: bytes.byteLength };
+			},
+		};
+	});
+	const [at, setAt] = useState<FilesAt>({});
+	return (
+		<div className={computePage}>
+			<SnapshotFiles
+				source={source}
+				snapshotId="ssn_dev_stack_warm"
+				root={{ top: "", label: "Root", start: "home/user/data" }}
+				at={at}
+				now={FIXTURE_NOW}
+				onNavigate={setAt}
+			/>
+		</div>
+	);
+};
 
 /** No saved snapshots yet. */
 export const Empty: Story = () => <Scenario options={{ empty: true }} />;
