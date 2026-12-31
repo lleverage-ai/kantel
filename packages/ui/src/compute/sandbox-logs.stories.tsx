@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { CommandOutputSource, SandboxesSource } from "./compute-model.ts";
+import type { CommandOutputSource, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -23,15 +23,18 @@ function Scenario({
 	narrow = false,
 	options = {},
 	change = (source) => source,
+	snapshots,
 }: {
 	open?: readonly string[];
 	narrow?: boolean;
 	options?: ComputeFixtureOptions;
 	change?: (source: SandboxesSource) => SandboxesSource;
+	snapshots?: SnapshotsSource["history"];
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures(options);
-		return { ...made, sandboxes: change(made.sandboxes) };
+		const history = snapshots ?? made.snapshots.history;
+		return { sandboxes: change(made.sandboxes), snapshots: { ...made.snapshots, history } };
 	});
 	return (
 		<SandboxLogs
@@ -113,6 +116,85 @@ export const RestUnread: Story = () => (
 		})}
 	/>
 );
+
+/** One that ended as it was followed, its answer without stderr, which can't be read since: what came stays, the last with it, with why. */
+export const EndUnread: Story = () => (
+	<Scenario
+		open={["cmd_6"]}
+		change={(source) => {
+			let ended = false;
+			return {
+				...source,
+				commandOutput: {
+					read: (...call) =>
+						ended
+							? Promise.reject(new Error("The sandbox is stopped. Resume it first."))
+							: source.commandOutput.read(...call),
+					follow: async (...call) => {
+						await source.commandOutput.follow(...call);
+						ended = true;
+						const bytes = new TextEncoder().encode("\nthe last line\n");
+						const offset = call[2].stdout;
+						return {
+							end: { state: "killed", durationMs: 60_000 },
+							stdout: { bytes, offset, size: offset + bytes.length, truncated: false },
+						};
+					},
+				},
+			};
+		}}
+	/>
+);
+
+/** An earlier page that is slow to come, and how many such reads were let go. */
+export const EarlierSlow: Story = () => {
+	const [letGo, setLetGo] = useState(0);
+	return (
+		<>
+			<Scenario
+				open={["cmd_3"]}
+				change={(source) => ({
+					...source,
+					commandOutput: {
+						...source.commandOutput,
+						read: (id, commandId, stream, range, signal) => {
+							if (range.last !== undefined) return source.commandOutput.read(id, commandId, stream, range, signal);
+							signal.addEventListener("abort", () => setLetGo((count) => count + 1));
+							return new Promise<never>(() => {});
+						},
+					},
+				})}
+			/>
+			<p className="text-sm text-muted">Reads let go: {letGo}</p>
+		</>
+	);
+};
+
+/** Its newest snapshots are all from since its commands ran: Commands shows those all the same, and Events has more. */
+export const HistoriesApart: Story = () => (
+	<Scenario
+		snapshots={async (sandboxId) => {
+			const taken = (from: number): SandboxSnapshot[] =>
+				[0, 1, 2].map((at) => ({
+					id: `snap_apart_${from + at}`,
+					sandboxId,
+					takenAt: FIXTURE_NOW - (from + at + 1) * 1000,
+					reason: "periodic",
+					sizeBytes: 1024 ** 3,
+					expiresAt: FIXTURE_NOW + 3_600_000,
+				}));
+			return { items: taken(0), more: async () => ({ items: taken(3) }) };
+		}}
+	/>
+);
+
+const unread = () => Promise.reject(new Error("Kantel can't be reached right now."));
+
+/** Its snapshots can't be read: All says so, and Commands shows what ran all the same. */
+export const EventsUnread: Story = () => <Scenario snapshots={unread} />;
+
+/** Its commands can't be read: All says so, and Events shows what happened all the same. */
+export const CommandsUnread: Story = () => <Scenario change={(source) => ({ ...source, history: unread })} />;
 
 /** One that printed nothing. */
 export const NoOutput: Story = () => <Scenario open={["cmd_4a"]} />;

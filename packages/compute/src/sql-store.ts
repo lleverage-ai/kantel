@@ -19,7 +19,13 @@
 import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
-import { type CommandHead, type CommandStream, type ListedCommand, outputEnd } from "./command-output.ts";
+import {
+	type CommandHead,
+	type CommandStream,
+	type ListedCommand,
+	outputEnd,
+	type SizedCommand,
+} from "./command-output.ts";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	ACTIVE_SANDBOX_STATES,
@@ -1561,6 +1567,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const commandBySandbox = postgres
 		? "(compute_api_jsonb(data) ->> 'sandboxId') = ?"
 		: "json_extract(data, '$.sandboxId') = ?";
+	const commandHeadSql = `SELECT ${
+		postgres ? "(compute_api_jsonb(data) - 'stdout' - 'stderr')::text" : "json_remove(data, '$.stdout', '$.stderr')"
+	} AS data FROM compute_api_records WHERE kind = 'commands' AND id = ?`;
 	const pendingKillsSql = `SELECT id FROM compute_api_records
 		WHERE kind = 'commands' AND ${commandBySandbox} AND ${
 			postgres
@@ -2234,6 +2243,10 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			}
 			const more = found.length > take || (left <= 0 && items.at(-1)?.id !== pageIds.at(-1));
 			return { items, ...(more && last !== undefined ? { next: last } : {}) };
+		},
+		async commandHead(commandId) {
+			const [row] = await driver.query(commandHeadSql, [commandId]);
+			return row === undefined ? undefined : parse<SizedCommand>(row);
 		},
 		async pendingKills(sandboxId) {
 			return (await driver.query(pendingKillsSql, [sandboxId])).map((row) => String(row.id));

@@ -1977,7 +1977,10 @@ export function sampleCommandOutput(printed = 0): CommandOutputSource {
 		return { bytes: bytes.slice(from, from + length), offset: from, size: bytes.length, truncated: false };
 	};
 	return {
-		read: async (_id, commandId, stream, { offset, length }) => part(commandId, stream, offset, length),
+		read: async (_id, commandId, stream, { offset, length, last }) => {
+			if (last === undefined) return part(commandId, stream, offset, length);
+			return part(commandId, stream, Math.max(0, part(commandId, stream, 0, 0).size - last), last);
+		},
 		follow: async (_id, commandId, from, signal) => {
 			await new Promise<void>((resolve) => {
 				const timer = setTimeout(resolve, 1000);

@@ -1092,11 +1092,11 @@ function snapshotsSource({ api }: Context): SnapshotsSource {
 			]);
 			return read.map(view);
 		},
-		history: async (sandboxId) => {
+		history: async (sandboxId, accountId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.
-			const sandbox = await api.getSandbox(sandboxId);
+			const account = accountId ?? (await api.getSandbox(sandboxId)).accountId;
 			return historyPage(
-				(cursor) => api.listSnapshots({ account: sandbox.accountId, sandboxId, kind: "automatic", ...after(cursor) }),
+				(cursor) => api.listSnapshots({ account, sandboxId, kind: "automatic", ...after(cursor) }),
 				(snapshot) => sandboxSnapshotOf(snapshot, sandboxId),
 			);
 		},

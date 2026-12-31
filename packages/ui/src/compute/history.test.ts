@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryPage } from "./compute-model.ts";
 import { joinHistory } from "./history.tsx";
-import { sandboxTimeline } from "./sandbox-logs.tsx";
+import { historiesShown, sandboxTimeline } from "./sandbox-logs.tsx";
 
 const page = (ids: string, more = true): HistoryPage<{ readonly id: string }> => ({
 	items: [...ids].map((id) => ({ id })),
@@ -43,5 +43,38 @@ describe("a sandbox's timeline read in parts", () => {
 			sandboxTimeline(box, [command(30), command(20)], [snapshot(25), snapshot(5)], from).map((entry) => entry.at);
 		expect(at(20)).toEqual([30, 25, 20]);
 		expect(at()).toEqual([30, 25, 20, 5, 1]);
+	});
+});
+
+describe("what each of a sandbox's Logs' filters is read back to", () => {
+	const history = <T>(value: readonly T[], more?: () => void) => ({
+		state: { status: "ready" as const, value },
+		reload: () => {},
+		pending: false,
+		reading: false,
+		...(more === undefined ? {} : { more }),
+	});
+	const commands = [{ startedAt: 9 }, { startedAt: 3 }];
+	const snapshots = [{ takenAt: 30 }, { takenAt: 20 }];
+
+	it("goes by its own history, so a page of recent snapshots hides no command read, nor commands a snapshot", () => {
+		const pressed: string[] = [];
+		const ran = history(commands, () => pressed.push("commands"));
+		const taken = history(snapshots, () => pressed.push("snapshots"));
+		expect(historiesShown("commands", ran, taken).from).toBe(3);
+		expect(historiesShown("events", ran, taken).from).toBe(20);
+		expect(historiesShown("all", ran, taken).from).toBe(20);
+		historiesShown("commands", ran, taken).more?.();
+		historiesShown("events", ran, taken).more?.();
+		// Together, the one that is read back less far.
+		historiesShown("all", ran, taken).more?.();
+		expect(pressed).toEqual(["commands", "snapshots", "snapshots"]);
+	});
+
+	it("has no more to read, nor a failure to say, of a history it doesn't show", () => {
+		const ran = history(commands);
+		const taken = { ...history(snapshots, () => {}), reading: true, failed: new Error("no") };
+		expect(historiesShown("commands", ran, taken)).toEqual({ from: 0, reading: false });
+		expect(historiesShown("events", ran, taken)).toMatchObject({ from: 20, reading: true, failed: new Error("no") });
 	});
 });

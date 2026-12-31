@@ -7,6 +7,7 @@
  * Each stream has caps of its own, which nothing else in the record moves. What is kept of one therefore only ever
  * grows, and someone following it by offset never finds that what comes next was put before where they are.
  */
+import { KantelError } from "@kantel/contracts";
 import type { StoredCommand } from "./store.ts";
 
 /** The most of each stream a record keeps. */
@@ -58,6 +59,16 @@ export type CommandStream = "stdout" | "stderr";
 
 /** A command without its output. */
 export type CommandHead = Omit<StoredCommand, CommandStream | "truncated" | "cut">;
+
+/** A command without its output, but with how much of each stream its record has (`cut`): all a check of it needs. */
+export type SizedCommand = Omit<StoredCommand, CommandStream>;
+
+/** The characters its record has of a command's output, as it said when they were written. */
+export const recordedSize = ({ cut }: SizedCommand): number => (cut?.stdout?.length ?? 0) + (cut?.stderr?.length ?? 0);
+
+/** Whether a failed read of a command's output says its sandbox keeps none, or none of this command's. */
+export const outputUnkept = (error: unknown): boolean =>
+	error instanceof KantelError && (error.code === "not_supported" || error.code === "not_found");
 
 /** A command as a list has it: with only the end of each stream, and whether that left any out (`outputCut`). */
 export type ListedCommand = CommandHead & Pick<StoredCommand, CommandStream | "truncated"> & { outputCut: boolean };

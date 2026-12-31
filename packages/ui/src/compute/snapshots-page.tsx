@@ -575,7 +575,7 @@ export function SandboxHistory({
 	onBrowse: (snap: SandboxSnapshot) => void;
 	onNotice: NoticeSetter;
 }) {
-	const read = useHistory(() => source.history(sandbox.id), [source, sandbox.id]);
+	const read = useHistory(() => source.history(sandbox.id, sandbox.accountId), [source, sandbox.id, sandbox.accountId]);
 	const { state, reload } = read;
 	// A stop or a save while it's shown adds a snapshot: read the history again.
 	useReloadOn(sandbox.snapshot?.id, reload);

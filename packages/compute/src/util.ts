@@ -143,4 +143,15 @@ export const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
 export const newestFirst = <T extends { readonly createdAt: number }>(items: readonly T[]): T[] =>
 	[...items].sort((a, b) => b.createdAt - a.createdAt);
 
+/** `work` on each item, `atOnce` at a time, answered in the items' order. */
+export async function inTurns<T, R>(items: readonly T[], atOnce: number, work: (item: T) => Promise<R>): Promise<R[]> {
+	const answers: R[] = [];
+	const left = items.entries();
+	const turn = async () => {
+		for (const [at, item] of left) answers[at] = await work(item);
+	};
+	await Promise.all(Array.from({ length: Math.min(atOnce, items.length) }, turn));
+	return answers;
+}
+
 export const clip = (text: string, length: number) => (text.length > length ? text.slice(0, length) : text);

@@ -95,6 +95,59 @@ describe("following a running command", () => {
 		expect(ended?.pages.stdout?.text.endsWith("xthe end\n")).toBe(true);
 	});
 
+	it("says whether it has the whole of what was printed, as an end that lacks a stream, or some of it, hasn't", async () => {
+		const endOf = async (last: (from: number) => Partial<Awaited<ReturnType<CommandOutputSource["follow"]>>>) => {
+			const { source } = printing("start\n");
+			const follow: CommandOutputSource["follow"] = async (_id, _command, from) => ({
+				end: { state: "exited", exitCode: 0 },
+				...last(from.stdout),
+			});
+			return followOutput({ ...source, follow }, "sbx", "cmd", () => {}, never);
+		};
+		const part = (text: string, offset: number, size = offset + text.length) => ({
+			...{ bytes: bytesOf(text), offset, size, truncated: false },
+		});
+		const both = await endOf((at) => ({ stdout: part("end\n", at), stderr: part("", 0) }));
+		expect(both).toMatchObject({ whole: true, pages: { stdout: { text: "start\nend\n" } } });
+		// Its last read of stdout failed, or of both; what was read before is kept, and isn't all of it.
+		const lost = await endOf(() => ({ stderr: part("", 0) }));
+		expect(lost).toMatchObject({ whole: false, pages: { stdout: { text: "start\n" } } });
+		expect(await endOf(() => ({}))).toMatchObject({ whole: false });
+		// More of it than an answer carries.
+		const short = await endOf((at) => ({ stdout: part("en", at, 5_000), stderr: part("", 0) }));
+		expect(short).toMatchObject({ whole: false });
+	});
+
+	it("opens with both streams' ends at once, a read of each, and falls back to two of a gateway that reads by range alone", async () => {
+		const text = "x".repeat(3 * OUTPUT_PAGE);
+		for (const knowsLast of [true, false]) {
+			const { source } = printing(text);
+			const asked: string[] = [];
+			let atOnce = 0;
+			let most = 0;
+			const read: CommandOutputSource["read"] = async (id, command, stream, { last, ...range }, signal) => {
+				asked.push(stream);
+				most = Math.max(most, ++atOnce);
+				await Promise.resolve();
+				atOnce--;
+				const whole = stream === "stdout" ? text.length : 0;
+				const from = knowsLast && last !== undefined ? Math.max(0, whole - last) : range.offset;
+				return source.read(id, command, stream, { ...range, offset: from }, signal);
+			};
+			const letGo = new AbortController();
+			let opened: OutputPages = {};
+			const shown = (pages: OutputPages) => {
+				opened = pages;
+				letGo.abort();
+			};
+			await followOutput({ ...source, read }, "sbx", "cmd", shown, letGo.signal);
+			expect(opened.stdout).toMatchObject({ from: 2 * OUTPUT_PAGE, to: text.length, size: text.length });
+			expect(opened.stderr).toMatchObject({ text: "", size: 0 });
+			expect(asked.sort()).toEqual(["stderr", "stdout", ...(knowsLast ? [] : ["stdout"])]);
+			expect(most).toBe(2);
+		}
+	});
+
 	it("stops when it is let go, asks again after no answer, and gives a refusal up", async () => {
 		vi.useFakeTimers();
 		try {
@@ -158,6 +211,9 @@ describe("a sandbox's commands brought up to date", () => {
 				["e", command("e", 5, "running")],
 			]),
 		);
+		// Nor does what a list says of it later take the place of the output its follower had to the end.
+		const followed = { ...command("d", 4, "exited"), stdout: "all of it" };
+		expect(withRead(new Map([["d", followed]]), [command("d", 4, "exited")]).get("d")).toEqual(followed);
 		// One still running has its newest output.
 		const later = { ...command("e", 5, "running"), stdout: "more" };
 		expect(withRead(new Map([["e", command("e", 5, "running")]]), [later]).get("e")).toEqual(later);

@@ -2,7 +2,13 @@
 // runs. One page of each stream is ever held, however much there is, so none of it grows with the output.
 
 import { gotNoAnswer } from "../primitives/load.ts";
-import type { CommandEnd, CommandOutputPart, CommandOutputSource, CommandStream } from "./compute-model.ts";
+import type {
+	CommandEnd,
+	CommandOutputPart,
+	CommandOutputSource,
+	CommandStream,
+	OutputRange,
+} from "./compute-model.ts";
 
 /** The most of a stream read and shown at once, in bytes. */
 export const OUTPUT_PAGE = 64 * 1024;
@@ -38,7 +44,7 @@ export function pageOf({ bytes, offset, size, truncated }: CommandOutputPart): O
 	return { text, from: offset + start, to: offset + end, size, truncated };
 }
 
-type Read = (stream: CommandStream, range: { offset: number; length: number }) => Promise<CommandOutputPart>;
+type Read = (stream: CommandStream, range: OutputRange) => Promise<CommandOutputPart>;
 
 /** The page of a stream that ends at `to`. */
 export async function pageBefore(read: Read, stream: CommandStream, to: number): Promise<OutputPage> {
@@ -50,10 +56,10 @@ export async function pageBefore(read: Read, stream: CommandStream, to: number):
 export const pageAfter = async (read: Read, stream: CommandStream, from: number): Promise<OutputPage> =>
 	pageOf(await read(stream, { offset: from, length: OUTPUT_PAGE }));
 
-/** A stream's last page. Read past its end, it says only how long it is. */
+/** A stream's last page. A gateway from before `last` answers its first instead, which says where the last is. */
 export async function lastPage(read: Read, stream: CommandStream): Promise<OutputPage> {
-	const end = await read(stream, { offset: Number.MAX_SAFE_INTEGER, length: 1 });
-	return end.size === 0 ? pageOf(end) : pageBefore(read, stream, end.size);
+	const part = await read(stream, { offset: 0, length: OUTPUT_PAGE, last: OUTPUT_PAGE });
+	return part.offset + part.bytes.length < part.size ? pageBefore(read, stream, part.size) : pageOf(part);
 }
 
 /** Whether a page is the stream's last: all but, at most, the start of a character that was never ended. */
@@ -81,8 +87,9 @@ const pause = (ms: number, signal: AbortSignal) =>
 
 /**
  * Follows a running command from the last page of what it has printed until it ends, giving `onPages` each stream's last
- * page as it changes. It answers how the command ended, or undefined once `signal` lets it go. A call that gets no
- * answer is made again; one that is refused throws.
+ * page as it changes. It answers how the command ended, or undefined once `signal` lets it go, and whether its pages are
+ * the `whole` of what it printed: not where there is more before them, nor where the end came without a stream (it
+ * couldn't be read then) or without all of it. A call that gets no answer is made again; one that is refused throws.
  */
 export async function followOutput(
 	source: CommandOutputSource,
@@ -90,17 +97,22 @@ export async function followOutput(
 	commandId: string,
 	onPages: (pages: OutputPages) => void,
 	signal: AbortSignal,
-): Promise<{ readonly end: CommandEnd; readonly pages: OutputPages } | undefined> {
+): Promise<{ readonly end: CommandEnd; readonly pages: OutputPages; readonly whole: boolean } | undefined> {
 	const read: Read = (stream, range) => source.read(sandboxId, commandId, stream, range, signal);
 	let pages: { [stream in CommandStream]?: OutputPage } = {};
 	while (!signal.aborted) {
 		try {
-			for (const stream of STREAMS) pages[stream] ??= await lastPage(read, stream);
+			await Promise.all(
+				STREAMS.map(async (stream) => {
+					pages[stream] ??= await lastPage(read, stream);
+				}),
+			);
 			if (signal.aborted) return undefined;
 			onPages({ ...pages });
 			const from = { stdout: pages.stdout?.to ?? 0, stderr: pages.stderr?.to ?? 0 };
 			const answer = await source.follow(sandboxId, commandId, from, signal);
 			if (signal.aborted) return undefined;
+			const running = answer.end.state === "running";
 			let more = false;
 			for (const stream of STREAMS) {
 				const [page, part] = [pages[stream], answer[stream]];
@@ -108,12 +120,15 @@ export async function followOutput(
 				const next = pageOf(part);
 				more ||= next.to > page.to;
 				// More than a page behind, it goes to the end rather than reading its way there.
-				const behind = part.size - next.to > OUTPUT_PAGE;
+				const behind = running && part.size - next.to > OUTPUT_PAGE;
 				pages = { ...pages, [stream]: behind ? undefined : joined(page, next) };
 			}
-			if (answer.end.state !== "running") {
-				for (const stream of STREAMS) pages[stream] ??= await lastPage(read, stream);
-				return signal.aborted ? undefined : { end: answer.end, pages };
+			if (!running) {
+				const whole = STREAMS.every((stream) => {
+					const page = pages[stream];
+					return answer[stream] !== undefined && page !== undefined && page.from === 0 && isLast(page);
+				});
+				return { end: answer.end, pages, whole };
 			}
 			if (!more && STREAMS.some((stream) => answer[stream] !== undefined)) await pause(IDLE_MS, signal);
 		} catch (error) {

@@ -502,7 +502,14 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			["", true],
 		]);
 		// What was cut is still there to read.
-		expect((await store.commands.get("cmd_1"))?.stdout).toHaveLength(26);
+		const whole = await store.commands.get("cmd_1");
+		expect(whole?.stdout).toHaveLength(26);
+		// The rest of a command can be read without it, and says how much of it there is.
+		const { stdout: _stdout, stderr: _stderr, ...head } = whole!;
+		expect(await store.commandHead("cmd_1")).toEqual(head);
+		expect(head.cut).toEqual(cut);
+		expect(await store.commandHead("cmd_4")).toMatchObject({ id: "cmd_4", state: "exited" });
+		expect(await store.commandHead("cmd_none")).toBeUndefined();
 
 		// Bounded as a whole, its command lines too: the one that takes it past the limit is its last.
 		for (let at = 5; at < 9; at++) await put(`cmd_${at}`, at, { command: "y".repeat(1000), stdout: "z".repeat(1000) });
@@ -1054,6 +1061,7 @@ for (const kind of testDatabaseKinds()) {
 				["listRecentGithubRunnerJobs", () => store.listRecentGithubRunnerJobs?.("ghr_1", 10) ?? Promise.resolve()],
 				["pruneGithubRunnerJobs", () => store.pruneGithubRunnerJobs?.("ghr_1", 100, 10) ?? Promise.resolve()],
 				["listCommandsPage", () => store.listCommandsPage("sbx_1", { limit: 10, outputBytes: 10, maxBytes: 1e6 })],
+				["commandHead", () => store.commandHead("cmd_1")],
 				["pendingKills", () => store.pendingKills("sbx_1")],
 				[
 					"listSnapshotsPage",

@@ -17,7 +17,7 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendDiskUsage, CpuFingerprint, SandboxTemplateBoot, SnapshotMadeOn } from "./backend.ts";
-import { type ListedCommand, listed } from "./command-output.ts";
+import { type ListedCommand, listed, type SizedCommand } from "./command-output.ts";
 import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "./github-runners.ts";
 import type { DiskKind } from "./grants.ts";
 import type { SealedValue } from "./secrets.ts";
@@ -1743,6 +1743,8 @@ export interface ComputeStore {
 	 * surrogate may come as U+FFFD.
 	 */
 	listCommandsPage(sandboxId: string, options: CommandsPageOptions): Promise<CommandsPage>;
+	/** A command without its output, which stays unread; as in a page, a NUL or a lone surrogate may come as U+FFFD. */
+	commandHead(commandId: string): Promise<SizedCommand | undefined>;
 	/** The IDs of `sandboxId`'s killed commands whose kill its backend hasn't taken yet (`killPending`). */
 	pendingKills(sandboxId: string): Promise<string[]>;
 	/**
@@ -2760,6 +2762,12 @@ export function createMemoryStore(): ComputeStore {
 					? { next: { at: last.record.startedAt, seq: last.seq } }
 					: {}),
 			};
+		},
+		async commandHead(commandId) {
+			const command = await commands.collection.get(commandId);
+			if (command === undefined) return undefined;
+			const { stdout: _stdout, stderr: _stderr, ...head } = command;
+			return head;
 		},
 		async pendingKills(sandboxId) {
 			return commands

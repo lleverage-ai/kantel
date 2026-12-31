@@ -902,13 +902,18 @@ export interface CommandOutputPart {
 	readonly truncated: boolean;
 }
 
+/** Part of a stream: with `last`, its last so many bytes, but for a gateway from before that, which answers the range. */
+export interface OutputRange extends FileRange {
+	readonly last?: number;
+}
+
 /** What a command printed, a part at a time, and as it prints it. `signal` lets go of a call. */
 export interface CommandOutputSource {
 	read(
 		sandboxId: string,
 		commandId: string,
 		stream: CommandStream,
-		range: FileRange,
+		range: OutputRange,
 		signal: AbortSignal,
 	): Promise<CommandOutputPart>;
 	/** Answers once there is more of a stream than `from`, or it has ended, or after a while with neither. */
@@ -1349,8 +1354,8 @@ export interface SaveSnapshotOptions {
 export interface SnapshotsSource {
 	/** The account's saved snapshots. `show` gets those read so far, where they come in parts. */
 	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
-	/** Each sandbox's own snapshots. */
-	history(sandboxId: string): Promise<HistoryPage<SandboxSnapshot>>;
+	/** Each sandbox's own snapshots. Without its account, the sandbox is asked for that first. */
+	history(sandboxId: string, accountId?: string): Promise<HistoryPage<SandboxSnapshot>>;
 	save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
 	removeSaved(id: string): Promise<void>;
 	removeSnapshot(id: string): Promise<void>;
