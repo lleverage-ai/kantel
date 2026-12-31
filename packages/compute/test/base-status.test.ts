@@ -9,8 +9,8 @@ import {
 	DEFAULT_BASE_IMAGE_INDEX,
 	hostImageChannel,
 	hostSnapshotLinks,
-	imagePatchingSwitch,
 } from "../src/base-status.ts";
+import { experimentalSwitch } from "../src/switches.ts";
 import { digest, HOST_BEHIND, HOST_LATEST, HOST_OLDEST, HOST_REPOSITORY, INDEX, NOW } from "./base-index-fixture.ts";
 
 const LATEST = { version: HOST_LATEST, builtAt: "2026-11-04T00:00:00.000Z" };
@@ -175,10 +175,10 @@ describe("baseImageIndexReader", () => {
 
 describe("the switches", () => {
 	it("reads KANTEL_IMAGE_PATCHING", () => {
-		expect(imagePatchingSwitch(undefined)).toBe(false);
-		expect(imagePatchingSwitch(" off ")).toBe(false);
-		expect(imagePatchingSwitch("Experimental")).toBe(true);
-		expect(() => imagePatchingSwitch("on")).toThrow("KANTEL_IMAGE_PATCHING");
+		expect(experimentalSwitch(undefined, "KANTEL_IMAGE_PATCHING")).toBe(false);
+		expect(experimentalSwitch(" off ", "KANTEL_IMAGE_PATCHING")).toBe(false);
+		expect(experimentalSwitch("Experimental", "KANTEL_IMAGE_PATCHING")).toBe(true);
+		expect(() => experimentalSwitch("on", "KANTEL_IMAGE_PATCHING")).toThrow("KANTEL_IMAGE_PATCHING");
 	});
 
 	it("reads KANTEL_BASE_IMAGE_INDEX", () => {

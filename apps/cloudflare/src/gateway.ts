@@ -45,11 +45,11 @@ import {
 	timeRequest,
 } from "@kantel/compute";
 import { OTP_START_PATH, SESSION_COOKIE_PATH, type SignInMethod } from "@kantel/contracts";
+import { type AddressLimitOptions, createAddressLimit } from "@kantel/identity/address-limit";
 import { admitConsole } from "@kantel/identity/console-session";
 import { createIdentityHandler, isIdentityPath } from "@kantel/identity/http";
 import { isOAuthPath } from "@kantel/identity/oauth";
 import { SIGN_IN_PATHS } from "@kantel/identity/otp/http";
-import { type AddressLimitOptions, createAddressLimit } from "./address-limit.ts";
 import { withAccessBearer } from "./compute.ts";
 import type { Stack } from "./stack.ts";
 

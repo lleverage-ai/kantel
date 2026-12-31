@@ -38,6 +38,7 @@ import {
 	timeRequest,
 } from "@kantel/compute";
 import { type Authenticator, SESSION_COOKIE_PATH, SESSION_END_PATH, type SignInMethod } from "@kantel/contracts";
+import { type AddressLimitOptions, createAddressLimit } from "@kantel/identity/address-limit";
 import { createAuthenticator, withAuthentication } from "@kantel/identity/authenticator";
 import { admitConsole } from "@kantel/identity/console-session";
 import { createIdentityHandler, isIdentityPath } from "@kantel/identity/http";
@@ -45,7 +46,6 @@ import { type InviteMailer, isInviteMailer } from "@kantel/identity/invites";
 import { createOAuthSignIn, isOAuthPath, type OAuthClients, type OAuthSignInOptions } from "@kantel/identity/oauth";
 import { createEmailOtp, kantelSessionProvider, type OtpMailer } from "@kantel/identity/otp";
 import { createOtpHandler, SIGN_IN_PATHS } from "@kantel/identity/otp/http";
-import { type AddressLimitOptions, createAddressLimit } from "./address-limit.ts";
 import type { GatewayComponents } from "./components.ts";
 import type { MailDescription } from "./mail.ts";
 import { createStaticHandler } from "./static.ts";

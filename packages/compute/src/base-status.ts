@@ -155,17 +155,6 @@ export function baseImageIndexReader(options: {
 	};
 }
 
-/**
- * KANTEL_IMAGE_PATCHING: `experimental` turns image patching on; unset, empty or `off` leaves it off. Anything else is a
- * mistake worth stopping for, so a typo can't leave it off unnoticed (as KANTEL_ACCOUNT_HOSTS is read).
- */
-export function imagePatchingSwitch(raw: string | undefined): boolean {
-	const value = raw?.trim().toLowerCase() ?? "";
-	if (value === "" || value === "off") return false;
-	if (value === "experimental") return true;
-	throw new Error("KANTEL_IMAGE_PATCHING is `experimental` or `off`");
-}
-
 /** KANTEL_BASE_IMAGE_INDEX, or `DEFAULT_BASE_IMAGE_INDEX`: an http(s) URL. */
 export function baseImageIndexUrl(raw: string | undefined): string {
 	const value = raw?.trim() ?? "";

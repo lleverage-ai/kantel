@@ -5,6 +5,7 @@
  */
 import {
 	DEFAULT_BASE_IMAGE_INDEX,
+	experimentalSwitch,
 	hostLostAfterSetting,
 	parseSealMode,
 	parseSecretsKey,
@@ -228,7 +229,7 @@ export function gatewayConfig(vars: GatewayVars): GatewayConfig {
 	}
 	const accountHosts = accountHostsConfig(vars);
 	const imagePatching = imagePatchingConfig(vars);
-	const templates = templatesSwitch(vars);
+	const templates = experimentalSwitch(vars.KANTEL_TEMPLATES, "KANTEL_TEMPLATES");
 	const githubRunners = experimentalSwitch(vars.KANTEL_GITHUB_RUNNERS, "KANTEL_GITHUB_RUNNERS");
 	const stickyDisks = experimentalSwitch(vars.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS");
 	const snapshotExpiry = onOffSwitch(vars.KANTEL_SNAPSHOT_EXPIRY, "KANTEL_SNAPSHOT_EXPIRY");
@@ -300,29 +301,12 @@ function onOffSwitch(raw: string | undefined, name: string): boolean {
 	return true;
 }
 
-/** KANTEL_TEMPLATES: off unless it says `experimental`; a typo is refused rather than leaving templates silently off. */
-function templatesSwitch(vars: GatewayVars): boolean {
-	return experimentalSwitch(vars.KANTEL_TEMPLATES, "KANTEL_TEMPLATES");
-}
-
-/** An experimental feature's switch: off unless it says `experimental`; a typo is refused rather than leaving it off. */
-function experimentalSwitch(raw: string | undefined, name: string): boolean {
-	const value = trimmed(raw).toLowerCase();
-	if (value === "" || value === "off") return false;
-	if (value !== "experimental") throw new KantelError("invalid", `${name} must be \`experimental\` or \`off\``);
-	return true;
-}
-
 /**
  * KANTEL_IMAGE_PATCHING and KANTEL_BASE_IMAGE_INDEX. Off unless the switch says `experimental`; a typo in either is
  * refused rather than leaving image patching silently off, as KANTEL_ACCOUNT_HOSTS is.
  */
 function imagePatchingConfig(vars: GatewayVars): GatewayConfig["imagePatching"] {
-	const value = trimmed(vars.KANTEL_IMAGE_PATCHING).toLowerCase();
-	if (value === "" || value === "off") return undefined;
-	if (value !== "experimental") {
-		throw new KantelError("invalid", "KANTEL_IMAGE_PATCHING must be `experimental` or `off`");
-	}
+	if (!experimentalSwitch(vars.KANTEL_IMAGE_PATCHING, "KANTEL_IMAGE_PATCHING")) return undefined;
 	const indexUrl = trimmed(vars.KANTEL_BASE_IMAGE_INDEX) || DEFAULT_BASE_IMAGE_INDEX;
 	if (!/^https?:\/\/\S+$/i.test(indexUrl)) {
 		throw new KantelError("invalid", "KANTEL_BASE_IMAGE_INDEX is an http(s) URL");
@@ -335,11 +319,7 @@ function imagePatchingConfig(vars: GatewayVars): GatewayConfig["imagePatching"] 
  * dial, and a typo in either is refused rather than leaving account hosts silently off.
  */
 function accountHostsConfig(vars: GatewayVars): GatewayConfig["accountHosts"] {
-	const value = trimmed(vars.KANTEL_ACCOUNT_HOSTS).toLowerCase();
-	if (value === "" || value === "off") return undefined;
-	if (value !== "experimental") {
-		throw new KantelError("invalid", "KANTEL_ACCOUNT_HOSTS must be `experimental` or `off`");
-	}
+	if (!experimentalSwitch(vars.KANTEL_ACCOUNT_HOSTS, "KANTEL_ACCOUNT_HOSTS")) return undefined;
 	const publicUrl = trimmed(vars.KANTEL_PUBLIC_URL);
 	if (!PUBLIC_ORIGIN.test(publicUrl)) {
 		throw new KantelError(

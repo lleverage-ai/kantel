@@ -1003,6 +1003,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const {
 		ensureHosts,
 		requireHosts,
+		requireHostsOrNone,
 		placementPool,
 		poolOfSandbox,
 		poolChoiceOf,
@@ -2081,39 +2082,18 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const read = backend.capabilities();
 			const [records, capabilities, shared] = await Promise.all([ensureHosts(read), read, mayShare(principal)]);
 			const byId = new Map(capabilities.hosts.map((host) => [host.id, host]));
-			// requireHosts's rule: the account's own hosts that run the type and have the labels, else the shared ones; or the
-			// one host a sandbox is to be pinned to.
-			const labels = Object.entries(query.hostLabel ?? {});
 			const pinned = query.host === undefined ? undefined : pinnableHost(principal, account.id, records, query.host).id;
 			// The pool a create would go in (`placementPool`): a pinned one, naming none, wherever its host is.
 			const pool =
 				pinned !== undefined && query.pool === undefined
 					? undefined
 					: await placementPool(account.id, query.pool, records, shared);
-			const usableFor = (type: SandboxType) => {
-				const running = records.filter(
-					(record) =>
-						record.state === "online" &&
-						record.tiers.includes(type) &&
-						labels.every(([key, value]) => record.labels[key] === value) &&
-						(pinned === undefined || record.id === pinned) &&
-						(pool === undefined ||
-							(record.accountId === undefined ? record.poolId === pool.shared : record.poolId === pool.own)),
-				);
-				const own = running.filter((record) => record.accountId === account.id);
-				const usable =
-					pinned !== undefined
-						? running
-						: own.length > 0
-							? own
-							: shared
-								? running.filter((record) => record.accountId === undefined)
-								: [];
-				return usable.flatMap((record) => {
-					const host = byId.get(record.id);
+			const among = pinned === undefined ? records : records.filter((record) => record.id === pinned);
+			const usableFor = (type: SandboxType) =>
+				requireHostsOrNone(among, account.id, type, query.hostLabel ?? {}, false, shared, false, pool).flatMap((id) => {
+					const host = byId.get(id);
 					return host === undefined ? [] : [host];
 				});
-			};
 			const microvm = microvmShapes(usableFor("microvm"), capabilities.sizes);
 			// An isolate's memory is a hard limit only if it is wherever the isolate may go: every such host's runtime says so.
 			const isolateHosts = usableFor("isolate");

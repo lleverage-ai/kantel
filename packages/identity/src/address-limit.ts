@@ -1,9 +1,10 @@
-// A per-client-address request limit for the sign-in routes. The identity lane limits codes per email (5 an hour);
-// that does not stop one client trying many emails, so its CONTRACT.md asks the deployment to limit `/auth/otp/*` per
-// client address at the edge as well. In compose the gateway is the edge.
+// A per-client-address request limit for the sign-in routes. Codes are limited per email (5 an hour), which doesn't stop
+// one client trying many emails, so a deployment limits `/auth/otp/*` per client address as well (CONTRACT.md).
 //
-// Fixed windows, in memory: one gateway process is the deployment here. Behind a reverse proxy every client shares the
-// proxy's address, so a deployment there limits at the proxy instead and raises this one.
+// Fixed windows, in memory, as each deployment has one count: hosted, one stack object answers every request, by
+// Cloudflare's `CF-Connecting-IP`; self-hosted, one gateway process does. An evicted object or a restarted process starts
+// counting again, which the daily mail cap still bounds. Behind a reverse proxy every client shares the proxy's address,
+// so a deployment there limits at the proxy instead and raises this one.
 
 export interface AddressLimitOptions {
 	/** Requests one address may make in a window. */

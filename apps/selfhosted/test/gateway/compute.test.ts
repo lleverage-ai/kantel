@@ -24,7 +24,6 @@ import {
 	gatewayHosts,
 	gatewayRelay,
 	hostImages,
-	mountsSwitch,
 } from "../../src/gateway/compute.ts";
 
 /** What a hosts config has without KANTEL_HOST_VERSION: where an update comes from, and the latest release is read. */
@@ -561,8 +560,6 @@ describe("the compute plane on the gateway", () => {
 		expect(computeConfig({ KANTEL_MOUNTS: "experimental" })).toEqual({ mounts: true });
 		expect(computeConfig({ KANTEL_COMPUTE_BACKEND: "stub", KANTEL_MOUNTS: "OFF" })).toEqual({});
 		expect(() => computeConfig({ KANTEL_MOUNTS: "yes" })).toThrow(/KANTEL_MOUNTS/);
-		expect(mountsSwitch(undefined)).toBe(false);
-		expect(mountsSwitch("experimental")).toBe(true);
 	});
 
 	it("serves mounts' routes only when they are on", async () => {

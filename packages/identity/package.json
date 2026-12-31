@@ -8,6 +8,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./memory": "./src/memory.ts",
+		"./address-limit": "./src/address-limit.ts",
 		"./authenticator": "./src/authenticator.ts",
 		"./console-session": "./src/console-session.ts",
 		"./cookies": "./src/cookies.ts",

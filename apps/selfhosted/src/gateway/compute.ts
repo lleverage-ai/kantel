@@ -124,11 +124,11 @@ import {
 	createComputeApi,
 	createMemoryStore,
 	createRequestTimingLogger,
+	experimentalSwitch,
 	HOST_LOST_AFTER_SETTING,
 	hostLostAfterSetting,
 	hostSnapshotLinks,
 	type InviteMailing,
-	imagePatchingSwitch,
 	joinTokenSpender,
 	type LiveRelay,
 	OUTBOUND_ALLOW_SETTING,
@@ -259,12 +259,12 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 	const publicUrl = (env.KANTEL_COMPUTE_PUBLIC_URL?.trim() || env.KANTEL_PUBLIC_URL?.trim()) ?? "";
 	const backend = env.KANTEL_COMPUTE_BACKEND?.trim().toLowerCase() || (publicUrl === "" ? "stub" : "hosts");
 	// Left out when off, so a config without it is as it was.
-	const patching = imagePatchingSwitch(env.KANTEL_IMAGE_PATCHING)
+	const patching = experimentalSwitch(env.KANTEL_IMAGE_PATCHING, "KANTEL_IMAGE_PATCHING")
 		? { imagePatching: { indexUrl: baseImageIndexUrl(env.KANTEL_BASE_IMAGE_INDEX) } }
 		: {};
 	// Read whatever the backend, so a typo stops the gateway on the stub too.
-	const mounts = mountsSwitch(env[MOUNTS_SWITCH]);
-	const templates = templatesSwitch(env.KANTEL_TEMPLATES) ? { templates: true } : {};
+	const mounts = experimentalSwitch(env[MOUNTS_SWITCH], MOUNTS_SWITCH);
+	const templates = experimentalSwitch(env.KANTEL_TEMPLATES, "KANTEL_TEMPLATES") ? { templates: true } : {};
 	const runners = {
 		...(experimentalSwitch(env.KANTEL_GITHUB_RUNNERS, "KANTEL_GITHUB_RUNNERS") ? { githubRunners: true } : {}),
 		...(experimentalSwitch(env.KANTEL_STICKY_DISKS, "KANTEL_STICKY_DISKS") ? { stickyDisks: true } : {}),
@@ -299,7 +299,7 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 	const rawImages = env.KANTEL_COMPUTE_IMAGES?.trim() || DEFAULT_HOST_IMAGES;
 	const images = rawImages.toLowerCase() === "off" ? "" : rawImages;
 	const joinCommand = env.KANTEL_COMPUTE_JOIN_COMMAND?.trim() ?? "";
-	const accountHosts = accountHostsSwitch(env.KANTEL_ACCOUNT_HOSTS);
+	const accountHosts = experimentalSwitch(env.KANTEL_ACCOUNT_HOSTS, "KANTEL_ACCOUNT_HOSTS");
 	const attributionKey = env.KANTEL_EGRESS_ATTRIBUTION_KEY?.trim() ?? "";
 	const portsDomain =
 		env.KANTEL_COMPUTE_PORTS_DOMAIN?.trim()
@@ -333,44 +333,6 @@ export function computeConfig(env: NodeJS.ProcessEnv): ComputeConfig {
 		},
 		...patching,
 	};
-}
-
-/**
- * KANTEL_ACCOUNT_HOSTS: `experimental` turns account hosts on; unset, empty or `off` leaves them off. Anything else is
- * a mistake worth stopping for, so a typo can't leave them off unnoticed.
- */
-export function accountHostsSwitch(raw: string | undefined): boolean {
-	const value = raw?.trim().toLowerCase() ?? "";
-	if (value === "" || value === "off") return false;
-	if (value === "experimental") return true;
-	throw new Error("KANTEL_ACCOUNT_HOSTS is `experimental` or `off`");
-}
-
-/**
- * KANTEL_MOUNTS: `experimental` turns mounts, bundles and signed file URLs on; unset, empty or `off` leaves them off.
- * Anything else stops the gateway, as for KANTEL_ACCOUNT_HOSTS.
- */
-export function mountsSwitch(raw: string | undefined): boolean {
-	const value = raw?.trim().toLowerCase() ?? "";
-	if (value === "" || value === "off") return false;
-	if (value === "experimental") return true;
-	throw new Error(`${MOUNTS_SWITCH} is \`experimental\` or \`off\``);
-}
-
-/**
- * KANTEL_TEMPLATES: `experimental` turns templates on; unset, empty or `off` leaves them off. Anything else is a mistake
- * worth stopping for, as KANTEL_ACCOUNT_HOSTS's is.
- */
-export function templatesSwitch(raw: string | undefined): boolean {
-	return experimentalSwitch(raw, "KANTEL_TEMPLATES");
-}
-
-/** An experimental feature's switch: `experimental` on; unset, empty or `off` off; anything else stops the gateway. */
-export function experimentalSwitch(raw: string | undefined, name: string): boolean {
-	const value = raw?.trim().toLowerCase() ?? "";
-	if (value === "" || value === "off") return false;
-	if (value === "experimental") return true;
-	throw new Error(`${name} is \`experimental\` or \`off\``);
 }
 
 /**
