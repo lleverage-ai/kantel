@@ -122,7 +122,7 @@ With a database, any number of gateways may run behind one load balancer. They s
 | A late disconnect wiping a newer connection | Each claim on a host has an epoch, and a gateway releases only its own |
 | A revoked host | Revoking it on any gateway closes its WebSocket on whichever holds it, and its credential is refused on all of them |
 
-Each gateway needs an address the others can reach, `KANTEL_REPLICA_URL` (by default its first IPv4 address). Requests between gateways are signed but **not encrypted**: they carry commands, files and port traffic for sandboxes. Keep `KANTEL_REPLICA_URL` on a private network, or put TLS in front of it.
+Each gateway needs an address the others can reach, `KANTEL_REPLICA_URL` (by default its first IPv4 address). Requests between gateways are signed but **not encrypted**: they carry commands, files and port traffic for sandboxes, and what one is started with: its environment and its upstream proxy's headers. Keep `KANTEL_REPLICA_URL` on a private network, or put TLS in front of it.
 
 ## What it assumes
 
