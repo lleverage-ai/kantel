@@ -243,6 +243,8 @@ func credentialLine(caller api.Caller) string {
 // unrevoked is a saved personal token that couldn't be revoked, so it still works: why, and what is known of it.
 type unrevoked struct {
 	Why string `json:"why"`
+	// The Kantel it is for, which a new sign-in may not be to. Absent where the settings don't say.
+	URL string `json:"url,omitempty"`
 	// Absent where Kantel couldn't say which token it is.
 	ID        string `json:"id,omitempty"`
 	Name      string `json:"name,omitempty"`
@@ -257,8 +259,12 @@ func (u unrevoked) note() string {
 		until = cli.Timestamp(u.ExpiresAt)
 		how = u.ID
 	}
+	where := "Kantel's console"
+	if u.URL != "" {
+		where = "the console of the Kantel it is for, " + u.URL + ","
+	}
 	return "kantel: couldn't revoke " + what + ": " + u.Why + ". It still works until " + until +
-		". Revoke it under Profile in Kantel's console or, signed in, with kantel token revoke " + how
+		". Revoke it under Profile in " + where + " or, signed in there, with kantel token revoke " + how
 }
 
 // revokeStored revokes the personal token stored signs in with, as logout and a new login do, asking the server it was
@@ -271,7 +277,7 @@ func revokeStored(c *cli.Context, stored cli.Stored) (revoked bool, left *unrevo
 	if stored.URL == "" {
 		return false, &unrevoked{Why: "the saved settings don't say which Kantel it is for"}
 	}
-	left = &unrevoked{}
+	left = &unrevoked{URL: strings.TrimSuffix(stored.URL, "/v1")}
 	client := ClientFor(c, cli.Settings{URL: stored.URL, APIKey: stored.APIKey})
 	caller, err := client.GetCaller(c.Ctx)
 	if err == nil && caller.PersonalToken == nil {

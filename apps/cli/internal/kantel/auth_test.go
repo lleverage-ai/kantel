@@ -108,4 +108,6 @@ func TestLoginSaysWhenTheTokenItReplacesStillWorks(t *testing.T) {
 	contains(t, "signed in", r.Stdout, "Signed in to")
 	contains(t, "says", r.Stderr, "couldn't revoke the personal token laptop (pat_1)")
 	contains(t, "how", r.Stderr, "kantel token revoke pat_1")
+	// The new sign-in may be to another Kantel: which one the old token still works at.
+	contains(t, "where", r.Stderr, "the console of the Kantel it is for, "+f.server.URL+", or")
 }

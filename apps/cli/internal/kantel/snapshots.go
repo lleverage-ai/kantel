@@ -304,8 +304,8 @@ func snapshots() cli.Section {
 			Run: func(c *cli.Context) error {
 				wanted := c.Arg(0)
 				if !c.Bool("yes") {
-					return cli.Usage(fmt.Sprintf("deleting a snapshot is permanent: it erases %s. To delete it, run: kantel snapshot rm %s --yes",
-						wanted, ShellQuote(wanted)))
+					return cli.Usage(fmt.Sprintf("deleting a snapshot is permanent: it erases %s. To delete it, run: %s",
+						wanted, commandFor("kantel snapshot rm", []string{wanted}, "--yes")))
 				}
 				return withSnapshot(c, wanted, func(client *api.Client, id string) error {
 					if err := client.DeleteSnapshot(c.Ctx, id); err != nil {

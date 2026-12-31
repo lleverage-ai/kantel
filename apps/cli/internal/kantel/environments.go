@@ -741,7 +741,7 @@ func environments() cli.Section {
 			Run: func(c *cli.Context) error {
 				if wanted := c.Arg(0); !c.Bool("yes") {
 					return cli.Usage(fmt.Sprintf("deleting an environment is permanent: it erases %s, its sealed values and its files. "+
-						"To delete it, run: kantel env delete %s --yes", wanted, ShellQuote(wanted)))
+						"To delete it, run: %s", wanted, commandFor("kantel env delete", []string{wanted}, "--yes")))
 				}
 				client, err := Client(c)
 				if err != nil {

@@ -3,6 +3,7 @@ package kantel
 import (
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +44,50 @@ func TestTakesASandboxesNameForItsID(t *testing.T) {
 	events := func(call) any { return map[string]any{"items": []any{}} }
 	r = run(t, []string{"events", "--sandbox", "web"}, opts{routes: named(routes{"GET /v1/events": events}, web)})
 	eq(t, "flag", r.Calls[len(r.Calls)-1].Query["sandboxId"][0], "sbx_web")
+}
+
+// typedBy is what a shell gives kantel for the command said after "run: ".
+func typedBy(t *testing.T, said string) []string {
+	t.Helper()
+	_, command, _ := strings.Cut(said, "run: ")
+	command, _, _ = strings.Cut(command, " (or ")
+	command, _, _ = strings.Cut(command, "\n")
+	out, err := exec.Command("sh", "-c", "kantel() { for word; do printf '%s\\0' \"$word\"; done; }\n"+command).Output()
+	if err != nil {
+		t.Fatalf("%s: %v", command, err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+func TestADeleteIsSaidToBeRunOnJustWhatWasTyped(t *testing.T) {
+	names := []string{"web api", "web", "api", "it's; echo $HOME `id`", "-dash", "--yes"}
+	var all []map[string]any
+	gone := routes{}
+	for i, name := range names {
+		box := sandbox(map[string]any{"id": fmt.Sprintf("sbx_%d", i), "name": name})
+		all = append(all, box)
+		gone[fmt.Sprintf("DELETE /v1/sandboxes/sbx_%d", i)] = func(call) any { return box }
+	}
+	for _, refs := range [][]int{{0}, {1, 2}, {3}, {4}, {5}, {0, 3, 4}} {
+		argv, want := []string{"delete", "--"}, []string{}
+		for _, i := range refs {
+			argv = append(argv, names[i])
+			want = append(want, fmt.Sprintf("DELETE /v1/sandboxes/sbx_%d", i))
+		}
+		asked := run(t, argv, opts{routes: named(gone, all...)})
+		eq(t, "exit", asked.Code, 2)
+		notContains(t, "deletes nothing", strings.Join(lines(asked.Calls), "\n"), "DELETE")
+		done := run(t, typedBy(t, asked.Stderr), opts{routes: named(gone, all...)})
+		eq(t, "exit", done.Code, 0)
+		var deleted []string
+		for _, line := range lines(done.Calls) {
+			if strings.HasPrefix(line, "DELETE") {
+				deleted = append(deleted, line)
+			}
+		}
+		slices.Sort(deleted)
+		eq(t, "deleted", strings.Join(deleted, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestAnIDAsksForNoNames(t *testing.T) {

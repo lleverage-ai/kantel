@@ -248,6 +248,23 @@ func ShellQuote(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
+// commandFor is the command to give someone that does command to each of refs, as they were typed: each stays the one
+// argument it was, whatever is in its name, one that starts with a dash too.
+func commandFor(command string, refs []string, flags ...string) string {
+	quoted := make([]string, len(refs))
+	dash := false
+	for i, ref := range refs {
+		quoted[i] = ShellQuote(ref)
+		dash = dash || strings.HasPrefix(ref, "-")
+	}
+	words := append([]string{command}, quoted...)
+	if dash {
+		words = append(append([]string{command}, flags...), "--")
+		return strings.Join(append(words, quoted...), " ")
+	}
+	return strings.Join(append(words, flags...), " ")
+}
+
 // CommandLine is what exec runs: one word as a shell command line, as it is; several as a command and its arguments.
 func CommandLine(words []string) string {
 	if len(words) == 1 {

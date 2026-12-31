@@ -244,9 +244,10 @@ func sandboxes() cli.Section {
 				{What: "Delete several", Line: "kantel delete web api worker --yes"},
 			},
 			Run: func(c *cli.Context) error {
-				if typed := strings.Join(c.Typed, " "); !c.Bool("yes") {
+				if !c.Bool("yes") {
 					return cli.Usage(fmt.Sprintf("deleting a sandbox is permanent: it erases %s and its automatic snapshots. "+
-						"To delete it, run: kantel delete %s --yes (or kantel stop %s keeps it)", typed, typed, typed))
+						"To delete it, run: %s (or %s keeps it)", strings.Join(c.Typed, " and "),
+						commandFor("kantel delete", c.Typed, "--yes"), commandFor("kantel stop", c.Typed)))
 				}
 				return eachSandbox(c, "Deleting", func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 					return client.DeleteSandbox(c.Ctx, id, api.Raw(raw))

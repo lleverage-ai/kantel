@@ -398,7 +398,8 @@ func ownHosts() cli.Section {
 				id := c.Arg(0)
 				if !c.Bool("yes") {
 					return cli.Usage(fmt.Sprintf("removing a host revokes its credential, and its sandboxes can't be reached. "+
-						"To remove it, run: kantel hosts rm %s --yes (or kantel hosts drain %s stops new sandboxes going there)", id, id))
+						"To remove it, run: %s (or %s stops new sandboxes going there)",
+						commandFor("kantel hosts rm", []string{id}, "--yes"), commandFor("kantel hosts drain", []string{id})))
 				}
 				client, err := Client(c)
 				if err != nil {
