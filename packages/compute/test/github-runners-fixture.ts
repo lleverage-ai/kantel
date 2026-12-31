@@ -253,6 +253,7 @@ export async function setUp(
 		...store,
 		githubRunnerMachines: {
 			...machines,
+			get: (id: string) => machines.get(id),
 			async list(where?: Parameters<typeof machines.list>[0]) {
 				const listed = await machines.list(where);
 				await afterListing.hook?.();

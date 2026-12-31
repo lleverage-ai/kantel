@@ -195,7 +195,9 @@ export function sandboxesSource(context: Context): SandboxesSource {
 				(cursor) =>
 					api.listCommands(id, {
 						...after(cursor),
-						...(newer === undefined ? {} : { since: newer.since, also: newer.also.join(",") }),
+						...(newer === undefined
+							? {}
+							: { since: newer.since, ...(newer.also.length === 0 ? {} : { also: newer.also.join(",") }) }),
 					}),
 				commandOf,
 			),

@@ -228,7 +228,9 @@ export function createRunnerReconcile(options: RunnerReconcileOptions): RunnerRe
 					continue;
 				}
 				const found =
-					status?.runnerName === undefined ? undefined : await store.githubRunnerMachines.get(status.runnerName);
+					status?.runnerName?.startsWith("sbx_") === true
+						? await store.githubRunnerMachines.get(status.runnerName)
+						: undefined;
 				const machine =
 					found !== undefined &&
 					registeredBy(found, record.id, installation, candidate.repository) &&

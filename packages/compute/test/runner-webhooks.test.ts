@@ -38,11 +38,150 @@ describe("GitHub runners' webhooks", () => {
 			"ghr_one",
 			new Request("https://kantel.example/v1/github-runners/ghr_one/webhook", {
 				method: "POST",
-				headers: { "x-github-event": "workflow_job" },
+				headers: {
+					"x-github-event": "workflow_job",
+					"x-hub-signature-256": `sha256=${"0".repeat(64)}`,
+				},
 				body: "x".repeat(1024 * 1024 + 1),
 			}),
 		);
 		expect(response.status).toBe(413);
+	});
+
+	it("refuses a missing or malformed signature header before reading the body or the store", async () => {
+		const { runners, store } = await setUp();
+		let integrationReads = 0;
+		const origGet = store.githubRunners.get;
+		store.githubRunners.get = async (id) => {
+			integrationReads++;
+			return origGet(id);
+		};
+		const badHeaders: (string | undefined)[] = [
+			undefined,
+			"",
+			"sha1=0000",
+			`sha256=${"0".repeat(63)}`,
+			`sha256=${"0".repeat(65)}`,
+			`sha256=${"A".repeat(64)}`,
+			`sha256=${"g".repeat(64)}`,
+		];
+		for (const header of badHeaders) {
+			let bodyRead = false;
+			const stream = new ReadableStream(
+				{
+					pull(controller) {
+						bodyRead = true;
+						controller.enqueue(new TextEncoder().encode("{}"));
+						controller.close();
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			const headers: Record<string, string> = { "x-github-event": "workflow_job" };
+			if (header !== undefined) headers["x-hub-signature-256"] = header;
+			const request = new Request("https://kantel.example/v1/github-runners/ghr_one/webhook", {
+				method: "POST",
+				headers,
+				body: stream,
+				duplex: "half",
+			} as RequestInit);
+			const response = await runners.receive("ghr_one", request);
+			expect(response.status, `header=${String(header)}`).toBe(401);
+			expect(bodyRead, `header=${String(header)}`).toBe(false);
+			expect(request.body?.locked).toBe(false);
+		}
+		expect(integrationReads).toBe(0);
+	});
+
+	it("skips job and machine lookups for non-Kantel runners while still following Kantel runners and cancelled jobs", async () => {
+		const { deliver, job, sandboxes, runners, store } = await setUp();
+		// Bind installation.
+		await deliver("workflow_job", {
+			action: "queued",
+			installation: { id: 42 },
+			repository: { full_name: "octo-org/app" },
+			workflow_job: { id: 1, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
+		});
+
+		let jobGets = 0;
+		const origJobGet = store.githubRunnerJobs.get;
+		store.githubRunnerJobs.get = async (id) => {
+			jobGets++;
+			return origJobGet(id);
+		};
+		let machineGets = 0;
+		const origMachineGet = store.githubRunnerMachines.get;
+		store.githubRunnerMachines.get = async (id) => {
+			machineGets++;
+			return origMachineGet(id);
+		};
+
+		// Unmatched pool on a non-Kantel runner (`in_progress` and `completed`): neither lookup runs.
+		for (const action of ["in_progress", "completed"] as const) {
+			expect(
+				(
+					await deliver("workflow_job", {
+						action,
+						installation: { id: 42 },
+						repository: { full_name: "octo-org/app" },
+						workflow_job: {
+							id: 2,
+							run_id: 1,
+							name: "gh-hosted",
+							labels: ["ubuntu-latest"],
+							runner_name: "GitHub Actions 4",
+							...(action === "completed" ? { conclusion: "success" } : {}),
+						},
+					})
+				).status,
+			).toBe(200);
+		}
+		// Another org's installation on a non-Kantel runner (`admit` path): neither lookup runs.
+		expect(
+			(
+				await deliver("workflow_job", {
+					action: "completed",
+					installation: { id: 77 },
+					repository: { full_name: "other-org/app" },
+					workflow_job: {
+						id: 3,
+						run_id: 1,
+						name: "gh-hosted",
+						labels: ["ubuntu-latest"],
+						runner_name: "GitHub Actions 9",
+						conclusion: "success",
+					},
+				})
+			).status,
+		).toBe(202);
+		expect(jobGets).toBe(0);
+		expect(machineGets).toBe(0);
+
+		// A job matching a current pool taken by a non-Kantel runner still updates the job, without probing machines.
+		await job("queued", 4);
+		jobGets = 0;
+		machineGets = 0;
+		await job("in_progress", 4, { runner_name: "other-self-hosted" });
+		expect(machineGets).toBe(0);
+		expect((await store.githubRunnerJobs.get("ghr_one:4"))?.state).toBe("in_progress");
+
+		// A queued job whose pool is then renamed/removed is still marked completed when cancelled without a runner,
+		// and a Kantel runner (`sbx_…`) still finishes its job after a pool rename.
+		await job("queued", 5);
+		await job("queued", 6);
+		sandboxes.boot();
+		await runners.tick();
+		const [sandboxId = ""] = [...sandboxes.sandboxes.keys()];
+		await job("in_progress", 6, { runner_name: sandboxId });
+		await store.githubRunners.update("ghr_one", (current) => ({
+			...current,
+			pools: current.pools.map((pool) => ({ ...pool, label: "kantel-16vcpu" })),
+		}));
+		await job("completed", 5, { conclusion: "cancelled" });
+		expect((await store.githubRunnerJobs.get("ghr_one:5"))?.state).toBe("completed");
+		await job("completed", 6, { runner_name: sandboxId, conclusion: "success" });
+		await runners.tick();
+		expect(sandboxes.sandboxes.has(sandboxId)).toBe(false);
 	});
 
 	it("acts on a delivery only within the installation that sent it, whatever names it carries", async () => {

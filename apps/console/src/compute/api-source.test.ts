@@ -870,11 +870,22 @@ describe("sandboxes", () => {
 		expect(fine).toMatchObject({ state: "exited", stdout: "fine\n", outputCut: false, by: "Ada" });
 		expect(failed).toMatchObject({ state: "exited", exitCode: 2, by: "Ada" });
 		expect(failed?.stderr).toContain("broken");
-		// Brought up to date: those since a time, and those named.
+		// Brought up to date: those since a time, and those named; an empty `also` is omitted from the query string.
 		const newest = commands[0]!;
 		const older = commands.at(-1)!;
 		const newer = await source.sandboxes.history(made.id, { since: newest.startedAt + 1, also: [older.id] });
 		expect(newer.items.map((command) => command.id)).toEqual([older.id]);
+		const historyUrls: URL[] = [];
+		const traced = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : String(input), "https://kantel.test");
+			if (url.pathname.endsWith("/commands")) historyUrls.push(url);
+			return fetchApi(input, init);
+		});
+		const quiet = await traced.sandboxes.history(made.id, { since: newest.startedAt + 1, also: [] });
+		expect(quiet.items).toEqual([]);
+		expect(historyUrls).toHaveLength(1);
+		expect(historyUrls[0]?.searchParams.has("also")).toBe(false);
+		expect(historyUrls[0]?.searchParams.get("since")).toBe(String(newest.startedAt + 1));
 		// Read and followed by the bytes of the stream.
 		const { signal } = new AbortController();
 		const end = await source.sandboxes.commandOutput.read(
