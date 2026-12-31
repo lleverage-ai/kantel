@@ -230,7 +230,7 @@ Also: `kantel get`, `kantel sandbox get`, `kantel sandbox info`.
 Boot a stopped sandbox fresh from its newest snapshot.
 
 ```sh
-kantel start <sandbox> [flags]
+kantel start <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox start`.
@@ -251,10 +251,10 @@ kantel start sbx_4kq9x2mt --drop-memory
 
 ### kantel stop
 
-Stop a sandbox, keeping its disk; it then costs nothing to run.
+Stop sandboxes, keeping their disks; they then cost nothing to run.
 
 ```sh
-kantel stop <sandbox> [flags]
+kantel stop <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox stop`.
@@ -268,6 +268,9 @@ Also: `kantel sandbox stop`.
 # Stop it, keeping its disk
 kantel stop sbx_4kq9x2mt
 
+# Stop several
+kantel stop web api worker
+
 # Pause a microVM, keeping its memory too
 kantel stop sbx_4kq9x2mt --pause
 ```
@@ -277,7 +280,7 @@ kantel stop sbx_4kq9x2mt --pause
 Carry on a paused or stopped sandbox, with the same ID.
 
 ```sh
-kantel resume <sandbox> [flags]
+kantel resume <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox resume`.
@@ -292,7 +295,7 @@ Also: `kantel sandbox resume`.
 Restart the machine of a sandbox that is stuck or in error.
 
 ```sh
-kantel recover <sandbox> [flags]
+kantel recover <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox recover`.
@@ -393,10 +396,10 @@ kantel fork sbx_4kq9x2mt --count 3
 
 ### kantel delete
 
-Delete a sandbox for good (needs --yes).
+Delete sandboxes for good (needs --yes).
 
 ```sh
-kantel delete <sandbox> [flags]
+kantel delete <sandbox…> [flags]
 ```
 
 Also: `kantel rm`, `kantel sandbox delete`, `kantel sandbox rm`.
@@ -410,6 +413,9 @@ It erases the sandbox and its automatic snapshots; saved snapshots of it stay.
 ```sh
 # Delete a sandbox for good
 kantel delete sbx_4kq9x2mt --yes
+
+# Delete several
+kantel delete web api worker --yes
 ```
 
 ### kantel extend
