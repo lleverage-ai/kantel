@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend, SandboxSpec } from "../src/backend.ts";
 import { NEVER_MADE } from "../src/boots.ts";
 import { PLACEHOLDER_RATES } from "../src/service.ts";
+import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { hourlyRate } from "../src/usage.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -255,5 +256,106 @@ describe("starts, resumes and recoveries", () => {
 			expect(remade[1]).toMatchObject({ shape: custom });
 			expect(remade[1]?.size).toBeUndefined();
 		}
+	});
+});
+
+describe("a start whose preparation fails", () => {
+	/** A store whose reads of `what` for a boot, once its sandbox is starting, run `reading` first. */
+	function preparing(what: "accounts" | "environments" = "environments") {
+		const memory = createMemoryStore();
+		const hook: { reading?: (starting: StoredSandbox) => Promise<void> } = {};
+		const { get } = memory[what];
+		const read = async (id: string) => {
+			const [starting] = await memory.sandboxes.list({ state: "starting" });
+			if (starting !== undefined) await hook.reading?.(starting);
+			return get(id);
+		};
+		const store = { ...memory, [what]: { ...memory[what], get: read } } as ComputeStore;
+		return { store, hook };
+	}
+	const make = async (tom: Tom) => {
+		const { id: environment } = await tom.createEnvironment({ name: "work" });
+		return tom.createSandbox({ type: "microvm", environment, wait: true });
+	};
+	const refused = async () => {
+		throw new KantelError("unavailable", "The store is away");
+	};
+	type Tom = ReturnType<typeof setup>["tom"];
+	const none = async () => undefined;
+	const CALLS: readonly (readonly [
+		string,
+		{ before(tom: Tom, id: string): Promise<unknown>; call(tom: Tom, id: string): Promise<unknown> },
+	])[] = [
+		[
+			"a start of a stopped one",
+			{ before: (tom, id) => tom.stopSandbox(id, { wait: true }), call: (tom, id) => tom.startSandbox(id, {}) },
+		],
+		[
+			"a start of a paused one",
+			{
+				before: (tom, id) => tom.stopSandbox(id, { keepMemory: true, wait: true }),
+				call: (tom, id) => tom.startSandbox(id, { size: "large" }),
+			},
+		],
+		[
+			"a resume",
+			{
+				before: (tom, id) => tom.stopSandbox(id, { keepMemory: true, wait: true }),
+				call: (tom, id) => tom.resumeSandbox(id, {}),
+			},
+		],
+		["a recovery of a running one", { before: none, call: (tom, id) => tom.recoverSandbox(id) }],
+	];
+
+	it.each(CALLS)("leaves the sandbox as it was, saying why: %s", async (_what, { before, call }) => {
+		const { store, hook } = preparing();
+		const { api, tom } = setup(createStubBackend(), { store });
+		const { id } = await make(tom);
+		await before(tom, id);
+		await api.service.idle();
+		const was = await store.sandboxes.get(id);
+		hook.reading = refused;
+		expect(await failure(call(tom, id))).toMatchObject({
+			code: "unavailable",
+			message: "The store is away",
+		});
+		// All but what says it was written since: its lifecycle moved on, and its egress is one no earlier update equals.
+		const { lifecycle, egressRevision, ...now } = (await store.sandboxes.get(id)) as StoredSandbox;
+		expect(now).toEqual({ ...was, lifecycle: undefined, egressRevision: undefined });
+		expect(lifecycle).toBeGreaterThan(was?.lifecycle ?? 0);
+		expect(egressRevision).toBeGreaterThan(was?.egressRevision ?? 0);
+		// Nothing is owed to it: the same call works at once.
+		hook.reading = undefined;
+		await call(tom, id);
+		await api.service.idle();
+		expect((await tom.getSandbox(id)).state).toBe("running");
+	});
+
+	it("leaves it as it was where whether its account still takes it can't be read", async () => {
+		const { store, hook } = preparing("accounts");
+		const { tom } = setup(createStubBackend(), { store });
+		const { id } = await make(tom);
+		await tom.stopSandbox(id, { wait: true });
+		hook.reading = refused;
+		expect((await failure(tom.startSandbox(id, {}))).code).toBe("unavailable");
+		expect((await store.sandboxes.get(id))?.state).toBe("stopped");
+	});
+
+	it("leaves one deleted meanwhile deleted", async () => {
+		const { store, hook } = preparing();
+		const { tom } = setup(createStubBackend(), { store });
+		const { id } = await make(tom);
+		await tom.stopSandbox(id, { wait: true });
+		hook.reading = async (starting) => {
+			hook.reading = undefined;
+			await store.sandboxes.update(starting.id, (current) => ({
+				...current,
+				state: "deleted",
+				lifecycle: (current.lifecycle ?? 0) + 1,
+			}));
+			await refused();
+		};
+		expect((await failure(tom.startSandbox(id, {}))).code).toBe("unavailable");
+		expect((await store.sandboxes.get(id))?.state).toBe("deleted");
 	});
 });

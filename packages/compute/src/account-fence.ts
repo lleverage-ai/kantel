@@ -25,6 +25,7 @@ export interface AccountFence {
 	holdSnapshot(snapshot: StoredSnapshot): Promise<void>;
 	holdAccount(principal: Principal, accountId: string, undo: () => Promise<unknown>): Promise<void>;
 	holdStart(principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void>;
+	putBack(was: StoredSandbox, starting: StoredSandbox): Promise<unknown>;
 	holdKey(key: StoredApiKey, revoke?: (revoked: StoredApiKey) => Promise<unknown>): Promise<void>;
 	boundTo(acting: Acting): Pick<StoredApiKey, "membership">;
 }
@@ -108,26 +109,29 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 	}
 
 	/**
-	 * `holdAccount` for a sandbox a call moved to `starting` from `was`: put back as it was, but for what else changed on it
-	 * since, its machine never asked for anything.
+	 * Puts a sandbox a call moved to `starting` from `was` back as it was, but for what else changed on it since, its
+	 * machine never asked for anything. One stopped, deleted or started again meanwhile is left as that left it.
 	 */
+	function putBack(was: StoredSandbox, starting: StoredSandbox) {
+		const fields = Object.keys({ ...was, ...starting }) as (keyof StoredSandbox)[];
+		const written = fields.filter((field) => JSON.stringify(was[field]) !== JSON.stringify(starting[field]));
+		const before = Object.fromEntries(written.map((field) => [field, was[field]]));
+		return transition(
+			starting.id,
+			"starting",
+			(latest) => ({
+				...latest,
+				...before,
+				lifecycle: (latest.lifecycle ?? 0) + 1,
+				egressRevision: latest.egressRevision,
+			}),
+			(latest) => latest.lifecycle === starting.lifecycle,
+		);
+	}
+
+	/** `holdAccount` for a sandbox a call moved to `starting` from `was`: `putBack` where it is refused. */
 	const holdStart = (principal: Principal, was: StoredSandbox, starting: StoredSandbox): Promise<void> =>
-		holdAccount(principal, starting.accountId, () => {
-			const fields = Object.keys({ ...was, ...starting }) as (keyof StoredSandbox)[];
-			const written = fields.filter((field) => JSON.stringify(was[field]) !== JSON.stringify(starting[field]));
-			const before = Object.fromEntries(written.map((field) => [field, was[field]]));
-			return transition(
-				starting.id,
-				"starting",
-				(latest) => ({
-					...latest,
-					...before,
-					lifecycle: (latest.lifecycle ?? 0) + 1,
-					egressRevision: latest.egressRevision,
-				}),
-				(latest) => latest.lifecycle === starting.lifecycle,
-			);
-		});
+		holdAccount(principal, starting.accountId, () => putBack(was, starting));
 
 	return {
 		accountOpen,
@@ -137,6 +141,7 @@ export function createAccountFence(options: AccountFenceOptions): AccountFence {
 		holdSnapshot,
 		holdAccount,
 		holdStart,
+		putBack,
 		holdKey,
 		boundTo,
 	};

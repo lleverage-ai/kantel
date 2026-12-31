@@ -234,6 +234,26 @@ describe("image patching on", () => {
 		expect(calls.filter((call) => call === "stop")).toHaveLength(stops);
 	});
 
+	it("leaves a sandbox a restart stopped as stopped when its boot can't be prepared, its key kept", async () => {
+		const { api, tom, calls } = setup(indexed);
+		const { id: environment } = await tom.createEnvironment({ name: "work" });
+		const sandbox = await tom.createSandbox({ environment, wait: true });
+		const { environments, sandboxes } = api.store;
+		const get = environments.get.bind(environments);
+		(environments as { get: typeof get }).get = async (id) => {
+			if ((await sandboxes.list({ state: "starting" })).length > 0) {
+				throw new KantelError("unavailable", "The store is away");
+			}
+			return get(id);
+		};
+		const first = await failure(tom.restartSandboxOnLatest(sandbox.id, { idempotencyKey: "k-unprepared" }));
+		expect(first).toMatchObject({ code: "aborted", message: "The sandbox was stopped: The store is away" });
+		expect((await tom.getSandbox(sandbox.id)).state).toBe("stopped");
+		const retried = await failure(tom.restartSandboxOnLatest(sandbox.id, { idempotencyKey: "k-unprepared" }));
+		expect(retried.message).toBe(CLAIM_LAPSED);
+		expect(calls).toEqual(["stop"]);
+	});
+
 	it("keeps a restart's key once it has stopped the sandbox, so a retry never stops what started it since", async () => {
 		const { api, tom, starts } = setup(indexed);
 		const sandbox = await tom.createSandbox({ wait: true });
