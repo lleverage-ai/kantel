@@ -62,6 +62,8 @@ export const fileList = ({ entries, next, paged }: HostFileList): BackendFileLis
 const FILE_PART_IN_FLIGHT = 2;
 /** How much one ranged read of a file read in parts asks for: as much as the API's own answers. */
 const READ_PART_BYTES = 1024 * 1024;
+/** How many of those are asked for at once, or wait for the file's reader: what a file read in parts holds here. */
+const READ_PARTS_AT_ONCE = 3;
 
 /** How the deployment bounds the files streamed through it. */
 export interface FileTransferLimits {
@@ -170,28 +172,43 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		);
 	}
 
-	/** The file in ranged reads, one at a time as its reader takes them: a call each, which any host and replica carries. */
+	/**
+	 * The file in ranged reads, the next few asked for as its reader takes one: a call each, which any host and replica
+	 * carries.
+	 */
 	async function readInParts(sandboxId: string, path: string): Promise<FileStream> {
 		const part = async (offset: number) => {
 			const { bytes, size, revision } = await readFile(sandboxId, path, { offset, length: READ_PART_BYTES });
 			return { bytes, size, revision };
 		};
 		// Read before it is answered, so a file that can't be is refused, not cut short.
-		let next: Awaited<ReturnType<typeof part>> | undefined = await part(0);
-		const { size, revision } = next;
-		requireTellable(next);
+		const first = await part(0);
+		const { size, revision } = first;
+		requireTellable(first);
+		const parts = [Promise.resolve(first)];
 		let at = 0;
+		let asked = READ_PART_BYTES;
 		const body = new ReadableStream<Uint8Array>(
 			{
 				async pull(controller) {
 					if (at >= size) return controller.close();
-					const read = next ?? (await part(at));
+					for (; parts.length < READ_PARTS_AT_ONCE && asked < size; asked += READ_PART_BYTES) {
+						const reading = part(asked);
+						// Its failure is told as its turn comes, if it does.
+						reading.catch(() => undefined);
+						parts.push(reading);
+					}
+					const read = await (parts.shift() ?? part(at));
 					const { bytes } = read;
-					next = undefined;
 					if (read.size !== size || read.revision !== revision || bytes.byteLength === 0) {
 						throw new KantelError("conflict", "The file changed while it was read");
 					}
 					at += bytes.byteLength;
+					// Less than was asked for: the rest is read from there, a part at a time.
+					if (at < size && at % READ_PART_BYTES !== 0) {
+						parts.length = 0;
+						asked = size;
+					}
 					controller.enqueue(bytes);
 				},
 			},
