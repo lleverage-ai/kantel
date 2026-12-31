@@ -242,6 +242,45 @@ const FLOWS: readonly Flow[] = [
 			);
 		},
 	},
+	{
+		name: "each of Logs' filters shows what its own history has, however recent the other's",
+		story: "compute--sandbox-logs--histories-apart",
+		run: async (page) => {
+			const shown = () => page.locator("[data-log]").count();
+			const more = page.getByRole("button", { name: "Show more" });
+			await more.waitFor();
+			is("with both, back to the later", await shown(), 3);
+			await page.getByRole("radio", { name: "Commands" }).click();
+			await page.getByRole("button", { name: "node --version" }).waitFor();
+			is("more commands to read", await more.count(), 0);
+			await page.getByRole("radio", { name: "Events" }).click();
+			is("events", await shown(), 3);
+			await more.click();
+			// All six, and its making.
+			await page.getByText("Created").waitFor();
+			is("events, all read", await shown(), 7);
+		},
+	},
+	{
+		name: "a command whose last output didn't come with its end keeps what came, and says so",
+		story: "compute--sandbox-logs--end-unread",
+		run: async (page) => {
+			await page.getByRole("alert").getByText("The sandbox is stopped. Resume it first.").waitFor();
+			await page.getByText("Killed").first().waitFor();
+			is("its output stays", ((await page.getByRole("region", { name: "stdout" }).textContent()) ?? "") !== "", true);
+			await page.getByRole("button", { name: "Try again" }).waitFor();
+		},
+	},
+	{
+		name: "closing a command lets go of the earlier page it was reading",
+		story: "compute--sandbox-logs--earlier-slow",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Earlier" }).click();
+			await page.getByText("Reads let go: 0").waitFor();
+			await page.locator("[data-log=cmd_3]").getByRole("button").click();
+			await page.getByText("Reads let go: 1").waitFor();
+		},
+	},
 	// In these two the first press is never answered, and a second that got through would be refused with a notice.
 	{
 		name: "Stop, pressed twice, is asked once and keeps focus",

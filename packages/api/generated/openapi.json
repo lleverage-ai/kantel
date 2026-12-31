@@ -3848,6 +3848,17 @@
 							"minimum": 1,
 							"maximum": 1048576
 						}
+					},
+					{
+						"name": "last",
+						"in": "query",
+						"required": false,
+						"description": "Read the stream's last this many bytes, or all of a shorter one, whatever `offset` and `length` say. A gateway from before it goes by those.",
+						"schema": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 1048576
+						}
 					}
 				],
 				"responses": {

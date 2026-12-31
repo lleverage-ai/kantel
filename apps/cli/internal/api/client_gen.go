@@ -670,6 +670,8 @@ type ReadCommandOutputQuery struct {
 	Offset *int64
 	// Read at most this many bytes: default, and at most, 1 MiB (1048576).
 	Length *int64
+	// Read the stream's last this many bytes, or all of a shorter one, whatever `offset` and `length` say. A gateway from before it goes by those.
+	Last *int64
 }
 
 func (q *ReadCommandOutputQuery) values() url.Values {
@@ -681,6 +683,7 @@ func (q *ReadCommandOutputQuery) values() url.Values {
 	setQuery(v, "encoding", q.Encoding)
 	setQuery(v, "offset", q.Offset)
 	setQuery(v, "length", q.Length)
+	setQuery(v, "last", q.Last)
 	return v
 }
 

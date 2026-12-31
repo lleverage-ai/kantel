@@ -2283,6 +2283,15 @@ export const ReadCommandOutputQuery = Type.Object(
 				description: "Read at most this many bytes: default, and at most, 1 MiB (1048576).",
 			}),
 		),
+		last: Type.Optional(
+			Type.Integer({
+				minimum: 1,
+				maximum: 1024 * 1024,
+				description:
+					"Read the stream's last this many bytes, or all of a shorter one, whatever `offset` and `length` say. A " +
+					"gateway from before it goes by those.",
+			}),
+		),
 	},
 	{ title: "ReadCommandOutputQuery" },
 );

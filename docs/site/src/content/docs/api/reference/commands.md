@@ -122,6 +122,7 @@ Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `l
 | `encoding` | [FileEncoding](/api/reference/types/#fileencoding) | no |  |
 | `offset` | integer | no | Read from this byte (default 0). (minimum 0) |
 | `length` | integer | no | Read at most this many bytes: default, and at most, 1 MiB (1048576). (minimum 1, maximum 1048576) |
+| `last` | integer | no | Read the stream's last this many bytes, or all of a shorter one, whatever `offset` and `length` say. A gateway from before it goes by those. (minimum 1, maximum 1048576) |
 
 **Answers**
 

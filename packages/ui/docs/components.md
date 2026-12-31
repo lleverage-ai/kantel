@@ -590,8 +590,8 @@ read, an older gateway and a phone; the switch on, off, read only and refused. A
 A history that grows for as long as it's kept (`src/compute/history.tsx`): a sandbox's commands and snapshots, a
 webhook's deliveries. `useHistory` reads its newest part when it opens, and the next each time Show more is pressed;
 read again, it keeps what was read past the newest part. `ShowMore`, under the table, is the button while there is more,
-with the reason beside it when the next part couldn't be read. A sandbox's Logs reads two, and shows neither past the
-time both are read back to.
+with the reason beside it when the next part couldn't be read. A sandbox's Logs reads two: All shows neither past the
+time both are read back to, and Commands and Events each go by their own.
 
 **Don't use it for** a list someone searches or picks from, which needs all of it: `useLoad`, with its `show` for the
 parts as they come.
@@ -610,10 +610,11 @@ says Running, how long for, and shows its output as it comes. By says nothing wh
 **Don't use it for** a file or a script, which has all of its text already: `CodeWell`.
 
 **States:** closed, running, passed, failed with both streams, long, the rest on its way, the rest that can't be read,
-no output, loading, a failed read and a phone. All in its stories.
+an end that came without its output, a slow earlier page, snapshots all newer than its commands, no output, loading, a
+failed read and a phone. All in its stories.
 
-**Cost:** one read of the list as it opens. Nothing more to open a command whose output the list has whole, and two
-small reads and a page for each stream of one it hasn't. Follow makes one call every 5 seconds, for the commands started
+**Cost:** one read each of the commands and the snapshots as it opens. Nothing more to open a command whose output the
+list has whole, and one read of each stream, both at once, of one it hasn't. Follow makes one call every 5 seconds, for the commands started
 since the newest and those last seen running. The 3 newest running ones that are open each hold a call for their output.
 A page that isn't on screen asks for nothing. One page of each open stream is all that is kept.
 

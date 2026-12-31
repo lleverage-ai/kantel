@@ -19,7 +19,7 @@ import { Notice } from "../primitives/surface.tsx";
 import { Switch } from "../primitives/switch.tsx";
 import { CommandOutput } from "./command-output-view.tsx";
 import type { Sandbox, SandboxCommand, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
-import { ShowMore, useHistory } from "./history.tsx";
+import { type HistoryRead, ShowMore, useHistory } from "./history.tsx";
 import { messageOf, table, tableFrame } from "./parts.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
@@ -68,6 +68,42 @@ export function sandboxTimeline(
 	return entries.filter((entry) => entry.at >= from).sort((a, b) => b.at - a.at);
 }
 
+/** How far back a history is read: to the last entry of it, or all the way. */
+const readTo = <T,>({ state, more }: HistoryRead<T>, at: (entry: T) => number): number => {
+	const last = state.status === "ready" && more !== undefined ? state.value.at(-1) : undefined;
+	return last === undefined ? 0 : at(last);
+};
+
+/**
+ * What a filter shows of the commands and the snapshots, each read back to a time of its own: from the later of them
+ * where it shows both, as before that one's entries would show without the other's. `more` reads on from there.
+ */
+export function historiesShown(
+	filter: LogFilter,
+	ran: HistoryRead<Pick<SandboxCommand, "startedAt">>,
+	taken: HistoryRead<Pick<SandboxSnapshot, "takenAt">>,
+): Pick<HistoryRead<unknown>, "more" | "reading" | "failed"> & { readonly from: number } {
+	const shown = [
+		...(filter === "events" ? [] : [{ ...ran, to: readTo(ran, ({ startedAt }) => startedAt) }]),
+		...(filter === "commands" ? [] : [{ ...taken, to: readTo(taken, ({ takenAt }) => takenAt) }]),
+	];
+	const from = Math.max(...shown.map(({ to }) => to));
+	const next = shown.flatMap(({ to, more }) => (more === undefined || to < from ? [] : [more]));
+	const failed = shown.find((history) => history.failed !== undefined)?.failed;
+	return {
+		from,
+		reading: shown.some(({ reading }) => reading),
+		...(failed === undefined ? {} : { failed }),
+		...(next.length === 0
+			? {}
+			: {
+					more: () => {
+						for (const more of next) more();
+					},
+				}),
+	};
+}
+
 const shownIn = (entry: LogEntry, filter: LogFilter): boolean =>
 	filter === "all" || (filter === "commands" ? entry.kind === "command" : entry.kind === "event");
 
@@ -96,15 +132,14 @@ export function broughtUpToDate(
 	];
 }
 
-/** What was read since, with `items` read now. Answers come in any order: one that ended doesn't run again. */
+/** What was read since, with `items` read now. Answers come in any order: an end seen stands, with its output. */
 export function withRead(
 	since: ReadonlyMap<string, SandboxCommand>,
 	items: readonly SandboxCommand[],
 ): ReadonlyMap<string, SandboxCommand> {
 	const next = new Map(since);
 	for (const item of items) {
-		const seen = next.get(item.id);
-		if (item.state !== "running" || seen === undefined || seen.state === "running") next.set(item.id, item);
+		if ((next.get(item.id)?.state ?? "running") === "running") next.set(item.id, item);
 	}
 	return next;
 }
@@ -250,7 +285,10 @@ export function SandboxLogs({
 		shown,
 		reload: readCommands,
 	} = useCommands(source, sandbox.id, follow && sandbox.state === "running");
-	const taken = useHistory(() => snapshots.history(sandbox.id), [snapshots, sandbox.id]);
+	const taken = useHistory(
+		() => snapshots.history(sandbox.id, sandbox.accountId),
+		[snapshots, sandbox.id, sandbox.accountId],
+	);
 	const reload = useCallback(() => {
 		readCommands();
 		taken.reload();
@@ -280,28 +318,14 @@ export function SandboxLogs({
 	}
 	if (ran.state.status !== "ready" || commands === undefined || taken.state.status !== "ready")
 		return <Skeleton lines={5} />;
-	const read = ran.state.value;
-	const history = taken.state.value;
-	// Each is read back to a time of its own: before the later of them, one's entries would show without the other's.
-	const from = Math.max(
-		ran.more === undefined ? 0 : (read.at(-1)?.startedAt ?? 0),
-		taken.more === undefined ? 0 : (history.at(-1)?.takenAt ?? 0),
-	);
-	const more =
-		ran.more === undefined && taken.more === undefined
-			? {}
-			: {
-					more: () => {
-						if (ran.more !== undefined && (read.at(-1)?.startedAt ?? 0) >= from) ran.more();
-						if (taken.more !== undefined && (history.at(-1)?.takenAt ?? 0) >= from) taken.more();
-					},
-				};
-	const timeline = sandboxTimeline(sandbox, commands, history, from);
+	const { from, ...further } = historiesShown(filter, ran, taken);
+	const timeline = sandboxTimeline(sandbox, commands, taken.state.value, from);
 	const entries = timeline.filter((entry) => shownIn(entry, filter));
+	// The same one whatever is shown.
 	const open =
 		opened ??
 		new Set(
-			timeline
+			sandboxTimeline(sandbox, commands, [])
 				.filter(failed)
 				.slice(0, 1)
 				.map((entry) => entry.id),
@@ -462,7 +486,7 @@ export function SandboxLogs({
 					</table>
 				</SideScroll>
 			)}
-			<ShowMore of={{ ...more, reading: ran.reading || taken.reading, failed: ran.failed ?? taken.failed }} />
+			<ShowMore of={further} />
 		</div>
 	);
 }

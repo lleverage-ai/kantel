@@ -3,10 +3,13 @@
 import type { computeSchema } from "@kantel/api";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
+import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
+import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
 import { FOLLOWS_PER_SANDBOX } from "../src/follow.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import type { RequestTiming } from "../src/timing.ts";
@@ -183,8 +186,12 @@ function gateway(backend: SandboxBackend, store: ComputeStore = createMemoryStor
 }
 
 /** A gateway with a sandbox and a detached command running in it. */
-async function running(host: ReturnType<typeof machine>, type: "isolate" | "microvm" = "microvm") {
-	const made = gateway(host.backend);
+async function running(
+	host: ReturnType<typeof machine>,
+	type: "isolate" | "microvm" = "microvm",
+	store?: ComputeStore,
+) {
+	const made = gateway(host.backend, store);
 	const sandbox = await made.client.createSandbox({ type, wait: true });
 	const command = await made.client.runCommand(sandbox.id, { command: "./build", detached: true });
 	await vi.advanceTimersByTimeAsync(0);
@@ -694,6 +701,50 @@ describe("following a command", () => {
 		expect(session.asked).toBe(1);
 	});
 
+	it("tells one who has left the sandbox's account nothing more, as if there were no such sandbox", async () => {
+		const host = machine();
+		const { id, sandbox, store, follow } = await running(host);
+		const held = follow({ stdoutOffset: 0 });
+		await vi.advanceTimersByTimeAsync(1_000);
+		const [member] = await store.members.list({ accountId: sandbox.accountId });
+		await store.members.delete(member?.id as string);
+		await vi.advanceTimersByTimeAsync(4_500);
+		host.write(id, "late\n");
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect((await held).error).toMatchObject({ status: 404 });
+	});
+
+	it("checks a held call with three small reads, and never reads the command's output for it", async () => {
+		const db = await nodeSqliteDatabase.open();
+		await migrateComputeStore(db.driver);
+		const reads: string[] = [];
+		const driver: SqlDriver = {
+			...db.driver,
+			async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
+				const rows = await db.driver.query<Row>(sql, params);
+				reads.push(JSON.stringify(rows));
+				return rows;
+			},
+		};
+		const host = machine({ ranges: true, tells: true });
+		const { id, follow, client, sandbox } = await running(host, "microvm", createSqlComputeStore(driver));
+		host.write(id, "x".repeat(100_000));
+		await client.getCommand(sandbox.id, id);
+		const held = follow({ stdoutOffset: 100_000, stderrOffset: 0 });
+		await vi.advanceTimersByTimeAsync(4_000);
+		reads.length = 0;
+		await vi.advanceTimersByTimeAsync(10_000);
+		// At 5 s and 10 s: the caller's place in the account, the sandbox, and the command.
+		expect(reads).toHaveLength(6);
+		host.write(id, "more\n");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(text((await held).followed.stdout)).toBe("more\n");
+		expect(reads).toHaveLength(8);
+		expect(Math.max(...reads.map((read) => read.length))).toBeLessThan(10_000);
+		await opened.pop()?.close();
+		await db.close();
+	});
+
 	it("counts as a use of its sandbox, written no more often than any other", async () => {
 		const host = machine();
 		const { sandbox, store, follow, client } = await running(host);
@@ -779,5 +830,83 @@ describe("a start held for its command's end", () => {
 		const held = start(500);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(await held).toMatchObject({ command: { id: ids[1], state: "running" }, ms: 0 });
+	});
+});
+
+describe("reading a running command's output, and a list of them", () => {
+	it("reads a microVM's from the sandbox alone, and the end of it with one call where it is short", async () => {
+		const host = machine({ ranges: true });
+		const { id, client, sandbox } = await running(host);
+		host.write(id, "one\ntwo\n");
+		const end = await client.readCommandOutput(sandbox.id, id, { last: 4 });
+		expect(end).toMatchObject({ content: "two\n", offset: 4, size: 8, ended: false });
+		expect(host.looks).toMatchObject({ status: 0, ranges: [{ offset: 0 }, { offset: 4 }] });
+		host.looks.ranges.length = 0;
+		// Whatever range comes with it, for a gateway from before it.
+		const all = await client.readCommandOutput(sandbox.id, id, { last: 100, offset: 2, length: 1 });
+		expect(all).toMatchObject({ content: "one\ntwo\n", offset: 0, size: 8 });
+		expect(host.looks).toMatchObject({ status: 0, ranges: [{ offset: 0 }] });
+	});
+
+	it("reads the end of what its record holds where the sandbox keeps none", async () => {
+		const host = machine();
+		const { id, client, sandbox } = await running(host, "isolate");
+		host.write(id, "one\ntwo\n");
+		expect(await client.readCommandOutput(sandbox.id, id, { last: 4 })).toMatchObject({ content: "two\n", offset: 4 });
+	});
+
+	it("asks for a few commands at a time, their sandbox read once, and gives a host that says nothing 5 s", async () => {
+		const host = machine({ ranges: true });
+		const { client, sandbox, store, id } = await running(host);
+		for (let more = 0; more < 29; more++) await client.runCommand(sandbox.id, { command: "./serve", detached: true });
+		await vi.advanceTimersByTimeAsync(0);
+		host.write(id, "here\n");
+		const { commandResult } = host.backend;
+		let [now, most] = [0, 0];
+		host.backend.commandResult = async (...args) => {
+			most = Math.max(most, ++now);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			return commandResult!(...args).finally(() => now--);
+		};
+		const second = gateway(host.backend, store).client;
+		const read = vi.spyOn(store.sandboxes, "get");
+		const listing = second.listCommands(sandbox.id, {});
+		await vi.advanceTimersByTimeAsync(1_000);
+		const { items } = await listing;
+		expect(items).toHaveLength(30);
+		expect(items.find((item) => item.id === id)?.stdout).toBe("here\n");
+		expect(read).toHaveBeenCalledTimes(1);
+		expect(most).toBeLessThanOrEqual(8);
+
+		host.stalled.now = true;
+		const from = Date.now();
+		const stalled = second.listCommands(sandbox.id, {}).then(({ items }) => [items.length, Date.now() - from]);
+		await vi.advanceTimersByTimeAsync(5_100);
+		expect(await Promise.race([stalled, "not yet"])).toEqual([30, 5_000]);
+		expect(host.stalled.waiting).toBe(0);
+	});
+
+	it("asks only whether each has ended for a list without output, and records one that has", async () => {
+		const host = machine({ ranges: true });
+		const { client, sandbox, store, id } = await running(host);
+		const other = await client.runCommand(sandbox.id, { command: "./serve", detached: true });
+		await vi.advanceTimersByTimeAsync(0);
+		const second = gateway(host.backend, store).client;
+		host.looks.ranges.length = 0;
+		const states = async (from: typeof client) =>
+			Object.fromEntries(
+				(await from.listCommands(sandbox.id, { outputBytes: 0 })).items.map((item) => [item.id, item.state]),
+			);
+		expect(await states(second)).toEqual({ [id]: "running", [other.id]: "running" });
+		expect(host.looks.status).toBe(0);
+		expect(host.looks.ranges).toHaveLength(2);
+		// The gateway that waits for their ends asks for nothing.
+		await states(client);
+		expect(host.looks.ranges).toHaveLength(2);
+		// Ended where nobody here waits for it.
+		const process = host.processes.get(id)!;
+		process.ended = { exitCode: 3, stdout: "", stderr: "", timedOut: false };
+		expect(await states(second)).toEqual({ [id]: "exited", [other.id]: "running" });
+		expect((await store.commands.get(id))?.exitCode).toBe(3);
 	});
 });

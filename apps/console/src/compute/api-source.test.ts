@@ -917,6 +917,15 @@ describe("snapshots", () => {
 			items: [taken, ...older],
 		} = await source.snapshots.history(sandbox.id);
 		expect(older).toEqual([]);
+		// By the account its page knows it is in, without asking for the sandbox first.
+		const asked: string[] = [];
+		const told = await open(async (input, init) => {
+			asked.push(String(input).split("?")[0] ?? "");
+			return fetchApi(input, init);
+		});
+		asked.length = 0;
+		expect((await told.snapshots.history(sandbox.id, accountId)).items).toEqual([taken]);
+		expect(asked).toEqual(["/v1/snapshots"]);
 		expect(taken).toMatchObject({ sandboxId: sandbox.id, reason: "stop" });
 		if (taken === undefined) throw new Error("No snapshot");
 

@@ -15,7 +15,7 @@ import {
 	pageBefore,
 	STREAMS,
 } from "./command-output.ts";
-import type { CommandOutputSource, CommandStream, SandboxCommand } from "./compute-model.ts";
+import type { CommandOutputSource, CommandStream, OutputRange, SandboxCommand } from "./compute-model.ts";
 import { messageOf } from "./parts.tsx";
 
 export interface CommandOutputProps {
@@ -43,7 +43,7 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 	const whole = !running && !command.outputCut;
 	const printed = running && !live ? `${command.stdout}\n${command.stderr}` : undefined;
 	const read = useCallback(
-		(signal: AbortSignal) => (stream: CommandStream, range: { offset: number; length: number }) =>
+		(signal: AbortSignal) => (stream: CommandStream, range: OutputRange) =>
 			source.read(sandboxId, command.id, stream, range, signal),
 		[source, sandboxId, command.id],
 	);
@@ -64,7 +64,8 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 					...ended.end,
 					stdout: stdout?.text ?? "",
 					stderr: stderr?.text ?? "",
-					outputCut: (stdout?.from ?? 0) > 0 || (stderr?.from ?? 0) > 0,
+					// What is missing is read then, as any ended command's is, and said if it can't be.
+					outputCut: !ended.whole,
 				});
 				return;
 			}
@@ -82,20 +83,29 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 		return () => letGo.abort();
 	}, [source, sandboxId, command.id, running, live, looking, whole, onScreen, printed, read, tries]);
 
+	/** Lets go of the earlier or later page being read: as the next is asked for, and as this closes. */
+	const turning = useRef<AbortController>(undefined);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `read` is whose output it is.
+	useEffect(() => () => turning.current?.abort(), [read]);
+
 	const turn = async (stream: CommandStream, next: (reader: ReturnType<typeof read>) => Promise<OutputPage>) => {
+		turning.current?.abort();
+		const letGo = new AbortController();
+		turning.current = letGo;
 		setBusy(stream);
 		setFailed(undefined);
 		if (running) setLooking(true);
 		try {
-			const page = await next(read(new AbortController().signal));
+			const page = await next(read(letGo.signal));
+			if (letGo.signal.aborted) return;
 			const held = { ...latest.current.pages, [stream]: page };
 			setPages(held);
 			// Followed again once neither stream is at an earlier page.
 			if (STREAMS.every((each) => held[each] === undefined || isLast(held[each]))) setLooking(false);
 		} catch (error) {
-			setFailed({ error });
+			if (!letGo.signal.aborted) setFailed({ error });
 		} finally {
-			setBusy(undefined);
+			if (turning.current === letGo) setBusy(undefined);
 		}
 	};
 
