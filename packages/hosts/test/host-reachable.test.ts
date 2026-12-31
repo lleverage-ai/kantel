@@ -229,6 +229,9 @@ describe("a sandbox whose host isn't connected", () => {
 		closers.push(() => handle.close());
 		await vi.waitFor(() => expect(frames.some((frame) => frame.type === "hello")).toBe(true));
 		const ofSandbox = () => frames.filter((frame) => frame.type === "sandbox" && frame.sandboxId === sandbox.id);
+		// It was made just before, which a new watcher is told too.
+		await vi.waitFor(() => expect(ofSandbox()).toHaveLength(1));
+		frames.length = 0;
 
 		host.connection.closed(1006, "gone");
 		await vi.waitFor(() => expect(ofSandbox()).toHaveLength(1));

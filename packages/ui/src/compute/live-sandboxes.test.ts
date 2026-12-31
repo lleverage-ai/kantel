@@ -5,7 +5,10 @@ import {
 	forgetSandbox,
 	keepSandboxes,
 	ListKeeper,
+	type LocalChange,
 	lastSandboxes,
+	localLeft,
+	READ_AGAIN_MS,
 	READ_EACH,
 	WATCH_SETTLE_MS,
 } from "./live-sandboxes.ts";
@@ -142,6 +145,7 @@ describe("ListKeeper", () => {
 		return { keeper: new ListKeeper({ readList, read, gone }), readList, gone, ends };
 	}
 	const settle = () => vi.advanceTimersByTimeAsync(0);
+	const refusal = (status: number) => Object.assign(new Error("refused"), { status });
 	const changed = (...ids: string[]) => new Map(ids.map((id) => [id, false]));
 
 	it("never begins a list's read again for what changes during it, and reads that once after", async () => {
@@ -165,7 +169,7 @@ describe("ListKeeper", () => {
 		expect(readList).not.toHaveBeenCalled();
 	});
 
-	it("reads the list once for many, for anything, and for one that can't be read", async () => {
+	it("reads the list once for many, for anything, and for one it is refused", async () => {
 		const { keeper, readList, ends } = list();
 		keeper.changed(changed(...Array.from({ length: READ_EACH + 1 }, (_, at) => `sbx_${at}`)));
 		keeper.changed();
@@ -175,9 +179,63 @@ describe("ListKeeper", () => {
 		expect(readList).toHaveBeenCalledTimes(2);
 		keeper.reading(false);
 		keeper.changed(changed("sbx_1"));
-		ends[0]?.end(new Error("not found"));
+		ends[0]?.end(refusal(403));
 		await settle();
 		expect(readList).toHaveBeenCalledTimes(3);
+	});
+
+	it("takes one that has gone from the list, and reads one that got no answer again by itself, never the list", async () => {
+		const { keeper, readList, gone, ends } = list();
+		keeper.changed(changed("sbx_gone", "sbx_away"));
+		ends[0]?.end(refusal(404));
+		ends[1]?.end(refusal(502));
+		await settle();
+		expect(gone.mock.calls).toEqual([["sbx_gone"]]);
+		expect(ends).toHaveLength(2);
+		// Another's change is read meanwhile, without it.
+		keeper.changed(changed("sbx_1"));
+		ends[2]?.end();
+		await vi.advanceTimersByTimeAsync(READ_AGAIN_MS);
+		expect(ends.map(({ id }) => id)).toEqual(["sbx_gone", "sbx_away", "sbx_1", "sbx_away"]);
+		ends[3]?.end();
+		await vi.advanceTimersByTimeAsync(READ_AGAIN_MS * 3);
+		expect(ends).toHaveLength(4);
+		expect(readList).not.toHaveBeenCalled();
+	});
+
+	it("reads nothing more once the page is left, whatever its last reads answer", async () => {
+		const { keeper, readList, ends } = list();
+		keeper.changed(changed("sbx_1", "sbx_2"));
+		keeper.changed(changed("sbx_3"));
+		keeper.reading(true);
+		ends[0]?.end(refusal(502));
+		ends[1]?.end(refusal(403));
+		await vi.advanceTimersByTimeAsync(READ_AGAIN_MS * 3);
+		expect(ends).toHaveLength(2);
+		expect(readList).not.toHaveBeenCalled();
+	});
+});
+
+describe("what the page changed itself", () => {
+	const box = (id: string, state = "running") => ({ id, state }) as Sandbox;
+	const local = (...changes: [string, Sandbox | null, number][]): ReadonlyMap<string, LocalChange> =>
+		new Map(changes.map(([id, changed, read]) => [id, { box: changed, read }]));
+
+	it("stays while later pages of the read it was made during come, and after it, until one begun since has it", () => {
+		const stopped = local(["sbx_1", box("sbx_1", "stopped"), 1]);
+		const pages = [box("sbx_1"), box("sbx_2")];
+		expect(localLeft(stopped, pages, true, 1)).toBe(stopped);
+		expect(localLeft(stopped, pages, false, 1)).toBe(stopped);
+		// The next read's first page doesn't have it yet.
+		expect(localLeft(stopped, [box("sbx_0")], true, 2)).toBe(stopped);
+		expect(localLeft(stopped, pages, true, 2).size).toBe(0);
+	});
+
+	it("goes when a whole read since no longer has it, but for a placeholder, and a delete stays until then", () => {
+		const changes = local(["sbx_1", box("sbx_1"), 1], ["sbx_2", null, 1], ["pending_1", box("pending_1"), 1]);
+		expect([...localLeft(changes, [box("sbx_2")], true, 2).keys()]).toEqual(["sbx_1", "sbx_2", "pending_1"]);
+		expect([...localLeft(changes, [box("sbx_2")], false, 2).keys()]).toEqual(["sbx_2", "pending_1"]);
+		expect([...localLeft(changes, [], false, 2).keys()]).toEqual(["pending_1"]);
 	});
 });
 

@@ -958,6 +958,46 @@ describe("snapshots", () => {
 		expect(await source.snapshots.saved(accountId)).toEqual([]);
 	});
 
+	it("shows the saved snapshots before their sandboxes' names, and asks for only those sandboxes, once each", async () => {
+		const { api, fetchApi } = setup();
+		const made = await open(fetchApi);
+		const accountId = await personalAccount(made);
+		const [one, two] = [
+			await made.sandboxes.create({ accountId, kind: "isolate" }),
+			await made.sandboxes.create({ accountId, kind: "isolate" }),
+		];
+		await made.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		await made.snapshots.save(one.id, "golden");
+		await made.snapshots.save(one.id, "silver");
+		await made.snapshots.save(two.id, "bronze");
+
+		const asked: string[] = [];
+		let answer: (() => void) | undefined;
+		const answering = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const source = await open(async (input, init) => {
+			const { pathname } = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (!pathname.startsWith("/v1/sandboxes")) return fetchApi(input, init);
+			asked.push(pathname);
+			await answering;
+			// A name that can't be had leaves its snapshot in the list.
+			return pathname.endsWith(two.id) ? new Response(null, { status: 502 }) : fetchApi(input, init);
+		});
+		const shown: string[][] = [];
+		const saved = source.snapshots.saved(accountId, (soFar) => shown.push(soFar.map((entry) => entry.sandboxName)));
+		await expect.poll(() => asked.length).toBe(2);
+		expect(shown).toEqual([["", "", ""]]);
+		answer?.();
+		expect((await saved).map((entry) => [entry.name, entry.sandboxName]).sort()).toEqual([
+			["bronze", ""],
+			["golden", one.name],
+			["silver", one.name],
+		]);
+		expect(asked.sort()).toEqual([`/v1/sandboxes/${one.id}`, `/v1/sandboxes/${two.id}`].sort());
+	});
+
 	it("says what kind of sandbox a snapshot is of, for a link to its files, and refuses a folder that isn't there", async () => {
 		const { api, fetchApi } = setup();
 		const source = await open(fetchApi);

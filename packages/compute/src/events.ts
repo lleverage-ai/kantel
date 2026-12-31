@@ -5,7 +5,7 @@
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import type { Idempotency } from "./idempotency.ts";
-import { type LiveFeed, type WatchVerdict, watchResponse } from "./live.ts";
+import { type LiveFeed, watchResponse } from "./live.ts";
 import type { Outbound } from "./outbound.ts";
 import { collectPage, encodeNewestCursor, encodeSeqCursor, parseNewestCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
@@ -200,22 +200,30 @@ export function createEvents(options: EventsOptions): Events {
 				accountId: account.id,
 				now,
 				signal: request.signal,
-				// Each change is checked as `listSandboxes` and `listEvents` check what they answer, against the caller as they
+				// What changed is checked as `listSandboxes` and `listEvents` check what they answer, against the caller as they
 				// are now: one whose key or sign-in has ended, or who has left the account, watches no more.
-				mayWatch: async (published): Promise<WatchVerdict> => {
+				mayWatch: async (changes) => {
 					const verified = await watcherInAccount(principal, account.id);
-					if (verified === undefined) return "end";
+					if (verified === undefined) return undefined;
 					const { principal: current, role: roleNow } = verified;
 					try {
 						requireScope(current, "sandboxes:read", roleNow);
 					} catch {
-						return "end";
+						return undefined;
 					}
-					const sandbox = await published.sandbox();
 					const limited = current.kind === "key" && current.limits.sandboxIds !== undefined;
-					// One whose record is gone (a create that failed) stays with the account's admins and unlimited keys.
-					if (sandbox === undefined) return !limited && (roleNow === "owner" || roleNow === "admin") ? "send" : "skip";
-					return (await canSee(current, sandbox, roleNow)) ? "send" : "skip";
+					// Asked of their records as they are now: one made private since it changed is its owner's alone at once.
+					const ids = changes.map(({ change }) => change.sandboxId);
+					const records = new Map((await store.sandboxesRead(ids)).map((record) => [record.id, record]));
+					const seen = await Promise.all(
+						changes.map(async ({ change, last }) => {
+							const sandbox = records.get(change.sandboxId) ?? last;
+							// Gone (a create that failed) at another gateway, it stays with the account's admins and unlimited keys.
+							if (sandbox === undefined) return !limited && (roleNow === "owner" || roleNow === "admin");
+							return canSee(current, sandbox, roleNow);
+						}),
+					);
+					return changes.filter((_, at) => seen[at]);
 				},
 			});
 		},

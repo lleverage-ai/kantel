@@ -4,7 +4,7 @@
 // always does, so what it shows is the source's answer, never the feed's.
 
 import { useEffect, useRef } from "react";
-import { keepRead, lastRead } from "../primitives/load.ts";
+import { gotNoAnswer, keepRead, lastRead } from "../primitives/load.ts";
 import type { Sandbox, SandboxesSource } from "./compute-model.ts";
 
 /** How long a burst of changes (a bulk stop, starting then running) is gathered into one read. */
@@ -109,13 +109,43 @@ export function useFollowSandboxes(
 	}, [source, accountId, sandboxId]);
 }
 
+/** A sandbox made or changed on the page (null: deleted), and the list's read that was the latest begun then. */
+export interface LocalChange {
+	readonly box: Sandbox | null;
+	readonly read: number;
+}
+
+/**
+ * The page's own changes left once `listed`, from the list's read numbered `read`, is on screen (`partial`: with more of
+ * it to come). One made since that read began stays, as what was read may be from before it. Any other is forgotten once
+ * the read has its sandbox, or ends without it: but for a delete the list hasn't caught up with, and a new one's
+ * placeholder, which goes as its create answers.
+ */
+export function localLeft(
+	local: ReadonlyMap<string, LocalChange>,
+	listed: readonly Sandbox[],
+	partial: boolean,
+	read: number,
+): ReadonlyMap<string, LocalChange> {
+	const older = [...local].filter(([id, change]) => change.read < read && !id.startsWith("pending_"));
+	if (older.length === 0) return local;
+	const has = new Set(listed.map((box) => box.id));
+	const next = new Map(local);
+	for (const [id, { box }] of older) if (has.has(id) ? box !== null : !partial) next.delete(id);
+	return next.size === local.size ? local : next;
+}
+
 /** The most changed sandboxes read one by one; more are read with the list. */
 export const READ_EACH = 10;
+
+/** How long one that got no answer is left before it is read again. */
+export const READ_AGAIN_MS = 5_000;
 
 /**
  * Keeps a list up with its account: what changes while something is being read waits for that to end, then has one read
  * of its own, of the sandboxes that changed or, where they are many or anything may have, of the list. However fast
- * they come, a read under way is never begun again, and one follows another.
+ * they come, a read under way is never begun again, and one follows another. One that has gone is taken from the list,
+ * and one that got no answer is read again by itself.
  */
 export class ListKeeper {
 	readonly #calls: { readList(): void; read(sandboxId: string): Promise<void>; gone(sandboxId: string): void };
@@ -123,6 +153,9 @@ export class ListKeeper {
 	#owed: Map<string, boolean> | undefined = new Map();
 	#listing = false;
 	#reading = false;
+	/** Those that got no answer, and whether a timer is set to read them again. */
+	readonly #unanswered = new Set<string>();
+	#waiting = false;
 
 	constructor(calls: { readList(): void; read(sandboxId: string): Promise<void>; gone(sandboxId: string): void }) {
 		this.#calls = calls;
@@ -135,7 +168,7 @@ export class ListKeeper {
 		this.#next();
 	}
 
-	/** The list is being read, or no longer is. */
+	/** The list is being read, or no longer is. For a page that is left, it is for good: nothing more is read. */
 	reading(on: boolean): void {
 		this.#listing = on;
 		this.#next();
@@ -151,12 +184,28 @@ export class ListKeeper {
 			return;
 		}
 		this.#reading = true;
-		const reads = [...owed].map(([id, deleted]) => (deleted ? this.#calls.gone(id) : this.#calls.read(id)));
-		void Promise.allSettled(reads).then((ends) => {
+		const reads = [...owed].map(async ([id, deleted]) => {
+			if (deleted) return this.#calls.gone(id);
+			try {
+				await this.#calls.read(id);
+			} catch (error) {
+				if ((error as { status?: unknown } | undefined)?.status === 404) this.#calls.gone(id);
+				else if (gotNoAnswer(error)) this.#unanswered.add(id);
+				// Refused some other way: the list says what is still theirs to see.
+				else this.#owed = undefined;
+			}
+		});
+		void Promise.all(reads).then(() => {
 			this.#reading = false;
-			// One that couldn't be read may be gone: the list says.
-			if (ends.some((end) => end.status === "rejected")) this.changed();
-			else this.#next();
+			this.#next();
+			if (this.#waiting || this.#unanswered.size === 0) return;
+			this.#waiting = true;
+			setTimeout(() => {
+				this.#waiting = false;
+				const again = new Map([...this.#unanswered].map((id) => [id, false]));
+				this.#unanswered.clear();
+				this.changed(again);
+			}, READ_AGAIN_MS);
 		});
 	}
 }

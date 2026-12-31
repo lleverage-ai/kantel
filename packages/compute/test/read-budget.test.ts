@@ -906,12 +906,19 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				new Request("http://compute.test/v1/events/live", { headers: { authorization: `Bearer ${freshKey.secret}` } }),
 			);
 			expect(watchRes?.status).toBe(200);
+			/** Whether the watch ends having said nothing of the stop or start made since: what came before may still come. */
+			const cutOff = async (reader: ReadableStreamDefaultReader<Uint8Array>, since: string) => {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) return true;
+					if (new TextDecoder().decode(value).includes(`"state":"${since}`)) return false;
+				}
+			};
 			const reader = watchRes!.body!.getReader();
 			await reader.read(); // hello
 			await person.revokeApiKey(freshKey.key.id);
 			await person.stopSandbox(box.id);
-			const ended = await reader.read();
-			expect(ended.done, `${kind.name} revoked key watch cutoff`).toBe(true);
+			expect(await cutOff(reader, "stop"), `${kind.name} revoked key watch cutoff`).toBe(true);
 
 			const personWatch = await api.fetch(
 				new Request("http://compute.test/v1/events/live", { headers: { authorization: "Bearer tok" } }),
@@ -921,8 +928,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			await personReader.read(); // hello
 			sessionOpen = false;
 			await person.startSandbox(box.id);
-			const personEnded = await personReader.read();
-			expect(personEnded.done, `${kind.name} ended session watch cutoff`).toBe(true);
+			expect(await cutOff(personReader, "starting"), `${kind.name} ended session watch cutoff`).toBe(true);
 			sessionOpen = true;
 		}
 	});

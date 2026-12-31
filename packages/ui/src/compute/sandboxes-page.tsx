@@ -82,7 +82,14 @@ import {
 	type Template,
 } from "./compute-model.ts";
 import { groupRows, keepSame, type RowGroup } from "./list-groups.ts";
-import { keepSandboxes, ListKeeper, lastSandboxes, useFollowSandboxes } from "./live-sandboxes.ts";
+import {
+	keepSandboxes,
+	ListKeeper,
+	type LocalChange,
+	lastSandboxes,
+	localLeft,
+	useFollowSandboxes,
+} from "./live-sandboxes.ts";
 import { seriesOf, useLiveUsage } from "./live-usage.ts";
 import { preloadMetrics, SandboxMetricsDialog } from "./metrics-dialog.tsx";
 import { NewSandboxDialog } from "./new-sandbox.tsx";
@@ -228,8 +235,18 @@ export function SandboxesPage({
 	firstRun,
 }: SandboxesPageProps) {
 	const [last] = useState(() => lastSandboxes(source, account.id));
+	// The list's reads, counted as each begins, and which one each answer came from.
+	const reads = useRef({ begun: 0, of: new WeakMap<readonly Sandbox[], number>() }).current;
 	const { state, reload, pending } = useLoad<readonly Sandbox[]>(
-		(show, signal) => source.list(account.id, show, signal),
+		async (show, signal) => {
+			reads.begun += 1;
+			const read = reads.begun;
+			const answered = (boxes: readonly Sandbox[]) => {
+				reads.of.set(boxes, read);
+				return boxes;
+			};
+			return answered(await source.list(account.id, (soFar) => show(answered(soFar)), signal));
+		},
 		[source, account.id],
 		{ last: last?.sandboxes },
 	);
@@ -242,7 +259,7 @@ export function SandboxesPage({
 		[poolsRead.state],
 	);
 	// Sandboxes made or changed here, ahead of the next read: a new one shows the moment New is pressed.
-	const [local, setLocal] = useState<ReadonlyMap<string, Sandbox | null>>(new Map());
+	const [local, setLocal] = useState<ReadonlyMap<string, LocalChange>>(new Map());
 	const [ownFilters, setOwnFilters] = useState<SandboxFilters>(initialFilters ?? NO_FILTERS);
 	const filters = givenFilters ?? ownFilters;
 	const setFilters = onFilters ?? setOwnFilters;
@@ -271,7 +288,7 @@ export function SandboxesPage({
 	const sandboxes = useMemo(() => {
 		if (listed === undefined) return undefined;
 		const byId = new Map(listed.map((box) => [box.id, box]));
-		for (const [id, box] of local) {
+		for (const [id, { box }] of local) {
 			if (box === null) byId.delete(id);
 			else byId.set(id, box);
 		}
@@ -296,18 +313,8 @@ export function SandboxesPage({
 	}, [wait, pending, reload, listed]);
 	useEffect(() => {
 		if (listed === undefined) return;
-		setLocal((current) => {
-			if (current.size === 0) return current;
-			const next = new Map(current);
-			for (const [id, box] of current) {
-				const read = listed.some((entry) => entry.id === id);
-				// A change is forgotten once a read has the sandbox (or, for a delete, no longer has it); a new one's
-				// placeholder stays until its create answers.
-				if (box === null ? !read && !partial : read) next.delete(id);
-			}
-			return next.size === current.size ? current : next;
-		});
-	}, [listed, partial]);
+		setLocal((current) => localLeft(current, listed, partial, reads.of.get(listed) ?? 0));
+	}, [listed, partial, reads]);
 
 	// What this page changed shows at once. A bulk stop's answer passes what it asked, so it doesn't undo a change (a
 	// delete) that came after it.
@@ -328,10 +335,10 @@ export function SandboxesPage({
 	const change = useCallback(
 		(box: Sandbox | null, id: string, asked?: number) => {
 			const taken = changeTaken(changes, id, asked);
-			if (taken.show) setLocal((current) => new Map(current).set(id, box));
+			if (taken.show) setLocal((current) => new Map(current).set(id, { box, read: reads.begun }));
 			if (taken.reload) keeper.changed();
 		},
-		[keeper, changes],
+		[keeper, changes, reads],
 	);
 	const changeRef = useRef(change);
 	changeRef.current = change;
@@ -340,7 +347,11 @@ export function SandboxesPage({
 	// and several with the list: after the read under way, which they never start again.
 	useFollowSandboxes(source, account.id, (changed) => keeper.changed(changed));
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a read that ends before `pending` is drawn changes only `state`.
-	useEffect(() => keeper.reading(pending), [keeper, pending, state]);
+	useEffect(() => {
+		keeper.reading(pending);
+		// Left, or about to say again.
+		return () => keeper.reading(true);
+	}, [keeper, pending, state]);
 
 	const openNew = useCallback((as?: Sandbox) => {
 		setLike(as);
@@ -401,7 +412,7 @@ export function SandboxesPage({
 			setLocal((current) => {
 				const next = new Map(current);
 				next.delete(pendingId);
-				return next.set(made.id, made);
+				return next.set(made.id, { box: made, read: reads.begun });
 			});
 		} catch (caught) {
 			change(null, pendingId);

@@ -10137,7 +10137,7 @@
 			"get": {
 				"operationId": "watchEvents",
 				"summary": "Watch sandboxes live",
-				"description": "Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame per change, of the sandboxes the caller may see. A comment line every 25 s keeps it open. The server ends it after 10 minutes, or once the caller may no longer watch, and nothing is replayed: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`.",
+				"description": "Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open. The server ends it after 10 minutes, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`.",
 				"tags": ["events"],
 				"parameters": [
 					{
@@ -21313,7 +21313,7 @@
 					}
 				},
 				"title": "LiveHello",
-				"description": "The stream is open. Read what you show again after each one: changes made while no stream was open (before the first, between a drop and the reconnection) are not sent."
+				"description": "The stream is open, or, over one that is, changes may have been missed (the gateway lost its own feed for a while, or this stream fell far behind). Read what you show again after each one: changes made while no stream was open are not sent, but for those of the few seconds before it opened, which follow its first."
 			},
 			"LiveSandboxChange": {
 				"type": "object",
@@ -21341,7 +21341,7 @@
 					}
 				},
 				"title": "LiveSandboxChange",
-				"description": "A sandbox moved to `state`, whoever moved it (a call from the console, the CLI, the API or an SDK, its auto-stop, its host). No `previousState`: it was just made. Read the sandbox for the rest."
+				"description": "A sandbox moved to `state`, whoever moved it (a call from the console, the CLI, the API or an SDK, its auto-stop, its host). Changes that come close together may be sent as one, to the latest state from the one before them all. No `previousState`: it was just made. Read the sandbox for the rest."
 			},
 			"ManifestMountSource": {
 				"type": "object",

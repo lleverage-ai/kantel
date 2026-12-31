@@ -1,8 +1,9 @@
 // The console's live feed of sandboxes' changes (`GET /v1/events/live`, server-sent events), behind
 // `SandboxesSource.watch`. One stream per account however many pages watch it, opened while any does and closed when
-// the last stops. A dropped stream is opened again after a pause that grows while it keeps failing; its `hello` then tells
-// the watchers to read again, as the feed carries nothing from while it was closed. The first stream's says nothing: the
-// watchers read as they began, at the same moment.
+// the last stops. A dropped stream is opened again after a pause that grows while it keeps failing. A `hello` tells the
+// watchers to read again, as the feed doesn't carry what changed before it: after a drop, or over an open stream, when
+// the gateway may have missed some itself. Only the first stream's first says nothing: the watchers read as they began,
+// at the same moment, and what changed between the two follows it.
 
 import type { KantelClient, LiveFrame, StreamHandle } from "@kantel/api/sdk";
 
@@ -33,8 +34,8 @@ interface Feed {
 	timer?: unknown;
 	/** Failed attempts in a row. */
 	failures: number;
-	/** A stream of it has closed, so what changed until the next opened is missed. */
-	missed: boolean;
+	/** It has had a `hello`, or a stream of it closed without one: the next says something was missed. */
+	begun: boolean;
 }
 
 export function liveSandboxes(
@@ -60,14 +61,15 @@ export function liveSandboxes(
 						if (frame.type === "hello") {
 							opened = true;
 							feed.failures = 0;
-							if (feed.missed) tell(feed);
+							if (feed.begun) tell(feed);
+							feed.begun = true;
 						} else if (frame.type === "sandbox") tell(feed, frame.sandboxId, frame.state === "deleted");
 					}
 				},
 				onClose() {
 					if (feeds.get(accountId) !== feed || feed.handle !== handle) return;
 					feed.handle = undefined;
-					feed.missed = true;
+					feed.begun = true;
 					const wait = opened ? AFTER_END_MS : (retry[Math.min(feed.failures, retry.length - 1)] ?? AFTER_END_MS);
 					if (!opened) feed.failures += 1;
 					feed.timer = later(() => {
@@ -85,7 +87,7 @@ export function liveSandboxes(
 		watch(accountId, changed) {
 			let feed = feeds.get(accountId);
 			if (feed === undefined) {
-				feed = { watchers: new Set(), failures: 0, missed: false };
+				feed = { watchers: new Set(), failures: 0, begun: false };
 				feeds.set(accountId, feed);
 				feed.watchers.add(changed);
 				open(accountId, feed);

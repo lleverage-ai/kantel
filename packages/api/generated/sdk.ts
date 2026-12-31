@@ -2024,14 +2024,14 @@ export interface ListTemplatesQuery {
 /** One frame of the account's live stream. */
 export type LiveFrame = LiveHello | LiveSandboxChange;
 
-/** The stream is open. Read what you show again after each one: changes made while no stream was open (before the first, between a drop and the reconnection) are not sent. */
+/** The stream is open, or, over one that is, changes may have been missed (the gateway lost its own feed for a while, or this stream fell far behind). Read what you show again after each one: changes made while no stream was open are not sent, but for those of the few seconds before it opened, which follow its first. */
 export interface LiveHello {
 	readonly type: "hello";
 	/** Epoch milliseconds, UTC. */
 	readonly at: number;
 }
 
-/** A sandbox moved to `state`, whoever moved it (a call from the console, the CLI, the API or an SDK, its auto-stop, its host). No `previousState`: it was just made. Read the sandbox for the rest. */
+/** A sandbox moved to `state`, whoever moved it (a call from the console, the CLI, the API or an SDK, its auto-stop, its host). Changes that come close together may be sent as one, to the latest state from the one before them all. No `previousState`: it was just made. Read the sandbox for the rest. */
 export interface LiveSandboxChange {
 	readonly type: "sandbox";
 	readonly sandboxId: string;
@@ -4413,7 +4413,7 @@ export interface KantelClient {
 	publishTemplateBase(body: PublishTemplateBaseBody, options?: CallOptions): Promise<TemplateBaseChannel>;
 	/** List events. The account's events, newest first: what webhooks deliver, and a sandbox's history with `sandboxId`. A key needs `sandboxes:read`. `GET /events` */
 	listEvents(query?: ListEventsQuery, options?: CallOptions): Promise<EventPage>;
-	/** Watch sandboxes live. Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame per change, of the sandboxes the caller may see. A comment line every 25 s keeps it open. The server ends it after 10 minutes, or once the caller may no longer watch, and nothing is replayed: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`. `GET /events/live` */
+	/** Watch sandboxes live. Server-sent events, one frame each, as the account's sandboxes change state: who changed one makes no difference (the console, the CLI, the API or an SDK, an auto-stop, a host). First a `hello`, then a `sandbox` frame as each sandbox the caller may see changes, and a `hello` again where some may have been missed. A comment line every 25 s keeps it open. The server ends it after 10 minutes, once the caller may no longer watch, or when the caller has stopped reading it: reconnect, and read what you show again on each `hello`. A key needs `sandboxes:read`. `GET /events/live` */
 	watchEvents(handlers: StreamHandlers<LiveFrame>, query?: AccountScopedQuery, options?: CallOptions): StreamHandle;
 	/** List webhooks. A key needs `account:admin`. `GET /webhooks` */
 	listWebhooks(query?: AccountScopedQuery, options?: CallOptions): Promise<WebhookList>;

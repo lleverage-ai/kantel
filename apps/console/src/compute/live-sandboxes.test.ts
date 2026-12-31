@@ -73,6 +73,16 @@ describe("liveSandboxes", () => {
 		expect(opened[1]?.closed).toBe(true);
 	});
 
+	it("has them read again on a hello over an open stream, when the gateway may have missed some", () => {
+		const { opened, live } = harness();
+		const seen: (string | undefined)[] = [];
+		live.watch("acc_1", (id) => seen.push(id));
+		opened[0]?.handlers.onFrames([hello, sandbox("sbx_1", "running")]);
+		opened[0]?.handlers.onFrames([hello]);
+		expect(seen).toEqual(["sbx_1", undefined]);
+		expect(opened).toHaveLength(1);
+	});
+
 	it("says which sandbox was deleted", () => {
 		const { opened, live } = harness();
 		const seen: [string | undefined, boolean | undefined][] = [];

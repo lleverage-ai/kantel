@@ -482,6 +482,59 @@ describe("the dispatcher", () => {
 		expect(await dispatcher.dueAt()).toBe(clock.now + (RETRY_DELAYS_MS[0] ?? 0));
 	});
 
+	it("says one queued while a drain was sending is due as the drain ends, to whoever joined it", async () => {
+		const clock = { now: NOW };
+		const store = createMemoryStore();
+		const hook = (id: string, url: string, type: computeSchema.EventType): StoredWebhook => ({
+			id,
+			accountId: "acc_1",
+			name: id,
+			url,
+			events: [type],
+			enabled: true,
+			createdAt: NOW,
+			secret: newWebhookSecret(),
+			consecutiveFailures: 0,
+		});
+		await store.webhooks.put(hook("whk_slow", "https://slow.example/in", "sandbox.running"));
+		await store.webhooks.put(hook("whk_quick", "https://quick.example/in", "sandbox.stopped"));
+		const sent: string[] = [];
+		let release: (() => void) | undefined;
+		const wakes: number[] = [];
+		const dispatcher = createWebhookDispatcher({
+			store,
+			now: () => clock.now,
+			wakeAt: (at) => void wakes.push(at),
+			fetch: async (input) => {
+				const { hostname } = new URL(new Request(input).url);
+				sent.push(hostname);
+				if (hostname === "slow.example")
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+				return new Response("", { status: 200 });
+			},
+		});
+		dispatcher.start();
+		await dispatcher.drain();
+		await dispatcher.enqueue(event);
+		await vi.waitFor(() => expect(sent).toEqual(["slow.example"]));
+		await dispatcher.enqueue({ ...event, id: "evt_2", type: "sandbox.stopped" });
+		// The wake it asked for joins the drain still sending, whose answer is all that wake has to go by.
+		const joined = dispatcher.drain();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		wakes.length = 0;
+		clock.now += 5_000;
+		release?.();
+		expect(await joined).toBeLessThanOrEqual(clock.now);
+		await vi.waitFor(() => expect(wakes).toEqual([clock.now + 1_000]));
+		await dispatcher.drain();
+		expect(sent).toEqual(["slow.example", "quick.example"]);
+		// And with nothing more queued, nothing more is due.
+		expect(await dispatcher.drain()).toBe(Number.POSITIVE_INFINITY);
+		dispatcher.stop();
+	});
+
 	it("ends a drain of an endpoint that doesn't answer after a while, leaving the rest due", async () => {
 		const { store, sent, dispatcher } = await dispatcherWith([500], { takesMs: DELIVERY_TIMEOUT_MS });
 		for (let at = 0; at < 20; at++) await dispatcher.enqueue({ ...event, id: `evt_${at}` });
