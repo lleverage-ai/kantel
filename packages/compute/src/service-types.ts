@@ -13,9 +13,11 @@ import type {
 	SharedSnapshotBytes,
 } from "./backend.ts";
 import type { BaseImages, BaseReports } from "./base-status.ts";
-import type { DiskLocateRequest, DiskLocation, GrantKeyView, HoldingsReport } from "./disk-holders.ts";
+import type { DiskLocateRequest, DiskLocation } from "./disk-locate.ts";
 import type { ReportedEgress } from "./egress-reports.ts";
 import type { ProtectedTable } from "./egress-values.ts";
+import type { GrantKeyView } from "./grant-keys.ts";
+import type { HoldingsReport } from "./holdings-report.ts";
 import type { LiveRelay } from "./live.ts";
 import type { MountsOptions, ResolvedBucketSource, StoredBlob } from "./mounts.ts";
 import type { Outbound } from "./outbound.ts";
