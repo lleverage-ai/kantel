@@ -874,7 +874,7 @@ export function createEgress(options: EgressOptions): Egress {
 
 	async function sandboxEgressView(sandbox: StoredSandbox, limit: number): Promise<computeSchema.SandboxEgress> {
 		// Where to follow from first: what arrives as the log is read is then in it or in what follows.
-		const arrivals = await store.egressReads.arrivals(sandbox.accountId);
+		const arrivals = await store.egressReads.arrivals({ accountId: sandbox.accountId, sandboxId: sandbox.id });
 		const [environments, log] = await Promise.all([
 			environmentsOf(sandbox),
 			egressPage(store.egressReads, [sandbox.id], { size: limit }),
@@ -1038,7 +1038,9 @@ export function createEgress(options: EgressOptions): Egress {
 				if (!open.has(sandbox.accountId)) continue;
 				const batch = bySandbox.get(sandbox.id)?.slice(-MAX_EGRESS_ENTRIES) ?? [];
 				const entries = batch.map((record) => egressEntryFrom(record, sandbox, at));
-				byAccount.set(sandbox.accountId, [...(byAccount.get(sandbox.accountId) ?? []), ...entries]);
+				const added = byAccount.get(sandbox.accountId);
+				if (added === undefined) byAccount.set(sandbox.accountId, entries);
+				else for (const entry of entries) added.push(entry);
 			}
 			let failed: { readonly error: unknown } | undefined;
 			try {
