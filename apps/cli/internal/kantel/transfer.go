@@ -1874,10 +1874,11 @@ func unpackTree(ctx context.Context, sandboxID string, archive io.Reader, target
 
 // remoteIsDirectory says whether p in the sandbox is a directory: its parent's listing says so.
 func remoteIsDirectory(ctx context.Context, client *api.Client, sandboxID, p string) (bool, error) {
-	parent, name := path.Dir(path.Clean(p)), path.Base(path.Clean(p))
-	if name == "/" || name == "~" || name == "." || name == ".." {
+	if p == "" || p == "/" || p == "~" {
 		return true, nil
 	}
+	trimmed := strings.TrimRight(p, "/")
+	parent, name := path.Dir(trimmed), path.Base(trimmed)
 	query := &api.ListFilesQuery{Limit: api.Ptr(int64(listPage))}
 	if parent != "." {
 		query.Path = &parent

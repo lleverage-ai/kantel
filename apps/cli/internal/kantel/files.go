@@ -720,9 +720,13 @@ func commandsAndFiles() cli.Section {
 					return err
 				}
 				if !c.Bool("recursive") {
-					isDir, err := remoteIsDirectory(c.Ctx, client, c.Arg(0), p)
-					if err != nil {
-						return err
+					// As the files API has it, app/.. is where it starts from, and .. what holds that.
+					named := path.Clean(p)
+					isDir := named == "." || path.Base(named) == ".."
+					if !isDir {
+						if isDir, err = remoteIsDirectory(c.Ctx, client, c.Arg(0), named); err != nil {
+							return err
+						}
 					}
 					if isDir {
 						return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
