@@ -147,10 +147,10 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	}
 
 	async function unendedCommands(sandboxId: string): Promise<readonly StoredCommand[]> {
-		const [running, pending] = await Promise.all([
-			store.commands.list({ sandboxId, state: "running" }),
-			store.pendingKills(sandboxId),
-		]);
+		// One after the other: a command killed between the two reads is in both, where one killed between them the other
+		// way round would be in neither.
+		const running = await store.commands.list({ sandboxId, state: "running" });
+		const pending = await store.pendingKills(sandboxId);
 		const killed = await Promise.all(pending.map((id) => store.commands.get(id)));
 		return [...running, ...killed.flatMap((command) => (command?.state === "killed" ? [command] : []))];
 	}

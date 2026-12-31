@@ -528,34 +528,48 @@ describe("sandboxes", () => {
 		expect(await said()).toBeUndefined();
 	});
 
-	it("lets go of a kill recorded as its sandbox's stop ends its commands", async () => {
-		const memory = createMemoryStore();
-		let killNow: (() => Promise<void>) | undefined;
-		const store = {
-			...memory,
-			pendingKills: async (sandboxId: string) => {
-				const pending = await memory.pendingKills(sandboxId);
-				// Between the stop's look at the kills there are and its end of each command.
-				await killNow?.();
-				return pending;
-			},
-		};
-		const killCommand = async () => {
-			throw new KantelError("unavailable", "the host disconnected");
-		};
-		const { tom } = setup({ ...createStubBackend(), killCommand }, { store });
-		const { id } = await tom.createSandbox({ wait: true });
-		const held = await tom.runCommand(id, { command: "sleep 600", detached: true });
-		const kill = vi.fn(async () => {
-			killNow = undefined;
-			expect((await tom.killCommand(id, held.id)).mayBeRunning).toBe(true);
-		});
-		killNow = kill;
-		await tom.stopSandbox(id, { wait: true });
-		expect(kill).toHaveBeenCalledTimes(1);
-		await tom.startSandbox(id, { wait: true });
-		expect(await tom.getCommand(id, held.id)).not.toHaveProperty("mayBeRunning");
-	});
+	it.each(["after the stop has listed them", "as the stop lists them, its read of those that run the slower"])(
+		"lets go of a kill recorded %s",
+		async (when) => {
+			const memory = createMemoryStore();
+			let killNow: (() => Promise<void>) | undefined;
+			const slowList = when.startsWith("as");
+			const store = {
+				...memory,
+				commands: {
+					...memory.commands,
+					list: async (where: Parameters<typeof memory.commands.list>[0]) => {
+						// Time for a read of the kills made beside this one to be answered first.
+						if (slowList && killNow !== undefined && where?.state === "running") {
+							await new Promise((resolve) => setTimeout(resolve, 5));
+							await killNow?.();
+						}
+						return memory.commands.list(where);
+					},
+				},
+				pendingKills: async (sandboxId: string) => {
+					const pending = await memory.pendingKills(sandboxId);
+					if (!slowList) await killNow?.();
+					return pending;
+				},
+			};
+			const killCommand = async () => {
+				throw new KantelError("unavailable", "the host disconnected");
+			};
+			const { tom } = setup({ ...createStubBackend(), killCommand }, { store });
+			const { id } = await tom.createSandbox({ wait: true });
+			const held = await tom.runCommand(id, { command: "sleep 600", detached: true });
+			const kill = vi.fn(async () => {
+				killNow = undefined;
+				expect((await tom.killCommand(id, held.id)).mayBeRunning).toBe(true);
+			});
+			killNow = kill;
+			await tom.stopSandbox(id, { wait: true });
+			expect(kill).toHaveBeenCalledTimes(1);
+			await tom.startSandbox(id, { wait: true });
+			expect(await tom.getCommand(id, held.id)).not.toHaveProperty("mayBeRunning");
+		},
+	);
 
 	it("leaves an undelivered kill of the next machine's alone as the last one's commands are ended late", async () => {
 		const store = createMemoryStore();
