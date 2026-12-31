@@ -199,7 +199,11 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const leftovers = new Set<string>();
 			const starting: PlacementRecord[] = [];
 			const strays: HostSandbox[] = [];
-			for (const placement of await store.placementsOn(hostId)) {
+			const heldStill = stillHolds(hostId);
+			const placements = await store.placementsOn(hostId);
+			// Read once another connection had the host, they may be what that one has placed there since.
+			if (!(await heldStill())) throw new Error("A newer connection for the host took over");
+			for (const placement of placements) {
 				if (isLeftover(placement)) {
 					leftovers.add(placement.sandboxId);
 					held.delete(placement.sandboxId);

@@ -344,12 +344,6 @@ export function createPlacing(options: PlacingOptions): Placing {
 		return admitted;
 	};
 
-	/** What a placement's host has under its ID; one that can't be asked may have something, unnamed. */
-	const heldUnder = (placement: PlacementRecord): Promise<{ readonly admission?: string } | undefined> =>
-		onHost<HostSandbox>(placement.hostId, HostMethods.get, { sandboxId: placement.sandboxId }).catch(
-			(error: unknown) => (isKantelError(error, "not_found") ? undefined : {}),
-		);
-
 	/**
 	 * A create or fork that failed. What the host refused, or a call that never reached it, made nothing: its placement
 	 * goes. One sent and never answered may have made the sandbox there, so its placement stays, `starting`, counted on
@@ -362,13 +356,11 @@ export function createPlacing(options: PlacingOptions): Placing {
 		error: unknown,
 	): Promise<unknown> => {
 		// Its host may have something under its ID already, which can only be an earlier attempt's, made late. The placement
-		// becomes that one's, by the name the host gives it, and its fence deletes it: nothing it leaves is untracked.
-		const there = isKantelError(error, "conflict") ? await heldUnder(placement) : undefined;
-		if (there !== undefined) {
+		// becomes that one's, for its fence to find out whose it is and delete it by that: nothing it leaves is untracked.
+		if (isKantelError(error, "conflict")) {
 			const left = await store.updatePlacement(placement.sandboxId, (latest) => {
 				if (!samePlacement(latest, placement) || latest.fenced !== undefined) return undefined;
-				const { admission: _own, ...copy } = latest;
-				return orphanOf(there.admission === undefined ? copy : { ...copy, admission: there.admission }, clock.now());
+				return { ...orphanOf(latest, clock.now()), unidentified: true };
 			});
 			if (left !== undefined) report(fenceConnected(left.hostId));
 			return error;
@@ -440,7 +432,13 @@ export function createPlacing(options: PlacingOptions): Placing {
 		// A late copy of a deleted sandbox (`orphan`) isn't a lost host's: it is still to be deleted.
 		const clear = existing.move === undefined && existing.upgrade === undefined && existing.orphan !== true;
 		if (clear && existing.hostId === lostHost && existing.fenced !== undefined && existing.cleanup === undefined) {
-			return { hostId: lostHost, operationId: shortId("lst"), tier: existing.tier, fenced: true };
+			return {
+				hostId: lostHost,
+				operationId: shortId("lst"),
+				tier: existing.tier,
+				fenced: true,
+				...(existing.admission === undefined ? {} : { admission: existing.admission }),
+			};
 		}
 		const owes = existing.cleanup;
 		if (

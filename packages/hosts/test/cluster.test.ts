@@ -194,6 +194,49 @@ describe("gateway replicas", () => {
 		expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 	});
 
+	it("take nothing of a hello read once the host has said another elsewhere", async () => {
+		const { hosts, replica, join } = cluster();
+		let reading: (() => void) | undefined;
+		let held = false;
+		const a = await replica("rep_a", {
+			...hosts,
+			placementsOn: async (hostId) => {
+				if (held) {
+					held = false;
+					await new Promise<void>((resolve) => {
+						reading = resolve;
+					});
+				}
+				return hosts.placementsOn(hostId);
+			},
+		});
+		const b = await replica("rep_b");
+		const hostId = await join(a.service);
+		const features = [HOST_FEATURES.making, HOST_FEATURES.admissions];
+		const link = async (service: HostsService, from?: FakeHost) => {
+			const host = new FakeHost(service, hostId, features);
+			for (const [id, sandbox] of from?.sandboxes ?? []) host.sandboxes.set(id, sandbox);
+			host.connect();
+			return host;
+		};
+		const make = (service: HostsService, attempt: number) =>
+			service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-again", attempt });
+		const first = await link(a.service);
+		await vi.waitFor(() => expect(first.welcomed()).toBe(true));
+		await make(a.service, 0);
+		held = true;
+		const stale = await link(a.service, first);
+		await vi.waitFor(() => expect(reading).toBeDefined());
+		const now = await link(b.service, first);
+		await vi.waitFor(() => expect(now.welcomed()).toBe(true));
+		await b.service.sandboxes.delete("sbx-again", { attempt: 0 });
+		await make(b.service, 2);
+		reading?.();
+		await vi.waitFor(() => expect(stale.closedWith).toBeDefined());
+		expect(stale.welcomed()).toBe(false);
+		expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
+	});
+
 	it.each(["nobody", "another replica, gone again"])(
 		"take what a host said before its link ended, read once that is let go, unless it was held since: by %s",
 		async (since) => {

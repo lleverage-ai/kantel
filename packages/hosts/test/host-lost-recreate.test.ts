@@ -393,7 +393,13 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		// Host a comes back still running its copy: it is deleted there first, and the sandbox stays on b.
 		expect(a.host.sandboxes.get(sandbox.id)?.state).toBe("running");
 		const back = await reconnectA();
-		expect(back.calls[0]).toMatchObject({ method: "sandbox.delete", params: { sandboxId: sandbox.id } });
+		// By its own name, not its replacement's: sent late, it leaves whatever is made there next.
+		const made = a.host.calls.find((call) => call.method === "sandbox.create")?.params.admission;
+		expect(made).toEqual(expect.stringMatching(/^adm_/));
+		expect(back.calls[0]).toMatchObject({
+			method: "sandbox.delete",
+			params: { sandboxId: sandbox.id, admission: made },
+		});
 		expect(back.sandboxes.has(sandbox.id)).toBe(false);
 		await api.service.idle();
 		const after = await service.sandboxes.placement(sandbox.id);

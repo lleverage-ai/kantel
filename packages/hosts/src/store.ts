@@ -202,6 +202,8 @@ export interface PlacementRecord {
 		readonly operationId: string;
 		readonly tier?: SandboxTier;
 		readonly fenced?: true;
+		/** With `fenced`: the copy's name to that host (`admission`), so what is made there since is never taken for it. */
+		readonly admission?: string;
 	};
 	/**
 	 * When its host was counted as lost with it there (`HostsService.sandboxes.fence`): its state is `lost`, nothing its
@@ -221,6 +223,11 @@ export interface PlacementRecord {
 	 * this placement's attempt made names that and nothing made since under the same ID (`HostMethods.delete`).
 	 */
 	readonly admission?: string;
+	/**
+	 * On a late copy (`orphan`): what its host has under its ID isn't this placement's own, and isn't known yet. Its fence
+	 * asks the host, and records whose it is (`admission`), before it has it deleted.
+	 */
+	readonly unidentified?: true;
 	/**
 	 * The gateway's run that is deleting a fenced copy on its host (`LeftCopies.runFences`), and when that is over
 	 * whatever became of the run. One is at its host at a time, and nothing is placed over it until that has ended: a host

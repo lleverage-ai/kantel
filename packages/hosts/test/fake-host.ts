@@ -545,8 +545,11 @@ export class FakeHost {
 				) {
 					return fail("not_found", "not the copy that move exported");
 				}
-				if (this.keepsAdmissions && admission !== undefined) {
-					this.ended.add(admission);
+				if (
+					this.keepsAdmissions &&
+					(admission !== undefined || (message.params as { unnamed?: boolean }).unnamed === true)
+				) {
+					if (admission !== undefined) this.ended.add(admission);
 					const made = this.sandboxes.get(params.sandboxId)?.admission;
 					if (made !== undefined && made !== admission) return fail("not_found", "made for another placement");
 				}

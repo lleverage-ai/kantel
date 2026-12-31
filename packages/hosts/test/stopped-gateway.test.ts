@@ -437,7 +437,7 @@ describe("the clean-ups of an attempt given up on", () => {
 		await service.sandboxes.fence(host.hostId, [], undefined);
 		expect(asked()).toBe(0);
 		await expect(again()).rejects.toThrow(/still being deleted/);
-		later(131_000);
+		later(141_000);
 		host.hold = deletes.hold;
 		const ending = service.sandboxes.fence(host.hostId, [], undefined);
 		await deletes.held();
@@ -500,7 +500,7 @@ describe("the clean-ups of an attempt given up on", () => {
 		});
 		const stalled = service.sandboxes.delete(id, { attempt: 0 });
 		await claims.held();
-		later(131_000);
+		later(141_000);
 		vi.mocked(store.updatePlacement).mockImplementation(update);
 		await service.sandboxes.fence(host.hostId, [], undefined);
 		expect(asked()).toBe(1);
@@ -645,6 +645,54 @@ describe("the clean-ups of an attempt given up on", () => {
 		}
 
 		it("is never taken for word on a later attempt's: that it stopped", () => overtaken("getHost", "stopped"));
+	});
+
+	it("find out whose machine holds the ID before it is deleted, however long the host takes to say", async () => {
+		const { service, store, host } = await setup(NAMES);
+		const id = "sbx-whose";
+		host.sandboxes.set(id, { ...DELETED, id, admission: "adm_gone", state: "running" });
+		let silent = true;
+		host.refuse = (method) => {
+			if (method === "sandbox.get" && silent) return { code: "internal", message: "busy" };
+			return method === "sandbox.create" && host.sandboxes.has(id)
+				? { code: "conflict", message: "already exists on this host" }
+				: undefined;
+		};
+		const make = (attempt: number) => service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt });
+		const asked = () => host.calls.filter((call) => call.method === "sandbox.delete").map((call) => call.params);
+		await expect(make(2)).rejects.toThrow(/already exists on this host/);
+		await vi.waitFor(async () => {
+			const left = await store.getPlacement(id);
+			expect(left).toMatchObject({ orphan: true, unidentified: true });
+			expect(left?.deleter).toBeUndefined();
+		});
+		// Nothing is deleted on a guess, and nothing placed there meanwhile.
+		expect(asked()).toEqual([]);
+		await expect(make(2)).rejects.toThrow(/still being deleted/);
+		silent = false;
+		await service.sandboxes.fence(host.hostId, [], undefined);
+		expect(asked()).toEqual([{ sandboxId: id, admission: "adm_gone" }]);
+		await make(2);
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+	});
+
+	it("delete one that names no placement only while it is that one", async () => {
+		const { service, host } = await setup(NAMES);
+		const id = "sbx-unnamed";
+		host.sandboxes.set(id, { ...DELETED, id, state: "running" });
+		host.refuse = (method) =>
+			method === "sandbox.create" && host.sandboxes.has(id)
+				? { code: "conflict", message: "already exists on this host" }
+				: undefined;
+		const make = () => service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		await expect(make()).rejects.toThrow(/already exists on this host/);
+		await vi.waitFor(async () => expect(await service.sandboxes.placement(id)).toBeUndefined());
+		await make();
+		const late = host.calls.find((call) => call.method === "sandbox.delete")?.params;
+		expect(late).toEqual({ sandboxId: id, unnamed: true });
+		// The same delete, sent late: what is there now has a name.
+		await expect(service.hub.call(host.hostId, "sandbox.delete", late)).rejects.toMatchObject({ code: "not_found" });
+		expect(host.sandboxes.get(id)?.state).toBe("running");
 	});
 
 	describe("and what comes late of a call for it, once another is placed at the same time by the clock", () => {
