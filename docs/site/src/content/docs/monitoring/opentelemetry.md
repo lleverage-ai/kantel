@@ -110,7 +110,7 @@ curl -s "$KANTEL_URL/v1/telemetry" -H "authorization: Bearer $KANTEL_API_KEY"
 }
 ```
 
-`lastExport` says how the latest real export went. What a collector couldn't take (no answer, or `429`, `502`, `503` or `504`) goes again with the next export. At most 1,000 readings and 1,000 events wait for an account, and past that the oldest go first. An account with no export answers `404` with `not_found`.
+`lastExport` says how the latest real export went. What a collector couldn't take (no answer, or `429`, `502`, `503` or `504`) goes again with the next export. At most 10,000 readings and 1,000 events wait for an account, and past that the oldest go first. One request holds at most 1,000 of either. An account with no export answers `404` with `not_found`.
 
 ## Remove the export
 

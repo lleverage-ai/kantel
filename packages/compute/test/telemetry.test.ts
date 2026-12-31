@@ -13,6 +13,7 @@ import {
 	MAX_QUEUED_TOTAL,
 	otlpLogs,
 	otlpMetrics,
+	type TelemetryUsageSample,
 } from "../src/telemetry.ts";
 
 const event: computeSchema.Event = {
@@ -246,9 +247,8 @@ describe("the exporter", () => {
 			expect(sent.map((request) => request.url)).toEqual(["https://logs.example/v1/logs"]);
 			const body = JSON.parse(sent[0]?.body ?? "{}") as ReturnType<typeof otlpLogs>;
 			expect(body.resourceLogs[0]?.scopeLogs[0]?.logRecords).toHaveLength(1);
-			// One list for all telemetry configs, plus one conditional update for acc_logs's lastExport; zero per-account gets.
-			expect(queries).toHaveLength(2);
-			expect(queries.filter((sql) => sql.startsWith("SELECT data FROM compute_api_records"))).toHaveLength(0);
+			// Who exports, then acc_logs's export as it is sent to, and what came of it: nothing for the others.
+			expect(queries).toHaveLength(3);
 		} finally {
 			await database.close();
 		}
@@ -463,7 +463,13 @@ describe("the exporter", () => {
 			if (answer instanceof Error) throw answer;
 			return new Response("{}", { status: answer });
 		};
-		const exporter = createTelemetryExporter({ store, fetch: fakeFetch, now: () => 99 });
+		const fresh: TelemetryUsageSample[] = [];
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: fakeFetch,
+			now: () => 99,
+			collect: async () => fresh.splice(0),
+		});
 		const happened = (id: string) =>
 			exporter.record({ event: { ...event, id, sandboxId: undefined, accountId: "acc_1" } });
 		const flushed = async (...answered: (number | Error)[]) => {
@@ -481,7 +487,7 @@ describe("the exporter", () => {
 		expect(await flushed(200)).toEqual(["/v1/logs evt_a evt_b"]);
 		expect(await flushed()).toEqual([]);
 
-		exporter.recordUsage({
+		fresh.push({
 			accountId: "acc_1",
 			sandboxId: "sbx_a",
 			sandboxType: "isolate",
@@ -508,6 +514,80 @@ describe("the exporter", () => {
 		const [sent] = await flushed(200);
 		expect(sent?.split(" ").slice(1, 4)).toEqual(["evt_old2", "evt_new0", "evt_new1"]);
 		expect(sent?.split(" ")).toHaveLength(MAX_QUEUED_PER_ACCOUNT + 1);
+	});
+
+	it("sends all of a busy account's readings, some at a time, and again from where a collector stopped taking them", async () => {
+		const store = createMemoryStore();
+		const taking = { id: "acc_1", accountId: "acc_1", headerNames: [], headers: {}, updatedAt: 0 };
+		await store.telemetry.put({ ...taking, endpoint: "https://collector.example", signals: ["metrics"] });
+		let fresh = 0;
+		const answers: number[] = [];
+		const sizes: number[] = [];
+		const points: number[] = [];
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: async (_, init) => {
+				const { resourceMetrics } = JSON.parse(String(init?.body)) as {
+					resourceMetrics: { scopeMetrics: { metrics: MetricShape[] }[] }[];
+				};
+				const cpu = resourceMetrics[0]?.scopeMetrics[0]?.metrics[0]?.gauge?.dataPoints ?? [];
+				sizes.push(cpu.length);
+				const status = answers.shift() ?? 200;
+				if (status === 200) points.push(...cpu.map(({ asDouble }) => asDouble ?? -1));
+				return new Response("{}", { status });
+			},
+			collect: async () =>
+				Array.from({ length: 2_500 }, () => ({
+					accountId: "acc_1",
+					sandboxId: "sbx_a",
+					sandboxType: "isolate" as const,
+					cpu: fresh++,
+					memoryBytes: 1,
+					runningSeconds: 1,
+					at: 1,
+				})),
+		});
+		answers.push(200, 503);
+		await exporter.flush();
+		expect(sizes).toEqual([1_000, 1_000]);
+		expect((await store.telemetry.get("acc_1"))?.lastExport).toMatchObject({ ok: false, status: 503 });
+		await exporter.flush();
+		expect(sizes).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 1_000]);
+		// Each once, in order.
+		expect(points).toEqual(Array.from({ length: 5_000 }, (_, i) => i));
+	});
+
+	it("sends nothing more to an export removed or changed since the flush began", async () => {
+		const store = createMemoryStore();
+		const taking = { id: "acc_1", accountId: "acc_1", headerNames: [], headers: {}, updatedAt: 0 };
+		const { sent, fakeFetch } = fakeCollector(200);
+		let meanwhile: () => Promise<unknown> = async () => undefined;
+		const exporter = createTelemetryExporter({
+			store,
+			fetch: fakeFetch,
+			collect: async () => {
+				await meanwhile();
+				return [];
+			},
+		});
+		const flushedWith = async (change: () => Promise<unknown>) => {
+			await store.telemetry.put({ ...taking, endpoint: "https://old.example", signals: ["logs"] });
+			exporter.record({ event: { ...event, accountId: "acc_1" } });
+			meanwhile = change;
+			sent.length = 0;
+			await exporter.flush();
+			return sent.map(({ url }) => url);
+		};
+		expect(await flushedWith(async () => undefined)).toEqual(["https://old.example/v1/logs"]);
+		expect(await flushedWith(() => store.telemetry.delete("acc_1"))).toEqual([]);
+		expect(
+			await flushedWith(() => store.telemetry.put({ ...taking, endpoint: "https://new.example", signals: ["logs"] })),
+		).toEqual(["https://new.example/v1/logs"]);
+		expect(
+			await flushedWith(() =>
+				store.telemetry.put({ ...taking, endpoint: "https://new.example", signals: ["metrics"] }),
+			),
+		).toEqual([]);
 	});
 
 	it("still exports other accounts when one account's store update fails during flush", async () => {
