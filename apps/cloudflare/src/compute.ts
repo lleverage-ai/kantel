@@ -925,14 +925,30 @@ async function accountHostsSide(
 				if (!inObject(hostId)) return Promise.resolve({ refused: "The host's link is the stack's to hold" });
 				return links.attach(hostId, hello, link);
 			},
-			stillOpen: (questions) =>
-				Promise.all(
+			stillOpen: (questions) => {
+				// Ask once per distinct grantee/sandbox or port exposure in one round.
+				const asked = new Map<string, Promise<boolean>>();
+				const once = (key: string, ask: () => Promise<boolean>): Promise<boolean> => {
+					let answer = asked.get(key);
+					if (answer === undefined) {
+						answer = ask();
+						asked.set(key, answer);
+					}
+					return answer;
+				};
+				return Promise.all(
 					questions.map((each) =>
 						"exposure" in each
-							? ports.stillExposed(each.exposure)
-							: (check?.(each.grantee, each.sandboxId) ?? Promise.resolve(false)),
+							? once(`port\n${each.exposure.label}\n${each.exposure.tokenHash ?? ""}`, () =>
+									ports.stillExposed(each.exposure),
+								)
+							: once(
+									`access\n${each.sandboxId}\n${each.grantee === undefined ? "u" : `g:${each.grantee}`}`,
+									() => check?.(each.grantee, each.sandboxId) ?? Promise.resolve(false),
+								),
 					),
-				),
+				);
+			},
 			notRunning: (sandboxId) => stopped?.(sandboxId) ?? Promise.resolve(undefined),
 		};
 	};

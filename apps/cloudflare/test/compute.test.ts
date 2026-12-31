@@ -840,4 +840,79 @@ describe("quiet idle alarm and telemetry", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("deduplicates repeated person/sandbox and exposure questions within one stillOpen round", async () => {
+		const db = new DatabaseSync(":memory:");
+		const queries: string[] = [];
+		const inner = objectSql(db);
+		const sql = {
+			dialect: inner.dialect,
+			async query<Row extends Record<string, unknown>>(text: string, params?: readonly SqlValue[]) {
+				queries.push(text);
+				return inner.query<Row>(text, params);
+			},
+			async batch(statements: readonly { readonly sql: string; readonly params?: readonly SqlValue[] }[]) {
+				for (const each of statements) queries.push(each.sql);
+				return inner.batch(statements);
+			},
+			...(inner.batchQuery === undefined
+				? {}
+				: {
+						async batchQuery(statements: readonly { readonly sql: string; readonly params?: readonly SqlValue[] }[]) {
+							for (const each of statements) queries.push(each.sql);
+							return inner.batchQuery!(statements);
+						},
+					}),
+		};
+		const mock = createMockAccess({ teamDomain: TEAM_DOMAIN, audience: AUD });
+		const config = gatewayConfig({
+			KANTEL_ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
+			KANTEL_ACCESS_AUD: AUD,
+			KANTEL_ADMIN_EMAIL: ADMIN,
+			KANTEL_ACCOUNT_HOSTS: "experimental",
+			KANTEL_PUBLIC_URL: BASE,
+			KANTEL_COMPUTE_PORTS_DOMAIN: "ports.kantel.test",
+			KANTEL_HOST_OBJECTS: "on",
+		});
+		const stack = await createStack({ config, accessFetch: mock.fetch, storage: { compute: sql } });
+		try {
+			const gateway = createGateway(stack);
+			const headers = {
+				"cf-access-jwt-assertion": await mock.sign({ sub: "access-subject-1", email: ADMIN }),
+				"content-type": "application/json",
+			};
+			const made = await gateway.fetch(
+				new Request(`${BASE}/v1/sandboxes`, { method: "POST", headers, body: JSON.stringify({ wait: true }) }),
+			);
+			expect(made.status).toBe(201);
+			const sandbox = (await made.json()) as { id: string };
+			const whoami = (await (await gateway.fetch(new Request(`${BASE}/v1/whoami`, { headers }))).json()) as {
+				user: { id: string };
+			};
+			const grantee = JSON.stringify({ kind: "person", userId: whoami.user.id });
+			const objects = stack.compute.hosts?.objects;
+			expect(objects).toBeDefined();
+
+			// Ten identical questions for the same person and sandbox cost the same SQL reads as one.
+			queries.length = 0;
+			const single = await objects!.stillOpen([{ sandboxId: sandbox.id, grantee }]);
+			const singleCount = queries.length;
+			expect(single).toEqual([true]);
+			expect(singleCount).toBeLessThanOrEqual(2);
+
+			queries.length = 0;
+			const repeated = await objects!.stillOpen([
+				{ sandboxId: sandbox.id, grantee },
+				{ sandboxId: sandbox.id, grantee },
+				{ sandboxId: sandbox.id, grantee },
+				{ sandboxId: sandbox.id, grantee },
+				{ sandboxId: sandbox.id },
+				{ sandboxId: sandbox.id, grantee: "" },
+			]);
+			expect(repeated).toEqual([true, true, true, true, true, false]);
+			expect(queries.length).toBe(singleCount);
+		} finally {
+			await stack.compute.close();
+		}
+	});
 });
