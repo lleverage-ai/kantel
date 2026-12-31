@@ -17,7 +17,7 @@
  * it does anyway, so what it shows of one is always what the API answers it.
  */
 import type { computeSchema } from "@kantel/api";
-import type { Collection, StoredSandbox } from "./store.ts";
+import type { SandboxCollection, StoredSandbox } from "./store.ts";
 
 type SandboxState = computeSchema.SandboxState;
 
@@ -142,14 +142,14 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
  * leave the state and health as they were (usage, ports, labels), publish nothing.
  */
 export function watchSandboxes(
-	sandboxes: Collection<StoredSandbox>,
+	sandboxes: SandboxCollection,
 	publish: (change: SandboxChange) => void,
 	now: () => number,
 	/** Told of the same changes, with the whole record as it was written and as it was before (absent for a new one). */
 	onRecord: (record: StoredSandbox, before: StoredSandbox | undefined) => void = () => {},
 	/** Told of every write, whatever it changed. */
 	onWrite: (record: StoredSandbox) => void = () => {},
-): Collection<StoredSandbox> {
+): SandboxCollection {
 	const changed = (record: StoredSandbox, before: StoredSandbox | undefined) => {
 		onWrite(record);
 		if (
@@ -197,7 +197,7 @@ export function watchSandboxes(
 			if (inserted) changed(record, undefined);
 			return inserted;
 		},
-		async update(id, change, expected) {
+		async update(id, change, expected, says) {
 			// `change` may run more than once: the last run is the one written.
 			let before: StoredSandbox | undefined;
 			const written = await sandboxes.update(
@@ -207,6 +207,7 @@ export function watchSandboxes(
 					return change(current);
 				},
 				expected,
+				says,
 			);
 			if (written !== undefined) changed(written, before);
 			return written;

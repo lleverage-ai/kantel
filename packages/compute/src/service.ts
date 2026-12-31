@@ -124,6 +124,7 @@ import { createStickyDisks, STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import { createStops } from "./stops.ts";
 import {
 	type ComputeStore,
+	type Says,
 	type StoredEnvironment,
 	type StoredHost,
 	type StoredSandbox,
@@ -657,8 +658,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const written = await watched({ ...options.store.sandboxes, update }).update(sandboxId, change);
 			return full ? "full" : written;
 		},
-		async insertSandboxesWithinLimit(records, accountId, limit) {
-			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit);
+		async insertSandboxesWithinLimit(records, accountId, limit, says) {
+			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit, says);
 			if (inserted) for (const record of records) notifySandboxInserted(record);
 			return inserted;
 		},
@@ -1025,7 +1026,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		access,
 		once,
 	});
-	const { emit } = events;
+	const { saying, emit } = events;
 
 	// What hosts and sandboxes use, and what it costs (`usage.ts`).
 	const usage = createUsage({
@@ -1104,7 +1105,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		usage,
 		once,
 		fence,
-		emit,
+		saying,
 		tellRunnersOfHost,
 	});
 	const { changeHost, publicUrlView } = hostAdmin;
@@ -1250,7 +1251,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		snapshots,
 		snapshotBytes,
 		stickyDisks,
-		emit,
+		saying,
 	});
 	const { bootProvisioned, bootAgain, hostsToBoot, latestRef, bootLease, leaseStart, settleStuckStart } = boots;
 
@@ -1287,7 +1288,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		snapshotBytes,
 		fence,
 		makers,
-		emit,
+		saying,
 	});
 	const { beginStop, completeDelete, finishOwedDelete } = stops;
 
@@ -1374,6 +1375,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		boots,
 		stops,
 		environmentSetup,
+		saying,
 		emit,
 	});
 	const { retryStaleRecreate, settleLostCreate } = recreations;
@@ -1439,7 +1441,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		fence,
 		makers,
 		once,
-		emit,
+		saying,
 		requireCapacity,
 		insertWithinCapacity,
 		sandboxView,
@@ -1573,14 +1575,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		if (active + adding > limits.concurrentSandboxes) throw noPlaceLeft(limits.concurrentSandboxes);
 	}
 
-	async function insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void> {
-		if (limits.concurrentSandboxes === undefined) {
-			for (const sandbox of sandboxes) await store.sandboxes.put(sandbox);
-			return;
-		}
-		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limits.concurrentSandboxes))) {
-			throw noPlaceLeft(limits.concurrentSandboxes);
-		}
+	async function insertWithinCapacity(
+		sandboxes: readonly StoredSandbox[],
+		accountId: string,
+		says: Says,
+	): Promise<void> {
+		const limit = limits.concurrentSandboxes;
+		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limit, says))) throw noPlaceLeft(limit ?? 0);
 	}
 
 	/**
@@ -1600,9 +1601,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	): Promise<void> {
 		const unresponsive = health === "unresponsive";
 		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
-		let changed: "unresponsive" | "ok" | undefined;
-		const written = await store.sandboxes.update(sandboxId, (current) => {
-			changed = undefined;
+		const heard = (current: StoredSandbox): StoredSandbox | undefined => {
 			if (current.hostId !== hostId || current.state !== "running") return undefined;
 			// Ordered: one no later than the last taken is older. An unstamped one (a host that doesn't stamp them) never
 			// replaces a stamped one.
@@ -1610,23 +1609,21 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			const stamped = at === undefined ? {} : { healthAt: at };
 			if (unresponsive) {
 				const why = unresponsiveReason(reason);
-				if (current.health !== "unresponsive") changed = "unresponsive";
-				else if (current.reason === why) return at === undefined ? undefined : { ...current, ...stamped };
+				if (current.health === "unresponsive" && current.reason === why)
+					return at === undefined ? undefined : { ...current, ...stamped };
 				return { ...current, ...stamped, health: "unresponsive", reason: why };
 			}
 			if (current.health !== "unresponsive") return at === undefined ? undefined : { ...current, ...stamped };
-			changed = "ok";
 			return { ...current, ...stamped, health: "ok", reason: undefined };
-		});
-		if (changed === undefined || written === undefined) return;
-		if (changed === "unresponsive") {
-			await emit("sandbox.degraded", written.accountId, { sandbox: written, data: { reason: written.reason } });
-		} else {
-			await emit("sandbox.recovered", written.accountId, {
-				sandbox: written,
-				data: { reason: "Its guest agent answers again" },
-			});
-		}
+		};
+		const says = saying((written, was) =>
+			(written.health === "unresponsive") === (was.health === "unresponsive")
+				? []
+				: written.health === "unresponsive"
+					? [{ type: "sandbox.degraded", data: { reason: written.reason } }]
+					: [{ type: "sandbox.recovered", data: { reason: "Its guest agent answers again" } }],
+		);
+		await store.sandboxes.update(sandboxId, heard, undefined, says);
 	}
 
 	/** `ComputeService.sweepHost`. The rules are `sweep`'s own, which still does all of this for any host left out. */
@@ -1731,13 +1728,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			// only a run booted by a host that names no machine (one from before it did) takes an unstamped report.
 			(current) =>
 				current.hostId === hostId && (current.machineAt === undefined || (at !== undefined && at >= current.machineAt)),
+			saying(() => [{ type: "sandbox.error", data: { previousState: "running", reason } }]),
 		).catch((cause: unknown) => {
 			if (cause instanceof KantelError && cause.code === "not_found") return undefined;
 			throw cause;
 		});
 		if (result === undefined || !("moved" in result)) return;
-		const next = result.moved;
-		await emit("sandbox.error", next.accountId, { sandbox: next, data: { previousState: "running", reason } });
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
 		keepGoing(track([sandboxId], () => killCommandsOf(sandboxId, { listed: commands })));

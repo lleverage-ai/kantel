@@ -85,6 +85,16 @@ function countingDriver(inner: SqlDriver) {
 			statements += stmts.length;
 			return inner.batch(stmts);
 		},
+		...(inner.batchQuery === undefined
+			? {}
+			: {
+					async batchQuery(stmts) {
+						statements += stmts.length;
+						const results = await inner.batchQuery!(stmts);
+						for (const rows of results) rowsRead += rows.length;
+						return results;
+					},
+				}),
 	};
 	return {
 		driver,

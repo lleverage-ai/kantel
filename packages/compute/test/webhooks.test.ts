@@ -1082,6 +1082,16 @@ async function sqlStore(
 			interrupt.next = false;
 			await database.driver.batch([...statements, FAILS]);
 		},
+		...(database.driver.batchQuery === undefined
+			? {}
+			: {
+					async batchQuery(statements) {
+						requests.batches += 1;
+						const failing = interrupt.next ? [FAILS] : [];
+						interrupt.next = false;
+						return database.driver.batchQuery!([...statements, ...failing]);
+					},
+				}),
 	};
 	return createSqlComputeStore(driver);
 }

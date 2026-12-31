@@ -4,7 +4,14 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { type KantelError, placementError } from "@kantel/contracts";
-import { type ComputeStore, holdsPlace, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./store.ts";
+import {
+	type ComputeStore,
+	holdsPlace,
+	type Says,
+	type StoredSandbox,
+	takesPlace,
+	UNDELETED_SANDBOX_STATES,
+} from "./store.ts";
 import { notFound } from "./util.ts";
 
 type SandboxState = computeSchema.SandboxState;
@@ -71,6 +78,7 @@ export interface SandboxRecords {
 		from: SandboxState | readonly SandboxState[],
 		next: (current: StoredSandbox) => StoredSandbox,
 		still?: (current: StoredSandbox) => boolean,
+		says?: Says,
 		expected?: StoredSandbox,
 	): Promise<{ readonly moved: StoredSandbox; readonly was: StoredSandbox } | { readonly lost: StoredSandbox }>;
 	patchSandbox(
@@ -105,24 +113,32 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 	 * Answers the sandbox as written, or `lost` with the sandbox as it is when it had already moved on (or `still` says
 	 * no). A boot begun of one that wasn't running takes one of its account's places in the same write, or is refused
 	 * (`noPlaceLeft`) and changes nothing: every way of starting one goes through here, so none goes past the limit.
+	 *
+	 * What it `says` (`Events.saying`) is written with it, so no move is left whose event was lost. Only a move that takes
+	 * no place says any.
 	 */
 	async function transition(
 		sandboxId: string,
 		from: SandboxState | readonly SandboxState[],
 		next: (current: StoredSandbox) => StoredSandbox,
 		still: (current: StoredSandbox) => boolean = () => true,
+		says?: Says,
 		expected?: StoredSandbox,
 	): Promise<{ readonly moved: StoredSandbox; readonly was: StoredSandbox } | { readonly lost: StoredSandbox }> {
 		const allowed: readonly SandboxState[] = typeof from === "string" ? [from] : from;
 		let seen: StoredSandbox | undefined;
 		const change = (current: StoredSandbox) => {
 			seen = current;
-			return allowed.includes(current.state) && still(current) ? next(current) : undefined;
+			const to = allowed.includes(current.state) && still(current) ? next(current) : undefined;
+			if (says !== undefined && to !== undefined && takesPlace(current, to)) {
+				throw new Error("A sandbox's move to starting says no event");
+			}
+			return to;
 		};
 		const moved =
-			activeLimit === undefined || allowed.every(holdsPlace)
+			activeLimit === undefined || says !== undefined || allowed.every(holdsPlace)
 				? // With `expected` (the record as this call wrote it), the store may skip reading it: see `Collection.update`.
-					await store.sandboxes.update(sandboxId, change, expected)
+					await store.sandboxes.update(sandboxId, change, expected, says)
 				: await store.updateSandboxWithinLimit(sandboxId, change, activeLimit);
 		if (moved === "full") throw noPlaceLeft(activeLimit ?? 0);
 		if (seen === undefined) throw notFound("sandbox");

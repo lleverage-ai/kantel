@@ -208,8 +208,8 @@ describe("the live feed", () => {
 				sandboxes: {
 					...sandboxes,
 					get: (id) => (failReads ? Promise.reject(new Error("the database is away")) : sandboxes.get(id)),
-					async update(id, change, expected) {
-						const written = await sandboxes.update(id, change, expected);
+					async update(id, change, ...rest) {
+						const written = await sandboxes.update(id, change, ...rest);
 						if (armed && written?.state === "stopped") failReads = true;
 						return written;
 					},

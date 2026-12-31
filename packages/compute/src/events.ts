@@ -10,7 +10,7 @@ import type { Outbound } from "./outbound.ts";
 import { collectPage, encodeNewestCursor, encodeSeqCursor, parseNewestCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { Sealer } from "./secrets.ts";
-import type { ComputeStore, StoredEvent, StoredSandbox, StoredTelemetry, StoredWebhook } from "./store.ts";
+import type { ComputeStore, Says, StoredEvent, StoredSandbox, StoredTelemetry, StoredWebhook } from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter } from "./telemetry.ts";
 import { DAY_MS, notFound, randomId, unique } from "./util.ts";
@@ -51,8 +51,22 @@ export interface EventsOptions {
 	readonly once: Idempotency["once"];
 }
 
+/** An event a change of a sandbox says (`Events.saying`). */
+export interface Said {
+	readonly type: EventType;
+	readonly snapshotId?: string;
+	readonly data?: EventData;
+}
+
 export interface Events {
 	readonly handlers: EventHandlers;
+	/**
+	 * What a change of a sandbox's record says, for the store to write with the change (`Says`), and queued for webhooks
+	 * and exported once it has: how every change of a sandbox's state says its event. `what` is given the record as
+	 * written and as it was.
+	 */
+	saying(what: (written: StoredSandbox, was: StoredSandbox) => readonly Said[]): Says;
+	/** Stores an event that no change of a sandbox's record says. */
 	emit(
 		type: EventType,
 		accountId: string,
@@ -97,6 +111,45 @@ export function createEvents(options: EventsOptions): Events {
 		updatedAt: telemetry.updatedAt,
 	});
 
+	const eventOf = (
+		id: string,
+		accountId: string,
+		{ type, data, snapshotId }: Said,
+		sandbox: StoredSandbox | undefined,
+	): StoredEvent => ({
+		id,
+		type,
+		accountId,
+		createdAt: now(),
+		sandboxId: sandbox?.id,
+		snapshotId,
+		data: {
+			...(sandbox === undefined ? {} : { name: sandbox.name, state: sandbox.state }),
+			...data,
+		},
+	});
+
+	/**
+	 * Queues a stored event for its webhooks, `wanted` being those its write read, and exports it. Should this gateway go
+	 * first, the event's outbox record has another queue it.
+	 */
+	async function send(
+		event: StoredEvent,
+		sandbox: StoredSandbox | undefined,
+		wanted: readonly StoredWebhook[] | undefined,
+	): Promise<void> {
+		if (wanted === undefined || wanted.length > 0) {
+			await dispatcher.enqueue(event, wanted).catch(() => undefined);
+		}
+		exporter.record({ event, sandboxType: sandbox?.type });
+	}
+
+	const saying: Events["saying"] = (what) => ({
+		events: (written, was) =>
+			what(written, was).map((said) => eventOf(randomId("evt"), written.accountId, said, written)),
+		stored: send,
+	});
+
 	async function emit(
 		type: EventType,
 		accountId: string,
@@ -104,26 +157,9 @@ export function createEvents(options: EventsOptions): Events {
 		/** Its ID, for an event that may be stored again (it stays as it first was, once); default a new one. */
 		eventId: string = randomId("evt"),
 	): Promise<void> {
-		const { sandbox } = fields;
-		const event: computeSchema.Event = {
-			id: eventId,
-			type,
-			accountId,
-			createdAt: now(),
-			sandboxId: sandbox?.id,
-			snapshotId: fields.snapshotId,
-			data: {
-				...(sandbox === undefined ? {} : { name: sandbox.name, state: sandbox.state }),
-				...fields.data,
-			},
-		};
-		// `eventWrites.put` stores the event with its outbox record and returns the subscribed enabled webhooks in one
-		// lookup, so `enqueue` doesn't query webhooks a second time (and is skipped altogether when none wants it).
-		const wanted = await store.eventWrites.put(event);
-		if (wanted === undefined || wanted.length > 0) {
-			await dispatcher.enqueue(event, wanted).catch(() => undefined);
-		}
-		exporter.record({ event, sandboxType: sandbox?.type });
+		const { sandbox, ...said } = fields;
+		const event = eventOf(eventId, accountId, { type, ...said }, sandbox);
+		await send(event, sandbox, await store.eventWrites.put(event));
 	}
 
 	async function webhookFor(principal: Principal, webhookId: string): Promise<StoredWebhook> {
@@ -369,5 +405,5 @@ export function createEvents(options: EventsOptions): Events {
 		},
 	};
 
-	return { handlers, emit };
+	return { handlers, saying, emit };
 }

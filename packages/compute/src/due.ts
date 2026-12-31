@@ -22,15 +22,14 @@ export const UPGRADE_STALE_MS = 2 * 60_000;
 export const STOP_LEASE_MS = 5 * 60_000;
 /**
  * How often a gateway writes a sandbox's `lastActiveAt` while it is used: at once for the first use after a quiet spell,
- * then at most once in this long, the rest held until the sweep after it. So a sandbox's recorded use is at most about
- * this (and a sweep) behind, and a busy port costs a write per sandbox per window, not one per request or frame.
+ * then at most once in this long, the rest held until this long has passed (a timer of its own writes it, or a sweep
+ * before that). So a sandbox's recorded use is at most about this behind, and a busy port costs a write per sandbox per window, not one per request or frame.
  */
 export const ACTIVITY_WRITE_MS = 15_000;
 /**
  * How long past its idle time a sandbox's idle stop waits before it is due: longer than any gateway takes to store a use
- * it saw (held for up to `ACTIVITY_WRITE_MS`, then written at its next sweep, every 5 s on a self-hosted gateway). So a
- * use seen only by another gateway, whose record of it is held back or on its way, has landed before this gateway's
- * sweep can claim the stop; its own unstored use counts directly (`sandboxDue`'s `seenAt`). It delays only the idle
+ * it saw (held for up to `ACTIVITY_WRITE_MS`, then written whether or not a sweep runs). So a use seen only by another
+ * gateway, whose record of it is held back or on its way, has landed before this gateway's sweep can claim the stop; its own unstored use counts directly (`sandboxDue`'s `seenAt`). It delays only the idle
  * stop, never an auto-stop or a stop a sandbox is owed.
  */
 export const IDLE_STOP_GRACE_MS = 2 * ACTIVITY_WRITE_MS;

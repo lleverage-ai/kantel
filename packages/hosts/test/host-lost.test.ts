@@ -508,13 +508,13 @@ describe("what a loss covers", () => {
 		// As the delete writes `deleting`, another gateway's pass has just written its intent.
 		const update = api.store.sandboxes.update.bind(api.store.sandboxes);
 		let raced = false;
-		const spy = vi.spyOn(api.store.sandboxes, "update").mockImplementation(async (id, change, expected) => {
+		const spy = vi.spyOn(api.store.sandboxes, "update").mockImplementation(async (id, change, ...rest) => {
 			const current = id === sandbox.id && !raced ? await api.store.sandboxes.get(id) : undefined;
 			if (current !== undefined && change(current)?.state === "deleting") {
 				raced = true;
 				await update(id, (latest) => ({ ...latest, losing: intent(hostId, seen) }));
 			}
-			return update(id, change, expected);
+			return update(id, change, ...rest);
 		});
 		await root.deleteSandbox(sandbox.id);
 		spy.mockRestore();
