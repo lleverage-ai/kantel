@@ -1,6 +1,6 @@
 /**
  * The calls that read sandboxes and change what their records say, moving none between states: the list, one of them, the
- * shapes that may be asked for, and an update. It needs who may see a sandbox, its hosts and its view, and keeps nothing.
+ * shapes that may be asked for, an update, and why one's ports don't answer. It needs who may see a sandbox, its hosts and its view, and keeps nothing.
  */
 import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
@@ -9,11 +9,12 @@ import type { SandboxBackend } from "./backend.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
+import { portNotRunningText } from "./not-running.ts";
 import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { SandboxViews } from "./sandbox-view.ts";
-import type { ComputeServiceOptions } from "./service-types.ts";
+import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
 import { microvmShapes } from "./shapes.ts";
 import type { Snapshots } from "./snapshots.ts";
 import type { ComputeStore, StoredHost, StoredSandbox } from "./store.ts";
@@ -30,6 +31,8 @@ export interface SandboxRoutesOptions {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
+	/** Where the API's routes are served, for the call a stopped one's ports name. */
+	readonly apiBasePath: string;
 	readonly mode: NonNullable<ComputeServiceOptions["mode"]>;
 	readonly rates: RateTable;
 	readonly work: Pick<GatewayWork, "keepGoing">;
@@ -46,7 +49,7 @@ export interface SandboxRoutesOptions {
 	readonly once: Idempotency["once"];
 }
 
-export interface SandboxRoutes {
+export interface SandboxRoutes extends Pick<ComputeService, "portNotRunning"> {
 	readonly handlers: Pick<
 		RouteHandlers<SignedInComputeRoutes, Principal>,
 		"getSandbox" | "getSandboxShapes" | "listSandboxes" | "updateSandbox"
@@ -55,7 +58,7 @@ export interface SandboxRoutes {
 }
 
 export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoutes {
-	const { store, backend, now, mode, rates, once } = options;
+	const { store, backend, now, apiBasePath, mode, rates, once } = options;
 	const { keepGoing } = options.work;
 	const { patchSandbox } = options.records;
 	const { canSee, sandboxFor, settledFor } = options.access;
@@ -247,5 +250,14 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 		},
 	};
 
-	return { handlers, getSandbox };
+	return {
+		handlers,
+		getSandbox,
+
+		async portNotRunning(sandboxId) {
+			const sandbox = await store.sandboxes.get(sandboxId);
+			if (sandbox === undefined || sandbox.state === "running" || sandbox.state === "deleted") return undefined;
+			return portNotRunningText(sandbox, apiBasePath);
+		},
+	};
 }
