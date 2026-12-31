@@ -2,7 +2,7 @@ import { KantelError } from "@kantel/contracts";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { describe, expect, it, vi } from "vitest";
-import type { SandboxBackend } from "../src/backend.ts";
+import type { SandboxBackend, TakenSnapshot } from "../src/backend.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
@@ -126,6 +126,99 @@ describe("stops", () => {
 		} finally {
 			await database.close();
 		}
+	});
+});
+
+describe("a stop its host carried out", () => {
+	/** A microVM with a snapshot from before, and a store that fails as `fails` says once its stop has been answered. */
+	async function stopping(fails: "snapshot" | "account" | "state", keepMemory = false) {
+		let clock = Date.UTC(2026, 0, 1);
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		const failing = { now: false };
+		const down = (when: typeof fails) => {
+			if (!failing.now || fails !== when) return;
+			failing.now = false;
+			throw new Error("the store is down");
+		};
+		const { put } = store.snapshots;
+		vi.spyOn(store.snapshots, "put").mockImplementation(async (snapshot) => {
+			down("snapshot");
+			await put(snapshot);
+		});
+		const { get } = store.accounts;
+		vi.spyOn(store.accounts, "get").mockImplementation(async (id) => {
+			down("account");
+			return get(id);
+		});
+		const { update } = store.sandboxes;
+		vi.spyOn(store.sandboxes, "update").mockImplementation(async (...args) => {
+			down("state");
+			return update(...args);
+		});
+		const released: string[] = [];
+		const taken: TakenSnapshot[] = [];
+		const { api, tom } = setup(
+			{
+				...stub,
+				stop: async (...args) => {
+					// As a host does, asked to stop one it has stopped already.
+					const answer = taken[0] ?? (await stub.stop(...args));
+					failing.now = taken.length === 0;
+					taken.push(answer);
+					return answer;
+				},
+				deleteSnapshot: async (ref) => {
+					released.push(ref);
+					await stub.deleteSnapshot(ref);
+				},
+			},
+			{ now: () => clock, store },
+		);
+		const { id } = await tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
+		const earlier = await tom.takeSnapshot(id, {});
+		const error = await failure(tom.stopSandbox(id, { wait: true, keepMemory }));
+		return {
+			api,
+			store,
+			id,
+			earlier,
+			error,
+			released,
+			taken,
+			record: () => store.sandboxes.get(id),
+			later: () => {
+				clock += 6 * 60_000;
+			},
+		};
+	}
+
+	it.each([
+		["snapshot", false],
+		["snapshot", true],
+		["account", false],
+	] as const)("is recorded as it left it where its %s can't be read or written (a pause: %s)", async (fails, pause) => {
+		const { store, id, earlier, error, record, released, taken } = await stopping(fails, pause);
+		const state = pause ? "paused" : "stopped";
+		const message = `It is ${state}, its disk kept on its host, but the stop couldn't be finished: Kantel couldn't record the snapshot of its disk`;
+		expect(error).toMatchObject({ code: "unavailable", message });
+		const stopped = await record();
+		expect(stopped).toMatchObject({ state, reason: message });
+		// The one from before isn't its disk as it is; the one taken goes, as nothing names it.
+		expect(stopped?.latestSnapshotId).toBeUndefined();
+		expect(stopped?.pausedSnapshotId).toBeUndefined();
+		expect((await store.snapshots.list({ sandboxId: id })).map((snapshot) => snapshot.id)).toEqual([earlier.id]);
+		expect(released).toEqual(taken.map(({ ref }) => ref));
+	});
+
+	it("is stopping still where its state can't be written, for the sweep to finish", async () => {
+		const { api, earlier, record, later } = await stopping("state");
+		expect((await record())?.state).toBe("stopping");
+		later();
+		await api.service.sweep();
+		await api.service.idle();
+		expect((await record())?.state).toBe("stopped");
+		expect((await record())?.latestSnapshotId).not.toBe(earlier.id);
 	});
 });
 

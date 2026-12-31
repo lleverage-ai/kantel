@@ -62,15 +62,15 @@ function inWords({ was, state, reason }: Pick<StopAsked, "was" | "reason"> & Pic
 }
 
 export interface StopFailed {
-	/** How far it got: `before` its host was asked, while it was `asked`, or once it had `taken` the machine down. */
-	readonly at: "before" | "asked" | "taken";
+	/** Whether its host was asked, or it failed before (its commands couldn't be read, say). */
+	readonly asked: boolean;
 	readonly error: unknown;
 	/** Whether it is the sweep's to make again, whoever began it. */
 	readonly owed: boolean;
 }
 
 /**
- * Where a stop that wasn't carried out, or couldn't be recorded, leaves its sandbox.
+ * Where a stop that wasn't carried out, as far as is known, leaves its sandbox.
  *
  * One that is owed and that its host didn't answer (its commands couldn't be read, its host was away, no answer came in
  * time) is `running` again as it was, for a later sweep to stop: the machine may still be. One that wasn't running
@@ -80,10 +80,10 @@ export interface StopFailed {
  */
 export function failedStopOutcome(
 	{ was }: Pick<StopAsked, "was">,
-	{ at, error, owed }: StopFailed,
+	{ asked, error, owed }: StopFailed,
 ): "error" | "running" | "stopping" {
 	// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say) isn't.
-	const refused = at === "asked" && isKantelError(error) && error.code !== "unavailable";
-	if (at === "taken" || refused || !owed) return "error";
+	const refused = asked && isKantelError(error) && error.code !== "unavailable";
+	if (refused || !owed) return "error";
 	return was.state === "paused" || was.state === "error" ? "stopping" : "running";
 }
