@@ -11,7 +11,7 @@ import type { ReliableHub } from "./host-calls.ts";
 import { takenErrors, unanswered, unansweredErrors } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
-import { type LeftCopies, orphanOf } from "./left-copies.ts";
+import { deletionOf, type LeftCopies, orphanOf } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
 import { asReported, type PlacementRecords } from "./placement-records.ts";
 import {
@@ -257,7 +257,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			return;
 		}
 		// Now or never: sent later, it could find what was placed on this host since.
-		await onHost(admitted.hostId, HostMethods.delete, { sandboxId: admitted.sandboxId }, { once: true }).then(
+		await onHost(admitted.hostId, HostMethods.delete, deletionOf(admitted), { once: true }).then(
 			() => log(`[hosts] sandbox ${admitted.sandboxId}'s late copy deleted on host ${admitted.hostId}`),
 			(error: unknown) => {
 				const why = error instanceof Error ? error.message : String(error);
@@ -651,6 +651,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 				const now = clock.now();
 				const placement: PlacementRecord = {
 					sandboxId,
+					admission: shortId("adm"),
 					hostId: chosen.host.id,
 					tier,
 					size: chosen.size.name,
@@ -715,6 +716,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 					HostMethods.create,
 					{
 						sandboxId,
+						admission: placement.admission,
 						tier,
 						// A custom shape goes as its numbers (the host names it); a named size by its name.
 						size: tier === "isolate" || chosen.custom ? "" : chosen.size.name,
@@ -785,6 +787,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			const placement: PlacementRecord = {
 				...sourced,
 				sandboxId: newId,
+				admission: shortId("adm"),
 				state: "starting",
 				createdAt: now,
 				updatedAt: now,
@@ -805,6 +808,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 					{
 						sandboxId,
 						newId,
+						admission: placement.admission,
 						snapshotId: shortId("snap"),
 						...(input.egress === undefined ? {} : { egress: input.egress }),
 						...(source.tier !== "microvm"

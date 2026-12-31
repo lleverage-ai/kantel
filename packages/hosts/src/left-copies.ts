@@ -20,6 +20,11 @@ const FENCE_CHECK_MS = 60 * 1000;
 /** How long past its delete's time limit a fence's run is waited for (`PlacementRecord.deleter`): a gateway may go. */
 const DELETER_GRACE_MS = 10 * 1000;
 
+/** A host's delete of the copy a placement's own attempt made there, and no other made since. */
+export function deletionOf({ sandboxId, admission }: PlacementRecord): object {
+	return { sandboxId, ...(admission === undefined ? {} : { admission }) };
+}
+
 /** Calls a host for a fence: over any link it has, or the one it is connecting on (`onFence`). */
 export type FenceCall = (method: string, params: unknown, options?: HostCallOptions) => Promise<unknown>;
 
@@ -88,8 +93,9 @@ export interface LeftCopies {
 	/**
 	 * Ends one attempt at making a sandbox, given up on: what it made, or may be making, goes, and another attempt's
 	 * placement is left as it is. The placement is made over to its host's fence in one write, and only the fence deletes:
-	 * nothing is placed over it until that has ended (`refuseTaken`), so no clean-up of an attempt, however many there are
-	 * at once and on whichever gateways, is still to land on what a later attempt makes.
+	 * nothing is placed over it until that has ended (`refuseTaken`), and the delete names what the attempt made
+	 * (`PlacementRecord.admission`), so one a gateway sends late, or its host carries out late, leaves what a later attempt
+	 * made.
 	 */
 	letGo(sandboxId: string, attempt: number): Promise<void>;
 	/** `runFences` for a host connected here, tried again on its heartbeats until it is done. */
@@ -208,7 +214,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 
 	/**
 	 * Takes the deleting of a fenced copy on its host for one run (`PlacementRecord.deleter`): undefined where another run
-	 * has it, or the copy is gone. Its delete is sent once, within the time limit, so none is left once that is over.
+	 * has it, or the copy is gone. Its delete is sent once, within the time limit.
 	 */
 	const deleterOf = async (fenced: PlacementRecord) => {
 		const by = shortId("del");
@@ -236,8 +242,8 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 	 * and its record), then the host is asked to delete it with `call`, and then the placement goes, all but a copy still
 	 * owed another host (`forgetPlacement`). A sandbox the host doesn't have is done. One whose loss the compute plane
 	 * defers (a move or upgrade of it under way), or that another run is deleting (`deleterOf`), is left, fenced and kept,
-	 * for a later try (its host's heartbeats): the count of those is answered. Throws once one can't be done, leaving it and the rest fenced: the host isn't used until
-	 * they are.
+	 * for a later try (its host's heartbeats): the count of those is answered. Throws once one can't be done, leaving it
+	 * and the rest fenced: the host isn't used until they are.
 	 */
 	const runFences = async (hostId: string, call: FenceCall): Promise<number> => {
 		const pending = await store.fencedOn(hostId);
@@ -258,7 +264,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 				continue;
 			}
 			try {
-				await call(HostMethods.delete, { sandboxId: placement.sandboxId }, { once: true, timeoutMs: callTimeoutMs });
+				await call(HostMethods.delete, deletionOf(placement), { once: true, timeoutMs: callTimeoutMs });
 			} catch (error) {
 				const converted = kantelErrorFromHost(error);
 				if (!(isKantelError(converted) && converted.code === "not_found")) {
