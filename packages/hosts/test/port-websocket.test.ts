@@ -1,12 +1,25 @@
 // The WebSocket client the gateway opens over a sandbox's port stream (for Chromium's DevTools): its handshake, masked
 // frames out, and unmasked, fragmented, extended-length and control frames in.
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createFairBudget } from "../src/fair-budget.ts";
 import type { PortSink } from "../src/hub.ts";
 import { openPortWebSocket } from "../src/port-websocket.ts";
 import { PRE_OPEN_BYTES, PRE_OPEN_MESSAGES } from "../src/pre-open-buffer.ts";
 
+/** Each socket's handshake, once it has written it. */
+const asked: Promise<void>[] = [];
+/** Waits for every socket made since to have asked its server. */
+const tick = () => Promise.all(asked.splice(0));
+
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+/** A server's answer to the handshake `written` begins with, up to its last header. */
+function switched(written: readonly Uint8Array[]): string {
+	const key = /Sec-WebSocket-Key: (\S+)/.exec(text(written[0] ?? new Uint8Array(0)))?.[1];
+	const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+	return `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n`;
+}
 
 /** A server frame: never masked. */
 function serverFrame(opcode: number, payload: Uint8Array, fin = true): Uint8Array {
@@ -43,13 +56,19 @@ function clientFrame(frame: Uint8Array): { opcode: number; payload: Uint8Array }
 
 function setup() {
 	const written: Uint8Array[] = [];
+	let sent: (count: number) => void = () => undefined;
+	asked.push(
+		new Promise((resolve) => {
+			sent = () => resolve();
+		}),
+	);
 	let sink: PortSink | undefined;
 	const messages: { data: string; binary: boolean }[] = [];
 	const closes: { code: number; reason: string }[] = [];
 	const socket = openPortWebSocket(
 		async (given) => {
 			sink = given;
-			return { stream: 1, write: (bytes) => written.push(bytes), close: () => undefined };
+			return { stream: 1, write: (bytes) => sent(written.push(bytes)), close: () => undefined };
 		},
 		9222,
 		"/devtools/browser/abc",
@@ -62,7 +81,6 @@ function setup() {
 	return { socket, written, server, messages, closes };
 }
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const enc = (value: string) => new TextEncoder().encode(value);
 
 describe("a WebSocket over a port stream", () => {
@@ -78,12 +96,7 @@ describe("a WebSocket over a port stream", () => {
 
 		// The 101 and the first frame arrive in one chunk.
 		const big = "x".repeat(70_000);
-		server(
-			new Uint8Array([
-				...enc("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"),
-				...serverFrame(1, enc("hi")),
-			]),
-		);
+		server(new Uint8Array([...enc(`${switched(written)}\r\n`), ...serverFrame(1, enc("hi"))]));
 		expect(written).toHaveLength(2);
 		expect(clientFrame(written[1] ?? new Uint8Array(0))).toMatchObject({ opcode: 1 });
 		expect(text(clientFrame(written[1] ?? new Uint8Array(0)).payload)).toBe('{"id":1}');
@@ -117,6 +130,42 @@ describe("a WebSocket over a port stream", () => {
 		expect(closes[0]?.code).toBe(1011);
 		expect(closes[0]?.reason).toContain("403");
 	});
+
+	it("closes when the answer isn't to its own handshake", async () => {
+		const other = setup();
+		await tick();
+		for (const answer of [switched(other.written), "HTTP/1.1 101 Switching Protocols\r\n"]) {
+			const { server, messages, closes } = setup();
+			await tick();
+			server(new Uint8Array([...enc(`${answer}\r\n`), ...serverFrame(1, enc("hi"))]));
+			expect(closes).toEqual([{ code: 1002, reason: "The server's handshake isn't an answer to this one" }]);
+			expect(messages).toEqual([]);
+		}
+	});
+
+	it("reads the same messages however they are cut up", async () => {
+		const sent = Array.from({ length: 40 }, (_, i) => String.fromCharCode(97 + (i % 26)).repeat((i * 977) % 9_000));
+		const bytes = sent.map((message) => serverFrame(1, enc(message)));
+		const all = new Uint8Array(bytes.reduce((sum, frame) => sum + frame.length, 0));
+		let end = 0;
+		for (const frame of bytes) {
+			all.set(frame, end);
+			end += frame.length;
+		}
+		for (const step of [1, 7, 1_000, 5_003, 64 * 1024, all.length]) {
+			const { written, server, messages, closes } = setup();
+			await tick();
+			server(enc(`${switched(written)}\r\n`));
+			// Each piece is overwritten once handed over, as a reused read buffer would be.
+			for (let at = 0; at < all.length; at += step) {
+				const piece = all.slice(at, at + step);
+				server(piece);
+				piece.fill(0);
+			}
+			expect(messages.map(({ data }) => data)).toEqual(sent);
+			expect(closes).toEqual([]);
+		}
+	});
 });
 
 describe("a WebSocket whose server hasn't answered", () => {
@@ -132,7 +181,7 @@ describe("a WebSocket whose server hasn't answered", () => {
 			await tick();
 			flood(socket);
 			expect(closes, what).toEqual([{ code: 1009, reason: "Too much sent before the sandbox answered" }]);
-			server(enc("HTTP/1.1 101 Switching Protocols\r\n\r\n"));
+			server(enc(`${switched(written)}\r\n`));
 			expect(written, what).toHaveLength(1);
 		}
 	});
@@ -160,11 +209,15 @@ describe("a WebSocket whose server hasn't answered", () => {
 	});
 });
 
-const SWITCHED = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n";
-
 /** A socket with `options`, its server's side, and what it heard. */
 function withOptions(options: Parameters<typeof openPortWebSocket>[5]) {
 	const written: Uint8Array[] = [];
+	let sent: (count: number) => void = () => undefined;
+	asked.push(
+		new Promise((resolve) => {
+			sent = () => resolve();
+		}),
+	);
 	let sink: PortSink | undefined;
 	let closedStream = false;
 	const opened: (string | undefined)[] = [];
@@ -175,7 +228,7 @@ function withOptions(options: Parameters<typeof openPortWebSocket>[5]) {
 			sink = given;
 			return {
 				stream: 1,
-				write: (bytes) => written.push(bytes),
+				write: (bytes) => sent(written.push(bytes)),
 				close: () => {
 					closedStream = true;
 				},
@@ -220,7 +273,7 @@ describe("what a relayed WebSocket's handshake carries", () => {
 		expect(request).not.toContain("evil.test");
 		expect(request).not.toContain("nope");
 		expect(request).toContain("Host: app-3000.ports.kantel.test\r\n");
-		socket.server(enc(`${SWITCHED}Sec-WebSocket-Protocol: vite-hmr\r\n\r\n`));
+		socket.server(enc(`${switched(socket.written)}Sec-WebSocket-Protocol: vite-hmr\r\n\r\n`));
 		expect(socket.opened).toEqual(["vite-hmr"]);
 		expect(socket.closes).toEqual([]);
 	});
@@ -229,12 +282,12 @@ describe("what a relayed WebSocket's handshake carries", () => {
 		const none = withOptions({});
 		await tick();
 		expect(text(none.written[0] ?? new Uint8Array(0))).not.toContain("Sec-WebSocket-Protocol");
-		none.server(enc(`${SWITCHED}\r\n`));
+		none.server(enc(`${switched(none.written)}\r\n`));
 		expect(none.opened).toEqual([undefined]);
 
 		const stray = withOptions({ protocols: ["vite-hmr"] });
 		await tick();
-		stray.server(enc(`${SWITCHED}Sec-WebSocket-Protocol: other\r\n\r\n`));
+		stray.server(enc(`${switched(stray.written)}Sec-WebSocket-Protocol: other\r\n\r\n`));
 		expect(stray.opened).toEqual([]);
 		expect(stray.closes[0]?.code).toBe(1002);
 	});
@@ -244,7 +297,7 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 	it("closes on a message bigger than its limit as soon as the frame says so, and passes those within it", async () => {
 		const socket = withOptions({ maxMessageBytes: 1024 });
 		await tick();
-		socket.server(enc(`${SWITCHED}\r\n`));
+		socket.server(enc(`${switched(socket.written)}\r\n`));
 		socket.server(serverFrame(0x1, enc("x".repeat(1024))));
 		expect(socket.messages).toEqual(["x".repeat(1024)]);
 		// Only the frame's head has arrived: refused on what it declares, before its payload is waited for.
@@ -256,7 +309,7 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 	it("closes on fragments that together pass the limit", async () => {
 		const socket = withOptions({ maxMessageBytes: 1024 });
 		await tick();
-		socket.server(enc(`${SWITCHED}\r\n`));
+		socket.server(enc(`${switched(socket.written)}\r\n`));
 		socket.server(serverFrame(0x1, enc("x".repeat(600)), false));
 		expect(socket.closes).toEqual([]);
 		socket.server(serverFrame(0x0, enc("x".repeat(600)), false));
@@ -267,7 +320,7 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		const budget = createFairBudget(1_000_000);
 		const socket = withOptions({ maxFragments: 100, budget: budget.share("acc_1") });
 		await tick();
-		socket.server(enc(`${SWITCHED}\r\n`));
+		socket.server(enc(`${switched(socket.written)}\r\n`));
 		socket.server(serverFrame(0x1, new Uint8Array(0), false));
 		// Empty continuations: no bytes, but each kept piece is counted.
 		for (let i = 0; i < 50; i++) socket.server(serverFrame(0x0, new Uint8Array(0), false));
@@ -283,7 +336,7 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		const small = createFairBudget(2048);
 		const tiny = withOptions({ budget: small.share("acc_1") });
 		await tick();
-		tiny.server(enc(`${SWITCHED}\r\n`));
+		tiny.server(enc(`${switched(tiny.written)}\r\n`));
 		tiny.server(serverFrame(0x1, enc("a"), false));
 		for (let i = 0; i < 100 && tiny.closes.length === 0; i++) tiny.server(serverFrame(0x0, enc("a"), false));
 		expect(tiny.closes[0]?.code).toBe(1009);
@@ -295,8 +348,8 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		const first = withOptions({ budget: budget.share("acc_1") });
 		const second = withOptions({ budget: budget.share("acc_2") });
 		await tick();
-		first.server(enc(`${SWITCHED}\r\n`));
-		second.server(enc(`${SWITCHED}\r\n`));
+		first.server(enc(`${switched(first.written)}\r\n`));
+		second.server(enc(`${switched(second.written)}\r\n`));
 		expect(budget.held).toBe(0);
 		// The first holds 4 KiB of a 5000-byte message, 64 bytes at a time.
 		const big = serverFrame(0x2, new Uint8Array(5000));
@@ -319,7 +372,7 @@ describe("what a relayed WebSocket holds of the server's messages", () => {
 		// Small messages still pass.
 		const small = withOptions({ budget: budget.share("acc_2") });
 		await tick();
-		small.server(enc(`${SWITCHED}\r\n`));
+		small.server(enc(`${switched(small.written)}\r\n`));
 		small.server(serverFrame(0x1, enc("hello")));
 		expect(small.messages).toEqual(["hello"]);
 	});
