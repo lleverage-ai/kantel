@@ -26,6 +26,10 @@ const PUSH_AGAIN_MS = 10_000;
  */
 export const POLICY_LIVE_STATES: ReadonlySet<SandboxState> = new Set(["starting", "running", "stopping"]);
 
+/** An account's sandboxes in those states: the only ones read, as an account keeps many more that are stopped. */
+export const liveIn = (store: Pick<ComputeStore, "sandboxes">, accountId: string): Promise<StoredSandbox[]> =>
+	store.sandboxes.list({ accountId }, { state: [...POLICY_LIVE_STATES] });
+
 /** States where a microVM may still be running on its host and hold cached signing authority. */
 export const SIGNING_LIVE_STATES: ReadonlySet<SandboxState> = new Set(["running", "stopping", "error"]);
 
@@ -152,7 +156,7 @@ export function createEgressDelivery(options: EgressDeliveryOptions): EgressDeli
 
 	/** The sandboxes with an environment that a change to its policy is for now (`POLICY_LIVE_STATES`). */
 	const liveFrom = async (environment: Pick<StoredEnvironment, "id" | "accountId">) =>
-		(await sandboxesWith(environment)).filter((sandbox) => POLICY_LIVE_STATES.has(sandbox.state));
+		sandboxesWith(environment, await liveIn(store, environment.accountId));
 
 	/**
 	 * Whether a variable of this name in an environment decides which protected value a running sandbox's placeholder

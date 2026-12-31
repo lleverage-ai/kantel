@@ -177,6 +177,31 @@ describe.each(STORES)("a policy changed by a gateway that then stops, %s", (_nam
 	});
 });
 
+describe("a policy changed in an account with stopped sandboxes", () => {
+	it("reads none of them, unless the change takes a deleted environment off them", async () => {
+		const memory = createMemoryStore();
+		const read: string[] = [];
+		const { list } = memory.sandboxes;
+		memory.sandboxes.list = async (...asked) => {
+			const found = await list(...asked);
+			read.push(...found.map((sandbox) => sandbox.state));
+			return found;
+		};
+		const { api, tom } = gateways(memory).gateway();
+		const { id: environment } = await tom.createEnvironment({ name: "work" });
+		const stopped = await tom.createSandbox({ environment, wait: true });
+		await tom.stopSandbox(stopped.id, { wait: true });
+		await tom.createSandbox({ environment, wait: true });
+		await api.service.idle();
+		read.length = 0;
+		await tom.putProxySettings({ enabled: true, deny: ["evil.example"] });
+		expect(read).toEqual(["running"]);
+		await tom.deleteEnvironment(environment);
+		expect((await memory.sandboxes.get(stopped.id))?.environmentId).toBeUndefined();
+		expect((await memory.sandboxes.get(stopped.id))?.environmentIds ?? []).toEqual([]);
+	});
+});
+
 describe("a policy changed while its sandbox stops", () => {
 	it.each(CHANGES)(
 		"reaches it when the stop leaves it running: $what",

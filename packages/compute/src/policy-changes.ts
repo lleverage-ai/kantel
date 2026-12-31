@@ -9,7 +9,7 @@
  */
 import type { SandboxBackend } from "./backend.ts";
 import { NEVER } from "./due.ts";
-import { type EgressDelivery, POLICY_LIVE_STATES, SIGNING_LIVE_STATES } from "./egress-delivery.ts";
+import { type EgressDelivery, liveIn, POLICY_LIVE_STATES, SIGNING_LIVE_STATES } from "./egress-delivery.ts";
 import type { EgressResolver } from "./egress-resolution.ts";
 import { nextSecretsVersion } from "./environment-forms.ts";
 import { environmentFields, environmentIdsOf, secretsVersionOf, signingVersionOf } from "./environment-resolution.ts";
@@ -97,7 +97,9 @@ export function createPolicyChanges(options: PolicyChangesOptions): PolicyChange
 
 	/** Marks every sandbox a change is for, tells the hosts of those that run, and forgets the change. */
 	async function carryOut(change: StoredPolicyChange): Promise<void> {
-		const sandboxes = (await undeleted({ accountId: change.accountId })).filter((sandbox) => isFor(change, sandbox));
+		const { accountId, deleted } = change;
+		const listed = await (deleted === undefined ? liveIn(store, accountId) : undeleted({ accountId }));
+		const sandboxes = listed.filter((sandbox) => isFor(change, sandbox));
 		const marked = (await Promise.all(sandboxes.map((sandbox) => mark(change, sandbox)))).filter(
 			(sandbox): sandbox is StoredSandbox => sandbox !== undefined,
 		);
