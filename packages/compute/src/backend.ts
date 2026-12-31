@@ -109,9 +109,9 @@ export function isCreateOutcomeUnknown(error: unknown): boolean {
 const memoryDroppedBoots = new WeakSet<KantelError>();
 
 /**
- * A start (`SandboxBackend.start`) that failed after its backend let go of the memory the sandbox was paused with (a
- * host's rebase clears it before it relinks the root filesystem and boots). Marks `error` and answers it. Its commands,
- * which ran in that memory, end with it, as after a boot that published.
+ * A start or resume that failed after its backend let go of the memory the sandbox was paused with (a host's rebase
+ * clears it before it boots, and a machine that wrote on its disks has left it behind). Marks `error` and answers it. Its
+ * commands, which ran in that memory, end with it, as after a boot that published.
  */
 export function bootDroppedMemory(error: KantelError): KantelError {
 	memoryDroppedBoots.add(error);
@@ -1229,8 +1229,8 @@ export interface SandboxBackend {
 	/**
 	 * Boots a stopped, paused or errored sandbox fresh from a disk snapshot; a paused one's memory is let go. One that
 	 * fails after letting go of it rejects with `bootDroppedMemory`'s error; any other failure kept it. One its host was
-	 * sent and never answered rejects with `startOutcomeUnknown`'s (as do `resume` and `recover`): `settleStart` says what
-	 * came of it.
+	 * sent and never answered rejects with `startOutcomeUnknown`'s: `settleStart` says what came of it. `resume` and
+	 * `recover` reject with both as this does.
 	 */
 	start(sandboxId: string, options: BootOptions): Promise<Placement>;
 	/**

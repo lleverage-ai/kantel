@@ -89,7 +89,7 @@ export class HostCallError extends Error {
 	 * left (not connected) is `disconnected` only; one whose host went while it waited is both.
 	 */
 	readonly unanswered: boolean;
-	/** The host said its failed start let go of the sandbox's memory (`HostError.memoryDropped`). */
+	/** The host said its failed boot let go of the sandbox's memory (`HostError.memoryDropped`). */
 	readonly memoryDropped: boolean;
 	/**
 	 * For an operation (`CallOptions.operationId`) whose link dropped: the run of the host it was sent to, which can be

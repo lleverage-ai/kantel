@@ -4,10 +4,10 @@ package proto
 // and memoryMiB for an isolate.
 const FeatureCustomShapes = "custom-shapes"
 
-// FeatureStartMemoryDropped: a sandbox.start that fails after the host let go of the memory the sandbox was stopped
-// with (a rebase clears it before it relinks the root filesystem and boots) says so in its error (Error.MemoryDropped),
-// so Kantel ends the commands that ran in that memory. One that fails without it kept the memory. A host from before
-// says neither: Kantel takes its failed start to have kept it. The microVM tier.
+// FeatureStartMemoryDropped: a sandbox.start or sandbox.resume that fails after the host let go of the memory the
+// sandbox was stopped with says so in its error (Error.MemoryDropped), so Kantel ends the commands that ran in that
+// memory. One that fails without it kept the memory. A host from before says neither: Kantel takes its failed boot to
+// have kept it. The microVM tier.
 const FeatureStartMemoryDropped = "start-memory-dropped"
 
 // FeatureSandboxEnv (HOST_FEATURES.sandboxEnv): the host takes sandbox.env (EnvParams), a sandbox's whole env replaced

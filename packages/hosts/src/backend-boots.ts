@@ -99,10 +99,9 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 				...(mounts.send.length === 0 ? {} : { mounts: mounts.send }),
 			});
 		} catch (error) {
-			// A start that failed after its host let go of the sandbox's memory, as a host with the feature says: its
-			// commands end with it. A host without the feature never says, and its failed start kept the memory.
+			// Any boot that failed after its host let go of the sandbox's memory, as a host with the feature says: its
+			// commands end with it. A host without the feature never says, and its failed boot kept the memory.
 			if (
-				method === "sandbox.start" &&
 				isKantelError(error) &&
 				memoryDroppedOnHost(error) &&
 				(await featuresOf(hostId).catch((): readonly string[] => [])).includes(HOST_FEATURES.startMemoryDropped)

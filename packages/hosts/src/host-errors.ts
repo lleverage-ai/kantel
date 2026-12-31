@@ -47,11 +47,11 @@ export function suspendedOnHost(error: unknown): boolean {
 	return typeof error === "object" && error !== null && suspendedErrors.has(error);
 }
 
-/** Kantel's errors for starts whose host said it let go of the sandbox's memory before they failed. */
+/** Kantel's errors for boots whose host said it let go of the sandbox's memory before they failed. */
 const memoryDroppedErrors = new WeakSet<object>();
 
 /**
- * Whether `error` is a host's answer that a failed start let go of the memory the sandbox was stopped with
+ * Whether `error` is a host's answer that a failed start or resume let go of the memory the sandbox was stopped with
  * (`HostError.memoryDropped`, `HOST_FEATURES.startMemoryDropped`).
  */
 export function memoryDroppedOnHost(error: unknown): boolean {

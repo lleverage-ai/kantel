@@ -88,9 +88,10 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-	// MemoryDropped says a sandbox.start failed after the host had let go of the memory the sandbox was stopped with
-	// (FeatureStartMemoryDropped): a rebase clears it before it relinks the root filesystem and boots. Absent, the
-	// memory is where it was, and a later resume restores it.
+	// MemoryDropped says a sandbox.start or sandbox.resume failed after the host had let go of the memory the sandbox was
+	// stopped with (FeatureStartMemoryDropped): a rebase clears it before it relinks the root filesystem and boots, and a
+	// machine that wrote on its disks has left it behind. Absent, the memory is where it was, and a later resume restores
+	// it.
 	MemoryDropped bool `json:"memoryDropped,omitempty"`
 }
 

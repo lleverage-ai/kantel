@@ -88,7 +88,7 @@ export interface SandboxRecords {
 	): Promise<StoredSandbox | undefined>;
 	withState(sandbox: StoredSandbox, state: SandboxState, extra?: Partial<StoredSandbox>): StoredSandbox;
 	/** What a record says once the memory its commands ran in is let go, `why` being what each killed so says. */
-	droppedMemory(sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped">;
+	droppedMemory(sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped" | "pausedSnapshotId">;
 	requireCapacity(accountId: string, adding: number): Promise<void>;
 	/** Stores new sandboxes, all or none of them, refusing with `exhausted` past what the account may run. */
 	insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void>;
@@ -215,9 +215,14 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 	/**
 	 * What a sandbox's record says as a boot lets go of the memory its commands ran in (`memoryDropped`), `why` being
 	 * what each of them killed so says: written in the same write that moves it to `starting` (a move's, as it is
-	 * published on its new host), so a command started after it (on the machine it boots) carries the new generation.
+	 * published on its new host), so a command started after it (on the machine it boots) carries the new generation. The
+	 * snapshot it was paused as goes with that memory.
 	 */
-	const droppedMemory = (sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped"> => ({
+	const droppedMemory = (
+		sandbox: StoredSandbox,
+		why: string,
+	): Pick<StoredSandbox, "memoryDropped" | "pausedSnapshotId"> => ({
+		pausedSnapshotId: undefined,
 		memoryDropped: { at: now(), generation: (sandbox.memoryDropped?.generation ?? 0) + 1, why },
 	});
 

@@ -29,7 +29,7 @@ import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { laterMountsAt, mountsAfter } from "./mounts-service.ts";
 import { pooled } from "./pools.ts";
-import { neverPlaced, pausedMemoryGone, type SandboxRecords } from "./sandbox-records.ts";
+import { neverPlaced, type SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost } from "./snapshot-refs.ts";
 import type { Snapshots } from "./snapshots.ts";
@@ -94,7 +94,11 @@ export const sizingOf = (sandbox: StoredSandbox): Pick<BootOptions, "size" | "sh
 	...(sandbox.shape === undefined ? {} : { shape: sandbox.shape }),
 });
 
-/** What the commands a paused sandbox's memory kept running say once a start of it, never seen through, lost that memory. */
+/** What the commands a paused sandbox's memory kept running say once a boot of it failed and lost that memory. */
+const FAILED_BOOT_LOST_MEMORY =
+	"kantel: killed: the sandbox failed to start, and its host let go of the memory it was paused with, and its processes with it\n";
+
+/** What they say once a start of it, never seen through, lost that memory. */
 const START_LOST_MEMORY =
 	"kantel: killed: the sandbox's start was never seen through, and its host let go of the memory it was paused with, and its processes with it\n";
 
@@ -418,13 +422,12 @@ export function createBoots(options: BootsOptions): Boots {
 			if (isStartOutcomeUnknown(error)) {
 				return fail(sandboxId, error, "starting", (current) => ours(current) && current.booting === undefined);
 			}
-			// Failed after its backend let go of the memory it was paused with (a rebase): the drop is recorded with its
-			// `error`, as its publishing would have, and the commands that ran in that memory killed, saying why. So too for
-			// a retry from `error` of a start that failed before the drop (which cleared the pending one): the backend's
-			// word is that the memory went.
+			// Failed after its backend let go of the memory it was paused with: the drop is recorded with its `error`, as its
+			// publishing would have, and the commands that ran in that memory killed, saying why. A resume had none pending,
+			// nor has a retry from `error` of a start that failed before the drop: the backend's word is that the memory went.
 			if (isBootDroppedMemory(error)) {
 				const failed = await fail(sandboxId, error, "starting", ours, (sandbox) =>
-					droppedMemory(sandbox, sandbox.memoryDropping ?? pausedMemoryGone("started afresh from its disk")),
+					droppedMemory(sandbox, sandbox.memoryDropping ?? FAILED_BOOT_LOST_MEMORY),
 				);
 				if (failed !== undefined) await killDroppedOf(failed).catch(() => undefined);
 				return failed;
