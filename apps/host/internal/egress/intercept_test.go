@@ -149,6 +149,14 @@ func (env *protectedEnv) serve(w http.ResponseWriter, r *http.Request) {
 		env.serveWebSocket(w, r)
 		return
 	}
+	if r.URL.Path == "/silent" {
+		<-r.Context().Done()
+		return
+	}
+	if r.URL.Path == "/drip" {
+		drip(w)
+		return
+	}
 	if r.URL.Path == "/bad-length" {
 		// A server reflecting what it was sent into a header Go's parser quotes in its error.
 		env.mu.Lock()
