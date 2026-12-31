@@ -416,6 +416,8 @@ type Caller struct {
 	ProtectedValues *bool `json:"protectedValues,omitempty"`
 	// The domain sandboxes' addresses are under: a sandbox's is `<subdomain>.<sandboxDomain>` and its exposed ports `<port>-<subdomain>.<sandboxDomain>`, such as `kantel.run` on Kantel's hosted service. Absent when the deployment names none.
 	SandboxDomain *string `json:"sandboxDomain,omitempty"`
+	// Whether the caller's sandboxes may go on the deployment's shared hosts. Where they may not, a sandbox needs a host of its account's own (`/v1/hosts`). Absent from a gateway before it.
+	SharedHosts *bool `json:"sharedHosts,omitempty"`
 	// Whether the caller may manage the deployment's hosts.
 	SuperAdmin bool        `json:"superAdmin"`
 	User       *CallerUser `json:"user,omitempty"`

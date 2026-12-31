@@ -38,6 +38,11 @@ export interface ComputeViewer {
 	readonly email: string;
 	/** Can manage the hosts and every account: the operator of a self-hosted Kantel, or Kantel's staff when hosted. */
 	readonly superAdmin: boolean;
+	/**
+	 * Whether their sandboxes may go on the deployment's shared hosts. False: only on a host of the account's own. Absent
+	 * where the source doesn't say (a gateway from before it), which is taken as true.
+	 */
+	readonly sharedHosts?: boolean;
 }
 
 export interface OrganisationMember {

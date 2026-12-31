@@ -64,7 +64,8 @@ export function AddHostDialog({
 			actions={
 				<>
 					<span className="mr-auto flex items-center">{poll && !blocked ? <JoinWaiting /> : null}</span>
-					<Button onClick={onClose}>Done</Button>
+					{/* Not Done: once a host has joined, the dialog has closed by itself. */}
+					<Button onClick={onClose}>Close</Button>
 				</>
 			}
 		>

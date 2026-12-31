@@ -143,7 +143,13 @@ describe("apiCompute", () => {
 		expect(adminSource.mounts).toBeUndefined();
 		expect(adminSource.images).toBeUndefined();
 		// Viewer and accounts are available immediately from `/v1/whoami` without extra round trips.
-		expect(adminSource.accounts.initialViewer).toEqual({ id: "u_ada", name: "Ada", email: "", superAdmin: true });
+		expect(adminSource.accounts.initialViewer).toEqual({
+			id: "u_ada",
+			name: "Ada",
+			email: "",
+			superAdmin: true,
+			sharedHosts: true,
+		});
 		expect(adminSource.accounts.initialAccounts?.map((a) => a.kind)).toEqual(["personal"]);
 
 		paths.length = 0;
@@ -357,7 +363,13 @@ describe("accounts", () => {
 		expect(accounts.map((account) => account.kind)).toEqual(["personal", "organisation"]);
 		expect(accounts[1]?.id).toBe(organisation.id);
 
-		expect(await source.accounts.viewer()).toEqual({ id: "u_ada", name: "Ada", email: "", superAdmin: true });
+		expect(await source.accounts.viewer()).toEqual({
+			id: "u_ada",
+			name: "Ada",
+			email: "",
+			superAdmin: true,
+			sharedHosts: true,
+		});
 	});
 });
 

@@ -33,6 +33,7 @@ import {
 	type SaveSnapshotOptions,
 	type Template,
 } from "./compute-model.ts";
+import type { HostsToUse } from "./console-access.ts";
 import { SandboxMetricsDialog } from "./metrics-dialog.tsx";
 import { computePage, ReadFailed, TableSkeleton } from "./parts.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
@@ -95,9 +96,11 @@ export interface SandboxesPageProps {
 	/** A phone: rows rather than the table. */
 	readonly narrow?: boolean;
 	/**
-	 * The deployment has no host yet, and the person may add one: there is no New (nothing could run it), and with no
-	 * sandboxes the page says sandboxes need a host and links here (the Hosts page's Add a host).
+	 * Whether there is a host a new sandbox could go on; absent, there is. With none, or until that is read, there is no
+	 * New: nothing could run it.
 	 */
+	readonly hosts?: HostsToUse;
+	/** With no host, where the person may add one (the Hosts page's Add a host). Absent: they may not. */
 	readonly addHostHref?: string;
 	/**
 	 * The person's account has no host of its own yet, and may add one. The deployment may still have shared hosts the
@@ -105,8 +108,8 @@ export interface SandboxesPageProps {
 	 */
 	readonly ownHostHref?: string;
 	/**
-	 * With `addHostHref`, what the page shows in place of its list while there are no sandboxes: the first run, which
-	 * adds the host right here. Without it, a link to Hosts' Add host.
+	 * With no host, what the page shows in place of its list while there are no sandboxes: the first run, which adds the
+	 * host right here. Without it, a link to `addHostHref`.
 	 */
 	readonly firstRun?: ReactNode;
 }
@@ -153,7 +156,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 		initialFilters,
 		metricsOf,
 		narrow = false,
-		addHostHref,
+		hosts = "some",
 	} = props;
 	const [ownFilters, setOwnFilters] = useState<SandboxFilters>(initialFilters ?? NO_FILTERS);
 	const filters = givenFilters ?? ownFilters;
@@ -162,6 +165,8 @@ export function SandboxesPage(props: SandboxesPageProps) {
 	const now = useSlowClock(fixedNow);
 	const read = useSandboxes(source, account.id, { pollMs, fixed: fixedNow !== undefined });
 	const { sandboxes, partial, change, asked, reload } = read;
+	// With no host to use, nothing could run a new sandbox: no New until there is one.
+	const canMake = hosts === "some";
 	const making = useNewSandbox(source, read, {
 		creating,
 		likeId,
@@ -173,8 +178,6 @@ export function SandboxesPage(props: SandboxesPageProps) {
 	const { openNew } = making;
 	const placeNames = usePlaceNames(source, account.id);
 	const searchRef = useRef<HTMLInputElement>(null);
-	// With no host anywhere, nothing could run a new sandbox: no New until one is added.
-	const canMake = addHostHref === undefined;
 	const shortcutsOn = useShortcuts({
 		"/": () => searchRef.current?.focus(),
 		...(canMake ? { n: () => openNew() } : {}),
@@ -225,7 +228,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
 			{read.failed !== undefined ? (
 				<ReadFailed error={read.failed.error} otherwise="Kantel couldn't read the sandboxes." onRetry={reload} />
-			) : sandboxes === undefined ? (
+			) : sandboxes === undefined || (sandboxes.length === 0 && hosts === "unread") ? (
 				<TableSkeleton rows={4} />
 			) : sandboxes.length === 0 ? (
 				<NoSandboxes {...props} />
@@ -271,7 +274,8 @@ export function SandboxesPage(props: SandboxesPageProps) {
 					Loading more
 				</p>
 			) : null}
-			<NewSandbox {...props} making={making} now={now} />
+			{/* A link to it (`?new`) opens it once there is a host to use. */}
+			<NewSandbox {...props} making={{ ...making, open: making.open && canMake }} now={now} />
 			{metricsBox === undefined ? null : (
 				<SandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
 			)}
@@ -281,12 +285,21 @@ export function SandboxesPage(props: SandboxesPageProps) {
 
 /** What the page shows in place of its list while there are no sandboxes. */
 function NoSandboxes({
+	account,
+	hosts,
 	addHostHref,
 	ownHostHref,
 	firstRun,
-}: Pick<SandboxesPageProps, "addHostHref" | "ownHostHref" | "firstRun">) {
-	if (addHostHref !== undefined && firstRun !== undefined) return firstRun;
-	if (addHostHref !== undefined) {
+}: Pick<SandboxesPageProps, "account" | "hosts" | "addHostHref" | "ownHostHref" | "firstRun">) {
+	if (hosts === "none" && firstRun !== undefined) return firstRun;
+	if (hosts === "none" && addHostHref === undefined) {
+		return (
+			<EmptyState title="No host to run sandboxes on yet">
+				An owner or admin of {account.name} can add one, under Hosts in Settings.
+			</EmptyState>
+		);
+	}
+	if (hosts === "none") {
 		return (
 			<EmptyState
 				title="Add a host to run sandboxes on"

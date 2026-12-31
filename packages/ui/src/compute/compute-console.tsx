@@ -1,7 +1,7 @@
 import type { ThemePreference } from "@kantel/contracts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { TabBar, type TabBarItem } from "../primitives/tab-bar.tsx";
-import { type ComputeSource, isScreen, messageOf } from "./compute-model.ts";
+import { type ComputeSource, isScreen, managesAccount, messageOf } from "./compute-model.ts";
 import { computePath, type Navigate, parseComputePath, subjectOf } from "./compute-paths.ts";
 import { consoleAccess, openPage, useConsoleHosts } from "./console-access.ts";
 import { useAccountDialog, useConsoleAccounts } from "./console-account.ts";
@@ -20,8 +20,8 @@ import { useChunk, usePreloadMainPages, useShownPage } from "./shown-page.ts";
 // and your menu at its foot; on a phone, a top bar with the switcher and your initials, and the five pages in a tab bar
 // along the bottom. Admin is its own area, outside the accounts: a super-admin's Hosts, Install and Images, with its own
 // sidebar and a way back. It routes on the path under `base` (the root of the console app, `""`) and leaves where the
-// data comes from to its `source`: the sample data in fixtures.ts, or the API. A super-admin on a deployment with no
-// host yet is shown the first run: Sandboxes leads with adding one, right there.
+// data comes from to its `source`: the sample data in fixtures.ts, or the API. While there is no host a sandbox could go
+// on, who may add one is shown the first run: Sandboxes leads with adding it, right there.
 
 export interface ComputeConsoleProps {
 	/** The compute data source. Absent while the console is still connecting, showing the shell skeleton at once. */
@@ -98,8 +98,8 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 	const ready = source !== undefined && account !== undefined && me !== undefined && chunk.ready;
 	usePreloadMainPages(ready, chunk.key, access);
 
-	const lacksHost = hosts.source !== undefined && !hosts.own && hosts.count === 0;
-	const firstRun = useChunk(chunk.key === "sandboxes" && lacksHost ? "first-run" : undefined).mod;
+	const adds = hosts.toUse === "none" && account !== undefined && (!hosts.own || managesAccount(account));
+	const firstRun = useChunk(chunk.key === "sandboxes" && adds ? "first-run" : undefined).mod;
 
 	const shownRoute = found && (shown === undefined ? { ...route, page } : { ...shown.route, page: shown.page });
 	const { title, onName } = usePageTitle(shownRoute);
