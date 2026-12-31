@@ -61,9 +61,9 @@ function hasUncastableJsonChar(value: string): boolean {
 	return false;
 }
 
-/** A field of a record, as text, in SQL. */
-export const textField = (postgres: boolean, name: string): string =>
-	postgres ? `(compute_api_jsonb(data) ->> '${name}')` : `json_extract(data, '$.${name}')`;
+/** A field of a record, as text, in SQL: of the row's own `data`, or of `data` as another table or alias has it. */
+export const textField = (postgres: boolean, name: string, data = "data"): string =>
+	postgres ? `(compute_api_jsonb(${data}) ->> '${name}')` : `json_extract(${data}, '$.${name}')`;
 /** A field of a record, as a number, in SQL. */
 export const numberField = (postgres: boolean, name: string): string =>
 	postgres ? `(compute_api_jsonb(data) ->> '${name}')::double precision` : `json_extract(data, '$.${name}')`;

@@ -9,7 +9,7 @@ This file describes what the code does and marks what it leaves open. Status on 
 
 | Part | Interface | Where | Status |
 | --- | --- | --- | --- |
-| Records | `ComputeStore`, `Collection<T>` | `packages/compute/src/store.ts`, `sql-store.ts` | on main (#577) |
+| Records | `ComputeStore`, `Collection<T>` | `packages/compute/src/store.ts`, `sql-store.ts`, each kind's part of both in `store/` | on main (#577) |
 | Host registry | `HostStore` | `packages/hosts/src/store.ts` | on main (Postgres or SQLite, D1, DO) |
 | Relay state | `RelayStore`, `TunnelTickets`, `RelayAccess` | `packages/hosts/src/relay-store.ts`, `tunnel.ts`, `relay-access.ts` | on main (#587) |
 | Host connections | the hub (`packages/hosts/src/hub.ts`), `ClusterStore` and `HostCluster` | `packages/hosts/src/cluster.ts`, `apps/selfhosted/src/gateway/cluster.ts` | on main (#592): forwarded to the owning replica (§8) |
