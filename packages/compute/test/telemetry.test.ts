@@ -442,6 +442,74 @@ describe("the exporter", () => {
 		expect((await store.telemetry.get("acc_slow"))?.lastExport).toEqual({ at: 99, ok: true, status: 200 });
 	});
 
+	it("sends again what a busy collector, or none, didn't take, and not what it refused", async () => {
+		const store = createMemoryStore();
+		await store.telemetry.put({
+			id: "acc_1",
+			accountId: "acc_1",
+			endpoint: "https://collector.example",
+			headerNames: [],
+			headers: {},
+			signals: ["logs", "metrics"],
+			updatedAt: 0,
+		});
+		const answers: (number | Error)[] = [];
+		const got: string[] = [];
+		const fakeFetch: typeof fetch = async (input, init) => {
+			const body = String(init?.body);
+			const ids = [...new Set(body.match(/(?:evt|sbx)_[a-z0-9]+/g))];
+			got.push(`${new URL(String(input)).pathname} ${ids.join(" ")}`);
+			const answer = answers.shift() ?? 200;
+			if (answer instanceof Error) throw answer;
+			return new Response("{}", { status: answer });
+		};
+		const exporter = createTelemetryExporter({ store, fetch: fakeFetch, now: () => 99 });
+		const happened = (id: string) =>
+			exporter.record({ event: { ...event, id, sandboxId: undefined, accountId: "acc_1" } });
+		const flushed = async (...answered: (number | Error)[]) => {
+			answers.push(...answered);
+			got.length = 0;
+			await exporter.flush();
+			return [...got];
+		};
+
+		happened("evt_a");
+		expect(await flushed(503)).toEqual(["/v1/logs evt_a"]);
+		expect((await store.telemetry.get("acc_1"))?.lastExport).toMatchObject({ ok: false, status: 503 });
+		happened("evt_b");
+		expect(await flushed(new Error("no route"))).toEqual(["/v1/logs evt_a evt_b"]);
+		expect(await flushed(200)).toEqual(["/v1/logs evt_a evt_b"]);
+		expect(await flushed()).toEqual([]);
+
+		exporter.recordUsage({
+			accountId: "acc_1",
+			sandboxId: "sbx_a",
+			sandboxType: "isolate",
+			cpu: 0.5,
+			memoryBytes: 1,
+			runningSeconds: 1,
+			at: 1,
+		});
+		expect(await flushed(429)).toEqual(["/v1/metrics sbx_a"]);
+		expect(await flushed(200)).toEqual(["/v1/metrics sbx_a"]);
+
+		happened("evt_c");
+		expect(await flushed(400)).toEqual(["/v1/logs evt_c"]);
+		expect(await flushed()).toEqual([]);
+
+		// What came since has its place first: the oldest of what waits again goes.
+		for (let i = 0; i < 3; i++) happened(`evt_old${i}`);
+		await exporter.flush();
+		for (let i = 0; i < 3; i++) happened(`evt_old${i}`);
+		answers.push(503);
+		const flushing = exporter.flush();
+		for (let i = 0; i < MAX_QUEUED_PER_ACCOUNT - 1; i++) happened(`evt_new${i}`);
+		await flushing;
+		const [sent] = await flushed(200);
+		expect(sent?.split(" ").slice(1, 4)).toEqual(["evt_old2", "evt_new0", "evt_new1"]);
+		expect(sent?.split(" ")).toHaveLength(MAX_QUEUED_PER_ACCOUNT + 1);
+	});
+
 	it("still exports other accounts when one account's store update fails during flush", async () => {
 		const base = createMemoryStore();
 		for (const [id, endpoint] of [

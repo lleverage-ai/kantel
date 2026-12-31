@@ -93,6 +93,8 @@ const SCOPE = { name: "kantel.compute", version: "0" };
 export const MAX_QUEUED_PER_ACCOUNT = 1_000;
 /** The most queued for all of them; past it, the account with the most loses its oldest. */
 export const MAX_QUEUED_TOTAL = 10_000;
+/** The answers OTLP has a sender try again after. */
+const RETRIED_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
 /** How many accounts are sent side by side in one flush, so a slow collector holds up only its own. */
 const EXPORTS_AT_ONCE = 16;
 
@@ -228,6 +230,15 @@ function createQueues<T>() {
 			total = 0;
 			return taken;
 		},
+		/** What couldn't be sent, ahead of what came since: the newest of it that there is room for. */
+		putBack(accountId: string, items: readonly T[]): void {
+			const since = queues.get(accountId) ?? [];
+			const room = Math.min(MAX_QUEUED_PER_ACCOUNT - since.length, MAX_QUEUED_TOTAL - total);
+			if (room <= 0) return;
+			const kept = items.slice(-room);
+			queues.set(accountId, [...kept, ...since]);
+			total += kept.length;
+		},
 	};
 }
 
@@ -248,14 +259,21 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	const usage = createQueues<TelemetryUsageSample>();
 	let timer: ReturnType<typeof setInterval> | undefined;
 
-	/** What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value. */
-	async function post(target: TelemetryTarget, path: string, body: unknown): Promise<TelemetryResult> {
+	/**
+	 * Sends a body once; `retry` where it may be taken later, as OTLP has it: the collector was busy or didn't answer.
+	 * What went wrong is said in words of ours, as it is kept and answered: a runtime's error may quote a header's value.
+	 */
+	async function post(
+		target: TelemetryTarget,
+		path: string,
+		body: unknown,
+	): Promise<TelemetryResult & { readonly retry?: boolean }> {
 		try {
 			new Headers(target.headers);
 		} catch {
 			return { ok: false, error: "Not sent: a header has a name or value HTTP doesn't allow, such as a line break" };
 		}
-		const { ok, status, error } = await outbound.post(
+		const { ok, status, error, refused } = await outbound.post(
 			`${withoutTrailingSlashes(target.endpoint)}${path}`,
 			"The collector",
 			{
@@ -264,18 +282,30 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 				timeoutMs,
 			},
 		);
-		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }) };
+		const retry = !ok && refused !== true && (status === undefined || RETRIED_STATUSES.has(status));
+		return { ok, ...(status === undefined ? {} : { status }), ...(error === undefined ? {} : { error }), retry };
 	}
 
-	/** Sends one signal of an account's to its collector, and keeps what came of it on the export: that as it is then. */
-	async function send(config: StoredTelemetry, path: string, body: unknown): Promise<StoredTelemetry | undefined> {
+	/**
+	 * Sends one signal of an account's to its collector, and keeps what came of it on the export: that as it is then.
+	 * `putBack` has it sent again at the next flush.
+	 */
+	async function send(
+		config: StoredTelemetry,
+		path: string,
+		body: unknown,
+		putBack: () => void,
+	): Promise<StoredTelemetry | undefined> {
 		const result = await secrets.telemetry.open(config).then(
 			(headers) => post({ ...config, headers }, path, body),
-			(error: unknown): TelemetryResult => ({
+			(error: unknown) => ({
 				ok: false,
+				status: undefined,
 				error: error instanceof Error ? error.message : "The export's header values can't be read",
+				retry: false,
 			}),
 		);
+		if (result.retry === true) putBack();
 		const lastExport = {
 			at: now(),
 			ok: result.ok,
@@ -311,18 +341,24 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 				const readings = signals.includes("metrics") ? samples.get(accountId) : undefined;
 				// One that can't be sent, or whose account closed meanwhile, holds up no other.
 				try {
-					const latest = events === undefined ? config : await send(config, "/v1/logs", otlpLogs(accountId, events));
+					const latest =
+						events === undefined
+							? config
+							: await send(config, "/v1/logs", otlpLogs(accountId, events), () => logs.putBack(accountId, events));
 					if (readings !== undefined && latest?.signals.includes("metrics") === true) {
-						await send(latest, "/v1/metrics", otlpMetrics(accountId, readings));
+						await send(latest, "/v1/metrics", otlpMetrics(accountId, readings), () =>
+							usage.putBack(accountId, readings),
+						);
 					}
 				} catch {}
 			});
 		},
 
 		async test(target) {
-			return target.signals.includes("logs")
-				? post(target, "/v1/logs", { resourceLogs: [] })
-				: post(target, "/v1/metrics", { resourceMetrics: [] });
+			const { retry: _, ...result } = target.signals.includes("logs")
+				? await post(target, "/v1/logs", { resourceLogs: [] })
+				: await post(target, "/v1/metrics", { resourceMetrics: [] });
+			return result;
 		},
 
 		start(intervalMs = 60_000) {
