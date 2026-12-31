@@ -19,8 +19,8 @@ import type { StoredDelivery } from "./webhooks.ts";
  */
 export interface ExpiryWrites {
 	/**
-	 * Of the oldest records after `afterSeq`, those made before `before`: idempotency keys, or deliveries no longer
-	 * `pending`. Records go in as they are made, so it ends at the first one that is newer.
+	 * Of the oldest records after `afterSeq`, those made before `before` and no longer under way: idempotency keys whose
+	 * call was answered or whose claim lapsed before then too, or deliveries no longer `pending`. Records go in as they are made, so it ends at the first one that is newer.
 	 */
 	pruneOldest(
 		kind: "idempotency" | "deliveries",
@@ -73,7 +73,7 @@ function memoryExpiryWrites(
 			for (const { seq, record } of oldest[kind].entries()) {
 				if (seq <= afterSeq) continue;
 				if (record.createdAt >= before) break;
-				if ("state" in record && record.state === "pending") continue;
+				if ("state" in record ? record.state === "pending" : (record.claimExpiresAt ?? 0) >= before) continue;
 				if (oldest[kind].remove(record.id)) removed++;
 			}
 			return { removed };
