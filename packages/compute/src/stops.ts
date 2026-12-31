@@ -323,8 +323,8 @@ export function createStops(options: StopsOptions): Stops {
 	/**
 	 * A stop's answer with the snapshot its host took stored, or with why it couldn't be: the sandbox is stopped as one
 	 * whose host couldn't save its disk is. What the host took goes again then, unless a record of it was written after
-	 * all. Bytes that can't be deleted now are among the few automatic snapshots a host keeps of a sandbox, and go with
-	 * the next ones or with it.
+	 * all: another call may have made a sandbox from it by now, so one that was is never taken back. Bytes that can't be
+	 * deleted now are among the few automatic snapshots a host keeps of a sandbox, and go with the next ones or with it.
 	 */
 	async function withSnapshot(
 		{ was, keepMemory }: BegunStop,
@@ -357,9 +357,7 @@ export function createStops(options: StopsOptions): Stops {
 			await holdSnapshot(snapshot);
 			return { memory, memoryKept, snapshot };
 		} catch (error) {
-			await forgetSnapshot(taken)
-				.then(() => releaseRef(taken))
-				.catch(() => undefined);
+			await releaseRef(taken).catch(() => undefined);
 			if (error instanceof KantelError) return { memory, memoryKept, unsaved: error };
 			// Logged as it is, which isn't for the sandbox's record to say.
 			keepGoing(Promise.reject(error), "stop-snapshot");

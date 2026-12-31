@@ -131,7 +131,7 @@ describe("stops", () => {
 
 describe("a stop its host carried out", () => {
 	/** A microVM with a snapshot from before, and a store that fails as `fails` says once its stop has been answered. */
-	async function stopping(fails: "snapshot" | "account" | "state", keepMemory = false) {
+	async function stopping(fails: "snapshot" | "answer" | "account" | "state", keepMemory = false) {
 		let clock = Date.UTC(2026, 0, 1);
 		const store = createMemoryStore();
 		const stub = createStubBackend();
@@ -145,6 +145,7 @@ describe("a stop its host carried out", () => {
 		vi.spyOn(store.snapshots, "put").mockImplementation(async (snapshot) => {
 			down("snapshot");
 			await put(snapshot);
+			down("answer");
 		});
 		const { get } = store.accounts;
 		vi.spyOn(store.accounts, "get").mockImplementation(async (id) => {
@@ -177,9 +178,13 @@ describe("a stop its host carried out", () => {
 		);
 		const { id } = await tom.createSandbox({ type: "microvm", autoStopMinutes: null, wait: true });
 		const earlier = await tom.takeSnapshot(id, {});
-		const error = await failure(tom.stopSandbox(id, { wait: true, keepMemory }));
+		const error = await tom.stopSandbox(id, { wait: true, keepMemory }).then(
+			() => undefined,
+			(thrown: unknown) => thrown,
+		);
 		return {
 			api,
+			tom,
 			store,
 			id,
 			earlier,
@@ -194,11 +199,10 @@ describe("a stop its host carried out", () => {
 	}
 
 	it.each([
-		["snapshot", false],
-		["snapshot", true],
-		["account", false],
-	] as const)("is recorded as it left it where its %s can't be read or written (a pause: %s)", async (fails, pause) => {
-		const { store, id, earlier, error, record, released, taken } = await stopping(fails, pause);
+		["stop", false],
+		["pause", true],
+	] as const)("is recorded as it left it where a %s's snapshot can't be written", async (_what, pause) => {
+		const { store, id, earlier, error, record, released, taken } = await stopping("snapshot", pause);
 		const state = pause ? "paused" : "stopped";
 		const why = "but the stop couldn't be finished: Kantel couldn't record the snapshot of its disk";
 		expect(error).toMatchObject({
@@ -212,6 +216,24 @@ describe("a stop its host carried out", () => {
 		expect(stopped?.pausedSnapshotId).toBeUndefined();
 		expect((await store.snapshots.list({ sandboxId: id })).map((snapshot) => snapshot.id)).toEqual([earlier.id]);
 		expect(released).toEqual(taken.map(({ ref }) => ref));
+	});
+
+	it("keeps its snapshot where whether its account is open can't be read", async () => {
+		const { store, id, error, record, released } = await stopping("account");
+		expect(error).toBeUndefined();
+		const stopped = await record();
+		expect(stopped).toMatchObject({ state: "stopped", reason: undefined });
+		expect(await store.snapshots.get(stopped?.latestSnapshotId ?? "")).toMatchObject({ sandboxId: id, state: "ready" });
+		expect(released).toEqual([]);
+	});
+
+	it("takes back no snapshot whose record was written, as another call may be using it", async () => {
+		const { tom, store, id, earlier, record, released } = await stopping("answer");
+		expect(await record()).toMatchObject({ state: "stopped", latestSnapshotId: undefined });
+		const [written] = (await store.snapshots.list({ sandboxId: id })).filter((snapshot) => snapshot.id !== earlier.id);
+		expect(released).toEqual([]);
+		const made = await tom.createSandbox({ type: "microvm", from: written?.id ?? "", wait: true });
+		expect(made.state).toBe("running");
 	});
 
 	it("is stopping still where its state can't be written, for the sweep to finish", async () => {
