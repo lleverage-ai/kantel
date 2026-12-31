@@ -54,10 +54,14 @@ const FILTERS: readonly { value: LogFilter; label: string }[] = [
 /** How many open commands are followed at once, newest first: each holds one of the few connections a browser makes. */
 const OPEN_FOLLOWED = 3;
 
-/** When the events are read again after the sandbox changes: Kantel writes an event down after its change shows. */
-const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000, 60_000];
-/** How long the events are left at least, between reads that come with the page's reads of a running sandbox. */
+/** When the events are read again soon after the sandbox changes, and how often in any case. */
+const EVENT_WRITTEN_MS: readonly number[] = [2_000, 10_000];
 const EVENTS_AGAIN_MS = 60_000;
+
+/** How many commands are asked for by ID at once: the API takes 4,096 characters of IDs. */
+const SETTLED_AT_ONCE = 50;
+/** How long after one try to settle a lost sandbox's commands the next comes: doubled each time, up to the last. */
+const SETTLE_MS = { first: 2_000, last: 60_000 };
 
 /**
  * What the timeline says of an event Kantel recorded, and whether it is bad news. It leaves the others out: the
@@ -210,17 +214,46 @@ export const newerThan = (commands: readonly SandboxCommand[]) =>
 			};
 
 /**
- * A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. So are a
- * lost one's until none is left running (`ending`): Kantel ends them only after it says the sandbox is lost.
+ * A lost sandbox's commands: none runs, whatever was read of it. Its loss kills each that did, but is recorded before
+ * they are, so one last read as running shows as killed until its own end is read (`readSettled`).
+ */
+export const endedByLoss = (commands: readonly SandboxCommand[]): readonly SandboxCommand[] =>
+	commands.map((command) => (command.state === "running" ? { ...command, state: "killed" } : command));
+
+/** Reads each of `commands` last seen running as it is now, however many and however old, and those started since. */
+export async function readSettled(
+	source: Pick<SandboxesSource, "history">,
+	sandboxId: string,
+	commands: readonly SandboxCommand[],
+	take: (items: readonly SandboxCommand[]) => void,
+): Promise<void> {
+	const newer = newerThan(commands);
+	if (newer === undefined) return;
+	for (let at = 0; at < newer.also.length; at += SETTLED_AT_ONCE) {
+		let page = await source.history(sandboxId, {
+			since: newer.since,
+			also: newer.also.slice(at, at + SETTLED_AT_ONCE),
+		});
+		take(page.items);
+		while (page.more !== undefined) {
+			page = await page.more();
+			take(page.items);
+		}
+	}
+}
+
+/**
+ * A sandbox's commands, read as far as someone looks, and while `following` brought up to date as Follow does. Those of
+ * a `lost` one are read until the end of each is, and none shows as running meanwhile.
  */
 function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string, following: boolean, lost: boolean) {
 	const ran = useHistory(() => source.history(sandboxId), [source, sandboxId]);
 	const [since, setSince] = useState<ReadonlyMap<string, SandboxCommand>>(new Map());
 	const read = ran.state.status === "ready" ? ran.state.value : undefined;
-	const commands = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
-	const latest = useRef(commands);
-	latest.current = commands;
-	const ending = lost && commands?.some(({ state }) => state === "running") === true;
+	const recorded = useMemo(() => (read === undefined ? undefined : broughtUpToDate(read, since)), [read, since]);
+	const commands = useMemo(() => (lost && recorded !== undefined ? endedByLoss(recorded) : recorded), [lost, recorded]);
+	const latest = useRef(recorded);
+	latest.current = recorded;
 	const take = useCallback((items: readonly SandboxCommand[]) => {
 		setSince((current) => withRead(current, items));
 	}, []);
@@ -233,7 +266,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	const ready = ran.state.status === "ready" && ran.state.stale === undefined && !ran.pending;
 	const shown = usePageShown();
 	useFollow(
-		(following || ending) && ready,
+		following && ready,
 		{
 			// None to have when it is more at once than a page holds.
 			read: async () => {
@@ -246,9 +279,27 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 		[source, sandboxId],
 	);
 	useEffect(() => {
-		if (since.size > FOLLOWED_MAX) again();
-	}, [since.size, again]);
-	return { ran, commands, ending, take, shown, reload: again };
+		if (following && since.size > FOLLOWED_MAX) again();
+	}, [following, since.size, again]);
+	const unsettled = lost && recorded?.some(({ state }) => state === "running") === true;
+	useEffect(() => {
+		if (!unsettled || !shown) return;
+		let live = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settle = async (wait: number) => {
+			// One that can't be read now is with the next try.
+			await readSettled(source, sandboxId, latest.current ?? [], (items) => {
+				if (live) take(items);
+			}).catch(() => {});
+			if (live) timer = setTimeout(settle, wait, Math.min(wait * 2, SETTLE_MS.last));
+		};
+		void settle(SETTLE_MS.first);
+		return () => {
+			live = false;
+			clearTimeout(timer);
+		};
+	}, [unsettled, shown, source, sandboxId, take]);
+	return { ran, commands, take, shown, reload: again };
 }
 
 /** How long a running command has run, ticking on from the page's own time. */
@@ -339,7 +390,6 @@ export function SandboxLogs({
 	const {
 		ran,
 		commands,
-		ending,
 		take,
 		shown,
 		reload: readCommands,
@@ -357,6 +407,11 @@ export function SandboxLogs({
 		taken.reload();
 		happened.reload();
 	}, [readCommands, taken.reload, happened.reload]);
+	const readLoss = useCallback(() => {
+		ran.reload();
+		taken.reload();
+		happened.reload();
+	}, [ran.reload, taken.reload, happened.reload]);
 	// Opened or closed by the person; the newest failure starts open.
 	const [opened, setOpened] = useState<ReadonlySet<string> | undefined>(() =>
 		initialOpen === undefined ? undefined : new Set(initialOpen),
@@ -364,22 +419,20 @@ export function SandboxLogs({
 	const details = useId();
 	// A stop (or a save) adds a snapshot, and its event, and a stop ends its commands.
 	useReloadOn(sandbox.snapshot?.id, reload);
-	// Its page reads the sandbox as it changes, and what each event is about shows in it. A loss can take a snapshot, and
-	// its event is written before its commands end.
+	// Its page reads the sandbox as it changes, and most of what the events are about shows in it. A loss can take a
+	// snapshot, and one more command may have started before it; what was read of the others since stands.
 	useReloadOn(
 		[sandbox.state, sandbox.kind, sandbox.unresponsive, sandbox.oomKills].join(),
-		lost ? reload : happened.reload,
+		lost ? readLoss : happened.reload,
 		EVENT_WRITTEN_MS,
 	);
-	useReloadOn(ending, happened.reload);
-	// One whose write failed is tried again for as long as the sandbox runs, with nothing in the sandbox to say when it is
-	// there: so they are read with the page's own reads of a running one too, now and then.
-	const eventsRead = useRef(Date.now());
-	useReloadOn(sandbox, () => {
-		if (sandbox.state !== "running" || Date.now() - eventsRead.current < EVENTS_AGAIN_MS) return;
-		eventsRead.current = Date.now();
-		happened.reload();
-	});
+	// But an event is written after its change shows, however long after where a write had to be tried again, and nothing
+	// says when: so they are also read now and then, while they are on screen.
+	useEffect(() => {
+		if (!shown) return;
+		const timer = setInterval(happened.reload, EVENTS_AGAIN_MS);
+		return () => clearInterval(timer);
+	}, [shown, happened.reload]);
 
 	// Only what is shown is waited for, so one history that can't be read leaves the other to be seen.
 	const needed = [
@@ -412,12 +465,9 @@ export function SandboxLogs({
 		else next.add(id);
 		setOpened(next);
 	};
-	// Nothing more comes from a lost one, even of a command last seen running.
-	const followed = lost
-		? []
-		: entries
-				.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
-				.slice(0, OPEN_FOLLOWED);
+	const followed = entries
+		.filter((entry) => entry.kind === "command" && entry.command.state === "running" && open.has(entry.id))
+		.slice(0, OPEN_FOLLOWED);
 	const output = (command: SandboxCommand) => (
 		<CommandOutput
 			source={source.commandOutput}

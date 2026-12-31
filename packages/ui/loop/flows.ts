@@ -385,13 +385,30 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "a lost sandbox's command is read until it has ended, and never followed",
+		name: "a lost sandbox's command shows as killed at once, then as it ended, and is never followed",
 		story: "compute--sandbox-logs--lost-since",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
-			const running = page.getByText("Running");
-			await running.waitFor();
-			await running.waitFor({ state: "hidden" });
+			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			const row = page.locator("[data-log=cmd_6]");
+			await row.getByText("Killed").waitFor();
+			await page.getByRole("region", { name: "stdout" }).waitFor();
+			await page.clock.runFor(61_000);
+			await row.getByText("7", { exact: true }).waitFor();
+			await page.getByText("Its last words").waitFor();
+			is("running", await page.getByText("Running").count(), 0);
 			is("followed", await page.getByText("was followed").count(), 0);
+		},
+	},
+	{
+		name: "an event written long after its change still comes to open Logs",
+		story: "compute--sandbox-logs--event-late",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByRole("button", { name: "npm run dev" }).waitFor();
+			is("before it is written", await page.getByText("Written late").count(), 0);
+			await page.clock.runFor(61_000);
+			await page.getByText("Written late").waitFor();
 		},
 	},
 	{

@@ -22,7 +22,7 @@ export interface CommandOutputProps {
 	readonly source: CommandOutputSource;
 	readonly sandboxId: string;
 	readonly command: SandboxCommand;
-	/** Follow it while it runs; else its last page is read, and again as its list says it has printed more. */
+	/** Follow it while it runs; else its last page is read, and again as its list says it printed more. */
 	readonly live: boolean;
 	/** The page is on screen: nothing is read while it isn't. */
 	readonly onScreen: boolean;
@@ -41,7 +41,7 @@ export function CommandOutput({ source, sandboxId, command, live, onScreen, onEn
 	latest.current = { command, onEnded, pages };
 	const running = command.state === "running";
 	const whole = !running && !command.outputCut;
-	const printed = running && !live ? `${command.stdout}\n${command.stderr}` : undefined;
+	const printed = running && live ? undefined : `${command.stdout}\n${command.stderr}`;
 	const read = useCallback(
 		(signal: AbortSignal) => (stream: CommandStream, range: OutputRange) =>
 			source.read(sandboxId, command.id, stream, range, signal),
