@@ -304,7 +304,10 @@ a run on main:
 4. deploys `kantel-console`, after `harbour`, so a tab that loads the new console finds the API it calls (the very
    first time, before, since `harbour` binds it);
 5. checks that an anonymous request to the console, a deep link, an API path and `/healthz` is redirected to
-   `https://<team domain>/cdn-cgi/access/login/…` (`scripts/check-access.ts`), and fails otherwise.
+   `https://<team domain>/cdn-cgi/access/login/…` (`scripts/check-access.ts`), and fails otherwise;
+6. when it deployed `harbour`, waits for the stack object to run that version, by asking `/healthz/stack` on
+   `KANTEL_PUBLIC_URL` (`scripts/check-stack.ts`): Cloudflare gives a Durable Object its new code up to 5 minutes late.
+   Report-only for now.
 
 The stack object takes `KANTEL_LOCATION_HINT` only when it's first created: the existing `m1` object stays where it
 is, whatever it says, and renaming it would start it empty.

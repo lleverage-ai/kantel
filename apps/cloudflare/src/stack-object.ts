@@ -37,7 +37,7 @@ import { gatewayConfig } from "./config.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
-import type { PlacementVars } from "./route.ts";
+import { type PlacementVars, STACK_HEALTH_PATH } from "./route.ts";
 import type { SignUpRecord } from "./sign-up.ts";
 import { type BootstrapRecord, createStack, type Stack, type StackOptions, type StackStorage } from "./stack.ts";
 import { startOnce } from "./start.ts";
@@ -51,6 +51,7 @@ export interface Env extends GatewayVars, PlacementVars {
 	readonly DB: D1Database;
 	/** The `send_email` binding sign-in codes and invites go through, limited to KANTEL_SIGN_IN_FROM. */
 	readonly SIGN_IN_MAIL?: SendEmailBinding;
+	readonly VERSION?: WorkerVersionMetadata;
 }
 
 /** The key the bootstrap record is kept under in this object's storage. */
@@ -204,6 +205,9 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		if (stack.compute.isPortName(url.hostname)) {
 			if (hosts !== undefined && isWebSocket(request)) return (await relaySocket(hosts, request)) ?? notFound();
 			return stack.compute.servePort(request);
+		}
+		if (url.pathname === STACK_HEALTH_PATH) {
+			return Response.json({ ok: true, version: this.env.VERSION?.id }, { headers: { "cache-control": "no-store" } });
 		}
 		if (hosts !== undefined) {
 			const path = url.pathname;
