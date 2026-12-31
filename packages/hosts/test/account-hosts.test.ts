@@ -84,6 +84,38 @@ describe("Account hosts", () => {
 		expect(shared.sandboxes.has(sandbox.id)).toBe(true);
 	});
 
+	it("joins no host with a token whose maker has left or may no longer add hosts, and still does for one who may", async () => {
+		const { service, tom, ann, bob } = setup();
+		const org = await tom.createOrganisation({ name: "Acme" });
+		for (const client of [ann, bob]) {
+			const { code } = await tom.createInvite(org.id, { role: "admin" });
+			await client.joinOrganisation({ code: code ?? "" });
+		}
+		const token = async (client: typeof ann) => (await client.createAccountJoinToken({ account: org.id })).token;
+		const [annsFirst, annsSecond, bobsFirst, bobsSecond, toms] = [
+			await token(ann),
+			await token(ann),
+			await token(bob),
+			await token(bob),
+			await token(tom),
+		];
+		const joined = (from: string) =>
+			service.register({ token: from, facts: facts() }).then(
+				() => "joined",
+				(error: { code: string }) => error.code,
+			);
+		expect(await joined(annsFirst)).toBe("joined");
+		expect(await joined(bobsFirst)).toBe("joined");
+		await tom.removeMember(org.id, "usr_ann");
+		await tom.updateMember(org.id, "usr_bob", { role: "member" });
+		expect(await joined(annsSecond)).toBe("forbidden");
+		expect(await joined(bobsSecond)).toBe("forbidden");
+		// The refusal spent nothing: an admin again, their token joins its host.
+		await tom.updateMember(org.id, "usr_bob", { role: "admin" });
+		expect(await joined(bobsSecond)).toBe("joined");
+		expect(await joined(toms)).toBe("joined");
+	});
+
 	it("adds a host to a person's own account, which alone runs its sandboxes there", async () => {
 		const { tom, ann, root, join } = setup();
 		const shared = await join((await root.createHostJoinToken({ name: "shared" })).token);

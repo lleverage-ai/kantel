@@ -92,6 +92,8 @@ export const FALLBACK_INTERVAL_MS = 60_000;
 export const FALLBACK_READ_GAP_MS = 15_000;
 /** How often a host's tick also closes the 5-minute means of sandboxes that stopped reporting. */
 const SETTLE_EVERY_MS = 60_000;
+/** The most closed 5-minute means kept in memory for a later pass to write: over half an hour of 1,000 sandboxes'. */
+const OWED_ROLLUPS_MAX = 10_000;
 /** How far ahead of the control plane's a host's clock may be before its ticks are stamped on arrival instead. */
 const MAX_CLOCK_SKEW_MS = 30_000;
 /** The most numbered ticks held for a host while they can't be taken: its own backlog's bound (kantel-host's). */
@@ -308,6 +310,8 @@ export function createUsage(options: UsageOptions): Usage {
 
 	/** Each sandbox's readings, and each host's, as they came (`recordUsage`); in this process's memory. */
 	const sandboxSeries = createUsageSeries();
+	/** Closed 5-minute means whose write failed, to be written by a later pass (`keepOwedRollups`). */
+	const owedRollups: { readonly key: string; readonly rollup: Rollup }[] = [];
 	const hostSeries = createUsageSeries();
 	/** When each sandbox was last read by running a command in it (the fallback, `readUsage`). */
 	const fallbackReadAt = new Map<string, number>();
@@ -409,9 +413,12 @@ export function createUsage(options: UsageOptions): Usage {
 					}
 					continue;
 				}
-				written = await store.sandboxSamples.update(
+				// Kept already, by a try whose write to the sandbox itself failed: that is made again from what is stored.
+				let kept: StoredSandboxSamples | undefined;
+				const updated = await store.sandboxSamples.update(
 					sandboxId,
 					(current) => {
+						kept = current;
 						const nextSamples = applyTo(current.samples);
 						return nextSamples === undefined
 							? undefined
@@ -419,6 +426,7 @@ export function createUsage(options: UsageOptions): Usage {
 					},
 					existing,
 				);
+				written = updated ?? kept;
 				break;
 			}
 		}
@@ -435,6 +443,30 @@ export function createUsage(options: UsageOptions): Usage {
 			if (!peakChanged && summarized === kept && samples.length === latest.samples.length) return undefined;
 			return summarized;
 		});
+	}
+
+	/**
+	 * Keeps closed 5-minute means (`keepRollup`). One whose write fails is owed, and written by a later pass
+	 * (`keepOwedRollups`): this process's memory is the only other place it is.
+	 */
+	async function keepRollups(closed: readonly { readonly key: string; readonly rollup: Rollup }[]): Promise<void> {
+		for (const each of closed) await keepRollup(each.key, each.rollup).catch(() => owedRollups.push(each));
+		// The oldest go first, as the newest are what a sandbox's sparkline shows.
+		if (owedRollups.length > OWED_ROLLUPS_MAX) owedRollups.splice(0, owedRollups.length - OWED_ROLLUPS_MAX);
+	}
+
+	/** Writes the means owed, until one fails again: it goes last, so one that can't be written holds up no other for long. */
+	async function keepOwedRollups(): Promise<void> {
+		for (let left = owedRollups.length; left > 0; left -= 1) {
+			const each = owedRollups.shift();
+			if (each === undefined) return;
+			try {
+				await keepRollup(each.key, each.rollup);
+			} catch {
+				owedRollups.push(each);
+				return;
+			}
+		}
 	}
 
 	/**
@@ -477,7 +509,8 @@ export function createUsage(options: UsageOptions): Usage {
 		settledAt = now();
 		const asOf = backend.usageReports === undefined ? now() : Math.min(now(), pulledUntil);
 		hostSeries.settle(asOf);
-		for (const { key, rollup } of sandboxSeries.settle(asOf)) await keepRollup(key, rollup).catch(() => undefined);
+		await keepOwedRollups();
+		await keepRollups(sandboxSeries.settle(asOf));
 		for (const [hostId, at] of tickArrivedAt) if (at < now() - RAW_WINDOW_MS) tickArrivedAt.delete(hostId);
 		// A host's backlog is minutes long: an hour without a tick, none of what it would send again is still to come.
 		for (const hostId of takenSeq.keys()) if (!tickArrivedAt.has(hostId)) takenSeq.delete(hostId);
@@ -536,7 +569,7 @@ export function createUsage(options: UsageOptions): Usage {
 			{ ...meta, memTotalBytes: report.host.memTotalBytes, diskTotalBytes: report.host.diskTotalBytes },
 		);
 		if (report.sandboxes.length > 0) {
-			const closed: { readonly id: string; readonly rollup: Rollup }[] = [];
+			const closed: { readonly key: string; readonly rollup: Rollup }[] = [];
 			const oomCounts: { readonly id: string; readonly count: number; readonly limit: number }[] = [];
 			for (const reading of report.sandboxes) {
 				if (!held.has(reading.id)) continue;
@@ -565,7 +598,7 @@ export function createUsage(options: UsageOptions): Usage {
 						...(diskTotal === undefined ? {} : { diskTotalBytes: diskTotal }),
 					},
 				);
-				if (rollup !== undefined) closed.push({ id: reading.id, rollup });
+				if (rollup !== undefined) closed.push({ key: reading.id, rollup });
 				// Another replica's tick is that replica's to count. A count its record keeps already, as read for this tick,
 				// needs nothing, unless an event for it is still to be stored.
 				const count = reading.oomKills;
@@ -580,7 +613,7 @@ export function createUsage(options: UsageOptions): Usage {
 					oomCounts.push({ id: reading.id, count, limit: reading.memLimitBytes });
 				}
 			}
-			for (const { id, rollup } of closed) await keepRollup(id, rollup).catch(() => undefined);
+			await keepRollups(closed);
 			for (const each of oomCounts) {
 				// Not taken: its record is as it was, so the next reading tries again.
 				await takeOOMKills(each.id, each.count, Math.round(at), each.limit).catch(() => undefined);
@@ -942,7 +975,7 @@ export function createUsage(options: UsageOptions): Usage {
 			{ at, cpu: reading.cpu, memUsedBytes: reading.memoryBytes, diskUsedBytes: 0, noDisk: true },
 			{ intervalMs: FALLBACK_INTERVAL_MS, ...limit },
 		);
-		if (closed !== undefined) await keepRollup(sandbox.id, closed);
+		if (closed !== undefined) await keepRollups([{ key: sandbox.id, rollup: closed }]);
 		return closed !== undefined;
 	}
 

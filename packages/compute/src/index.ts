@@ -26,6 +26,7 @@ export * from "./github-runners.ts";
 export * from "./grants.ts";
 export { DEFAULT_HOST_JOIN_COMMAND, HOST_NOT_REVOCABLE, publicOrigin } from "./host-admin.ts";
 export * from "./http.ts";
+export * from "./join-tokens.ts";
 export * from "./live.ts";
 export {
 	HOST_LOST_AFTER_SETTING,

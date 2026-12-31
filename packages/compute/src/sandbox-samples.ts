@@ -68,8 +68,9 @@ export function mergeSampleLists(
 }
 
 /**
- * Inserts or merges a closed 5-minute `rollup` into `existing` (applying `fold` when appended). Answers whether
- * anything changed so callers skip redundant writes.
+ * Inserts or merges a closed 5-minute `rollup` into `existing`, in its place by time (one written late, its first write
+ * having failed, comes after later ones), applying `fold` to one added. Answers whether anything changed so callers skip
+ * redundant writes. One whose time an hourly mean covers already changes nothing.
  */
 export function applyRollupToSamples(
 	existing: readonly StoredSample[],
@@ -80,7 +81,13 @@ export function applyRollupToSamples(
 	const index = existing.findIndex((each) => each.at >= rollup.at);
 	if (index === -1) return { samples: fold([...existing, sample]), changed: true };
 	const there = existing[index];
-	if (there?.at !== rollup.at) return { samples: existing, changed: false };
+	if (there?.at !== rollup.at) {
+		const before = existing[index - 1];
+		if (before?.spanMs !== undefined && before.at + before.spanMs > rollup.at) {
+			return { samples: existing, changed: false };
+		}
+		return { samples: fold([...existing.slice(0, index), sample, ...existing.slice(index)]), changed: true };
+	}
 	const merged = mergeSameAt(there, sample);
 	if (merged === there) return { samples: existing, changed: false };
 	return {

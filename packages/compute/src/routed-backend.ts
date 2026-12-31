@@ -476,7 +476,8 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 			? {}
 			: {
 					async deleteStickyDisk(diskId: string) {
-						await Promise.all([primary.deleteStickyDisk?.(diskId), fallback.deleteStickyDisk?.(diskId)]);
+						const left = await Promise.all([primary.deleteStickyDisk?.(diskId), fallback.deleteStickyDisk?.(diskId)]);
+						return left.flatMap((hosts) => hosts ?? []);
 					},
 				}),
 		...(primary.stickyHoldings === undefined && fallback.stickyHoldings === undefined

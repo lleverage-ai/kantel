@@ -426,7 +426,8 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 * off; one being deleted is left to its delete. A first create or fork under way there doesn't name its host until
 	 * its boot writes `running`: it is found by where its backend placed it (recorded before the host was asked to make
 	 * it), and marked (`strandedOn`) rather than moved, because only its boot knows which host it ends up on. Its boot's
-	 * one move from `starting` is then `error` if that host is marked (`boot`). A boot that writes `running` before the
+	 * one move from `starting` is then `error` if that host is marked (`boot`). So is one a move has taken there, or is
+	 * taking there, whose record names the host it left until its move is published. A boot that writes `running` before the
 	 * scan's write is found here by its host either way.
 	 *
 	 * A lookup or write that fails fails the revocation, which may be made again to finish, its host revoked already.
@@ -435,10 +436,12 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		const unattributed =
 			backend.placedOn === undefined
 				? []
-				: (await store.sandboxes.list({ state: "starting" })).filter((sandbox) => sandbox.hostId === undefined);
+				: (await store.sandboxes.list({ state: "starting" })).filter(
+						(sandbox) => sandbox.hostId === undefined || sandbox.moving !== undefined,
+					);
 		const placedHere: StoredSandbox[] = [];
 		for (const sandbox of unattributed) {
-			if ((await backend.placedOn?.(sandbox.id)) === hostId) placedHere.push(sandbox);
+			if (sandbox.moving?.to === hostId || (await backend.placedOn?.(sandbox.id)) === hostId) placedHere.push(sandbox);
 		}
 		for (const sandbox of [...(await store.sandboxes.list({ hostId }, { state: LISTED_STATES })), ...placedHere]) {
 			// From whatever it is when written, not as listed: a boot or stop that lands in between is still caught.
@@ -448,8 +451,12 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				// A move under way stays as it is, for its gateway or the sweep to settle: its outcome (a copy running on
 				// another host, perhaps) is known only from its hosts, and settlement allows for its source being revoked.
 				if (current.moving !== undefined && (current.state === "starting" || current.state === "running")) {
-					// Its source revoked: kept, so a rollback that puts it back there publishes the revocation (`restoreMove`).
-					if (current.hostId !== hostId || current.strandedOn?.includes(hostId) === true) return undefined;
+					// Either of its hosts revoked: kept, so whichever it ends up on, that is published (`restoreMove`, `boot`).
+					if (
+						(current.hostId !== hostId && !placedHere.includes(sandbox)) ||
+						current.strandedOn?.includes(hostId) === true
+					)
+						return undefined;
 					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
 				}
 				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {

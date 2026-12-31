@@ -2428,19 +2428,23 @@ export function createHostBackend(options: HostBackendOptions): SandboxBackend {
 			};
 		},
 		async deleteStickyDisk(diskId) {
-			// Every connected host that runs sticky disks: one away keeps its copy until it deletes it itself (it keeps two).
-			const all = await hosts.list({ allocations: false });
-			await Promise.all(
-				all
-					.filter((host) => host.state === "online" && host.features.includes(HOST_FEATURES.stickyDisks))
-					.map((host) =>
-						hosts
-							.stickyDelete(host.id, diskId)
-							.catch((error: unknown) =>
-								warn(`[hosts] sticky disk ${diskId} not deleted from ${host.id}: ${String(error)}`),
-							),
-					),
+			const left: string[] = [];
+			const holding = (await hosts.list({ allocations: false })).filter(
+				(host) => host.state !== "revoked" && host.features.includes(HOST_FEATURES.stickyDisks),
 			);
+			await Promise.all(
+				holding.map(async (host) => {
+					// Away: it keeps its copy until it deletes it itself (it keeps two), or is asked again once it is back.
+					if (host.state === "unreachable") return void left.push(host.id);
+					try {
+						await hosts.stickyDelete(host.id, diskId);
+					} catch (error) {
+						left.push(host.id);
+						warn(`[hosts] sticky disk ${diskId} not deleted from ${host.id}: ${String(error)}`);
+					}
+				}),
+			);
+			return left;
 		},
 		async stickyHoldings() {
 			return (await hosts.stickyReports()).map((report) => ({

@@ -165,6 +165,8 @@ export function createStops(options: StopsOptions): Stops {
 		const owed = sandbox.deleteOwed;
 		if (owed === undefined || pending.has(sandbox.id) || !owedDeleteEligible(sandbox)) return;
 		if (
+			// One whose gateway went while at it is tried whatever its host: `error` if that is away, which a loss can settle.
+			sandbox.state === "error" &&
 			sandbox.hostId !== undefined &&
 			// A lost one is deleted without its host, whose fence holds it (`destroyClaimed`).
 			owed.previousState !== "lost" &&

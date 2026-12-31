@@ -67,6 +67,7 @@ import {
 	stickyDiskNameId,
 	stickyRunNoted,
 	type TemplateWrites,
+	takesPlace,
 	UNDELETED_SANDBOX_STATES,
 	UniqueViolation,
 } from "./store.ts";
@@ -1628,6 +1629,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'sandboxes'
 				AND json_extract(data, '$.accountId') = ?
 				AND json_extract(data, '$.state') IN (${activeStateList})`;
+	/**
+	 * First in a batch that takes places of an account's (`ACTIVE_SANDBOX_STATES`): a lock on the account for its
+	 * transaction, so of two at once on Postgres the second counts what the first took. SQLite has one writer at a time.
+	 */
+	const takingTurns = (accountId: string) =>
+		postgres ? [{ sql: "SELECT pg_advisory_xact_lock(731610201, hashtext(?))", params: [accountId] }] : [];
 	const lossRecoveryStateList = LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const listSandboxesForLossRecoverySql = postgres
 		? `SELECT data FROM compute_api_records
@@ -1674,6 +1681,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					AND json_extract(data, '$.state') IN (${activeStateList})
 			) + ? <= ?
 			ON CONFLICT (kind, id) DO NOTHING`;
+	// `UPDATE_VERSIONED`, only while the sandbox's account has a place left (it holds none itself yet).
+	const updateSandboxIfUnderLimitSql = `UPDATE compute_api_records SET data = ?, version = version + 1
+		WHERE kind = 'sandboxes' AND id = ? AND version = ? AND data = ? AND (${countActiveSandboxesSql}) < ?`;
 	const insertSandboxFollowSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT 'sandboxes', ?, ${sandboxSeqExpr}, 1, ?
 		WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?)
@@ -2325,9 +2335,8 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				]);
 				return rows.length > 0;
 			}
-			// On Postgres, lock per account for the transaction so concurrent creates cannot both pass the count check.
 			const statements: { sql: string; params: SqlValue[] }[] = [
-				...(postgres ? [{ sql: "SELECT pg_advisory_xact_lock(731610201, hashtext(?))", params: [accountId] }] : []),
+				...takingTurns(accountId),
 				{
 					sql: insertSandboxIfUnderLimitSql,
 					params: [first.id, JSON.stringify(first), accountId, records.length, limit],
@@ -2342,6 +2351,44 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				first.id,
 			]);
 			return row !== undefined;
+		},
+		async updateSandboxWithinLimit(id, change, limit) {
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [row] = await driver.query(SELECT_VERSIONED, ["sandboxes", id]);
+				if (row === undefined) return undefined;
+				const current = parse<StoredSandbox>(row);
+				const next = change(current);
+				if (next === undefined) return undefined;
+				if (!takesPlace(current, next)) {
+					const written = await driver.query(UPDATE_VERSIONED, [
+						JSON.stringify(next),
+						"sandboxes",
+						id,
+						sqlNumber(row.version),
+						String(row.data),
+					]);
+					if (written.length > 0) return next;
+					continue;
+				}
+				// A batch answers nothing, so whether this write landed is read back by its own ID, which the record keeps
+				// through whatever changes it next.
+				const placeId = crypto.randomUUID();
+				const data = JSON.stringify({ ...next, placeId });
+				await driver.batch([
+					...takingTurns(current.accountId),
+					{
+						sql: updateSandboxIfUnderLimitSql,
+						params: [data, id, sqlNumber(row.version), String(row.data), current.accountId, limit],
+					},
+				]);
+				const [after] = await driver.query(SELECT_VERSIONED, ["sandboxes", id]);
+				if (after === undefined) return undefined;
+				if (parse<StoredSandbox>(after).placeId === placeId) return JSON.parse(data) as StoredSandbox;
+				// Still as it was read: the limit refused it. Else another write came first, and it is made on that.
+				if (sqlNumber(after.version) === sqlNumber(row.version) && String(after.data) === String(row.data))
+					return "full";
+			}
+			throw new Error(`The sandbox ${id} kept changing while it was updated; gave up after ${UPDATE_ATTEMPTS} tries`);
 		},
 		async listMicrovmsMissingPorts() {
 			const rows = await driver.query(listMicrovmsMissingPortsSql);

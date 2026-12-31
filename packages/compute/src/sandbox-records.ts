@@ -3,7 +3,8 @@
  * the state it was read in, and anything else by `patchSandbox`.
  */
 import type { computeSchema } from "@kantel/api";
-import { type ComputeStore, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./store.ts";
+import { type KantelError, placementError } from "@kantel/contracts";
+import { type ComputeStore, holdsPlace, type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./store.ts";
 import { notFound } from "./util.ts";
 
 type SandboxState = computeSchema.SandboxState;
@@ -38,9 +39,15 @@ export const neverPlaced = (sandbox: StoredSandbox): boolean =>
 export const pausedMemoryGone = (by: "stopped" | "deleted" | "started afresh from its disk"): string =>
 	`kantel: killed: the sandbox was ${by}, which let go of the memory it was paused with, and its processes with it\n`;
 
+/** Refused: the account has no place left for another sandbox to run. */
+export const noPlaceLeft = (limit: number): KantelError =>
+	placementError("exhausted", "account_limit", `The account may run ${limit} sandboxes at once`);
+
 export interface SandboxRecordsOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
+	/** How many of an account's sandboxes may run at once (`AccountLimits.concurrentSandboxes`). */
+	readonly activeLimit?: number;
 }
 
 export interface SandboxRecords {
@@ -64,7 +71,7 @@ export interface SandboxRecords {
 	droppedMemory(sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped">;
 }
 
-export function createSandboxRecords({ store, now }: SandboxRecordsOptions): SandboxRecords {
+export function createSandboxRecords({ store, now, activeLimit }: SandboxRecordsOptions): SandboxRecords {
 	/**
 	 * The sandboxes `where` names but deleted ones, in one read that names the states it wants, so the store never reads
 	 * the deleted ones: they are kept, and in a busy account (a GitHub runner pool's) outnumber the rest many times over.
@@ -85,7 +92,8 @@ export function createSandboxRecords({ store, now }: SandboxRecordsOptions): San
 	 * Moves a sandbox on with `update`, only while it is still in one of the states `from`: so of two calls racing on
 	 * different gateways (or a stale background step and a newer call) only the first wins, and the other loses cleanly.
 	 * Answers the sandbox as written, or `lost` with the sandbox as it is when it had already moved on (or `still` says
-	 * no).
+	 * no). A boot begun of one that wasn't running takes one of its account's places in the same write, or is refused
+	 * (`noPlaceLeft`) and changes nothing: every way of starting one goes through here, so none goes past the limit.
 	 */
 	async function transition(
 		sandboxId: string,
@@ -96,15 +104,16 @@ export function createSandboxRecords({ store, now }: SandboxRecordsOptions): San
 	): Promise<{ readonly moved: StoredSandbox; readonly was: StoredSandbox } | { readonly lost: StoredSandbox }> {
 		const allowed: readonly SandboxState[] = typeof from === "string" ? [from] : from;
 		let seen: StoredSandbox | undefined;
-		// With `expected` (the record as this call wrote it), the store may skip reading it: see `Collection.update`.
-		const moved = await store.sandboxes.update(
-			sandboxId,
-			(current) => {
-				seen = current;
-				return allowed.includes(current.state) && still(current) ? next(current) : undefined;
-			},
-			expected,
-		);
+		const change = (current: StoredSandbox) => {
+			seen = current;
+			return allowed.includes(current.state) && still(current) ? next(current) : undefined;
+		};
+		const moved =
+			activeLimit === undefined || allowed.every(holdsPlace)
+				? // With `expected` (the record as this call wrote it), the store may skip reading it: see `Collection.update`.
+					await store.sandboxes.update(sandboxId, change, expected)
+				: await store.updateSandboxWithinLimit(sandboxId, change, activeLimit);
+		if (moved === "full") throw noPlaceLeft(activeLimit ?? 0);
 		if (seen === undefined) throw notFound("sandbox");
 		if (moved !== undefined) return { moved, was: seen };
 		return { lost: seen };
