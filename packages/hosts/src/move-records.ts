@@ -132,7 +132,10 @@ export function createMoveRecords(options: Pick<MovesOptions, "store" | "onHost"
 		return (await clearMove(sandboxId, operationId, token)) ? "done" : "superseded";
 	};
 
-	/** Rolls a failed move back, and throws its error: only before the placement is switched, with the sandbox still on its source. */
+	/**
+	 * Rolls a failed move back, and throws its error: only before the placement is switched, with the sandbox still on
+	 * its source.
+	 */
 	const rollBack = async ({ sandboxId, operationId }: MoveId, error: unknown): Promise<never> => {
 		const rolled = await rollBackMove(sandboxId, operationId).catch(() => "unreachable" as const);
 		if (rolled === "done") throw error;
