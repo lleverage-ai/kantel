@@ -94,6 +94,8 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 | `snapshot_save`, `snapshot_list` | Save a sandbox's state under a name, and list saved snapshots or one sandbox's history, a page at a time with `cursor` |
 | `browser_open`, `desktop_open` | URLs to watch and drive a microVM's browser or desktop, and the browser's CDP URL |
 
+A tool's `sandboxId` takes a sandbox's name too, where only one in the account has it.
+
 When Kantel refuses a call, such as `sandbox_delete` with an `agent` key or `browser_open` on an isolate, the tool answers with Kantel's error code and message rather than failing, so the agent can read what went wrong and try something else.
 
 The tools leave out what a sandbox costs: where a deployment has set no prices, the API's figures aren't real ones. `kantel usage` shows the cost where it has.

@@ -263,8 +263,19 @@ var errorHints = map[string]string{
 	"unauthenticated": "Kantel needs an API key: set KANTEL_API_KEY in this MCP server's environment (make one with kantel key create " +
 		"agent --preset agent).",
 	"forbidden": "The API key lacks the scope this needs.",
-	"conflict":  "If the sandbox is stopped or paused, resume it with sandbox_resume first.",
 }
+
+// notRunningHints say what to do about a 409 over a sandbox that isn't running, by its details.code; agentSteps has the
+// rest. Any other conflict gets no advice to resume one.
+var notRunningHints = map[string]string{
+	"sandbox_starting": "The sandbox is still starting: call the tool again in a moment.",
+	"sandbox_stopping": "Once it has stopped, resume it with sandbox_resume.",
+	"sandbox_stopped":  "Resume it with sandbox_resume first.",
+	"sandbox_paused":   "Resume it with sandbox_resume first.",
+}
+
+// snapshotNameTaken starts the conflict over a saved snapshot's name, which has no details to tell it by.
+const snapshotNameTaken = "A saved snapshot is already named "
 
 // idempotencyHints say what to do about a 409 over an Idempotency-Key, by its details.idempotencyKey. Each tool call
 // sends a new key, so calling the tool again never meets the same key: these say whether that is safe.
@@ -310,14 +321,17 @@ func notRunningOf(e *api.Error) map[string]any {
 func kantelErrorResult(e *api.Error) toolResult {
 	notRunning := notRunningOf(e)
 	hint := ""
-	if code, _ := notRunning["code"].(string); code == "sandbox_starting" {
-		hint = "The sandbox is still starting: call the tool again in a moment."
+	code, _ := notRunning["code"].(string)
+	if h, ok := notRunningHints[code]; ok {
+		hint = h
 	} else if h, ok := agentSteps[refusalStep(notRunning)]; ok {
 		hint = h
 	} else if held, ok := e.Details["idempotencyKey"].(string); ok {
 		hint = idempotencyHints[held]
 	} else if h, ok := placementHints[e.Reason]; ok && e.Reason != "" {
 		hint = h
+	} else if e.Code == "conflict" && strings.HasPrefix(e.Message, snapshotNameTaken) {
+		hint = "Choose another name, or pass replace to replace that snapshot."
 	} else {
 		hint = errorHints[e.Code]
 	}
