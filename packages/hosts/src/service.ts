@@ -17,18 +17,10 @@ import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
 import { createHostRoom } from "./host-room.ts";
 import { createHostSnapshots } from "./host-snapshots.ts";
 import { createHostViews, type HostView, type HostViews } from "./host-views.ts";
-import {
-	type CallOptions,
-	createHostHub,
-	DEFAULT_CALL_TIMEOUT_MS,
-	type FileOpenParams,
-	type HostHub,
-	type HostHubOptions,
-	type HostLinkClose,
-	type OpenedFile,
-	type PortSink,
-	type PortStream,
-} from "./hub.ts";
+import { createHostHub, type HostHub, type HostHubOptions } from "./hub.ts";
+import { type CallOptions, DEFAULT_CALL_TIMEOUT_MS } from "./hub-calls.ts";
+import type { HostLinkClose } from "./hub-connections.ts";
+import type { FileOpenParams, OpenedFile, PortSink, PortStream } from "./hub-streams.ts";
 import { shortId } from "./ids.ts";
 import { createJoining, type Joining, labelsOf } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";

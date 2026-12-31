@@ -35,10 +35,11 @@
  */
 import { KantelError } from "@kantel/contracts";
 import { consoleCookieName, setConsoleCookie } from "@kantel/identity/cookies";
-import { closeReason, type PortSink, type PortStream } from "./hub.ts";
+import type { PortSink, PortStream } from "./hub-streams.ts";
 import { PortHttpError, proxyHttp } from "./port-http.ts";
 import type { PortExposure } from "./relay-access.ts";
 import type { ExposureRecord, RelayStore } from "./relay-store.ts";
+import { closeReason } from "./socket-close.ts";
 import { sameSecret, sha256Hex } from "./tunnel.ts";
 
 export const PORT_TOKEN_PARAM = "_token";

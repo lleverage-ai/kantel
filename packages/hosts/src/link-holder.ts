@@ -28,19 +28,12 @@ import {
 	within,
 } from "./held-link.ts";
 import { holdingsOf } from "./holdings.ts";
+import { HostCallError } from "./host-call-error.ts";
 import { createReliableHub, type ReliableHub } from "./host-calls.ts";
-import {
-	type AcceptedHost,
-	type CallOptions,
-	createHostHub,
-	DEFAULT_CALL_TIMEOUT_MS,
-	type FileStreamHandle,
-	HostCallError,
-	type HostSocket,
-	type OpenOptions,
-	type PortSink,
-	type PortStream,
-} from "./hub.ts";
+import { type AcceptedHost, createHostHub } from "./hub.ts";
+import { type CallOptions, DEFAULT_CALL_TIMEOUT_MS } from "./hub-calls.ts";
+import type { HostSocket } from "./hub-connections.ts";
+import type { FileStreamHandle, OpenOptions, PortSink, PortStream } from "./hub-streams.ts";
 import { jsonSize } from "./json-size.ts";
 import {
 	type HostBucketSource,

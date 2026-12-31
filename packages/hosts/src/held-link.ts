@@ -7,7 +7,8 @@
  * Everything that carries more than one thing goes in batches, one at a time (`createPump`): what was handed over first
  * arrives first, and what waits is counted and bounded.
  */
-import { type FileOpenParams, HostCallError } from "./hub.ts";
+import { HostCallError } from "./host-call-error.ts";
+import type { FileOpenParams } from "./hub-streams.ts";
 import type {
 	HostCapacity,
 	HostEgressRecord,

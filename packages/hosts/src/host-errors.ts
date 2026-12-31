@@ -3,7 +3,7 @@
  * there at all, or let go of the sandbox's memory.
  */
 import { KantelError, placementError } from "@kantel/contracts";
-import { HostCallError } from "./hub.ts";
+import { HostCallError } from "./host-call-error.ts";
 
 /** Refusals of a create because its sandbox is placed already, before anything was asked of a host (`refusedTaken`). */
 export const takenErrors = new WeakSet<object>();

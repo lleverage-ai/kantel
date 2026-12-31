@@ -19,15 +19,10 @@
  */
 import type { SqlDriver } from "@kantel/sql";
 import { sqlNumber } from "@kantel/sql";
-import {
-	beforeSend,
-	type CallOptions,
-	HostCallError,
-	type HostHub,
-	type OpenOptions,
-	type PortSink,
-	type PortStream,
-} from "./hub.ts";
+import { HostCallError } from "./host-call-error.ts";
+import type { HostHub } from "./hub.ts";
+import { beforeSend, type CallOptions } from "./hub-calls.ts";
+import type { OpenOptions, PortSink, PortStream } from "./hub-streams.ts";
 import type { HostWelcome } from "./protocol.ts";
 
 export interface ReplicaRecord {

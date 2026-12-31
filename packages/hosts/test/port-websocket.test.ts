@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createFairBudget } from "../src/fair-budget.ts";
-import type { PortSink } from "../src/hub.ts";
+import type { PortSink } from "../src/hub-streams.ts";
 import { openPortWebSocket } from "../src/port-websocket.ts";
 import { PRE_OPEN_BYTES, PRE_OPEN_MESSAGES } from "../src/pre-open-buffer.ts";
 

@@ -3,9 +3,9 @@
  * operator's own hosts may have, and failing with Kantel's errors.
  */
 import { KantelError, placementError } from "@kantel/contracts";
+import { HostCallError } from "./host-call-error.ts";
 import type { HostCallOptions, ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost } from "./host-errors.ts";
-import { HostCallError } from "./hub.ts";
 import { type HostEgress, type HostGitSigning, HostMethods, needsEgressPolicy } from "./protocol.ts";
 import { enforcesPolicy, supportsGitSigning } from "./reported-host.ts";
 import type { HostRecord, HostStore } from "./store.ts";

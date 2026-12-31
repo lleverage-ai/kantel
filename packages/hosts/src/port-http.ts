@@ -4,7 +4,7 @@
  * read back into a `Response` whose body streams as it arrives. Written out by hand, as `port-websocket.ts` is, because
  * the gateway runs on Bun, whose `node:http` can't be handed a stream that isn't a socket.
  */
-import type { PortSink, PortStream } from "./hub.ts";
+import type { PortSink, PortStream } from "./hub-streams.ts";
 import { FILE_STREAM_ACK_BYTES } from "./protocol.ts";
 
 export interface PortHttpOptions {
