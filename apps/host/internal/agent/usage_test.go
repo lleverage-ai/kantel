@@ -895,4 +895,93 @@ func TestUsageInterval(t *testing.T) {
 			t.Fatalf("%d: %v, want %v", in, got, want)
 		}
 	}
+	for in, want := range map[int]time.Duration{0: time.Minute, 1: time.Second, -1: 0, 120: 120 * time.Second} {
+		if got := (Config{UsageIntervalSeconds: in}).idleUsageInterval(); got != want {
+			t.Fatalf("idle %d: %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestIdleUsageBacksOffAndWakesOnActivityOrReconnect(t *testing.T) {
+	f := &fakeProc{
+		host:  usage.HostCPU{Idle: 900, Total: 1000},
+		procs: map[int]usage.ProcCPU{},
+		rss:   map[int]int64{},
+	}
+	s := f.sampler()
+	t0 := time.Unix(1_700_000_000, 0)
+	now := t0
+	s.now = func() time.Time { return now }
+	link1 := &caller{}
+	link2 := &caller{}
+
+	// Initial sample starts CPU counters.
+	if _, ok := s.take(); ok {
+		t.Fatal("first take should only prime counters")
+	}
+
+	// First real sample fires on the fast 5 s tick so the console has figures right away.
+	now = now.Add(5 * time.Second)
+	f.host.Total += 1000
+	sample, ok, ran := s.takeDue(time.Minute, link1)
+	if !ran || !ok || sample.IntervalMs != 5000 {
+		t.Fatalf("first real sample: ran=%v ok=%v interval=%d", ran, ok, sample.IntervalMs)
+	}
+	s.keep(sample)
+	s.sentLink = link1
+
+	// Steady idle host skips 5 s ticks until 60 s elapses (1 sample/min instead of 12).
+	sent := 0
+	for i := 1; i <= 12; i++ {
+		now = now.Add(5 * time.Second)
+		f.host.Total += 1000
+		sample, ok, ran := s.takeDue(time.Minute, link1)
+		if i < 12 {
+			if ran {
+				t.Fatalf("idle tick %d (%v) sampled early", i, time.Duration(i)*5*time.Second)
+			}
+		} else {
+			if !ran || !ok || sample.IntervalMs != 60_000 {
+				t.Fatalf("idle tick 12: ran=%v ok=%v interval=%d", ran, ok, sample.IntervalMs)
+			}
+			s.keep(sample)
+			sent++
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("steady idle sent %d samples in 60 s, want 1", sent)
+	}
+
+	// New connection (e.g. Durable Object eviction/reconnect) sends immediately on the next tick.
+	now = now.Add(5 * time.Second)
+	f.host.Total += 1000
+	sample, ok, ran = s.takeDue(time.Minute, link2)
+	if !ran || !ok {
+		t.Fatalf("new link while idle should sample immediately: ran=%v ok=%v", ran, ok)
+	}
+	s.keep(sample)
+	s.sentLink = link2
+
+	// Starting a sandbox wakes the sampler on the very next 5 s tick.
+	f.vms = []usage.Process{{SandboxID: "sbx_1", Pid: 42, CPUs: 1, MemLimitBytes: 256 << 20}}
+	f.procs[42] = usage.ProcCPU{Start: 1, Ticks: 100}
+	f.rss[42] = 64 << 20
+	now = now.Add(5 * time.Second)
+	f.host.Total += 1000
+	if _, ok, ran = s.takeDue(time.Minute, link2); !ran || !ok {
+		t.Fatalf("active tick should sample immediately: ran=%v ok=%v", ran, ok)
+	}
+
+	// Going active -> idle takes one cleanup sample on the next 5 s tick, then backs off again.
+	f.vms = nil
+	now = now.Add(5 * time.Second)
+	f.host.Total += 1000
+	if _, ok, ran = s.takeDue(time.Minute, link2); !ran || !ok {
+		t.Fatalf("active->idle transition should take one final sample: ran=%v ok=%v", ran, ok)
+	}
+	now = now.Add(5 * time.Second)
+	f.host.Total += 1000
+	if _, _, ran = s.takeDue(time.Minute, link2); ran {
+		t.Fatal("second idle tick after cleanup should back off")
+	}
 }

@@ -1783,7 +1783,7 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	if err := os.WriteFile(filepath.Join(building, buildSlotFile), []byte(strconv.Itoa(link.Slot)), 0o600); err != nil {
 		return nil, nil, "", err
 	}
-	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
+	machine, err := m.launch(ctx, vm, fc.LaunchConfig{Images: []string{kernel, m.cfg.Initrd}})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -2134,9 +2134,10 @@ func tail(path string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// launch starts a VM's Firecracker in vm. reads are the files it is to boot or restore from.
-func (m *Manager) launch(ctx context.Context, vm string, reads ...string) (*fc.Machine, error) {
-	return fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Reads: reads, Tap: true})
+// launch starts a VM's Firecracker in vm. from says the files it is to boot (Images) or restore from (Snapshot).
+func (m *Manager) launch(ctx context.Context, vm string, from fc.LaunchConfig) (*fc.Machine, error) {
+	from.Binary, from.Dir, from.Confine, from.Tap = m.cfg.Firecracker, vm, m.cfg.Confine, true
+	return fc.Launch(ctx, from)
 }
 
 // drivesOf are the bundle and sticky drives s's VM has.
@@ -2147,7 +2148,7 @@ func (m *Manager) drivesOf(s *sandbox) []fc.Drive {
 // restore starts a VM in dir/vm from a snapshot (state and memory, with dir/vm/disk.ext4 already in place).
 func (m *Manager) restore(ctx context.Context, vmDir, statePath, memPath string, drives []fc.Drive, link network.Link, ph *proto.StartPhases) (*fc.Machine, *guest.Client, error) {
 	start := time.Now()
-	machine, err := m.launch(ctx, vmDir, statePath, memPath)
+	machine, err := m.launch(ctx, vmDir, fc.LaunchConfig{Snapshot: []string{statePath, memPath}})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2928,7 +2929,7 @@ func (m *Manager) boot(ctx context.Context, s *sandbox, size proto.Size, ph *pro
 	// sandbox from before them).
 	kernel := m.bootKernel(vmRootfs(vm))
 	s.starting = m.runtimeOf(vmRootfs(vm), kernel, s.meta.StickyDrives)
-	machine, err := m.launch(ctx, vm, kernel, m.cfg.Initrd)
+	machine, err := m.launch(ctx, vm, fc.LaunchConfig{Images: []string{kernel, m.cfg.Initrd}})
 	if err != nil {
 		return err
 	}

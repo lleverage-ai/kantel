@@ -10,12 +10,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 )
 
 // A confined VM's Firecracker runs as a user of its own, with no capabilities, in a mount namespace whose root holds
@@ -28,9 +31,9 @@ import (
 // The host stays the owner of every file, since it goes on to open them as root. Firecracker is let into them by group:
 //
 //   - its own (the VM's ID): its writable disks, and the snapshot files the host makes for it to fill.
-//   - one per snapshot file it restores from (readable), which only the VMs started to restore that file are given.
-//   - vmmGroup, every VM's: read-only drives, whose images VMs share, and the spool's directory, to make files in but
-//     not to list.
+//   - one per snapshot file it restores from (fileGroup), which only the VMs started to restore that file are given.
+//   - vmmGroup, every VM's: what VMs share (Firecracker, a kernel, read-only drives' images) where it isn't readable by
+//     all already, and the spool's directory, to make files in but not to list.
 //
 // It can add to its directory only until its sockets are there (closeDir), so no name the host opens later is ever its.
 const (
@@ -38,9 +41,12 @@ const (
 	// (above containers', below 2^31), clear of native isolate runtimes' (isolate.DefaultUIDBase).
 	vmmGroup = 1_910_000_000
 	vmmIDs   = 1 << 16
-	// fileGroups are the groups of snapshot files, after the VMs' IDs.
-	fileGroups     = vmmGroup + vmmIDs
-	fileGroupCount = 1 << 24
+	// fileGroups are the groups of snapshot files, up to 2^31, each given to one file only: after the VMs' IDs, and the
+	// 2^24 that a kantel-host from before groups were counted picked from at random.
+	fileGroups     = vmmGroup + vmmIDs + 1<<24
+	fileGroupCount = 1<<31 - fileGroups
+	// groupBlock is how many are set aside at a time (Confiner.fileGroup).
+	groupBlock = 1024
 )
 
 // newRoot is where, in a mount namespace with nothing else in it (emptyNamespace), a VM's root is put together.
@@ -58,11 +64,16 @@ type Confiner struct {
 	mu    sync.Mutex
 	next  uint32
 	used  map[uint32]bool
+	// groups is the file that says how many of fileGroups are set aside, and nextGroup to lastGroup are those of them
+	// this run has yet to give a file.
+	groups               string
+	nextGroup, lastGroup uint32
 }
 
 // NewConfiner answers a Confiner once it has shown that it works here, by starting Firecracker (binary) confined in
-// trial, a directory it makes and removes. spool is the directory memory snapshots may go to ("": none).
-func NewConfiner(ctx context.Context, binary, trial, spool string) (*Confiner, error) {
+// trial, a directory it makes and removes. spool is the directory memory snapshots may go to ("": none), and groups the
+// file it counts the groups it gives snapshot files in, kept for as long as they are.
+func NewConfiner(ctx context.Context, binary, trial, spool, groups string) (*Confiner, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("needs root")
 	}
@@ -70,7 +81,7 @@ func NewConfiner(ctx context.Context, binary, trial, spool string) (*Confiner, e
 	if err != nil {
 		return nil, fmt.Errorf("confining firecracker: %w", err)
 	}
-	c := &Confiner{spool: spool, empty: empty, next: rand.Uint32N(vmmIDs), used: liveIDs()}
+	c := &Confiner{spool: spool, groups: groups, empty: empty, next: rand.Uint32N(vmmIDs), used: liveIDs()}
 	if spool != "" {
 		if err := os.MkdirAll(spool, 0o700); err != nil {
 			return nil, err
@@ -273,7 +284,7 @@ func (c *Confiner) enter(cfg LaunchConfig, id uint32) (*view, error) {
 	if err := c.see(v, cfg.Binary, unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV); err != nil {
 		return nil, err
 	}
-	var reads []string
+	reads := slices.DeleteFunc(slices.Clone(cfg.Images), func(path string) bool { return path == "" })
 	// The root filesystem is a link in the VM's directory: what it says is opened, so that is a path Firecracker needs.
 	rootfs := filepath.Join(cfg.Dir, RootfsFile)
 	if target, err := os.Readlink(rootfs); err == nil {
@@ -293,10 +304,7 @@ func (c *Confiner) enter(cfg LaunchConfig, id uint32) (*view, error) {
 			return nil, err
 		}
 	}
-	for _, path := range cfg.Reads {
-		if path == "" {
-			continue
-		}
+	for _, path := range cfg.Snapshot {
 		if err := c.pin(v, path, data|unix.MS_RDONLY); err != nil {
 			return nil, err
 		}
@@ -316,9 +324,9 @@ func (c *Confiner) see(v *view, path string, flags uintptr) error {
 	return c.add(v, path, flags, false)
 }
 
-// pin is see for a file the VM boots or restores from, which stays the file opened here whatever becomes of its name:
-// the spool moves a VM's memory to the disk, and removes the file, as the VM is restored from it. In a directory v shows,
-// where its name would go with it, it is shown under Pinned.
+// pin is see for a snapshot's file, which only VMs restored from it may read. It stays the file opened here whatever
+// becomes of its name: the spool moves a VM's memory to the disk, and removes the file, as the VM is restored from it. In
+// a directory v shows, where its name would go with it, it is shown under Pinned.
 func (c *Confiner) pin(v *view, path string, flags uintptr) error {
 	return c.add(v, path, flags, true)
 }
@@ -341,12 +349,14 @@ func (c *Confiner) add(v *view, path string, flags uintptr, pinned bool) error {
 	}
 	dir := st.Mode&unix.S_IFMT == unix.S_IFDIR
 	if !dir {
-		group, err := c.readGroup(fd, self, flags&unix.MS_NOEXEC == 0)
-		if err != nil {
-			return fmt.Errorf("letting a VM read %s: %w", path, err)
-		}
-		if group != 0 {
+		if pinned {
+			group, err := c.letRead(fd, self)
+			if err != nil {
+				return fmt.Errorf("letting a VM read %s: %w", path, err)
+			}
 			v.groups = append(v.groups, group)
+		} else if err := letAllRead(st.Mode, self, flags&unix.MS_NOEXEC == 0); err != nil {
+			return fmt.Errorf("letting VMs read %s: %w", path, err)
 		}
 	}
 	v.alias(path, name)
@@ -394,39 +404,68 @@ func (v *view) shows(name string) bool {
 	return false
 }
 
-// readGroup is the group that lets a VM read the file open at fd, and run it if it is a program: 0 when anyone may (the
-// host's images), else one the file is given the first time and keeps.
-func (c *Confiner) readGroup(fd int, self string, program bool) (uint32, error) {
+// letAllRead lets every VM read the file at path, whose mode is mode, and run it if it is a program: what VMs share, such
+// as the host's images, which mostly anyone may read already.
+func letAllRead(mode uint32, path string, program bool) error {
+	if !program {
+		if mode&0o004 != 0 {
+			return nil
+		}
+		return chownMode(path, vmmGroup, 0o640)
+	}
+	// The host's own, which it may have to start unconfined: whoever owns it keeps it, and may do what they could.
+	if mode&0o005 == 0o005 {
+		return nil
+	}
+	if err := os.Chown(path, -1, vmmGroup); err != nil {
+		return err
+	}
+	return os.Chmod(path, programMode(mode))
+}
+
+// letRead lets a VM read the snapshot's file open at fd, by the group it answers, and nobody else but the host, whoever
+// could before. The file keeps the group, read with mu held: other VMs may be starting to restore it too.
+func (c *Confiner) letRead(fd int, path string) (uint32, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return 0, err
 	}
-	if program {
-		// The host's own, which it may have to start unconfined: whoever owns it keeps it, and may do what they could.
-		if st.Mode&0o005 == 0o005 {
-			return 0, nil
-		}
-		group := fileGroup(st.Gid)
-		if err := os.Chown(self, -1, int(group)); err != nil {
-			return 0, err
-		}
-		return group, os.Chmod(self, programMode(st.Mode))
+	group, err := c.fileGroup(st.Gid)
+	if err != nil {
+		return 0, err
 	}
-	if st.Mode&0o004 != 0 {
-		return 0, nil
-	}
-	group := fileGroup(st.Gid)
-	return group, chownMode(self, int(group), 0o640)
+	return group, chownMode(path, int(group), 0o640)
 }
 
-// fileGroup is gid if it is one given to a file for VMs to read it, else a new one.
-func fileGroup(gid uint32) uint32 {
+// fileGroup is gid if it is one given to a file for VMs to read it, else one no file has had: they are counted, in blocks
+// set aside in c.groups before any is given, so neither a restart nor a crash gives one again. Called with mu held.
+func (c *Confiner) fileGroup(gid uint32) (uint32, error) {
 	if gid >= fileGroups && gid < fileGroups+fileGroupCount {
-		return gid
+		return gid, nil
 	}
-	return fileGroups + rand.Uint32N(fileGroupCount)
+	if c.nextGroup == c.lastGroup {
+		var aside uint64
+		raw, err := os.ReadFile(c.groups)
+		if err == nil {
+			aside, err = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32)
+		} else if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("the groups given to snapshots' files: %w", err)
+		}
+		if aside+groupBlock > fileGroupCount {
+			return 0, fmt.Errorf("no group left for a snapshot's file (%s)", c.groups)
+		}
+		if err := fsutil.WriteFileDurably(c.groups, []byte(strconv.FormatUint(aside+groupBlock, 10)+"\n"), 0o600); err != nil {
+			return 0, err
+		}
+		c.nextGroup, c.lastGroup = uint32(aside), uint32(aside+groupBlock)
+	}
+	c.nextGroup++
+	return fileGroups + c.nextGroup - 1, nil
 }
 
 // programMode is mode with its group let read and run it.

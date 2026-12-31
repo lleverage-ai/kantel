@@ -19,6 +19,10 @@ import (
 const (
 	// defaultUsageInterval is how often the host samples itself and its sandboxes (usageIntervalSeconds).
 	defaultUsageInterval = 5 * time.Second
+	// defaultIdleUsageInterval is how often an idle host (no running or held sandboxes) samples and sends usage:
+	// still 5 points per 5-minute rollup so the console's graphs and sparklines stay populated, while cutting idle
+	// WebSocket frames and acks by 12x.
+	defaultIdleUsageInterval = time.Minute
 	// usageBacklog bounds the samples kept, those not sent yet and those Kantel hasn't acknowledged (FeatureUsageAcks):
 	// past it the oldest go. 120 is 10 minutes at the default interval, a few hundred kilobytes for a busy host.
 	usageBacklog = 120
@@ -45,6 +49,19 @@ func (c Config) usageInterval() time.Duration {
 		return defaultUsageInterval
 	default:
 		return time.Duration(min(c.UsageIntervalSeconds, 300)) * time.Second
+	}
+}
+
+// idleUsageInterval is how often an idle host (nothing running) samples and sends usage: defaultIdleUsageInterval
+// when UsageIntervalSeconds is unset (the default 5 s active cadence), or the explicitly configured interval.
+func (c Config) idleUsageInterval() time.Duration {
+	switch {
+	case c.UsageIntervalSeconds < 0:
+		return 0
+	case c.UsageIntervalSeconds == 0:
+		return defaultIdleUsageInterval
+	default:
+		return c.usageInterval()
 	}
 }
 
@@ -85,6 +102,42 @@ type usageSampler struct {
 	latest      *proto.UsageSample
 	// memory is the last take's microVMs' memory, for the host's memory plan (memory.go).
 	memory []memplan.Reading
+	// wasActive is whether the last tick saw any running or held sandboxes: going active -> idle takes one more sample
+	// so counters sweep and the memory plan clears before backing off to idleUsageInterval.
+	wasActive bool
+	// sentLink is the connection on which at least one sample has been sent, so an idle host on a new connection sends
+	// a fresh reading right away rather than waiting out idleUsageInterval.
+	sentLink *caller
+}
+
+func hasSharedSandboxes(shared []usage.Shared) bool {
+	for _, sh := range shared {
+		if len(sh.Sandboxes) > 0 || len(sh.Held) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// takeDue takes a reading if a tick is due, reusing the single tier snapshot across the activity check and the sample.
+// Active hosts, hosts without a first sample yet, hosts that just became idle, and idle hosts on a new connection
+// sample on the fast interval; steady idle hosts back off to idleInterval.
+func (s *usageSampler) takeDue(idleInterval time.Duration, link *caller) (proto.UsageSample, bool, bool) {
+	procs := s.processes()
+	shared := s.shared()
+	active := len(procs) > 0 || hasSharedSandboxes(shared)
+	if !active {
+		s.mu.Lock()
+		hasLatest := s.latest != nil
+		newLink := link != nil && link != s.sentLink
+		s.mu.Unlock()
+		if hasLatest && !s.wasActive && !newLink && s.now().Sub(s.hostAt) < idleInterval {
+			return proto.UsageSample{}, false, false
+		}
+	}
+	s.wasActive = active
+	sample, ok := s.takeWith(procs, shared)
+	return sample, ok, true
 }
 
 func (h *Host) newUsageSampler() *usageSampler {
@@ -119,9 +172,12 @@ func (h *Host) newUsageSampler() *usageSampler {
 // Each counter is stamped when it is read, not when the tick was due: a tick late after a slow send, or one that
 // waited on the tiers, still divides each CPU time by the time it took.
 func (s *usageSampler) take() (proto.UsageSample, bool) {
+	return s.takeWith(s.processes(), s.shared())
+}
+
+func (s *usageSampler) takeWith(procs []usage.Process, shared []usage.Shared) (proto.UsageSample, bool) {
 	defer s.counters.Sweep()
 	s.memory = nil
-	procs := s.processes()
 	cpu, err := s.readHostCPU()
 	now := s.now()
 	if err != nil {
@@ -131,12 +187,12 @@ func (s *usageSampler) take() (proto.UsageSample, bool) {
 	s.hostCPU, s.hostAt = cpu, now
 	if prevAt.IsZero() {
 		// The sandboxes' counters start here too, so they have a figure at the next sample.
-		s.sandboxes(procs, usage.Memory{})
+		s.sandboxesWith(procs, shared, usage.Memory{})
 		return proto.UsageSample{}, false
 	}
 	busy, ok := usage.HostCPUBusy(prev, cpu)
 	if !ok || !now.After(prevAt) {
-		s.sandboxes(procs, usage.Memory{})
+		s.sandboxesWith(procs, shared, usage.Memory{})
 		return proto.UsageSample{}, false
 	}
 	// The interval as measured, in the 1 s to 5 minutes the control plane takes (a tick a little early, or one after the
@@ -150,7 +206,7 @@ func (s *usageSampler) take() (proto.UsageSample, bool) {
 	if disk, err := s.readDisk(); err == nil {
 		out.Host.DiskUsedBytes, out.Host.DiskTotalBytes = disk.Used, disk.Total
 	}
-	out.Sandboxes = s.sandboxes(procs, mem)
+	out.Sandboxes = s.sandboxesWith(procs, shared, mem)
 	if len(out.Sandboxes) > maxUsageSandboxes {
 		// The control plane refuses a tick with more (packages/hosts/src/facts.ts, MAX_USAGE_SANDBOXES).
 		out.Sandboxes = out.Sandboxes[:maxUsageSandboxes]
@@ -162,10 +218,14 @@ func (s *usageSampler) take() (proto.UsageSample, bool) {
 // a figure: a microVM's Firecracker process (and its guest's own memory figures), and each account's isolate runtime
 // shared out among its sandboxes.
 func (s *usageSampler) sandboxes(procs []usage.Process, mem usage.Memory) []proto.SandboxUsage {
+	return s.sandboxesWith(procs, s.shared(), mem)
+}
+
+func (s *usageSampler) sandboxesWith(procs []usage.Process, shared []usage.Shared, mem usage.Memory) []proto.SandboxUsage {
 	out := []proto.SandboxUsage{}
 	// The isolates first, and each runtime read as soon as its sandboxes' command times were (Shared), so the two
 	// cover the same interval.
-	for _, sh := range s.shared() {
+	for _, sh := range shared {
 		out = append(out, s.isolates(mem, sh)...)
 	}
 	guests := guestMemory(procs)
@@ -482,6 +542,7 @@ func (h *Host) RunUsage(ctx context.Context) {
 	if interval <= 0 {
 		return
 	}
+	idleInterval := h.cfg.idleUsageInterval()
 	s := h.newUsageSampler()
 	h.mu.Lock()
 	h.usage = s
@@ -499,17 +560,26 @@ func (h *Host) RunUsage(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// The tick only wakes the sampler: each reading is stamped as it is taken.
-			if sample, ok := h.takeUsage(s); ok {
-				s.keep(sample)
-			}
 			h.mu.Lock()
 			link, acks := h.link, h.usageAcks
 			h.mu.Unlock()
+			// The tick only wakes the sampler: each reading is stamped as it is taken. An idle host backs off to
+			// idleInterval while still waking on the next fast tick when a sandbox starts or the connection changes.
+			if sample, ok, ran := s.takeDue(idleInterval, link); ran {
+				h.observeMemory(s.now(), s.memory)
+				if ok {
+					s.keep(sample)
+				}
+			}
 			if link == nil {
 				continue
 			}
 			sent, dropped, unconfirmed := s.flush(link, acks, func(sample proto.UsageSample) error { return h.sendUsage(link, sample) })
+			if sent > 0 {
+				s.mu.Lock()
+				s.sentLink = link
+				s.mu.Unlock()
+			}
 			if dropped > 0 {
 				h.log.Warn("usage samples dropped while the control plane was out of reach", "dropped", dropped, "sent", sent)
 			}

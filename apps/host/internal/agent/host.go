@@ -75,6 +75,8 @@ type Host struct {
 	net     *network.Manager
 	proxy   *egress.Proxy
 	facts   proto.Facts
+	// confined is whether the VMs it starts are confined (Facts.VMsConfined); nil when it starts none.
+	confined *bool
 	// callKantel stands in for the link to Kantel in tests (nil: the link).
 	callKantel func(ctx context.Context, method string, params any) (json.RawMessage, error)
 	// secrets holds sandboxes' protected values, in memory only, fetched from Kantel (secrets.fetch) on first use.
@@ -187,13 +189,15 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	all := len(cfg.Tiers) == 0
 	kvm, _ := hostinfo.KVM()
 	var confine *fc.Confiner
-	if kvm && fileExists(cfg.Firecracker) {
+	if kvm && cfg.RunsVMs() && fileExists(cfg.Firecracker) {
 		if confine, err = confiner(cfg, filepath.Join(cfg.Root, "vmm-trial")); err != nil {
 			if cfg.RequireConfinedVMs {
 				return nil, fmt.Errorf("VMs can't be confined here, and requireConfinedVMs is set: %w", err)
 			}
 			log.Warn("VMs aren't confined: each one's Firecracker runs as kantel-host's own user", "error", err)
 		}
+		confined := err == nil
+		h.confined = &confined
 	}
 	if (all || want[microvm.Tier]) && kvm && fileExists(cfg.Firecracker) && fileExists(cfg.Kernel) && fileExists(cfg.SandboxImage) {
 		netm, err := network.New(cfg.Subnet, cfg.ProxyPort, false)
@@ -318,16 +322,30 @@ func confiner(cfg Config, trial string) (*fc.Confiner, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	spool, _ := cfg.spool()
-	return fc.NewConfiner(ctx, cfg.Firecracker, trial, spool)
+	return fc.NewConfiner(ctx, cfg.Firecracker, trial, spool, filepath.Join(cfg.Root, "snapshot-groups"))
 }
 
 // CheckConfinement adds doctor's check that this machine can run each VM's Firecracker confined, once there is one to
 // try: advice, unless the config requires it.
 func CheckConfinement(cfg Config, checks []hostinfo.Check) []hostinfo.Check {
-	if kvm, _ := hostinfo.KVM(); !kvm || !fileExists(cfg.Firecracker) {
+	if kvm, _ := hostinfo.KVM(); !kvm || !cfg.RunsVMs() || !fileExists(cfg.Firecracker) {
 		return checks
 	}
 	return append(checks, checkConfinement(cfg))
+}
+
+// TryConfinement is why this machine can't run each VM's Firecracker confined, or nil when it can: tried beside a
+// running host, with the config's Firecracker.
+func TryConfinement(cfg Config) error {
+	trial, err := os.MkdirTemp(cfg.Root, "vmm-doctor-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(trial)
+	// Without the spool, which is the running host's.
+	cfg.SpoolMaxMiB = -1
+	_, err = confiner(cfg, trial)
+	return err
 }
 
 func checkConfinement(cfg Config) hostinfo.Check {
@@ -336,15 +354,11 @@ func checkConfinement(cfg Config) hostinfo.Check {
 		c.Detail = "needs root to try"
 		return c
 	}
-	trial, err := os.MkdirTemp(cfg.Root, "vmm-doctor-")
-	if err == nil {
-		defer os.RemoveAll(trial)
-		// Without the spool, which is the running host's.
-		cfg.SpoolMaxMiB = -1
-		_, err = confiner(cfg, trial)
-	}
-	if err != nil {
+	if err := TryConfinement(cfg); err != nil {
 		c.State, c.Detail = hostinfo.StateFail, "each VM's Firecracker runs as kantel-host's own user: "+err.Error()
+		if cfg.RequireConfinedVMs {
+			c.Detail = "kantel-host won't start, as requireConfinedVMs is set: " + err.Error()
+		}
 		return c
 	}
 	c.State, c.OK, c.Detail = hostinfo.StateOK, true, "each VM's Firecracker runs as a user of its own, seeing only its VM's files"
@@ -475,7 +489,7 @@ func (h *Host) makeFacts() proto.Facts {
 		Version: h.version, Protocol: proto.ProtocolVersion, OS: runtime.GOOS, Arch: hostinfo.Arch(), Kernel: hostinfo.Kernel(),
 		Hostname: name, CPUs: runtime.NumCPU(), MemoryMiB: max(0, total-reserve), DiskGiB: hostinfo.FreeDiskGiB(h.cfg.Root),
 		KVM: kvm, Nested: nested && kvm, Tiers: h.Tiers(), Sizes: sizes, Disk: disk, Labels: h.cfg.Labels, Egress: h.cfg.Egress,
-		Features: features,
+		Features: features, VMsConfined: h.confined,
 	}
 }
 

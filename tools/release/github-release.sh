@@ -6,9 +6,9 @@
 # there once they are packed (--dry-run lists it without).
 #
 # A version without a prerelease part (0.1.0) is marked the latest release, so
-# https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh, the host join command Kantel prints,
-# and releases/latest/download/install-cli.sh, the commands' installer, serve it. A prerelease (0.2.0-rc.1) is marked a prerelease and never the latest; install it with
-# `install.sh --version 0.2.0-rc.1`. If the release exists already with every file, nothing changes; if it exists
+# https://kantel.dev/host.sh, the host join command Kantel prints, installs it, and so do
+# releases/latest/download/install.sh, which older control planes print, and install-cli.sh. A prerelease (0.2.0-rc.1)
+# is marked a prerelease and never the latest; install it with `install.sh --version 0.2.0-rc.1`. If the release exists already with every file, nothing changes; if it exists
 # without some of them (a run that stopped part way), the files are uploaded again, replacing those there.
 #
 # It needs gh, signed in with permission to write the repository's contents (GH_TOKEN in the workflow). --dry-run

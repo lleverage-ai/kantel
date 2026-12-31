@@ -498,6 +498,19 @@ func TestFetchCosign(t *testing.T) {
 	}
 }
 
+// The host's installer checks kantel-host with the same cosign (apps/host/install.sh).
+func TestTheInstallerPinsTheSameCosign(t *testing.T) {
+	script, err := os.ReadFile("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{`COSIGN_VERSION="` + CosignVersion + `"`, `COSIGN_SHA256_AMD64="` + cosignAMD64SHA256 + `"`, `COSIGN_SHA256_ARM64="` + cosignARM64SHA256 + `"`} {
+		if !strings.Contains(string(script), "\n"+line+"\n") {
+			t.Errorf("install.sh doesn't have %s", line)
+		}
+	}
+}
+
 // Another cosign in the pinned one's place is neither run nor left for a check to run, whatever version it prints.
 func TestFetchCosignTrustsOnlyThePinnedDigest(t *testing.T) {
 	dir := t.TempDir()

@@ -29,7 +29,7 @@ kantel hosts add build-box --account acc_…  # into an organisation
 It prints a one-line command with a one-use `kth_…` token that is valid for an hour (`--expires <minutes>` changes this). Run that command on the machine as root:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
 ```
 
 It checks the machine, installs `kantel-host` and the sandbox images, registers with the token and starts the service. The token works once. If someone else tries to use it, they get a 403.

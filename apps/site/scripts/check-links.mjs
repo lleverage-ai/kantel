@@ -76,3 +76,13 @@ if (`https://github.com/${cliRepo}` !== GITHUB_URL) {
 	console.error(`check-links: cli.sh downloads ${cliRepo}, but the site links to ${GITHUB_URL}`);
 	process.exit(1);
 }
+
+// The host installer is served at /host.sh, the repository's own copy.
+const hostInstaller = join(dist, "host.sh");
+if (
+	!existsSync(hostInstaller) ||
+	readFileSync(hostInstaller, "utf8") !== readFileSync(join(dist, "../../../apps/host/install.sh"), "utf8")
+) {
+	console.error("check-links: dist/host.sh isn't apps/host/install.sh; run scripts/sync-installers.mjs again");
+	process.exit(1);
+}

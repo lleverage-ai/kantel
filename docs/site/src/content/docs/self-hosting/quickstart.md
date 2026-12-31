@@ -60,7 +60,7 @@ That address is where the host connects to, and where your desktop, browser and 
 A host runs `kantel-host`, which boots every sandbox from a kernel and a disk image. Kantel's releases carry it for x86_64 and arm64. Put it in `/usr/local/bin` without joining yet:
 
 ```sh
-curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --no-join
+curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --no-join
 ```
 
 The installer picks the binary for the machine and checks it against the release's `SHA256SUMS`. The kernel and images are published too: the installer fetches them in the next step and checks each one's SHA-256. The default sandbox is Ubuntu 26.04 with Docker, an Openbox desktop with a dock, Chromium and SSH. They're published for x86_64 and arm64, and the installer takes the ones for the machine. The arm64 ones are boot-checked in emulation, not yet on arm64 hardware. To use images of your own, build them as [Hosts](/hosts/#get-kantel-host-and-the-images) shows and add `--images ~/kantel-images` to the install.
@@ -84,7 +84,7 @@ kantel-admin host add --name host-1
 ```text
 Run this on the machine as root, before 2026-11-03 10:37 UTC:
 
-  curl -fsSL https://github.com/lleverage-ai/kantel/releases/latest/download/install.sh | sudo sh -s -- --url http://127.0.0.1:58090 --token kth_…
+  curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url http://127.0.0.1:58090 --token kth_…
 ```
 
 Run it. The installer fetches `kantel-host` again (the release may have moved on), then `kantel-host install` copies itself to `/usr/local/bin/kantel-host`, downloads Firecracker and the images (about 1 GB), registers with the control plane and starts the `kantel-host` systemd service. The token works once. Then:

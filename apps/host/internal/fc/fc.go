@@ -109,9 +109,9 @@ type LaunchConfig struct {
 	Dir string
 	// Confine starts it confined; nil, as the host's own user, seeing all the host does.
 	Confine *Confiner
-	// Reads are the files outside Dir's drives that it boots or restores from: a kernel and initramfs, or a snapshot's
-	// state and memory. Confined, it can open no others.
-	Reads []string
+	// Images are the host's own files it boots from, which VMs share: a kernel and initramfs ("": none). Snapshot are the
+	// state and memory it restores from, which hold a sandbox's data. Confined, it can open no others outside Dir's drives.
+	Images, Snapshot []string
 	// Tap says the VM has a network device.
 	Tap bool
 }
