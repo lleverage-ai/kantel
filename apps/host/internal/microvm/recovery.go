@@ -72,12 +72,12 @@ func (m *Manager) adopt() error {
 		r.s.link = &link
 		links = append(links, link)
 	}
-	netErr := m.cfg.Network.Adopt(links)
-	if netErr != nil {
-		m.log.Error("couldn't put the running sandboxes' network rules in place; their networks are off until that works", "sandboxes", len(links), "error", netErr)
-	}
+	off := m.cfg.Network.Adopt(links)
 	for _, r := range adopted {
-		r.s.networkOff = netErr != nil
+		if err := off[r.s.link.Slot]; err != nil {
+			r.s.networkOff = true
+			m.log.Error("a running sandbox's network couldn't be put back; it is off until that works", "sandbox", r.s.meta.ID, "error", err)
+		}
 		m.adoptRunning(r.s, r.machine)
 	}
 	return nil

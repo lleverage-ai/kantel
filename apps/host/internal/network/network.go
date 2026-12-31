@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -67,8 +68,10 @@ type Manager struct {
 	wanted, written int
 	// writing is held while the chain is written (settle). Taken before mu, never after.
 	writing sync.Mutex
-	// DryRun records commands instead of running them, and Fail says which of them fail (tests).
+	// DryRun records commands instead of running them, Fail says which of them fail, and Down which devices are down
+	// (tests).
 	DryRun   bool
+	Down     []string
 	Commands []string
 	Fail     func(command string) error
 	recorded sync.Mutex
@@ -246,8 +249,9 @@ func (m *Manager) slotAddrs(slot int) (netip.Addr, netip.Addr) {
 func (m *Manager) slots() int { return 1 << (32 - m.base.Bits() - 2) }
 
 // Adopt takes over the links of the sandboxes a restart of the host found running, all of them: from here on what comes
-// from any other sandbox device is dropped. On an error none of them gets any traffic until Restore has worked for it.
-func (m *Manager) Adopt(links []Link) error {
+// from any other sandbox device is dropped. It answers what went wrong by the slot of each link that is shut for it, which
+// gets no traffic until Restore has worked for it: all of them where their rules couldn't be written.
+func (m *Manager) Adopt(links []Link) map[int]error {
 	for _, link := range links {
 		m.disableIPv6(link.Tap)
 	}
@@ -257,13 +261,34 @@ func (m *Manager) Adopt(links []Link) error {
 			m.links[link.Slot] = link
 		}
 	})
-	if err != nil {
-		for _, link := range links {
-			err = errors.Join(err, m.shut(link))
+	off := map[int]error{}
+	for _, link := range links {
+		wrong := err
+		// The previous run may have shut it, and not opened it again before it ended.
+		if wrong == nil && !m.isUp(link) {
+			wrong = m.open(link)
+		}
+		if wrong != nil {
+			off[link.Slot] = errors.Join(wrong, m.shut(link))
 		}
 	}
-	return err
+	return off
 }
+
+// isUp says whether a link's device is up.
+func (m *Manager) isUp(link Link) bool {
+	if m.DryRun {
+		return !slices.Contains(m.Down, link.Tap)
+	}
+	raw, err := os.ReadFile("/sys/class/net/" + link.Tap + "/flags")
+	if err != nil {
+		return false
+	}
+	flags, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 0, 32)
+	return err == nil && flags&1 != 0 // IFF_UP
+}
+
+func (m *Manager) open(link Link) error { return m.run("ip", "link", "set", link.Tap, "up") }
 
 // shut takes a link's device down: it gets no traffic, whatever the rules are.
 func (m *Manager) shut(link Link) error { return m.run("ip", "link", "set", link.Tap, "down") }
@@ -274,7 +299,7 @@ func (m *Manager) Restore(link Link) error {
 	if err := m.settle(); err != nil {
 		return err
 	}
-	return m.run("ip", "link", "set", link.Tap, "up")
+	return m.open(link)
 }
 
 // change changes links and writes their rules.
@@ -362,7 +387,7 @@ func (m *Manager) Add(egress string) (Link, error) {
 	go func() { rules <- m.change(func() { m.links[slot] = link }) }()
 	err := m.makeDevice(link)
 	if err = errors.Join(err, <-rules); err == nil {
-		err = m.run("ip", "link", "set", link.Tap, "up")
+		err = m.open(link)
 	}
 	if err != nil {
 		m.Remove(link)

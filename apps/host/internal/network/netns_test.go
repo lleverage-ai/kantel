@@ -128,8 +128,8 @@ func TestARestartKeepsTheRules(t *testing.T) {
 	if in(ask(link, link.GuestIP.String())).Run() == nil {
 		t.Fatal("a link the host doesn't know reached the proxy")
 	}
-	if err := m.Adopt([]Link{link}); err != nil {
-		t.Fatal(err)
+	if off := m.Adopt([]Link{link}); len(off) != 0 {
+		t.Fatal(off)
 	}
 	if err := in(ask(link, link.GuestIP.String())).Run(); err != nil {
 		t.Fatal("a link the host took over didn't reach the proxy")
@@ -159,8 +159,8 @@ func TestARestartKeepsTheRules(t *testing.T) {
 	before := count(link.GuestIP.String())
 	for range 20 {
 		m = host()
-		if err := m.Adopt([]Link{link}); err != nil {
-			t.Fatal(err)
+		if off := m.Adopt([]Link{link}); len(off) != 0 {
+			t.Fatal(off)
 		}
 	}
 	if err := os.WriteFile(stop, nil, 0o600); err != nil {
@@ -190,5 +190,13 @@ func TestARestartKeepsTheRules(t *testing.T) {
 	}
 	if err := m.Restore(link); err != nil || in(ask(link, link.GuestIP.String())).Run() != nil {
 		t.Errorf("a restored link didn't reach the proxy (%v)", err)
+	}
+	// Shut as the host stops, it is open again once the next has taken it over.
+	if err := m.shut(link); err != nil {
+		t.Fatal(err)
+	}
+	m = host()
+	if off := m.Adopt([]Link{link}); len(off) != 0 || in(ask(link, link.GuestIP.String())).Run() != nil {
+		t.Errorf("a link the run before shut didn't reach the proxy (%v)", off)
 	}
 }

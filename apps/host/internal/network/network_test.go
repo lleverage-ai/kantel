@@ -132,11 +132,26 @@ func TestAdoptWritesEveryLinkAtOnceOrShutsThem(t *testing.T) {
 	}
 	adopted := []Link{m.LinkFor(3, EgressProxy), m.LinkFor(5, EgressNone), m.LinkFor(7, EgressOpen)}
 	m.Commands = nil
-	if err := m.Adopt(adopted); err != nil {
-		t.Fatal(err)
+	if off := m.Adopt(adopted); len(off) != 0 {
+		t.Fatal(off)
 	}
 	if got := links(t, m); !slices.Equal(got, []string{"kt3", "kt7"}) || len(m.Commands) != len(adopted)+1 {
 		t.Fatalf("let on %v, by %q", got, m.Commands)
+	}
+
+	// Two the run before had shut are opened, and one that can't be is the only one off.
+	stuck := errors.New("no such device")
+	m.Commands, m.Down, m.Fail = nil, []string{"kt3", "kt5"}, func(c string) error {
+		if c == "ip link set kt5 up" {
+			return stuck
+		}
+		return nil
+	}
+	if off := m.Adopt(adopted); len(off) != 1 || !errors.Is(off[5], stuck) {
+		t.Fatal(off)
+	}
+	if !has(m.Commands, "ip link set kt3 up") || !has(m.Commands, "ip link set kt5 down") || has(m.Commands, "ip link set kt7 up") {
+		t.Fatalf("%q", m.Commands)
 	}
 
 	m, err = New("10.231.0.0/16", 3129, true)
@@ -150,8 +165,11 @@ func TestAdoptWritesEveryLinkAtOnceOrShutsThem(t *testing.T) {
 		}
 		return nil
 	}
-	if err := m.Adopt(adopted); !errors.Is(err, broken) {
-		t.Fatal(err)
+	off := m.Adopt(adopted)
+	for _, link := range adopted {
+		if !errors.Is(off[link.Slot], broken) {
+			t.Fatal(off)
+		}
 	}
 	if err := m.Restore(adopted[0]); !errors.Is(err, broken) {
 		t.Fatal(err)
