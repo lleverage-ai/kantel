@@ -1,5 +1,6 @@
 // The deployed Worker in workerd (Miniflare), for tests: its own entry with the dev one's mock Access issuer, both Durable
 // Objects with a way to reset them, as a deploy or a fault does, and hosts that dial it over real WebSockets.
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
 	decodeStreamFrame,
@@ -318,7 +319,11 @@ export class DialledHost {
 		if (!asked.startsWith("GET ") && !asked.startsWith("POST ")) return say(frame.payload);
 		if (/\r\nupgrade: websocket\r\n/i.test(asked)) {
 			this.#heads.set(stream, "socket");
-			return text("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+			const key = /\r\nsec-websocket-key: ([^\r\n]+)/i.exec(asked)?.[1];
+			const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+			return text(
+				`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+			);
 		}
 		text(`HTTP/1.1 200 OK\r\ncontent-length: ${asked.length}\r\n\r\n${asked}`);
 		this.#send({ type: "stream.close", stream, reason: "done" });
