@@ -2,7 +2,7 @@
 
 // Real-VM test of a guest agent that stops answering (TASK-5682): the host marks the sandbox unresponsive and says so
 // in an event; a start with Reset (a recovery) ends the frozen VM and boots it cold from its disk, its files kept and
-// its agent answering again; a plain start of a frozen one does the same; a stop of a frozen one doesn't wait on its
+// its agent answering again; a plain start of a frozen one is refused, for its caller to reset it; a stop of a frozen one doesn't wait on its
 // sync; and a stop of one already stopped answers a snapshot of its disk.
 //
 // It needs root, /dev/kvm, Firecracker, the guest kernel, a sandbox image and a static kantel-guest:
@@ -14,6 +14,7 @@ package microvm
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -135,10 +136,13 @@ func TestUnresponsiveGuest(t *testing.T) {
 		t.Fatal("the recovery didn't boot it again")
 	}
 
-	// A plain start of a frozen one resets it too, rather than answering it as running.
+	// A plain start of a frozen one is refused, rather than answered as running, for its caller to reset it.
 	freeze()
 	unresponsive()
-	if _, err := m.Resume(ctx, proto.ResumeParams{SandboxID: id}, true); err != nil {
+	if _, err := m.Resume(ctx, proto.ResumeParams{SandboxID: id}, true); !errors.Is(err, ErrNotAnswering) {
+		t.Fatalf("a start of a frozen sandbox: %v", err)
+	}
+	if _, err := m.Resume(ctx, proto.ResumeParams{SandboxID: id, Reset: true}, true); err != nil {
 		t.Fatal(err)
 	}
 	if third := bootID(); third == second {

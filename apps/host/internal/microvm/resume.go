@@ -12,6 +12,11 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
+// ErrNotAnswering is a start or resume, without Reset, of a running sandbox whose guest agent doesn't answer: running as
+// far as the host knows, but of no use. Nothing is changed: whoever asked has it booted again (Reset) with what that boot
+// is to have, its egress above all.
+var ErrNotAnswering = conflict("the sandbox's guest agent doesn't answer")
+
 // Resume restores a stopped sandbox from its memory snapshot, or boots it from its disk when it has none.
 //
 // A start that fails after it let go of the memory the sandbox was stopped with (a rebase clears it) says so, as a
@@ -23,16 +28,14 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.meta.State == proto.StateRunning && s.machine != nil && (p.Reset || !m.answers(ctx, s)) {
-		// A recovery (Reset), or a start or resume of a machine whose guest agent doesn't answer: running as far as the
-		// host knows, but of no use. It is reset, its disk kept and its memory lost, and booted cold from that disk below,
-		// rather than answered as running.
-		why := "its guest agent doesn't answer"
+	if s.meta.State == proto.StateRunning && s.machine != nil {
 		if p.Reset {
-			why = "a recovery"
+			// Its disk kept and its memory lost, and booted cold from that disk below, with the egress and signing p gives it.
+			m.reset(s, "asked to")
+			coldBoot = true
+		} else if !m.answers(ctx, s) {
+			return proto.SandboxInfo{}, ErrNotAnswering
 		}
-		m.reset(s, why)
-		coldBoot = true
 	}
 	if s.meta.State == proto.StateRunning {
 		return m.runningAlready(s, p, coldBoot)
