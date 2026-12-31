@@ -15,10 +15,8 @@
 
 import {
 	type KeyboardEvent,
-	type MouseEvent,
 	memo,
 	type ReactNode,
-	type RefObject,
 	startTransition,
 	useCallback,
 	useEffect,
@@ -28,31 +26,10 @@ import {
 	useState,
 } from "react";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
-import { useNow } from "../primitives/clock.ts";
-import { CopyButton, inputClass } from "../primitives/controls.tsx";
-import { focusLost, keepingFocus } from "../primitives/focus.ts";
-import { compactAge, HOUR, MINUTE } from "../primitives/format.ts";
-import {
-	ChevronRightIcon,
-	ClockIcon,
-	GlobeIcon,
-	PencilIcon,
-	PlusIcon,
-	StopIcon,
-	TerminalIcon,
-} from "../primitives/icons.tsx";
+import { keepingFocus } from "../primitives/focus.ts";
+import { PlusIcon, StopIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
-import {
-	CloseIcon,
-	DesktopIcon,
-	EllipsisIcon,
-	PauseIcon,
-	PlayIcon,
-	ReconnectIcon,
-	TrashIcon,
-} from "../primitives/lucide.tsx";
-import { Menu, type MenuEntry } from "../primitives/menu.tsx";
-import { useOnScreen } from "../primitives/on-screen.ts";
+import { CloseIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { useShortcuts } from "../primitives/shortcuts.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -60,19 +37,13 @@ import { SplitButton } from "../primitives/split-button.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import { ActionNotice } from "./action-notice.tsx";
-import { BaseOutdatedBadge } from "./base-outdated.tsx";
 import {
 	type ComputeAccount,
 	type CreateSandboxInput,
-	cliSshCommand,
-	costText,
 	DEFAULT_SANDBOX_SHAPES,
 	type Environment,
-	environmentNamesText,
 	type HostingMode,
-	memoryText,
 	movingPollMs,
-	SANDBOX_KIND_LABELS,
 	type Sandbox,
 	type SandboxesSource,
 	type SandboxShapes,
@@ -80,34 +51,28 @@ import {
 	type SaveSnapshotOptions,
 	sandboxActions,
 	sandboxesPollMs,
-	sandboxMachineText,
 	sandboxMoving,
-	sandboxScreen,
-	sandboxSpec,
-	showsCpu,
 	showsHostUnreachable,
-	sizeText,
-	stoppedByText,
-	stopsInText,
 	type Template,
 } from "./compute-model.ts";
 import { groupRows, keepSame, type RowGroup, ticksOf } from "./list-groups.ts";
 import {
+	isPlaceholder,
 	keepSandboxes,
 	ListKeeper,
 	type LocalChange,
 	lastSandboxes,
 	localLeft,
+	placeholderId,
 	useFollowSandboxes,
 	useReadOnTimer,
 } from "./live-sandboxes.ts";
-import { seriesOf, useLiveUsage } from "./live-usage.ts";
-import { preloadMetrics, SandboxMetricsDialog } from "./metrics-dialog.tsx";
+import { SandboxMetricsDialog } from "./metrics-dialog.tsx";
 import { NewSandboxDialog } from "./new-sandbox.tsx";
-import { typedName } from "./new-sandbox-form.ts";
-import { ACTING_STATES, computePage, messageOf, SandboxStateLabel, tableFrame, th } from "./parts.tsx";
-import { noteRunAsked, unlessAskedSince } from "./run-requests.ts";
-import { DeleteDialog, type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
+import { computePage, messageOf, tableFrame } from "./parts.tsx";
+import { unlessAskedSince } from "./run-requests.ts";
+import { DeleteDialog, type SandboxNotice } from "./sandbox-actions.tsx";
+import { column, head, type Widths } from "./sandbox-columns.ts";
 import {
 	creatorCount,
 	creatorText,
@@ -116,6 +81,10 @@ import {
 	type SandboxFilters,
 	sandboxesShown,
 } from "./sandbox-filters.ts";
+import { SandboxPhoneRow } from "./sandbox-phone-row.tsx";
+import { SandboxRow } from "./sandbox-row.tsx";
+import type { RowCalls, SandboxRowView } from "./sandbox-row-actions.tsx";
+import { failureOf } from "./sandbox-row-failure.tsx";
 import {
 	ChangeCounter,
 	changeTaken,
@@ -126,13 +95,7 @@ import {
 	stillToDo,
 } from "./sandbox-selection.ts";
 import { SandboxToolbar } from "./sandbox-toolbar.tsx";
-import { ROW_USAGE_SPAN_MS, UsageSparkline } from "./usage-sparkline.tsx";
-
-export { sandboxesShown } from "./sandbox-filters.ts";
-export { showsCpu };
-
-/** A view of one sandbox's page that a row links to. */
-export type SandboxRowView = "overview" | "desktop" | "browser";
+import { TickBox } from "./tick-box.tsx";
 
 export interface SandboxesPageProps {
 	readonly source: SandboxesSource;
@@ -201,19 +164,6 @@ export const quickSandbox = (accountId: string): CreateSandboxInput => ({
 	kind: "auto",
 	autoStopMinutes: 60,
 });
-
-/**
- * The time left before auto-stop stops it: "4:07" under 10 minutes, ticking each second, "52m" or "6h 10m" above,
- * "Always on", "Now", or a dash when it isn't running.
- */
-export function countdownText(box: Pick<Sandbox, "state" | "stopsAt">, now: number): string {
-	const text = stopsInText(box, now);
-	if (box.stopsAt === undefined || !/^\d/.test(text)) return text;
-	const left = box.stopsAt - now;
-	if (left >= 10 * MINUTE) return text;
-	const seconds = Math.ceil(left / 1000);
-	return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, "0")}`;
-}
 
 const NO_SANDBOXES: readonly Sandbox[] = [];
 const NO_TICKS: ReadonlySet<string> = new Set();
@@ -390,7 +340,7 @@ export function SandboxesPage({
 		// The new row is at the top, so show it whatever was filtered.
 		setFilters(NO_FILTERS);
 		// The row shows at once under a temporary id; the real one replaces it when the call answers.
-		const pendingId = `pending_${Date.now().toString(36)}`;
+		const pendingId = placeholderId();
 		const placeholder: Sandbox = {
 			id: pendingId,
 			name: input.name?.trim() || "new-sandbox",
@@ -601,21 +551,6 @@ function SandboxesSkeleton() {
 	);
 }
 
-type RowCalls = {
-	source: SandboxesSource;
-	save?: (sandboxId: string, name: string, options?: SaveSnapshotOptions) => Promise<SavedSnapshot>;
-	sandboxHref?: (sandboxId: string, view?: SandboxRowView) => string;
-	navigate?: (path: string) => void;
-	onChange: (box: Sandbox | null, id: string, asked?: number) => void;
-	/** What to pass `onChange` with a call's answer, read as the call is made, so a later change to it wins. */
-	asked?: (id: string) => number;
-	onNotice: (notice: SandboxNotice | undefined) => void;
-	/** Opens a sandbox's metrics dialog. */
-	onMetrics?: (id: string) => void;
-	/** Opens New sandbox set as this one is. */
-	onLike?: (box: Sandbox) => void;
-};
-
 /**
  * The filters, the table on a wide screen or rows on a phone, and what acts on the ticked ones, which takes the filters'
  * place, so ticking a row doesn't move the list under the pointer.
@@ -663,7 +598,7 @@ function SandboxList({
 	asking.current = deleting;
 	// The sandboxes ticked, by ID. One a search, a filter or a delete hides is dropped, so it can't come back ticked.
 	const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(initialTicked));
-	const selectable = sandboxes.filter((box) => !box.id.startsWith("pending_"));
+	const selectable = sandboxes.filter((box) => !isPlaceholder(box.id));
 	useEffect(
 		() =>
 			setTicked((current) =>
@@ -931,25 +866,6 @@ function SandboxList({
 	);
 }
 
-/** The table's cells, a step closer than another page's: more columns on a line, and one line a sandbox. */
-const head = `${th} block content-center px-2.5`;
-const cell = "block content-center px-2.5 whitespace-nowrap";
-
-/** Each column's width: its longest usual value's. The name takes the room they leave, and truncates. */
-const column = {
-	tick: "flex! w-7.5 flex-none items-center pr-0",
-	name: "min-w-32 flex-1",
-	machine: "w-34 flex-none",
-	stops: "w-22 flex-none",
-	snapshot: "w-22 flex-none",
-	cost: "w-22 flex-none text-right",
-	usage: "w-30 flex-none",
-	actions: "w-26 flex-none",
-} as const;
-
-/** The two whose usual values depend on the list: whether a host is away, and whether it says who made each. */
-type Widths = { readonly state: string; readonly created: string };
-
 /** How many rows a list makes at once, more than a window has, and how many more each time after. */
 const FIRST_ROWS = 100;
 const MORE_ROWS = 250;
@@ -1028,13 +944,7 @@ const TableRows = memo(function TableRows({
 	return (
 		<tbody className="group/rows block" {...skipped(group, 10, 9)}>
 			{group.rows.map((box) => (
-				<SandboxRow
-					key={box.id}
-					sandbox={box}
-					{...(creatorOf === undefined ? {} : { creator: creatorOf(box) })}
-					ticked={ticked.has(box.id)}
-					{...row}
-				/>
+				<SandboxRow key={box.id} sandbox={box} creator={creatorOf?.(box)} ticked={ticked.has(box.id)} {...row} />
 			))}
 		</tbody>
 	);
@@ -1044,13 +954,7 @@ const PhoneRows = memo(function PhoneRows({ group, creatorOf, ticked, ...row }: 
 	return (
 		<ul className="m-0 flex list-none flex-col p-0" {...skipped(group, 17, 12)}>
 			{group.rows.map((box) => (
-				<SandboxPhoneRow
-					key={box.id}
-					sandbox={box}
-					{...(creatorOf === undefined ? {} : { creator: creatorOf(box) })}
-					ticked={ticked.has(box.id)}
-					{...row}
-				/>
+				<SandboxPhoneRow key={box.id} sandbox={box} creator={creatorOf?.(box)} ticked={ticked.has(box.id)} {...row} />
 			))}
 		</ul>
 	);
@@ -1088,849 +992,6 @@ function moveBetweenRows(event: KeyboardEvent<HTMLTableElement>): void {
 	const control = beside?.querySelector<HTMLElement>("input, a[href]:not([tabindex='-1']), button:not(:disabled)");
 	event.preventDefault();
 	control?.focus();
-}
-
-/**
- * The time left to its auto-stop, ticking each second in its last 10 minutes and each 30 seconds before. Its tooltip
- * has the time it stops at.
- */
-function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; now: number; live: boolean }) {
-	const left = sandbox.stopsAt === undefined ? undefined : sandbox.stopsAt - Date.now();
-	const running = sandbox.state === "running" || sandbox.state === "starting";
-	useNow(
-		left !== undefined && left < 10 * MINUTE ? 1000 : 30_000,
-		live && running && left !== undefined && left > -1000,
-	);
-	const now = live ? Date.now() : listNow;
-	const text = countdownText(sandbox, now);
-	const soon = sandbox.stopsAt !== undefined && running && sandbox.stopsAt - now < 10 * MINUTE;
-	const tone =
-		text === "–" ? "text-faint" : soon ? "text-status-waiting" : text === "Always on" ? "text-fg" : "text-muted";
-	const shown = <span className={`tabular-nums ${tone}`}>{text}</span>;
-	if (sandbox.stopsAt === undefined || !running) return shown;
-	return (
-		<Tooltip content={<StopsAt at={sandbox.stopsAt} now={now} />}>
-			<span className="relative z-1">{shown}</span>
-		</Tooltip>
-	);
-}
-
-// What a tooltip says of a time is a component, written only once the tooltip shows: a browser takes a while to word a
-// date, and a long list has three in every row.
-
-/** "Stops at 14:05", with the day when it's over 12 hours away. */
-function StopsAt({ at, now }: { at: number; now: number }) {
-	const date = new Date(at);
-	const time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-	const day = date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-	return `Stops at ${time}${at - now > 12 * HOUR ? `, ${day}` : ""}`;
-}
-
-/** A date and time in full: "28 Dec 2026, 09:12". */
-const Moment = ({ at }: { at: number }) =>
-	new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-
-/** When it was made, and who made it: "3h Alex Kemp"; the date and the whole name in a tooltip. */
-function Created({ sandbox, creator, now }: { sandbox: Sandbox; creator: string | undefined; now: number }) {
-	const by = creator === undefined || creator === "" ? "" : ` by ${creator === "You" ? "you" : creator}`;
-	return (
-		<Tooltip
-			content={
-				<>
-					<Moment at={sandbox.createdAt} />
-					{by}
-				</>
-			}
-		>
-			<span className="relative z-1 inline-flex items-baseline gap-2">
-				<span className="min-w-8 text-muted tabular-nums">{compactAge(sandbox.createdAt, now)}</span>
-				{creator === undefined ? null : (
-					<span className={`max-w-32 truncate text-sm ${creator === "You" ? "text-fg" : "text-muted"}`}>{creator}</span>
-				)}
-			</span>
-		</Tooltip>
-	);
-}
-
-/** "sbx_9f2k…7d1q": an ID's start and end, which tell them apart; the whole of it in a tooltip. */
-export function shortId(id: string): string {
-	const [prefix, rest] = id.includes("_")
-		? [id.slice(0, id.indexOf("_") + 1), id.slice(id.indexOf("_") + 1)]
-		: ["", id];
-	return rest.length <= 10 ? id : `${prefix}${rest.slice(0, 4)}…${rest.slice(-4)}`;
-}
-
-/** Its ID, shortened: a click copies the whole of it, and says so in its place. */
-function IdButton({ sandbox }: { sandbox: Sandbox }) {
-	const [copied, setCopied] = useState(false);
-	useEffect(() => {
-		if (!copied) return;
-		const timer = setTimeout(() => setCopied(false), 1500);
-		return () => clearTimeout(timer);
-	}, [copied]);
-	return (
-		<Tooltip content="Copy ID">
-			<button
-				type="button"
-				className="kt-focusable grid cursor-pointer rounded-sm border-0 bg-transparent p-0 text-left font-mono text-code text-muted hover:text-fg"
-				aria-label={`Copy ${sandbox.name}'s ID, ${sandbox.id}`}
-				onClick={() => void navigator.clipboard?.writeText(sandbox.id).then(() => setCopied(true))}
-			>
-				{/* Both in one place, so the row doesn't move as the words change. */}
-				<span className={`col-start-1 row-start-1 ${copied ? "invisible" : ""}`}>{shortId(sandbox.id)}</span>
-				<span className={`col-start-1 row-start-1 ${copied ? "" : "invisible"}`} aria-live="polite">
-					{copied ? "Copied" : ""}
-				</span>
-			</button>
-		</Tooltip>
-	);
-}
-
-/** Its latest snapshot's age, or None; its tooltip has when. */
-function SnapshotCell({ sandbox, now }: { sandbox: Sandbox; now: number }) {
-	const { snapshot } = sandbox;
-	if (snapshot === undefined) return <span className="text-faint">None</span>;
-	if (snapshot.takenAt === undefined) return <span className="text-muted">Saved</span>;
-	return (
-		<Tooltip content={<Moment at={snapshot.takenAt} />}>
-			<span className="relative z-1 text-muted tabular-nums">{compactAge(snapshot.takenAt, now)}</span>
-		</Tooltip>
-	);
-}
-
-/** What a row leaves out, in its name's tooltip: the whole name, its address, ID, making, snapshot and where it runs. */
-function SandboxFacts({ sandbox, creator, now }: { sandbox: Sandbox; creator: string | undefined; now: number }) {
-	const { snapshot } = sandbox;
-	const by = creator === undefined || creator === "" ? "" : ` by ${creator === "You" ? "you" : creator}`;
-	const age = (at: number) => (compactAge(at, now) === "now" ? "just now" : `${compactAge(at, now)} ago`);
-	const facts: readonly (readonly [string, string | undefined, boolean?])[] = [
-		["ID", sandbox.id, true],
-		["Created", `${age(sandbox.createdAt)}${by}`],
-		["Snapshot", snapshot === undefined ? "None" : snapshot.takenAt === undefined ? "Saved" : age(snapshot.takenAt)],
-		["Environments", environmentNamesText(sandbox.environments)],
-		["Host", sandbox.hostName],
-	];
-	return (
-		<span className="flex flex-col gap-1.5">
-			<span className="flex flex-col">
-				<span className="font-medium">{sandbox.name}</span>
-				{sandbox.hostname === "" ? null : <span className="text-muted">{sandbox.hostname}</span>}
-			</span>
-			<span className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-0.5">
-				{facts.map(([name, value, mono]) =>
-					value === undefined ? null : (
-						<span key={name} className="contents">
-							<span className="text-muted">{name}</span>
-							<span className={mono === true ? "font-mono text-code" : ""}>{value}</span>
-						</span>
-					),
-				)}
-			</span>
-		</span>
-	);
-}
-
-/** The longest name, in characters, with room for its ID beside it: a longer one has the ID's room too. */
-const NAME_BESIDE_ID = 22;
-
-/**
- * The name, a link to its page, truncated, with what the row leaves out in its tooltip, and its ID where there's room.
- * A pencil shows beside it under the pointer or in focus and turns it into a field: Enter or leaving it renames, Escape
- * doesn't. Where the ID has no room, a button to copy it shows with the pencil.
- */
-function NameCell({
-	sandbox,
-	creator,
-	now,
-	href,
-	onLink,
-	editing,
-	setEditing,
-	ready,
-	calls,
-}: {
-	sandbox: Sandbox;
-	creator: string | undefined;
-	now: number;
-	/** It has its buttons, for a pointer over the row or focus in it. */
-	ready: boolean;
-	/** Its name is a field, from the pencil or the row's Rename. */
-	editing: boolean;
-	setEditing: (editing: boolean) => void;
-	href: string | undefined;
-	onLink: (event: LinkClick) => void;
-	calls: RowCalls;
-}) {
-	const [draft, setDraft] = useState(sandbox.name);
-	const [busy, setBusy] = useState(false);
-	const input = useRef<HTMLInputElement>(null);
-	const link = useRef<HTMLSpanElement>(null);
-	const rename = calls.source.rename;
-	const pending = sandbox.id.startsWith("pending_");
-	const idShown = sandbox.name.length <= NAME_BESIDE_ID;
-	const edited = useRef(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only opening the field starts it from the name; a read while someone types doesn't.
-	useEffect(() => {
-		if (editing) {
-			setDraft(sandbox.name);
-			// After the menu that asked for it has given its button focus back.
-			requestAnimationFrame(() => input.current?.select());
-		}
-		// The field had focus and is gone: its name takes it.
-		else if (edited.current && focusLost()) link.current?.querySelector("a")?.focus();
-		edited.current = editing;
-	}, [editing]);
-	const save = async () => {
-		const name = draft.trim();
-		if (rename === undefined || busy) return;
-		if (name === "" || name === sandbox.name) {
-			setEditing(false);
-			return;
-		}
-		setBusy(true);
-		calls.onNotice(undefined);
-		try {
-			const since = calls.asked?.(sandbox.id);
-			calls.onChange(await rename(sandbox.id, name), sandbox.id, since);
-			setEditing(false);
-		} catch (caught) {
-			calls.onNotice({ level: "error", text: messageOf(caught, `Kantel couldn't rename ${sandbox.name}. Try again.`) });
-			input.current?.focus();
-		} finally {
-			setBusy(false);
-		}
-	};
-	if (editing)
-		return (
-			<span className="relative z-1 block min-w-0 flex-1">
-				<input
-					ref={input}
-					className={`${inputClass} h-control-xs py-0 font-medium`}
-					aria-label={`New name for ${sandbox.name}`}
-					value={draft}
-					// Not disabled, which would take its focus.
-					readOnly={busy}
-					spellCheck={false}
-					autoCapitalize="off"
-					onChange={(event) => setDraft(typedName(event.currentTarget.value))}
-					onKeyDown={(event) => {
-						if (event.key === "Enter") {
-							event.preventDefault();
-							void save();
-						} else if (event.key === "Escape") {
-							event.preventDefault();
-							setDraft(sandbox.name);
-							setEditing(false);
-						}
-					}}
-					title="Enter renames it, and its address stays. Escape leaves it."
-					onBlur={() => void save()}
-				/>
-			</span>
-		);
-	const name =
-		href === undefined ? (
-			<span className="block truncate font-medium text-fg">{sandbox.name}</span>
-		) : (
-			<a
-				className="kt-focusable relative z-1 block truncate font-medium text-fg no-underline hover:underline"
-				href={href}
-				onClick={onLink}
-			>
-				{sandbox.name}
-			</a>
-		);
-	return (
-		<span className="flex min-w-0 flex-1 items-center gap-2">
-			<span ref={link} className="flex min-w-0">
-				<Tooltip content={<SandboxFacts sandbox={sandbox} creator={creator} now={now} />}>{name}</Tooltip>
-			</span>
-			{pending || !ready ? null : (
-				<span className={`relative z-1 flex-none gap-0.5 ${inHover}`}>
-					{rename === undefined || sandbox.state === "lost" ? null : (
-						<IconButton
-							size="xs"
-							variant="ghost"
-							label={`Rename ${sandbox.name}`}
-							icon={<PencilIcon size="sm" />}
-							onClick={() => setEditing(true)}
-						/>
-					)}
-					<span {...(idShown ? { "data-below": "wide" } : {})}>
-						<CopyButton text={sandbox.id} label={`Copy ${sandbox.name}'s ID`} iconOnly size="xs" variant="ghost" />
-					</span>
-				</span>
-			)}
-			{pending || !idShown ? null : (
-				<span className="relative z-1 ml-auto flex-none" data-from="wide">
-					<IdButton sandbox={sandbox} />
-				</span>
-			)}
-		</span>
-	);
-}
-
-/** Follows a link in the app without reloading, unless it's a modified click (a new tab). */
-const follow = (navigate: ((path: string) => void) | undefined) => (event: LinkClick) => {
-	if (navigate === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
-	event.preventDefault();
-	navigate(event.currentTarget.getAttribute("href") ?? "");
-};
-
-/** The click on an anchor, as much of it as `follow` reads. */
-type LinkClick = Pick<
-	MouseEvent<HTMLAnchorElement>,
-	"button" | "metaKey" | "ctrlKey" | "shiftKey" | "preventDefault"
-> & {
-	readonly currentTarget: Pick<HTMLAnchorElement, "getAttribute">;
-};
-
-/** What went wrong with a sandbox, to say under its row: its error, what lost it, or why its guest agent doesn't answer. */
-export function failureOf(
-	sandbox: Pick<Sandbox, "state" | "error" | "unresponsive" | "hostUnreachable">,
-): string | undefined {
-	if (sandbox.state === "error") return sandbox.error ?? "It stopped working.";
-	if (sandbox.state === "lost") return sandbox.error ?? "Its host was lost, and it went with it.";
-	// A host that's away is the reason, and its state says so.
-	return sandbox.state === "running" && sandbox.hostUnreachable !== true ? sandbox.unresponsive : undefined;
-}
-
-/** What a row can do: its buttons, and what its state says while one is on its way. */
-function useRowActions(sandbox: Sandbox, calls: RowCalls) {
-	const { source, onChange, asked, onNotice } = calls;
-	const row = useRef<HTMLElement | null>(null);
-	const [busy, setBusy] = useState<keyof typeof ACTING_STATES>();
-	const pending = sandbox.id.startsWith("pending_");
-	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
-	const windows = can.connect && sandbox.kind === "microvm";
-	// Its one screen: the desktop, where it has one (the browser runs on it), or else its browser.
-	const screen = sandboxScreen(sandbox);
-
-	// A button that goes once it has worked (Recover, Resume) leaves focus on nothing: the row's menu, or its link, has it.
-	const regain = useRef(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a change of state is what takes the button away.
-	useEffect(() => {
-		if (!regain.current || !focusLost()) return;
-		row.current?.querySelector<HTMLElement>(".kt-menu-trigger, a[href]:not([tabindex='-1'])")?.focus();
-		regain.current = false;
-	}, [sandbox.state, sandbox.unresponsive]);
-
-	const act = async (what: keyof typeof ACTING_STATES, call: () => Promise<Sandbox>) => {
-		if (busy !== undefined) return;
-		setBusy(what);
-		onNotice(undefined);
-		regain.current = true;
-		try {
-			// As the menu's: an answer overtaken by a later change to it (a Delete) is dropped.
-			const since = asked?.(sandbox.id);
-			noteRunAsked(sandbox.id);
-			const box = await call();
-			onChange(box, box.id, since);
-		} catch (caught) {
-			regain.current = false;
-			onNotice({ level: "error", text: messageOf(caught, `Kantel couldn't ${what} ${sandbox.name}. Try again.`) });
-		} finally {
-			setBusy(undefined);
-		}
-	};
-	const resume = () => void act("resume", () => source.resume(sandbox.id));
-	const recover = () => void act("recover", () => source.recover(sandbox.id));
-
-	const stop = () => void act("stop", () => source.stop(sandbox.id));
-	const pause = () => void act("pause", () => source.pause(sandbox.id));
-	const { sandboxHref } = calls;
-	const href =
-		pending || sandboxHref === undefined ? undefined : (view?: SandboxRowView) => sandboxHref(sandbox.id, view);
-	const onLink = follow(calls.navigate);
-	// While one of these is on its way its state says what it does, as the sandbox's page does.
-	const shown = busy === undefined ? sandbox : { state: ACTING_STATES[busy] };
-	return { row, shown, busy, pending, can, windows, screen, resume, recover, stop, pause, href, onLink };
-}
-
-/** A row's ⋯: Stop, Pause, New like this, Rename and the sandbox menu's own, with their dialogs. */
-function RowMenu({
-	sandbox,
-	calls,
-	busy,
-	onStop,
-	onPause,
-	onRename,
-}: {
-	sandbox: Sandbox;
-	calls: RowCalls;
-	/** One of the row's calls is on its way: Stop and Pause wait for it. */
-	busy: boolean;
-	onStop: () => void;
-	onPause: () => void;
-	onRename?: () => void;
-}) {
-	const { source, save, onChange, asked, onNotice, onLike, sandboxHref } = calls;
-	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
-	const menu = useSandboxMenu(sandbox, {
-		source,
-		...(save === undefined ? {} : { save }),
-		onChange,
-		...(asked === undefined ? {} : { asked }),
-		onNotice,
-		...(sandboxHref === undefined ? {} : { sandboxHref }),
-	});
-	const lost = sandbox.state === "lost";
-	const entries: MenuEntry[] = [
-		...(lost
-			? []
-			: [
-					{
-						kind: "item" as const,
-						id: "stop",
-						label: "Stop",
-						icon: <StopIcon size="sm" />,
-						disabled: !can.stop || busy,
-						onSelect: onStop,
-					},
-					...(sandbox.pausable === true
-						? [
-								{
-									kind: "item" as const,
-									id: "pause",
-									label: "Pause",
-									icon: <PauseIcon size="sm" />,
-									disabled: !can.pause || busy,
-									onSelect: onPause,
-								},
-							]
-						: []),
-					{ kind: "separator" as const, id: "sep-stop" },
-				]),
-		...(onLike === undefined
-			? []
-			: [
-					{
-						kind: "item" as const,
-						id: "like",
-						label: "New like this",
-						icon: <PlusIcon size="sm" />,
-						onSelect: () => onLike(sandbox),
-					},
-				]),
-		...(onRename === undefined || source.rename === undefined || lost
-			? []
-			: [
-					{
-						kind: "item" as const,
-						id: "rename",
-						label: "Rename",
-						icon: <PencilIcon size="sm" />,
-						onSelect: onRename,
-					},
-				]),
-		...menu.entries,
-	];
-	return (
-		<>
-			<Menu label={`Actions for ${sandbox.name}`} icon={<EllipsisIcon />} entries={entries} align="end" />
-			{menu.dialogs}
-		</>
-	);
-}
-
-/**
- * Its CPU, RAM, disk and IO over the last 10 minutes as one small chart, read again every few seconds while it runs
- * and the row is in view; a click opens its metrics. Without a live source it's its recent CPU as listed, which doesn't move. One that isn't
- * running, or a row in error, is a faint flat line, still a way into its history.
- */
-function Usage({ sandbox, calls }: { sandbox: Sandbox; calls: RowCalls }) {
-	const running = showsCpu(sandbox) && sandbox.state !== "error";
-	const [ref, shown] = useOnScreen<HTMLSpanElement>();
-	const live = useLiveUsage(running ? calls.source.usageSeries : undefined, sandbox.id, {
-		keepMs: ROW_USAGE_SPAN_MS,
-		shown,
-	});
-	if (sandbox.id.startsWith("pending_")) return null;
-	const { onMetrics } = calls;
-	return (
-		<span ref={ref} className="inline-flex">
-			<UsageSparkline
-				name={sandbox.name}
-				series={seriesOf(live)}
-				fallback={live.status === "off" ? sandbox.usage : []}
-				loading={live.status === "loading"}
-				running={running}
-				{...(onMetrics === undefined ? {} : { onOpen: () => onMetrics(sandbox.id), onIntent: preloadMetrics })}
-			/>
-		</span>
-	);
-}
-
-/** Shown under the pointer or keyboard focus on the row, and always on a touch screen; its room is kept. */
-const onHover =
-	"opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100 transition-opacity";
-
-/**
- * The same, but taking its room only while it shows: beside a name, which has it the rest of the time, and always on a
- * touch screen, where ⋯ has Rename and the sandbox's page its ID.
- */
-const inHover = "hidden pointer-fine:group-hover/row:flex pointer-fine:group-focus-within/row:flex";
-
-/** What went wrong, whole, with Recover beside it. */
-function Failure({
-	sandbox,
-	text,
-	recover,
-	busy,
-	className = "",
-}: {
-	sandbox: Sandbox;
-	text: string;
-	/** Absent, it can't be recovered now. */
-	recover: (() => void) | undefined;
-	busy: boolean;
-	className?: string;
-}) {
-	return (
-		<div className={`flex min-w-0 items-center gap-x-3 gap-y-2 text-sm text-status-error ${className}`}>
-			<span className="min-w-0 wrap-anywhere">{text}</span>
-			{recover === undefined ? null : (
-				<Button
-					size="xs"
-					busy={busy}
-					icon={<ReconnectIcon size="sm" />}
-					aria-label={`Recover ${sandbox.name}`}
-					onClick={recover}
-				>
-					Recover
-				</Button>
-			)}
-		</div>
-	);
-}
-
-const SandboxRow = memo(function SandboxRow({
-	sandbox,
-	creator,
-	hosting,
-	now,
-	fixedNow,
-	ready,
-	ticking,
-	state: stateWidth,
-	created: createdWidth,
-	calls,
-	ticked,
-	onTick,
-}: Widths & {
-	sandbox: Sandbox;
-	/** Who made it, said under when it was made; absent, the row doesn't say. */
-	creator?: string;
-	hosting: HostingMode;
-	now: number;
-	fixedNow: boolean;
-	/** It has its chart, menu and buttons: it is near the window. */
-	ready: boolean;
-	/** Its countdown moves. */
-	ticking: boolean;
-	calls: RowCalls;
-	ticked: boolean;
-	onTick: (id: string, on: boolean) => void;
-}) {
-	const [editing, setEditing] = useState(false);
-	const { row, shown, busy, pending, can, windows, screen, resume, recover, stop, pause, href, onLink } = useRowActions(
-		sandbox,
-		calls,
-	);
-	// What went wrong gets a line of its own under the row, across the columns, rather than being cut short in one.
-	const failure = failureOf(sandbox);
-	const tone = ticked ? "bg-selected" : "hover:bg-hover";
-	const spec = sandboxSpec(sandbox);
-	const envNames = environmentNamesText(sandbox.environments);
-	const stoppedBy = stoppedByText(sandbox);
-	const state = (
-		<span className="relative z-1 inline-flex items-center gap-2">
-			<SandboxStateLabel sandbox={shown} />
-			<BaseOutdatedBadge base={sandbox.base} now={now} compact />
-		</span>
-	);
-	const line = (
-		// A link under the whole row opens the sandbox; the tick box, the name, the ID, the chart and the buttons sit above
-		// it, and so do the bits with tooltips.
-		<tr
-			ref={row as RefObject<HTMLTableRowElement | null>}
-			className={`kt-sandbox-row group/row relative flex h-10 ${tone} ${failure === undefined ? hairline : ""}`}
-			data-sandbox={sandbox.id}
-		>
-			<td className={`${cell} ${column.tick}`}>
-				{href === undefined ? null : (
-					// biome-ignore lint/a11y/useAnchorContent: a pointer's way in only; the name is the link a keyboard and a screen reader use.
-					<a className="absolute inset-0" href={href()} tabIndex={-1} aria-hidden="true" onClick={onLink} />
-				)}
-				<TickBox
-					label={`Select ${sandbox.name}`}
-					checked={ticked}
-					disabled={pending}
-					onChange={(on) => onTick(sandbox.id, on)}
-				/>
-			</td>
-			{/* The name takes the room the other columns leave, and truncates, so the row's actions never go off the edge. */}
-			<td className={`${cell} ${column.name}`}>
-				<NameCell
-					sandbox={sandbox}
-					creator={creator}
-					now={now}
-					href={href?.()}
-					onLink={onLink}
-					editing={editing}
-					setEditing={setEditing}
-					ready={ready}
-					calls={calls}
-				/>
-			</td>
-			<td className={`${cell} ${stateWidth} flex-none`}>
-				{stoppedBy === undefined ? state : <Tooltip content={stoppedBy}>{state}</Tooltip>}
-			</td>
-			<td className={`${cell} ${column.machine}`} data-from="half">
-				<Tooltip content={`${sandboxMachineText(sandbox)}${envNames === undefined ? "" : `, using ${envNames}`}`}>
-					<span className="relative z-1 tabular-nums">
-						{/* A microVM is the usual, so only an isolate says what it is. */}
-						{sandbox.kind === "isolate" && spec !== undefined
-							? `${SANDBOX_KIND_LABELS.isolate}, ${memoryText(Math.round(spec.memoryGb * 1024))}`
-							: sizeText(spec)}
-					</span>
-				</Tooltip>
-			</td>
-			<td className={`${cell} ${createdWidth} flex-none`} data-from="page">
-				<Created sandbox={sandbox} creator={creator} now={now} />
-			</td>
-			<td className={`${cell} ${column.stops}`} data-from="half">
-				<Countdown sandbox={sandbox} now={now} live={!fixedNow && ticking} />
-			</td>
-			<td className={`${cell} ${column.snapshot}`} data-from="wide">
-				<SnapshotCell sandbox={sandbox} now={now} />
-			</td>
-			{hosting === "hosted" ? (
-				<td className={`${cell} ${column.cost} tabular-nums`} data-from="page">
-					{costText(sandbox.costCents ?? 0)}
-				</td>
-			) : null}
-			<td className={`${cell} ${column.usage}`}>{ready ? <Usage sandbox={sandbox} calls={calls} /> : null}</td>
-			<td className={`${cell} ${column.actions}`}>
-				{/* Icons under the pointer or in focus; ⋯ is always there. */}
-				{!ready || pending ? null : (
-					<span className="relative z-1 flex items-center justify-end gap-0.5">
-						{can.connect && sandbox.kind === "microvm" ? (
-							<CopyButton
-								text={cliSshCommand(sandbox.id)}
-								label={`Copy ${sandbox.name}'s SSH command`}
-								copyIcon={<TerminalIcon size="sm" />}
-								iconOnly
-								size="xs"
-								variant="ghost"
-								className={onHover}
-							/>
-						) : null}
-						{windows && screen !== undefined && href !== undefined ? (
-							<Tooltip
-								content={screen === "desktop" ? "Open its desktop in a new tab" : "Open its browser in a new tab"}
-							>
-								<a
-									className={`${buttonClass("ghost", "xs", true)} no-underline ${onHover}`}
-									href={href(screen)}
-									target="_blank"
-									rel="noopener"
-									aria-label={`${screen === "desktop" ? "Desktop" : "Browser"} of ${sandbox.name}`}
-								>
-									{screen === "desktop" ? <DesktopIcon size="sm" /> : <GlobeIcon size="sm" />}
-								</a>
-							</Tooltip>
-						) : null}
-						{can.resume ? (
-							<IconButton
-								size="xs"
-								variant="ghost"
-								label={`Resume ${sandbox.name}`}
-								icon={<PlayIcon size="sm" />}
-								busy={busy === "resume"}
-								className={busy === "resume" ? "" : onHover}
-								onClick={resume}
-							/>
-						) : null}
-						<RowMenu
-							sandbox={sandbox}
-							calls={calls}
-							busy={busy !== undefined}
-							onStop={stop}
-							onPause={pause}
-							onRename={() => setEditing(true)}
-						/>
-					</span>
-				)}
-			</td>
-		</tr>
-	);
-	if (failure === undefined) return line;
-	return (
-		<>
-			{line}
-			<tr className={`kt-sandbox-row-failure flex ${hairline} ${ticked ? "bg-selected" : ""}`}>
-				<td className={column.tick} />
-				<td className="min-w-0 flex-1 px-2.5 pb-2.5" colSpan={hosting === "hosted" ? 9 : 8}>
-					<Failure
-						sandbox={sandbox}
-						text={failure}
-						recover={can.recover ? recover : undefined}
-						busy={busy === "recover"}
-					/>
-				</td>
-			</tr>
-		</>
-	);
-});
-
-/** A line under every row but the list's last, which has the frame's. */
-const hairline = "border-b border-border group-last/rows:last:border-b-0";
-
-/**
- * A phone's row, a link to the sandbox's page: the name with its state beside it, the machine, who made it and when it
- * stops on a line under it, then its usage chart and a chevron. A failed one says why instead, whole, with Recover. The
- * page has the other actions. The tick box and the usage chart (a button that opens its metrics) are beside the link,
- * not in it.
- */
-const SandboxPhoneRow = memo(function SandboxPhoneRow({
-	sandbox,
-	creator,
-	now,
-	ready,
-	calls,
-	ticked,
-	onTick,
-}: {
-	sandbox: Sandbox;
-	/** Who made it, said with the machine; absent, the row doesn't say. */
-	creator?: string;
-	now: number;
-	/** It has its chart: it is near the window. */
-	ready: boolean;
-	calls: RowCalls;
-	ticked: boolean;
-	onTick: (id: string, on: boolean) => void;
-}) {
-	const { row, shown, busy, pending, href, can, recover, stop, pause } = useRowActions(sandbox, calls);
-	const stops = stopsInText(sandbox, now);
-	const failure = failureOf(sandbox);
-	const spec = sandboxSpec(sandbox);
-	const made = creator === "" ? undefined : creator;
-	const body = (
-		<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-			{/* A phone has no tooltip, so the name is whole: a long one takes a line, or two, with the state under it. */}
-			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-				<span className="min-w-0 wrap-anywhere text-md font-medium text-fg">{sandbox.name}</span>
-				<SandboxStateLabel sandbox={shown} />
-				<BaseOutdatedBadge base={sandbox.base} now={now} compact />
-			</div>
-			<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
-				<span className="flex-none">
-					{sandbox.kind === "isolate" && spec !== undefined
-						? `${SANDBOX_KIND_LABELS.isolate}, ${memoryText(Math.round(spec.memoryGb * 1024))}`
-						: sizeText(spec)}
-				</span>
-				{stops === "–" ? null : (
-					<span className="inline-flex flex-none items-center gap-1 tabular-nums">
-						<ClockIcon size="sm" />
-						<span className="kt-sr-only">{/^\d/.test(stops) ? "Stops in " : ""}</span>
-						{stops}
-					</span>
-				)}
-				{/* On a line of its own where there's no room beside the rest, and whole either way. */}
-				{made === undefined ? null : <span className="min-w-0 wrap-anywhere">{made}</span>}
-			</span>
-		</div>
-	);
-	const usage = ready ? <Usage sandbox={sandbox} calls={calls} /> : null;
-	return (
-		<li
-			ref={row as RefObject<HTMLLIElement | null>}
-			className={`kt-sandbox-row flex min-w-0 flex-wrap items-center gap-x-3 border-b border-border ${ticked ? "bg-selected" : ""}`}
-			data-sandbox={sandbox.id}
-		>
-			<TickBox
-				touch
-				label={`Select ${sandbox.name}`}
-				checked={ticked}
-				disabled={pending}
-				onChange={(on) => onTick(sandbox.id, on)}
-			/>
-			{href === undefined ? (
-				<div className="flex min-w-0 flex-1 items-center gap-2 py-3">
-					{body}
-					{usage}
-					{pending || !ready ? null : (
-						<RowMenu sandbox={sandbox} calls={calls} busy={busy !== undefined} onStop={stop} onPause={pause} />
-					)}
-				</div>
-			) : (
-				<>
-					<a
-						className="kt-focusable flex min-w-0 flex-1 items-center gap-2 py-3 text-inherit no-underline"
-						href={href()}
-						onClick={follow(calls.navigate)}
-					>
-						{body}
-					</a>
-					{usage}
-					<ChevronRightIcon size="sm" className="flex-none text-faint" />
-				</>
-			)}
-			{failure === undefined ? null : (
-				<Failure
-					sandbox={sandbox}
-					text={failure}
-					recover={can.recover ? recover : undefined}
-					busy={busy === "recover"}
-					className="basis-full flex-wrap pb-3 pl-6.5"
-				/>
-			)}
-		</li>
-	);
-});
-
-/**
- * A row's checkbox, or the head's for all of them: `indeterminate` when some are ticked. Above a row's link, which a
- * near miss would open, so its target reaches past it into the space around it, taking none: 34px, or 46px for a thumb
- * (`touch`).
- */
-function TickBox({
-	id,
-	label,
-	checked,
-	indeterminate = false,
-	disabled = false,
-	touch = false,
-	onChange,
-}: {
-	id?: string;
-	touch?: boolean;
-	label: string;
-	checked: boolean;
-	indeterminate?: boolean;
-	disabled?: boolean;
-	onChange: (on: boolean) => void;
-}) {
-	const ref = useRef<HTMLInputElement>(null);
-	useEffect(() => {
-		if (ref.current !== null) ref.current.indeterminate = indeterminate;
-	}, [indeterminate]);
-	return (
-		<label className={`relative z-1 inline-grid flex-none ${touch ? "-m-4 p-4" : "-m-2.5 p-2.5"}`}>
-			<input
-				ref={ref}
-				id={id}
-				type="checkbox"
-				className="kt-checkbox kt-focusable m-0 grid size-3.5 cursor-pointer disabled:cursor-default"
-				aria-label={label}
-				checked={checked}
-				disabled={disabled}
-				onChange={(event) => onChange(event.target.checked)}
-			/>
-		</label>
-	);
 }
 
 /**

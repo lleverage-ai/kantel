@@ -10,6 +10,11 @@ import { FOLLOWED_POLL_MS, type Sandbox, type SandboxesSource } from "./compute-
 /** How long a burst of changes (a bulk stop, starting then running) is gathered into one read. */
 export const WATCH_SETTLE_MS = 150;
 
+/** Whether an ID is a new sandbox's until its create answers with its own (`placeholderId`). */
+export const isPlaceholder = (id: string): boolean => id.startsWith("pending_");
+
+export const placeholderId = (): string => `pending_${Date.now().toString(36)}`;
+
 const listKey = (accountId: string): string => `sandboxes ${accountId}`;
 
 /** A list as it last was: `partial` where someone left before all of it was read. */
@@ -24,7 +29,7 @@ export const lastSandboxes = (source: SandboxesSource, accountId: string): LastS
 
 /** Keeps the list for the next visit, without those whose create hasn't answered. */
 export function keepSandboxes(source: SandboxesSource, accountId: string, { sandboxes, partial }: LastSandboxes): void {
-	const made = sandboxes.filter((box) => !box.id.startsWith("pending_"));
+	const made = sandboxes.filter((box) => !isPlaceholder(box.id));
 	keepRead(source, listKey(accountId), { sandboxes: made, partial });
 }
 
@@ -176,7 +181,7 @@ export function localLeft(
 	partial: boolean,
 	read: number,
 ): ReadonlyMap<string, LocalChange> {
-	const older = [...local].filter(([id, change]) => change.read < read && !id.startsWith("pending_"));
+	const older = [...local].filter(([id, change]) => change.read < read && !isPlaceholder(id));
 	if (older.length === 0) return local;
 	const has = new Set(listed.map((box) => box.id));
 	const next = new Map(local);

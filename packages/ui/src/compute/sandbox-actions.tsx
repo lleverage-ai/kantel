@@ -58,7 +58,9 @@ export const IDLE_STOP_HINT =
 export interface SandboxMenuCalls {
 	readonly source: SandboxesSource;
 	/** Saves a sandbox's latest snapshot under a name; without it there's no Save snapshot. */
-	readonly save?: (sandboxId: string, name: string, options?: SaveSnapshotOptions) => Promise<SavedSnapshot>;
+	readonly save?:
+		| ((sandboxId: string, name: string, options?: SaveSnapshotOptions) => Promise<SavedSnapshot>)
+		| undefined;
 	/**
 	 * A sandbox changed or was made (a fork); `null` when it was deleted. `asked`, where given, is what `asked` read as the
 	 * call was made: the answer is dropped if the sandbox changed since (a Stop or a Delete that answered first).
@@ -69,7 +71,7 @@ export interface SandboxMenuCalls {
 	/** What an action came to; undefined as one starts, which takes the last one's away. */
 	readonly onNotice: (notice: SandboxNotice | undefined) => void;
 	/** A sandbox's page, to link a fork's from its notice. */
-	readonly sandboxHref?: (sandboxId: string) => string;
+	readonly sandboxHref?: ((sandboxId: string) => string) | undefined;
 }
 
 /**
