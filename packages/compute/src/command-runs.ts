@@ -38,21 +38,42 @@ export interface CommandRunsOptions {
 	readonly results: Pick<CommandResults, "awaitedEnd">;
 }
 
+/** What a command is run with beyond its caller's request. */
+export interface RunCommandHow {
+	/** The command it runs again, in the microVM its isolate was just upgraded to (`autoUpgrade`). */
+	readonly rerunOf?: string;
+	/** Its ID, given beforehand (a run again's, `rerunStarting`). */
+	readonly id?: string;
+	/** Run as root (`ExecRequest.asRoot`): Kantel's own commands only, never a caller's. */
+	readonly asRoot?: boolean;
+	/**
+	 * What is done once its result is in and before it is recorded as ended, so a follower never sees it end without it
+	 * (an upgrade and its run again), and what to add to its record.
+	 */
+	readonly beforeEnd?: (
+		command: StoredCommand,
+		result: ExecResult,
+	) => Promise<{ readonly rerunAs?: string; readonly note?: string } | undefined>;
+}
+
 export interface CommandRuns {
 	runCommandOnce(
 		principal: Principal,
 		sandbox: StoredSandbox,
 		body: computeSchema.RunCommandBody,
-		how?: {
-			readonly rerunOf?: string;
-			readonly id?: string;
-			readonly asRoot?: boolean;
-			readonly beforeEnd?: (
-				command: StoredCommand,
-				result: ExecResult,
-			) => Promise<{ readonly rerunAs?: string; readonly note?: string } | undefined>;
-		},
+		how?: RunCommandHow,
 	): Promise<StoredCommand>;
+}
+
+/** A command that is running, and what its end needs. */
+interface CommandRun {
+	/** As it was first recorded. */
+	readonly command: StoredCommand;
+	/** As it was admitted: with the memory it runs in. */
+	readonly admitted: StoredCommand;
+	/** Ends its use of its sandbox. */
+	readonly stopUsing: () => void;
+	readonly beforeEnd: RunCommandHow["beforeEnd"];
 }
 
 export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
@@ -78,35 +99,15 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		}
 	}
 
-	/**
-	 * Runs a command once in a running sandbox (`runCommand`), as its caller has just read it: recorded, run by its
-	 * backend, and answered once it ends (detached: at once, its end recorded later). `rerunOf`: it is a command run again
-	 * in the microVM its isolate was just upgraded to (`autoUpgrade`). `beforeEnd`: what is done once its result is in and
-	 * before it is recorded as ended, so a follower never sees it end without it (an upgrade and its run again), and what
-	 * to add to its record.
-	 */
-	async function runCommandOnce(
+	/** The record of a command about to run in `current`, its sandbox as just read running. */
+	function newCommand(
 		principal: Principal,
-		sandbox: StoredSandbox,
+		current: StoredSandbox,
 		body: computeSchema.RunCommandBody,
-		how: {
-			readonly rerunOf?: string;
-			/** Its ID, given beforehand (a run again's, `rerunStarting`). */
-			readonly id?: string;
-			/** Run as root (`ExecRequest.asRoot`): Kantel's own commands only, never a caller's. */
-			readonly asRoot?: boolean;
-			readonly beforeEnd?: (
-				command: StoredCommand,
-				result: ExecResult,
-			) => Promise<{ readonly rerunAs?: string; readonly note?: string } | undefined>;
-		} = {},
-	): Promise<StoredCommand> {
-		const { rerunOf } = how;
-		const current = await requireRunning(principal, sandbox);
-		if (!current.capabilities.exec) throw new KantelError("not_supported", "This sandbox runs no commands");
-		const detached = body.detached === true;
-		const command: StoredCommand = {
-			id: how.id ?? randomId("cmd"),
+		{ id, rerunOf }: RunCommandHow,
+	): StoredCommand {
+		return {
+			id: id ?? randomId("cmd"),
 			sandboxId: current.id,
 			accountId: current.accountId,
 			command: body.command,
@@ -119,15 +120,28 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			truncated: false,
 			startedAt: now(),
 			createdBy: actorOf(principal),
-			...(detached ? { detached: true } : {}),
+			...(body.detached === true ? { detached: true } : {}),
 			// The memory it runs in, as its sandbox was read running.
 			...(current.memoryDropped === undefined ? {} : { memoryGeneration: current.memoryDropped.generation }),
 		};
+	}
+
+	/**
+	 * Records a command and checks it may still run: `runs`, with the memory it runs in on its record, or not, as it was
+	 * killed meanwhile. Throws, its record forgotten, where its account or sandbox no longer takes it.
+	 */
+	async function admit(
+		principal: Principal,
+		command: StoredCommand,
+	): Promise<{ readonly runs: boolean; readonly command: StoredCommand }> {
 		await store.commands.put(command);
 		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
 		// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
 		// that dropped its memory or a stop that landed meanwhile is caught. Read together: one round trip.
-		const [open, latestSandbox] = await Promise.all([accountOpen(current.accountId), store.sandboxes.get(current.id)]);
+		const [open, latestSandbox] = await Promise.all([
+			accountOpen(command.accountId),
+			store.sandboxes.get(command.sandboxId),
+		]);
 		if (!open) {
 			await store.commands.delete(command.id);
 			throw accountClosed();
@@ -140,147 +154,192 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			await store.commands.delete(command.id).catch(() => undefined);
 			throw error;
 		}
-		let currentCommand = command;
 		const generation = running.memoryDropped?.generation ?? 0;
-		if (generation > (command.memoryGeneration ?? 0)) {
-			let admitted = false;
-			let seen: StoredCommand | undefined;
-			const updated = await store.commands.update(
-				command.id,
-				(latest) => {
-					seen = latest;
-					admitted = latest.state === "running";
-					return admitted && generation > (latest.memoryGeneration ?? 0)
-						? { ...latest, memoryGeneration: generation }
-						: undefined;
-				},
-				command,
-			);
-			if (!admitted) return seen ?? (await store.commands.get(command.id)) ?? command;
-			if (updated !== undefined) currentCommand = updated;
-		} else {
-			const latest = await store.commands.get(command.id);
-			if (latest !== undefined && latest.state !== "running") return latest;
-			if (latest !== undefined) currentCommand = latest;
+		if (generation <= (command.memoryGeneration ?? 0)) {
+			const latest = (await store.commands.get(command.id)) ?? command;
+			return { runs: latest.state === "running", command: latest };
 		}
+		let admitted = false;
+		let seen: StoredCommand | undefined;
+		const updated = await store.commands.update(
+			command.id,
+			(latest) => {
+				seen = latest;
+				admitted = latest.state === "running";
+				return admitted && generation > (latest.memoryGeneration ?? 0)
+					? { ...latest, memoryGeneration: generation }
+					: undefined;
+			},
+			command,
+		);
+		if (!admitted) return { runs: false, command: seen ?? (await store.commands.get(command.id)) ?? command };
+		return { runs: true, command: updated ?? command };
+	}
+
+	/**
+	 * A run again starts only while the command it runs again still runs: one killed meanwhile (the kill found no run
+	 * again recorded to reach, `reachRerun`) has it killed before it starts, as one killed since is. Answers it as
+	 * killed, or undefined where it may start.
+	 */
+	async function killedBeforeRerun(command: StoredCommand, rerunOf: string): Promise<StoredCommand | undefined> {
+		const original = await store.commands.get(rerunOf);
+		if (original?.state === "running") return undefined;
+		runningCommands.delete(command.id);
+		const at = now();
+		const unrun = await settleCommand(command.id, (latest) => ({
+			...latest,
+			state: "killed",
+			exitCode: 137,
+			stderr: "kantel: not run again: the command it runs again was killed while its sandbox upgraded\n",
+			endedAt: at,
+			durationMs: at - latest.startedAt,
+		}));
+		// The kill found no run again to link (it wasn't recorded yet): link it now, leaving the original as it ended,
+		// so the killed command still says which run again it had.
+		if (original !== undefined) {
+			await store.commands.update(original.id, (latest) =>
+				latest.rerunAs === undefined && latest.sandboxId === command.sandboxId
+					? { ...latest, rerunAs: command.id }
+					: undefined,
+			);
+		}
+		return unrun ?? (await store.commands.get(command.id)) ?? command;
+	}
+
+	/**
+	 * Counts a command as a use of its sandbox until the returned function is called. Someone waits on an attached
+	 * command for as long as it runs, so a long build isn't stopped under them. A detached one counts only while it is
+	 * followed (`getCommand`).
+	 */
+	function useWhileRunning({ sandboxId, detached }: StoredCommand): () => void {
+		if (detached === true) return () => undefined;
+		const using = setInterval(() => noteActivity(sandboxId), ACTIVITY_WRITE_MS);
+		(using as { unref?: () => void }).unref?.();
+		return () => clearInterval(using);
+	}
+
+	/**
+	 * What of a command's end may be recorded (`endable`): its memory let go by a boot since it started (the end read is
+	 * its new machine not knowing it), it is killed, saying why; a move that lets its memory go under way ("hold"), or
+	 * what became of its memory not known ("unknown", only as this gateway closes), nothing yet.
+	 * `memoryGeneration` never changes after admission, and any concurrent kill/progress is caught atomically by
+	 * `settleCommand` (inside `endedWithMemory` and `endCommand`) or `awaitedEnd` (on `hold`), so no pre-read here.
+	 */
+	async function settledEndable(admitted: StoredCommand, answered: boolean, succeeded: boolean) {
+		const read = async () => endable(admitted, answered, succeeded);
+		let may = await read();
+		// Its sandbox being stopped or deleted, which may be what ended it: whether that kills it is waited for.
+		if (may === "hold") {
+			await stopSettled(admitted.sandboxId);
+			may = await read();
+		}
+		// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
+		// this gateway closes, which lets it go, left running for the next read.
+		for (let wait = EXEC_FOLLOW_MIN_MS; may === "unknown"; wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS)) {
+			if (closed.aborted) return may;
+			await pauseUnlessClosed(wait);
+			may = await read();
+		}
+		return may;
+	}
+
+	/** Records a command's end from its backend's `result`, as far as it may be, and answers the command. */
+	async function finish(
+		{ admitted, stopUsing, beforeEnd }: CommandRun,
+		result: ExecResult,
+		/** Its backend's answer from where it ran: not a failure of its call made into an end (`failed`), nor one its
+		 * backend made up as it no longer knows it (`ExecResult.unknown`). */
+		answered = result.unknown !== true,
+	): Promise<StoredCommand> {
+		stopUsing();
+		const may = await settledEndable(admitted, answered, answered && result.exitCode === 0);
+		if (may !== "end") {
+			runningCommands.delete(admitted.id);
+			if (may !== "hold" && may !== "unknown") return may.gone;
+			// Held, a detached one's follow lets it go, and a foreground call waits on for its end, as recorded or as its
+			// backend says.
+			if (may === "hold" && admitted.detached !== true) return awaitedEnd(admitted);
+			return (await store.commands.get(admitted.id).catch(() => undefined)) ?? admitted;
+		}
+		const more = await beforeEnd?.(admitted, result).catch(() => undefined);
+		runningCommands.delete(admitted.id);
+		const said = more?.note === undefined ? result : { ...result, stderr: `${result.stderr}${more.note}` };
+		// Pass the admitted copy when `beforeEnd` didn't touch the record so `update` writes in one statement if unchanged.
+		return (
+			(await endCommand(admitted.id, said, more?.rerunAs, true, more === undefined ? admitted : undefined)) ?? admitted
+		);
+	}
+
+	/** Ends a command whose call to its backend failed, unless only the wait for it did. */
+	async function finishFailed(run: CommandRun, error: unknown): Promise<StoredCommand> {
+		const { id, sandboxId } = run.command;
+		// Only the wait ended (this gateway closing), and the backend can still be asked for the command's end:
+		// it runs on, and getCommand fetches its end. A foreground one too, on a backend that keeps it past its call.
+		// This gateway's wait is over either way, so its use ends; following the command counts on its own.
+		if (isDetachedWaitEnded(error)) {
+			run.stopUsing();
+			runningCommands.delete(id);
+			return (await store.commands.get(id)) ?? run.command;
+		}
+		// Its call may have broken as its sandbox was paused, by a host that then stopped it cold instead: that stop's
+		// kill, saying so, is waited for, and lands first.
+		if ((await store.commands.get(id).catch(() => undefined))?.state === "running") await stopSettled(sandboxId);
+		// Its call may have broken as its sandbox's move stopped it: said so, beside the failure.
+		const note = await moveNote(store, sandboxId);
+		const stderr = `${messageOf(error)}\n${note ?? ""}`;
+		return finish(run, { exitCode: 1, stdout: "", stderr, timedOut: false }, false);
+	}
+
+	/**
+	 * Runs a command once in a running sandbox (`runCommand`), as its caller has just read it: recorded, run by its
+	 * backend, and answered once it ends (detached: at once, its end recorded later).
+	 */
+	async function runCommandOnce(
+		principal: Principal,
+		sandbox: StoredSandbox,
+		body: computeSchema.RunCommandBody,
+		how: RunCommandHow = {},
+	): Promise<StoredCommand> {
+		const current = await requireRunning(principal, sandbox);
+		if (!current.capabilities.exec) throw new KantelError("not_supported", "This sandbox runs no commands");
+		const command = newCommand(principal, current, body, how);
+		const admitted = await admit(principal, command);
+		if (!admitted.runs) return admitted.command;
 		const controller = new AbortController();
 		runningCommands.set(command.id, controller);
-		// A run again starts only while the command it runs again still runs: one killed meanwhile (the kill found no run
-		// again recorded to reach, `reachRerun`) has it killed before it starts, as one killed since is.
-		if (rerunOf !== undefined) {
-			const original = await store.commands.get(rerunOf);
-			if (original?.state !== "running") {
-				runningCommands.delete(command.id);
-				const at = now();
-				const unrun = await settleCommand(command.id, (latest) => ({
-					...latest,
-					state: "killed",
-					exitCode: 137,
-					stderr: "kantel: not run again: the command it runs again was killed while its sandbox upgraded\n",
-					endedAt: at,
-					durationMs: at - latest.startedAt,
-				}));
-				// The kill found no run again to link (it wasn't recorded yet): link it now, leaving the original as it ended,
-				// so the killed command still says which run again it had.
-				if (original !== undefined) {
-					await store.commands.update(original.id, (latest) =>
-						latest.rerunAs === undefined && latest.sandboxId === command.sandboxId
-							? { ...latest, rerunAs: command.id }
-							: undefined,
-					);
-				}
-				return unrun ?? (await store.commands.get(command.id)) ?? command;
-			}
+		if (how.rerunOf !== undefined) {
+			const killed = await killedBeforeRerun(command, how.rerunOf);
+			if (killed !== undefined) return killed;
 		}
-		// Someone waits on an attached command for as long as it runs: it is a use of the sandbox throughout, so a
-		// long build isn't stopped under them. A detached one counts only while it is followed (`getCommand`).
-		const using: ReturnType<typeof setInterval> | undefined = detached
-			? undefined
-			: setInterval(() => noteActivity(current.id), ACTIVITY_WRITE_MS);
-		(using as { unref?: () => void } | undefined)?.unref?.();
-		const stopUsing = (): void => {
-			if (using !== undefined) clearInterval(using);
+		const detached = body.detached === true;
+		const run: CommandRun = {
+			command,
+			admitted: admitted.command,
+			stopUsing: useWhileRunning(command),
+			beforeEnd: how.beforeEnd,
 		};
-		const finish = async (
-			result: ExecResult,
-			/** Its backend's answer from where it ran: not a failure of its call made into an end (`failed`), nor one its
-			 * backend made up as it no longer knows it (`ExecResult.unknown`). */
-			answered = result.unknown !== true,
-		): Promise<StoredCommand> => {
-			stopUsing();
-			// What of its end may be recorded (`endable`): its memory let go by a boot since it started (the end read is its
-			// new machine not knowing it), it is killed, saying why; a move that lets its memory go under way, or what
-			// became of its memory not known, nothing yet: a detached one's follow lets it go, and a foreground call waits
-			// on for its end, as recorded or as its backend says.
-			// `memoryGeneration` never changes after admission, and any concurrent kill/progress is caught atomically by
-			// `settleCommand` (inside `endedWithMemory` and `endCommand`) or `awaitedEnd` (on `hold`), so no pre-read here.
-			const read = async () => endable(currentCommand, answered, answered && result.exitCode === 0);
-			let may = await read();
-			// Its sandbox being stopped or deleted, which may be what ended it: whether that kills it is waited for.
-			if (may === "hold") {
-				await stopSettled(current.id);
-				may = await read();
-			}
-			// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
-			// this gateway closes, which lets it go, left running for the next read.
-			for (let wait = EXEC_FOLLOW_MIN_MS; may === "unknown"; wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS)) {
-				if (closed.aborted) {
-					runningCommands.delete(command.id);
-					return (await store.commands.get(command.id).catch(() => undefined)) ?? currentCommand;
-				}
-				await pauseUnlessClosed(wait);
-				may = await read();
-			}
-			if (may !== "end") {
-				runningCommands.delete(command.id);
-				if (may !== "hold") return may.gone;
-				if (detached) return (await store.commands.get(command.id).catch(() => undefined)) ?? currentCommand;
-				return awaitedEnd(currentCommand);
-			}
-			const more = await how.beforeEnd?.(currentCommand, result).catch(() => undefined);
-			runningCommands.delete(command.id);
-			const said = more?.note === undefined ? result : { ...result, stderr: `${result.stderr}${more.note}` };
-			// Pass the admitted copy when `beforeEnd` didn't touch the record so `update` writes in one statement if unchanged.
-			return (
-				(await endCommand(command.id, said, more?.rerunAs, true, more === undefined ? currentCommand : undefined)) ??
-				currentCommand
+		const ended = backend
+			.exec(current.id, {
+				command: body.command,
+				cwd: command.cwd,
+				env: { ...current.env, ...body.env },
+				stdin: body.stdin,
+				// A detached command has no limit unless the caller gave one.
+				timeoutMs: detached ? body.timeoutMs : (body.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+				signal: controller.signal,
+				commandId: command.id,
+				...(detached ? { detached: true } : {}),
+				...(how.asRoot === true ? { asRoot: true } : {}),
+			})
+			.then(
+				(result) => finish(run, result),
+				(error) => finishFailed(run, error),
 			);
-		};
-		const failed = async (error: unknown): Promise<StoredCommand> => {
-			// Only the wait ended (this gateway closing), and the backend can still be asked for the command's end:
-			// it runs on, and getCommand fetches its end. A foreground one too, on a backend that keeps it past its call.
-			// This gateway's wait is over either way, so its use ends; following the command counts on its own.
-			if (isDetachedWaitEnded(error)) {
-				stopUsing();
-				runningCommands.delete(command.id);
-				return (await store.commands.get(command.id)) ?? command;
-			}
-			// Its call may have broken as its sandbox was paused, by a host that then stopped it cold instead: that stop's
-			// kill, saying so, is waited for, and lands first.
-			if ((await store.commands.get(command.id).catch(() => undefined))?.state === "running") {
-				await stopSettled(current.id);
-			}
-			// Its call may have broken as its sandbox's move stopped it: said so, beside the failure.
-			const note = await moveNote(store, current.id);
-			return finish({ exitCode: 1, stdout: "", stderr: `${messageOf(error)}\n${note ?? ""}`, timedOut: false }, false);
-		};
-		const run = backend.exec(current.id, {
-			command: body.command,
-			cwd: command.cwd,
-			env: { ...current.env, ...body.env },
-			stdin: body.stdin,
-			// A detached command has no limit unless the caller gave one.
-			timeoutMs: detached ? body.timeoutMs : (body.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-			signal: controller.signal,
-			commandId: command.id,
-			...(detached ? { detached: true } : {}),
-			...(how.asRoot === true ? { asRoot: true } : {}),
-		});
 		if (detached) {
-			keepGoing(run.then(finish, failed), "command");
+			keepGoing(ended, "command");
 			return command;
 		}
-		return run.then(finish, failed);
+		return ended;
 	}
 
 	return { runCommandOnce };
