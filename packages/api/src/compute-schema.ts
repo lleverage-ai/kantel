@@ -2093,9 +2093,17 @@ export const Command = Type.Object(
 		}),
 		stderr: Type.String(),
 		truncated: Type.Boolean(),
+		outputCut: Type.Optional(
+			Type.Boolean({
+				description:
+					"In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). " +
+					"`readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each.",
+			}),
+		),
 		startedAt: Timestamp,
 		endedAt: Type.Optional(Timestamp),
 		durationMs: Type.Optional(Type.Integer()),
+		createdBy: Type.Optional(CreatedBy),
 		needsMicrovm: Type.Optional(
 			Type.Object(
 				{
@@ -2144,6 +2152,28 @@ export const Command = Type.Object(
 );
 
 export const CommandPage = Type.Object({ items: Type.Array(Command), nextCursor }, { title: "CommandPage" });
+
+/** The most of the end of each stream a list answers for a command, in bytes, and how much it does unless asked. */
+export const LIST_OUTPUT_MAX_BYTES = 64 * 1024;
+export const LIST_OUTPUT_DEFAULT_BYTES = 4 * 1024;
+
+export const ListCommandsQuery = Type.Object(
+	{
+		limit,
+		cursor,
+		outputBytes: Type.Optional(
+			Type.Integer({
+				minimum: 0,
+				maximum: LIST_OUTPUT_MAX_BYTES,
+				description:
+					"Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most " +
+					"65536. 0 answers none.",
+			}),
+		),
+		since: Type.Optional(Type.Integer({ description: "Only commands started at or after this time." })),
+	},
+	{ title: "ListCommandsQuery" },
+);
 
 export const CommandPath = Type.Object(
 	{ sandboxId: id("The sandbox's ID."), commandId: id("The command's ID.") },
@@ -2292,7 +2322,13 @@ export const FollowCommandQuery = Type.Object(
 	{ title: "FollowCommandQuery" },
 );
 
-const { stdout: _stdout, stderr: _stderr, truncated: _truncated, ...commandStatus } = Command.properties;
+const {
+	stdout: _stdout,
+	stderr: _stderr,
+	truncated: _truncated,
+	outputCut: _outputCut,
+	...commandStatus
+} = Command.properties;
 
 export const CommandStatus = Type.Object(commandStatus, {
 	title: "CommandStatus",

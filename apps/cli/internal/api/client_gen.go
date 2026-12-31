@@ -358,6 +358,10 @@ type ListCommandsQuery struct {
 	Limit *int64
 	// A previous page's `nextCursor`.
 	Cursor *string
+	// Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none.
+	OutputBytes *int64
+	// Only commands started at or after this time.
+	Since *int64
 }
 
 func (q *ListCommandsQuery) values() url.Values {
@@ -367,6 +371,8 @@ func (q *ListCommandsQuery) values() url.Values {
 	}
 	setQuery(v, "limit", q.Limit)
 	setQuery(v, "cursor", q.Cursor)
+	setQuery(v, "outputBytes", q.OutputBytes)
+	setQuery(v, "since", q.Since)
 	return v
 }
 
@@ -1682,7 +1688,7 @@ func (c *Client) OpenBrowser(ctx context.Context, sandboxID string, body ViewAcc
 	return &out, nil
 }
 
-// ListCommands GET /sandboxes/{sandboxId}/commands: List a sandbox's commands. Its commands, newest first, also while it is stopped. A key needs `exec`.
+// ListCommands GET /sandboxes/{sandboxId}/commands: List a sandbox's commands. Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`.
 func (c *Client) ListCommands(ctx context.Context, sandboxID string, query *ListCommandsQuery, opts ...CallOption) (*CommandPage, error) {
 	var out CommandPage
 	if err := c.Do(ctx, Call{Method: "GET", Path: fmt.Sprintf("/sandboxes/%s/commands", url.PathEscape(sandboxID)), Query: query.values(), Out: &out}, opts...); err != nil {

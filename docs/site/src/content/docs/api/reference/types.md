@@ -400,9 +400,11 @@ The personal access token the call was signed in with, when it was one, and its 
 | `stdout` | string | yes | Its output, up to 1 MiB; `truncated` says if there was more. While it runs, its output so far where its sandbox reports it (a microVM on a current kantel-host), and empty elsewhere. |
 | `stderr` | string | yes |  |
 | `truncated` | boolean | yes |  |
+| `outputCut` | boolean | no | In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each. |
 | `startedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `endedAt` | integer | no | Epoch milliseconds, UTC. |
 | `durationMs` | integer | no |  |
+| `createdBy` | [CreatedBy](/api/reference/types/#createdby) | no |  |
 | `needsMicrovm` | [CommandNeedsMicrovm](/api/reference/types/#commandneedsmicrovm) | no |  |
 | `terminated` | [CommandTermination](/api/reference/types/#commandtermination) | no |  |
 | `rerunAs` | string | no | It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. |
@@ -470,6 +472,7 @@ A command without its output.
 | `startedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `endedAt` | integer | no | Epoch milliseconds, UTC. |
 | `durationMs` | integer | no |  |
+| `createdBy` | [CreatedBy](/api/reference/types/#createdby) | no |  |
 | `needsMicrovm` | [CommandNeedsMicrovm](/api/reference/types/#commandneedsmicrovm) | no |  |
 | `terminated` | [CommandTermination](/api/reference/types/#commandtermination) | no |  |
 | `rerunAs` | string | no | It answered `needsMicrovm` and its sandbox upgraded itself (`autoUpgrade`): the ID of the command run again in the microVM. |

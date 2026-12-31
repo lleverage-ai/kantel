@@ -425,11 +425,14 @@ export interface Command {
 	readonly stdout: string;
 	readonly stderr: string;
 	readonly truncated: boolean;
+	/** In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each. */
+	readonly outputCut?: boolean;
 	/** Epoch milliseconds, UTC. */
 	readonly startedAt: number;
 	/** Epoch milliseconds, UTC. */
 	readonly endedAt?: number;
 	readonly durationMs?: number;
+	readonly createdBy?: CreatedBy;
 	/** In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`. */
 	readonly needsMicrovm?: CommandNeedsMicrovm;
 	/** In an isolate: its runtime stopped the command for using too much CPU time (`cpu`), memory (`memory`) or wall time (`wall`). */
@@ -502,6 +505,7 @@ export interface CommandStatus {
 	/** Epoch milliseconds, UTC. */
 	readonly endedAt?: number;
 	readonly durationMs?: number;
+	readonly createdBy?: CreatedBy;
 	/** In an isolate: the command failed because it ran something an isolate doesn't have. Upgrade the sandbox (`upgradeSandbox`) and run it again, or give the sandbox `autoUpgrade`. */
 	readonly needsMicrovm?: CommandNeedsMicrovm;
 	/** In an isolate: its runtime stopped the command for using too much CPU time (`cpu`), memory (`memory`) or wall time (`wall`). */
@@ -1869,6 +1873,17 @@ export interface IssuedPersonalToken {
 export interface JoinOrganisationBody {
 	/** An invite's join code. */
 	readonly code: string;
+}
+
+export interface ListCommandsQuery {
+	/** At most this many; default 50. */
+	readonly limit?: number;
+	/** A previous page's `nextCursor`. */
+	readonly cursor?: string;
+	/** Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none. */
+	readonly outputBytes?: number;
+	/** Only commands started at or after this time. */
+	readonly since?: number;
 }
 
 export interface ListEventsQuery {
@@ -4139,8 +4154,8 @@ export interface KantelClient {
 	): Promise<SandboxProcessList>;
 	/** Run a command. Runs a command line in a running sandbox and answers when it ends, with its exit code and output, or at `timeoutMs` (`timed_out`, the command killed). `detached` answers at once and lets it run with no limit unless `timeoutMs` gives one. A call to a sandbox that is starting waits for it to run, up to 60 seconds, apart from `timeoutMs`. A stopped, paused or failed sandbox is `conflict`, with a `SandboxNotRunning` in `details`: resume it first. A key needs `exec`. Idempotent with `options.idempotencyKey`. `POST /sandboxes/{sandboxId}/commands` */
 	runCommand(sandboxId: string, body: RunCommandBody, options?: CallOptions): Promise<Command>;
-	/** List a sandbox's commands. Its commands, newest first, also while it is stopped. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands` */
-	listCommands(sandboxId: string, query?: ComputePageQuery, options?: CallOptions): Promise<CommandPage>;
+	/** List a sandbox's commands. Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands` */
+	listCommands(sandboxId: string, query?: ListCommandsQuery, options?: CallOptions): Promise<CommandPage>;
 	/** Get a command. Its state, and once it has ended its exit code and output. While it runs, its output so far, where its sandbox reports it (a microVM on a current kantel-host), detached or not. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands/{commandId}` */
 	getCommand(sandboxId: string, commandId: string, options?: CallOptions): Promise<Command>;
 	/** Read a command's output. Any part of a command's stdout or stderr, up to 1 MiB a read, by `offset` and `length`, while it runs and after it ends. A microVM keeps 64 MiB of each stream on its own disk until it is deleted, through stops and its machine failing; read it while the sandbox runs, as files are (a stopped one is `conflict`, with a `SandboxNotRunning`, unless the command exited and its own `stdout` and `stderr` hold all of it, as UTF-8). Elsewhere it reads what the command holds: its first 1 MiB. A key needs `exec`. `GET /sandboxes/{sandboxId}/commands/{commandId}/output` */

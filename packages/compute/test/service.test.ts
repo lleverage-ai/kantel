@@ -518,6 +518,38 @@ describe("sandboxes", () => {
 		expect(asked).toHaveLength(3);
 	});
 
+	it("says who ran a command to whoever ran it and to those who may read the account's people and keys", async () => {
+		const { api, tom, client } = setup();
+		const sandbox = await tom.createSandbox({ wait: true });
+		const issue = async (name: string, scopes: ("exec" | "account:read")[]) =>
+			client((await tom.createApiKey({ name, scopes })).secret);
+		const runner = await issue("runner", ["exec"]);
+		const reader = await issue("reader", ["exec", "account:read"]);
+		const toms = await tom.runCommand(sandbox.id, { command: "echo tom" });
+		const keys = await runner.runCommand(sandbox.id, { command: "echo key" });
+		expect([toms.createdBy, keys.createdBy]).toMatchObject([
+			{ kind: "user", id: "usr_tom", name: "Tom" },
+			{ kind: "api_key", name: "runner" },
+		]);
+		// From before Kantel kept it.
+		const { createdBy: _, ...older } = (await api.store.commands.get(toms.id)) as StoredCommand;
+		await api.store.commands.put({ ...older, id: "cmd_older", startedAt: older.startedAt - 1 });
+
+		const names = async (sdk: typeof tom) => {
+			const { items } = await sdk.listCommands(sandbox.id);
+			const by = (id: string) => items.find((item) => item.id === id)?.createdBy?.name;
+			return [by(toms.id), by(keys.id), by("cmd_older")];
+		};
+		expect(await names(tom)).toEqual(["Tom", "runner", undefined]);
+		expect(await names(reader)).toEqual(["Tom", "runner", undefined]);
+		// A key let only run commands: its own, and nobody else's, however it asks.
+		expect(await names(runner)).toEqual([undefined, "runner", undefined]);
+		expect((await runner.getCommand(sandbox.id, toms.id)).createdBy).toBeUndefined();
+		expect((await runner.followCommand(sandbox.id, toms.id)).command.createdBy).toBeUndefined();
+		expect((await runner.killCommand(sandbox.id, toms.id)).createdBy).toBeUndefined();
+		expect((await reader.followCommand(sandbox.id, toms.id)).command.createdBy?.name).toBe("Tom");
+	});
+
 	it("marks a command killed when its backend can't stop it, and says so", async () => {
 		const stub = createStubBackend();
 		const backend: SandboxBackend = {

@@ -12,9 +12,12 @@ import { CLAIM_LAPSED, IDEMPOTENCY_CLAIM_MS } from "../src/idempotency.ts";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
 import {
 	type Collection,
+	type CommandsPageOptions,
 	type ComputeStore,
 	createMemoryStore,
 	memoryCollection,
+	type NewestCursor,
+	type StoredCommand,
 	type StoredSandbox,
 	sweepSummaryOf,
 } from "../src/store.ts";
@@ -454,6 +457,80 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(read).toHaveLength(asked.length);
 	});
 
+	it("lists only the end of each command's output, in whole characters, and as much as its page may take", async () => {
+		const { store } = await open();
+		const put = (id: string, startedAt: number, record: Partial<StoredCommand>) =>
+			store.commands.put({
+				id,
+				sandboxId: "sbx_1",
+				accountId: "acc_a",
+				command: "cat log",
+				cwd: "/",
+				state: "exited",
+				stdout: "",
+				stderr: "",
+				truncated: false,
+				startedAt,
+				...record,
+			});
+		const page = (options: Partial<CommandsPageOptions> = {}) =>
+			store.listCommandsPage("sbx_1", { limit: 10, outputBytes: 10, maxBytes: 1e6, ...options });
+		const cut = { stdout: { length: 26, cut: true } };
+		await put("cmd_1", 1, { stdout: "abcdefghijklmnopqrstuvwxyz", stderr: "short", truncated: true, cut });
+		// Ten bytes back is inside a character: 4 bytes of a surrogate pair, 3 of a CJK one.
+		await put("cmd_2", 2, { stdout: "start 😀😀😀", stderr: '\\n"\\漢漢漢漢' });
+		await put("cmd_3", 3, { stdout: "exactly 10", stderr: "" });
+		// A NUL early on, as a binary printed has: the end is still the end.
+		await put("cmd_4", 4, { stdout: `ELF\u0000\u0000${"x".repeat(20)}the end` });
+		const { items } = await page();
+		expect(items.map(({ id, stdout, stderr, outputCut }) => [id, stdout, stderr, outputCut])).toEqual([
+			["cmd_4", "xxxthe end", "", true],
+			["cmd_3", "exactly 10", "", false],
+			["cmd_2", "😀😀", "漢漢漢", true],
+			["cmd_1", "qrstuvwxyz", "short", true],
+		]);
+		expect(items[3]).toMatchObject({ command: "cat log", truncated: true, startedAt: 1 });
+		expect(items[3]).not.toHaveProperty("cut");
+		expect((await page({ outputBytes: 0 })).items.map(({ stdout, outputCut }) => [stdout, outputCut])).toEqual([
+			["", true],
+			["", true],
+			["", true],
+			["", true],
+		]);
+		// What was cut is still there to read.
+		expect((await store.commands.get("cmd_1"))?.stdout).toHaveLength(26);
+
+		// Bounded as a whole, its command lines too: the one that takes it past the limit is its last.
+		for (let at = 5; at < 9; at++) await put(`cmd_${at}`, at, { command: "y".repeat(1000), stdout: "z".repeat(1000) });
+		const seen: string[][] = [];
+		for (let after: NewestCursor | undefined; ; ) {
+			const { items, next } = await page({ outputBytes: 1000, maxBytes: 3000, after });
+			seen.push(ids(items));
+			if (next === undefined) break;
+			after = next;
+		}
+		expect(seen).toEqual([
+			["cmd_8", "cmd_7"],
+			["cmd_6", "cmd_5"],
+			["cmd_4", "cmd_3", "cmd_2", "cmd_1"],
+		]);
+		// One always, however large, or a page would never go on.
+		expect(ids((await page({ outputBytes: 1000, maxBytes: 1 })).items)).toEqual(["cmd_8"]);
+	});
+
+	it("names the killed commands whose kill is still to be sent", async () => {
+		const { store } = await open();
+		const command = (id: string, record: Partial<StoredCommand>) => ({
+			...{ id, sandboxId: "sbx_1", accountId: "acc_a", command: "sleep 9", cwd: "/", stdout: "", stderr: "" },
+			...{ state: "killed" as const, truncated: false, startedAt: 1 },
+			...record,
+		});
+		await store.commands.put(command("cmd_sent", {}));
+		await store.commands.put(command("cmd_owed", { killPending: true }));
+		await store.commands.put(command("cmd_other", { killPending: true, sandboxId: "sbx_2" }));
+		expect(await store.pendingKills("sbx_1")).toEqual(["cmd_owed"]);
+	});
+
 	it("pages commands, snapshots and deliveries newest-first and breaks ties by insertion order", async () => {
 		const { store } = await open();
 		for (let i = 0; i < 4; i++) {
@@ -471,12 +548,18 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 				startedAt: 1000 + Math.floor(i / 2) * 100,
 			});
 		}
-		const cmdPage = await store.listCommandsPage("sbx_1", { offset: 1, limit: 2 });
+		const whole = { outputBytes: 100, maxBytes: 1e6 };
+		// By an older gateway's offset, then past where that page ended, in the middle of a tie.
+		const cmdPage = await store.listCommandsPage("sbx_1", { ...whole, offset: 1, limit: 2 });
 		expect(ids(cmdPage.items)).toEqual(["cmd_3", "cmd_0"]);
-		expect(cmdPage.hasMore).toBe(true);
-		const cmdLast = await store.listCommandsPage("sbx_1", { offset: 3, limit: 2 });
+		expect(cmdPage.next?.at).toBe(1000);
+		const cmdLast = await store.listCommandsPage("sbx_1", { ...whole, after: cmdPage.next, limit: 2 });
 		expect(ids(cmdLast.items)).toEqual(["cmd_1"]);
-		expect(cmdLast.hasMore).toBe(false);
+		expect(cmdLast.next).toBeUndefined();
+		// Since a time, that time included.
+		const since = await store.listCommandsPage("sbx_1", { ...whole, since: 1100, limit: 5 });
+		expect(ids(since.items)).toEqual(["cmd_2", "cmd_3"]);
+		expect(since.next).toBeUndefined();
 
 		for (let i = 0; i < 5; i++) {
 			await store.snapshots.put({
@@ -941,7 +1024,8 @@ for (const kind of testDatabaseKinds()) {
 				["pruneUsageClaims", () => store.pruneUsageClaims?.(100, 10) ?? Promise.resolve()],
 				["listRecentGithubRunnerJobs", () => store.listRecentGithubRunnerJobs?.("ghr_1", 10) ?? Promise.resolve()],
 				["pruneGithubRunnerJobs", () => store.pruneGithubRunnerJobs?.("ghr_1", 100, 10) ?? Promise.resolve()],
-				["listCommandsPage", () => store.listCommandsPage?.("sbx_1", { offset: 0, limit: 10 }) ?? Promise.resolve()],
+				["listCommandsPage", () => store.listCommandsPage("sbx_1", { limit: 10, outputBytes: 10, maxBytes: 1e6 })],
+				["pendingKills", () => store.pendingKills("sbx_1")],
 				[
 					"listSnapshotsPage",
 					() => store.listSnapshotsPage?.({ accountId: "acc_a" }, { limit: 10 }) ?? Promise.resolve(),

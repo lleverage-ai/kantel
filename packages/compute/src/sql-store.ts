@@ -19,6 +19,7 @@
 import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
+import { type CommandHead, type CommandStream, type ListedCommand, outputEnd } from "./command-output.ts";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import {
 	ACTIVE_SANDBOX_STATES,
@@ -96,6 +97,8 @@ function chunksOf<T>(items: readonly T[], size = SQL_IN_CHUNK): T[][] {
 
 /** Writes an `update` retries after losing to another writer, before it gives up. */
 const UPDATE_ATTEMPTS = 50;
+/** The bytes that go on a UTF-8 character rather than start one, for Postgres. */
+const UTF8_CONTINUATION = `'\\x${Array.from({ length: 64 }, (_, at) => (0x80 + at).toString(16)).join("")}'::bytea`;
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */
 const MIGRATE_LOCK = "SELECT pg_advisory_xact_lock(7316102020)";
 /** The record whose version every write of `OwnerWrites` moves on, on Postgres: one for the whole deployment. */
@@ -1510,15 +1513,54 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'sandboxes'
 				AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
 			ORDER BY seq`;
-	const commandIdsSql = postgres
-		? `SELECT id FROM compute_api_records
-			WHERE kind = 'commands' AND (compute_api_jsonb(data) ->> 'sandboxId') = ?
-			ORDER BY (compute_api_jsonb(data) ->> 'startedAt')::double precision DESC, seq ASC
-			LIMIT ? OFFSET ?`
-		: `SELECT id FROM compute_api_records
-			WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
-			ORDER BY json_extract(data, '$.startedAt') DESC, seq ASC
-			LIMIT ? OFFSET ?`;
+	const commandStarted = postgres
+		? "(compute_api_jsonb(data) ->> 'startedAt')::double precision"
+		: "json_extract(data, '$.startedAt')";
+	const commandBySandbox = postgres
+		? "(compute_api_jsonb(data) ->> 'sandboxId') = ?"
+		: "json_extract(data, '$.sandboxId') = ?";
+	const pendingKillsSql = `SELECT id FROM compute_api_records
+		WHERE kind = 'commands' AND ${commandBySandbox} AND ${
+			postgres
+				? "(compute_api_jsonb(data) ->> 'state') = 'killed' AND (compute_api_jsonb(data) ->> 'killPending') = 'true'"
+				: "json_extract(data, '$.state') = 'killed' AND json_extract(data, '$.killPending') = 1"
+		} ORDER BY seq`;
+	/**
+	 * Commands by ID, newest first, with the last `outputBytes` of each stream (`ListedCommand`), up to the one that takes
+	 * their JSON to the bytes asked for (its last parameter). Both count from the end in bytes: SQLite's `substr` of text
+	 * stops at a NUL, and Postgres's `right` reads all of it. A character the cut falls in goes: Postgres trims what is
+	 * left of it, and SQLite answers 3 bytes over, for `outputEnd` to cut. SQLite's end of an empty blob is NULL.
+	 */
+	const commandEndsSql = (ids: number, outputBytes: number): string => {
+		const stream = (name: string) => (postgres ? `(doc ->> '${name}')` : `json_extract(data, '$.${name}')`);
+		const end = (name: string) =>
+			postgres
+				? `convert_from(ltrim(substring(convert_to(${stream(name)}, 'UTF8')
+					FROM greatest(1, octet_length(${stream(name)}) - ${outputBytes - 1})), ${UTF8_CONTINUATION}), 'UTF8')`
+				: `COALESCE(CAST(substr(CAST(${stream(name)} AS BLOB), -${outputBytes + 3}) AS TEXT), '')`;
+		const cut = (name: string) => `CASE WHEN octet_length(${stream(name)}) > ${outputBytes} THEN 1 ELSE 0 END`;
+		const quoted = (name: string) => (postgres ? `to_json(${name})::text` : `json_quote(${name})`);
+		const where = `FROM compute_api_records WHERE kind = 'commands' AND id IN (${Array(ids).fill("?").join(", ")})`;
+		const [docs, startedAt, rest, from] = postgres
+			? [
+					`WITH docs AS MATERIALIZED (SELECT seq, compute_api_jsonb(data) AS doc ${where}) `,
+					"(doc ->> 'startedAt')::double precision",
+					"(doc - 'stdout' - 'stderr' - 'cut')::text",
+					"FROM docs",
+				]
+			: ["", commandStarted, "json_remove(data, '$.stdout', '$.stderr', '$.cut')", where];
+		return `${docs}SELECT * FROM (
+			SELECT *, SUM(bytes) OVER (ORDER BY started_at DESC, seq) - bytes AS bytes_before FROM (
+				SELECT *, octet_length(data) + octet_length(${quoted("stdout")}) + octet_length(${quoted("stderr")}) AS bytes
+				FROM (
+					SELECT seq, ${startedAt} AS started_at, ${rest} AS data,
+						${end("stdout")} AS stdout, ${cut("stdout")} AS stdout_cut,
+						${end("stderr")} AS stderr, ${cut("stderr")} AS stderr_cut
+					${from}
+				) AS ends
+			) AS sized
+		) AS counted WHERE bytes_before < ? ORDER BY started_at DESC, seq`;
+	};
 	const snapshotCreated = postgres
 		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
 		: "json_extract(data, '$.createdAt')";
@@ -1993,29 +2035,48 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolders: sqlCollection(driver, DISK_HOLDERS),
 		diskReports: sqlCollection(driver, DISK_REPORTS),
 		diskHolderWrites: sqlDiskHolderWrites(driver),
-		async listCommandsPage(sandboxId, { offset, limit }) {
+		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, outputBytes, maxBytes }) {
 			const take = Math.max(1, limit);
-			const skip = Math.max(0, offset);
-			// Pick only the page's IDs (plus one lookahead) from the covering index so `data` (stdout/stderr) is read
-			// solely for the commands answered.
-			const idRows = await driver.query(commandIdsSql, [sandboxId, take + 1, skip]);
-			const hasMore = idRows.length > take;
-			const pageIds = idRows.slice(0, take).map((row) => String(row.id));
-			if (pageIds.length === 0) return { items: [], hasMore: false };
-			const byId = new Map<string, StoredCommand>();
-			for (const chunk of chunksOf(pageIds)) {
-				const placeholders = chunk.map(() => "?").join(", ");
-				const rows = await driver.query(
-					`SELECT id, data FROM compute_api_records WHERE kind = 'commands' AND id IN (${placeholders})`,
-					chunk,
-				);
-				for (const row of rows) byId.set(String(row.id), parse<StoredCommand>(row));
+			const clauses = [commandBySandbox];
+			const params: SqlValue[] = [sandboxId];
+			if (since !== undefined) {
+				clauses.push(`${commandStarted} >= ?`);
+				params.push(since);
 			}
-			const items = pageIds.flatMap((id) => {
-				const item = byId.get(id);
-				return item === undefined ? [] : [item];
-			});
-			return { items, hasMore };
+			if (after !== undefined) {
+				clauses.push(`${commandStarted} <= ? AND (${commandStarted} < ? OR seq > ?)`);
+				params.push(after.at, after.at, after.seq);
+			}
+			const rows = await driver.query(
+				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${clauses.join(" AND ")}
+				ORDER BY ${commandStarted} DESC, seq ASC LIMIT ? OFFSET ?`,
+				[...params, take + 1, offset],
+			);
+			const pageIds = rows.slice(0, take).map((row) => String(row.id));
+			const items: ListedCommand[] = [];
+			let last: NewestCursor | undefined;
+			let left = maxBytes;
+			for (const chunk of chunksOf(pageIds)) {
+				if (left <= 0) break;
+				for (const row of await driver.query(commandEndsSql(chunk.length, outputBytes), [...chunk, left])) {
+					const cut = { stdout: sqlNumber(row.stdout_cut) === 1, stderr: sqlNumber(row.stderr_cut) === 1 };
+					const end = (stream: CommandStream) =>
+						cut[stream] ? outputEnd(String(row[stream]), outputBytes) : String(row[stream]);
+					items.push({
+						...parse<CommandHead & Pick<StoredCommand, "truncated">>(row),
+						stdout: end("stdout"),
+						stderr: end("stderr"),
+						outputCut: cut.stdout || cut.stderr,
+					});
+					last = { at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) };
+					left -= sqlNumber(row.bytes);
+				}
+			}
+			const more = rows.length > take || (left <= 0 && items.at(-1)?.id !== pageIds.at(-1));
+			return { items, ...(more && last !== undefined ? { next: last } : {}) };
+		},
+		async pendingKills(sandboxId) {
+			return (await driver.query(pendingKillsSql, [sandboxId])).map((row) => String(row.id));
 		},
 		async listSnapshotsPage(where, { limit, after }) {
 			const take = Math.max(1, limit);
