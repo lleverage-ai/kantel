@@ -50,6 +50,8 @@ async function setup(
 		readonly secondFreeMemoryMiB?: number;
 		/** The compute plane's backend as it sees it: the hosts backend, wrapped. */
 		readonly wrap?: (backend: SandboxBackend) => SandboxBackend;
+		/** How many of the account's sandboxes may run at once. */
+		readonly concurrentSandboxes?: number;
 		/** The deadline; default `LOST_AFTER_MS`. */
 		readonly lostAfterMs?: number;
 	} = {},
@@ -82,6 +84,9 @@ async function setup(
 			publicUrl: "https://kantel.test",
 			now: clock,
 			hostLostAfterMs: lostAfterMs,
+			...(options.concurrentSandboxes === undefined
+				? {}
+				: { limits: { concurrentSandboxes: options.concurrentSandboxes } }),
 		});
 	const api = gateway();
 	service.useJoinTokens(joinTokenSpender(api.store));
@@ -210,6 +215,132 @@ async function admittedThenAway(b: { readonly host: FakeHost }, lose: () => Prom
 }
 
 describe("a lost host's sandbox set to be made again (onHostLost recreate)", () => {
+	it("stays lost, saying why, when its account has started others up to its limit since", async () => {
+		let another = async () => {};
+		const { api, root, a, b, sandbox, pass, save } = await setup({
+			onHostLost: "recreate",
+			concurrentSandboxes: 1,
+			// Another takes its place as its loss is being finished.
+			wrap: (backend) => ({
+				...backend,
+				fenceHost: async (...args) => {
+					const fenced = await backend.fenceHost?.(...args);
+					await another();
+					return fenced ?? [];
+				},
+			}),
+		});
+		await save("saved");
+		a.host.connection.closed(1006, "gone");
+		another = async () => {
+			another = async () => {};
+			await api.store.sandboxes.update(sandbox.id, (current) => ({ ...current, state: "stopped" }));
+			await root.createSandbox({ type: "microvm", wait: true });
+		};
+		await pass(LOST_AFTER_MS + 1_000);
+		const lost = await root.getSandbox(sandbox.id);
+		expect(lost.state).toBe("lost");
+		expect(lost.reason).toContain("its account runs as many sandboxes as it may");
+		expect(b?.host.calls.filter((call) => call.method === "sandbox.create")).toHaveLength(1);
+	});
+
+	it("stays deleted when its delete was asked for while its host was away, and is never made again", async () => {
+		const { api, root, a, b, sandbox, pass, save, reconnectA, events } = await setup({ onHostLost: "recreate" });
+		await save("saved");
+		a.host.connection.closed(1006, "gone");
+		// Its host can't be asked: the delete fails, and is owed.
+		await expect(root.deleteSandbox(sandbox.id)).rejects.toMatchObject({ code: "unavailable" });
+		expect(await api.store.sandboxes.get(sandbox.id)).toMatchObject({ state: "error", deleteOwed: {} });
+		await pass(LOST_AFTER_MS + 1_000);
+		await pass(LOST_AFTER_MS + 1_000);
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("deleted");
+		expect(b?.host.calls.filter((call) => call.method === "sandbox.create")).toEqual([]);
+		expect(await events("sandbox.deleted")).toHaveLength(1);
+		expect(await events("sandbox.recreated")).toEqual([]);
+		// Its host back: the copy it still has goes.
+		const back = await reconnectA();
+		await vi.waitFor(() => expect(back.sandboxes.has(sandbox.id)).toBe(false));
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("deleted");
+	});
+
+	it("is lost before its host is done with, when its delete was still under way as the host was lost", async () => {
+		const { api, a, b, sandbox, pass, save } = await setup({ onHostLost: "recreate" });
+		await save("saved");
+		a.host.connection.closed(1006, "gone");
+		// Its gateway went as it deleted it: `deleting`, the claim still fresh as the host is counted lost.
+		const at = Date.now() + LOST_AFTER_MS;
+		await api.store.sandboxes.update(sandbox.id, (current) => ({
+			...current,
+			state: "deleting",
+			deleteOwed: { at, previousState: "running", claimedAt: at },
+		}));
+		await pass(LOST_AFTER_MS + 1_000);
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("deleting");
+		// Its claim runs out: tried again, its host away, then lost with that host, and deleted.
+		for (let round = 0; round < 4; round += 1) await pass(6 * 60_000);
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("deleted");
+		expect(b?.host.calls.filter((call) => call.method === "sandbox.create")).toEqual([]);
+	});
+
+	it("isn't done with its host while a delete that began as it was looked over is under way", async () => {
+		const { api, a, sandbox, pass } = await setup();
+		a.host.connection.closed(1006, "gone");
+		// Another gateway's delete, between the pass's reading of the host's sandboxes and its writing of each one's loss.
+		const list = api.store.sandboxes.list.bind(api.store.sandboxes);
+		let began = false;
+		vi.spyOn(api.store.sandboxes, "list").mockImplementation(async (where, anyOf) => {
+			const found = await list(where, anyOf);
+			if (!began && where?.hostId === a.hostId && found.some(({ id }) => id === sandbox.id)) {
+				began = true;
+				const at = Date.now() + LOST_AFTER_MS;
+				await api.store.sandboxes.update(sandbox.id, (current) => ({
+					...current,
+					state: "deleting",
+					deleteOwed: { at, previousState: "running", claimedAt: at },
+				}));
+			}
+			return found;
+		});
+		await pass(LOST_AFTER_MS + 1_000);
+		expect(began).toBe(true);
+		expect((await api.store.hosts.get(a.hostId))?.lostMarkedAt).toBeUndefined();
+		for (let round = 0; round < 4; round += 1) await pass(6 * 60_000);
+		expect((await api.store.sandboxes.get(sandbox.id))?.state).toBe("deleted");
+	});
+
+	for (const [claim, claimed] of [
+		["whose delete failed", false],
+		["whose delete's gateway went", true],
+	] as const) {
+		it(`is deleted when its host is lost before it answered its create, ${claim}`, async () => {
+			const { api, root, service, a, pass, secondGateway } = await setup({ onHostLost: "recreate", second: false });
+			a.host.hold = (method) => (method === "sandbox.create" ? new Promise(() => {}) : undefined);
+			const { id } = await root.createSandbox({ type: "microvm", onHostLost: "recreate" });
+			await vi.waitFor(async () => expect((await service.sandboxes.placement(id))?.hostId).toBe(a.hostId));
+			expect((await api.store.sandboxes.get(id))?.hostId).toBeUndefined();
+			a.host.connection.closed(1006, "gone");
+			const other = secondGateway();
+			const elsewhere = createKantelClient({
+				baseUrl: "https://kantel.test/v1",
+				token: "root",
+				fetch: (input, init) =>
+					other.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+			await expect(elsewhere.deleteSandbox(id)).rejects.toMatchObject({ code: "unavailable" });
+			if (claimed) {
+				const at = Date.now() + LOST_AFTER_MS;
+				await api.store.sandboxes.update(id, (current) => ({
+					...current,
+					state: "deleting",
+					...(current.deleteOwed === undefined ? {} : { deleteOwed: { ...current.deleteOwed, claimedAt: at } }),
+				}));
+			}
+			await pass(LOST_AFTER_MS + 1_000);
+			for (let round = 0; round < 4; round += 1) await pass(6 * 60_000);
+			expect((await api.store.sandboxes.get(id))?.state).toBe("deleted");
+		});
+	}
+
 	it("is made again on another host in its pool from its newest saved snapshot, under its ID", async () => {
 		const { api, root, service, a, b, sandbox, pass, save, reconnectA, events } = await setup({
 			onHostLost: "recreate",

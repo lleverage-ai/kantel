@@ -510,7 +510,12 @@ export function createBoots(options: BootsOptions): Boots {
 		const revokedUnder = (sandbox: StoredSandbox) => sandbox.strandedOn?.includes(placement.hostId) === true;
 		const publish = (sandbox: StoredSandbox) =>
 			revokedUnder(sandbox)
-				? withState(published(sandbox), "error", { reason: HOST_REVOKED_REASON, ports: [] })
+				? withState(published(sandbox), "error", {
+						reason: HOST_REVOKED_REASON,
+						ports: [],
+						// A move's record names the host it left until now. One never placed stays so, for a start to make it again.
+						...(sandbox.hostId === undefined ? {} : { hostId: placement.hostId }),
+					})
 				: toRunning(sandbox);
 		const ready = (sandbox: StoredSandbox) => fence(sandbox) && (revokedUnder(sandbox) || upToDate(sandbox));
 		// Its record deleted, or being deleted, while it booted (a delete, or its account's deletion, whose destroy may have

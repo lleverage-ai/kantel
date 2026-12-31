@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { BackendHost, SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { joinTokenSpender } from "../src/join-tokens.ts";
 import { firstPoolId } from "../src/pools.ts";
 import type { ComputeServiceOptions } from "../src/service.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
-import { type ComputeStore, createMemoryStore, joinTokenSpender, OPERATOR_POOLS } from "../src/store.ts";
+import { type ComputeStore, createMemoryStore, OPERATOR_POOLS } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 
 const BASE_URL = "http://compute.test/v1";

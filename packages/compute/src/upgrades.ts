@@ -75,7 +75,6 @@ export interface UpgradesOptions {
 	readonly usage: Pick<Usage, "rateOf">;
 	readonly emit: Events["emit"];
 	/** Refuses with `exhausted` where the account may not run `adding` more sandboxes. */
-	readonly requireCapacity: (accountId: string, adding: number) => Promise<void>;
 }
 
 export interface Upgrades {
@@ -91,7 +90,7 @@ export interface Upgrades {
 }
 
 export function createUpgrades(options: UpgradesOptions): Upgrades {
-	const { store, backend, now, claims, emit, requireCapacity } = options;
+	const { store, backend, now, claims, emit } = options;
 	const { keepGoing, track } = options.work;
 	const { later, mustGetSandbox, transition } = options.records;
 	const { ensureHosts, keptPool, mayKnowHost, mayShare, poolOfSandbox, requireHosts } = options.hosts;
@@ -236,8 +235,6 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		if (from !== undefined) requireMinMemory(from, memoryOf(machine, fromOn?.presets ?? presets, from));
 		if (diskAlone !== undefined && machine.shape !== undefined)
 			requireMaker(eligible, capabilities.sizes, machine.shape);
-		// A stopped one comes back running, as a microVM: it counts against the account's sandboxes as a start does.
-		if (current.state === "stopped") await requireCapacity(current.accountId, 1);
 		// A stopped isolate's files, for a backend that keeps them in its stop's snapshot (the stub); a host keeps them.
 		const fromSnapshot = current.state === "stopped" ? await latestRef(current) : undefined;
 		const image = body.image ?? capabilities.defaultImage;

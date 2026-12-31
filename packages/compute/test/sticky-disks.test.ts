@@ -137,7 +137,7 @@ describe("sticky disks", () => {
 			},
 			async deleteStickyDisk(diskId) {
 				deleted.push(diskId);
-				await backend.deleteStickyDisk?.(diskId);
+				return (await backend.deleteStickyDisk?.(diskId)) ?? [];
 			},
 		}));
 		const disk = await tom.createStickyDisk({ name: "cache", sizeGb: 10 });
@@ -290,9 +290,9 @@ describe("sticky disks", () => {
 		const tom = setUp(true, (backend) => ({
 			...backend,
 			async deleteStickyDisk(diskId) {
-				if (!host.online) throw new Error("the host holding it is offline");
+				if (!host.online) return ["host_away"];
 				host.deleted.push(diskId);
-				await backend.deleteStickyDisk?.(diskId);
+				return (await backend.deleteStickyDisk?.(diskId)) ?? [];
 			},
 		}));
 		const disk = await tom.createStickyDisk({ name: "cache", sizeGb: 10 });

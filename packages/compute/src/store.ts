@@ -139,6 +139,14 @@ export const ACTIVE_SANDBOX_STATES = [
 	"stopping",
 ] as const satisfies readonly computeSchema.SandboxState[];
 
+/** Whether a sandbox in `state` holds one of its account's places. */
+export const holdsPlace = (state: computeSchema.SandboxState): boolean =>
+	(ACTIVE_SANDBOX_STATES as readonly computeSchema.SandboxState[]).includes(state);
+
+/** Whether a sandbox's change takes one of its account's places: it begins to boot, having held none. A stop never does. */
+export const takesPlace = (from: Pick<StoredSandbox, "state">, to: Pick<StoredSandbox, "state">): boolean =>
+	to.state === "starting" && !holdsPlace(from.state);
+
 /** Compact per-sandbox summary kept on `StoredSandbox` so list/get views render sparklines without loading full samples. */
 export interface StoredSampleSummary {
 	readonly cpuWeighted: number;
@@ -449,6 +457,8 @@ export type StoredSandbox = Omit<
 	 * where it was, and its commands running.
 	 */
 	readonly memoryDropping?: string;
+	/** The write that last took it a place within its account's limit (`updateSandboxWithinLimit`), by its own ID. */
+	readonly placeId?: string;
 	/**
 	 * An ordinary boot of a placed sandbox under way (a start, resume, recovery or restart on the latest base; it is
 	 * `starting`): when its gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its
@@ -520,6 +530,11 @@ export type StoredSandbox = Omit<
 		readonly actor?: StoredSandbox["createdBy"];
 		/** When the gateway at it last said so: past `STOP_LEASE_MS`, another takes it over (`finishOwedDelete`). */
 		readonly claimedAt?: number;
+		/**
+		 * The attempt it was last made at (`lifecycle`, as its host was told), where its record names no host: what tells
+		 * its placement from an earlier attempt's, as the delete moves `lifecycle` on.
+		 */
+		readonly attempt?: number;
 	};
 	/**
 	 * Its `sandbox.lost` event, written with its move to `lost` and not yet stored: the ID it is stored under and the
@@ -1115,6 +1130,8 @@ export interface StoredJoinToken {
 	readonly accountId?: string;
 	/** Who made it, for an account's join token. */
 	readonly createdBy?: string;
+	/** The membership it was made under, in an organisation (`membershipOf`): absent on one an older gateway made. */
+	readonly membership?: string;
 	/** The host that spent it. */
 	readonly hostId?: string;
 	/** The pool the host joins (`StoredPool`); absent, its owner's default pool. */
@@ -1787,6 +1804,16 @@ export interface ComputeStore {
 		accountId: string,
 		limit: number | undefined,
 	): Promise<boolean>;
+	/**
+	 * As `sandboxes.update`, but a change that takes one of its account's places (`takesPlace`) is written only while the
+	 * account's active count leaves one within `limit`, checked in the write as `insertSandboxesWithinLimit` checks a
+	 * create's. Answers `full` when it doesn't, with nothing written.
+	 */
+	updateSandboxWithinLimit(
+		id: string,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+		limit: number,
+	): Promise<StoredSandbox | "full" | undefined>;
 	/**
 	 * IDs of undeleted microVMs whose `capabilities.ports` is not yet true, answered from a sparse partial index
 	 * (zero rows in steady state) so cold-start `grantPorts` never loads full sandbox records.
@@ -2467,6 +2494,13 @@ export function createMemoryStore(): ComputeStore {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
+	const activeOf = (accountId: string) => {
+		let count = 0;
+		for (const sandbox of sandboxes.records.values()) {
+			if (sandbox.accountId === accountId && holdsPlace(sandbox.state)) count++;
+		}
+		return count;
+	};
 	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
 		users: users.collection,
@@ -2781,26 +2815,21 @@ export function createMemoryStore(): ComputeStore {
 				return sandbox === undefined ? [] : [structuredClone(sandbox)];
 			});
 		},
-		async countActiveSandboxes(accountId) {
-			const active = new Set<string>(ACTIVE_SANDBOX_STATES);
-			let count = 0;
-			for (const sandbox of sandboxes.records.values()) {
-				if (sandbox.accountId === accountId && active.has(sandbox.state)) count++;
-			}
-			return count;
-		},
+		countActiveSandboxes: async (accountId) => activeOf(accountId),
 		async insertSandboxesWithinLimit(records, accountId, limit) {
 			if (records.length === 0) return true;
-			if (limit !== undefined) {
-				const active = new Set<string>(ACTIVE_SANDBOX_STATES);
-				let count = 0;
-				for (const sandbox of sandboxes.records.values()) {
-					if (sandbox.accountId === accountId && active.has(sandbox.state)) count++;
-				}
-				if (count + records.length > limit) return false;
-			}
+			if (limit !== undefined && activeOf(accountId) + records.length > limit) return false;
 			for (const record of records) sandboxes.set(structuredClone(record));
 			return true;
+		},
+		async updateSandboxWithinLimit(id, change, limit) {
+			let full = false;
+			const written = await sandboxes.collection.update(id, (current) => {
+				const next = change(current);
+				full = next !== undefined && takesPlace(current, next) && activeOf(current.accountId) >= limit;
+				return full ? undefined : next;
+			});
+			return full ? "full" : written;
 		},
 		async listMicrovmsMissingPorts() {
 			const missing: string[] = [];
@@ -2823,39 +2852,6 @@ export function createMemoryStore(): ComputeStore {
 				}
 			}
 			return found;
-		},
-	};
-}
-
-/**
- * Spends a host join token the compute API minted, once: for the host registry (`@kantel/hosts`), which registers the
- * host. Answers its name, labels, account and pool, or undefined when it is unknown, used or expired.
- */
-export function joinTokenSpender(store: ComputeStore) {
-	return {
-		async accountOpen(accountId: string) {
-			const account = await store.accounts.get(accountId);
-			return account !== undefined && account.closedAt === undefined;
-		},
-		async spendJoinToken(hash: string, hostId: string, now: number) {
-			const [token] = await store.joinTokens.list({ tokenHash: hash });
-			if (token === undefined) return undefined;
-			// An account's token joins nothing once its account is closed or gone (its person deleted their account).
-			if (token.accountId !== undefined) {
-				const account = await store.accounts.get(token.accountId);
-				if (account === undefined || account.closedAt !== undefined) return undefined;
-			}
-			const spent = await store.joinTokens.update(token.id, (current) =>
-				current.usedAt !== undefined || current.expiresAt <= now ? undefined : { ...current, usedAt: now, hostId },
-			);
-			if (spent === undefined) return undefined;
-			return {
-				id: spent.id,
-				labels: { ...spent.labels },
-				...(spent.name === undefined ? {} : { name: spent.name }),
-				...(spent.accountId === undefined ? {} : { accountId: spent.accountId }),
-				...(spent.poolId === undefined ? {} : { poolId: spent.poolId }),
-			};
 		},
 	};
 }

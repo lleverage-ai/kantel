@@ -95,7 +95,7 @@ export interface StickyDisks {
 	stickyPoolRefusal(disk: string, diskPool: string, sandboxPool: string | undefined): Promise<KantelError>;
 	bindStickyDisks(attached: readonly computeSchema.SandboxStickyDisk[], poolId: string): Promise<void>;
 	/** Forgets an account's disks, as it is deleted. */
-	forgetStickyDisks(accountId: string): Promise<void>;
+	forgetStickyDisks(accountId: string): Promise<ReadonlySet<string>>;
 	sweepStickyDisks(): Promise<void>;
 }
 
@@ -265,20 +265,30 @@ export function createStickyDisks(options: StickyDisksOptions): StickyDisks {
 	 * commit finishing meanwhile, leaves nothing behind.
 	 */
 	async function deleteStickyDiskNow(diskId: string): Promise<void> {
+		await forgetStickyDisk(diskId);
+		await backend.deleteStickyDisk?.(diskId).catch(() => undefined);
+	}
+	/** Its tombstone, and its catalogue versions gone: all of a delete but its versions on the hosts. */
+	async function forgetStickyDisk(diskId: string): Promise<void> {
 		if ((await store.stickyDiskWrites.tombstone(diskId, now())) === undefined) return;
 		for (const version of await store.stickyDiskVersions.list({ diskId })) {
 			await store.stickyDiskVersions.delete(version.id);
 		}
 		await diskHolders.forget("sticky", diskId);
-		await backend.deleteStickyDisk?.(diskId).catch(() => undefined);
 	}
 	/**
 	 * Deletes an account's sticky disks, as a delete does: their sandboxes go with the account, and their tombstones
 	 * outlive it (the fence lets them be written in a closed account), so the sweep still deletes their versions from
-	 * hosts that were away. A disk made since is refused by the fence.
+	 * hosts that were away. A disk made since is refused by the fence. Asked again of disks deleted before, it answers
+	 * the hosts that may hold a version of any still.
 	 */
-	async function forgetStickyDisks(accountId: string): Promise<void> {
-		for (const disk of await store.stickyDisks.list({ accountId })) await deleteStickyDiskNow(disk.id);
+	async function forgetStickyDisks(accountId: string): Promise<ReadonlySet<string>> {
+		const left = new Set<string>();
+		for (const disk of await store.stickyDisks.list({ accountId })) {
+			await forgetStickyDisk(disk.id);
+			for (const hostId of (await backend.deleteStickyDisk?.(disk.id)) ?? []) left.add(hostId);
+		}
+		return left;
 	}
 
 	/** When the sweep last went over sticky disks. */

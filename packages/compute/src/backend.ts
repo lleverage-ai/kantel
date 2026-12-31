@@ -1543,8 +1543,11 @@ export interface SandboxBackend {
 	 * backend has no sticky disks.
 	 */
 	commitStickyDisk?(sandboxId: string, diskId: string, version: string): Promise<CommittedStickyDisk>;
-	/** Deletes a sticky disk's versions from every host that runs sticky disks and is online now; idempotent. */
-	deleteStickyDisk?(diskId: string): Promise<void>;
+	/**
+	 * Deletes a sticky disk's versions from every connected host that runs sticky disks; idempotent. Answers the hosts
+	 * that may hold some still: those away, and those the delete failed on. One revoked is never asked nor named.
+	 */
+	deleteStickyDisk?(diskId: string): Promise<readonly string[]>;
 	/**
 	 * Has a host fetch a version of a disk store object from the hosts that hold it (`disk.fetch`), with where it is and a
 	 * grant naming the host; resolves once the fetch has started. `not_supported` for a host that doesn't fetch from its

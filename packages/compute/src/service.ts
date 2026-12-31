@@ -119,7 +119,15 @@ import { createPoolService, pooled } from "./pools.ts";
 import { createRecreations } from "./recreations.ts";
 import { createRunnerIntegrations, type GithubRunnersSettings } from "./runner-integrations.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
-import { createSandboxRecords, LISTED_STATES, NOT_DELETED, neverPlaced, pausedMemoryGone } from "./sandbox-records.ts";
+import {
+	createSandboxRecords,
+	LISTED_STATES,
+	madeAt,
+	NOT_DELETED,
+	neverPlaced,
+	noPlaceLeft,
+	pausedMemoryGone,
+} from "./sandbox-records.ts";
 import type { Sealer } from "./secrets.ts";
 import { checkDisk, checkShape, microvmShapes, requireMaker, shapeFor, withoutDisk } from "./shapes.ts";
 import { createSnapshotBytes, type SnapshotSizeReport } from "./snapshot-bytes.ts";
@@ -688,15 +696,27 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		live.publish({ sandboxId: record.id, accountId: record.accountId, state: record.state, at: now() });
 		tellRunners(record, undefined);
 	};
-	const store: ComputeStore = {
-		...options.store,
-		sandboxes: watchSandboxes(
-			options.store.sandboxes,
+	const watched = (sandboxes: ComputeStore["sandboxes"]) =>
+		watchSandboxes(
+			sandboxes,
 			(change) => live.publish(change),
 			now,
 			(record, before) => tellRunners(record, before),
 			(record) => wakeForSandbox(record),
-		),
+		);
+	const store: ComputeStore = {
+		...options.store,
+		sandboxes: watched(options.store.sandboxes),
+		async updateSandboxWithinLimit(sandboxId, change, limit) {
+			let full = false;
+			const update = async (id: string, by: typeof change) => {
+				const answer = await options.store.updateSandboxWithinLimit(id, by, limit);
+				full = answer === "full";
+				return answer === "full" ? undefined : answer;
+			};
+			const written = await watched({ ...options.store.sandboxes, update }).update(sandboxId, change);
+			return full ? "full" : written;
+		},
 		async insertSandboxesWithinLimit(records, accountId, limit) {
 			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit);
 			if (inserted) for (const record of records) notifySandboxInserted(record);
@@ -704,11 +724,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 	};
 
-	const records = createSandboxRecords({ store, now });
+	const limits = options.limits ?? {};
+	const records = createSandboxRecords({
+		store,
+		now,
+		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
+	});
 	const { undeleted, later, mustGetSandbox, transition, patchSandbox, withState } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
-	const limits = options.limits ?? {};
 	const mode = options.mode ?? "selfhosted";
 	const deploymentDomain = options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain };
 	const apiBasePath = (options.apiBasePath ?? "/v1").replace(/\/+$/, "");
@@ -1313,6 +1337,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		snapshotBytes,
 		usage,
 		once,
+		fence,
 		emit,
 		tellRunnersOfHost,
 	});
@@ -1478,7 +1503,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		commands,
 		boots,
 		environmentSetup,
-		requireCapacity,
 		sandboxView,
 	});
 	const { moveToHost, planMoveOf, settleStuckMove } = moves;
@@ -1521,7 +1545,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		makers,
 		usage,
 		emit,
-		requireCapacity,
 	});
 	const { upgradeIsolate, settleStuckUpgrade } = upgrades;
 
@@ -1653,13 +1676,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const { placeRunnerKinds, poolRunners, githubWebhook } = runnerIntegrations;
 
-	const capacityError = () =>
-		placementError("exhausted", "account_limit", `The account may run ${limits.concurrentSandboxes} sandboxes at once`);
-
+	/**
+	 * Refuses what would take more places than its account has left, before anything is done for it. The count may be old
+	 * by the time a place is taken, so what holds the limit is the write that takes it (`transition`, `insertWithinCapacity`).
+	 */
 	async function requireCapacity(accountId: string, adding: number): Promise<void> {
 		if (limits.concurrentSandboxes === undefined) return;
 		const active = await store.countActiveSandboxes(accountId);
-		if (active + adding > limits.concurrentSandboxes) throw capacityError();
+		if (active + adding > limits.concurrentSandboxes) throw noPlaceLeft(limits.concurrentSandboxes);
 	}
 
 	async function insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void> {
@@ -1668,7 +1692,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			return;
 		}
 		if (!(await store.insertSandboxesWithinLimit(sandboxes, accountId, limits.concurrentSandboxes))) {
-			throw capacityError();
+			throw noPlaceLeft(limits.concurrentSandboxes);
 		}
 	}
 
@@ -3051,7 +3075,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 							...bootLease(latest),
 						}),
 					unmoved(current),
-				);
+				).catch((error: unknown) => {
+					// Stopped, and its place taken since by another sandbox: it stays stopped, its disk saved.
+					throw stoppedIt ? new KantelError("aborted", `The sandbox was stopped: ${messageOf(error)}`) : error;
+				});
 				if (!("moved" in began))
 					throw new KantelError(stoppedIt ? "aborted" : "conflict", `The sandbox is ${began.lost.state}`);
 				const starting = began.moved;
@@ -3154,6 +3181,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 								deleteOwed: {
 									at: latest.deleteOwed?.at ?? now(),
 									previousState: latest.deleteOwed?.previousState ?? latest.state,
+									...madeAt(latest),
 									actor: actorOf(principal),
 									claimedAt: now(),
 								},
@@ -3303,7 +3331,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		}
 		if (current.type === "isolate" && body.size !== undefined)
 			throw new KantelError("invalid", "Isolates have no size");
-		await requireCapacity(current.accountId, 1);
 		const hosts = await hostsToBoot(principal, current);
 		const fromSnapshot = await latestRef(current);
 		requireSetupScope(principal, role, current);

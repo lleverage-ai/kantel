@@ -354,11 +354,14 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			if (mounts === undefined) throw new KantelError("unavailable", "Bundles can't be deleted while mounts are off");
 			await mounts.forgetBundle(bundle);
 		}
-		// Its templates before its hosts: a template cache's bytes go only over its host's connection, which revoking the
-		// host ends for good. So the pass waits (fails, to be made again) while an entry on a host of the account's is still
-		// being removed, connected now or not, as one away may come back and finish; for `DELETION_HOST_WAIT_MS` from the
-		// deletion's start, after which a host that hasn't is revoked all the same.
+		// Its templates and sticky disks before its hosts: their bytes go only over their host's connection, which revoking
+		// the host ends for good. So the pass waits (fails, to be made again) while a host of the account's still has any,
+		// connected now or not, as one away may come back and finish; for `DELETION_HOST_WAIT_MS` from the deletion's start,
+		// after which a host that hasn't is revoked all the same. What it had of them stays on its disk then, for whoever
+		// has the machine to wipe: it never signs in again to be asked.
 		await templates.retireAccount(accountId);
+		const holdingDisks = await forgetStickyDisks(accountId);
+		await hold();
 		const own = (await ensureHosts()).filter((host) => host.accountId === accountId && host.state !== "revoked");
 		if (own.length > 0 && now() - startedAt < DELETION_HOST_WAIT_MS) {
 			const ownIds = new Set(own.map((host) => host.id));
@@ -368,6 +371,9 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			if (waiting.length > 0) {
 				throw new KantelError("unavailable", "The account's template caches are still being removed from its hosts");
 			}
+			if (own.some((host) => holdingDisks.has(host.id))) {
+				throw new KantelError("unavailable", "The account's sticky disks are still being removed from its hosts");
+			}
 		}
 		// Its hosts: a revoke that can't be made fails the pass, to be made again.
 		for (const host of own) await revokeStoredHost(host);
@@ -376,9 +382,8 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 		for (const invite of await store.invites.list({ accountId })) await store.invites.delete(invite.id);
 		for (const webhook of await store.webhooks.list({ accountId })) await store.webhooks.delete(webhook.id);
 		await forgetHistory("deliveries", accountId, hold);
-		// Its GitHub runners' and sticky disks' records: their sandboxes went with the account's.
+		// Its GitHub runners' records: their sandboxes went with the account's.
 		await forgetGithubRunners(accountId);
-		await forgetStickyDisks(accountId);
 		for (const environment of await store.environments.list({ accountId })) {
 			await store.environments.delete(environment.id);
 		}

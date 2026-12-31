@@ -151,15 +151,18 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 		const ours = (current: StoredSandbox) =>
 			current.lostEvent?.eventId === eventId && current.lostEvent.recreate === true;
 		await endWithLostHost(sandbox, eventId);
-		const plan = lostHost === undefined ? NOT_RECREATED.host : await recreationOf(sandbox, lostHost);
-		if (typeof plan === "string" || lostHost === undefined) {
-			const reason = notRecreated(typeof plan === "string" ? plan : NOT_RECREATED.host);
+		const refuse = async (why: string): Promise<false> => {
+			const reason = notRecreated(why);
 			await store.sandboxes.update(sandbox.id, (current) => {
 				if (!ours(current) || current.lostEvent === undefined) return undefined;
 				const { recreate: _, ...lost } = current.lostEvent;
 				return { ...current, reason, lostEvent: { ...lost, reason } };
 			});
 			return false;
+		};
+		const plan = lostHost === undefined ? NOT_RECREATED.host : await recreationOf(sandbox, lostHost);
+		if (typeof plan === "string" || lostHost === undefined) {
+			return refuse(typeof plan === "string" ? plan : NOT_RECREATED.host);
 		}
 		const began = await transition(
 			sandbox.id,
@@ -190,7 +193,12 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 				});
 			},
 			ours,
-		);
+		).catch((error: unknown) => {
+			// Its place went as it was lost, and its account has started others since.
+			if (error instanceof KantelError && error.code === "exhausted") return undefined;
+			throw error;
+		});
+		if (began === undefined) return refuse(NOT_RECREATED.limit);
 		if (!("moved" in began)) return began.lost.recreating?.eventId === eventId;
 		keepGoing(recreate(began.moved, plan));
 		return true;

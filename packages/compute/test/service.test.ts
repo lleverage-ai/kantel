@@ -20,6 +20,7 @@ import { NEVER_MADE } from "../src/boots.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { joinTokenSpender } from "../src/join-tokens.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";
 import { createRoutedBackend, NOT_HELD } from "../src/routed-backend.ts";
 import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
@@ -38,7 +39,6 @@ import {
 	type ComputeStore,
 	createMemoryStore,
 	fenceClosedAccounts,
-	joinTokenSpender,
 	type StoredCommand,
 	type StoredSandbox,
 } from "../src/store.ts";
@@ -86,6 +86,7 @@ function setup(
 		| "now"
 		| "fetch"
 		| "githubRunners"
+		| "stickyDisks"
 	> = {},
 ) {
 	const api = createComputeApi({
@@ -4037,6 +4038,52 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 		}));
 		await api.service.runDuties();
 		expect(revoked).toContain("host_gone");
+	});
+
+	it("keeps an away host's credential until the account's sticky disks are deleted from it", async () => {
+		const store = await make();
+		const stub = createStubBackend();
+		const order: string[] = [];
+		let personal = "";
+		let away = true;
+		const backend: SandboxBackend = {
+			...stub,
+			capabilities: async () => {
+				const base = await stub.capabilities();
+				const [template] = base.hosts;
+				if (template === undefined || personal === "") return base;
+				return {
+					...base,
+					hosts: [
+						...base.hosts,
+						{ ...template, id: "host_own", connected: !away, accountId: personal },
+						// Another account's, away too: nothing to wait for.
+						{ ...template, id: "host_other", connected: false, accountId: "acc_other" },
+					],
+				};
+			},
+			deleteStickyDisk: async (diskId) => {
+				if (away) return ["host_own", "host_other"];
+				order.push(`deleted ${diskId}`);
+				return ["host_other"];
+			},
+			revokeHost: async (hostId) => void order.push(`revoked ${hostId}`),
+		};
+		const { api, ann } = setup(backend, { store, accountHosts: true, stickyDisks: true });
+		personal = (await ann.getCaller()).accountId;
+		const disk = await ann.createStickyDisk({ name: "cache", sizeGb: 10 });
+		await ann.deleteCaller();
+		expect(order).toEqual([]);
+		expect(await store.deletions.get("usr_ann")).toMatchObject({
+			stage: "running",
+			lastError: expect.stringContaining("sticky disks"),
+		});
+		// It comes back: the next pass deletes the disk's bytes, then revokes it.
+		away = false;
+		await store.deletions.update("usr_ann", ({ lease: _lease, ...current }) => ({ ...current, dueAt: 0 }));
+		await api.service.runDuties();
+		expect(order[0]).toBe(`deleted ${disk.id}`);
+		expect(order.filter((each) => each.startsWith("revoked"))).toEqual(["revoked host_own"]);
 	});
 
 	it("joins no host with a token whose account has closed", async () => {

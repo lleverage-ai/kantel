@@ -57,6 +57,10 @@ const LOSABLE: readonly computeSchema.SandboxState[] = [
 	"moving",
 	"error",
 ];
+/** Whether a sandbox was lost already and only its delete is left (`settleLosing`): there is nothing more to lose. */
+const lostToDelete = (sandbox: StoredSandbox): boolean => sandbox.deleteOwed?.previousState === "lost";
+/** The attempt a sandbox whose record names no host was last made at: as it is, or as it was when its delete was asked for. */
+const lastAttempt = (sandbox: StoredSandbox): number => sandbox.deleteOwed?.attempt ?? sandbox.lifecycle ?? 0;
 /** What a lost sandbox's `reason` says. */
 export const HOST_LOST_REASON = "its host stayed disconnected past the deadline, and was counted as lost";
 /** Why a lost sandbox whose `onHostLost` is `recreate` wasn't made again on another host (`recreationOf`). */
@@ -68,6 +72,7 @@ export const NOT_RECREATED = {
 	host: "no other connected host in its pool can take it",
 	copy: "no host it may go on holds its newest saved snapshot, or can fetch it",
 	failed: "its create on another host failed",
+	limit: "its account runs as many sandboxes as it may",
 } as const;
 /** A lost sandbox's `reason` where it wasn't made again on another host, saying why. */
 export const notRecreated = (why: string): string =>
@@ -234,6 +239,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 */
 	const losableOn = (hostId: string, sandbox: StoredSandbox, attempt?: number) =>
 		LOSABLE.includes(sandbox.state) &&
+		!lostToDelete(sandbox) &&
 		// A move or an upgrade under way is settled first (each knows of a copy on another host): a later pass takes it.
 		sandbox.moving === undefined &&
 		sandbox.upgrading === undefined &&
@@ -241,14 +247,14 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 		// create admitted on another host that is lost too is lost to that one, as any create is (LLE-19676).
 		sandbox.recreating?.hostId !== hostId &&
 		(sandbox.hostId === hostId ||
-			(sandbox.hostId === undefined && attempt !== undefined && (sandbox.lifecycle ?? 0) === attempt));
+			(sandbox.hostId === undefined && attempt !== undefined && lastAttempt(sandbox) === attempt));
 
 	/**
 	 * Whether a placement admitted for `placedFor` (absent: one that names none, such as a fork's) is a sandbox's current
 	 * attempt: what `losableOn` takes as its attempt, or undefined when it is an earlier one's.
 	 */
 	const attemptOf = (sandbox: StoredSandbox, placedFor: number | undefined): number | undefined => {
-		const current = sandbox.lifecycle ?? 0;
+		const current = lastAttempt(sandbox);
 		return placedFor === undefined || placedFor === current ? current : undefined;
 	};
 
@@ -262,16 +268,20 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	async function loseHost(hostId: string, seenAt: number | undefined): Promise<boolean> {
 		const candidates = new Map<string, number | undefined>();
 		let deferred = false;
-		for (const sandbox of await store.sandboxes.list({ hostId }, { state: LOSABLE })) {
+		for (const sandbox of await store.sandboxes.list({ hostId }, { state: [...LOSABLE, "deleting"] })) {
 			if (losableOn(hostId, sandbox) || sandbox.losing?.hostId === hostId) candidates.set(sandbox.id, undefined);
-			else if (sandbox.moving !== undefined || sandbox.upgrading !== undefined) deferred = true;
+			// A delete under way ends in `error` if this host was all it waited for: lost then, by a later pass.
+			else if (sandbox.moving !== undefined || sandbox.upgrading !== undefined || sandbox.state === "deleting")
+				deferred = true;
 		}
 		for (const placed of (await backend.hostSandboxes?.(hostId)) ?? []) {
 			if (candidates.has(placed.sandboxId)) continue;
 			const sandbox = await store.sandboxes.get(placed.sandboxId);
 			if (sandbox === undefined || sandbox.hostId !== undefined) continue;
 			const attempt = attemptOf(sandbox, placed.attempt);
-			if (attempt !== undefined && losableOn(hostId, sandbox, attempt)) candidates.set(sandbox.id, attempt);
+			if (attempt === undefined) continue;
+			if (losableOn(hostId, sandbox, attempt)) candidates.set(sandbox.id, attempt);
+			else if (sandbox.state === "deleting") deferred = true;
 		}
 		let ok = !deferred;
 		const intended: StoredSandbox[] = [];
@@ -280,7 +290,9 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 				ok = false;
 				return undefined;
 			});
-			if (sandbox !== undefined) intended.push(sandbox);
+			// Its delete began since it was read: as one under way then.
+			if (sandbox === "deleting") ok = false;
+			else if (sandbox !== undefined) intended.push(sandbox);
 		}
 		if (intended.length === 0) return ok;
 		const ours = intended.filter((sandbox) => sandbox.losing?.seenAt === seenAt);
@@ -307,23 +319,27 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 * Writes the intent to lose a sandbox with `hostId` (`StoredSandbox.losing`), under the `lastSeenAt` the host was judged
 	 * lost by (`seenAt`), before anything fences it, and answers the record holding it: only where it is `losableOn` that host (at `attempt`, for one whose record names no host) and
 	 * no other intent is, as it is when written, so a delete that went `deleting` first is never lost, and a delete after
-	 * finds the intent (`deleteSandbox`). One already intended for this host is answered as it is. Undefined otherwise.
+	 * finds the intent (`deleteSandbox`). One already intended for this host is answered as it is, one being deleted as
+	 * `deleting`, and any other as undefined.
 	 */
 	async function intendLoss(
 		hostId: string,
 		sandboxId: string,
 		attempt: number | undefined,
 		seenAt: number | undefined,
-	): Promise<StoredSandbox | undefined> {
-		let intended: StoredSandbox | undefined;
+	): Promise<StoredSandbox | "deleting" | undefined> {
+		let intended: StoredSandbox | "deleting" | undefined;
 		await store.sandboxes.update(sandboxId, (current) => {
 			intended = undefined;
 			if (current.losing !== undefined) {
 				if (current.losing.hostId === hostId) intended = current;
 				return undefined;
 			}
-			if (!losableOn(hostId, current, attempt)) return undefined;
-			intended = {
+			if (!losableOn(hostId, current, attempt)) {
+				if (current.state === "deleting") intended = "deleting";
+				return undefined;
+			}
+			const losing = {
 				...current,
 				losing: {
 					hostId,
@@ -336,7 +352,8 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 					...(seenAt === undefined ? {} : { seenAt }),
 				},
 			};
-			return intended;
+			intended = losing;
+			return losing;
 		});
 		return intended;
 	}
@@ -345,8 +362,10 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 * Settles a loss begun (`losing`), the one way for every caller (the pass that began it, a later one, the host's return
 	 * or a delete), each step safe to do again or at once: where its placement is fenced on the lost host (now, by this
 	 * call, or before), it moves to `lost` under the intent, its `sandbox.lost` event's ID and previous state written with
-	 * it (`lostEvent`), and its loss is finished (`finishLoss`). Where nothing fences it (its host seen since the intent's
-	 * `seenAt`, so the fence is refused, or its placement no longer there), the intent is dropped and nothing is lost. The
+	 * it (`lostEvent`), and its loss is finished (`finishLoss`). One whose delete was asked for (`deleteOwed`) is never
+	 * `lost` nor made again: it stays owed its delete, as one lost, which waits for no host (`finishOwedDelete`).
+	 *
+	 * Where nothing fences it (its host seen since the intent's `seenAt`, so the fence is refused, or its placement no longer there), the intent is dropped and nothing is lost. The
 	 * refusal is final: the fence lands only in a write that finds the host unseen since then (`SandboxBackend.fenceHost`),
 	 * and one fenced already is answered, so no fence for this intent, another caller's under way included, lands after. A move or an upgrade under
 	 * way keeps it, fenced and intended, until settled. Any other failure leaves the intent for a later try.
@@ -377,7 +396,9 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 			(current) => {
 				// One being made again (`recreating`) whose new host is lost too: that making again is over with it.
 				const { losing: _, recreating: _recreating, ...rest } = current;
-				return withState(rest, "lost", {
+				const owed = current.deleteOwed;
+				return withState(rest, owed === undefined ? "lost" : "error", {
+					...(owed === undefined ? {} : { deleteOwed: { ...owed, previousState: "lost" as const } }),
 					reason: HOST_LOST_REASON,
 					ports: [],
 					hostId: intent.hostId,
@@ -385,7 +406,7 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 						eventId: intent.eventId,
 						previousState: intent.previousState,
 						// Its choice as it is lost: made again on another host first (`recreateLost`).
-						...(current.onHostLost === "recreate" ? { recreate: true as const } : {}),
+						...(current.onHostLost === "recreate" && owed === undefined ? { recreate: true as const } : {}),
 					},
 				});
 			},
@@ -532,10 +553,11 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 		for (let tries = 0; tries < 3; tries += 1) {
 			const read = await store.sandboxes.get(sandboxId);
 			if (read === undefined || read.state === "deleted" || read.state === "deleting") return true;
-			if (read.state === "lost" && read.lostEvent === undefined) return true;
+			const lost = read.state === "lost" || lostToDelete(read);
+			if (lost && read.lostEvent === undefined) return true;
 			// Made again on another host since it was lost here (`recreating`): this copy is no longer its record's.
 			if (read.recreating?.hostId === hostId) return true;
-			if (read.state !== "lost") {
+			if (!lost) {
 				// Another host's record, or a later attempt of a create (the copy is an earlier one's): it goes, unless a move
 				// or upgrade under way still needs it.
 				if (!mine(read)) return read.moving === undefined && read.upgrading === undefined;
