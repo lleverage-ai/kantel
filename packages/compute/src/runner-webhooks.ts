@@ -11,6 +11,7 @@ import type { RunnerLeases } from "./runner-lease.ts";
 import type { RunnerPasses } from "./runner-passes.ts";
 import {
 	ACTIVE_TICK_MS,
+	isKantelRunner,
 	jobRecordId,
 	ownedBy,
 	poolFor,
@@ -29,8 +30,6 @@ export const LAST_WEBHOOK_EVERY_MS = 60_000;
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 /** Shape of GitHub's `X-Hub-Signature-256` header (`sha256=` and 64 lower-case hex digits). */
 const SIGNATURE_HEADER = /^sha256=[0-9a-f]{64}$/;
-/** Every Kantel runner machine is registered under its sandbox's ID (`sbx_…`). */
-const isKantelRunner = (name: string | undefined): name is string => name?.startsWith("sbx_") === true;
 const JOB_ORDER: { readonly [state in computeSchema.GithubRunnerJobState]: number } = {
 	ignored: 0,
 	queued: 1,
@@ -178,14 +177,14 @@ export function createRunnerWebhooks(options: RunnerWebhooksOptions): RunnerWebh
 		const t = now();
 		const id = jobRecordId(record.id, event.job.id);
 		const matchedPool = admission === "new" ? poolFor(record.pools, event.job.labels) : undefined;
-		const foreignRunner = event.job.runnerName !== undefined && !isKantelRunner(event.job.runnerName);
 		// For a delivery that matches no pool now, only `in_progress`/`completed` (or `follow`) can refer to a previously
 		// recorded job whose pool was renamed/removed or to a runner this integration registered. A `queued`, `waiting` or
-		// unknown action with no matching pool, or one running on a runner that isn't Kantel's (`sbx_…`), needs neither a
-		// job nor a machine lookup.
+		// unknown action with no matching pool needs neither a job nor a machine lookup.
 		if (
 			matchedPool === undefined &&
-			(foreignRunner || (admission === "new" && event.action !== "in_progress" && event.action !== "completed"))
+			admission === "new" &&
+			event.action !== "in_progress" &&
+			event.action !== "completed"
 		) {
 			return { wrote: false, inserted: false, act: false };
 		}
@@ -346,7 +345,6 @@ export function createRunnerWebhooks(options: RunnerWebhooksOptions): RunnerWebh
 	): Promise<"new" | "follow" | undefined> {
 		if (ownedBy(record, event.repository) && record.installationId === installationId) return "new";
 		if (event.action === "queued" || event.action === "waiting") return undefined;
-		if (event.job.runnerName !== undefined && !isKantelRunner(event.job.runnerName)) return undefined;
 		const job = await lookup.loadJob();
 		if (job !== undefined && job.installationId === installationId) return "follow";
 		const machine = await lookup.loadMachine();

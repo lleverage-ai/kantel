@@ -93,7 +93,7 @@ describe("GitHub runners' webhooks", () => {
 		expect(integrationReads).toBe(0);
 	});
 
-	it("skips job and machine lookups for non-Kantel runners while still following Kantel runners and cancelled jobs", async () => {
+	it("looks no machine up for another's runner, and still follows a recorded job whoever's runner takes it", async () => {
 		const { deliver, job, sandboxes, runners, store } = await setUp();
 		// Bind installation.
 		await deliver("workflow_job", {
@@ -103,12 +103,6 @@ describe("GitHub runners' webhooks", () => {
 			workflow_job: { id: 1, run_id: 1, name: "gh-hosted", labels: ["ubuntu-latest"] },
 		});
 
-		let jobGets = 0;
-		const origJobGet = store.githubRunnerJobs.get;
-		store.githubRunnerJobs.get = async (id) => {
-			jobGets++;
-			return origJobGet(id);
-		};
 		let machineGets = 0;
 		const origMachineGet = store.githubRunnerMachines.get;
 		store.githubRunnerMachines.get = async (id) => {
@@ -116,7 +110,7 @@ describe("GitHub runners' webhooks", () => {
 			return origMachineGet(id);
 		};
 
-		// Unmatched pool on a non-Kantel runner (`in_progress` and `completed`): neither lookup runs.
+		// Unmatched pool on a non-Kantel runner (`in_progress` and `completed`).
 		for (const action of ["in_progress", "completed"] as const) {
 			expect(
 				(
@@ -136,7 +130,7 @@ describe("GitHub runners' webhooks", () => {
 				).status,
 			).toBe(200);
 		}
-		// Another org's installation on a non-Kantel runner (`admit` path): neither lookup runs.
+		// Another org's installation on a non-Kantel runner (`admit` path).
 		expect(
 			(
 				await deliver("workflow_job", {
@@ -154,12 +148,10 @@ describe("GitHub runners' webhooks", () => {
 				})
 			).status,
 		).toBe(202);
-		expect(jobGets).toBe(0);
 		expect(machineGets).toBe(0);
 
 		// A job matching a current pool taken by a non-Kantel runner still updates the job, without probing machines.
 		await job("queued", 4);
-		jobGets = 0;
 		machineGets = 0;
 		await job("in_progress", 4, { runner_name: "other-self-hosted" });
 		expect(machineGets).toBe(0);
@@ -169,6 +161,7 @@ describe("GitHub runners' webhooks", () => {
 		// and a Kantel runner (`sbx_…`) still finishes its job after a pool rename.
 		await job("queued", 5);
 		await job("queued", 6);
+		await job("queued", 7);
 		sandboxes.boot();
 		await runners.tick();
 		const [sandboxId = ""] = [...sandboxes.sandboxes.keys()];
@@ -179,6 +172,8 @@ describe("GitHub runners' webhooks", () => {
 		}));
 		await job("completed", 5, { conclusion: "cancelled" });
 		expect((await store.githubRunnerJobs.get("ghr_one:5"))?.state).toBe("completed");
+		await job("in_progress", 7, { runner_name: "other-self-hosted" });
+		expect((await store.githubRunnerJobs.get("ghr_one:7"))?.state).toBe("in_progress");
 		await job("completed", 6, { runner_name: sandboxId, conclusion: "success" });
 		await runners.tick();
 		expect(sandboxes.sandboxes.has(sandboxId)).toBe(false);

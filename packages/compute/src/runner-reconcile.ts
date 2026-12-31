@@ -10,6 +10,7 @@ import type { RunnerJobs } from "./runner-jobs.ts";
 import {
 	ACTIVE_JOB_STATES,
 	ACTIVE_TICK_MS,
+	isKantelRunner,
 	JOB_CHECK_EVERY_MS,
 	jobRecordId,
 	ownedBy,
@@ -227,10 +228,9 @@ export function createRunnerReconcile(options: RunnerReconcileOptions): RunnerRe
 					);
 					continue;
 				}
-				const found =
-					status?.runnerName?.startsWith("sbx_") === true
-						? await store.githubRunnerMachines.get(status.runnerName)
-						: undefined;
+				const found = isKantelRunner(status?.runnerName)
+					? await store.githubRunnerMachines.get(status.runnerName)
+					: undefined;
 				const machine =
 					found !== undefined &&
 					registeredBy(found, record.id, installation, candidate.repository) &&
