@@ -83,7 +83,9 @@ creates the user or invites their email, and sign-in creates a user only for an 
   in that organisation already, and is audited once as `identity.invite.accepted` (`{role, granted}`): "invites: a
   verified sign-in with the email joins someone new once, with the role, and is audited", "invites: a revoked or
   expired invite lets nobody in, and someone already here keeps their role". `canSignIn` says yes for a pending
-  invite.
+  invite. Someone already signed in with a Kantel session joins when they next sign in, ask who they are
+  (`GET /v1/organisations`) or name the organisation: their other calls read the session and its person in one statement
+  (`SessionStore.findWithPerson`), and no invites.
 - The organisations: "signIn lists the organisations the user was created in or holds a role in".
 - A worker call: the authenticator makes it as `system`: "worker calls: signIn refuses every caller but system".
 - `canSignIn(ctx, identity)` says whether `signIn` would accept the identity now, without linking or auditing, and

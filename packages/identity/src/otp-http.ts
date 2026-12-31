@@ -5,7 +5,6 @@
  * person calls before they have credentials.
  */
 import {
-	authenticationError,
 	authenticationFailureOf,
 	type IdentityErrorResponse,
 	isKantelError,
@@ -151,7 +150,12 @@ export function createOtpHandler(options: OtpHandlerOptions): (request: Request)
 		const origin = request.headers.get("origin");
 		if (origin === null) throw new KantelError("invalid", "Only the console's own page may ask for the cookie");
 		const session = await otp.findSession(token);
-		if (session === undefined) throw authenticationError("invalid", "The credentials are not valid");
+		if (session === undefined) {
+			// Over, whoever ended it: its cookie is no more use to anyone, and no other session's is touched.
+			const over = unauthenticated("The credentials are not valid");
+			for (const cookie of await clearSessionCookies(token)) over.headers.append("set-cookie", cookie);
+			return over;
+		}
 		const halves = await splitSession(token);
 		if (halves === undefined) throw new KantelError("invalid", "This session can't be kept in a cookie");
 		const body: SessionCookieResponse = { key: halves.key, expiresAt: session.expiresAt };
