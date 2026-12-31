@@ -10,6 +10,7 @@ import { defaultPoolOf, type PoolChoice, type PoolRecords, pooled, poolOwnerOf }
 import { NOT_DELETED } from "./sandbox-records.ts";
 import {
 	type ComputeStore,
+	type ListedSandbox,
 	OPERATOR_POOLS,
 	type StoredHost,
 	type StoredJoinToken,
@@ -185,12 +186,12 @@ export interface HostRegistry {
 		how?: { readonly revoked?: boolean },
 	): StoredHost;
 	hostOfView(
-		sandbox: StoredSandbox,
+		sandbox: ListedSandbox,
 		principal: Principal,
 		hosts?: Map<string, Promise<StoredHost | undefined>>,
 	): Promise<Pick<Sandbox, "hostId" | "hostName">>;
 	hostReachableOf(
-		sandbox: StoredSandbox,
+		sandbox: ListedSandbox,
 		reach?: Map<string, Promise<boolean | undefined>>,
 	): Promise<Pick<Sandbox, "hostReachable">>;
 	/** Whether a host is connected now, or is back within moments of its connection dropping. */
@@ -789,7 +790,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	 * the host records read for one answer, so a page of sandboxes on a few hosts reads each once.
 	 */
 	async function hostOfView(
-		sandbox: StoredSandbox,
+		sandbox: ListedSandbox,
 		principal: Principal,
 		hosts: Map<string, Promise<StoredHost | undefined>> = new Map(),
 	): Promise<Pick<Sandbox, "hostId" | "hostName">> {
@@ -812,7 +813,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	 * (the stub's) is. `reach` keeps the answers for one response, so a page of sandboxes asks once per host.
 	 */
 	async function hostReachableOf(
-		sandbox: StoredSandbox,
+		sandbox: ListedSandbox,
 		reach: Map<string, Promise<boolean | undefined>> = new Map(),
 	): Promise<Pick<Sandbox, "hostReachable">> {
 		const id = sandbox.hostId;

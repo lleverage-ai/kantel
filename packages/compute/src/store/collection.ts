@@ -45,6 +45,9 @@ export interface Collection<T extends { readonly id: string }> {
 	 * `where` (and `anyOf`) name the indexed fields the store seeks by; `filter` names extra equality filters applied in
 	 * SQL after the seek so they never displace the index or hide `since`. With `since`, the store stops scanning once
 	 * records ordered by `seq` descending fall below `since.at` on `since.field`.
+	 *
+	 * `without` names large fields the caller has no use for, which SQLite leaves out as it reads. Other stores answer them
+	 * all the same: Postgres would have to parse each record to do it, and its JSON can't hold every string one may.
 	 */
 	listNewest(
 		where: Partial<T> | undefined,
@@ -56,6 +59,7 @@ export interface Collection<T extends { readonly id: string }> {
 			/** Only records whose `labels` have each of these, applied as `filter` is. */
 			readonly labels?: Labels;
 			readonly since?: { readonly field: keyof T & string; readonly at: number };
+			readonly without?: readonly (keyof T & string)[];
 		},
 	): Promise<{ readonly items: T[]; readonly nextBeforeSeq?: number }>;
 }
