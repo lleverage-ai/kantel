@@ -139,12 +139,6 @@ export interface SandboxPort {
 /** A file or folder in a running sandbox, as a snapshot's are: its path from the root, with no leading slash. */
 export type SandboxEntry = SnapshotEntry;
 
-/** A running sandbox's folder: what Kantel read of it, and whether it has more than that (a very big folder). */
-export interface SandboxFolder {
-	readonly entries: readonly SandboxEntry[];
-	readonly more: boolean;
-}
-
 /** What a sandbox or a host used over one interval. */
 export interface UsagePoint {
 	/** When the reading was taken, at the end of its interval, in ms since the epoch. */
@@ -197,7 +191,7 @@ export interface SandboxProcess {
  */
 export type UsageRead = (id: string, since: number) => Promise<UsageSeries>;
 
-/** Part of a history, newest first: `more` reads the next part, and is absent from the last. */
+/** Part of a history, newest first, or of a folder: `more` reads the next part, and is absent from the last. */
 export interface HistoryPage<T> {
 	readonly items: readonly T[];
 	readonly more?: () => Promise<HistoryPage<T>>;
@@ -325,11 +319,11 @@ export interface SandboxesSource {
 	/** Its URL stops working at once. */
 	hidePort?(id: string, port: number): Promise<void>;
 	/**
-	 * A running sandbox's files, read from its host on demand: one folder's entries at a time (folders first, then files,
-	 * by name), and one part of a file at a time. Absent: the Files tab shows its latest snapshot.
+	 * A running sandbox's files, read from its host on demand: a part of one folder's entries at a time, in any order, and
+	 * one part of a file at a time. Absent: the Files tab shows its latest snapshot.
 	 */
 	files?: {
-		list(id: string, path: string): Promise<SandboxFolder>;
+		list(id: string, path: string): Promise<HistoryPage<SandboxEntry>>;
 		read(id: string, path: string, range: FileRange): Promise<FilePart>;
 	};
 }

@@ -4,7 +4,7 @@ import { AUTOMATIC_SNAPSHOT_TTL_MS } from "@kantel/contracts";
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
 import type { SandboxBase } from "./images.ts";
 import type { Sandbox, SandboxKind } from "./sandbox.ts";
-import type { HistoryPage, SandboxFolder } from "./sandboxes.ts";
+import type { HistoryPage } from "./sandboxes.ts";
 
 /**
  * Why a snapshot was taken: on a stop or pause, or asked for (`manual`). `periodic`, while it ran, is one the API may
@@ -137,8 +137,8 @@ export interface SnapshotsSource {
 	save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
 	removeSaved(id: string): Promise<void>;
 	removeSnapshot(id: string): Promise<void>;
-	/** A folder in a snapshot, saved or historical: folders first, then files, by name. */
-	list(snapshotId: string, path: string): Promise<SandboxFolder>;
+	/** A folder in a snapshot, saved or historical: a part of its entries at a time, in any order. */
+	list(snapshotId: string, path: string): Promise<HistoryPage<SnapshotEntry>>;
 	/** A part of a file, read when it's opened. */
 	read(snapshotId: string, path: string, range: FileRange): Promise<FilePart>;
 	/** A link to download a file or folder (as a tarball), or undefined where there is none: no Download then. */

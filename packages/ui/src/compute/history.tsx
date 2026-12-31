@@ -1,22 +1,26 @@
 // A history read as far as someone looks: its newest part when it opens, and the next each time they ask for more. For a
-// sandbox's commands and snapshots, and a webhook's deliveries, which grow for as long as they are kept.
+// sandbox's commands and snapshots, and a webhook's deliveries, which grow for as long as they are kept, and for a folder.
 
-import { type DependencyList, useState } from "react";
+import { type DependencyList, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { type Loaded, useLoad } from "../primitives/load.ts";
 import type { HistoryPage } from "./compute-model.ts";
 import { messageOf } from "./parts.tsx";
 
+/** What a list read in parts holds: each known by its ID, or a file or folder by its path. */
+type Listed = { readonly id: string } | { readonly path: string };
+const keyOf = (item: Listed): string => ("id" in item ? item.id : item.path);
+
 /**
  * `newest` read again, with what had been `read` past it. Nothing in common means another history, or more new entries
  * than a page holds: it starts over. An entry gone from `newest`'s span was deleted.
  */
-export function joinHistory<T extends { readonly id: string }>(
+export function joinHistory<T extends Listed>(
 	newest: HistoryPage<T>,
 	read: HistoryPage<T> | undefined,
 ): HistoryPage<T> {
-	const ids = new Set(newest.items.map((item) => item.id));
-	const last = read?.items.findLastIndex((item) => ids.has(item.id)) ?? -1;
+	const ids = new Set(newest.items.map(keyOf));
+	const last = read?.items.findLastIndex((item) => ids.has(keyOf(item))) ?? -1;
 	if (read === undefined || last < 0) return newest;
 	return { ...read, items: [...newest.items, ...read.items.slice(last + 1)] };
 }
@@ -33,8 +37,8 @@ export interface HistoryRead<T> {
 	readonly failed?: unknown;
 }
 
-/** `useLoad` for a history. */
-export function useHistory<T extends { readonly id: string }>(
+/** `useLoad` for a history. What was read past its newest part goes when `deps` change: it's another history's. */
+export function useHistory<T extends Listed>(
 	load: () => Promise<HistoryPage<T>>,
 	deps: DependencyList,
 ): HistoryRead<T> {
@@ -42,22 +46,34 @@ export function useHistory<T extends { readonly id: string }>(
 	const [read, setRead] = useState<HistoryPage<T>>();
 	const [reading, setReading] = useState(false);
 	const [failed, setFailed] = useState<unknown>();
+	const shown = useRef(0);
+	useEffect(() => {
+		setRead(undefined);
+		setReading(false);
+		setFailed(undefined);
+		return () => {
+			shown.current += 1;
+		};
+	}, [...deps]);
+	const joined = useMemo(() => (state.status === "ready" ? joinHistory(state.value, read) : undefined), [state, read]);
 	if (state.status !== "ready") return { state, reload, pending, reading };
-	const { items, more } = joinHistory(state.value, read);
+	const { items, more } = joined ?? state.value;
 	const next =
 		more === undefined
 			? undefined
 			: async () => {
+					const asked = shown.current;
 					setReading(true);
 					setFailed(undefined);
 					try {
 						const part = await more();
+						if (shown.current !== asked) return;
 						setRead({ ...part, items: [...items, ...part.items] });
 					} catch (error) {
+						if (shown.current !== asked) return;
 						setFailed(error);
-					} finally {
-						setReading(false);
 					}
+					setReading(false);
 				};
 	return {
 		state: { status: "ready", value: items },

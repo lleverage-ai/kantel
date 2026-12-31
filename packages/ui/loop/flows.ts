@@ -853,6 +853,34 @@ const FLOWS: readonly Flow[] = [
 			await said.waitFor({ state: "hidden" });
 		},
 	},
+	{
+		name: "Show more in a long folder keeps the open file and the place it's at, with the new folders above it",
+		story: "compute--snapshots-page--folder-goes-on",
+		run: async (page) => {
+			const row = page.locator('[data-entry$="/00490-reading.json"]');
+			await row.getByRole("button").click();
+			await until(page, "the file opens", () => document.querySelector("[data-row=selected]") !== null);
+			const more = page.getByRole("button", { name: "Show more" });
+			await more.scrollIntoViewIfNeeded();
+			const top = async () => Math.round((await row.boundingBox())?.y ?? Number.NaN);
+			const before = await top();
+			await more.click();
+			await page.getByText("The gateway didn't answer.").waitFor();
+			is("the row after a failed read", await top(), before);
+			await more.click();
+			await page.locator('[data-entry$="/00501-reading.json"]').waitFor();
+			is("the row after the next part", await top(), before);
+			is("its state", await row.getAttribute("data-row"), "selected");
+			is(
+				"a new folder's place",
+				await page.locator("tbody tr").nth(20).getAttribute("data-entry"),
+				"home/user/data/00500-batch",
+			);
+			await more.click();
+			await more.waitFor({ state: "detached" });
+			is("the rows", await page.locator("tbody tr").count(), 1_200);
+		},
+	},
 ];
 
 /** Every flow at once, or those of the chosen stories. */

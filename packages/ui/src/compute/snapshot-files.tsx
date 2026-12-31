@@ -3,21 +3,20 @@
 // place on a phone). Where the browser is (the folder, and the file open in it) is the host's to keep, in the address
 // on the console, so Back, Forward and links work.
 //
-// Everything is read on demand through the `source` the host binds: a folder's entries when it opens, and a file's
-// first part only when it's picked, the next on Load more. Nothing is read ahead, and a file the preview can't show (a
+// Everything is read on demand through the `source` the host binds: a folder's first entries when it opens, the next on
+// Show more, and a file's first part only when it's picked, the next on Load more. Nothing is read ahead, and a file the preview can't show (a
 // binary, by its name or its bytes) is read no further. Stories bind the source to fixtures.
 //
 // Where it may go depends on the sandbox (`filesRoot`): an isolate has only /workspace, so the browser starts there and
 // never goes above it; a microVM's opens at its person's home, /home/user, and may go up to /.
 
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FilePreview, type FilePreviewBody } from "../preview/file-preview.tsx";
 import { Breadcrumbs, type Crumb } from "../primitives/breadcrumbs.tsx";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
 import { fileTypeIcon } from "../primitives/file-icons.ts";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
-import { useLoad } from "../primitives/load.ts";
 import { FolderUpIcon, LucideFolderIcon } from "../primitives/lucide.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
@@ -27,10 +26,11 @@ import {
 	type FileRange,
 	FilesRefusedError,
 	FileTooLargeError,
-	type SandboxFolder,
+	type HistoryPage,
 	type SandboxKind,
 	type SnapshotEntry,
 } from "./compute-model.ts";
+import { ShowMore, useHistory } from "./history.tsx";
 import { messageOf, None, table, tableFrame, td, th } from "./parts.tsx";
 
 /** Where the browser is: the open folder and its open file. */
@@ -46,8 +46,8 @@ export interface FilesAt {
 
 /** What the browser reads, on demand. */
 export interface FilesSource {
-	/** A folder's entries, and whether it has more than Kantel read. */
-	list(id: string, path: string): Promise<SandboxFolder>;
+	/** A folder's entries, a part at a time: the browser puts what it has of them in order. */
+	list(id: string, path: string): Promise<HistoryPage<SnapshotEntry>>;
 	/** A part of a file. */
 	read(id: string, path: string, range: FileRange): Promise<FilePart>;
 	/** A link to download a file or folder (a tarball), or undefined where there is none. */
@@ -161,10 +161,15 @@ export function textOf(bytes: Uint8Array, whole: boolean): string | undefined {
 	}
 }
 
-/** Folders first, then files, by name. */
+const byName = new Intl.Collator("en-GB");
+
+/**
+ * Folders first, then files, by name. Each once, as it was last read: an older gateway's next part can repeat an entry
+ * where files were made meanwhile.
+ */
 export function sortEntries(entries: readonly SnapshotEntry[]): SnapshotEntry[] {
-	return [...entries].sort((a, b) =>
-		a.kind === b.kind ? a.name.localeCompare(b.name, "en-GB") : a.kind === "folder" ? -1 : 1,
+	return [...new Map(entries.map((entry) => [entry.path, entry])).values()].sort((a, b) =>
+		a.kind === b.kind ? byName.compare(a.name, b.name) : a.kind === "folder" ? -1 : 1,
 	);
 }
 
@@ -208,18 +213,19 @@ export function SnapshotFiles({
 		asked.file === undefined || (asked.path !== undefined && asked.path !== path)
 			? { path }
 			: { path, file: asked.file };
-	const { state, reload } = useLoad(() => {
-		const read = source.list(snapshotId, path);
-		if (!readingStart) return read;
+	const read = useHistory(() => {
+		const first = source.list(snapshotId, path);
+		if (!readingStart) return first;
 		// What this read was of, as it was asked: its refusal is about this start and nothing shown since.
 		const of: MissingStart = { source, snapshotId, start: path };
-		return read.catch((error: unknown) => {
+		return first.catch((error: unknown) => {
 			if (error instanceof FilesRefusedError) setMissingStart(of);
 			throw error;
 		});
 	}, [source, snapshotId, path, readingStart]);
-	const folder = state.status === "ready" ? state.value : undefined;
-	const entries = folder === undefined ? undefined : sortEntries(folder.entries);
+	const { state, reload } = read;
+	const listed = state.status === "ready" ? state.value : undefined;
+	const entries = useMemo(() => (listed === undefined ? undefined : sortEntries(listed)), [listed]);
 	const openEntry =
 		at.file === undefined ? undefined : entries?.find((entry) => entry.kind === "file" && entry.name === at.file);
 	// A file named in the address opens at once, before its folder is read (and where the folder doesn't list it).
@@ -324,9 +330,7 @@ export function SnapshotFiles({
 							onOpen={(entry) => onNavigate(atOf(entry))}
 						/>
 					)}
-					{folder?.more === true ? (
-						<p className="m-0 text-sm text-muted">The first {entries?.length.toLocaleString("en")} only.</p>
-					) : null}
+					<ShowMore of={read} />
 				</div>
 				{open === undefined ? null : (
 					<FileView
