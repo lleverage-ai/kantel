@@ -123,6 +123,13 @@ export const Caller = Type.Object(
 		accountId: Type.String({ description: "The account the call acts in when it names none." }),
 		accounts: Type.Array(Account),
 		superAdmin: Type.Boolean({ description: "Whether the caller may manage the deployment's hosts." }),
+		sharedHosts: Type.Optional(
+			Type.Boolean({
+				description:
+					"Whether the caller's sandboxes may go on the deployment's shared hosts. Where they may not, a sandbox needs a " +
+					"host of its account's own (`/v1/hosts`). Absent from a gateway before it.",
+			}),
+		),
 		mode: Type.Union([Type.Literal("selfhosted"), Type.Literal("hosted")], {
 			title: "DeploymentMode",
 			description: "`selfhosted`: an install someone runs for themselves. `hosted`: a hosted service with plans.",

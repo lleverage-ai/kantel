@@ -69,6 +69,59 @@ describe("resolveComputeSource", () => {
 		expect(result.source.accounts.initialAccounts?.[0]?.name).toBe("Ada Lovelace");
 	});
 
+	it("reuses initialViewer when naming the viewer's row in accounts.members without calling viewer()", async () => {
+		const viewer = vi.fn(async () => ({ id: "u_1", name: "u_1", email: "", superAdmin: false }));
+		const live = stubSource("live");
+		const withMembers: ComputeSource = {
+			...live,
+			accounts: {
+				...live.accounts,
+				viewer,
+				members: async () => [
+					{ id: "u_1", name: "u_1", email: "", role: "owner", joinedAt: 1 },
+					{ id: "u_2", name: "Bob", email: "bob@kantel.test", role: "member", joinedAt: 2 },
+				],
+			},
+		};
+		const result = await resolveComputeSource(
+			{
+				hosting: "self-hosted",
+				search: "",
+				signedInAs: { name: "Ada Lovelace", email: "ada@kantel.test" },
+				api: { headers: () => ({ authorization: "Bearer tok" }) },
+			},
+			{ connect: async () => withMembers, loadFixtures: async () => stubSource("fixtures") },
+		);
+		expect(result.kind).toBe("ready");
+		if (result.kind !== "ready") throw new Error("expected ready");
+
+		const rows = await result.source.accounts.members("acc_org");
+		expect(viewer).not.toHaveBeenCalled();
+		expect(rows).toEqual([
+			{ id: "u_1", name: "Ada Lovelace", email: "ada@kantel.test", role: "owner", joinedAt: 1 },
+			{ id: "u_2", name: "Bob", email: "bob@kantel.test", role: "member", joinedAt: 2 },
+		]);
+
+		// Without initialViewer, falls back to calling source.accounts.viewer().
+		const withoutInitial: ComputeSource = {
+			...withMembers,
+			accounts: { ...withMembers.accounts, initialViewer: undefined },
+		};
+		const fallback = await resolveComputeSource(
+			{
+				hosting: "self-hosted",
+				search: "",
+				signedInAs: { name: "Ada Lovelace", email: "ada@kantel.test" },
+				api: { headers: () => ({ authorization: "Bearer tok" }) },
+			},
+			{ connect: async () => withoutInitial, loadFixtures: async () => stubSource("fixtures") },
+		);
+		expect(fallback.kind).toBe("ready");
+		if (fallback.kind !== "ready") throw new Error("expected ready");
+		await fallback.source.accounts.members("acc_org");
+		expect(viewer).toHaveBeenCalledTimes(1);
+	});
+
 	it("never falls back to sample data on 5xx errors (500, 503)", async () => {
 		const loadFixtures = vi.fn(async () => stubSource("fixtures"));
 

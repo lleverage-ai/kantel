@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { focusLost } from "../primitives/focus.ts";
 import { PencilIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
-import { EllipsisIcon, PauseIcon } from "../primitives/lucide.tsx";
+import { EllipsisIcon, PauseIcon, ReconnectIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { type Click, plainClick } from "../primitives/plain-click.ts";
-import { type Sandbox, sandboxActions } from "./compute-model.ts";
+import { type Sandbox, sandboxActions, sandboxStep } from "./compute-model.ts";
 import { isPlaceholder } from "./live-sandboxes.ts";
 import { ACTING_STATES, messageOf } from "./parts.tsx";
 import { noteRunAsked } from "./run-requests.ts";
@@ -40,6 +40,16 @@ const follow = (navigate: ((path: string) => void) | undefined) => (event: LinkC
 	navigate(event.currentTarget.getAttribute("href") ?? "");
 };
 
+/** Recover in a sandbox's ⋯, for one whose button is Resume. */
+export const recoverEntry = (disabled: boolean, onSelect: () => void): MenuEntry => ({
+	kind: "item",
+	id: "recover",
+	label: "Recover",
+	icon: <ReconnectIcon size="sm" />,
+	disabled,
+	onSelect,
+});
+
 /** What a row can do: its buttons, and what its state says while one is on its way. */
 export function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 	const { source, onChange, asked, onNotice } = calls;
@@ -47,6 +57,7 @@ export function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 	const [busy, setBusy] = useState<keyof typeof ACTING_STATES>();
 	const pending = isPlaceholder(sandbox.id);
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
+	const step = sandboxStep(sandbox);
 
 	// A button that goes once it has worked (Recover, Resume) leaves focus on nothing: the row's menu, or its link, has it.
 	const regain = useRef(false);
@@ -81,7 +92,7 @@ export function useRowActions(sandbox: Sandbox, calls: RowCalls) {
 	const onLink = follow(calls.navigate);
 	// While one of these is on its way its state says what it does, as the sandbox's page does.
 	const shown = busy === undefined ? sandbox : { state: ACTING_STATES[busy] };
-	return { row, shown, busy, pending, can, act, href, onLink };
+	return { row, shown, busy, pending, can, step, act, href, onLink };
 }
 
 export type RowActions = ReturnType<typeof useRowActions>;
@@ -90,7 +101,7 @@ export type RowActions = ReturnType<typeof useRowActions>;
 export function RowMenu({
 	sandbox,
 	calls,
-	actions: { can, busy, act },
+	actions: { can, step, busy, act },
 	onRename,
 }: {
 	sandbox: Sandbox;
@@ -126,6 +137,7 @@ export function RowMenu({
 								},
 							]
 						: []),
+					...(step.recover ? [recoverEntry(busy !== undefined, () => void act("recover"))] : []),
 					{ kind: "separator" as const, id: "sep-stop" },
 				]),
 		...(onLike === undefined

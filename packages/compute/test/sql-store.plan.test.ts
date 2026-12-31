@@ -2310,6 +2310,34 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				expect(usesPlan).not.toContain("SCAN compute_api_records");
 			}
 
+			for (let i = 0; i < 60; i += 1) {
+				await store.snapshots.put({
+					id: `snp_${i}`,
+					accountId: "acc_1",
+					sandboxId: `sbx_${i}`,
+					sandboxType: "microvm",
+					kind: "automatic",
+					state: "ready",
+					memory: false,
+					sizeBytes: 1024,
+					createdAt: i,
+					ref: `host_1/ref_${i % 30}`,
+				});
+			}
+			if (postgres) await database.driver.query("ANALYZE compute_api_records");
+			queries.splice(0);
+			const refCounts = await store.snapshotRefCounts(["host_1/ref_1", "host_1/ref_2", "host_1/ref_missing"]);
+			expect(refCounts).toEqual(
+				new Map([
+					["host_1/ref_1", 2],
+					["host_1/ref_2", 2],
+				]),
+			);
+			expect(queries).toHaveLength(1);
+			const refCountsPlan = await explainLast();
+			expect(refCountsPlan).toContain("compute_api_records_snapshots_by_ref");
+			if (!postgres) expect(refCountsPlan).not.toContain("SCAN compute_api_records");
+
 			queries.splice(0);
 			expect(await store.accountsCounted(["acc_1", "acc_none"])).toMatchObject([{ id: "acc_1", memberCount: 1 }]);
 			expect(queries).toHaveLength(1);

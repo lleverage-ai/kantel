@@ -416,6 +416,8 @@ type Caller struct {
 	ProtectedValues *bool `json:"protectedValues,omitempty"`
 	// The domain sandboxes' addresses are under: a sandbox's is `<subdomain>.<sandboxDomain>` and its exposed ports `<port>-<subdomain>.<sandboxDomain>`, such as `kantel.run` on Kantel's hosted service. Absent when the deployment names none.
 	SandboxDomain *string `json:"sandboxDomain,omitempty"`
+	// Whether the caller's sandboxes may go on the deployment's shared hosts. Where they may not, a sandbox needs a host of its account's own (`/v1/hosts`). Absent from a gateway before it.
+	SharedHosts *bool `json:"sharedHosts,omitempty"`
 	// Whether the caller may manage the deployment's hosts.
 	SuperAdmin bool        `json:"superAdmin"`
 	User       *CallerUser `json:"user,omitempty"`
@@ -2533,6 +2535,11 @@ const (
 	PutTelemetryBodySignalsItemLogs    PutTelemetryBodySignalsItem = "logs"
 )
 
+type RecoverSandboxBody struct {
+	// Answer once it is `running` (or `error`).
+	Wait *bool `json:"wait,omitempty"`
+}
+
 type RefreshMountsBody struct {
 	// Just the bucket mount at this path. Default: every bucket mount of the sandbox's.
 	Path *string `json:"path,omitempty"`
@@ -2649,6 +2656,7 @@ type Sandbox struct {
 	Move            *SandboxMove       `json:"move,omitempty"`
 	Moved           *SandboxMoved      `json:"moved,omitempty"`
 	Name            string             `json:"name"`
+	NextStep        *SandboxNextStep   `json:"nextStep,omitempty"`
 	OnHostLost      *SandboxOnHostLost `json:"onHostLost,omitempty"`
 	PlacementReason *PlacementReason   `json:"placementReason,omitempty"`
 	// The pool it was placed in (`Pool`): its hosts are that pool's. Absent for a sandbox made before pools.
@@ -2873,13 +2881,23 @@ type SandboxMoved struct {
 	RestartReason *string `json:"restartReason,omitempty"`
 }
 
+// What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again. Later versions may add others.
+type SandboxNextStep string
+
+const (
+	SandboxNextStepResume  SandboxNextStep = "resume"
+	SandboxNextStepRecover SandboxNextStep = "recover"
+	SandboxNextStepDelete  SandboxNextStep = "delete"
+)
+
 // The `details` of the `conflict` (409) a call that needs a running sandbox (commands, files, ports, file URLs, archives) answers when the sandbox isn't running. A call made while it is starting waits for it, up to 60 seconds, before it answers `sandbox_starting`. Kantel never resumes a stopped sandbox for such a call.
 type SandboxNotRunning struct {
 	Code SandboxNotRunningCode `json:"code"`
 	// What to do, in words, such as `Resume it with kantel resume sbx_4kq9x2mt or POST /v1/sandboxes/sbx_4kq9x2mt/resume, then try again`.
-	Hint      string       `json:"hint"`
-	SandboxID string       `json:"sandboxId"`
-	State     SandboxState `json:"state"`
+	Hint      string           `json:"hint"`
+	NextStep  *SandboxNextStep `json:"nextStep,omitempty"`
+	SandboxID string           `json:"sandboxId"`
+	State     SandboxState     `json:"state"`
 	// Why it stopped, paused or failed, where Kantel recorded it (the sandbox's `reason`): `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, a rule's reason when Kantel stopped it, or what failed. A stop someone asked for has none. Not `details.reason`, which is a placement's.
 	StopReason *string `json:"stopReason,omitempty"`
 }
@@ -3050,7 +3068,7 @@ const (
 	SandboxStartupDiskNew     SandboxStartupDisk = "new"
 )
 
-// `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.
+// `starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; its `nextStep` says what to do. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.
 type SandboxState string
 
 const (

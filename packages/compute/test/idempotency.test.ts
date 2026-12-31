@@ -169,8 +169,8 @@ describe("once per key", () => {
 	it("recovers a sandbox once for one key", async () => {
 		const { tom, counts } = setup();
 		const sandbox = await tom.createSandbox({ wait: true });
-		const first = await tom.recoverSandbox(sandbox.id, key("recover-1"));
-		const again = await tom.recoverSandbox(sandbox.id, key("recover-1"));
+		const first = await tom.recoverSandbox(sandbox.id, {}, key("recover-1"));
+		const again = await tom.recoverSandbox(sandbox.id, {}, key("recover-1"));
 		expect(again).toEqual(first);
 		await tom.getSandbox(sandbox.id);
 		expect(counts.recover).toBe(1);
@@ -457,7 +457,7 @@ describe("a key whose call stalled", () => {
 			claim: "claim_stalled",
 			claimExpiresAt: at - 1_000,
 		});
-		const retried = await failure(tom.recoverSandbox(sandbox.id, key("k-lapsed")));
+		const retried = await failure(tom.recoverSandbox(sandbox.id, {}, key("k-lapsed")));
 		expect(retried.status).toBe(409);
 		expect(retried.details).toEqual({ idempotencyKey: "held" });
 		expect(retried.code).toBe("conflict");

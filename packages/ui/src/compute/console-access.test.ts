@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ComputeAccount, ComputeSource, ComputeViewer, HostsSource } from "./compute-model.ts";
+import type { ComputeAccount, ComputeSource, ComputeViewer, Host, HostsSource } from "./compute-model.ts";
 import { COMPUTE_PAGES } from "./compute-paths.ts";
-import { consoleAccess, openPage } from "./console-access.ts";
+import { consoleAccess, hostsToUse, openPage } from "./console-access.ts";
 import { areaOf } from "./console-nav.tsx";
 
 const person: ComputeViewer = { id: "usr_1", name: "Ada", email: "ada@example.com", superAdmin: false };
@@ -51,5 +51,32 @@ describe("which pages open", () => {
 	it("keeps a page that turns on who they are, or on their account, until that is read", () => {
 		const open = opened(everything, undefined);
 		for (const page of ["hosts", "install", "images", "runners"]) expect(open).toContain(page);
+	});
+});
+
+describe("whether there is a host to use", () => {
+	const read = (count: number) => ({ status: "ready" as const, value: Array<Host>(count).fill({} as Host) });
+	const superAdmin = { superAdmin: true, sharedHosts: true };
+	const keptOff = { superAdmin: false, sharedHosts: false };
+
+	it("has none where the only hosts someone may use are those read, and there are none", () => {
+		for (const me of [superAdmin, keptOff]) {
+			expect(hostsToUse(me, read(0))).toBe("none");
+			expect(hostsToUse(me, read(1))).toBe("some");
+		}
+	});
+
+	it("goes on as before for someone who may use the shared hosts, or whose gateway doesn't say", () => {
+		for (const me of [{ superAdmin: false, sharedHosts: true }, { superAdmin: false }, undefined]) {
+			expect(hostsToUse(me, read(0))).toBe("some");
+			expect(hostsToUse(me, { status: "loading" })).toBe("some");
+		}
+	});
+
+	it("waits for the account's own hosts where nothing else could run a sandbox, and not past a read that failed", () => {
+		expect(hostsToUse(keptOff, { status: "loading" })).toBe("unread");
+		expect(hostsToUse(keptOff, { status: "error", error: new Error("away") })).toBe("some");
+		// As a super-admin's page has done: they are nearly always there.
+		expect(hostsToUse(superAdmin, { status: "loading" })).toBe("some");
 	});
 });

@@ -17,6 +17,12 @@ export const useHostsRead = (source: HostsSource | undefined) =>
 	useLoad(() => (source !== undefined ? source.list() : Promise.resolve(undefined)), [source]);
 export type HostsRead = ReturnType<typeof useHostsRead>;
 
+/**
+ * Whether there is a host a new sandbox could go on: `none` to begin with, so one has to be added first; `unread` while
+ * that turns on the account's own hosts, which are being read; else `some`, or not known to be none.
+ */
+export type HostsToUse = "some" | "none" | "unread";
+
 /** The hosts this person manages, and how many there are. */
 export interface ConsoleHosts {
 	/** Absent when there are none to manage. */
@@ -25,7 +31,21 @@ export interface ConsoleHosts {
 	readonly own: boolean;
 	/** How many there are, once read. */
 	readonly count: number | undefined;
+	readonly toUse: HostsToUse;
 	readonly read: HostsRead;
+}
+
+/**
+ * A super-admin's hosts are all there are. An account's own aren't, but for someone kept off the shared ones: a gateway
+ * that doesn't say whether they are may have some they can use.
+ */
+export function hostsToUse(
+	me: Pick<ComputeViewer, "superAdmin" | "sharedHosts"> | undefined,
+	hosts: HostsRead["state"],
+): HostsToUse {
+	const onlyThese = me?.superAdmin === true || me?.sharedHosts === false;
+	if (hosts.status === "loading") return me?.sharedHosts === false && !me.superAdmin ? "unread" : "some";
+	return onlyThese && hosts.status === "ready" && hosts.value?.length === 0 ? "none" : "some";
 }
 
 /** A super-admin manages the deployment's hosts; anyone else, where the deployment allows it, their account's own. */
@@ -59,6 +79,7 @@ export function useConsoleHosts(
 		source: hostsSource,
 		own: !superAdmin,
 		count: read.state.status === "ready" ? read.state.value?.length : undefined,
+		toUse: hostsToUse(me, read.state),
 		read,
 	};
 }

@@ -6,6 +6,7 @@ import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { type Acting, accountById, type Principal, requireScope } from "./auth.ts";
 import type { HostRefresh } from "./host-refresh.ts";
+import type { ComputeServiceOptions } from "./service-types.ts";
 import type { ComputeStore, ListedSandbox, StoredHost } from "./store.ts";
 import { notFound } from "./util.ts";
 
@@ -14,14 +15,14 @@ type Sandbox = computeSchema.Sandbox;
 export interface HostAccessOptions {
 	readonly store: ComputeStore;
 	/** Whether someone may use the deployment's shared hosts (`ComputeServiceOptions.sharedHosts`); absent, everyone may. */
-	readonly sharedHosts?: (userId: string) => Promise<boolean>;
+	readonly sharedHosts?: ComputeServiceOptions["sharedHosts"];
 	/** `KANTEL_ACCOUNT_HOSTS`. Off, a call for an account's own hosts is `not_supported`. */
 	readonly accountHosts?: boolean;
 	readonly ensureHosts: HostRefresh["ensureHosts"];
 }
 
 export interface HostAccess {
-	mayShare(principal: Principal): Promise<boolean>;
+	mayShare(principal: Principal, options?: { readonly fresh?: boolean }): Promise<boolean>;
 	requireAccountHosts(): void;
 	/** A host, for a super-admin. */
 	hostFor(principal: Principal, hostId: string): Promise<StoredHost>;
@@ -52,9 +53,9 @@ export function createHostAccess(options: HostAccessOptions): HostAccess {
 	 * Whether `principal` may use the deployment's shared hosts (`ComputeServiceOptions.sharedHosts`). A super-admin
 	 * always may.
 	 */
-	async function mayShare(principal: Principal): Promise<boolean> {
+	async function mayShare(principal: Principal, asked?: { readonly fresh?: boolean }): Promise<boolean> {
 		if (options.sharedHosts === undefined || principal.superAdmin) return true;
-		return options.sharedHosts(principal.userId);
+		return options.sharedHosts(principal.userId, asked);
 	}
 
 	/**

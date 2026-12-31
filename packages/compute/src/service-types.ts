@@ -86,8 +86,9 @@ export interface ComputeServiceOptions {
 	 * Whether a user (a person, or the person a key acts for) may use the deployment's shared hosts: have sandboxes
 	 * placed on them, or use one already there. Without, only their accounts' own hosts (account hosts). Absent,
 	 * everyone may. The hosted gateway keeps its stub, in the stack object's memory, to the deployment's organisation.
+	 * `fresh`: as it is now, whatever was answered lately, for telling them of it.
 	 */
-	readonly sharedHosts?: (userId: string) => Promise<boolean>;
+	readonly sharedHosts?: (userId: string, options?: { readonly fresh?: boolean }) => Promise<boolean>;
 	/**
 	 * Whether a host several accounts share takes a new microVM only once it says that it confines each VM's process
 	 * (`Host.vmsConfined`): `KANTEL_REQUIRE_CONFINED_VMS`. Absent, off: hosts from before they said so are used as before.

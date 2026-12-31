@@ -355,9 +355,10 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	}
 
 	/**
-	 * Sends an account's records of one signal, some at a time, and keeps what came of the last request on the export. The
-	 * export is read before each: one removed or changed since the flush began gets nothing more, or gets it where it is
-	 * now. `putBack` takes what is to be sent again at the next flush.
+	 * Sends an account's records of one signal, some at a time, and answers what came of the last request (if any) so
+	 * `sendWaiting` persists `lastExport` once per account flush rather than once per signal. The export is read before
+	 * each batch so one removed or changed since the flush began gets nothing more, or gets it where it is now.
+	 * `putBack` takes what is to be sent again at the next flush.
 	 */
 	async function send<T>(
 		accountId: string,
@@ -365,7 +366,7 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 		records: readonly T[],
 		body: (accountId: string, records: readonly T[]) => unknown,
 		putBack: (accountId: string, records: readonly T[]) => void,
-	): Promise<void> {
+	): Promise<{ readonly config: StoredTelemetry; readonly result: TelemetryResult } | undefined> {
 		let sent: { readonly config: StoredTelemetry; readonly result: TelemetryResult } | undefined;
 		for (let from = 0; from < records.length; from += MAX_SENT_AT_ONCE) {
 			const read = await store.telemetry.get(accountId).then(
@@ -377,7 +378,7 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 				break;
 			}
 			const { config } = read;
-			if (config === undefined || !config.signals.includes(signal)) return;
+			if (config === undefined || !config.signals.includes(signal)) return sent;
 			const { retry, ...result } = await secrets.telemetry.open(config).then(
 				(headers) =>
 					post({ ...config, headers }, `/v1/${signal}`, body(accountId, records.slice(from, from + MAX_SENT_AT_ONCE))),
@@ -392,13 +393,7 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 			// Refused, the rest would be too.
 			if (!result.ok) break;
 		}
-		if (sent === undefined) return;
-		const lastExport = { at: now(), ...sent.result };
-		// Onto the export as it is now: a change made while the request was out stays, its headers above all. It is only a
-		// note: what was sent was sent, whether or not it can be kept.
-		await store.telemetry
-			.update(accountId, (current) => ({ ...current, lastExport }), sent.config)
-			.catch(() => undefined);
+		return sent;
 	}
 
 	/** Reads who exports, and the readings since the last time, for those whose turns come next. */
@@ -425,14 +420,25 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 	async function sendWaiting({ accountId, signals }: StoredTelemetry): Promise<void> {
 		if (sending.has(accountId)) return;
 		sending.add(accountId);
+		let sent: { readonly config: StoredTelemetry; readonly result: TelemetryResult } | undefined;
 		try {
-			if (signals.includes("logs")) await send(accountId, "logs", logs.take(accountId), otlpLogs, logs.putBack);
+			if (signals.includes("logs")) {
+				sent = (await send(accountId, "logs", logs.take(accountId), otlpLogs, logs.putBack)) ?? sent;
+			}
 			const waiting = [...unsent.take(accountId), ...(readings.get(accountId) ?? [])];
 			readings.delete(accountId);
-			await send(accountId, "metrics", waiting, otlpMetrics, unsent.putBack);
+			sent = (await send(accountId, "metrics", waiting, otlpMetrics, unsent.putBack)) ?? sent;
 		} catch {
 			// One that can't be sent, or whose account closed meanwhile, holds up no other.
 		} finally {
+			if (sent !== undefined) {
+				const lastExport = { at: now(), ...sent.result };
+				// Onto the export as it is now: a change made while the request was out stays, its headers above all. It is
+				// only a note: what was sent was sent, whether or not it can be kept.
+				await store.telemetry
+					.update(accountId, (current) => ({ ...current, lastExport }), sent.config)
+					.catch(() => undefined);
+			}
 			sending.delete(accountId);
 		}
 	}

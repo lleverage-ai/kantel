@@ -13,9 +13,9 @@ import {
 	type SandboxesSource,
 	type SandboxFeature,
 	type SandboxImage,
-	sandboxActions,
 	sandboxScreen,
 	sandboxSpec,
+	sandboxStep,
 	showsCpu,
 	sizeText,
 } from "./compute-model.ts";
@@ -115,7 +115,7 @@ function noWayInText(sandbox: Sandbox): string | undefined {
 				? screen === undefined
 					? "Recover it to use SSH."
 					: `Recover it to use its ${screen} and SSH.`
-				: sandboxActions(sandbox.state).resume
+				: sandboxStep(sandbox).first === "resume"
 					? screen === undefined
 						? "Resume it to use SSH."
 						: `Resume it to use its ${screen} and SSH.`
