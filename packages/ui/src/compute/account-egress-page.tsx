@@ -167,15 +167,6 @@ export function AccountEgressPage({
 				{messageOf(state.error, "Kantel couldn't read the account's egress.")}
 			</Notice>
 		) : null;
-	if (proxy === undefined && unreadable !== null) {
-		return (
-			<div className={computePage}>
-				{header}
-				{unreadable}
-			</div>
-		);
-	}
-
 	const rules = rulesOf(overview);
 	const variables = protectedVariablesOf(overview);
 	const allRead = environments !== undefined && sandboxes !== undefined;
@@ -270,7 +261,9 @@ export function AccountEgressPage({
 			{header}
 			{/* The policy is set on Rules, beside the rules it governs; elsewhere it's one line, so the log leads its tab. */}
 			{tab === "rules" ? null : proxy === undefined ? (
-				<Skeleton lines={2} />
+				unreadable === null ? (
+					<Skeleton lines={2} />
+				) : null
 			) : (
 				<PolicySummary policy={proxy.policy} onChange={() => show("rules")} />
 			)}
@@ -325,7 +318,10 @@ export function AccountEgressPage({
 						onAllow={proxy === undefined || sandboxes === undefined ? undefined : allowFrom}
 					/>
 				) : proxy === undefined ? (
-					<Skeleton lines={6} />
+					// Said above, where it can't be read.
+					unreadable === null ? (
+						<Skeleton lines={6} />
+					) : null
 				) : tab === "rules" ? (
 					<div className="flex min-w-0 flex-col gap-6">
 						<PolicyControl policy={proxy.policy} busy={busy === "policy"} narrow={narrow} onChange={choosePolicy} />

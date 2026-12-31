@@ -243,6 +243,15 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the Egress log shows when the account's settings can't be read",
+		story: "compute--egress--account---settings-unread",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Try again" }).waitFor();
+			await page.locator("tbody tr").first().waitFor();
+			is("what can't be read", await page.getByRole("button", { name: "Try again" }).count(), 1);
+		},
+	},
+	{
 		name: "Logs shows the history it has when the other can't be read",
 		story: "compute--sandbox-logs--events-unread",
 		run: async (page) => {

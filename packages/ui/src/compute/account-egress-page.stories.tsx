@@ -24,7 +24,7 @@ function Scenario({
 	live?: boolean;
 	/** The part that is never answered, or that fails. */
 	slowly?: "log" | "settings";
-	failing?: "log" | "sandboxes";
+	failing?: "log" | "sandboxes" | "proxy";
 }) {
 	const [source] = useState((): ComputeSource => {
 		const whole = createComputeFixtures(options);
@@ -35,6 +35,7 @@ function Scenario({
 			...whole,
 			egress: { ...whole.egress, log },
 			...(slowly === "settings" ? { proxy: { ...whole.proxy, get: never } } : {}),
+			...(failing === "proxy" ? { proxy: { ...whole.proxy, get: down } } : {}),
 			...(failing === "sandboxes" ? { sandboxes: { ...whole.sandboxes, list: down } } : {}),
 		};
 	});
@@ -96,6 +97,9 @@ export const LogFailed: Story = () => <Scenario failing="log" />;
 
 /** The sandboxes' own rules can't be read; the rest can. */
 export const RulesPartly: Story = () => <Scenario tab="rules" failing="sandboxes" />;
+
+/** The settings can't be read: said so, with the log there all the same. */
+export const SettingsUnread: Story = () => <Scenario failing="proxy" />;
 
 /** On a phone: the log as two-line rows. */
 export const Mobile: Story = () => <Scenario narrow />;
