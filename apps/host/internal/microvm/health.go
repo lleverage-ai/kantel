@@ -142,7 +142,12 @@ func gbText(n int64) string {
 // answers says whether the guest agent of s, which the host has running, answers within answerTimeout. Called with
 // s.mu held.
 func (m *Manager) answers(ctx context.Context, s *sandbox) bool {
-	if s.unresponsive != "" || s.guest == nil {
+	return s.unresponsive == "" && m.guestAnswers(ctx, s)
+}
+
+// guestAnswers asks the guest agent of s now, whatever the last looks at it found (watchHealth). Called with s.mu held.
+func (m *Manager) guestAnswers(ctx context.Context, s *sandbox) bool {
+	if s.guest == nil {
 		return false
 	}
 	var client healthClient = s.guest

@@ -201,15 +201,45 @@ func TestAdoptResumesAVMLeftPaused(t *testing.T) {
 			t.Fatalf("%+v, %v", info, err)
 		}
 	})
-	// Its guest isn't found silent, so it isn't paused: it runs on.
+	// Its guest answers when it is asked at last, so it isn't paused: it runs on.
 	t.Run("never says, its guest answering", func(t *testing.T) {
-		fastAsk(t, 50*time.Millisecond)
+		fastAsk(t, 300*time.Millisecond)
+		m, _ := adopt(t, &fakeVMAPI{failStates: 1 << 30})
+		guest := &fakeHealth{}
+		guest.answering.Store(true)
+		s := m.sandboxes["sbx_a"]
+		s.mu.Lock()
+		s.probe = guest
+		// Found silent before, which says nothing of now.
+		s.unresponsive = "its guest agent doesn't answer"
+		s.mu.Unlock()
+		waitFor(t, "its guest asked", func() bool { return guest.asked.Load() > 0 })
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.killed != nil || s.meta.State != proto.StateRunning {
+			t.Fatalf("stopped: %+v", s.meta)
+		}
+	})
+	// A snapshot of this run's held the sandbox as the time ran out, and resumed its VM, which says so now.
+	t.Run("says once its lock is let go", func(t *testing.T) {
+		fastAsk(t, 100*time.Millisecond)
 		api := &fakeVMAPI{failStates: 1 << 30}
 		m, _ := adopt(t, api)
-		waitFor(t, "its state asked", func() bool { return api.wasAsked() > 1 })
+		waitFor(t, "its state asked", func() bool { return api.wasAsked() > 0 })
+		s := m.sandboxes["sbx_a"]
+		s.mu.Lock()
+		s.unresponsive = "its guest agent doesn't answer"
 		time.Sleep(200 * time.Millisecond)
-		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateRunning {
-			t.Fatalf("%+v, %v", info, err)
+		asked := api.wasAsked()
+		api.mu.Lock()
+		api.failStates = 0
+		api.mu.Unlock()
+		s.mu.Unlock()
+		waitFor(t, "its state asked again", func() bool { return api.wasAsked() > asked })
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.killed != nil || s.meta.State != proto.StateRunning {
+			t.Fatalf("stopped: %+v", s.meta)
 		}
 	})
 	t.Run("won't resume", func(t *testing.T) {

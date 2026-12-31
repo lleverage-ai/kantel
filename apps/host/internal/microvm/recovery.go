@@ -150,8 +150,8 @@ func (m *Manager) wakeAllAdopted() {
 // the machine is still the sandbox's. While it has none the VM can't be paused, so its stop would be cold (its disk kept,
 // its memory lost), as Stop does for any VM that won't pause.
 //
-// After giveUp without an answer its guest settles it: one that answers its health (watchHealth) isn't paused, and runs
-// on; one that doesn't is stopped, its disk kept, rather than left frozen and said to run.
+// After giveUp without an answer its guest settles it: one that answers its health then isn't paused, and runs on; one
+// that doesn't is stopped, its disk kept, rather than left frozen and said to run.
 func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine, first, most, giveUp time.Duration) {
 	id, pid := filepath.Base(s.dir), machine.Pid()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -176,20 +176,22 @@ func (m *Manager) wakeAdopted(s *sandbox, machine *fc.Machine, first, most, give
 	if !m.runsStill(s, machine) || ctx.Err() != nil {
 		return
 	}
-	if err != nil {
-		if s.unresponsive == "" {
-			m.log.Warn("an adopted sandbox's Firecracker API doesn't answer, but its guest does: it runs on, and its stop will be cold", "sandbox", id, "pid", pid, "error", err)
-			return
-		}
-		m.log.Error("neither an adopted sandbox's Firecracker nor its guest answers; stopping it", "sandbox", id, "pid", pid, "error", err)
-		s.killedFor, s.killed = killedUnanswering, machine
-		machine.Kill()
-		return
-	}
-	// Asked again under the lock: it may have been a snapshot of this run's that had it paused.
+	// Asked again under the lock, which a snapshot of this run's may have held: it may have had the VM paused, or have
+	// resumed it since.
 	actx, done := context.WithTimeout(ctx, resumeWait)
 	defer done()
-	if paused, err = machine.Paused(actx); err == nil && !paused {
+	again, askErr := machine.Paused(actx)
+	switch {
+	case askErr == nil && !again:
+		return
+	case askErr != nil && err != nil:
+		if m.guestAnswers(ctx, s) {
+			m.log.Warn("an adopted sandbox's Firecracker API doesn't answer, but its guest does: it runs on, and its stop will be cold", "sandbox", id, "pid", pid, "error", askErr)
+			return
+		}
+		m.log.Error("neither an adopted sandbox's Firecracker nor its guest answers; stopping it", "sandbox", id, "pid", pid, "error", askErr)
+		s.killedFor, s.killed = killedUnanswering, machine
+		machine.Kill()
 		return
 	}
 	if err := m.resumePaused(s, machine); err != nil {
