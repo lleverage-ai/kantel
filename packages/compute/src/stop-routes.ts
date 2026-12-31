@@ -146,7 +146,7 @@ export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 			}
 			const { work } = await beginStop(current, keepMemory, undefined, principal);
 			if (body.wait === true) await work;
-			else keepGoing(work);
+			else keepGoing(work, "stop");
 			return sandboxView(await mustGetSandbox(sandbox.id), principal);
 		},
 

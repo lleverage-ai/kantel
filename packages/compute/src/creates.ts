@@ -367,7 +367,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			// Its host's record from those read for placement, not read again.
 			const placedOn = new Map(plan.hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
 			if (body.wait !== true) {
-				keepGoing(work);
+				keepGoing(work, "create");
 				// As written, with none of its environments that went meanwhile: it is starting.
 				return sandboxView(stored, principal, placedOn);
 			}
@@ -540,7 +540,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			const egress = await storeForks(principal, plan, forks);
 			const work = bootForks(principal, role, plan, forks, egress);
 			if (body.wait === true) await work;
-			else keepGoing(work);
+			else keepGoing(work, "fork");
 			const items: Sandbox[] = [];
 			for (const fork of forks) items.push(await sandboxView(await mustGetSandbox(fork.id), principal));
 			return { items };

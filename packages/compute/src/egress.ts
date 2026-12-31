@@ -540,7 +540,7 @@ export function createEgress(options: EgressOptions): Egress {
 		const began = await beginStop(due, false, reason, undefined, still, true).catch(() => undefined);
 		if (began !== undefined) {
 			if (wait) await began.work.catch(() => undefined);
-			else keepGoing(began.work);
+			else keepGoing(began.work, "spend-stop");
 		}
 		return true;
 	}
@@ -604,6 +604,7 @@ export function createEgress(options: EgressOptions): Egress {
 					if (left > 0) delivering.set(sandbox.id, left);
 					else delivering.delete(sandbox.id);
 				}),
+				"egress-delivery",
 			);
 		}
 	};
@@ -669,7 +670,8 @@ export function createEgress(options: EgressOptions): Egress {
 		const updateSecrets = backend.updateSecrets?.bind(backend);
 		if (version !== undefined && updateSecrets !== undefined) {
 			for (const sandbox of running) {
-				if (sandbox.secretsFloor !== undefined) keepGoing(updateSecrets(sandbox.id, sandbox.secretsFloor));
+				if (sandbox.secretsFloor !== undefined)
+					keepGoing(updateSecrets(sandbox.id, sandbox.secretsFloor), "secrets-delivery");
 			}
 		}
 		pushEgress(running);
@@ -781,6 +783,7 @@ export function createEgress(options: EgressOptions): Egress {
 					if (left > 0) deliveringSigning.set(sandbox.id, left);
 					else deliveringSigning.delete(sandbox.id);
 				}),
+				"signing-delivery",
 			);
 		}
 	};

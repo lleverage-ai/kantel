@@ -433,7 +433,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 		templates.markDirty();
 		await strandOn(host.id);
 		// Its copies of saved snapshots no longer count: each is made again on another host from the one left.
-		keepGoing(keepEverySnapshotsCopies());
+		keepGoing(keepEverySnapshotsCopies(), "snapshot-copies");
 		return hostView(revoked ?? { ...host, state: "revoked" });
 	}
 

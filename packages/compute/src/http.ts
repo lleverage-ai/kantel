@@ -21,6 +21,7 @@ import {
 import { isKantelError } from "@kantel/contracts";
 import { type AuthenticatePerson, authenticate, UnauthenticatedError } from "./auth.ts";
 import { createDutyTimer, type DutySchedule, type DutyTimer, NEVER } from "./due.ts";
+import { failureKind, failurePlace } from "./failure-log.ts";
 import { FILE_URL_PATH } from "./mounts.ts";
 import { createOutbound, type Outbound } from "./outbound.ts";
 import { sealerFor } from "./secrets.ts";
@@ -108,11 +109,11 @@ const json = (body: unknown, status: number, headers: { readonly [name: string]:
 	});
 
 /**
- * The error response for a failure: a KantelError's code, status and details (a placement's `reason`, a
- * `SandboxNotRunning`), 401 for no valid
- * credential, else 500.
+ * The error response for a failure of a call of `route`: a KantelError's code, status and details (a placement's
+ * `reason`, a `SandboxNotRunning`), 401 for no valid credential, else 500, which nobody expected: it is logged, and
+ * the answer has the reference it is logged under.
  */
-export function computeErrorResponse(error: unknown): Response {
+function errorResponse(route: string, error: unknown): Response {
 	if (error instanceof UnauthenticatedError) {
 		return json({ error: { code: "unauthenticated", message: error.message } }, 401, {
 			"www-authenticate": 'Bearer realm="kantel"',
@@ -125,7 +126,9 @@ export function computeErrorResponse(error: unknown): Response {
 			STATUS_BY_CODE[error.code],
 		);
 	}
-	return json({ error: { code: "unavailable", message: "The compute API failed" } }, 500);
+	const reference = `err_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+	console.error(`kantel: ${route} failed, ${reference}: ${failureKind(error)}${failurePlace(error)}`);
+	return json({ error: { code: "unavailable", message: `The compute API failed (${reference})` } }, 500);
 }
 
 /** The compute plane's API over a backend, with its webhook dispatcher and telemetry exporter. */
@@ -214,8 +217,17 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const fileUrlTemplate = `${basePath}${FILE_URL_PATH}/{token}`;
 	const githubWebhookTemplate = `${basePath}/github-runners/{integrationId}/webhook`;
 	const onRequest = options.onRequest;
-	const runTimed = (method: string, route: string, run: () => Promise<Response>): Promise<Response> =>
-		onRequest === undefined ? run() : timeRequest(method, route, run, onRequest);
+	/** Answers a call of `route` with `answer`, or with its failure, and reports how long it took. */
+	const runTimed = (method: string, route: string, answer: () => Promise<Response>): Promise<Response> => {
+		const run = async () => {
+			try {
+				return await answer();
+			} catch (error) {
+				return errorResponse(`${method} ${route}`, error);
+			}
+		};
+		return onRequest === undefined ? run() : timeRequest(method, route, run, onRequest);
+	};
 
 	return {
 		async fetch(request) {
@@ -231,22 +243,14 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 							allow: [...FILE_URL_METHODS].join(", "),
 						});
 					}
-					try {
-						return await created.serveFileUrl(fileUrl[1] as string, request);
-					} catch (error) {
-						return computeErrorResponse(error);
-					}
+					return created.serveFileUrl(fileUrl[1] as string, request);
 				});
 			}
 			const githubWebhook = GITHUB_WEBHOOK.exec(path);
 			if (githubWebhook !== null) {
-				return runTimed(request.method, githubWebhookTemplate, async () => {
-					try {
-						return await created.githubWebhook(githubWebhook[1] as string, request);
-					} catch (error) {
-						return computeErrorResponse(error);
-					}
-				});
+				return runTimed(request.method, githubWebhookTemplate, async () =>
+					created.githubWebhook(githubWebhook[1] as string, request),
+				);
 			}
 			if (HOST_AGENT_PATH.test(path)) return undefined;
 			let matched: string | undefined;
@@ -257,20 +261,16 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 			}
 			if (matched === undefined) return undefined;
 			return runTimed(request.method, matched, async () => {
-				try {
-					const open = await publicRouter(undefined, request);
-					if (open !== undefined) return open;
-					const principal = await authenticate(request, {
-						store,
-						now: now(),
-						...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
-					});
-					const answered = await router(principal, request);
-					if (answered !== undefined) return answered;
-					return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405);
-				} catch (error) {
-					return computeErrorResponse(error);
-				}
+				const open = await publicRouter(undefined, request);
+				if (open !== undefined) return open;
+				const principal = await authenticate(request, {
+					store,
+					now: now(),
+					...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
+				});
+				const answered = await router(principal, request);
+				if (answered !== undefined) return answered;
+				return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405);
 			});
 		},
 		dispatcher,
