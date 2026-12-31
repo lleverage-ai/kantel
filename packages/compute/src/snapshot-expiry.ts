@@ -11,10 +11,10 @@
  *   is past `RETIRE_LEASE_MS`, taking it over with a new token), after reading afresh what depends on the snapshot
  *   (`dependents`: what a sandbox resumes from, its pause, what a never-placed one is to be made from) for that very
  *   token; something does, the mark is put back; the read fails, nothing moves.
- * - `adopt` is the only way a create, a fork or a sandbox's newest moved back to an older one comes to depend on an
- *   existing snapshot: the dependency is written first, then the snapshot read again, and anything but ready (or a
- *   failed read) rolls it back. A mark happens before every dependents read, so either expiry sees the dependency or
- *   the adopter sees the mark.
+ * - `adopt` is the only way a create or a fork comes to depend on an existing snapshot: the dependency is written first,
+ *   then the snapshot read again, and anything but ready (or a failed read) rolls it back. A mark happens before every
+ *   dependents read, so either expiry sees the dependency or the adopter sees the mark. A sandbox's newest moved back to
+ *   an older one is named only while that is ready, in one write (`nameSnapshot`), so it needs no rolling back.
  * - `releaseBytes` deletes a settling record's bytes, unless another record has their ref, and then the record; a
  *   host that can't delete them leaves it settling, and the sweep tries again.
  * - `withdrawSave` moves a save's own record that its host's limit refused (`admitSave`) from `creating` straight to

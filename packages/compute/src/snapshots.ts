@@ -57,6 +57,9 @@ function becomesNewest(snapshot: StoredSnapshot, asked: StoredSandbox, latest: S
 	);
 }
 
+/** The states a sandbox runs again from by its newest snapshot, is doing so from, or may yet come to. */
+const NEEDS_NEWEST: readonly Sandbox["state"][] = ["stopped", "paused", "error", "starting", "stopping"];
+
 type SnapshotRoutes =
 	| "listSnapshots"
 	| "takeSnapshot"
@@ -124,9 +127,9 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	const { canSee, canSeeEach, readableOf, requireRunning, sandboxFor, settledFor } = options.access;
 	const { hostBack, hostFor, livePool, mayKnowHost, poolName, requireHostReachable } = options.hosts;
 	const {
-		adopt,
 		admitSave,
 		forgetSnapshot,
+		forgetUnnamed,
 		holdsMemory,
 		hostOfSnapshot,
 		keptSize,
@@ -418,6 +421,28 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		return host?.poolId ?? sandbox.poolId;
 	}
 
+	/**
+	 * Moves a running sandbox's newest back from `from`, about to be deleted, to the one before it: the first still there
+	 * (another delete, or expiry, may be at one), else none. Never to a later one, which may be being deleted too. A
+	 * pointer another write moved meanwhile is left as it is. Only one of what the sandbox is now: an upgraded sandbox's
+	 * from before are an isolate's, which its microVM never starts from.
+	 */
+	async function moveNewestBack(sandbox: StoredSandbox, from: StoredSnapshot): Promise<void> {
+		const history = newestFirst(await store.snapshots.list({ sandboxId: sandbox.id, kind: "automatic" }));
+		const at = history.findIndex(({ id }) => id === from.id);
+		// Its record gone already, its place among those of its millisecond has too: none of them is taken for older.
+		const before = at < 0 ? history.filter(({ createdAt }) => createdAt < from.createdAt) : history.slice(at + 1);
+		const older = before.filter((entry) => entry.state === "ready" && entry.sandboxType === sandbox.type);
+		const back = (to?: StoredSnapshot) => (latest: StoredSandbox) =>
+			latest.latestSnapshotId === from.id && !NEEDS_NEWEST.includes(latest.state)
+				? { ...latest, latestSnapshotId: to?.id, latestSnapshotAt: to?.createdAt }
+				: undefined;
+		for (const to of older) {
+			if ((await store.nameSnapshot(sandbox.id, to.id, back(to))) !== undefined) return;
+		}
+		await patchSandbox(sandbox.id, back());
+	}
+
 	const handlers: SnapshotHandlers = {
 		listSnapshots: async (principal, { query }) => {
 			const acting = await actingAccount(store, principal, query.account);
@@ -518,7 +543,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 				const at = now();
 				const taken = await backend.takeSnapshot(current.id, { memory: body.memory === true });
 				await requireSameTier(current, taken);
-				const snapshot: StoredSnapshot = {
+				const snapshot = {
 					id: randomId("snap"),
 					accountId: current.accountId,
 					kind: "automatic",
@@ -540,14 +565,22 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 					...(taken.base === undefined ? {} : { base: taken.base }),
 					...madeOnOf(taken),
 					...pooled(await poolOfTaken(current, taken.ref)),
-				};
-				await store.snapshots.put(snapshot);
-				await holdSnapshot(snapshot);
-				await patchSandbox(current.id, (latest) =>
+				} satisfies StoredSnapshot;
+				// Named as it is stored: of a sandbox that runs, one found that its record doesn't name never will be, so a
+				// delete on any gateway goes by that record alone (`deleteSnapshot`).
+				await store.putSnapshotOf(snapshot, (latest) =>
 					becomesNewest(snapshot, current, latest)
 						? { ...latest, latestSnapshotId: snapshot.id, latestSnapshotAt: snapshot.createdAt }
 						: undefined,
 				);
+				await holdSnapshot(snapshot).catch(async (error: unknown) => {
+					await patchSandbox(current.id, (latest) =>
+						latest.latestSnapshotId === snapshot.id
+							? { ...latest, latestSnapshotId: undefined, latestSnapshotAt: undefined }
+							: undefined,
+					);
+					throw error;
+				});
 				return snapshotView(snapshot);
 			});
 		},
@@ -734,50 +767,23 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:write");
 			const sandbox = snapshot.sandboxId === undefined ? undefined : await store.sandboxes.get(snapshot.sandboxId);
 			if (sandbox !== undefined) await settledOn(sandbox.id);
-			const current = sandbox === undefined ? undefined : await mustGetSandbox(sandbox.id);
-			if (current !== undefined && current.latestSnapshotId === snapshot.id) {
-				if (current.state === "stopped" || current.state === "paused" || current.state === "error") {
-					throw new KantelError("conflict", "A stopped sandbox's newest snapshot is what it resumes from");
+			// Again where its sandbox has come to name it since: a delete of a later one, on another gateway, moved its newest
+			// back to this.
+			do {
+				// Read after the snapshot was: one a stop on another gateway took is found either with its sandbox `stopping`
+				// still, about to name it, or named.
+				const current = sandbox === undefined ? undefined : await mustGetSandbox(sandbox.id);
+				if (current?.state === "stopping" && snapshot.kind === "automatic") {
+					throw new KantelError("conflict", "The sandbox is stopping: delete its snapshots once it has stopped");
 				}
-			}
-			await forgetSnapshot(snapshot);
-			await releaseRef(snapshot);
-			// Its running sandbox's newest moves back to the one before it, by `adopt` (expiry may be deleting that one): the
-			// first still there, else none; a pointer another write moved meanwhile is left as it is. Only one of what the
-			// sandbox is now: an upgraded sandbox's from before are an isolate's, which its microVM never starts from.
-			if (current !== undefined && current.latestSnapshotId === snapshot.id) {
-				const older = newestFirst(
-					(await store.snapshots.list({ sandboxId: current.id, kind: "automatic" })).filter(
-						(entry) => entry.state === "ready" && entry.sandboxType === current.type,
-					),
-				);
-				const pointAt = async (to: StoredSnapshot | undefined, was: string | undefined) =>
-					(await patchSandbox(current.id, (latest) =>
-						latest.latestSnapshotId === was
-							? { ...latest, latestSnapshotId: to?.id, latestSnapshotAt: to?.createdAt }
-							: undefined,
-					)) !== undefined;
-				let was: string | undefined = snapshot.id;
-				let pointed = false;
-				for (const candidate of older) {
-					let wrote = false;
-					const kept = await adopt(
-						candidate.id,
-						async () => {
-							wrote = await pointAt(candidate, was);
-						},
-						async () => {
-							if (wrote) await pointAt(undefined, candidate.id);
-						},
-					);
-					if (!wrote || kept) {
-						pointed = true;
-						break;
+				if (current?.latestSnapshotId === snapshot.id) {
+					if (NEEDS_NEWEST.includes(current.state)) {
+						throw new KantelError("conflict", "A stopped sandbox's newest snapshot is what it resumes from");
 					}
-					was = undefined;
+					await moveNewestBack(current, snapshot);
 				}
-				if (!pointed) await pointAt(undefined, was);
-			}
+			} while (!(await forgetUnnamed(snapshot)));
+			await releaseRef(snapshot);
 			if (snapshot.kind === "saved") {
 				await emit("snapshot.deleted", snapshot.accountId, {
 					snapshotId: snapshot.id,

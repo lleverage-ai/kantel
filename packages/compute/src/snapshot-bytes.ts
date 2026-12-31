@@ -59,6 +59,8 @@ export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<
 	adopt(snapshotId: string, depend: () => Promise<void>, undo: () => Promise<void>): Promise<boolean>;
 	deletedMeanwhile(): KantelError;
 	forgetSnapshot(snapshot: StoredSnapshot): Promise<void>;
+	/** `forgetSnapshot`, unless its sandbox names it as its newest: answers whether it has gone. */
+	forgetUnnamed(snapshot: StoredSnapshot): Promise<boolean>;
 	releaseRef(bytes: Pick<StoredSnapshot, "ref" | "hostId">): Promise<void>;
 }
 
@@ -92,12 +94,21 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	 * made before saves kept the flag says no), so none of them stops saying so once it is gone.
 	 */
 	async function forgetSnapshot(snapshot: StoredSnapshot): Promise<void> {
+		await passMemoryOn(snapshot);
+		await store.snapshots.delete(snapshot.id);
+	}
+
+	async function forgetUnnamed(snapshot: StoredSnapshot): Promise<boolean> {
+		await passMemoryOn(snapshot);
+		return store.deleteUnnamed(snapshot);
+	}
+
+	async function passMemoryOn(snapshot: StoredSnapshot): Promise<void> {
 		if (snapshot.memory && snapshot.ref !== undefined) {
 			for (const other of await store.snapshots.list({ ref: snapshot.ref, memory: false })) {
 				await store.snapshots.update(other.id, (latest) => (latest.memory ? undefined : { ...latest, memory: true }));
 			}
 		}
-		await store.snapshots.delete(snapshot.id);
 	}
 
 	/** Lets the backend drop a snapshot's bytes (`ref`, on `hostId` where it names none) once no record has their ref. */
@@ -219,6 +230,7 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 		adopt,
 		deletedMeanwhile,
 		forgetSnapshot,
+		forgetUnnamed,
 		releaseRef,
 	};
 }

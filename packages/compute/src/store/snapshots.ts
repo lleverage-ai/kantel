@@ -64,6 +64,28 @@ export interface SnapshotsStore {
 	 */
 	snapshotUses(accountId: string, snapshotIds: readonly string[]): Promise<Map<string, number>>;
 	/**
+	 * Stores a new snapshot of a sandbox, and what `change` makes of the sandbox's record (its newest is now this one)
+	 * with it, both or neither: so no other gateway finds it there before the sandbox names it, and none deletes it in
+	 * between. Where `change` answers undefined, or the sandbox is gone, only the snapshot is stored. `change` may run more
+	 * than once. Answers the sandbox as written.
+	 */
+	putSnapshotOf(
+		snapshot: StoredSnapshot & { readonly sandboxId: string },
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+	): Promise<StoredSandbox | undefined>;
+	/**
+	 * Changes a sandbox's record to name a snapshot there already, only while that is `ready`: of this and
+	 * `deleteUnnamed`, on any gateways, the second sees the first. Answers the sandbox as written, undefined where the
+	 * snapshot has gone or is being deleted, or `change` answers undefined. `change` may run more than once.
+	 */
+	nameSnapshot(
+		sandboxId: string,
+		snapshotId: string,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+	): Promise<StoredSandbox | undefined>;
+	/** Deletes a snapshot's record unless its sandbox names it as its newest. Answers whether it has gone. */
+	deleteUnnamed(snapshot: Pick<StoredSnapshot, "id" | "sandboxId">): Promise<boolean>;
+	/**
 	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
 	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
 	 * reading the rest of the account's snapshot history.
@@ -163,6 +185,23 @@ export function memorySnapshots(
 				}
 			}
 			return uses;
+		},
+		// Read and written with no await between, as `admitSavedSnapshot`.
+		async putSnapshotOf(snapshot, change) {
+			const current = sandboxes.records.get(snapshot.sandboxId);
+			const next = current === undefined ? undefined : change(structuredClone(current));
+			snapshots.set(snapshot);
+			if (next !== undefined) sandboxes.set(next);
+			return structuredClone(next);
+		},
+		async nameSnapshot(sandboxId, snapshotId, change) {
+			if (snapshots.records.get(snapshotId)?.state !== "ready") return undefined;
+			return sandboxes.collection.update(sandboxId, change);
+		},
+		async deleteUnnamed({ id, sandboxId }) {
+			if (sandboxId !== undefined && sandboxes.records.get(sandboxId)?.latestSnapshotId === id) return false;
+			snapshots.remove(id);
+			return true;
 		},
 		listSnapshotsPage: async (where, page) =>
 			newestPage(
