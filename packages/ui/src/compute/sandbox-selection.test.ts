@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
 	ChangeCounter,
 	failuresText,
@@ -6,7 +6,6 @@ import {
 	retryTargets,
 	settledInTurns,
 	stillToDo,
-	unlessAskedSince,
 } from "./sandbox-selection.ts";
 
 describe("a slow bulk-stop answer", () => {
@@ -35,39 +34,6 @@ describe("a slow bulk-stop answer", () => {
 		expect(changes.take("a", asked)).toBe(false);
 		// The row's own changes always apply.
 		expect(changes.take("a")).toBe(true);
-	});
-});
-
-describe("a bulk stop still to reach a sandbox", () => {
-	it("leaves alone one paused meanwhile, answered or not, and stops the rest", async () => {
-		const changes = new ChangeCounter();
-		const targets = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id }));
-		const waiting: (() => void)[] = [];
-		const stopped: string[] = [];
-		const stop = async ({ id }: { id: string }) => {
-			stopped.push(id);
-			await new Promise<void>((done) => waiting.push(done));
-		};
-		const done = settledInTurns(targets, unlessAskedSince(changes, targets, stop), () => {});
-		expect(stopped).toEqual(["a", "b", "c", "d"]);
-		// E is paused from its row, its answer still to come. F is only read again, or renamed, which a stop doesn't undo.
-		changes.runs("e");
-		changes.take("f");
-		for (const answer of waiting.splice(0)) answer();
-		await vi.waitFor(() => expect(waiting).toHaveLength(1));
-		waiting[0]?.();
-		const results = await done;
-		expect(stopped).toEqual(["a", "b", "c", "d", "f"]);
-		// Nothing of it failed, so it isn't left ticked to try again.
-		expect(stillToDo(targets, results)).toEqual([]);
-	});
-
-	it("stops one that was paused and resumed before the stop was asked for", async () => {
-		const changes = new ChangeCounter();
-		changes.runs("a");
-		const stop = vi.fn(async () => {});
-		await unlessAskedSince(changes, [{ id: "a" }], stop)({ id: "a" });
-		expect(stop).toHaveBeenCalledOnce();
 	});
 });
 

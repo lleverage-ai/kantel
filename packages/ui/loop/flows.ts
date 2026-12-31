@@ -368,6 +368,16 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a lost sandbox's command is read until it has ended, and never followed",
+		story: "compute--sandbox-logs--lost-since",
+		run: async (page) => {
+			const running = page.getByText("Running");
+			await running.waitFor();
+			await running.waitFor({ state: "hidden" });
+			is("followed", await page.getByText("was followed").count(), 0);
+		},
+	},
+	{
 		name: "a command whose last output didn't come with its end keeps what came, and says so",
 		story: "compute--sandbox-logs--end-unread",
 		run: async (page) => {

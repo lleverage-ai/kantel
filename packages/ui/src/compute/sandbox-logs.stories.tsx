@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { CommandOutputSource, SandboxesSource, SandboxSnapshot, SnapshotsSource } from "./compute-model.ts";
+import type {
+	CommandOutputSource,
+	Sandbox,
+	SandboxesSource,
+	SandboxSnapshot,
+	SnapshotsSource,
+} from "./compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -24,12 +30,14 @@ function Scenario({
 	options = {},
 	change = (source) => source,
 	snapshots,
+	sandbox = API_SERVER,
 }: {
 	open?: readonly string[];
 	narrow?: boolean;
 	options?: ComputeFixtureOptions;
 	change?: (source: SandboxesSource) => SandboxesSource;
 	snapshots?: SnapshotsSource["history"];
+	sandbox?: Sandbox;
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures(options);
@@ -40,7 +48,7 @@ function Scenario({
 		<SandboxLogs
 			source={source.sandboxes}
 			snapshots={source.snapshots}
-			sandbox={API_SERVER}
+			sandbox={sandbox}
 			now={FIXTURE_NOW}
 			narrow={narrow}
 			initialOpen={open}
@@ -195,6 +203,32 @@ export const EventsUnread: Story = () => <Scenario snapshots={unread} />;
 
 /** Its commands can't be read: All says so, and Events shows what happened all the same. */
 export const CommandsUnread: Story = () => <Scenario change={(source) => ({ ...source, history: unread })} />;
+
+/** Opened as its sandbox was lost: its command is ended a little later, and is never followed. */
+export const LostSince: Story = () => (
+	<Scenario
+		open={["cmd_6"]}
+		sandbox={{ ...API_SERVER, state: "lost" }}
+		change={(source) => {
+			const endsAt = Date.now() + 8_000;
+			return {
+				...source,
+				history: async (id, newer) => {
+					const read = await source.history(id, newer);
+					if (Date.now() < endsAt) return read;
+					const items = read.items.map((command) =>
+						command.state === "running" ? { ...command, state: "killed" as const, durationMs: 60_000 } : command,
+					);
+					return { ...read, items };
+				},
+				commandOutput: {
+					...source.commandOutput,
+					follow: () => Promise.reject(new Error("A lost sandbox's command was followed.")),
+				},
+			};
+		}}
+	/>
+);
 
 /** One that printed nothing. */
 export const NoOutput: Story = () => <Scenario open={["cmd_4a"]} />;
