@@ -238,6 +238,33 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "Try again after a failed download downloads the file",
+		story: "compute--snapshots-page--file-download-failed",
+		run: async (page) => {
+			await page.getByRole("button", { name: "Download package.json" }).click();
+			const again = page.getByRole("button", { name: "Try again" });
+			await again.waitFor();
+			const saved = page.waitForEvent("download", { timeout: 5_000 });
+			await again.click();
+			is("the file saved", (await saved).suggestedFilename(), "package.json");
+			await again.waitFor({ state: "detached" });
+		},
+	},
+	{
+		name: "Hosts on a phone has Add beside its title, and the rest in a menu",
+		story: "compute--hosts-page--mobile",
+		page: phone,
+		run: async (page) => {
+			const more = page.getByRole("button", { name: "More for hosts" });
+			await more.click();
+			await page.getByRole("menuitem", { name: "Check for updates" }).click();
+			await page.getByText(/^The latest kantel-host is/).waitFor();
+			await more.click();
+			await page.getByRole("menuitem", { name: "New pool" }).click();
+			await page.getByRole("dialog", { name: "New pool" }).waitFor();
+		},
+	},
+	{
 		name: "a rename that is refused keeps the field, what was typed and focus",
 		story: "compute--sandboxes-page--some-refused",
 		run: async (page) => {

@@ -628,7 +628,7 @@ function FileView({
 	};
 	const body: FilePreviewBody =
 		downloading instanceof Error
-			? { status: "error", message: downloading.message, onRetry: () => setDownloading("idle") }
+			? { status: "error", message: downloading.message, onRetry: download }
 			: reading.status === "loading"
 				? { status: "loading" }
 				: reading.status === "error" && reading.error instanceof FilesRefusedError
