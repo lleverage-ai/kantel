@@ -9,6 +9,7 @@ import { accountById, type Principal, requireScope } from "./auth.ts";
 import type { BackendHost, SandboxBackend } from "./backend.ts";
 import type { Events } from "./events.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import { delay } from "./not-running.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import {
@@ -96,6 +97,8 @@ const SETTLE_EVERY_MS = 60_000;
 const OWED_ROLLUPS_MAX = 10_000;
 /** How many sandboxes' closed 5-minute means are persisted at once (`keepRollups`). */
 const ROLLUP_CONCURRENCY = 8;
+/** The longest a read of a sandbox's usage waits for closed means to be written. */
+const ROLLUP_WAIT_MS = 1_000;
 /** How far ahead of the control plane's a host's clock may be before its ticks are stamped on arrival instead. */
 const MAX_CLOCK_SKEW_MS = 30_000;
 /** The most numbered ticks held for a host while they can't be taken: its own backlog's bound (kantel-host's). */
@@ -1185,7 +1188,9 @@ export function createUsage(options: UsageOptions): Usage {
 
 		getSandboxUsage: async (principal, { params, query }) => {
 			await catchUpUsage();
-			await rollupQueue;
+			// The 5 minutes just closed, once they are written, but not for long: other hosts' are in the same queue.
+			const over = delay(ROLLUP_WAIT_MS);
+			await Promise.race([rollupQueue, over.done]).finally(over.cancel);
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:read", true);
 			// Its record moves only when the fallback's reading closed a 5-minute mean, which is kept in it.
 			const read = (await readUsage(sandbox, FALLBACK_READ_GAP_MS)) ? await mustGetSandbox(sandbox.id) : sandbox;

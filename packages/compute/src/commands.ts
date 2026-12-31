@@ -784,15 +784,9 @@ export function createCommands(options: CommandsOptions): Commands {
 		};
 		await store.commands.put(command);
 		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
-		// or the account closed) is forgotten and never run, and the sandbox and command are read together right before
-		// sending so a stop, memory drop, or kill that landed meanwhile is caught in one round trip. When `requireRunning`
-		// returns without waiting (`running === latestSandbox`), nothing happened between this read and registering
-		// `runningCommands`, so the command read stays fresh; if it waited, the command is read again.
-		const [open, latestSandbox, latestCommand] = await Promise.all([
-			accountOpen(current.accountId),
-			store.sandboxes.get(current.id),
-			store.commands.get(command.id),
-		]);
+		// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
+		// that dropped its memory or a stop that landed meanwhile is caught. Read together: one round trip.
+		const [open, latestSandbox] = await Promise.all([accountOpen(current.accountId), store.sandboxes.get(current.id)]);
 		if (!open) {
 			await store.commands.delete(command.id);
 			throw accountClosed();
@@ -819,12 +813,12 @@ export function createCommands(options: CommandsOptions): Commands {
 						? { ...latest, memoryGeneration: generation }
 						: undefined;
 				},
-				latestCommand ?? command,
+				command,
 			);
 			if (!admitted) return seen ?? (await store.commands.get(command.id)) ?? command;
 			if (updated !== undefined) currentCommand = updated;
 		} else {
-			const latest = running === latestSandbox ? latestCommand : await store.commands.get(command.id);
+			const latest = await store.commands.get(command.id);
 			if (latest !== undefined && latest.state !== "running") return latest;
 			if (latest !== undefined) currentCommand = latest;
 		}

@@ -14,7 +14,6 @@ import { createMemoryBundleStore } from "../src/bundles.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type {
-	ComputeStore,
 	StoredCommand,
 	StoredDelivery,
 	StoredDeviceLogin,
@@ -1007,83 +1006,5 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(await cutOff(personReader, "starting"), `${kind.name} ended session watch cutoff`).toBe(true);
 			sessionOpen = true;
 		}
-	});
-
-	it("folds the post-put command read into the same round as accountOpen and sandboxes.get before exec", async () => {
-		const database = await nodeSqliteDatabase.open();
-		cleanups.push(() => database.close());
-		await migrateComputeStore(database.driver);
-		const base = createSqlComputeStore(database.driver);
-		const events: string[] = [];
-		let recording = false;
-		let killOnPut = false;
-		let execCalls = 0;
-		const backend = createStubBackend();
-		const realExec = backend.exec.bind(backend);
-		backend.exec = async (id, req) => {
-			if (recording) events.push("exec");
-			execCalls += 1;
-			return realExec(id, req);
-		};
-		const store: ComputeStore = {
-			...base,
-			commands: {
-				...base.commands,
-				put: async (record) => {
-					if (recording) events.push("commands.put");
-					await base.commands.put(record);
-					if (killOnPut) {
-						killOnPut = false;
-						await base.commands.update(record.id, (current) => ({ ...current, state: "killed", exitCode: 137 }));
-					}
-				},
-				get: async (id) => {
-					if (recording) events.push("commands.get:start");
-					const res = await base.commands.get(id);
-					if (recording) events.push("commands.get:end");
-					return res;
-				},
-			},
-			sandboxes: {
-				...base.sandboxes,
-				get: async (id) => {
-					if (recording) events.push("sandboxes.get:start");
-					const res = await base.sandboxes.get(id);
-					if (recording) events.push("sandboxes.get:end");
-					return res;
-				},
-			},
-		};
-		const api = createComputeApi({
-			backend,
-			store,
-			authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: true }),
-		});
-		cleanups.push(() => api.close());
-		const tom = createKantelClient({
-			baseUrl: "http://compute.test/v1",
-			token: "tom",
-			fetch: (input, init) =>
-				api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-		});
-		const box = await tom.createSandbox({ wait: true });
-
-		// Happy path: commands.get starts before sandboxes.get finishes (same parallel round after commands.put).
-		recording = true;
-		events.length = 0;
-		await tom.runCommand(box.id, { command: "echo hi" });
-		const putAt = events.indexOf("commands.put");
-		const execAt = events.indexOf("exec");
-		const between = events.slice(putAt + 1, execAt);
-		expect(between.indexOf("commands.get:start")).toBeGreaterThan(-1);
-		expect(between.indexOf("commands.get:start")).toBeLessThan(between.indexOf("sandboxes.get:end"));
-		expect(between.filter((e) => e === "commands.get:start")).toHaveLength(1);
-
-		// A command killed immediately after commands.put is caught by the folded read and never exec'd.
-		execCalls = 0;
-		killOnPut = true;
-		const killed = await tom.runCommand(box.id, { command: "echo never" });
-		expect(killed.state).toBe("killed");
-		expect(execCalls).toBe(0);
 	});
 });
