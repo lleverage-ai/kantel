@@ -25,6 +25,57 @@ func TestListAndInfo(t *testing.T) {
 	contains(t, "info --json", r.Stdout, `"future": "kept"`)
 }
 
+// A list of the running ones says what it leaves out, in one more request, on stderr: stdout is the table alone.
+func TestListSaysWhatItLeavesOut(t *testing.T) {
+	running := sandbox(nil)
+	moving := sandbox(map[string]any{"id": "sbx_moving", "state": "moving"})
+	failed := sandbox(map[string]any{"id": "sbx_failed", "state": "error"})
+	stopped := sandbox(map[string]any{"id": "sbx_stopped", "state": "stopped"})
+	const rule = "Stopped, paused and failed sandboxes aren't shown; --all shows them.\n"
+	list := func(active, all any) routes {
+		return routes{"GET /v1/sandboxes": func(c call) any {
+			if len(c.Query["all"]) > 0 {
+				return all
+			}
+			return active
+		}}
+	}
+	page := func(items ...any) map[string]any { return map[string]any{"items": items} }
+	longer := page(failed, stopped, running)
+	longer["nextCursor"] = "next"
+
+	r := run(t, []string{"list", "--label", "team=web", "--mine"}, opts{routes: list(page(running, moving), page(failed, running, stopped, moving))})
+	eq(t, "says", r.Stderr, "2 not shown: 1 in error, 1 stopped; --all shows them.\n")
+	notContains(t, "stdout", r.Stdout, "not shown")
+	eq(t, "calls", len(r.Calls), 2)
+	eq(t, "of the same list", r.Calls[1].Query["label.team"][0]+" "+r.Calls[1].Query["mine"][0], "web true")
+
+	for name, tc := range map[string]struct {
+		argv        []string
+		active, all any
+		stdout      string
+		stderr      string
+		calls       int
+	}{
+		"none running":       {[]string{"list"}, page(), page(stopped), "No running sandboxes.\n", "1 not shown: 1 stopped; --all shows them.\n", 2},
+		"none at all":        {[]string{"list"}, page(), page(), "No running sandboxes.\n", "", 2},
+		"more than a page":   {[]string{"list"}, page(running), longer, "", "At least 2 not shown: 1 in error, 1 stopped; --all shows them.\n", 2},
+		"it can't be asked":  {[]string{"list"}, page(running), kantelError(503, "unavailable", "Busy"), "", rule, 2},
+		"a later page":       {[]string{"list", "--cursor", "next"}, page(running), nil, "", rule, 1},
+		"with --all":         {[]string{"list", "--all"}, nil, page(running, stopped), "", "", 1},
+		"as JSON":            {[]string{"list", "--json"}, page(running), nil, "", "", 1},
+		"with pages to come": {[]string{"list"}, longer, nil, "", "", 1},
+	} {
+		r := run(t, tc.argv, opts{routes: list(tc.active, tc.all)})
+		eq(t, name+": exit", r.Code, 0)
+		if tc.stdout != "" {
+			eq(t, name+": stdout", r.Stdout, tc.stdout)
+		}
+		eq(t, name+": stderr", r.Stderr, tc.stderr)
+		eq(t, name+": calls", len(r.Calls), tc.calls)
+	}
+}
+
 func TestErrorsAndExitCodes(t *testing.T) {
 	r := run(t, []string{"info", "sbx_nope", "--json"}, opts{})
 	eq(t, "exit", r.Code, 1)

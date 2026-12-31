@@ -317,6 +317,14 @@ func TestMCPCreatesASandboxAndRunsACommand(t *testing.T) {
 	eq(t, "from body", string(f.fake.Calls()[2].Raw), `{"from":"base","wait":true}`)
 }
 
+// What sandbox_create labels, sandbox_list finds by it.
+func TestMCPListsByLabel(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	f.handle(t, toolCall(1, "sandbox_list", map[string]any{"labels": map[string]any{"task": "T-1", "team": "web"}}), nil)
+	query := f.fake.Calls()[0].Query
+	eq(t, "query", strings.Join(append(query["label.task"], query["label.team"]...), " "), "T-1 web")
+}
+
 func TestMCPSendsANewIdempotencyKeyForEachExec(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	for i := 1; i <= 2; i++ {
@@ -604,6 +612,16 @@ func TestMCPCommandGetWaitsWithACallKantelHolds(t *testing.T) {
 	// No offsets: output is no reason to answer.
 	eq(t, "waits", strings.Join(waits, " "), "waitMs=20000")
 	eq(t, "calls", len(f.Calls()), 2)
+
+	// Asked for a part of its output, the wait and that part are all it takes.
+	rs["GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/output"] = keptOutput("built\n", "", true)
+	f = newFake(t, rs)
+	s = newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil)
+	part := resultOf(t, (&mcpFixture{server: s, fake: f, polls: polls}).handle(t, toolCall(38, "command_get",
+		map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_long", "waitMs": 60000, "offset": 2}), nil))
+	contains(t, "part", part.text, "ilt\n")
+	eq(t, "part calls", strings.Join(f.Lines(), " "), "GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/follow "+
+		"GET /v1/sandboxes/sbx_mcp1/commands/cmd_long/output")
 }
 
 func TestMCPCommandStillRunning(t *testing.T) {

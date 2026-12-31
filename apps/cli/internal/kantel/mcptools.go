@@ -35,25 +35,25 @@ type toolAnnotations struct {
 	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
 }
 
-// waitForEnd waits until a command ends or deadline, with calls Kantel holds; it returns at once where Kantel can't (a
-// gateway from before followCommand), for the caller to ask on a timer.
-func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time) error {
+// waitForEnd waits until a command ends or deadline, with calls Kantel holds. It returns false at once where Kantel can't
+// (a gateway from before followCommand), for the caller to ask on a timer.
+func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string, deadline time.Time) (bool, error) {
 	for {
 		from := time.Now()
 		left := deadline.Sub(from).Milliseconds()
 		if left <= 0 {
-			return nil
+			return true, nil
 		}
 		followed, err := client.FollowCommand(ctx, sandbox, command,
 			&api.FollowCommandQuery{WaitMs: api.Ptr(min(left, followHold.Milliseconds()))})
 		if err != nil {
 			if cantHold(err) {
-				return nil
+				return false, nil
 			}
-			return err
+			return false, err
 		}
 		if followed.Command.State != api.CommandStateRunning {
-			return nil
+			return true, nil
 		}
 		// Answered early while it runs (a gateway closing): not asked again at once.
 		if time.Since(from) < followPoll {
@@ -61,7 +61,7 @@ func waitForEnd(ctx context.Context, client *api.Client, sandbox, command string
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-timer.C:
 			}
 		}
@@ -210,6 +210,7 @@ var mcpTools = []mcpTool{
 		Schema: schema(properties{
 			boolean("all", "Include stopped, paused and errored ones."),
 			boolean("mine", "Only the key's person's own, not ones others share in an organisation."),
+			stringsProp("labels", "Only those with all of these labels, such as { task: 'PROJ-12' }."),
 			limitProp,
 			cursorProp,
 		}),
@@ -217,7 +218,7 @@ var mcpTools = []mcpTool{
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
 			var raw json.RawMessage
 			page, err := t.client.ListSandboxes(ctx, &api.ListSandboxesQuery{Account: accountPtr(t.account), All: a.optBool("all"),
-				Mine: a.optBool("mine"), Limit: a.optInt("limit"), Cursor: a.optText("cursor")}, api.Raw(&raw))
+				Mine: a.optBool("mine"), Label: a.optStrings("labels"), Limit: a.optInt("limit"), Cursor: a.optText("cursor")}, api.Raw(&raw))
 			if err != nil {
 				return toolResult{}, err
 			}
@@ -487,9 +488,14 @@ var mcpTools = []mcpTool{
 				return read()
 			}
 			deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
-			if err := waitForEnd(ctx, t.client, sandbox, id, deadline); err != nil {
+			waited, err := waitForEnd(ctx, t.client, sandbox, id, deadline)
+			if err != nil {
 				return toolResult{}, err
 			}
+			if waited && reads {
+				return read()
+			}
+			// A held wait answers none of the output.
 			cmd, err := t.client.GetCommand(ctx, sandbox, id)
 			if err != nil {
 				return toolResult{}, err
