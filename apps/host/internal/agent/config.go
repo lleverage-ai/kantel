@@ -77,7 +77,7 @@ type Config struct {
 	// egress proxy only; "open" is the proxy with no rules, "none" not even the proxy.
 	Egress string `json:"egress,omitempty"`
 	// EgressAllowCIDRs are private ranges the egress proxy may connect to anyway, such as a LAN package mirror
-	// ("192.168.10.0/24"). Loopback, the sandbox subnet and the host's own addresses stay refused.
+	// ("192.168.10.0/24"). The sandbox subnet, the pool's mesh and clouds' metadata addresses stay refused.
 	EgressAllowCIDRs []string `json:"egressAllowCIDRs,omitempty"`
 	// ProxyPort is the host's egress proxy, on each sandbox's gateway address (default 3129).
 	ProxyPort int `json:"proxyPort,omitempty"`

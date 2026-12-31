@@ -114,7 +114,10 @@ const RESERVED_6 = [
 	"2002::/16", // 6to4, which carries an IPv4 address of anyone's choosing
 	"3fff::/20",
 ].map(range);
-/** Where clouds serve a machine its own credentials and settings: refused whatever the deployment allows. */
+/**
+ * Where clouds serve a machine its own credentials and settings: refused whatever the deployment allows. The host's
+ * egress proxy has the same list (apps/host/internal/egress/destinations.go): a test there compares them.
+ */
 const METADATA = [
 	"169.254.169.254/32",
 	"169.254.170.2/32",

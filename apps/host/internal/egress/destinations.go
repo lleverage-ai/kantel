@@ -16,7 +16,8 @@ var ErrDestination = errors.New("not a public address")
 // network), so this is what keeps a sandbox off the host's own services, the LAN, cloud metadata and other
 // sandboxes: anything but a public unicast address is refused, after DNS, unless an operator allows its range.
 type Destinations struct {
-	// Allow lets the proxy reach these ranges anyway (an operator's LAN mirror, its Mehen or vault proxy).
+	// Allow lets the proxy reach these ranges anyway (an operator's LAN mirror, its Mehen or vault proxy), but for the
+	// metadata addresses in them.
 	Allow []netip.Prefix
 	// Deny is refused even when Allow names it (the host's sandbox subnet).
 	Deny []netip.Prefix
@@ -44,6 +45,20 @@ var reserved = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 }
 
+// metadata is where clouds serve a machine its own credentials and settings, refused whatever Allow says. It is the
+// gateway's list too (METADATA in packages/compute/src/outbound.ts): a test compares them.
+var metadata = []netip.Prefix{
+	netip.MustParsePrefix("169.254.169.254/32"),
+	netip.MustParsePrefix("169.254.170.2/32"),
+	netip.MustParsePrefix("169.254.170.23/32"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("192.0.0.192/32"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("fd00:ec2::23/128"),
+	netip.MustParsePrefix("fd20:ce::254/128"),
+}
+
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
 // interfaceNetworks are the host's own addresses, as the prefixes of the networks they are on.
@@ -68,7 +83,8 @@ func interfaceNetworks() []netip.Prefix {
 
 // Check says whether the proxy may connect to ip.
 func (d Destinations) Check(ip netip.Addr) error {
-	ip = ip.Unmap()
+	// Without its zone: no prefix contains an address that has one.
+	ip = ip.Unmap().WithZone("")
 	// An IPv4 address inside NAT64's prefix is judged as itself.
 	if nat64.Contains(ip) {
 		b := ip.As16()
@@ -84,6 +100,11 @@ func (d Destinations) Check(ip netip.Addr) error {
 			if p.Contains(ip) {
 				return fmt.Errorf("%s is a mesh address: %w", ip, ErrDestination)
 			}
+		}
+	}
+	for _, p := range metadata {
+		if p.Contains(ip) {
+			return fmt.Errorf("%s is a cloud's metadata address: %w", ip, ErrDestination)
 		}
 	}
 	for _, p := range d.Allow {
