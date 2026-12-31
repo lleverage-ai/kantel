@@ -323,6 +323,17 @@ func TestHostJoinAndRun(t *testing.T) {
 	eq(t, "input", *joined.Spawned[0].Input, "echo install.sh\n")
 	lacks(t, "note", joined.Err, "kth_x")
 
+	// The installer reads its own options only before any of kantel-host's.
+	for _, c := range [][2]string{
+		{"--allow-unverified --tiers isolate", "--allow-unverified --url https://kantel.test --token kth_x --tiers isolate"},
+		{"--version 0.9.0 --no-join", "--version 0.9.0 --no-join --url https://kantel.test --token kth_x"},
+		{"--dry-run --check", "--url https://kantel.test --token kth_x --dry-run --check"},
+	} {
+		ran := tt.run(append([]string{"host", "join", "--url", "kantel.test", "--token", "kth_x", "--"}, strings.Fields(c[0])...),
+			opts{root: true, routes: routes{"GET " + HostInstallerURL: func(call) any { return "echo install.sh\n" }}})
+		eq(t, c[0], strings.Join(ran.Spawned[0].Args, " "), "-s -- "+c[1])
+	}
+
 	run := tt.run([]string{"host", "run", "--", "doctor"}, opts{})
 	eq(t, "run", run.Spawned[0].Command+" "+strings.Join(run.Spawned[0].Args, " "), "kantel-host doctor")
 	if run.Spawned[0].Input != nil || run.Spawned[0].Capture {

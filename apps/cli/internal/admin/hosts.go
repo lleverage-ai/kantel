@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -423,6 +424,24 @@ func hostAdd(c *cli.Context, sys System) error {
 	return nil
 }
 
+// installerOptions splits off the options at the front of args that are the installer's own (apps/host/install.sh), which
+// it reads only before any of kantel-host's.
+func installerOptions(args []string) (own, rest []string) {
+	n := 0
+	for n < len(args) {
+		switch arg := args[n]; {
+		case arg == "--version" && n+1 < len(args):
+			n += 2
+		case strings.HasPrefix(arg, "--version="),
+			arg == "--allow-unverified", arg == "--require-attestation", arg == "--no-join", arg == "--check":
+			n++
+		default:
+			return args[:n], args[n:]
+		}
+	}
+	return args, nil
+}
+
 func hostJoin(c *cli.Context, sys System) error {
 	url, hasURL := c.Str("url")
 	token, hasToken := c.Str("token")
@@ -447,7 +466,8 @@ func hostJoin(c *cli.Context, sys System) error {
 	if err != nil {
 		return err
 	}
-	args := append([]string{"--url", cli.Origin(base), "--token", token}, c.Rest...)
+	own, rest := installerOptions(c.Rest)
+	args := slices.Concat(own, []string{"--url", cli.Origin(base), "--token", token}, rest)
 	c.Note("kantel-admin: running " + installer + " " + redact(strings.Join(args, " "), token))
 	ran, err := sys.Spawn(c.Ctx, "sh", append([]string{"-s", "--"}, args...), SpawnOptions{Input: &script})
 	if err != nil {
