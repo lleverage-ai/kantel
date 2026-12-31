@@ -209,15 +209,18 @@ function createQueues<T>() {
 	let total = 0;
 	return {
 		push(accountId: string, item: T): void {
-			const queue = queues.get(accountId) ?? [];
-			let from = queue.length >= MAX_QUEUED_PER_ACCOUNT ? queue : undefined;
+			let from = (queues.get(accountId)?.length ?? 0) >= MAX_QUEUED_PER_ACCOUNT ? accountId : undefined;
 			if (from === undefined && total >= MAX_QUEUED_TOTAL) {
-				for (const each of queues.values()) if (each.length > (from?.length ?? 0)) from = each;
+				let most = 0;
+				for (const [id, { length }] of queues) if (length > most) [from, most] = [id, length];
 			}
-			if (from === undefined) total += 1;
-			else from.shift();
-			queue.push(item);
-			queues.set(accountId, queue);
+			const full = from === undefined ? undefined : queues.get(from);
+			if (from === undefined || full === undefined) total += 1;
+			else if (full.length === 1) queues.delete(from);
+			else full.shift();
+			const queue = queues.get(accountId);
+			if (queue === undefined) queues.set(accountId, [item]);
+			else queue.push(item);
 		},
 		take(): ReadonlyMap<string, readonly T[]> {
 			const taken = queues;

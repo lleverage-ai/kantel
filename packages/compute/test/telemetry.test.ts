@@ -381,6 +381,16 @@ describe("the exporter", () => {
 			totalDelivered += ids.length;
 		}
 		expect(totalDelivered).toBe(MAX_QUEUED_TOTAL);
+
+		// As many accounts as records, and more: the oldest go, each with its account's queue.
+		delivered.clear();
+		for (let i = 0; i < 3; i++) exporter.record({ event: { ...event, id: `first_${i}`, accountId: "acc_quiet" } });
+		for (let i = 0; i < MAX_QUEUED_TOTAL; i++) {
+			exporter.record({ event: { ...event, id: `one_${i}`, accountId: `acc_one_${i}` } });
+		}
+		exporter.record({ event: { ...event, id: "last", accountId: "acc_quiet" } });
+		await exporter.flush();
+		expect(delivered.get("acc_quiet")?.at(-1)).toBe("last");
 	});
 
 	it("sends accounts side by side so a slow collector holds up only its own", async () => {
