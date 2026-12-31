@@ -22,6 +22,8 @@ import {
 	createHostHub,
 	DEFAULT_CALL_TIMEOUT_MS,
 	type FileOpenParams,
+	type HostHub,
+	type HostHubOptions,
 	type HostLinkClose,
 	type OpenedFile,
 	type PortSink,
@@ -94,6 +96,8 @@ export interface HostsServiceOptions {
 	 * replica there (`cluster.ts`).
 	 */
 	readonly cluster?: HostCluster;
+	/** Makes the hub hosts connect to (default `createHostHub`), such as one whose links are held elsewhere (`held-hosts.ts`). */
+	readonly hub?: (hooks: HostHubOptions) => HostHub;
 }
 
 export interface HostsService
@@ -245,7 +249,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const cluster = options.cluster;
-	const local = createHostHub({
+	const local = (options.hub ?? createHostHub)({
 		async onHello(hostId, message) {
 			await hello(hostId, message);
 			welcomes.imagesTold(hostId);
@@ -322,6 +326,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 					await link.reportMounts?.(hostId, sandboxId, mounts, mountsAt);
 				})(),
 			);
+		},
+		onUsed(sandboxId) {
+			compute.link?.activity?.(sandboxId);
 		},
 		onUsage(hostId, reported): Promise<void> | undefined {
 			if (compute.link?.recordUsage === undefined && cluster === undefined) return undefined;

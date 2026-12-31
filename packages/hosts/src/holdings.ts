@@ -71,6 +71,20 @@ export interface Holdings {
 	onDisconnected(hostId: string): void;
 }
 
+type SaidHoldings = Pick<HostCapacity, "stickyDisks" | "holdings" | "fetches">;
+
+/** What a report says a host holds, and for what it leaves out as unchanged, what the one `before` it said. */
+export function holdingsOf(capacity: HostCapacity, before?: SaidHoldings): SaidHoldings {
+	const stickyDisks = capacity.stickyDisks ?? before?.stickyDisks;
+	const holdings = capacity.holdings ?? before?.holdings;
+	const fetches = capacity.fetches ?? before?.fetches;
+	return {
+		...(stickyDisks === undefined ? {} : { stickyDisks }),
+		...(holdings === undefined ? {} : { holdings }),
+		...(fetches === undefined ? {} : { fetches }),
+	};
+}
+
 export function createHoldings(options: HoldingsOptions): Holdings {
 	const { store, hub, onHost, compute, clock, report } = options;
 
@@ -82,23 +96,11 @@ export function createHoldings(options: HoldingsOptions): Holdings {
 	 */
 	const holdingsRecorded = new Map<string, Promise<void>>();
 	/** Last reported holdings per connected host, carried forward on heartbeats that omit unchanged holdings. */
-	const lastHoldings = new Map<string, Pick<HostCapacity, "stickyDisks" | "holdings" | "fetches">>();
+	const lastHoldings = new Map<string, SaidHoldings>();
 	const withCarriedHoldings = (hostId: string, capacity: HostCapacity): HostCapacity => {
-		const prev = lastHoldings.get(hostId);
-		const stickyDisks = capacity.stickyDisks ?? prev?.stickyDisks;
-		const holdings = capacity.holdings ?? prev?.holdings;
-		const fetches = capacity.fetches ?? prev?.fetches;
-		lastHoldings.set(hostId, {
-			...(stickyDisks === undefined ? {} : { stickyDisks }),
-			...(holdings === undefined ? {} : { holdings }),
-			...(fetches === undefined ? {} : { fetches }),
-		});
-		return {
-			...capacity,
-			...(stickyDisks === undefined ? {} : { stickyDisks }),
-			...(holdings === undefined ? {} : { holdings }),
-			...(fetches === undefined ? {} : { fetches }),
-		};
+		const carried = { ...capacity, ...holdingsOf(capacity, lastHoldings.get(hostId)) };
+		lastHoldings.set(hostId, holdingsOf(carried));
+		return carried;
 	};
 	const recordHoldings = (hostId: string, at: number, capacity: HostCapacity) => {
 		const link = compute.link;
@@ -125,11 +127,7 @@ export function createHoldings(options: HoldingsOptions): Holdings {
 
 	return {
 		onHello(hostId, capacity) {
-			lastHoldings.set(hostId, {
-				...(capacity.stickyDisks === undefined ? {} : { stickyDisks: capacity.stickyDisks }),
-				...(capacity.holdings === undefined ? {} : { holdings: capacity.holdings }),
-				...(capacity.fetches === undefined ? {} : { fetches: capacity.fetches }),
-			});
+			lastHoldings.set(hostId, holdingsOf(capacity));
 		},
 		withCarriedHoldings,
 		recordHoldings,

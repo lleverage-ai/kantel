@@ -104,6 +104,16 @@ export type PortUpgrade =
 	  }
 	| { readonly ok: false; readonly status: number; readonly reason: string };
 
+/** A request the gate let in: where it goes, its token taken off. */
+export interface PortPassage {
+	readonly sandboxId: string;
+	readonly port: number;
+	/** Path and query on the port. */
+	readonly path: string;
+	/** The port has a token: its answers aren't kept by a shared cache. */
+	readonly gated: boolean;
+}
+
 export interface PortRouter {
 	readonly domain: string;
 	/**
@@ -126,6 +136,8 @@ export interface PortRouter {
 	 * are (their name, token and grantee), as a resume keeps the ports the compute API still lists.
 	 */
 	forget(sandboxId: string, keep?: readonly number[]): Promise<void>;
+	/** The gate alone, for whoever passes the request on (`passPort`): what it answers itself, or where it goes. */
+	admit(request: Request): Promise<PortPassage | Response | undefined>;
 	/** The answer for a request to a port's name; undefined when the request isn't for one. */
 	fetch(
 		request: Request,
@@ -204,6 +216,43 @@ const text = (status: number, body: string, headers: Record<string, string> = {}
 		status,
 		headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...headers },
 	});
+
+/** Passes a request the gate let in to its port, and the port's answer back. */
+export async function passPort(
+	passage: PortPassage,
+	request: Request,
+	how: Pick<PortRouterOptions, "openPort" | "notRunning"> & {
+		readonly scheme: "https" | "http";
+		/** The client's, for the sandbox's server. */
+		readonly address?: string | undefined;
+	},
+): Promise<Response> {
+	const { host } = new URL(request.url);
+	const forwarded: Record<string, string> = { "x-forwarded-proto": how.scheme, "x-forwarded-host": host };
+	if (how.address !== undefined) forwarded["x-forwarded-for"] = how.address;
+	try {
+		const answer = await proxyHttp((sink) => how.openPort(passage.sandboxId, passage.port, sink), request, {
+			host,
+			path: passage.path,
+			forwarded,
+			// Every name the gate's cookie has had, whatever this gateway's scheme: none reaches the sandbox.
+			dropCookies: [PORT_COOKIE, PORT_COOKIE_BASE, LEGACY_PORT_COOKIE],
+		});
+		if (passage.gated) {
+			// Every port's name shares one browser cache partition (one site), so a response this request was let in
+			// for must not be reused for one the gate would refuse, such as another sandbox's <script src>. `no-cache`
+			// sends every reuse back through the gate (a 304 still saves the body); `private` keeps it out of shared caches.
+			answer.headers.set("cache-control", PRIVATE_PORT_CACHE);
+		}
+		return answer;
+	} catch (error) {
+		// Its sandbox stopped (its idle stop, its auto-stop, a call): the page says so, and how it is resumed.
+		const stopped = await how.notRunning?.(passage.sandboxId).catch(() => undefined);
+		if (stopped !== undefined) return text(PORT_NOT_RUNNING_STATUS, stopped);
+		if (error instanceof PortHttpError) return text(error.status, error.message);
+		return text(502, "The sandbox's port didn't answer.");
+	}
+}
 
 export function createPortRouter(options: PortRouterOptions): PortRouter {
 	const domain = options.domain.toLowerCase().replace(/^\.+|\.+$/g, "");
@@ -309,7 +358,7 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				if (!keep.includes(exposure.port)) await store.removeExposures(sandboxId, exposure.port);
 			}
 		},
-		async fetch(request, client) {
+		async admit(request) {
 			const url = new URL(request.url);
 			const exposure = await lookup(url.hostname);
 			if (exposure === undefined) return undefined;
@@ -347,31 +396,18 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 					});
 				}
 			}
-			client?.admitted?.(exposure.sandboxId);
-			const forwarded: Record<string, string> = { "x-forwarded-proto": scheme, "x-forwarded-host": url.host };
-			if (client?.address !== undefined) forwarded["x-forwarded-for"] = client.address;
-			try {
-				const answer = await proxyHttp((sink) => options.openPort(exposure.sandboxId, exposure.port, sink), request, {
-					host: url.host,
-					path: `${url.pathname}${url.search}`,
-					forwarded,
-					// Every name the gate's cookie has had, whatever this gateway's scheme: none reaches the sandbox.
-					dropCookies: [PORT_COOKIE, PORT_COOKIE_BASE, LEGACY_PORT_COOKIE],
-				});
-				if (exposure.tokenHash !== undefined) {
-					// Every port's name shares one browser cache partition (one site), so a response this request was let in
-					// for must not be reused for one the gate would refuse, such as another sandbox's <script src>. `no-cache`
-					// sends every reuse back through the gate (a 304 still saves the body); `private` keeps it out of shared caches.
-					answer.headers.set("cache-control", PRIVATE_PORT_CACHE);
-				}
-				return answer;
-			} catch (error) {
-				// Its sandbox stopped (its idle stop, its auto-stop, a call): the page says so, and how it is resumed.
-				const stopped = await options.notRunning?.(exposure.sandboxId).catch(() => undefined);
-				if (stopped !== undefined) return text(PORT_NOT_RUNNING_STATUS, stopped);
-				if (error instanceof PortHttpError) return text(error.status, error.message);
-				return text(502, "The sandbox's port didn't answer.");
-			}
+			return {
+				sandboxId: exposure.sandboxId,
+				port: exposure.port,
+				path: `${url.pathname}${url.search}`,
+				gated: exposure.tokenHash !== undefined,
+			};
+		},
+		async fetch(request, client) {
+			const passage = await this.admit(request);
+			if (passage === undefined || passage instanceof Response) return passage;
+			client?.admitted?.(passage.sandboxId);
+			return passPort(passage, request, { ...options, scheme, address: client?.address });
 		},
 		async upgrade(host, path, cookie, from) {
 			const hostname = host.replace(/:\d+$/, "");

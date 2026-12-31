@@ -323,6 +323,42 @@ describe("deploy config", () => {
 		);
 	});
 
+	it("deploys hosts' own objects only once their switch is set, off included, and nothing of them before", () => {
+		const deploy = (env: Record<string, string>) =>
+			deployConfig(rawConfig, deployValues({ ...configured, ...env }, "deploy")) as {
+				vars: Record<string, string>;
+				migrations: { tag: string }[];
+				durable_objects: { bindings: { name: string }[] };
+			};
+		// Unset, a version from before the class can still be deployed over this one.
+		const without = deploy({});
+		expect(without.migrations).toEqual(rawConfig.migrations);
+		expect(without.durable_objects).toEqual(rawConfig.durable_objects);
+		expect(without.vars).not.toHaveProperty("KANTEL_HOST_OBJECTS");
+		for (const value of ["off", "on", "host_a1b2, host_c3d4"]) {
+			const config = deploy({ KANTEL_HOST_OBJECTS: value });
+			expect(config.vars.KANTEL_HOST_OBJECTS).toBe(value);
+			expect(config.migrations.at(-1)).toEqual({ tag: "v8", new_sqlite_classes: ["KantelHostLink"] });
+			expect(config.migrations.slice(0, -1)).toEqual(rawConfig.migrations);
+			expect(config.durable_objects.bindings.at(-1)).toEqual({ name: "HOST_LINKS", class_name: "KantelHostLink" });
+		}
+		expect(() => deploy({ KANTEL_HOST_OBJECTS: "yes" })).toThrow("KANTEL_HOST_OBJECTS must be");
+	});
+
+	it("reads which hosts have objects of their own in the Worker, refusing a typo", () => {
+		const objects = (value?: string) =>
+			gatewayConfig({
+				KANTEL_ACCOUNT_HOSTS: "experimental",
+				KANTEL_PUBLIC_URL: "https://app.kantel.test",
+				...(value === undefined ? {} : { KANTEL_HOST_OBJECTS: value }),
+			}).accountHosts?.hostObjects;
+		expect([objects(), objects(""), objects("off")]).toEqual([undefined, undefined, undefined]);
+		expect(objects("on")).toBe("all");
+		expect(objects("host_a1b2, host_c3d4")).toEqual(new Set(["host_a1b2", "host_c3d4"]));
+		expect(() => objects("On")).toThrow("KANTEL_HOST_OBJECTS");
+		expect(() => objects("box-1")).toThrow("KANTEL_HOST_OBJECTS");
+	});
+
 	it("reads the templates switch in the Worker", () => {
 		const runtime = (value: string) =>
 			gatewayConfig({

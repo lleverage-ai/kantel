@@ -22,8 +22,6 @@ import {
 	createStackCompute,
 	HOST_REGISTER_BODY_LIMIT,
 	hostCredential,
-	type MessageSocket,
-	onMessages,
 	revivingStub,
 	type StackCompute,
 	sweptAsUsed,
@@ -32,6 +30,7 @@ import {
 import { type GatewayVars, gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
 import { memoryMailCounts } from "../src/mail.ts";
+import { type MessageSocket, onMessages } from "../src/relays.ts";
 import { createStack } from "../src/stack.ts";
 
 const TEAM_DOMAIN = "kantel-test.cloudflareaccess.com";

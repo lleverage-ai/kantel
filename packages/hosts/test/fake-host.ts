@@ -439,6 +439,8 @@ export class FakeHost {
 				this.sandboxes.set(sandbox.id, running);
 				return answer(withMounts(running));
 			}
+			case "sandbox.list":
+				return answer([...this.sandboxes.values()]);
 			case "sandbox.memory": {
 				const sandbox = this.sandboxes.get(params.sandboxId);
 				if (sandbox === undefined) return fail("not_found", "no such sandbox");

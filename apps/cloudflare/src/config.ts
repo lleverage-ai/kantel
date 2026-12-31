@@ -41,6 +41,12 @@ export interface GatewayVars {
 	 */
 	readonly KANTEL_ACCOUNT_HOSTS?: string;
 	/**
+	 * With account hosts (experimental): the hosts whose links objects of their own hold (`HOST-OBJECTS.md`), as `on` for
+	 * all of them, or their IDs separated by commas or spaces. Unset, empty or `off`: none, and the stack object holds
+	 * every link.
+	 */
+	readonly KANTEL_HOST_OBJECTS?: string;
+	/**
 	 * With account hosts: where the latest kantel-host release is read, hourly, to say which hosts are out of date and
 	 * update one from the console. Default Kantel's latest GitHub Release; `off` reads none.
 	 */
@@ -161,6 +167,8 @@ export interface GatewayConfig {
 		readonly releasesUrl?: string;
 		/** KANTEL_RELEASE_CHECK_TOKEN, with `releasesUrl`: the bearer `POST /v1/hosts/releases/check` takes. */
 		readonly releaseToken?: string;
+		/** KANTEL_HOST_OBJECTS: the hosts whose links objects of their own hold. Absent, none. */
+		readonly hostObjects?: ReadonlySet<string> | "all";
 	};
 	/** Image patching, when on: where the base image index is read. */
 	readonly imagePatching?: { readonly indexUrl: string };
@@ -327,17 +335,32 @@ function accountHostsConfig(vars: GatewayVars): GatewayConfig["accountHosts"] {
 			"KANTEL_ACCOUNT_HOSTS needs KANTEL_PUBLIC_URL: the origin hosts reach this Worker at, such as https://kantel.example.com",
 		);
 	}
+	const objects = hostObjects(vars.KANTEL_HOST_OBJECTS);
+	const hosts = { publicUrl: new URL(publicUrl).origin, ...(objects === undefined ? {} : { hostObjects: objects }) };
 	const releases = trimmed(vars.KANTEL_HOST_RELEASES) || DEFAULT_HOST_RELEASES_URL;
-	if (releases.toLowerCase() === "off") return { publicUrl: new URL(publicUrl).origin };
+	if (releases.toLowerCase() === "off") return hosts;
 	if (!/^https?:\/\/[^/\s]+/i.test(releases)) {
 		throw new KantelError("invalid", "KANTEL_HOST_RELEASES is an http(s) URL, or `off`");
 	}
 	const releaseToken = trimmed(vars.KANTEL_RELEASE_CHECK_TOKEN);
 	return {
-		publicUrl: new URL(publicUrl).origin,
+		...hosts,
 		releasesUrl: releases,
 		...(releaseToken === "" ? {} : { releaseToken }),
 	};
+}
+
+/** KANTEL_HOST_OBJECTS: `on`, `off`, or host IDs. The deploy takes the same (scripts/deploy-config.ts). */
+export const HOST_OBJECTS = /^(?:on|off|host_[a-z0-9]+(?:[\s,]+host_[a-z0-9]+)*)$/;
+
+/** The hosts KANTEL_HOST_OBJECTS names; undefined for none. A typo is refused rather than read as off. */
+export function hostObjects(raw: string | undefined): ReadonlySet<string> | "all" | undefined {
+	const value = trimmed(raw);
+	if (value === "" || value === "off") return undefined;
+	if (!HOST_OBJECTS.test(value)) {
+		throw new KantelError("invalid", "KANTEL_HOST_OBJECTS is `on`, `off` or host IDs separated by commas");
+	}
+	return value === "on" ? "all" : new Set(value.split(/[\s,]+/));
 }
 
 const PUBLIC_ORIGIN = /^https?:\/\/[^/?#\s]+\/?$/i;
