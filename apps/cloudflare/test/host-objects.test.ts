@@ -1,6 +1,7 @@
 // Hosts' links in objects of their own (HOST-OBJECTS.md), in workerd: the Worker as it is deployed, both kinds of object
 // reset under it, and hosts and clients over real WebSockets. packages/hosts/test/held-hosts.test.ts has the two halves'
 // own rules.
+import { type IncomingMessage, request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DialledHost, ORIGIN, startWorker, type TestWorker } from "./worker.ts";
 
@@ -294,6 +295,22 @@ describe("the switch", { timeout: 60_000 }, () => {
 			}
 		},
 	);
+
+	it.each(["on", "off"])("tells a port's client how long its server said the answer is: %s", async (objects) => {
+		const { worker, id } = await setup(objects);
+		const { body: port } = await worker.api<{ url: string }>("POST", `/v1/sandboxes/${id}/ports`, { port: 3000 });
+		// Over HTTP, as Miniflare's own fetch leaves the length out, and as no page of its own, which would be redirected.
+		const { pathname, search, host } = new URL(port.url);
+		const page = await new Promise<IncomingMessage>((resolve, reject) => {
+			request(new URL(pathname + search, worker.url), { headers: { host, "sec-fetch-site": "cross-site" } }, resolve)
+				.on("error", reject)
+				.end();
+		});
+		let length = 0;
+		for await (const chunk of page) length += (chunk as Buffer).length;
+		expect(length).toBeGreaterThan(0);
+		expect(page.headers["content-length"]).toBe(String(length));
+	});
 
 	it("leaves a request to a stack that can't be asked yet, as during a deploy, its body and all", async () => {
 		const { worker, id } = await setup();

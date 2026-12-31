@@ -31,6 +31,7 @@ import { createAlarmCoordinator } from "./alarms.ts";
 import { objectSqlDriver } from "./audit-outbox.ts";
 import type { GatewayVars } from "./config.ts";
 import { gatewayConfig } from "./config.ts";
+import { withDeclaredLength } from "./declared-length.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { hostCredential, tunnelTicket } from "./host-grants.ts";
 import type { HostObjects, HostWay, StillOpen } from "./host-ways.ts";
@@ -207,7 +208,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		// An exposed port's name (`src/route.ts` sends every one here): only the sandbox's page and its WebSockets answer.
 		if (stack.compute.isPortName(url.hostname)) {
 			if (hosts !== undefined && isWebSocket(request)) return (await relayed(hosts, request)) ?? notFound();
-			return stack.compute.servePort(request);
+			return withDeclaredLength(await stack.compute.servePort(request));
 		}
 		if (url.pathname === STACK_HEALTH_PATH) {
 			return Response.json({ ok: true, version: this.env.VERSION?.id }, { headers: { "cache-control": "no-store" } });
@@ -225,7 +226,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 				if (passed !== undefined) return passed;
 			}
 		}
-		return gateway.fetch(request);
+		return withDeclaredLength(await gateway.fetch(request));
 	}
 
 	/** What the Worker and the hosts' own objects ask, over RPC (`src/host-object.ts`): nothing with them off. */
