@@ -2,7 +2,7 @@
 
 import type { Host, HostEvacuation, Pool, PublicUrl } from "@kantel/api/sdk";
 import type { HostsSource } from "@kantel/ui";
-import { type Context, isCode } from "./shared.ts";
+import { type Context, isCode, unlessRefused } from "./shared.ts";
 
 type UiHost = Awaited<ReturnType<HostsSource["list"]>>[number];
 type UiHostState = UiHost["state"];
@@ -156,6 +156,23 @@ async function lastEvacuation(read: () => Promise<HostEvacuation>): Promise<UiHo
 export function poolOf(pool: Pool): UiPool {
 	return { id: pool.id, name: pool.name, default: pool.default, hosts: pool.hosts, createdAt: pool.createdAt };
 }
+
+/**
+ * The hosts the caller may see, for an account's sandboxes: a super-admin every host, anyone else the account's own,
+ * and none where the deployment has no account hosts or they may not see them.
+ */
+export const visibleHosts = ({ api, caller }: Context, accountId: string): Promise<readonly Host[]> =>
+	unlessRefused(
+		async () => (caller.superAdmin ? await api.listHosts() : await api.listAccountHosts({ account: accountId })).items,
+		[],
+	);
+
+/**
+ * The account's pools, for a pool picker: none where the deployment has account hosts off (`not_supported`)
+ * or the caller may not read them (`forbidden`), so there is no picker, as with one pool.
+ */
+export const accountPools = ({ api }: Context, accountId: string): Promise<readonly UiPool[]> =>
+	unlessRefused(async () => (await api.listAccountPools({ account: accountId })).items.map(poolOf), []);
 
 export function hostsSource({ api }: Context): HostsSource {
 	return {
