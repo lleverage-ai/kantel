@@ -4,7 +4,7 @@
  * moves', upgrades' and recreations'. A boot whose gateway has gone quiet is settled here from what its host has.
  */
 import type { computeSchema } from "@kantel/api";
-import { KantelError, placementError, placementReasonOf } from "@kantel/contracts";
+import { KantelError, placementError } from "@kantel/contracts";
 import type { Principal } from "./auth.ts";
 import {
 	type BootOptions,
@@ -23,6 +23,7 @@ import { type Egress, UNENFORCED, UNSUPPORTED_SIGNING } from "./egress.ts";
 import { environmentIdsOf } from "./environment-resolution.ts";
 import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
 import type { Events, Said } from "./events.ts";
+import type { Failures } from "./failures.ts";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { laterMountsAt, mountsAfter } from "./mounts-service.ts";
@@ -34,10 +35,7 @@ import type { Snapshots } from "./snapshots.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
 import { templateBootImage } from "./templates.ts";
-import { messageOf } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
-
-type SandboxState = computeSchema.SandboxState;
 
 /** A sandbox whose making from another failed, with nothing left to make it from. */
 export const NEVER_MADE =
@@ -134,6 +132,7 @@ export interface BootsOptions {
 	readonly snapshots: Pick<Snapshots, "readyRef">;
 	readonly snapshotBytes: Pick<SnapshotBytes, "snapshotCopiesOf">;
 	readonly stickyDisks: Pick<StickyDisks, "noteStickyRuns" | "stickyAfter" | "stickySpecOf">;
+	readonly failures: Failures;
 	readonly saying: Events["saying"];
 }
 
@@ -175,14 +174,6 @@ export interface Boots {
 	latestRef(sandbox: StoredSandbox): Promise<string | undefined>;
 	/** The lease an ordinary boot's move to `starting` writes. */
 	bootLease(latest: StoredSandbox): Pick<StoredSandbox, "booting">;
-	/** Records `error` for work that failed, only while the sandbox is still in the state `from` that work set. */
-	fail(
-		sandboxId: string,
-		error: unknown,
-		from: SandboxState,
-		still?: (current: StoredSandbox) => boolean,
-		also?: (current: StoredSandbox) => Partial<StoredSandbox>,
-	): Promise<StoredSandbox | undefined>;
 	/** Gives a boot with no lease (begun before they were kept) one, said at `at`. */
 	leaseStart(sandbox: StoredSandbox, at: number): Promise<StoredSandbox | undefined>;
 	/** Settles a boot whose gateway has gone quiet, from what its host has. */
@@ -195,6 +186,7 @@ export function createBoots(options: BootsOptions): Boots {
 	const { droppedMemory, patchSandbox, transition, withState } = options.records;
 	const { ensureHosts, mayShare, poolOfSandbox, refusesNewVms, requireHosts } = options.hosts;
 	const { killDroppedOf, sendPendingKills } = options.commands;
+	const { fail } = options.failures;
 	const {
 		deliverEgress,
 		deliverSigning,
@@ -625,40 +617,6 @@ export function createBoots(options: BootsOptions): Boots {
 	}
 
 	/**
-	 * Records `error` for work that failed, only while the sandbox is still in `from`, the passing state that work set: a
-	 * stale step that lost to another call (a second stop, a delete) never writes `error` over the state that call left.
-	 */
-	async function fail(
-		sandboxId: string,
-		error: unknown,
-		from: SandboxState,
-		still?: (current: StoredSandbox) => boolean,
-		/** What else the move to `error` writes, from the sandbox as it is then. */
-		also?: (current: StoredSandbox) => Partial<StoredSandbox>,
-	): Promise<StoredSandbox | undefined> {
-		const reason = messageOf(error);
-		const placementReason = placementReasonOf(error);
-		const result = await transition(
-			sandboxId,
-			from,
-			(sandbox) =>
-				withState(sandbox, "error", {
-					...also?.(sandbox),
-					reason,
-					...(placementReason === undefined ? {} : { placementReason }),
-				}),
-			still,
-			saying(() => [
-				{
-					type: "sandbox.error",
-					data: { previousState: from, reason, ...(placementReason === undefined ? {} : { placementReason }) },
-				},
-			]),
-		).catch(() => undefined);
-		return result !== undefined && "moved" in result ? result.moved : undefined;
-	}
-
-	/**
 	 * An ordinary boot left `starting` with no lease (`booting`): one begun by a gateway from before leases were kept,
 	 * which may still be at it. Given one, said now, so it is settled only once it has gone as long quiet as a boot with
 	 * a lease would have (`settleStuckStart`).
@@ -790,7 +748,6 @@ export function createBoots(options: BootsOptions): Boots {
 		hostsToBoot,
 		latestRef,
 		bootLease,
-		fail,
 		leaseStart,
 		settleStuckStart,
 	};

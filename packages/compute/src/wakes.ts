@@ -1,6 +1,6 @@
 /**
  * When the deployment is next asked to wake (`ComputeServiceOptions.wakeAt`): for what a sandbox is owed as it is
- * written, and for whatever another part says falls due. It needs the use of each sandbox this gateway has seen, which
+ * written, and for whatever another part says falls due. It hears of each write from the store, needs the use of each sandbox this gateway has seen, which
  * puts off its idle stop, and keeps nothing.
  */
 import type { Activity } from "./activity.ts";
@@ -8,16 +8,17 @@ import type { SandboxBackend } from "./backend.ts";
 import { NEVER, type SandboxDue, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import { type StoredSandbox, type SweepSandboxSummary, sweepSummaryOf } from "./store.ts";
+import type { WatchedStore } from "./watched-store.ts";
 
 export interface WakesOptions extends Pick<ComputeServiceOptions, "wakeAt"> {
 	readonly backend: Pick<SandboxBackend, "settleCreate" | "settleStart">;
 	readonly now: () => number;
+	readonly sandboxes: Pick<WatchedStore, "onWrite">;
 	readonly activity: Pick<Activity, "seenActivity">;
 }
 
 export interface Wakes {
 	dueOf(summary: SweepSandboxSummary): SandboxDue;
-	wakeForSandbox(sandbox: StoredSandbox): void;
 	wakeLater(at: number): void;
 	wake(at: number): Promise<void>;
 }
@@ -55,5 +56,7 @@ export function createWakes(options: WakesOptions): Wakes {
 		await options.wakeAt?.(at);
 	}
 
-	return { dueOf, wakeForSandbox, wakeLater, wake };
+	options.sandboxes.onWrite(wakeForSandbox);
+
+	return { dueOf, wakeLater, wake };
 }

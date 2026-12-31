@@ -28,13 +28,13 @@
  * boots fresh.
  */
 
-import type { computeSchema, PublicComputeRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
+import type { PublicComputeRoutes, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import { createAccountDeletion } from "./account-deletion.ts";
 import { createAccountFence } from "./account-fence.ts";
 import { createAccounts } from "./accounts.ts";
 import { createActivity } from "./activity.ts";
-import { cleanupPrincipal, liveKeyPrincipal, type Principal } from "./auth.ts";
+import type { Principal } from "./auth.ts";
 import { createBoots } from "./boots.ts";
 import { createCaller } from "./caller.ts";
 import { createSandboxClaims } from "./claims.ts";
@@ -42,7 +42,6 @@ import { createCommands } from "./commands.ts";
 import { createCreates } from "./creates.ts";
 import { createCredentials } from "./credentials.ts";
 import { createDiskHolders } from "./disk-holders.ts";
-import { NEVER } from "./due.ts";
 import { createDuties } from "./duties.ts";
 import { createEgress } from "./egress.ts";
 import { checkVariableName, normaliseGrants } from "./environment-forms.ts";
@@ -51,8 +50,7 @@ import { createEnvironments } from "./environments.ts";
 import { createEvacuations } from "./evacuations.ts";
 import { createEvents } from "./events.ts";
 import { createExpiry } from "./expiry.ts";
-import { createGithubApp } from "./github-app.ts";
-import { createGithubRunners, RUNNER_LABEL, WAITING_REASONS } from "./github-runners.ts";
+import { createFailures } from "./failures.ts";
 import { createGuestCalls } from "./guest-calls.ts";
 import { createHostAdmin } from "./host-admin.ts";
 import { createHostAnswers } from "./host-answers.ts";
@@ -60,17 +58,20 @@ import { createHostRegistry } from "./host-registry.ts";
 import { createHostReports } from "./host-reports.ts";
 import { createIdempotency } from "./idempotency.ts";
 import { createImagePatching } from "./image-patching.ts";
-import { createLiveFeed, watchSandboxes } from "./live.ts";
+import { createLiveFeed } from "./live.ts";
+import { createLosses } from "./losses.ts";
 import { createLostHosts } from "./lost-hosts.ts";
 import { createMakers } from "./makers.ts";
 import { createMounts, NO_MOUNTS } from "./mounts-service.ts";
 import { createMoves } from "./moves.ts";
 import { START_HOLD_MS, START_POLL_MS } from "./not-running.ts";
-import { createPoolService, pooled } from "./pools.ts";
+import { createPoolHandlers, createPoolRecords } from "./pools.ts";
 import { createRecreations } from "./recreations.ts";
+import { createRunnerAdapter } from "./runner-adapter.ts";
 import { createRunnerIntegrations } from "./runner-integrations.ts";
+import { createRunnerPlacing } from "./runner-placing.ts";
 import { createSandboxAccess } from "./sandbox-access.ts";
-import { createSandboxRecords, LISTED_STATES, neverPlaced } from "./sandbox-records.ts";
+import { createSandboxRecords, neverPlaced } from "./sandbox-records.ts";
 import { createSandboxRoutes } from "./sandbox-routes.ts";
 import { createSandboxViews } from "./sandbox-view.ts";
 import type { Sealer } from "./secrets.ts";
@@ -82,12 +83,13 @@ import { createStartHandlers } from "./starts.ts";
 import { createStickyDisks, STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import { createStopRoutes } from "./stop-routes.ts";
 import { createStops } from "./stops.ts";
-import type { ComputeStore, StoredSandbox } from "./store.ts";
 import { createSweep } from "./sweep.ts";
+import { createTemplateChanges } from "./template-changes.ts";
 import { createTemplateService } from "./templates.ts";
 import { createUpgrades } from "./upgrades.ts";
 import { createUsage, type RateTable } from "./usage.ts";
 import { createWakes } from "./wakes.ts";
+import { createWatchedStore } from "./watched-store.ts";
 import { createGatewayWork } from "./work.ts";
 
 export { hostExitReason } from "./host-reports.ts";
@@ -102,9 +104,6 @@ export const PLACEHOLDER_RATES: RateTable = {
 	microvmPerGbHour: 0.00125,
 	isolatePerGbHour: 0.02,
 };
-
-/** How long the sweep leaves between the broker's passes when it has no word of when the next is due. */
-const IDLE_RUNNER_PASS_MS = 60_000;
 
 /**
  * What a user is told when the deployment has no secrets key (`ComputeApiOptions.secretsKey`) and a persistent store:
@@ -121,59 +120,18 @@ export const BUCKET_CREDENTIALS_UNSUPPORTED = "This deployment doesn't support b
 export const secretsKeyMissing = (how: string): string =>
 	`kantel: KANTEL_SECRETS_KEY is not set, so protected variables, secret files and bucket sources' credentials are refused. ${how}`;
 
-/** The states in which a sandbox has given back what it had of its host's memory and vCPUs. */
-const OFF_HOST: ReadonlySet<computeSchema.SandboxState> = new Set(["stopped", "paused", "error", "lost", "deleted"]);
-
-/** The compute plane's handlers over a store and a backend. */
+/**
+ * The compute plane's handlers over a store and a backend: its parts, each made after those it needs, and their routes.
+ */
 export function createComputeService(options: ComputeServiceOptions): ComputeService {
 	const { backend, dispatcher, exporter, outbound, secrets, now } = options;
-	// Every change of a sandbox's state is a write of its record, so the feed publishes from the store itself: whoever moved
-	// it (a call, the sweep's auto-stop, a host's report), the watchers hear of it (`live.ts`).
 	const live = createLiveFeed({
 		now,
 		...(options.liveRelay === undefined ? {} : { relay: options.liveRelay }),
 	});
-	const notifySandboxInserted = (record: StoredSandbox) => {
-		wakeForSandbox(record);
-		live.publish({ sandboxId: record.id, accountId: record.accountId, state: record.state, at: now() }, record);
-		tellRunners(record, undefined);
-	};
-	const watched = (sandboxes: ComputeStore["sandboxes"]) =>
-		watchSandboxes(
-			sandboxes,
-			(change, record) => live.publish(change, record),
-			now,
-			(record, before) => tellRunners(record, before),
-			(record) => wakeForSandbox(record),
-		);
-	const store: ComputeStore = {
-		...options.store,
-		sandboxes: watched(options.store.sandboxes),
-		async updateSandboxWithinLimit(sandboxId, change, limit) {
-			let full = false;
-			const update = async (id: string, by: typeof change) => {
-				const answer = await options.store.updateSandboxWithinLimit(id, by, limit);
-				full = answer === "full";
-				return answer === "full" ? undefined : answer;
-			};
-			const written = await watched({ ...options.store.sandboxes, update }).update(sandboxId, change);
-			return full ? "full" : written;
-		},
-		async insertSandboxesWithinLimit(records, accountId, limit) {
-			const inserted = await options.store.insertSandboxesWithinLimit(records, accountId, limit);
-			if (inserted) for (const record of records) notifySandboxInserted(record);
-			return inserted;
-		},
-		// As `watchSandboxes` publishes a delete.
-		async withdrawSandboxes(ids) {
-			const withdrawn = await options.store.withdrawSandboxes(ids);
-			for (const record of withdrawn) {
-				const { id, accountId, state } = record;
-				live.publish({ sandboxId: id, accountId, state: "deleted", previousState: state, at: now() }, record);
-			}
-			return withdrawn;
-		},
-	};
+	// Whoever changes a sandbox, its watchers, the deployment's wakes and the runner broker hear of it (`watched-store.ts`).
+	const watched = createWatchedStore({ store: options.store, now, live });
+	const { store } = watched;
 
 	const limits = options.limits ?? {};
 	const records = createSandboxRecords({
@@ -202,6 +160,8 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	};
 
 	const work = createGatewayWork({ now });
+	/** What most parts are made with: each one's options say which of it it uses. */
+	const base = { store, backend, now, work };
 	const { keepGoing, idle } = work;
 
 	const { once } = createIdempotency({
@@ -220,94 +180,23 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		...(options.wakeAt === undefined ? {} : { wakeAt: options.wakeAt }),
 		backend,
 		now,
+		sandboxes: watched,
 		activity,
 	});
-	const { wake, wakeForSandbox } = wakes;
+	const { wake } = wakes;
 
-	// What the GitHub runner broker is told; it is made below, once what it acts with is.
-	const runnerSettings = options.githubRunners;
-	/**
-	 * Tells the broker what a sandbox's change means to it: a runner's own that runs or failed to start, and any that left
-	 * its host, whose room another may take. One that was never on a host gave nothing back.
-	 */
-	function tellRunners(record: StoredSandbox, before: StoredSandbox | undefined): void {
-		if (runnerSettings === undefined || before === undefined || before.state === record.state) return;
-		const integration = record.labels?.[RUNNER_LABEL];
-		if (integration !== undefined && record.createdBy.kind === "api_key") {
-			if (record.state === "running" || (record.state === "error" && before.state === "starting")) {
-				const refused = record.placementReason !== undefined && WAITING_REASONS.has(record.placementReason);
-				githubRunners.moved(integration, record.createdBy.id, record.id, refused);
-			}
-		}
-		if (record.hostId !== undefined && OFF_HOST.has(record.state) && before.state !== "stopped") {
-			githubRunners.freed({ hostId: record.hostId, ...pooled(record.poolId), accountId: record.accountId });
-		}
-	}
-	/** A host connected or takes sandboxes again: there may be room on it for many runners. */
-	async function tellRunnersOfHost(hostId: string): Promise<void> {
-		if (runnerSettings === undefined) return;
-		// One that has only just joined isn't recorded, nor in a pool, until the hosts are read; and a read already under
-		// way may have begun before it joined.
-		const read = async () => (await ensureHosts().catch(() => [])).find((host) => host.id === hostId);
-		const host = (await store.hosts.get(hostId)) ?? (await read()) ?? (await read());
-		githubRunners.freed({ hostId, ...pooled(host?.poolId), many: true });
-	}
-	/** When the broker's next pass is due (`runnerPass`), whether any integrations existed on its last pass, and whether one is under way here. */
-	let runnersDueAt = 0;
-	let runnersExist = true;
-	let runnersAtWork = false;
-	/** Forgets an account's GitHub runner records: its sandboxes and keys go with it. */
-	const forgetGithubRunners = (accountId: string): Promise<void> => githubRunners.forgetAccount(accountId);
-
-	// Templates: their routes, their snapshot cache's builds (tracked, so `idle()` waits for them) and a create's start.
-	const templates = createTemplateService({
-		store,
-		backend,
-		now,
-		enabled: options.templates === true,
-		keepGoing,
-		buildHosts: async (accountId, userId) => {
-			const shared = options.sharedHosts === undefined || (await options.sharedHosts(userId));
-			const known = await ensureHosts();
-			try {
-				return requireHosts(known, accountId, "microvm", {}, false, shared).map((id) => ({
-					id,
-					...pooled(known.find((host) => host.id === id)?.poolId),
-				}));
-			} catch {
-				return [];
-			}
-		},
-		// In its pool's mesh, with the pool's sync on, as the latest read of the hosts says.
-		takesCopies: (hostId) => hostMeshAddress.has(hostId),
-		buildEgress: async (accountId, grants) => (await egressFor(accountId, { grants, env: {} })).egress,
-		normaliseGrants,
-		checkVariableName,
-		checkResources: (resources) => checkShape("microvm", resources),
-		actorOf: (principal) => actorOf(principal),
-		once: (principal, operation, input, work) => once(principal, operation, input, work),
+	// The hosts, in their pools, and which a sandbox may go on (`pools.ts`, `host-registry.ts`).
+	const pools = createPoolRecords({ store, now });
+	const templateChanges = createTemplateChanges();
+	const hostRegistry = createHostRegistry({
+		...base,
+		pools,
+		templates: templateChanges,
+		...(options.sharedHosts === undefined ? {} : { sharedHosts: options.sharedHosts }),
+		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
+		...(options.requireConfinedVms === undefined ? {} : { requireConfinedVms: options.requireConfinedVms }),
 	});
-
-	// Pools: an account's hosts, or the shared ones, in sets (`pools.ts`).
-	const pools = createPoolService({
-		store,
-		now,
-		hosts: () => ensureHosts(),
-		syncChanged: async (poolId, sync) => {
-			await backend.updatePool?.(poolId, { sync });
-		},
-		requireAccountHosts: () => requireAccountHosts(),
-		once: (principal, operation, input, work) => once(principal, operation, input, work),
-		...(runnerSettings === undefined
-			? {}
-			: {
-					runners: {
-						of: (owner, list) => poolRunners.of(owner, list),
-						in: (pool) => poolRunners.in(pool),
-						set: (principal, pool, kinds) => poolRunners.set(principal, pool, kinds),
-					},
-				}),
-	});
+	const { ensureHosts, buildHosts, requireAccountHosts, hostMeshAddress } = hostRegistry;
 
 	// Which hosts hold which disk versions, and grants to fetch them from each other (`disk-holders.ts`).
 	const diskHolders = createDiskHolders({
@@ -316,7 +205,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		stickyDisks: options.stickyDisks === true,
 		templates: options.templates === true,
 		sealer,
-		hosts: () => ensureHosts(),
+		hosts: ensureHosts,
 		meshAddress: (hostId) => hostMeshAddress.get(hostId),
 		reportGraceMs: STICKY_REPORT_GRACE_MS,
 		// Connected hosts are told at once; the hosts service's check on their heartbeats makes good a telling missed.
@@ -325,23 +214,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		},
 		// A copy of a saved snapshot the catalogue no longer has, whatever became of its record: deleted from its host.
 		deleteSnapshotCopy: (hostId, objectId) => backend.deleteSnapshot(`${hostId}/${objectId}`),
-		// A save its host has mapped, or a copy one has fetched: its copies are counted now, so a second is asked for at once.
-		snapshotHeld: (ref) => keepGoing(keepCopiesOf(ref)),
 	});
-
-	// The hosts, their records and which a sandbox may go on (`host-registry.ts`).
-	const hostRegistry = createHostRegistry({
-		store,
-		backend,
-		now,
-		work,
-		pools,
-		templates,
-		...(options.sharedHosts === undefined ? {} : { sharedHosts: options.sharedHosts }),
-		...(options.accountHosts === undefined ? {} : { accountHosts: options.accountHosts }),
-		...(options.requireConfinedVms === undefined ? {} : { requireConfinedVms: options.requireConfinedVms }),
-	});
-	const { ensureHosts, requireHosts, requireAccountHosts, hostMeshAddress } = hostRegistry;
 
 	const makers = createMakers({ store });
 	const { actorOf } = makers;
@@ -376,14 +249,14 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const { saying, emit } = events;
 
+	// Work that failed, as its sandbox's record says it (`failures.ts`).
+	const failures = createFailures({ records, saying });
+
 	// What hosts and sandboxes use, and what it costs (`usage.ts`).
 	const usage = createUsage({
-		store,
-		backend,
-		now,
+		...base,
 		rates,
 		limits,
-		work,
 		records,
 		access,
 		emit,
@@ -397,58 +270,29 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	// Sticky disks (`sticky-disks.ts`).
 	const stickyDisks = createStickyDisks({
-		store,
-		backend,
-		now,
+		...base,
 		...(options.stickyDisks === undefined ? {} : { stickyDisks: options.stickyDisks }),
 		...(options.templates === undefined ? {} : { templates: options.templates }),
-		work,
 		hosts: hostRegistry,
 		access,
 		diskHolders,
 		once,
 	});
-	const { commitStickyDisk } = stickyDisks;
 
 	// Snapshots' bytes on their hosts (`snapshot-bytes.ts`).
 	const snapshotBytes = createSnapshotBytes({
-		store,
-		backend,
-		now,
+		...base,
 		...(options.snapshotExpiry === undefined ? {} : { snapshotExpiry: options.snapshotExpiry }),
 		...(options.snapshotExpiryDelayMs === undefined ? {} : { snapshotExpiryDelayMs: options.snapshotExpiryDelayMs }),
-		work,
 		hosts: hostRegistry,
 		diskHolders,
-		neverPlaced: (sandbox) => neverPlaced(sandbox),
+		neverPlaced,
 	});
-	const { keepCopiesOf, recordSnapshotSizes } = snapshotBytes;
+	const { recordSnapshotSizes } = snapshotBytes;
 
 	// What may still be made in an account being deleted (`account-fence.ts`).
 	const fence = createAccountFence({ store, now, records, snapshotBytes });
 	const { takesNew } = fence;
-
-	// Hosts, for whoever administers them (`host-admin.ts`).
-	const hostAdmin = createHostAdmin({
-		store,
-		backend,
-		now,
-		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
-		...(options.hostJoinCommand === undefined ? {} : { hostJoinCommand: options.hostJoinCommand }),
-		work,
-		records,
-		hosts: hostRegistry,
-		pools,
-		templates,
-		diskHolders,
-		snapshotBytes,
-		usage,
-		once,
-		fence,
-		saying,
-		tellRunnersOfHost,
-	});
-	const { changeHost, publicUrlView } = hostAdmin;
 
 	/** Mounts, bundles, bucket sources, file URLs and archives, when the deployment turned them on. */
 	const mounts =
@@ -470,7 +314,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 					requireRunningByToken,
 					granteePrincipal,
 					accountOpen: takesNew,
-					once: (principal, operation, input, work) => once(principal, operation, input, work),
+					once,
 				});
 	const servedMounts = mounts ?? NO_MOUNTS;
 
@@ -489,28 +333,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	// Commands (`commands.ts`).
 	const commands = createCommands({
-		store,
-		backend,
-		now,
+		...base,
 		startPollMs,
-		work,
 		access,
 		makers,
 		activity,
 		fence,
 		once,
-		moveNote: (sandboxId) => moves.moveNote(sandboxId),
-		upgradeIsolate: (...args) => upgrades.upgradeIsolate(...args),
 	});
-	const { reconciledCommands, runCommandOnce, stopWaiting } = commands;
+	const { stopWaiting } = commands;
 
 	// Snapshots (`snapshots.ts`).
 	const snapshots = createSnapshots({
-		store,
-		backend,
-		now,
+		...base,
 		limits,
-		work,
 		records,
 		access,
 		hosts: hostRegistry,
@@ -524,18 +360,30 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		baseView,
 	});
 
+	// Stops, pauses and deletes (`stops.ts`).
+	const stops = createStops({
+		...base,
+		records,
+		claims,
+		commands,
+		snapshots,
+		snapshotBytes,
+		fence,
+		makers,
+		failures,
+		saying,
+	});
+	const { beginStop } = stops;
+
 	// Sandboxes' egress and Git signing (`egress.ts`).
 	const egress = createEgress({
-		store,
-		backend,
-		now,
+		...base,
 		secrets,
 		requireSealer,
-		work,
 		records,
 		fence,
 		emit,
-		beginStop: (...args) => stops.beginStop(...args),
+		beginStop,
 		wake,
 	});
 	const { egressFor, protectedTable, signingKey, recordEgress, recordSigning } = egress;
@@ -546,12 +394,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	// Environments (`environments.ts`).
 	const environments = createEnvironments({
-		store,
-		backend,
-		now,
+		...base,
 		secrets,
 		requireSealer,
-		work,
 		records,
 		access,
 		egress,
@@ -561,12 +406,28 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const { sandboxEnv } = environments;
 
-	// Boots (`boots.ts`).
-	const boots = createBoots({
+	// Templates: their routes, their snapshot cache's builds (tracked, so `idle()` waits for them) and a create's start.
+	const templates = createTemplateService({
 		store,
 		backend,
 		now,
-		work,
+		changes: templateChanges,
+		enabled: options.templates === true,
+		keepGoing,
+		buildHosts,
+		// In its pool's mesh, with the pool's sync on, as the latest read of the hosts says.
+		takesCopies: (hostId) => hostMeshAddress.has(hostId),
+		buildEgress: async (accountId, grants) => (await egressFor(accountId, { grants, env: {} })).egress,
+		normaliseGrants,
+		checkVariableName,
+		checkResources: (resources) => checkShape("microvm", resources),
+		actorOf,
+		once,
+	});
+
+	// Boots (`boots.ts`).
+	const boots = createBoots({
+		...base,
 		records,
 		claims,
 		hosts: hostRegistry,
@@ -576,15 +437,13 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		snapshots,
 		snapshotBytes,
 		stickyDisks,
+		failures,
 		saying,
 	});
 
 	// Moves between hosts (`moves.ts`).
 	const moves = createMoves({
-		store,
-		backend,
-		now,
-		work,
+		...base,
 		records,
 		claims,
 		hosts: hostRegistry,
@@ -599,30 +458,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	});
 	const { moveToHost } = moves;
 
-	// Stops, pauses and deletes (`stops.ts`).
-	const stops = createStops({
-		store,
-		backend,
-		now,
-		work,
-		records,
-		claims,
-		boots,
-		commands,
-		snapshots,
-		snapshotBytes,
-		fence,
-		makers,
-		saying,
-	});
-	const { beginStop } = stops;
-
 	// Isolates' upgrades to microVMs (`upgrades.ts`).
 	const upgrades = createUpgrades({
-		store,
-		backend,
-		now,
-		work,
+		...base,
 		records,
 		claims,
 		hosts: hostRegistry,
@@ -641,132 +479,43 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		sandboxView,
 	});
 
-	// API keys, personal tokens and device logins (`credentials.ts`).
-	const credentials = createCredentials({
-		store,
-		now,
-		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
-		...(options.deviceLoginUrl === undefined ? {} : { deviceLoginUrl: options.deviceLoginUrl }),
-		fence,
-		makers,
-		hosts: hostRegistry,
-		once,
-	});
-
-	// Evacuations of hosts (`evacuations.ts`).
-	const evacuations = createEvacuations({
-		store,
-		backend,
-		now,
-		work,
-		hosts: hostRegistry,
-		access,
-		changeHost,
-		moveToHost,
-		wake,
-	});
-
-	// Lost hosts and their sandboxes (`lost-hosts.ts`).
-	const lostHosts = createLostHosts({
-		store,
-		backend,
-		now,
-		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
-		work,
-		records,
-		hosts: hostRegistry,
-		commands,
-		snapshotBytes,
-		emit,
-		recreateLost: (sandbox, due) => recreations.recreateLost(sandbox, due),
-		finishRecreate: (sandbox) => recreations.finishRecreate(sandbox),
-	});
-	const { reportSandboxLost } = lostHosts;
-
-	// Lost creates, and lost sandboxes made again (`recreations.ts`).
+	// How a loss ends (`losses.ts`), lost creates, and lost sandboxes made again (`recreations.ts`).
+	const losses = createLosses({ store, commands, snapshotBytes, emit });
 	const recreations = createRecreations({
-		store,
-		backend,
-		now,
+		...base,
 		...(options.sharedHosts === undefined ? {} : { sharedHosts: options.sharedHosts }),
-		work,
 		records,
 		claims,
 		hosts: hostRegistry,
-		lostHosts,
+		losses,
 		egress,
 		snapshotBytes,
 		stickyDisks,
 		boots,
+		failures,
 		stops,
 		environmentSetup,
 		saying,
 		emit,
 	});
 
-	// Deletions of people and organisations, and members' departures (`account-deletion.ts`).
-	const accountDeletion = createAccountDeletion({
-		store,
-		backend,
-		now,
-		work,
+	// Lost hosts and their sandboxes (`lost-hosts.ts`).
+	const lostHosts = createLostHosts({
+		...base,
+		...(options.hostLostAfterMs === undefined ? {} : { hostLostAfterMs: options.hostLostAfterMs }),
 		records,
-		fence,
-		wake,
-		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
-		beginStop,
-		commands,
-		snapshotBytes,
-		...(mounts === undefined ? {} : { mounts }),
-		templates,
 		hosts: hostRegistry,
-		hostAdmin,
-		stickyDisks,
-		forgetGithubRunners,
+		losses,
+		recreations,
 	});
-
-	// Accounts, their members and invites (`accounts.ts`).
-	const accounts = createAccounts({
-		store,
-		now,
-		...(options.invites === undefined ? {} : { invites: options.invites }),
-		...(options.deploymentAdmin === undefined ? {} : { deploymentAdmin: options.deploymentAdmin }),
-		work,
-		records,
-		fence,
-		makers,
-		snapshotBytes,
-		deletion: accountDeletion,
-		once,
-		wake,
-	});
-
-	// Who is calling (`caller.ts`).
-	const caller = createCaller({
-		store,
-		mode,
-		...(options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain }),
-		protectedValues: sealer !== undefined,
-		features: {
-			accountHosts: options.accountHosts === true,
-			mounts: mounts !== undefined,
-			stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
-			templates: templates.enabled,
-			images: options.baseImages !== undefined,
-			githubRunners: runnerSettings !== undefined,
-		},
-		accounts,
-	});
+	const { reportSandboxLost } = lostHosts;
 
 	// Sandboxes' lists, and what changes of their records alone (`sandbox-routes.ts`).
 	const sandboxRoutes = createSandboxRoutes({
-		store,
-		backend,
-		now,
+		...base,
 		apiBasePath,
 		mode,
 		rates,
-		work,
 		records,
 		access,
 		hosts: hostRegistry,
@@ -776,14 +525,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		views,
 		once,
 	});
-	const { getSandbox } = sandboxRoutes;
 
 	// Creates and forks (`creates.ts`).
 	const creates = createCreates({
-		store,
-		backend,
-		now,
-		work,
+		...base,
 		records,
 		access,
 		hosts: hostRegistry,
@@ -805,7 +550,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		insertWithinCapacity,
 		sandboxView,
 	});
-	const { createSandbox } = creates;
 
 	// Starts, resumes, recoveries and restarts on the latest base (`starts.ts`).
 	const startHandlers = createStartHandlers({
@@ -842,105 +586,54 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		once,
 		sandboxView,
 	});
-	const { deleteSandbox } = stopRoutes;
 
-	// GitHub Actions runners: the broker, acting through each integration's own key with what the handlers call.
-	const githubRunners = createGithubRunners({
+	// GitHub Actions runners: their kinds' pools, and the broker (`runner-placing.ts`, `runner-adapter.ts`).
+	const runnerSettings = options.githubRunners;
+	const placing = createRunnerPlacing({
+		store,
+		...(runnerSettings === undefined ? {} : { runnerSettings }),
+		hosts: hostRegistry,
+		pools,
+		stickyDisks,
+	});
+	const runners = createRunnerAdapter({
 		store,
 		now,
-		sealer: requireSealer,
-		principalOf: (keyId) => liveKeyPrincipal(store, keyId, now()),
-		// Ending runners outlives the key: revoking it stops new runners, not the deletion of those it made.
-		cleanupPrincipalOf: async (keyId) => {
-			const key = await store.apiKeys.get(keyId);
-			return key === undefined ? undefined : cleanupPrincipal(key);
-		},
-		github:
-			runnerSettings?.app ??
-			((credentials) =>
-				createGithubApp({
-					...credentials,
-					now,
-					...(runnerSettings?.fetch === undefined ? {} : { fetch: runnerSettings.fetch }),
-				})),
-		wakeAt: async (at) => {
-			runnersExist = true;
-			runnersDueAt = Math.min(runnersDueAt, at);
-			await options.wakeAt?.(at);
-		},
-		roomAt: async ({ hostId, poolId }) => {
-			const [host, pool] = await Promise.all([
-				store.hosts.get(hostId),
-				poolId === undefined ? undefined : store.pools.get(poolId),
-			]);
-			// What a host that takes no more gives back is room for nobody.
-			if (host === undefined || host.state === "draining" || host.state === "revoked") return undefined;
-			return { labels: host.labels, counted: pool?.vcpusPerCpu !== undefined };
-		},
-		...(runnerSettings?.log === undefined ? {} : { log: runnerSettings.log }),
-		// A webhook's pass runs after its answer, tracked, so `idle()` waits for it.
-		background: keepGoing,
-		place: (record) => placeRunnerKinds(record),
-		sandboxes: {
-			create: (principal, body) => createSandbox(principal, body),
-			async get(principal, sandboxId) {
-				try {
-					return await getSandbox(principal, sandboxId);
-				} catch (error) {
-					if (error instanceof KantelError && error.code === "not_found") return undefined;
-					throw error;
-				}
-			},
-			async delete(principal, sandboxId) {
-				await deleteSandbox(principal, sandboxId);
-			},
-			async exec(principal, sandboxId, command, timeoutMs) {
-				// As root, as a pool's `beforeCommit` is documented to run (stopping Docker, say), whatever the image's default
-				// user: only this internal call can ask for that, never a caller's command.
-				const { sandbox } = await sandboxFor(principal, sandboxId, "exec");
-				const ran = await runCommandOnce(principal, sandbox, { command, timeoutMs }, { asRoot: true });
-				return ran.exitCode ?? 1;
-			},
-			async commit(principal, sandboxId, disk) {
-				await commitStickyDisk(principal, sandboxId, disk);
-			},
-			async run(principal, sandboxId, command, env) {
-				const { sandbox } = await sandboxFor(principal, sandboxId, "exec");
-				return (await runCommandOnce(principal, sandbox, { command, env, detached: true })).id;
-			},
-			async commandRunning(principal, sandboxId, commandId) {
-				try {
-					const { sandbox } = await sandboxFor(principal, sandboxId, "exec");
-					const command = await store.commands.get(commandId);
-					if (command?.sandboxId !== sandbox.id) return false;
-					const [current] = await reconciledCommands(sandbox.id, [command]);
-					if (current?.state !== "running") return false;
-					// Following a command that still runs is a use of its sandbox, as `getCommand`'s is.
-					noteActivity(sandbox.id);
-					return true;
-				} catch (error) {
-					if (error instanceof KantelError && error.code === "not_found") return false;
-					return undefined;
-				}
-			},
-			async listMadeBy(accountId, keyId, labels) {
-				const made: { readonly id: string; readonly createdAt: number }[] = [];
-				let beforeSeq: number | undefined;
-				do {
-					// By their label in the store, so the rest of the account's are never read out of it.
-					const page = await store.sandboxes.listNewest(
-						{ accountId },
-						{ limit: 100, anyOf: { state: LISTED_STATES }, labels, ...(beforeSeq === undefined ? {} : { beforeSeq }) },
-					);
-					for (const { id, createdAt, createdBy } of page.items) {
-						if (createdBy.kind === "api_key" && createdBy.id === keyId) made.push({ id, createdAt });
-					}
-					beforeSeq = page.nextBeforeSeq;
-				} while (beforeSeq !== undefined);
-				return made;
-			},
-		},
+		...(runnerSettings === undefined ? {} : { runnerSettings }),
+		requireSealer,
+		work,
+		sandboxes: watched,
+		wakes,
+		hosts: hostRegistry,
+		access,
+		activity,
+		commands,
+		stickyDisks,
+		creates,
+		sandboxRoutes,
+		stopRoutes,
+		placing,
 	});
+	const { githubRunners, wakeRunners, runnerPass, tellRunnersOfHost } = runners;
+
+	// Hosts, for whoever administers them (`host-admin.ts`).
+	const hostAdmin = createHostAdmin({
+		...base,
+		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
+		...(options.hostJoinCommand === undefined ? {} : { hostJoinCommand: options.hostJoinCommand }),
+		records,
+		hosts: hostRegistry,
+		pools,
+		templates,
+		diskHolders,
+		snapshotBytes,
+		usage,
+		once,
+		fence,
+		saying,
+		tellRunnersOfHost,
+	});
+	const { changeHost, publicUrlView } = hostAdmin;
 
 	// Accounts' GitHub runner integrations and their kinds (`runner-integrations.ts`).
 	const runnerIntegrations = createRunnerIntegrations({
@@ -953,52 +646,116 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		githubRunners,
 		hosts: hostRegistry,
 		pools,
+		placing,
 		templates,
 		stickyDisks,
 		fence,
 		makers,
 		publicUrlView,
 		once,
-		wake: async (at) => {
-			runnersExist = true;
-			runnersDueAt = Math.min(runnersDueAt, at);
-			await wake(at);
-		},
+		wake: wakeRunners,
 	});
-	const { placeRunnerKinds, poolRunners, githubWebhook } = runnerIntegrations;
+	const { poolRunners, githubWebhook } = runnerIntegrations;
 
-	/** The GitHub runner broker's pass over every integration, when one is due and none is under way here. */
-	async function runnerPass(): Promise<number> {
-		if (runnerSettings === undefined) return NEVER;
-		if (runnersAtWork) return Math.min(runnersDueAt, now() + 5_000);
-		if (now() < runnersDueAt) return runnersExist ? runnersDueAt : NEVER;
-		runnersAtWork = true;
-		// A wake asked for while it runs stands.
-		runnersDueAt = now() + IDLE_RUNNER_PASS_MS;
-		try {
-			const next = await githubRunners.tick();
-			runnersExist = next !== undefined;
-			if (next !== undefined) runnersDueAt = Math.min(runnersDueAt, next);
-			return runnersExist ? runnersDueAt : NEVER;
-		} finally {
-			runnersAtWork = false;
-		}
-	}
+	// Pools' routes (`pools.ts`).
+	const poolHandlers = createPoolHandlers({
+		store,
+		now,
+		pools,
+		hosts: ensureHosts,
+		syncChanged: async (poolId, sync) => {
+			await backend.updatePool?.(poolId, { sync });
+		},
+		requireAccountHosts,
+		once,
+		...(runnerSettings === undefined ? {} : { runners: poolRunners }),
+	});
+
+	// API keys, personal tokens and device logins (`credentials.ts`).
+	const credentials = createCredentials({
+		store,
+		now,
+		...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
+		...(options.deviceLoginUrl === undefined ? {} : { deviceLoginUrl: options.deviceLoginUrl }),
+		fence,
+		makers,
+		hosts: hostRegistry,
+		once,
+	});
+
+	// Evacuations of hosts (`evacuations.ts`).
+	const evacuations = createEvacuations({
+		...base,
+		hosts: hostRegistry,
+		access,
+		changeHost,
+		moveToHost,
+		wake,
+	});
+
+	// Deletions of people and organisations, and members' departures (`account-deletion.ts`).
+	const accountDeletion = createAccountDeletion({
+		...base,
+		records,
+		fence,
+		wake,
+		...(options.deletePerson === undefined ? {} : { deletePerson: options.deletePerson }),
+		beginStop,
+		commands,
+		snapshotBytes,
+		...(mounts === undefined ? {} : { mounts }),
+		templates,
+		hosts: hostRegistry,
+		hostAdmin,
+		stickyDisks,
+		forgetGithubRunners: githubRunners.forgetAccount,
+	});
+
+	// Accounts, their members and invites (`accounts.ts`).
+	const accounts = createAccounts({
+		store,
+		now,
+		...(options.invites === undefined ? {} : { invites: options.invites }),
+		...(options.deploymentAdmin === undefined ? {} : { deploymentAdmin: options.deploymentAdmin }),
+		work,
+		records,
+		fence,
+		makers,
+		snapshotBytes,
+		deletion: accountDeletion,
+		once,
+		wake,
+	});
+
+	// Who is calling (`caller.ts`).
+	const caller = createCaller({
+		store,
+		mode,
+		...(options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain }),
+		protectedValues: sealer !== undefined,
+		features: {
+			accountHosts: options.accountHosts === true,
+			mounts: mounts !== undefined,
+			stickyDisks: options.stickyDisks === true && backend.commitStickyDisk !== undefined,
+			templates: templates.enabled,
+			images: options.baseImages !== undefined,
+			githubRunners: runnerSettings !== undefined,
+		},
+		accounts,
+	});
 
 	// What hosts report (`host-reports.ts`), and ask for (`host-answers.ts`).
 	const hostReports = createHostReports({
-		store,
-		backend,
-		now,
+		...base,
 		live,
-		work,
 		records,
 		wakes,
 		commands,
 		stops,
 		lostHosts,
 		diskHolders,
-		templates,
+		snapshotBytes,
+		templates: templateChanges,
 		saying,
 		tellRunnersOfHost,
 	});
@@ -1006,10 +763,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 
 	// The sweep, and every other duty (`sweep.ts`, `duties.ts`).
 	const sweep = createSweep({
-		store,
-		backend,
-		now,
-		work,
+		...base,
 		records,
 		activity,
 		wakes,
@@ -1046,62 +800,28 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	};
 
 	const handlers: RouteHandlers<SignedInComputeRoutes, Principal> = {
-		// API keys, personal tokens and device logins (`credentials.ts`).
 		...credentials.handlers,
-
-		// Who is calling (`caller.ts`).
 		...caller,
-		// Accounts, members and invites (`accounts.ts`).
 		...accounts.handlers,
-
-		// Usage (`usage.ts`).
 		...usage.handlers,
-
-		// Sandboxes (`sandbox-routes.ts`).
 		...sandboxRoutes.handlers,
 		...creates.handlers,
 		...startHandlers,
 		...stopRoutes.handlers,
 		...upgrades.handlers,
 		...moves.handlers,
-
-		// Commands (`commands.ts`).
-		...commands.handlers,
-
-		// Files, processes, ports, SSH and screens (`guest-calls.ts`).
+		...commands.handlers(upgrades.upgradeIsolate),
 		...guestCalls.handlers,
-
-		// Snapshots (`snapshots.ts`).
 		...snapshots.handlers,
-
-		// Environments, proxy settings and sandboxes' egress (`environments.ts`).
 		...environments.handlers,
-
-		// Events, webhooks and telemetry (`events.ts`).
 		...events.handlers,
-
-		// Sticky disks (`sticky-disks.ts`).
 		...stickyDisks.handlers,
-
-		// GitHub runners (`runner-integrations.ts`).
 		...runnerIntegrations.handlers,
-
-		// Hosts, for the deployment's administrators and an account's (`host-admin.ts`).
 		...hostAdmin.handlers,
-
-		// Evacuations (`evacuations.ts`).
 		...evacuations.handlers,
-
-		// Base images (`image-patching.ts`).
 		...imagePatching.handlers,
-		// Templates (experimental): `templates.ts`.
-
 		...templates.handlers,
-
-		// Pools: `pools.ts`.
-
-		...pools.handlers,
-
+		...poolHandlers,
 		...servedMounts.handlers,
 	};
 

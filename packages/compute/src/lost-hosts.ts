@@ -5,13 +5,11 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendHost, HostSandboxRef, SandboxBackend } from "./backend.ts";
-import type { Commands } from "./commands.ts";
 import { ANY_TIME, NEVER, SWEEP_AGAIN_MS, soonestWake } from "./due.ts";
-import type { Events } from "./events.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import type { Losses } from "./losses.ts";
+import type { Recreations } from "./recreations.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import { hostRef, refHost } from "./snapshot-refs.ts";
 import type { ComputeStore, StoredHost, StoredSandbox } from "./store.ts";
 import { randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -87,13 +85,8 @@ export interface LostHostsOptions {
 	readonly work: Pick<GatewayWork, "pending">;
 	readonly records: Pick<SandboxRecords, "transition" | "withState">;
 	readonly hosts: Pick<HostRegistry, "ensureHosts">;
-	readonly commands: Pick<Commands, "killCommandsOf">;
-	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
-	readonly emit: Events["emit"];
-	/** Begins making a lost sandbox again on another host: whether it could be. */
-	readonly recreateLost: (sandbox: StoredSandbox, due: NonNullable<StoredSandbox["lostEvent"]>) => Promise<boolean>;
-	/** Finishes one that was made again and runs. */
-	readonly finishRecreate: (sandbox: StoredSandbox) => Promise<void>;
+	readonly losses: Pick<Losses, "endLoss">;
+	readonly recreations: Pick<Recreations, "finishRecreate" | "recreateLost">;
 }
 
 export interface LostHosts {
@@ -102,19 +95,17 @@ export interface LostHosts {
 	 * a loss that couldn't be finished (`NEVER` with none). */
 	markLostHosts(at: number, how?: { readonly forced?: boolean }): Promise<number>;
 	settleLoss(sandbox: StoredSandbox, recreate?: boolean): Promise<void>;
-	finishLoss(lost: StoredSandbox, recreate?: boolean): Promise<void>;
-	endWithLostHost(sandbox: StoredSandbox, eventId: string): Promise<(current: StoredSandbox) => StoredSandbox>;
 	/** Whether a host may delete a fenced sandbox now (`ComputeService.reportSandboxLost`). */
 	reportSandboxLost(hostId: string, sandboxId: string, placedFor?: number): Promise<boolean>;
 }
 
 export function createLostHosts(options: LostHostsOptions): LostHosts {
-	const { store, backend, now, emit, recreateLost, finishRecreate } = options;
+	const { store, backend, now } = options;
+	const { endLoss } = options.losses;
+	const { finishRecreate, recreateLost } = options.recreations;
 	const { pending } = options.work;
 	const { transition, withState } = options.records;
 	const { ensureHosts } = options.hosts;
-	const { killCommandsOf } = options.commands;
-	const { forgetSnapshot, releaseRef } = options.snapshotBytes;
 
 	/** How long a host may be away before it is lost (`markLostHosts`). */
 	const hostLostAfter = options.hostLostAfterMs ?? HOST_LOST_AFTER_MS;
@@ -449,16 +440,12 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	}
 
 	/**
-	 * Finishes a sandbox's loss, the one path for all of it, as its record says it is still owed (`lostEvent`): its
-	 * `sandbox.lost` event stored under the ID the record keeps (a retry writes over it rather than add another), its
-	 * commands ended (its host can't be asked), and its automatic snapshots on the lost host forgotten, with the record's
-	 * pointers to them, as the host deletes their bytes with it (`sandbox.delete`). Only then is the marker cleared: a
-	 * failure anywhere leaves it, for a later loss pass, the host's return (`reportSandboxLost`) or its delete to finish.
-	 * Each step may be done again.
+	 * Finishes a sandbox's loss, as its record says it is still owed (`lostEvent`): made again on another host, where it is
+	 * to be and can be, else ended as lost (`endLoss`).
 	 */
 	async function finishLoss(lost: StoredSandbox, recreate = true): Promise<void> {
 		let sandbox = lost;
-		let due = sandbox.lostEvent;
+		const due = sandbox.lostEvent;
 		if (due === undefined) return;
 		// To be made again on another host: taken on there (`recreateLost`), or, where it can't be, lost saying why.
 		if (due.recreate === true && recreate) {
@@ -466,83 +453,8 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 			const latest = await store.sandboxes.get(sandbox.id);
 			if (latest?.lostEvent?.eventId !== due.eventId) return;
 			sandbox = latest;
-			due = latest.lostEvent;
 		}
-		const reason = due.reason ?? HOST_LOST_REASON;
-		await emit(
-			"sandbox.lost",
-			sandbox.accountId,
-			{ sandbox, data: { previousState: due.previousState, reason } },
-			due.eventId,
-		);
-		const withoutStale = await endWithLostHost(sandbox, due.eventId);
-		await store.sandboxes.update(sandbox.id, (current) => {
-			if (current.lostEvent?.eventId !== due.eventId) return undefined;
-			const { lostEvent: _, ...rest } = withoutStale(current);
-			return rest;
-		});
-	}
-
-	/**
-	 * What a sandbox's loss (its `lostEvent`, `eventId`) ends, whether its loss stands or it is made again elsewhere: its
-	 * commands (its host can't be asked), and its automatic snapshots on the lost host, forgotten with the record's
-	 * pointers to them, as the host deletes their bytes with it (`sandbox.delete`). Each step may be done again. Answers
-	 * the rule for those pointers, for the write that clears its marker to keep too.
-	 *
-	 * Its commands are only the lost machine's: those of its memory as `sandbox` (the lost record) has it
-	 * (`memoryDropped.generation`) or before. A sandbox made again moves that generation on as it leaves `lost`
-	 * (`recreateLost`), so a pass that read the lost record late never ends a command its replacement runs.
-	 */
-	async function endWithLostHost(
-		sandbox: StoredSandbox,
-		eventId: string,
-	): Promise<(current: StoredSandbox) => StoredSandbox> {
-		const generation = sandbox.memoryDropped?.generation ?? 0;
-		const listed = (await store.commands.list({ sandboxId: sandbox.id, state: "running" })).filter(
-			(command) => (command.memoryGeneration ?? 0) <= generation,
-		);
-		await killCommandsOf(sandbox.id, {
-			listed,
-			note: `kantel: killed: the sandbox was lost: ${HOST_LOST_REASON}\n`,
-			reconcile: false,
-		});
-		// Only those on the lost host: one a move left on another keeps its record and its bytes; saved ones stay.
-		const doomed = (await store.snapshots.list({ sandboxId: sandbox.id })).filter(
-			(snapshot) =>
-				snapshot.kind === "automatic" &&
-				sandbox.hostId !== undefined &&
-				refHost(hostRef(snapshot) ?? "") === sandbox.hostId,
-		);
-		// One rule for the record's pointers, kept by every write here as the record is then: none names a snapshot doomed
-		// here, or one whose record is gone (a retry's, forgotten by the try it follows). They go before the records, and
-		// once more with the marker, so no interruption or concurrent change between leaves one behind.
-		const doomedIds = new Set(doomed.map((snapshot) => snapshot.id));
-		const missing = new Set<string>();
-		const stale = (id: string | undefined) => id !== undefined && (doomedIds.has(id) || missing.has(id));
-		const withoutStale = (current: StoredSandbox): StoredSandbox => ({
-			...current,
-			...(stale(current.latestSnapshotId) ? { latestSnapshotId: undefined, latestSnapshotAt: undefined } : {}),
-			...(stale(current.pausedSnapshotId) ? { pausedSnapshotId: undefined } : {}),
-		});
-		await store.sandboxes.update(sandbox.id, (current) =>
-			current.lostEvent?.eventId !== eventId || (!stale(current.latestSnapshotId) && !stale(current.pausedSnapshotId))
-				? undefined
-				: withoutStale(current),
-		);
-		for (const snapshot of doomed) {
-			await forgetSnapshot(snapshot);
-			await releaseRef(snapshot);
-		}
-		const latest = await store.sandboxes.get(sandbox.id);
-		for (const id of [latest?.latestSnapshotId, latest?.pausedSnapshotId]) {
-			if (id !== undefined && (await store.snapshots.get(id)) === undefined) missing.add(id);
-		}
-		await store.sandboxes.update(sandbox.id, (current) =>
-			current.lostEvent?.eventId !== eventId || (!stale(current.latestSnapshotId) && !stale(current.pausedSnapshotId))
-				? undefined
-				: withoutStale(current),
-		);
-		return withoutStale;
+		await endLoss(sandbox);
 	}
 
 	/** `ComputeService.reportSandboxLost`. */
@@ -586,8 +498,6 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 		hostLostAfter,
 		markLostHosts,
 		settleLoss,
-		finishLoss,
-		endWithLostHost,
 		reportSandboxLost,
 	};
 }

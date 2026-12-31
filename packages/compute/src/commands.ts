@@ -31,10 +31,12 @@ import { createCommandFollows } from "./follow.ts";
 import { decodeUtf8, MAX_FILE_BYTES } from "./guest-calls.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
+import { moveNote } from "./move-notes.ts";
 import { delay } from "./not-running.ts";
 import { encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
+import type { Upgrades } from "./upgrades.ts";
 import { bytesToBase64, homeFor, inTurns, messageOf, notFound, randomId, resolvePath } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -99,19 +101,14 @@ export interface CommandsOptions {
 	readonly activity: Pick<Activity, "noteActivity">;
 	readonly fence: Pick<AccountFence, "accountClosed" | "accountOpen">;
 	readonly once: Idempotency["once"];
-	/** What a failed command's error adds while its sandbox is being moved. */
-	readonly moveNote: (sandboxId: string) => Promise<string | undefined>;
-	/** Upgrades an isolate whose command needed a microVM, for the command to be run again there. */
-	readonly upgradeIsolate: (
-		principal: Principal,
-		role: MemberRole,
-		sandboxId: string,
-		body: computeSchema.UpgradeSandboxBody,
-	) => Promise<unknown>;
 }
 
 export interface Commands {
-	readonly handlers: CommandHandlers;
+	/**
+	 * The routes. An isolate whose command needed a microVM is upgraded by `upgradeIsolate`, for the command to be run again
+	 * there: handed over here, as upgrades need what boots need of commands.
+	 */
+	handlers(upgradeIsolate: Upgrades["upgradeIsolate"]): CommandHandlers;
 	runCommandOnce(
 		principal: Principal,
 		sandbox: StoredSandbox,
@@ -138,7 +135,7 @@ export interface Commands {
 }
 
 export function createCommands(options: CommandsOptions): Commands {
-	const { store, backend, now, startPollMs, once, moveNote, upgradeIsolate } = options;
+	const { store, backend, now, startPollMs, once } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
 	const { mayUse, requireRunning, sandboxFor, sandboxStillFor } = options.access;
 	const { actorOf } = options.makers;
@@ -914,7 +911,7 @@ export function createCommands(options: CommandsOptions): Commands {
 				await stopSettled(current.id);
 			}
 			// Its call may have broken as its sandbox's move stopped it: said so, beside the failure.
-			const note = await moveNote(current.id);
+			const note = await moveNote(store, current.id);
 			return finish({ exitCode: 1, stdout: "", stderr: `${messageOf(error)}\n${note ?? ""}`, timedOut: false }, false);
 		};
 		const run = backend.exec(current.id, {
@@ -936,7 +933,7 @@ export function createCommands(options: CommandsOptions): Commands {
 		return run.then(finish, failed);
 	}
 
-	const handlers: CommandHandlers = {
+	const handlers = (upgradeIsolate: Upgrades["upgradeIsolate"]): CommandHandlers => ({
 		runCommand: async (principal, { params, body, idempotencyKey }, request) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
 			const started = await once(principal, "runCommand", { params, body, idempotencyKey }, async () => {
@@ -1155,7 +1152,7 @@ export function createCommands(options: CommandsOptions): Commands {
 			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
 			return commandView(await killStored(sandbox.id, stored), principal, role);
 		},
-	};
+	});
 
 	function stopWaiting(): void {
 		for (const controller of runningCommands.values()) controller.abort();

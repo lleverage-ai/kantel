@@ -14,9 +14,10 @@ import type { LostHosts } from "./lost-hosts.ts";
 import { reportMountStatuses } from "./mounts-service.ts";
 import { LISTED_STATES, type SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeService } from "./service-types.ts";
+import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { Stops } from "./stops.ts";
 import type { ComputeStore, StoredSandbox } from "./store.ts";
-import type { TemplateService } from "./templates.ts";
+import type { TemplateChanges } from "./template-changes.ts";
 import type { Wakes } from "./wakes.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -43,7 +44,8 @@ export interface HostReportsOptions {
 	readonly stops: Pick<Stops, "finishOwedDelete">;
 	readonly lostHosts: Pick<LostHosts, "hostLostAfter">;
 	readonly diskHolders: Pick<DiskHolders, "forgetHost" | "recordHoldings">;
-	readonly templates: Pick<TemplateService, "markDirty">;
+	readonly snapshotBytes: Pick<SnapshotBytes, "keepCopiesOf">;
+	readonly templates: Pick<TemplateChanges, "markDirty">;
 	readonly saying: Events["saying"];
 	/** Tells the GitHub runner broker that a host takes sandboxes again. */
 	readonly tellRunnersOfHost: (hostId: string) => Promise<void>;
@@ -62,6 +64,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	const { killCommandsOf } = options.commands;
 	const { finishOwedDelete } = options.stops;
 	const { hostLostAfter } = options.lostHosts;
+	const { keepCopiesOf } = options.snapshotBytes;
 
 	/**
 	 * `ComputeService.reportHealth`: a running sandbox whose guest agent its host says doesn't answer stays `running`
@@ -192,7 +195,9 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		},
 
 		recordHoldings: async (hostId, at, report) => {
-			const changed = await diskHolders.recordHoldings(hostId, at, report);
+			// A save its host has mapped, or a copy one has fetched: its copies are counted now, so a second is asked for at once.
+			const held = (ref: string) => keepGoing(keepCopiesOf(ref));
+			const changed = await diskHolders.recordHoldings(hostId, at, report, held);
 			if (changed && (report.objects?.template !== undefined || report.objects?.rootfs !== undefined)) {
 				templates.markDirty();
 			}
