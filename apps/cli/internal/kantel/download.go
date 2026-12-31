@@ -106,38 +106,22 @@ func (r *remoteFile) copyTo(ctx context.Context, dst io.Writer) (int64, error) {
 
 // copyBySignedURL streams the file from a signed download URL: how much it wrote, and whether that was all of it. Its
 // failure is no error, as ranged reads go on from there and say what is wrong; and an HTTP error would name the URL,
-// which is a secret. For that reason no redirect is followed either (it would send the URL on as its referrer). Only
-// dst's own failure is an error.
+// which is a secret. Only dst's own failure is an error.
 //
 // Its declared length is the file's size from then on, as the file may have changed since its first read: a stream cut
 // short is always short of it, and ranged reads refuse a file that has changed again. One that declares none isn't used.
-//
-// It is fetched from where Kantel answers this CLI, not from the origin the URL names: that is the deployment's public
-// address, which may not be reachable from here (hosts' own, or a loopback one where none is set).
 func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64, bool, error) {
 	signed, err := r.client.CreateDownloadURL(ctx, r.sandboxID, api.FileURLBody{Path: r.path})
 	if err != nil {
 		return 0, false, nil
 	}
-	_, token, ok := strings.Cut(signed.URL, "/file-urls/")
-	if !ok {
-		return 0, false, nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(r.client.BaseURL, "/")+"/file-urls/"+token, nil)
+	req, err := signedRequest(ctx, r.client, http.MethodGet, signed.URL, nil)
 	if err != nil {
 		return 0, false, nil
 	}
-	if r.client.UserAgent != "" {
-		req.Header.Set("User-Agent", r.client.UserAgent)
-	}
-	var client http.Client
-	if r.client.HTTP != nil {
-		client = *r.client.HTTP
-	}
 	// Never compressed, which would hide its length.
 	req.Header.Set("Accept-Encoding", "identity")
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := client.Do(req)
+	res, err := signedClient(r.client).Do(req)
 	if err != nil {
 		return 0, false, nil
 	}
@@ -150,6 +134,32 @@ func (r *remoteFile) copyBySignedURL(ctx context.Context, dst io.Writer) (int64,
 	out := &localWriter{to: dst}
 	n, err := io.Copy(out, res.Body)
 	return n, err == nil, out.failed
+}
+
+// signedRequest is a request of a signed file URL, made where Kantel answers this CLI, not at the origin the URL names:
+// that is the deployment's public address, which may not be reachable from here (hosts' own, or a loopback one where
+// none is set).
+func signedRequest(ctx context.Context, client *api.Client, method, signed string, body io.Reader) (*http.Request, error) {
+	_, token, ok := strings.Cut(signed, "/file-urls/")
+	if !ok {
+		return nil, errors.New("not a file URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(client.BaseURL, "/")+"/file-urls/"+token, body)
+	if err == nil && client.UserAgent != "" {
+		req.Header.Set("User-Agent", client.UserAgent)
+	}
+	return req, err
+}
+
+// signedClient makes signedRequest's calls: with no redirect followed, which would send the URL, a secret, on as its
+// referrer.
+func signedClient(client *api.Client) *http.Client {
+	var plain http.Client
+	if client.HTTP != nil {
+		plain = *client.HTTP
+	}
+	plain.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &plain
 }
 
 // localWriter is where a copy goes, which remembers its own failure apart from the source's.
