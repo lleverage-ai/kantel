@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
 // command is a command as Kantel answers it, with fields changed; a nil value leaves the field out.
@@ -707,7 +708,7 @@ func TestScpTakesNothingFromAJoinThatMayStillRun(t *testing.T) {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 			time.Sleep(200 * time.Millisecond)
 			return command(nil)
-		}, 0},
+		}, 130},
 		"its answer lost": {func() any { return kantelError(500, "internal", "Something went wrong") }, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1449,6 +1450,84 @@ func TestDownloadGoesToWhatIsAtItsPathWhenItArrives(t *testing.T) {
 			eq(t, "files there", len(entries), 2)
 		})
 	}
+}
+
+// Nothing here ends a write to a pipe nobody reads but leaving it.
+func TestCtrlCEndsADownloadThatWaitsOnAPipe(t *testing.T) {
+	big := bigPattern(3 * 1024 * 1024)
+	for name, reads := range map[string]bool{"nobody opened it": false, "nobody reads on": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			pipe := filepath.Join(dir, "pipe")
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Skip(err)
+			}
+			if reads {
+				held, err := os.OpenFile(pipe, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Close()
+			}
+			time.AfterFunc(300*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+			began := time.Now()
+			r := run(t, []string{"files", "get", "sbx_test1", "/srv/big.bin", "pipe"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files":               ranged("/srv/big.bin", big),
+				"POST /v1/sandboxes/sbx_test1/files/download-url": func(call) any { return kantelError(501, "not_supported", "mounts off") },
+			}})
+			eq(t, "exit", r.Code, 130)
+			if took := time.Since(began); took > 5*time.Second {
+				t.Errorf("took %s", took)
+			}
+		})
+	}
+}
+
+func TestCtrlCEndsAnUploadThatWaitsOnAPipe(t *testing.T) {
+	for name, writes := range map[string]bool{"nobody opened it": false, "nobody writes": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			pipe := filepath.Join(dir, "pipe")
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Skip(err)
+			}
+			if writes {
+				held, err := os.OpenFile(pipe, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Close()
+			}
+			time.AfterFunc(300*time.Millisecond, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+			r := run(t, []string{"scp", "pipe", "sbx_test1:/srv/x"}, opts{configDir: dir, routes: routes{
+				"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+			}})
+			eq(t, "exit", r.Code, 130)
+		})
+	}
+}
+
+func TestCtrlCWhileADownloadIsPutInPlaceFinishesItAndExits130(t *testing.T) {
+	dir := t.TempDir()
+	target, big := filepath.Join(dir, "got.bin"), bigPattern(1024*1024)
+	_ = os.WriteFile(target, []byte("original"), 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, ".got.bin.kantel-x"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(big)
+	var stderr bytes.Buffer
+	c := &cli.Context{Ctx: context.Background(), IO: &cli.IO{Stderr: &stderr}}
+	err = interruptible(func(c *cli.Context) error {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+		<-c.Ctx.Done()
+		return place(f, target, int64(len(big)))
+	})(c)
+	eq(t, "exit", err, error(cli.ExitCode(130)))
+	got, _ := os.ReadFile(target)
+	eq(t, "the download", bytes.Equal(got, big), true)
+	entries, _ := os.ReadDir(dir)
+	eq(t, "files there", len(entries), 1)
 }
 
 // A limit on a file's size stands in for a disk that fills: writes past it fail in the same way.

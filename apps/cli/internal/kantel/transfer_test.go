@@ -335,7 +335,7 @@ func TestPushTakesNothingFromACommandThatMayStillRun(t *testing.T) {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 			time.Sleep(200 * time.Millisecond)
 			return command(nil)
-		}, 0},
+		}, 130},
 		"its answer lost": {func() any { return kantelError(500, "internal", "Something went wrong") }, 1},
 	} {
 		t.Run(name, func(t *testing.T) {

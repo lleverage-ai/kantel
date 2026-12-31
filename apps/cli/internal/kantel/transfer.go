@@ -553,13 +553,35 @@ func copyRemote(ctx context.Context, client *api.Client, sandboxID, p string, ds
 	if err != nil {
 		return err
 	}
-	_, err = r.copyTo(ctx, dst)
+	_, err = untilStopped(ctx, func() (int64, error) { return r.copyTo(ctx, dst) })
 	return err
+}
+
+// untilStopped does work that may wait on this computer for as long as it likes, such as on a pipe nobody reads, which a
+// context doesn't end: once ctx is cancelled it is waited for no more, and ends with kantel.
+func untilStopped[T any](ctx context.Context, work func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := work()
+		done <- result{value, err}
+	}()
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	}
 }
 
 // interruptible is a command that copies files, all of which the first Ctrl+C or termination signal ends: its context
 // is cancelled, and what it was part way through sending or reading, here or in the sandbox, is taken away before kantel
-// exits. What the sandbox has begun to put in place is waited for. A second signal ends kantel at once.
+// exits. What has begun to be put in place, here or there, is finished rather than left half done. It exits 130 either
+// way, so a script stops too. A second signal ends kantel at once.
 func interruptible(run func(c *cli.Context) error) func(c *cli.Context) error {
 	return func(c *cli.Context) error {
 		whole := c.Ctx
@@ -581,7 +603,7 @@ func interruptible(run func(c *cli.Context) error) func(c *cli.Context) error {
 		c.Ctx = running
 		defer func() { c.Ctx = whole }()
 		err := run(c)
-		if err != nil && running.Err() != nil && whole.Err() == nil {
+		if running.Err() != nil && whole.Err() == nil {
 			return cli.ExitCode(130)
 		}
 		return err
@@ -627,11 +649,14 @@ func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 	target = linkedTo(target)
 	created := fs.FileMode(0o666)
 	// Opened as writing over it is, so one that may not be written to is refused before anything is read.
-	if existing, err := os.OpenFile(target, os.O_WRONLY, 0); err == nil {
+	existing, err := untilStopped(ctx, func() (*os.File, error) { return os.OpenFile(target, os.O_WRONLY, 0) })
+	if err == nil {
 		info, err := existing.Stat()
 		if err == nil && !info.Mode().IsRegular() {
-			n, err := r.copyTo(ctx, existing)
-			return n, errors.Join(err, existing.Close())
+			return untilStopped(ctx, func() (int64, error) {
+				n, err := r.copyTo(ctx, existing)
+				return n, errors.Join(err, existing.Close())
+			})
 		}
 		if err = errors.Join(err, existing.Close()); err != nil {
 			return 0, err
@@ -656,7 +681,7 @@ func (r *remoteFile) save(ctx context.Context, target string) (int64, error) {
 
 // place makes f, all size bytes of a download, what is at target now that it has arrived: whatever was there when it
 // began may have been replaced since. A file there is written over, which keeps whose it is and who may read it; else f
-// is renamed to it. f is gone after, except where that file could only be written in part: then it is the one whole copy.
+// is renamed to it. Once begun it isn't stopped, but by a second Ctrl+C, which leaves f. f is gone after, except where that file could only be written in part: then it is the one whole copy.
 func place(f *os.File, target string, size int64) error {
 	info, err := os.Lstat(target)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -728,7 +753,8 @@ func modeFromInfo(info fs.FileInfo) string {
 
 // uploadFile copies a local file into the sandbox, reading from the file as it goes and answering its size.
 func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remote string) (int64, error) {
-	f, err := os.Open(local)
+	// It may be a pipe, as <(command) is: both opening and reading one wait for whoever writes it.
+	f, err := untilStopped(ctx, func() (*os.File, error) { return os.Open(local) })
 	if err != nil {
 		return 0, err
 	}
@@ -740,7 +766,7 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 	size := info.Size()
 	mode := modeFromInfo(info)
 	if size <= maxFile {
-		content, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+		content, err := untilStopped(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(f, maxFile+1)) })
 		if err != nil {
 			return 0, err
 		}
