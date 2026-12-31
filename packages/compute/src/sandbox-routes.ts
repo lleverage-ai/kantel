@@ -43,7 +43,7 @@ export interface SandboxRoutesOptions {
 	readonly rates: RateTable;
 	readonly work: Pick<GatewayWork, "keepGoing">;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
-	readonly access: Pick<SandboxAccess, "canSee" | "sandboxFor" | "settledFor">;
+	readonly access: Pick<SandboxAccess, "canSeeEach" | "sandboxFor" | "settledFor">;
 	readonly hosts: Pick<
 		HostRegistry,
 		"ensureHosts" | "hostsAskedFor" | "keptPool" | "mayShare" | "pinnableHost" | "poolOfSandbox"
@@ -67,7 +67,7 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 	const { store, backend, now, apiBasePath, mode, rates, once } = options;
 	const { keepGoing } = options.work;
 	const { patchSandbox } = options.records;
-	const { canSee, sandboxFor, settledFor } = options.access;
+	const { canSeeEach, sandboxFor, settledFor } = options.access;
 	const { ensureHosts, hostsAskedFor, keptPool, mayShare, pinnableHost, poolOfSandbox } = options.hosts;
 	const { withMakerNamed, withMakersNamed } = options.makers;
 	const { checkAutoUpgradeFrom, poolOfSnapshot, withSnapshotTimes } = options.snapshots;
@@ -132,24 +132,23 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 							without: UNLISTED_SANDBOX_FIELDS,
 						},
 					);
-					const items: readonly ListedSandbox[] = batch.items;
-					return { items, next: batch.nextBeforeSeq };
+					return { items: batch.items, next: batch.nextBeforeSeq };
 				},
-				filterBatch: (items) =>
-					Promise.all(
-						items.map(async (sandbox) => {
-							if (sandbox.state === "deleted") return false;
-							if (onHost !== undefined && sandbox.hostId !== onHost) return false;
-							if (query.name !== undefined && sandbox.name !== query.name) return false;
-							if (query.mine === true && sandbox.ownerUserId !== principal.userId) return false;
-							const wanted =
-								query.state !== undefined
-									? publicState(sandbox) === query.state
-									: query.all === true || active.includes(sandbox.state);
-							if (!wanted) return false;
-							return canSee(principal, sandbox, role);
-						}),
-					),
+				filterBatch: async (items) => {
+					const wanted = (sandbox: ListedSandbox): boolean => {
+						if (sandbox.state === "deleted") return false;
+						if (onHost !== undefined && sandbox.hostId !== onHost) return false;
+						if (query.name !== undefined && sandbox.name !== query.name) return false;
+						if (query.mine === true && sandbox.ownerUserId !== principal.userId) return false;
+						return query.state !== undefined
+							? publicState(sandbox) === query.state
+							: query.all === true || active.includes(sandbox.state);
+					};
+					const asked = items.filter(wanted);
+					const visible = await canSeeEach(principal, asked, role);
+					const shown = new Set(asked.filter((_, at) => visible[at]));
+					return items.map((sandbox) => shown.has(sandbox));
+				},
 			});
 			// Catch up the stub's synthetic ticks in the background only when this page actually shows a running sandbox,
 			// so listing sandboxes never blocks on replaying ticks or querying hosts when none are needed.
