@@ -11,6 +11,7 @@ import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMemoryBundleStore } from "../src/bundles.ts";
+import { IDLE_TICK_MS, ORPHAN_SWEEP_EVERY_MS, RUNNER_LABEL } from "../src/github-runners.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type {
@@ -28,6 +29,7 @@ import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TEMPLATE_RECONCILE_SAFETY_MS } from "../src/templates.ts";
 import { ROLLUP_MS, USAGE_INTERVAL_MS } from "../src/usage-series.ts";
 import { createWebhookDispatcher, newWebhookSecret } from "../src/webhooks.ts";
+import { fakeGithub, testPem } from "./github-runners-fixture.ts";
 
 interface ReadStats {
 	readonly statements: number;
@@ -615,6 +617,72 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect(singleDeletes).toBe(0);
 		expect((await store.deliveries.list()).map((d) => d.id)).toEqual(["dlv_other"]);
 	});
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"finds an integration's runner sandboxes without reading the account's others ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			let clock = NOW;
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => clock,
+				secretsKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))),
+				githubRunners: { app: fakeGithub().app },
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const { githubRunners } = await client.createGithubRunners({
+				name: "ci",
+				appId: 1,
+				privateKey: await testPem(),
+				owner: "octo-org",
+				runnerGroupId: 7,
+			});
+			const keyId = (await store.githubRunners.get(githubRunners.id))?.keyId ?? "";
+			const box = await client.createSandbox({ wait: true });
+			const { id: _id, ...proto } = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			await client.deleteSandbox(box.id);
+			const labels = { [RUNNER_LABEL]: githubRunners.id };
+			const put = (id: string, over: Partial<StoredSandbox> = {}) =>
+				store.sandboxes.put({ ...proto, id, state: "stopped", ...over });
+			/** What the duties read once a sweep for orphans is due. */
+			const sweep = async () => {
+				clock += ORPHAN_SWEEP_EVERY_MS + IDLE_TICK_MS;
+				await api.service.runDuties();
+				await api.service.idle();
+				counter.reset();
+				clock += ORPHAN_SWEEP_EVERY_MS + IDLE_TICK_MS;
+				await api.service.runDuties();
+				return counter.stats().rowsRead;
+			};
+			await put("sbx_other");
+			const few = await sweep();
+			for (let at = 0; at < 300; at++) await put(`sbx_${at}`);
+			expect(await sweep()).toBe(few);
+
+			// One it made and has no record of goes; one someone else labelled as its own, and any other, stays.
+			await put("sbx_orphan", { labels, createdBy: { kind: "api_key", id: keyId, name: "ci" } });
+			await put("sbx_forged", { labels });
+			await sweep();
+			const state = async (id: string) => (await store.sandboxes.get(id))?.state;
+			expect([await state("sbx_orphan"), await state("sbx_forged"), await state("sbx_other")]).toEqual([
+				"deleted",
+				"stopped",
+				"stopped",
+			]);
+		},
+	);
 
 	it("keeps usage ticks, sandbox creates, separated samples (with legacy merge) and steady-state template sweeps within SQLite budgets", async () => {
 		const database = await nodeSqliteDatabase.open();

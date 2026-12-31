@@ -684,7 +684,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		now,
 		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
 	});
-	const { undeleted, later, mustGetSandbox, transition, patchSandbox, withState } = records;
+	const { later, mustGetSandbox, transition, patchSandbox, withState } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const mode = options.mode ?? "selfhosted";
@@ -1541,15 +1541,20 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 				}
 			},
 			async listMadeBy(accountId, keyId, labels) {
-				return (await undeleted({ accountId }))
-					.filter(
-						(sandbox) =>
-							sandbox.state !== "deleted" &&
-							sandbox.createdBy.kind === "api_key" &&
-							sandbox.createdBy.id === keyId &&
-							Object.entries(labels).every(([key, value]) => sandbox.labels?.[key] === value),
-					)
-					.map((sandbox) => ({ id: sandbox.id, createdAt: sandbox.createdAt }));
+				const made: { readonly id: string; readonly createdAt: number }[] = [];
+				let beforeSeq: number | undefined;
+				do {
+					// By their label in the store, so the rest of the account's are never read out of it.
+					const page = await store.sandboxes.listNewest(
+						{ accountId },
+						{ limit: 100, anyOf: { state: LISTED_STATES }, labels, ...(beforeSeq === undefined ? {} : { beforeSeq }) },
+					);
+					for (const { id, createdAt, createdBy } of page.items) {
+						if (createdBy.kind === "api_key" && createdBy.id === keyId) made.push({ id, createdAt });
+					}
+					beforeSeq = page.nextBeforeSeq;
+				} while (beforeSeq !== undefined);
+				return made;
 			},
 		},
 	});
