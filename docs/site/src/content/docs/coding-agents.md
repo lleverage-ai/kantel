@@ -143,7 +143,7 @@ Every call sends `-H "authorization: Bearer $KANTEL_API_KEY"`, and calls with a 
 
 ## Several attempts at once
 
-Fork a prepared sandbox: `POST /v1/sandboxes/<id>/fork` with `{"count": 3, "wait": true}` → `.items[].id`. Each copy starts from the source's newest snapshot.
+Fork a prepared sandbox: `POST /v1/sandboxes/<id>/fork` with `{"count": 3, "wait": true}` → `.items[].id`. A running sandbox is copied as it is now, a stopped one from its newest snapshot.
 
 ## When you're done
 

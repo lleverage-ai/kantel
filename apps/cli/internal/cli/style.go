@@ -74,9 +74,12 @@ var (
 	colourCode   = regexp.MustCompile("\x1b\\[\\d+m")
 )
 
-// StateTone is the tone of a state: what is well green, what is wrong red, what waits yellow, what rests dim.
+// StateTone is the tone of a state: what is well green, what is wrong red, what waits yellow, what rests dim. One whose
+// host can't be reached is only the last known: yellow.
 func StateTone(state string) (Tone, bool) {
 	switch {
+	case strings.Contains(state, "(host unreachable)"):
+		return Yellow, true
 	case greenStates.MatchString(state):
 		return Green, true
 	case redStates.MatchString(state):
