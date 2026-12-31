@@ -6,6 +6,7 @@
 
 import { useEffect } from "react";
 import { Button } from "../primitives/button.tsx";
+import { countText } from "../primitives/format.ts";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -35,9 +36,6 @@ export interface HostEvacuationPanelProps {
 	/** Begins one, or again once one has ended. Absent: no button. */
 	readonly onStart?: () => void;
 }
-
-const count = (value: number, one: string, many: string): string =>
-	`${value.toLocaleString("en-GB")} ${value === 1 ? one : many}`;
 
 /** "8 moved, 1 skipped, 1 failed": the counts that aren't nought, "Nothing to move" when all are. */
 export function evacuationCountsText(evacuation: Pick<HostEvacuation, "moved" | "skipped" | "failed">): string {
@@ -114,7 +112,7 @@ function Summary({ evacuation }: { evacuation: HostEvacuation }) {
 		case "running":
 			return (
 				<StatusLabel status="working">
-					{`${evacuation.moved.toLocaleString("en-GB")} of ${count(total, "sandbox", "sandboxes")} moved`}
+					{`${evacuation.moved.toLocaleString("en-GB")} of ${countText(total, "sandbox", "sandboxes")} moved`}
 				</StatusLabel>
 			);
 		case "done":

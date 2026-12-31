@@ -2,6 +2,7 @@
 // bundle's digest shortened for a row, each status's colour and label, how many sandboxes mount something, and why it
 // can't be deleted yet. Kept apart from the pages so the tests read them without rendering anything.
 
+import { countText } from "../primitives/format.ts";
 import type { Status } from "../tokens/tokens.ts";
 import type { BucketProvider, MountSource, MountStatus } from "./compute-model.ts";
 
@@ -43,7 +44,7 @@ export const BUCKET_PROVIDER_LABELS: Readonly<Record<BucketProvider, string>> = 
 /** "1 sandbox", "2 sandboxes"; undefined for none, which a table shows as a dash. */
 export function mountedByText(count: number): string | undefined {
 	if (count <= 0) return undefined;
-	return `${count.toLocaleString("en-GB")} ${count === 1 ? "sandbox" : "sandboxes"}`;
+	return countText(count, "sandbox", "sandboxes");
 }
 
 /**

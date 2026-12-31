@@ -1,6 +1,6 @@
 // A sandbox's own snapshots, on the Snapshots page and its page's Snapshots tab.
 
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { FolderIcon, ForkIcon } from "../primitives/icons.tsx";
 import { useReloadOn } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -123,7 +123,7 @@ export function SandboxHistory({
 							return (
 								<tr key={snap.id} className={rowHover} data-snapshot={snap.id}>
 									<td className={td}>
-										<span className="text-fg" title={new Date(snap.takenAt).toLocaleString("en-GB")}>
+										<span className="text-fg" title={fullTime(snap.takenAt)}>
 											{agoText(snap.takenAt, now)}
 										</span>
 									</td>

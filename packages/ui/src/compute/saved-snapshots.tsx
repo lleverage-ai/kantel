@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, fullTime } from "../primitives/format.ts";
 import { FolderIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, ServerIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -126,7 +126,7 @@ function SavedRow({
 			</td>
 			{/* On a phone, when and by whom on the card's last line, after what it is, its size and its uses. */}
 			<td className={`${td} whitespace-nowrap`} data-phone="bare line last">
-				<span className="text-fg" title={new Date(entry.createdAt).toLocaleString("en-GB")}>
+				<span className="text-fg" title={fullTime(entry.createdAt)}>
 					{compactAge(entry.createdAt, now)}
 				</span>
 				{entry.createdBy === undefined ? null : <span className={cellSub}>by {entry.createdBy}</span>}

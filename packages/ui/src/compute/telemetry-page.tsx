@@ -9,7 +9,7 @@ import { useId, useState } from "react";
 import { Button, IconButton } from "../primitives/button.tsx";
 import { CheckboxField, SegmentedControl, TextField } from "../primitives/controls.tsx";
 import { FormActions, FormField, FormLayout, FormSection } from "../primitives/form-layout.tsx";
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { PlusIcon, XIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -496,7 +496,7 @@ function LastExport({ settings, now }: { settings: TelemetrySettings; now: numbe
 	}
 	return (
 		<div className="flex min-w-0 flex-col gap-1">
-			<span title={new Date(last.at).toLocaleString("en-GB")}>
+			<span title={fullTime(last.at)}>
 				<StatusLabel status={last.ok ? "done" : "error"}>
 					{last.ok ? `Last exported ${agoText(last.at, now)}` : `Last export failed ${agoText(last.at, now)}`}
 				</StatusLabel>

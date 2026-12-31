@@ -9,7 +9,7 @@ import { type ReactNode, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, fullTime } from "../primitives/format.ts";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
@@ -116,7 +116,7 @@ function MountedBy({ count }: { count: number }) {
 /** When it was made, with the whole date on hover. */
 function Created({ at, now }: { at: number; now: number }) {
 	return (
-		<span className="text-muted" title={new Date(at).toLocaleString("en-GB")}>
+		<span className="text-muted" title={fullTime(at)}>
 			{compactAge(at, now)}
 		</span>
 	);

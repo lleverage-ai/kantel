@@ -1,7 +1,7 @@
 // An environment's variables: what each is in a sandbox, and what a protected one is swapped in for.
 
 import { Button } from "../primitives/button.tsx";
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { PencilIcon, PlusIcon } from "../primitives/icons.tsx";
 import { EllipsisIcon, ReconnectIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
@@ -190,7 +190,7 @@ export function VariablesSection({
 											)}
 										</td>
 										<td className={td}>
-											<span className="text-muted" title={new Date(variable.updatedAt).toLocaleString("en-GB")}>
+											<span className="text-muted" title={fullTime(variable.updatedAt)}>
 												{agoText(variable.updatedAt, now)}
 											</span>
 										</td>

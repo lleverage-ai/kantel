@@ -12,7 +12,7 @@
 
 import { useMemo, useState } from "react";
 import { Button } from "../primitives/button.tsx";
-import { bytesText } from "../primitives/format.ts";
+import { bytesText, countText } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { DownloadIcon } from "../primitives/lucide.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
@@ -393,7 +393,7 @@ function HostsDialogs({
 					say(
 						begun.remaining === 0
 							? `${host.name} is drained. None of its sandboxes can move: its row says why.`
-							: `Moving ${begun.remaining.toLocaleString("en-GB")} ${begun.remaining === 1 ? "sandbox" : "sandboxes"} off ${host.name}, two at a time. Its row shows each one.`,
+							: `Moving ${countText(begun.remaining, "sandbox", "sandboxes")} off ${host.name}, two at a time. Its row shows each one.`,
 					);
 				}}
 			/>

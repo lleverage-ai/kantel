@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { clockTime, compactAge, duration, timeLeft } from "./format.ts";
+import { clockTime, compactAge, countText, duration, fullTime, longTime, plural, timeLeft } from "./format.ts";
+import { plainClick } from "./plain-click.ts";
 
 const now = Date.UTC(2026, 9, 27, 12, 0, 0);
 
@@ -40,5 +41,31 @@ describe("time formatting", () => {
 		expect(timeLeft(now + 5_000, now)).toBe("0:05 left");
 		expect(timeLeft(now + 2 * 3_600_000 + 600_000, now)).toBe("2h 10m left");
 		expect(timeLeft(now, now)).toBe("Expired");
+	});
+});
+
+describe("countText and plural", () => {
+	it("say one of a thing and several, and only countText groups thousands", () => {
+		expect([countText(1, "host"), countText(0, "host")]).toEqual(["1 host", "0 hosts"]);
+		expect(countText(1200, "sandbox", "sandboxes")).toBe("1,200 sandboxes");
+		expect(plural(1200, "sandbox", "sandboxes")).toBe("1200 sandboxes");
+	});
+});
+
+describe("fullTime and longTime", () => {
+	it("give the whole date and time, to the second or in words", () => {
+		const at = new Date(2026, 11, 28, 9, 12, 30).getTime();
+		expect(fullTime(at)).toBe("28/12/2026, 09:12:30");
+		expect(longTime(at)).toBe("28 Dec 2026, 09:12");
+	});
+});
+
+describe("plainClick", () => {
+	it("leaves a click with another button, or a key for a new tab or window, to the browser", () => {
+		const click = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false };
+		expect(plainClick(click)).toBe(true);
+		for (const change of [{ button: 1 }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
+			expect(plainClick({ ...click, ...change })).toBe(false);
+		}
 	});
 });

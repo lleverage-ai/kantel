@@ -8,7 +8,7 @@
 import { Fragment, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { ChevronRightIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -113,8 +113,6 @@ const REASON_LABELS: Readonly<Record<ImageBuildReason, string>> = {
 	manual: "Built by hand",
 	push: "Recipe changed",
 };
-
-const when = (at: number) => new Date(at).toLocaleString("en-GB");
 
 export function ImagesPage({ source, now: fixedNow, open: initiallyOpen = [] }: ImagesPageProps) {
 	const { state, reload } = useLoad(() => source.overview(), [source]);
@@ -287,7 +285,7 @@ function ImagesTable({
 										) : (
 											<>
 												<span className="block font-mono text-code text-fg">{latest.version}</span>
-												<span className={cellSub} title={when(latest.builtAt)}>
+												<span className={cellSub} title={fullTime(latest.builtAt)}>
 													built {agoText(latest.builtAt, now)}
 												</span>
 											</>
@@ -309,7 +307,7 @@ function ImagesTable({
 										{latest?.scan === undefined ? (
 											<None className="text-faint" />
 										) : (
-											<span className="text-muted" title={`${when(latest.scan.scannedAt)}, ${latest.scan.scanner}`}>
+											<span className="text-muted" title={`${fullTime(latest.scan.scannedAt)}, ${latest.scan.scanner}`}>
 												{agoText(latest.scan.scannedAt, now)}
 											</span>
 										)}
@@ -438,7 +436,7 @@ function VersionLine({ version, now }: { version: BaseImageVersion; now: number 
 	return (
 		<li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
 			<span className="font-mono text-code text-fg">{version.version}</span>
-			<span className="text-muted" title={when(version.builtAt)}>
+			<span className="text-muted" title={fullTime(version.builtAt)}>
 				built {agoText(version.builtAt, now)}
 			</span>
 			{version.reason === "cve" ? (

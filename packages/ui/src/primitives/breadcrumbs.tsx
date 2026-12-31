@@ -1,4 +1,5 @@
 import { type CSSProperties, memo, type ReactNode, useId } from "react";
+import { plural } from "./format.ts";
 import "./breadcrumbs.css";
 
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md). The container query that folds the outer
@@ -113,7 +114,7 @@ function MoreItem({ crumbs }: { crumbs: readonly Crumb[] }) {
 	const menu = `${id}-levels`;
 	// The menu sits under the button by CSS anchor positioning; the anchor's name must be a plain dashed ident.
 	const anchor = `--kt-crumbs-${id.replace(/[^\w-]/g, "")}`;
-	const words = `${crumbs.length} ${crumbs.length === 1 ? "level" : "levels"} above`;
+	const words = `${plural(crumbs.length, "level")} above`;
 	return (
 		<>
 			<li className={crumbMore}>

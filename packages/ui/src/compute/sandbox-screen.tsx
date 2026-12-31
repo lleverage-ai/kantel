@@ -7,6 +7,7 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from "rea
 import { Breadcrumbs } from "../primitives/breadcrumbs.tsx";
 import { Button, buttonClass, buttonLabelClass, IconButton } from "../primitives/button.tsx";
 import { DesktopIcon, FullScreenIcon } from "../primitives/lucide.tsx";
+import { plainClick } from "../primitives/plain-click.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import type { SandboxScreen, SandboxScreenView } from "./compute-model.ts";
@@ -172,7 +173,7 @@ export function SandboxViewer({
 				className={`${buttonClass("ghost", "sm")} no-underline`}
 				href={viewHref("desktop")}
 				onClick={(event) => {
-					if (onView === undefined || event.metaKey || event.ctrlKey || event.shiftKey) return;
+					if (onView === undefined || !plainClick(event)) return;
 					event.preventDefault();
 					onView("desktop");
 				}}

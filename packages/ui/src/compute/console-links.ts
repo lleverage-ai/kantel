@@ -1,4 +1,5 @@
 import { type FocusEvent, type MouseEvent, type PointerEvent, type TouchEvent, useMemo } from "react";
+import { plainClick } from "../primitives/plain-click.ts";
 import type { Navigate } from "./compute-paths.ts";
 import { preloadComputePath } from "./page-chunks.ts";
 
@@ -26,7 +27,7 @@ export function useConsoleLinks(base: string, navigate: Navigate) {
 		return {
 			// Links under the console move without reloading the page; others, and modified clicks, are left alone.
 			onClick: (event: MouseEvent<HTMLDivElement>) => {
-				if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+				if (event.defaultPrevented || !plainClick(event)) return;
 				const href = consoleHref(event.target, base);
 				if (href === undefined) return;
 				event.preventDefault();

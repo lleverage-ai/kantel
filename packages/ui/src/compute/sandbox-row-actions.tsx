@@ -1,10 +1,11 @@
 // What a row of the sandboxes list can do, on either width: its buttons' calls, its links and its ⋯ menu.
 
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { focusLost } from "../primitives/focus.ts";
 import { PencilIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
 import { EllipsisIcon, PauseIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
+import { type Click, plainClick } from "../primitives/plain-click.ts";
 import { type Sandbox, sandboxActions } from "./compute-model.ts";
 import { isPlaceholder } from "./live-sandboxes.ts";
 import { ACTING_STATES, messageOf } from "./parts.tsx";
@@ -27,16 +28,14 @@ export interface RowCalls extends SandboxMenuCalls {
 }
 
 /** The click on an anchor, as much of it as `follow` reads. */
-export type LinkClick = Pick<
-	MouseEvent<HTMLAnchorElement>,
-	"button" | "metaKey" | "ctrlKey" | "shiftKey" | "preventDefault"
-> & {
+export type LinkClick = Click & {
+	readonly preventDefault: () => void;
 	readonly currentTarget: Pick<HTMLAnchorElement, "getAttribute">;
 };
 
 /** Follows a link in the app without reloading, unless it's a modified click (a new tab). */
 const follow = (navigate: ((path: string) => void) | undefined) => (event: LinkClick) => {
-	if (navigate === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+	if (navigate === undefined || !plainClick(event)) return;
 	event.preventDefault();
 	navigate(event.currentTarget.getAttribute("href") ?? "");
 };

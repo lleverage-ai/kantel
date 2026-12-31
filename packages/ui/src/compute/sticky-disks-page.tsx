@@ -12,7 +12,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { bytesText, compactAge } from "../primitives/format.ts";
+import { bytesText, compactAge, countText, fullTime } from "../primitives/format.ts";
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -61,9 +61,6 @@ export interface StickyDisksPageProps {
 	/** Disks whose rows start open, by ID, for a story. */
 	readonly opened?: readonly string[];
 }
-
-/** A date for a cell's hover text. */
-const when = (at: number): string => new Date(at).toLocaleString("en-GB");
 
 export function StickyDisksPage({
 	source,
@@ -215,8 +212,6 @@ const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap"
 const cellOpen = "px-2 py-2.5 align-middle whitespace-nowrap";
 const COLUMNS = 7;
 
-const count = (n: number, one: string, many: string): string => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
-
 /** A pool's heading over its disks: its name, Default or Shared, and how many disks it has. */
 function GroupHeading({ group, poolsRead }: { group: StickyDiskGroup; poolsRead: boolean }) {
 	return (
@@ -231,7 +226,7 @@ function GroupHeading({ group, poolsRead }: { group: StickyDiskGroup; poolsRead:
 			<span className="text-sm font-regular text-muted">
 				{group.id === ""
 					? "Each joins the pool of the first sandbox it's attached to."
-					: count(group.disks.length, "disk", "disks")}
+					: countText(group.disks.length, "disk")}
 			</span>
 		</div>
 	);
@@ -364,7 +359,7 @@ function HeadAge({ disk, now, phone = false }: { disk: StickyDisk; now: number; 
 	const version = headVersion(disk);
 	if (version === undefined) return <span className="text-faint">{phone ? "Not committed" : "Never"}</span>;
 	return (
-		<span className="text-muted" title={`${version.id}, committed ${when(version.createdAt)}`}>
+		<span className="text-muted" title={`${version.id}, committed ${fullTime(version.createdAt)}`}>
 			{phone ? "Committed " : ""}
 			{compactAge(version.createdAt, now)} ago
 		</span>
@@ -493,7 +488,7 @@ function DiskHosts({ hosts }: { hosts: readonly StickyDiskHost[] }) {
 							{hostLabel(host)}
 						</span>
 						<span className="flex flex-none items-center gap-3 tabular-nums">
-							<span className="text-muted">{count(host.versions, "version", "versions")}</span>
+							<span className="text-muted">{countText(host.versions, "version")}</span>
 							<span className="text-fg">{bytesText(host.allocatedBytes)}</span>
 						</span>
 					</li>

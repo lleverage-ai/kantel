@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useNow } from "../primitives/clock.ts";
-import { agoText, compactAge, HOUR, MINUTE } from "../primitives/format.ts";
+import { agoText, compactAge, HOUR, longTime, MINUTE } from "../primitives/format.ts";
 import { useOnScreen } from "../primitives/on-screen.ts";
 import { Tooltip } from "../primitives/tooltip.tsx";
 import {
@@ -78,9 +78,7 @@ function StopsAt({ at, now }: { at: number; now: number }) {
 	return `Stops at ${time}${at - now > 12 * HOUR ? `, ${day}` : ""}`;
 }
 
-/** A date and time in full: "28 Dec 2026, 09:12". */
-const Moment = ({ at }: { at: number }) =>
-	new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const Moment = ({ at }: { at: number }) => longTime(at);
 
 /** " by Alex Kemp", after when it was made; nothing where who made it isn't said. */
 const byText = (creator: string | undefined): string =>

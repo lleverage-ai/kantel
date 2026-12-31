@@ -23,6 +23,17 @@ export const agoText = (at: number, now: number): string => {
 /** "1 release", "3 releases". */
 export const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
+/** `plural` with its thousands grouped, for a count that may be long: "1 host", "1,200 sandboxes". */
+export const countText = (count: number, one: string, many = `${one}s`): string =>
+	`${count.toLocaleString("en-GB")} ${count === 1 ? one : many}`;
+
+/** "28/12/2026, 09:12:30": a whole date and time, to the second, for what shows on hover. */
+export const fullTime = (at: number): string => new Date(at).toLocaleString("en-GB");
+
+const long = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+/** "28 Dec 2026, 09:12": the same in words, to the minute. */
+export const longTime = (at: number): string => long.format(at);
+
 /** "45s", "3m 20s", "1h 5m": an elapsed duration, as in "Working for 3m 20s". */
 export function duration(ms: number): string {
 	const seconds = Math.max(0, Math.floor(ms / 1000));

@@ -11,7 +11,7 @@ import { initials } from "../identity/signed-in-as.tsx";
 import { Button } from "../primitives/button.tsx";
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, plural } from "../primitives/format.ts";
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, RevokeInviteIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -194,7 +194,7 @@ function OrganisationRow({
 		<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 			<span className="truncate font-medium text-fg">{organisation.name}</span>
 			<span className="min-h-4 truncate text-sm text-muted">
-				{members === undefined ? "" : members === 1 ? "1 member" : `${members} members`}
+				{members === undefined ? "" : plural(members, "member")}
 			</span>
 		</span>
 	);

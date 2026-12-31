@@ -10,7 +10,7 @@ import { Button } from "../primitives/button.tsx";
 import { SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, fullTime, plural } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -69,7 +69,7 @@ function accessText(scopes: readonly ApiScope[] | undefined): string {
 	if (scopes === undefined) return "Your role";
 	const preset = SCOPE_PRESETS.find((entry) => sameScopes(entry.scopes, scopes));
 	if (preset !== undefined) return preset.label;
-	return scopes.length === 1 ? "1 scope" : `${scopes.length} scopes`;
+	return plural(scopes.length, "scope");
 }
 
 /** "All accounts", "Acme", "Acme and 2 more": where a token acts. */
@@ -83,8 +83,6 @@ function accountsText(ids: readonly string[] | undefined, accounts: readonly Com
 	if (first === undefined) return "None";
 	return names.length === 1 ? first : `${first} and ${names.length - 1} more`;
 }
-
-const when = (at: number): string => new Date(at).toLocaleString("en-GB");
 
 export function PersonalTokensSection({
 	source,
@@ -245,7 +243,7 @@ function TokenList({
 									<MetaPair label="Used">
 										{token.lastUsedAt === undefined ? "Never" : `${compactAge(token.lastUsedAt, now)} ago`}
 									</MetaPair>
-									<MetaPair label={ends.done ? "Expired" : "Expires"} title={when(token.expiresAt)}>
+									<MetaPair label={ends.done ? "Expired" : "Expires"} title={fullTime(token.expiresAt)}>
 										{ends.done ? `${compactAge(token.expiresAt, now)} ago` : ends.text}
 									</MetaPair>
 								</dl>
@@ -307,13 +305,13 @@ function TokenList({
 									{token.lastUsedAt === undefined ? (
 										<span className="text-faint">Never</span>
 									) : (
-										<span className="text-muted" title={when(token.lastUsedAt)}>
+										<span className="text-muted" title={fullTime(token.lastUsedAt)}>
 											{compactAge(token.lastUsedAt, now)} ago
 										</span>
 									)}
 								</td>
 								<td className={cell}>
-									<span className="text-muted" title={when(token.expiresAt)}>
+									<span className="text-muted" title={fullTime(token.expiresAt)}>
 										{ends.text}
 									</span>
 								</td>
