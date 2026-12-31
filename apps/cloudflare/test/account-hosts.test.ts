@@ -17,21 +17,17 @@ import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
 import { syncSqliteDriver } from "@kantel/sql/sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sweptAsUsed } from "../src/account-hosts.ts";
 import { type ObjectSqlLike, objectSqlDriver } from "../src/audit-outbox.ts";
 import { HOST_REGISTER_BODY_LIMIT } from "../src/bodies.ts";
-import {
-	COMPUTE_MEMBERS_ONLY,
-	createStackCompute,
-	hostCredential,
-	revivingStub,
-	type StackCompute,
-	sweptAsUsed,
-	tunnelTicket,
-} from "../src/compute.ts";
+import { createStackCompute, type StackCompute } from "../src/compute.ts";
 import { type GatewayVars, gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
+import { hostCredential, tunnelTicket } from "../src/host-grants.ts";
 import { memoryMailCounts } from "../src/mail.ts";
+import { COMPUTE_MEMBERS_ONLY } from "../src/members.ts";
 import { type MessageSocket, onMessages } from "../src/relays.ts";
+import { revivingStub } from "../src/reviving-stub.ts";
 import { createStack } from "../src/stack.ts";
 
 const TEAM_DOMAIN = "kantel-test.cloudflareaccess.com";

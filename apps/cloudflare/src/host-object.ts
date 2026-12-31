@@ -15,7 +15,7 @@ import type { Attach } from "@kantel/hosts/held-link";
 import { createLinkHolder, type LinkHolder } from "@kantel/hosts/link-holder";
 import { passPort } from "@kantel/hosts/ports";
 import { createRelayAccess } from "@kantel/hosts/relay-access";
-import type { HostWay, StillOpen } from "./compute.ts";
+import type { HostWay, StillOpen } from "./host-ways.ts";
 import { createPortServing } from "./port-serving.ts";
 import { createRelays, type Relays, socketTargetOf } from "./relays.ts";
 import { namedObject, STACK_NAME, tryAgain, wayOf } from "./route.ts";

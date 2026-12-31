@@ -11,7 +11,7 @@ import {
 import { createStubBackend } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { revivingStub } from "../src/compute.ts";
+import { revivingStub } from "../src/reviving-stub.ts";
 
 const TOM: PersonIdentity = { userId: "usr_tom", name: "Tom", email: "tom@example.com" };
 

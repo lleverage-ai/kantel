@@ -95,7 +95,7 @@
 		"KANTEL_ACCESS_AUD": "",
 		// The first admin, invited by email: Access's verified email links them on first sign-in. Empty: nobody is invited.
 		"KANTEL_ADMIN_EMAIL": "",
-		// Experimental, off by default: `experimental` turns on account hosts (src/compute.ts): accounts add machines of
+		// Experimental, off by default: `experimental` turns on account hosts (src/account-hosts.ts): accounts add machines of
 		// their own, which register at /v1/hosts/register and keep a WebSocket to /v1/hosts/connect on the stack object, and
 		// run only that account's sandboxes. It needs KANTEL_PUBLIC_URL, the origin hosts dial: the public origin, with no
 		// Access in front, or a hostname with an Access bypass for /v1/hosts/register, /v1/hosts/connect,

@@ -9,7 +9,7 @@
  *   so the daily cap holds across restarts. Codes and sessions are in D1 with the directory.
  *
  * With account hosts on (KANTEL_ACCOUNT_HOSTS=experimental), it also holds each such host's WebSocket
- * (`GET /v1/hosts/connect`), accepted here and handed to the hub `src/compute.ts` keeps, so the compute API's calls reach
+ * (`GET /v1/hosts/connect`), accepted here and handed to the hub `src/account-hosts.ts` keeps, so the compute API's calls reach
  * the host over the connection the host opened. The socket isn't hibernated (the hub's calls in flight live in
  * memory), so the object stays in memory while any host is connected; with account hosts off no socket is ever taken.
  * With KANTEL_HOST_OBJECTS, objects of the hosts' own hold their links instead (`HOST-OBJECTS.md`), each attached here.
@@ -22,23 +22,18 @@ import { DurableObject } from "cloudflare:workers";
 import { markSqlDriverInstrumented, recordStoreQuery } from "@kantel/compute";
 import { withKantelEnv } from "@kantel/contracts/env";
 import type { Attached, HeldLink } from "@kantel/hosts/held-link";
+import { HOSTS_CONNECT_PATH } from "@kantel/hosts/http";
 import type { HostHello } from "@kantel/hosts/protocol";
 import type { SqlDriver } from "@kantel/sql";
 import { d1Driver } from "@kantel/sql/sqlite";
+import type { StackHosts } from "./account-hosts.ts";
+import { createAlarmCoordinator } from "./alarms.ts";
 import { objectSqlDriver } from "./audit-outbox.ts";
-import {
-	createAlarmCoordinator,
-	HOSTS_CONNECT_PATH,
-	type HostObjects,
-	type HostWay,
-	hostCredential,
-	type StackHosts,
-	type StillOpen,
-	tunnelTicket,
-} from "./compute.ts";
 import type { GatewayVars } from "./config.ts";
 import { gatewayConfig } from "./config.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
+import { hostCredential, tunnelTicket } from "./host-grants.ts";
+import type { HostObjects, HostWay, StillOpen } from "./host-ways.ts";
 import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
 import type { SocketRefusal } from "./relays.ts";
