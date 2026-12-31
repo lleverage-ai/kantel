@@ -66,6 +66,18 @@ export interface SnapshotsStore {
 		change: (current: StoredSandbox) => StoredSandbox | undefined,
 	): Promise<StoredSandbox | undefined>;
 	/**
+	 * Changes a sandbox's record to name a snapshot there already, only while that is `ready`: of this and
+	 * `deleteUnnamed`, on any gateways, the second sees the first. Answers the sandbox as written, undefined where the
+	 * snapshot has gone or is being deleted, or `change` answers undefined. `change` may run more than once.
+	 */
+	nameSnapshot(
+		sandboxId: string,
+		snapshotId: string,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+	): Promise<StoredSandbox | undefined>;
+	/** Deletes a snapshot's record unless its sandbox names it as its newest. Answers whether it has gone. */
+	deleteUnnamed(snapshot: Pick<StoredSnapshot, "id" | "sandboxId">): Promise<boolean>;
+	/**
 	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
 	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
 	 * reading the rest of the account's snapshot history.
@@ -165,6 +177,15 @@ export function memorySnapshots(
 			snapshots.set(snapshot);
 			if (next !== undefined) sandboxes.set(next);
 			return structuredClone(next);
+		},
+		async nameSnapshot(sandboxId, snapshotId, change) {
+			if (snapshots.records.get(snapshotId)?.state !== "ready") return undefined;
+			return sandboxes.collection.update(sandboxId, change);
+		},
+		async deleteUnnamed({ id, sandboxId }) {
+			if (sandboxId !== undefined && sandboxes.records.get(sandboxId)?.latestSnapshotId === id) return false;
+			snapshots.remove(id);
+			return true;
 		},
 		listSnapshotsPage: async (where, page) =>
 			newestPage(

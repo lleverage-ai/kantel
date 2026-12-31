@@ -204,9 +204,9 @@ writes only while the sandbox is still in the state the call read it in:
 - **A sandbox never names a snapshot that was deleted.** Until its sandbox names it, a snapshot is seen only while a stop
   that took it has its sandbox `stopping`: one taken as it runs is stored and named in one write. So a delete reads the
   snapshot, then the sandbox, and is refused while that is `stopping`, or named by one that resumes from it. A stop whose
-  gateway died is made again (above), which lets go of the snapshot nothing came to name. A delete that moves a running
-  sandbox's newest back to an older one does so before the record goes, and again after, so of two deletes one always
-  sees the other.
+  gateway died is made again (above), which lets go of the snapshot nothing came to name. A delete of a running sandbox's
+  newest first moves the sandbox back to an older one, named only while that is there (`nameSnapshot`), and a record goes
+  only while its sandbox doesn't name it (`deleteUnnamed`): of two deletes, the second sees the first.
 
 The queue inside each process (`pending`) still orders one gateway's own work on a sandbox. It no longer has to
 protect anything across gateways.

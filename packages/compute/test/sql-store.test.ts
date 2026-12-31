@@ -1603,6 +1603,53 @@ for (const kind of testDatabaseKinds()) {
 			expect(ids(await store.snapshots.list({ sandboxId: "sbx_1" }))).toEqual(["snap_1", "snap_2"]);
 		});
 
+		it("names a snapshot or deletes it, never both, where the two meet as they write", async () => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			// Each held open a while on Postgres, before it writes.
+			const store = createSqlComputeStore({
+				...database.driver,
+				batchQuery(statements) {
+					if (database.driver.batchQuery === undefined) throw new Error("no batchQuery");
+					if (database.driver.dialect !== "postgres") return database.driver.batchQuery(statements);
+					return database.driver
+						.batchQuery(statements.toSpliced(1, 0, { sql: "SELECT pg_sleep(0.3)" }))
+						.then((answers) => answers.toSpliced(1, 1));
+				},
+			});
+			const put = (id: string, state: StoredSnapshot["state"] = "ready") =>
+				store.snapshots.put({
+					id,
+					accountId: "acc_a",
+					sandboxId: "sbx_1",
+					sandboxType: "microvm",
+					kind: "automatic",
+					state,
+					memory: false,
+					createdAt: 100,
+				});
+			const name = (id: string) => store.nameSnapshot("sbx_1", id, (current) => ({ ...current, latestSnapshotId: id }));
+			const remove = (id: string) => store.deleteUnnamed({ id, sandboxId: "sbx_1" });
+			const soon = <T>(then: () => Promise<T>) => new Promise((resolve) => setTimeout(resolve, 100)).then(then);
+			await store.sandboxes.put({ id: "sbx_1", accountId: "acc_a", state: "running" } as unknown as StoredSandbox);
+
+			await put("snap_1");
+			const [named, kept] = await Promise.all([name("snap_1"), soon(() => remove("snap_1"))]);
+			expect([named?.latestSnapshotId, kept]).toEqual(["snap_1", false]);
+			expect(await store.snapshots.get("snap_1")).toBeDefined();
+
+			await put("snap_2");
+			const [gone, unnamed] = await Promise.all([remove("snap_2"), soon(() => name("snap_2"))]);
+			expect([gone, unnamed]).toEqual([true, undefined]);
+			expect(await store.sandboxes.get("sbx_1")).toMatchObject({ latestSnapshotId: "snap_1" });
+
+			// One already gone, and one expiry is deleting.
+			expect(await remove("snap_2")).toBe(true);
+			await put("snap_3", "deleting");
+			expect(await name("snap_3")).toBeUndefined();
+		});
+
 		it("leaves one saved snapshot ready where saves, and a change of the one replaced, meet as they write", async () => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());

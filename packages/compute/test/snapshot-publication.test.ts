@@ -132,12 +132,20 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 			return sandbox;
 		};
 		/** Makes `call` through a gateway that goes at its `gap`th call of the store. Answers whether it went first. */
-		const dying = async (gap: number, call: (tom: Client) => Promise<unknown>) => {
+		const dying = async (
+			gap: number,
+			call: (tom: Client) => Promise<unknown>,
+			/** Asked at each call from there on whether it goes at it: at the first, unless said. */
+			now: () => Promise<boolean> = async () => true,
+		) => {
 			const { calls, tom } = gateway();
 			const went = resolvers<boolean>();
 			// Nothing it asks of the store from then on lands.
+			let gone = false;
 			const goes = async () => {
 				calls.arm(0, goes);
+				gone ||= await now();
+				if (!gone) return;
 				went.resolve(true);
 				throw new Error("the gateway went");
 			};
@@ -241,6 +249,68 @@ describe.each(STORES)("a sandbox's new newest snapshot, in $name", { timeout: 60
 				came = first.calls.disarm();
 				const sandbox = await whole(id, `with the other's delete at call ${gap}`);
 				if (came) expect(sandbox?.latestSnapshotId, `at call ${gap}`).toBe(oldest.id);
+			}
+		}
+	});
+
+	// Hundreds of races, as above.
+	it.skipIf(name === pgliteDatabase.name)(
+		"is one that is there, where a delete goes as another overlaps it whole",
+		async () => {
+			const { dying, first, second, running, whole } = await gateways();
+			for (const later of [true, false]) {
+				for (let began = 0, within = true; within; began++) {
+					for (let gone = 0, came = true; came; gone++) {
+						const id = await running();
+						await first.tom.takeSnapshot(id, {});
+						const pair = [await first.tom.takeSnapshot(id, {}), await first.tom.takeSnapshot(id, {})];
+						const [outer, inner] = later ? pair : pair.reverse();
+						let calls = 0;
+						came = false;
+						// Held at one call for the other's delete, and gone some calls after it.
+						await dying(
+							began,
+							(tom) => tom.deleteSnapshot(outer?.id ?? ""),
+							async () => {
+								if (calls === 0) await second.tom.deleteSnapshot(inner?.id ?? "").catch(() => undefined);
+								if (calls++ < gone) return false;
+								came = true;
+								return true;
+							},
+						);
+						within = calls > 0;
+						await whole(id, `with the other's delete at call ${began}, gone ${gone} calls after`);
+					}
+				}
+			}
+		},
+	);
+
+	// Thousands of store calls, which only their order matters to.
+	it.runIf(name === "memory")("is one that is there, where a delete goes as another is held", async () => {
+		const { dying, first, second, running, whole } = await gateways();
+		for (const later of [true, false]) {
+			for (let began = 0, within = true; within; began++) {
+				for (let gap = 0, came = true; came; gap++) {
+					const id = await running();
+					await first.tom.takeSnapshot(id, {});
+					const pair = [await first.tom.takeSnapshot(id, {}), await first.tom.takeSnapshot(id, {})];
+					const [goes, stays] = later ? pair : pair.reverse();
+					const reached = resolvers<void>();
+					const resumed = resolvers<void>();
+					second.calls.arm(began, async () => {
+						reached.resolve();
+						await resumed.promise;
+					});
+					const held = second.tom.deleteSnapshot(stays?.id ?? "");
+					await Promise.race([reached.promise, held]);
+					came = await dying(gap, (tom) => tom.deleteSnapshot(goes?.id ?? ""));
+					await whole(id, `with one gone at call ${gap}, the other held at call ${began}`);
+					resumed.resolve();
+					await held;
+					within = second.calls.disarm();
+					await whole(id, `with one gone at call ${gap}, the other on from call ${began}`);
+				}
 			}
 		}
 	});
