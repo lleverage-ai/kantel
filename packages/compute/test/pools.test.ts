@@ -898,12 +898,9 @@ describe.each(STORES)("pools, stored $name", sqlTimeout, ({ make }) => {
 		const { root, tom } = setup(
 			{
 				...store,
-				sandboxes: {
-					...store.sandboxes,
-					put: async (sandbox) => {
-						if (deciding) await store.accounts.update(sandbox.accountId, (each) => ({ ...each, closingAt: 1 }));
-						await store.sandboxes.put(sandbox);
-					},
+				insertSandboxesWithinLimit: async (sandboxes, accountId, ...rest) => {
+					if (deciding) await store.accounts.update(accountId, (each) => ({ ...each, closingAt: 1 }));
+					return store.insertSandboxesWithinLimit(sandboxes, accountId, ...rest);
 				},
 			},
 			backend,

@@ -20,10 +20,11 @@ export interface JoinTokenView {
 /** Join tokens kept elsewhere, such as by the compute API, which mints them (`createHostJoinToken`). */
 export interface ExternalJoinTokens {
 	/**
-	 * Whether an account still takes hosts. Asked once a host joined with an account's token is stored: one whose account
-	 * closed meanwhile (its person deleted their account) is revoked before its credential is handed back.
+	 * Whether an account's token, just spent, would still be good. Asked once the host it joined is stored: one whose
+	 * account closed meanwhile, or whose maker may no longer add hosts there, is revoked before its credential is handed
+	 * back.
 	 */
-	accountOpen?(accountId: string): Promise<boolean>;
+	stillGood?(tokenId: string): Promise<boolean>;
 	/**
 	 * Spends the token with this SHA-256 hex once: its name and labels, the account an account's join token joins the
 	 * host to, and the pool; or undefined if unknown, used or expired.
@@ -149,11 +150,11 @@ export function createJoining(options: JoiningOptions): Joining {
 			});
 			if (
 				token.accountId !== undefined &&
-				joinTokens.accountOpen !== undefined &&
-				!(await joinTokens.accountOpen(token.accountId))
+				joinTokens.stillGood !== undefined &&
+				!(await joinTokens.stillGood(token.id))
 			) {
 				await store.updateHost(hostId, (host) => ({ ...host, revoked: true }));
-				throw new KantelError("forbidden", "The account this token joins is being deleted");
+				throw new KantelError("forbidden", "The join token is no longer good");
 			}
 			const into = token.accountId === undefined ? "" : ` into account ${token.accountId}`;
 			log(`[hosts] host ${hostId} (${name}) joined with token ${token.id}${into}`);

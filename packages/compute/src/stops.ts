@@ -34,7 +34,7 @@ export interface StopsOptions {
 	readonly snapshotBytes: Pick<SnapshotBytes, "forgetSnapshot" | "releaseRef">;
 	readonly fence: Pick<AccountFence, "holdSnapshot">;
 	readonly makers: Pick<Makers, "actorOf">;
-	readonly emit: Events["emit"];
+	readonly saying: Events["saying"];
 }
 
 export interface Stops {
@@ -58,7 +58,7 @@ export interface Stops {
 }
 
 export function createStops(options: StopsOptions): Stops {
-	const { store, backend, now, claims, emit } = options;
+	const { store, backend, now, claims, saying } = options;
 	const { pending, track } = options.work;
 	const { droppedMemory, transition, withState } = options.records;
 	const { fail } = options.boots;
@@ -118,22 +118,23 @@ export function createStops(options: StopsOptions): Stops {
 					await store.snapshots.update(snapshot.id, (latest) => ({ ...latest, sandboxId: undefined }));
 				}
 			}
-			const result = await transition(current.id, "deleting", (latest) =>
-				withState(latest, "deleted", {
-					ports: [],
-					latestSnapshotId: undefined,
-					latestSnapshotAt: undefined,
-					pausedSnapshotId: undefined,
-					// Kept only to make it again, which a deleted one never is, and often most of its record.
-					templateBoot: undefined,
-				}),
+			await transition(
+				current.id,
+				"deleting",
+				(latest) =>
+					withState(latest, "deleted", {
+						ports: [],
+						latestSnapshotId: undefined,
+						latestSnapshotAt: undefined,
+						pausedSnapshotId: undefined,
+						// Kept only to make it again, which a deleted one never is, and often most of its record.
+						templateBoot: undefined,
+					}),
+				undefined,
+				saying(() => [
+					{ type: "sandbox.deleted", data: { previousState: was, ...(actor === undefined ? {} : { actor }) } },
+				]),
 			);
-			if (!("moved" in result)) return;
-			const deleted = result.moved;
-			await emit("sandbox.deleted", deleted.accountId, {
-				sandbox: deleted,
-				data: { previousState: was, ...(actor === undefined ? {} : { actor }) },
-			});
 		} catch (error) {
 			const unreached = error instanceof KantelError && error.code === "unavailable";
 			await fail(current.id, error, "deleting", ours, () => (asked && !unreached ? { deleteOwed: undefined } : {}));
@@ -299,17 +300,17 @@ export function createStops(options: StopsOptions): Stops {
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
 						reason,
 					});
-				const result = await transition(sandbox.id, "stopping", finished, ours);
-				if (!("moved" in result)) return;
-				const next = result.moved;
-				await emit(kept ? "sandbox.paused" : "sandbox.stopped", next.accountId, {
-					sandbox: next,
-					data: {
-						previousState: sandbox.state,
-						...(reason === undefined ? {} : { reason }),
-						...(actor === undefined ? {} : { actor: actorOf(actor) }),
+				const said = saying(() => [
+					{
+						type: kept ? "sandbox.paused" : "sandbox.stopped",
+						data: {
+							previousState: sandbox.state,
+							...(reason === undefined ? {} : { reason }),
+							...(actor === undefined ? {} : { actor: actorOf(actor) }),
+						},
 					},
-				});
+				]);
+				await transition(sandbox.id, "stopping", finished, ours, said);
 			} catch (error) {
 				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
 				// isn't.

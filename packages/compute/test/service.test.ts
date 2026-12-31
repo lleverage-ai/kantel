@@ -18,6 +18,7 @@ import {
 } from "../src/backend.ts";
 import { NEVER_MADE } from "../src/boots.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
+import { ACTIVITY_WRITE_MS, IDLE_STOP_GRACE_MS } from "../src/due.ts";
 import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
@@ -2759,7 +2760,7 @@ describe("idle stop", () => {
 				async update(
 					id: string,
 					change: Parameters<typeof sandboxes.update>[1],
-					expected?: Parameters<typeof sandboxes.update>[2],
+					...rest: [Parameters<typeof sandboxes.update>[2]?, Parameters<typeof sandboxes.update>[3]?]
 				) {
 					const current = await sandboxes.get(id);
 					const next = current === undefined ? undefined : change(current);
@@ -2775,7 +2776,7 @@ describe("idle stop", () => {
 							release = resolve;
 						});
 					}
-					return sandboxes.update(id, change, expected);
+					return sandboxes.update(id, change, ...rest);
 				},
 			},
 		};
@@ -2819,6 +2820,28 @@ describe("idle stop", () => {
 		const stopped = await tom.getSandbox(sandbox.id);
 		expect(stopped.state).toBe("stopped");
 		expect(stopped.reason).toBe("idle-stop");
+	});
+
+	it("has a use held back stored once its window ends, with no sweep, well within an idle stop's grace", async () => {
+		vi.useFakeTimers();
+		try {
+			const { api, tom } = setup();
+			const sandbox = await tom.createSandbox({ autoStopMinutes: null, idleStopMinutes: 1, wait: true });
+			const recorded = async () => (await api.store.sandboxes.get(sandbox.id))?.lastActiveAt;
+			await vi.advanceTimersByTimeAsync(20_000);
+			api.service.noteActivity(sandbox.id);
+			await vi.advanceTimersByTimeAsync(1_000);
+			const first = await recorded();
+			api.service.noteActivity(sandbox.id);
+			const held = Date.now();
+			await vi.advanceTimersByTimeAsync(ACTIVITY_WRITE_MS - 2_000);
+			expect(await recorded()).toBe(first);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(await recorded()).toBe(held);
+			expect(Date.now() - held).toBeLessThan(IDLE_STOP_GRACE_MS);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("waits out its grace, so a use another gateway holds back lands before this one's sweep can stop it", async () => {
@@ -5580,12 +5603,12 @@ describe("hosts", () => {
 				...store,
 				sandboxes: {
 					...sandboxes,
-					async update(id, change, expected) {
+					async update(id, change, ...rest) {
 						if (failNext) {
 							failNext = false;
 							throw new Error("The database is away");
 						}
-						return sandboxes.update(id, change, expected);
+						return sandboxes.update(id, change, ...rest);
 					},
 				},
 			},
@@ -6004,13 +6027,11 @@ describe("snapshot expiry", () => {
 					return base.snapshots.get(id);
 				},
 			},
-			sandboxes: {
-				...base.sandboxes,
-				// Once the fork is stored, the check of its snapshot fails.
-				put: async (record: Parameters<typeof base.sandboxes.put>[0]) => {
-					await base.sandboxes.put(record);
-					if (armed) failReads = true;
-				},
+			// Once the fork is stored, the check of its snapshot fails.
+			insertSandboxesWithinLimit: async (...args: Parameters<typeof base.insertSandboxesWithinLimit>) => {
+				const inserted = await base.insertSandboxesWithinLimit(...args);
+				if (armed) failReads = true;
+				return inserted;
 			},
 		} as ReturnType<typeof createMemoryStore>;
 		const { tom } = expiring({ store });

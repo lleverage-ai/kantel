@@ -1,6 +1,6 @@
 /**
- * Placement: which host a new sandbox goes on. A sandbox then stays on its host (its disk and memory are there), so
- * this runs only at create, and at a fork, which stays on the source's host.
+ * Placement: which host a new sandbox goes on. A sandbox then stays on its host (its disk and memory are there) unless it
+ * is moved, so this runs at a create, at a fork, which stays on the source's host, and to choose a move's target.
  *
  * A host qualifies when it is connected, not revoked or draining, runs the tier, can make the shape, carries every
  * label asked for, and has the memory and disk free. What it reported in its last heartbeat is reduced by what has

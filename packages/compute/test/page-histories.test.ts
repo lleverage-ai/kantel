@@ -74,6 +74,7 @@ describe("paged histories and prefix deletion", () => {
 						return rows;
 					},
 					batch: (stmts) => database.driver.batch(stmts),
+					...(database.driver.batchQuery === undefined ? {} : { batchQuery: database.driver.batchQuery }),
 				};
 				const sqlRaw = createSqlComputeStore(trackedDriver);
 				const wholeCommandLists: unknown[] = [];

@@ -612,9 +612,9 @@ describe("commands that need a microVM, at once", () => {
 		let stale = false;
 		const sandboxes = Object.create(store.sandboxes) as typeof store.sandboxes;
 		sandboxes.get = async (id) => (stale && id === sandbox.id ? isolate : store.sandboxes.get(id));
-		sandboxes.update = (id, change) => {
+		sandboxes.update = (id, ...rest) => {
 			if (id === sandbox.id) stale = false;
-			return store.sandboxes.update(id, change);
+			return store.sandboxes.update(id, ...rest);
 		};
 		const b = setup({ store: { ...store, sandboxes }, stub: a.stub, startHoldMs: 30, exec });
 		const two = b.tom.runCommand(sandbox.id, { command: "tar two" });
@@ -1219,8 +1219,8 @@ describe("an upgrade's egress and billing", () => {
 		await tom.putSandboxGrants(sandbox.id, { grants: [{ action: "allow", host: "example.com" }] });
 		const states: string[] = [];
 		const update = api.store.sandboxes.update.bind(api.store.sandboxes);
-		api.store.sandboxes.update = async (id, change, expected) => {
-			const written = await update(id, change, expected);
+		api.store.sandboxes.update = async (id, change, ...rest) => {
+			const written = await update(id, change, ...rest);
 			if (written !== undefined) states.push(written.state);
 			return written;
 		};
@@ -1418,9 +1418,9 @@ describe("an upgraded sandbox's snapshots from before", () => {
 		let stale: StoredSandbox | undefined;
 		const sandboxes = Object.create(store.sandboxes) as typeof store.sandboxes;
 		sandboxes.get = async (id) => (stale !== undefined && id === stale.id ? stale : store.sandboxes.get(id));
-		sandboxes.update = (id, change, expected) => {
+		sandboxes.update = (id, change, ...rest) => {
 			stale = undefined;
-			return store.sandboxes.update(id, change, expected);
+			return store.sandboxes.update(id, change, ...rest);
 		};
 		const { tom } = setup({ store: { ...store, sandboxes } });
 		const sandbox = await isolateWithFiles(tom);

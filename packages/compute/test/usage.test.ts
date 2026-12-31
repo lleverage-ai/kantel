@@ -549,9 +549,9 @@ describe("a host's usage ticks, when things happen in between", () => {
 			...base,
 			sandboxes: {
 				...base.sandboxes,
-				update: async (id, change) => {
+				update: async (id, change, ...rest) => {
 					if (gate !== undefined) await gate;
-					return base.sandboxes.update(id, change);
+					return base.sandboxes.update(id, change, ...rest);
 				},
 			},
 		};
@@ -1030,9 +1030,9 @@ describe("usage ticks across gateway replicas over one store", () => {
 			...store,
 			sandboxes: {
 				...store.sandboxes,
-				update: async (sandboxId, change, expected) => {
+				update: async (sandboxId, change, ...rest) => {
 					await hold;
-					return store.sandboxes.update(sandboxId, change, expected);
+					return store.sandboxes.update(sandboxId, change, ...rest);
 				},
 			},
 		}).api;
@@ -1063,9 +1063,9 @@ describe("usage ticks across gateway replicas over one store", () => {
 			...store,
 			sandboxes: {
 				...store.sandboxes,
-				update: async (sandboxId, change, expected) => {
+				update: async (sandboxId, change, ...rest) => {
 					if (failing) throw new Error("the store is away");
-					return store.sandboxes.update(sandboxId, change, expected);
+					return store.sandboxes.update(sandboxId, change, ...rest);
 				},
 			},
 		});
@@ -1505,14 +1505,14 @@ describe("the stub's replay", () => {
 			...base,
 			sandboxes: {
 				...base.sandboxes,
-				update: async (id, change) => {
+				update: async (id, change, ...rest) => {
 					const once = hold;
 					hold = undefined;
 					if (once !== undefined) {
 						once.held();
 						await once.release;
 					}
-					return base.sandboxes.update(id, change);
+					return base.sandboxes.update(id, change, ...rest);
 				},
 			},
 		};
@@ -1572,14 +1572,14 @@ describe("the stub's replay", () => {
 			...base,
 			sandboxes: {
 				...base.sandboxes,
-				update: async (id, change) => {
+				update: async (id, change, ...rest) => {
 					const once = hold;
 					hold = undefined;
 					if (once !== undefined) {
 						once.held();
 						await once.release;
 					}
-					return base.sandboxes.update(id, change);
+					return base.sandboxes.update(id, change, ...rest);
 				},
 			},
 		};
