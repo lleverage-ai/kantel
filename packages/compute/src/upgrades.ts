@@ -15,7 +15,8 @@ import {
 } from "./backend.ts";
 import { BOOT_RECONCILE_ROUNDS, type Boots } from "./boots.ts";
 import type { SandboxClaims } from "./claims.ts";
-import { type Egress, UNENFORCED } from "./egress.ts";
+import type { Egress } from "./egress.ts";
+import { UNENFORCED } from "./egress-enforcement.ts";
 import type { EnvironmentSetup } from "./environment-setup.ts";
 import { workFor } from "./environments.ts";
 import type { Events, Said } from "./events.ts";

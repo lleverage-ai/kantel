@@ -14,7 +14,8 @@ import type {
 } from "./backend.ts";
 import type { BaseImages, BaseReports } from "./base-status.ts";
 import type { DiskLocateRequest, DiskLocation, GrantKeyView, HoldingsReport } from "./disk-holders.ts";
-import type { ProtectedTable, ReportedEgress } from "./egress.ts";
+import type { ReportedEgress } from "./egress-reports.ts";
+import type { ProtectedTable } from "./egress-values.ts";
 import type { LiveRelay } from "./live.ts";
 import type { MountsOptions, ResolvedBucketSource, StoredBlob } from "./mounts.ts";
 import type { Outbound } from "./outbound.ts";

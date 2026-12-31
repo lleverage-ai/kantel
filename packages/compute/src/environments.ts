@@ -7,7 +7,8 @@ import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kante
 import { KantelError } from "@kantel/contracts";
 import { actingAccount, type Principal, requireScope, roleIn } from "./auth.ts";
 import type { SandboxBackend } from "./backend.ts";
-import { type Egress, SIGNING_LIVE_STATES } from "./egress.ts";
+import type { Egress } from "./egress.ts";
+import { SIGNING_LIVE_STATES } from "./egress-delivery.ts";
 import { EGRESS_LOOKED_THROUGH, egressPage, egressWanted, encodeArrivals, parseArrivals } from "./egress-log.ts";
 import {
 	checkUrl,
