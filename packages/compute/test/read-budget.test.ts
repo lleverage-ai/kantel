@@ -1914,7 +1914,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		},
 	);
 
-	it("checks the host of someone kept off the shared ones once for a call, and again only once it is read again", async () => {
+	it("reads whose a sandbox's host is once a call for someone kept off the shared ones, unless it is on another host by then", async () => {
 		const store = createMemoryStore();
 		let kept = false;
 		const api = createComputeApi({
@@ -1936,10 +1936,20 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		const reads = vi.spyOn(store.hosts, "get");
 		await tom.readFile(id, { path: "/" }).catch(() => undefined);
 		expect(reads).toHaveBeenCalledTimes(1);
-		// A command's sandbox is read again once it is recorded.
+		// A command's sandbox is read again once it is recorded, on the same host still.
 		reads.mockClear();
 		expect((await tom.runCommand(id, { command: "true" })).state).toBe("exited");
-		expect(reads).toHaveBeenCalledTimes(2);
+		expect(reads).toHaveBeenCalledTimes(1);
+		// On a shared one by then, the command isn't run, and its record goes.
+		await store.hosts.put({ id: "host_shared", name: "shared", state: "online", tiers: [], labels: {} } as never);
+		const put = store.commands.put.bind(store.commands);
+		vi.spyOn(store.commands, "put").mockImplementationOnce(async (command) => {
+			await put(command);
+			await store.sandboxes.update(id, (current) => ({ ...current, hostId: "host_shared" }));
+		});
+		const before = (await store.commands.list({ sandboxId: id })).length;
+		await expect(tom.runCommand(id, { command: "true" })).rejects.toMatchObject({ code: "forbidden" });
+		expect(await store.commands.list({ sandboxId: id })).toHaveLength(before);
 	});
 
 	it.each([nodeSqliteDatabase, pgliteDatabase])(

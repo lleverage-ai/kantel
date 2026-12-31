@@ -142,7 +142,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		now,
 		...(limits.concurrentSandboxes === undefined ? {} : { activeLimit: limits.concurrentSandboxes }),
 	});
-	const { requireCapacity, insertWithinCapacity } = records;
+	const { insertWithinCapacity } = records;
 	const claims = createSandboxClaims({ now, records });
 	const rates = options.rates ?? PLACEHOLDER_RATES;
 	const mode = options.mode ?? "selfhosted";
@@ -569,7 +569,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		makers,
 		once,
 		saying,
-		requireCapacity,
 		insertWithinCapacity,
 		sandboxView,
 	});

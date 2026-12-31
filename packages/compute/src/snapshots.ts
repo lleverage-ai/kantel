@@ -90,7 +90,13 @@ export interface SnapshotsOptions {
 
 export interface Snapshots {
 	readonly handlers: SnapshotHandlers;
-	snapshotFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot>;
+	/** `role`: the caller's in that account, where it is already read. */
+	snapshotFrom(
+		principal: Principal,
+		accountId: string,
+		from: string,
+		role?: computeSchema.MemberRole,
+	): Promise<StoredSnapshot>;
 	requireMicrovmSnapshot(snapshot: StoredSnapshot): void;
 	checkAutoUpgradeFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot>;
 	/** A snapshot's ref, for a boot from it: refused unless it is ready. */
@@ -339,9 +345,14 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	}
 
 	/** The snapshot `from` names in an account: a snapshot's ID, or a saved snapshot's name. */
-	async function snapshotFrom(principal: Principal, accountId: string, from: string): Promise<StoredSnapshot> {
+	async function snapshotFrom(
+		principal: Principal,
+		accountId: string,
+		from: string,
+		role?: computeSchema.MemberRole,
+	): Promise<StoredSnapshot> {
 		const byId = await store.snapshots.get(from);
-		if (byId !== undefined && byId.accountId === accountId && (await canSeeSnapshot(principal, byId))) {
+		if (byId !== undefined && byId.accountId === accountId && (await canSeeSnapshot(principal, byId, role))) {
 			if (byId.state !== "ready" || byId.ref === undefined)
 				throw new KantelError("conflict", "The snapshot isn't ready");
 			return byId;
@@ -354,8 +365,12 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		return byName;
 	}
 
-	async function canSeeSnapshot(principal: Principal, snapshot: StoredSnapshot): Promise<boolean> {
-		const role = await roleIn(store, principal, snapshot.accountId);
+	async function canSeeSnapshot(
+		principal: Principal,
+		snapshot: StoredSnapshot,
+		known?: computeSchema.MemberRole,
+	): Promise<boolean> {
+		const role = known ?? (await roleIn(store, principal, snapshot.accountId));
 		if (role === undefined) return false;
 		if (snapshot.kind === "saved" || snapshot.sandboxId === undefined) return true;
 		const sandbox = await store.sandboxes.get(snapshot.sandboxId);
