@@ -318,9 +318,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (${k(`${str("ref")}, seq`)}) WHERE kind = 'snapshots'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (${k(`${str("kind")}, ${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_state ON compute_api_records (${k(`${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
-		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (${k(`${str("sandboxId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'snapshots'`,
-		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (${k(`${str("accountId")}, ${str("kind")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'snapshots'`,
-		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (${k(`${str("accountId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (${k(`${str("sandboxId")}, ${num("createdAt")} DESC, seq DESC`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (${k(`${str("accountId")}, ${str("kind")}, ${num("createdAt")} DESC, seq DESC`)}) WHERE kind = 'snapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_created ON compute_api_records (${k(`${str("accountId")}, ${num("createdAt")} DESC, seq DESC`)}) WHERE kind = 'snapshots'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_kind_state ON compute_api_records (${k(`${str("sandboxId")}, ${str("kind")}, ${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
 		// Events & outbox: newest-first by account or sandbox, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_events_by_account_seq ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'events'`,
@@ -331,12 +331,12 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Webhooks: account + enabled lookup for `sqlEventWrites` (no cross-account LIKE scan) and `webhooks.list`.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_webhooks_by_account ON compute_api_records (${k(`${str("accountId")}, ${str("enabled")}`)}) WHERE kind = 'webhooks'`,
 		// Deliveries: newest-first per webhook, pending due queue, finished retention prune, account teardown.
-		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (${k(`${str("webhookId")}, ${num("createdAt")} DESC, seq ASC`)}) WHERE kind = 'deliveries'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_webhook_created ON compute_api_records (${k(`${str("webhookId")}, ${num("createdAt")} DESC, seq DESC`)}) WHERE kind = 'deliveries'`,
 		// SQLite's says whose each is, so those of a webhook left out are passed over in the index alone.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_pending_due ON compute_api_records (${k(`(COALESCE(${num("nextAttemptAt")}, 0)), seq${pg ? "" : `, ${str("webhookId")}`}`)}) WHERE kind = 'deliveries' AND ${str("state")} = 'pending'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_deliveries_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'deliveries'`,
 		// Commands: covering IDs for newest-first paging, running/killed per sandbox.
-		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (${k(`${str("sandboxId")}, ${num("startedAt")} DESC, seq ASC, id`)}) WHERE kind = 'commands'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (${k(`${str("sandboxId")}, ${num("startedAt")} DESC, seq DESC, id`)}) WHERE kind = 'commands'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (${k(`${str("sandboxId")}, ${str("state")}, seq`)}) WHERE kind = 'commands'`,
 		// Egress: per-sandbox trim & list, what arrived in an account, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (${k(`${str("sandboxId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
@@ -1818,7 +1818,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				]
 			: ["", commandStarted, "json_remove(data, '$.stdout', '$.stderr', '$.cut')", where];
 		return `${docs}SELECT * FROM (
-			SELECT *, SUM(bytes) OVER (ORDER BY started_at DESC, seq) - bytes AS bytes_before FROM (
+			SELECT *, SUM(bytes) OVER (ORDER BY started_at DESC, seq DESC) - bytes AS bytes_before FROM (
 				SELECT *, octet_length(data) + octet_length(${quoted("stdout")}) + octet_length(${quoted("stderr")}) AS bytes
 				FROM (
 					SELECT seq, ${startedAt} AS started_at, ${rest} AS data,
@@ -1827,7 +1827,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					${from}
 				) AS ends
 			) AS sized
-		) AS counted WHERE bytes_before < ? ORDER BY started_at DESC, seq`;
+		) AS counted WHERE bytes_before < ? ORDER BY started_at DESC, seq DESC`;
 	};
 	const snapshotCreated = postgres
 		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
@@ -2430,9 +2430,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		diskHolderWrites: sqlDiskHolderWrites(driver),
 		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const take = Math.max(1, limit);
-			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq > ?)`;
+			const past = after === undefined ? "" : ` AND ${commandStarted} <= ? AND (${commandStarted} < ? OR seq < ?)`;
 			const pastParams: SqlValue[] = after === undefined ? [] : [after.at, after.at, after.seq];
-			const order = `ORDER BY ${commandStarted} DESC, seq ASC`;
+			const order = `ORDER BY ${commandStarted} DESC, seq DESC`;
 			const rows = await driver.query(
 				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${commandBySandbox}${
 					since === undefined ? "" : ` AND ${commandStarted} >= ?`
@@ -2456,7 +2456,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					for (const row of chunk)
 						older.push({ id: String(row.id), at: sqlNumber(row.started_at), seq: sqlNumber(row.seq) });
 				}
-				older.sort((a, b) => b.at - a.at || a.seq - b.seq);
+				older.sort((a, b) => b.at - a.at || b.seq - a.seq);
 				found.push(...older.map(({ id }) => id));
 			}
 			if (since !== undefined) found.splice(0, offset);
@@ -2508,13 +2508,13 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			}
 			clauses.push(snapshotNotDeleting);
 			if (after !== undefined) {
-				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq > ?)`);
+				clauses.push(`${snapshotCreated} <= ? AND (${snapshotCreated} < ? OR seq < ?)`);
 				params.push(after.at, after.at, after.seq);
 			}
 			params.push(take);
 			const sql = `SELECT data, ${snapshotCreated} AS created_at, seq FROM compute_api_records
 				WHERE kind = 'snapshots' AND ${clauses.join(" AND ")}
-				ORDER BY ${snapshotCreated} DESC, seq ASC
+				ORDER BY ${snapshotCreated} DESC, seq DESC
 				LIMIT ?`;
 			const rows = await driver.query(sql, params);
 			const items: StoredSnapshot[] = [];
@@ -2542,14 +2542,14 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			const clauses = [deliveryByWebhook, `${deliveryCreated} >= ?`];
 			const params: SqlValue[] = [webhookId, since];
 			if (after !== undefined) {
-				clauses.push(`${deliveryCreated} <= ? AND (${deliveryCreated} < ? OR seq > ?)`);
+				clauses.push(`${deliveryCreated} <= ? AND (${deliveryCreated} < ? OR seq < ?)`);
 				params.push(after.at, after.at, after.seq);
 			}
 			params.push(take);
 			const rows = await driver.query(
 				`SELECT data, ${deliveryCreated} AS created_at, seq FROM compute_api_records
 				WHERE kind = 'deliveries' AND ${clauses.join(" AND ")}
-				ORDER BY ${deliveryCreated} DESC, seq ASC
+				ORDER BY ${deliveryCreated} DESC, seq DESC
 				LIMIT ?`,
 				params,
 			);

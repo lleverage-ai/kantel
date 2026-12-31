@@ -17,7 +17,7 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-// updateCheckEvery is how often the notice asks GitHub (or the mirror) for the latest release.
+// updateCheckEvery is how often the notice asks kantel.dev (or the mirror) for the latest release.
 const updateCheckEvery = 24 * time.Hour
 
 // updateCheckTimeout is how long one check may take; a test shortens it.

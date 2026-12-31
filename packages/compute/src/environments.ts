@@ -1077,12 +1077,8 @@ export function createEnvironments(options: EnvironmentsOptions): Environments {
 				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
 				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.last) };
 			}
-			// A log's newest at one time is the last to arrive.
-			const { size, after } = await parseNewestCursor(
-				query.limit,
-				query.cursor,
-				(id) => store.seqOf("egress", id, { accountId }),
-				Number.MAX_SAFE_INTEGER,
+			const { size, after } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("egress", id, { accountId }),
 			);
 			// Before the page is read, so what arrives meanwhile is in it or in what follows.
 			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(accountId) : undefined;

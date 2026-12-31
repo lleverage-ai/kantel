@@ -3,7 +3,7 @@
  * `listEvents`, `listSnapshots`, `listWebhookDeliveries`).
  *
  * Cursors are opaque base64 strings tagged by shape (`s:<id>` for `seq`-ordered lists, `t:<at>:<id>` for
- * `(createdAt DESC, seq)` lists). They name the last item of the page before by its ID, and the store looks up its place
+ * `(createdAt DESC, seq DESC)` lists). They name the last item of the page before by its ID, and the store looks up its place
  * (`ComputeStore.seqOf`): `seq` counts every account's records, so a cursor holding one would say how busy the others
  * are. A cursor from when they did is refused, or for a `t:` one read by its time. Old gateways refuse these with
  * `invalid` rather than answering the wrong page; legacy numeric offset cursors are still read.
@@ -69,21 +69,19 @@ export const encodeNewestCursor = (last: { readonly at: number; readonly id: str
 
 /**
  * Parses `limit` and an opaque by-time (or legacy base64 offset) cursor. One whose item was deleted since goes on from
- * its time: `first` is the `seq` before every other's in the list's order, so any others of that time come again rather
- * than being passed over.
+ * its time, from past every place there is, so any others of that time come again rather than being passed over.
  */
 export async function parseNewestCursor(
 	limit: number | undefined,
 	cursor: string | undefined,
 	seqOf: SeqOf,
-	first = 0,
 ): Promise<{ readonly size: number; readonly after?: NewestCursor; readonly offset: number }> {
 	const size = clampLimit(limit);
 	if (cursor === undefined) return { size, offset: 0 };
 	const decoded = decodeCursor(cursor);
 	const [, at, id] = /^t:(-?\d+):([!-~]{1,200})$/.exec(decoded) ?? [];
 	if (at !== undefined && id !== undefined) {
-		return { size, after: { at: safeSignedInt(at), seq: (await seqOf(id)) ?? first }, offset: 0 };
+		return { size, after: { at: safeSignedInt(at), seq: (await seqOf(id)) ?? Number.MAX_SAFE_INTEGER }, offset: 0 };
 	}
 	if (/^\d+$/.test(decoded)) return { size, offset: safeNonNegativeInt(decoded) };
 	throw new KantelError("invalid", INVALID_CURSOR);

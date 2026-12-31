@@ -249,10 +249,10 @@ describe("keyset-paged lists", () => {
 		const first = await tom.listSnapshots({ limit: 2 });
 		const second = async () =>
 			(await tom.listSnapshots({ limit: 5, cursor: first.nextCursor })).items.map((snapshot) => snapshot.id);
-		expect(first.items.map((snapshot) => snapshot.id)).toEqual(["snap_0", "snap_1"]);
-		expect(await second()).toEqual(["snap_2", "snap_3", "snap_4"]);
-		await store.snapshots.delete("snap_1");
-		expect(await second()).toEqual(["snap_2", "snap_3", "snap_4"]);
+		expect(first.items.map((snapshot) => snapshot.id)).toEqual(["snap_0", "snap_3"]);
+		expect(await second()).toEqual(["snap_2", "snap_1", "snap_4"]);
+		await store.snapshots.delete("snap_3");
+		expect(await second()).toEqual(["snap_2", "snap_1", "snap_4"]);
 		expect((await failure(tom.listSandboxes({ cursor: btoa(`s:${other.id}`) }))).code).toBe("invalid");
 		expect((await failure(tom.listSandboxes({ cursor: btoa("s:sbx_none") }))).code).toBe("invalid");
 	});

@@ -2026,6 +2026,22 @@ describe("a sandbox with several environments", () => {
 		expect(table?.entries.map((entry) => entry.name)).toEqual(["GH_TOKEN"]);
 	});
 
+	it("a create answers without an environment deleted as it was stored", async () => {
+		const store = createMemoryStore();
+		const { tom } = setup({ store });
+		await githubEnvironment(tom);
+		const npm = await npmEnvironment(tom);
+		// The delete lands just after the sandbox's insert, after it looked for the environment's sandboxes.
+		const get = store.environments.get.bind(store.environments);
+		store.environments.get = async (id) => {
+			if (id === npm.id && (await store.sandboxes.list()).length > 0) await store.environments.delete(id);
+			return get(id);
+		};
+		const made = await tom.createSandbox({ environments: ["backend", "npm"] });
+		expect(made.environmentIds).toEqual((await tom.getSandbox(made.id)).environmentIds);
+		expect(made.environmentIds).toHaveLength(1);
+	});
+
 	it("a rotation in an environment whose version is behind another's still moves the sandbox's version on", async () => {
 		const { api, tom, recorded } = setup({ now: () => 1_000 });
 		const github = await githubEnvironment(tom);

@@ -19,6 +19,12 @@
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300
 
+# The latest release's version and every release's checksums, which cli.sh and `kantel update` read
+# (tools/release/site-checksums.ts).
+/releases/*
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+
 # The docs for language models (scripts/llms-txt.mjs), as UTF-8 text.
 /docs/llms.txt
   Content-Type: text/plain; charset=utf-8

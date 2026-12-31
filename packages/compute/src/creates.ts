@@ -367,8 +367,8 @@ export function createCreates(options: CreatesOptions): Creates {
 			const placedOn = new Map(plan.hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
 			if (body.wait !== true) {
 				keepGoing(work);
-				// As written: it is starting.
-				return sandboxView(sandbox, principal, placedOn);
+				// As written, with none of its environments that went meanwhile: it is starting.
+				return sandboxView(stored, principal, placedOn);
 			}
 			// As the boot wrote it (`running` or `error`), unless something else moved it meanwhile, such as a delete.
 			const booted = await work;

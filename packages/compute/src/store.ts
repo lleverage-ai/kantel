@@ -1843,7 +1843,7 @@ export interface ComputeStore {
 	/** Writes that may take an owner from an organisation, which never leave it without one. */
 	readonly ownerWrites: OwnerWrites;
 	/**
-	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
+	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` descending, as
 	 * `newestFirst`), each with at most the last `outputBytes` of its stdout and stderr. SQL stores pick the page's IDs
 	 * from a covering index and cut the output in the database, so the rest of it is never read out; there a NUL or a lone
 	 * surrogate may come as U+FFFD.
@@ -1854,8 +1854,8 @@ export interface ComputeStore {
 	/** The IDs of `sandboxId`'s killed commands whose kill its backend hasn't taken yet (`killPending`). */
 	pendingKills(sandboxId: string): Promise<string[]>;
 	/**
-	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` ascending
-	 * to match `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
+	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` descending,
+	 * as `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
 	 * reading the rest of the account's snapshot history.
 	 */
 	listSnapshotsPage(
@@ -1864,7 +1864,7 @@ export interface ComputeStore {
 	): Promise<NewestPage<StoredSnapshot>>;
 	/**
 	 * Up to `limit` deliveries of `webhookId` with `createdAt >= since`, newest first (`createdAt` descending, then `seq`
-	 * ascending to match `newestFirst`), strictly past `after` when given.
+	 * descending, as `newestFirst`), strictly past `after` when given.
 	 */
 	listDeliveriesPage(
 		webhookId: string,
@@ -2935,9 +2935,9 @@ export function createMemoryStore(): ComputeStore {
 					({ seq, record }) =>
 						record.sandboxId === sandboxId &&
 						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
-						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq > after.seq)),
+						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq < after.seq)),
 				)
-				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq)
+				.sort((a, b) => b.record.startedAt - a.record.startedAt || b.seq - a.seq)
 				.slice(offset);
 			const items: ListedCommand[] = [];
 			let bytes = 0;
@@ -2977,9 +2977,9 @@ export function createMemoryStore(): ComputeStore {
 						(where.sandboxId === undefined || record.sandboxId === where.sandboxId) &&
 						(where.kind === undefined || record.kind === where.kind) &&
 						record.state !== "deleting" &&
-						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq > after.seq)),
+						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq < after.seq)),
 				)
-				.sort((a, b) => b.record.createdAt - a.record.createdAt || a.seq - b.seq)
+				.sort((a, b) => b.record.createdAt - a.record.createdAt || b.seq - a.seq)
 				.slice(0, take);
 			const last = sorted.at(-1);
 			return {
@@ -2997,9 +2997,9 @@ export function createMemoryStore(): ComputeStore {
 					({ seq, record }) =>
 						record.webhookId === webhookId &&
 						record.createdAt >= since &&
-						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq > after.seq)),
+						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq < after.seq)),
 				)
-				.sort((a, b) => b.record.createdAt - a.record.createdAt || a.seq - b.seq)
+				.sort((a, b) => b.record.createdAt - a.record.createdAt || b.seq - a.seq)
 				.slice(0, take);
 			const last = sorted.at(-1);
 			return {
