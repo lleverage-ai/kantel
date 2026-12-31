@@ -1,8 +1,10 @@
+import type { KantelClient } from "@kantel/api/sdk";
 import { createComputeApi } from "@kantel/compute";
 import { createStubBackend } from "@kantel/compute/stub";
 import type { ComputeSource } from "@kantel/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiCompute } from "./api-source.ts";
+import { withCreateKeys } from "./create-keys.ts";
 
 // What a second go makes when the first one's answer never came, against the real compute API in process.
 
@@ -72,11 +74,41 @@ describe("a create whose answer was lost", () => {
 		await source.sandboxes.create({ accountId, name: "b", kind: "isolate" });
 		await source.sandboxes.create({ accountId, name: "a", kind: "isolate" });
 		expect(await names(source, accountId)).toHaveLength(3);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		lose();
 		await expect(source.sandboxes.create({ accountId, name: "c", kind: "isolate" })).rejects.toThrow();
-		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 11 * 60_000 });
+		vi.advanceTimersByTime(9 * 60_000);
+		// Its answer lost again: its ten minutes start afresh.
+		lose();
+		await expect(source.sandboxes.create({ accountId, name: "c", kind: "isolate" })).rejects.toThrow();
+		expect(await names(source, accountId)).toHaveLength(4);
+		vi.advanceTimersByTime(9 * 60_000);
+		lose();
+		await expect(source.sandboxes.create({ accountId, name: "c", kind: "isolate" })).rejects.toThrow();
+		expect(await names(source, accountId)).toHaveLength(4);
+		vi.advanceTimersByTime(10 * 60_000);
 		await source.sandboxes.create({ accountId, name: "c", kind: "isolate" });
 		expect(await names(source, accountId)).toHaveLength(5);
+	});
+
+	it("keeps nothing of what was asked, as an app's private key is", async () => {
+		const keys: string[] = [];
+		const failing = async (_app: unknown, options?: { readonly idempotencyKey?: string }) => {
+			keys.push(options?.idempotencyKey ?? "");
+			throw new TypeError("Failed to fetch");
+		};
+		const api = withCreateKeys({ createGithubRunners: failing } as unknown as KantelClient);
+		const kept = vi.spyOn(Map.prototype, "set");
+		const app = { name: "octo-org", owner: "octo-org", appId: 1, privateKey: "PRIVATE", runnerGroupId: 1 };
+		for (const each of [app, { ...app }, { ...app, privateKey: "PRIVATE2" }]) {
+			await expect(api.createGithubRunners(each)).rejects.toThrow("Failed to fetch");
+		}
+		const held = JSON.stringify(kept.mock.calls);
+		kept.mockRestore();
+		// It is kept to know a second go by, and to tell another key from it.
+		expect([keys[1] === keys[0], keys[2] === keys[0]]).toEqual([true, false]);
+		expect(held).toContain(keys[0]);
+		expect(held).not.toContain("PRIVATE");
 	});
 
 	it("makes one fork, snapshot, API key, webhook, host token and organisation", async () => {

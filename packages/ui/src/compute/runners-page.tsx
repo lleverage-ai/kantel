@@ -10,7 +10,7 @@ import { Dialog } from "../primitives/dialog.tsx";
 import { FormGrid } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
 import { PencilIcon, PlusIcon } from "../primitives/icons.tsx";
-import { useLoad } from "../primitives/load.ts";
+import { gotNoAnswer, useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu } from "../primitives/menu.tsx";
 import { CommandBlock, OneTimeSecret } from "../primitives/one-time-secret.tsx";
@@ -26,6 +26,7 @@ import {
 } from "./compute-model.ts";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { useDialogChange } from "./dialog-change.ts";
+import { followRunners, type RunnersReads } from "./live-runners.ts";
 import { creates } from "./one-change.ts";
 import { cellSub, computePage, messageOf, None, TableFrame, table, tableFrame, td, tdName, th } from "./parts.tsx";
 import {
@@ -67,8 +68,7 @@ export interface RunnersPageProps {
 	readonly initialDialog?: "connect" | "by-hand" | "kind" | "edit" | "secret";
 }
 
-/** How often the queue is read again while the page can be seen. */
-const POLL_MS = 10_000;
+const isStarting = ({ kinds }: RunnersConnection) => kinds.some((kind) => kind.starting > 0);
 
 /** What the page reads together, so a queue and its jobs agree. */
 interface Read {
@@ -76,7 +76,10 @@ interface Read {
 	readonly jobs: ReadonlyMap<string, readonly RunnerJob[]>;
 }
 
-/** The page's read, again every `POLL_MS` while it can be seen. A failed one keeps what the last had, beside its error. */
+/**
+ * The page's read, and again as `followRunners` has it while it can be seen. A failed one keeps what the last had, beside
+ * its error.
+ */
 function useRunners(source: RunnersSource, accountId: string, live: boolean) {
 	const { state, reload, pending } = useLoad(async (): Promise<Read> => {
 		const connections = await source.list(accountId);
@@ -89,19 +92,24 @@ function useRunners(source: RunnersSource, accountId: string, live: boolean) {
 	}, [source, accountId]);
 	const last = useRef<Read>(undefined);
 	if (state.status === "ready") last.current = state.value;
+	const reads = useRef<RunnersReads>(undefined);
 	useEffect(() => {
-		if (!live || pending) return;
-		const again = () => {
+		if (!live) return;
+		const following = followRunners(source, accountId, () => {
 			if (!document.hidden) reload();
-		};
-		const timer = setTimeout(again, POLL_MS);
+		});
+		reads.current = following;
 		// Hidden when the time came: as soon as it is looked at again.
-		document.addEventListener("visibilitychange", again);
+		document.addEventListener("visibilitychange", following.seen);
 		return () => {
-			clearTimeout(timer);
-			document.removeEventListener("visibilitychange", again);
+			following.stop();
+			document.removeEventListener("visibilitychange", following.seen);
 		};
-	}, [live, pending, reload]);
+	}, [live, source, accountId, reload]);
+	useEffect(() => {
+		if (pending) reads.current?.began();
+		else reads.current?.ended(last.current?.connections.some(isStarting) === true);
+	}, [pending]);
 	return { read: last.current, error: state.status === "error" ? state.error : undefined, reload };
 }
 
@@ -127,20 +135,26 @@ export function RunnersPage({
 
 	// GitHub's code works once, so it is traded once, whatever renders the page again.
 	const traded = useRef<GithubReturn>(undefined);
-	useEffect(() => {
-		if (back === undefined || traded.current === back) return;
+	const trade = (back: GithubReturn) => {
 		traded.current = back;
+		setFailure(undefined);
 		source.finishApp(back).then(
 			(made) => {
 				onBackDone?.(made.accountId);
 				reload();
 			},
 			(caught: unknown) => {
+				const said = messageOf(caught, "Kantel couldn't connect the GitHub App.");
+				// It may be connected, or yet to be: the same code finds out.
+				if (gotNoAnswer(caught)) return setFailure(`Kantel didn't say whether the GitHub App is connected: ${said}`);
 				onBackDone?.();
-				setFailure(messageOf(caught, "Kantel couldn't connect the GitHub App. Try again."));
+				setFailure(said);
 			},
 		);
-	}, [back, source, onBackDone, reload]);
+	};
+	useEffect(() => {
+		if (back !== undefined && traded.current !== back) trade(back);
+	});
 
 	const connect = (variant: "primary" | "secondary") => (
 		<Button variant={variant} onClick={() => setConnecting("connect")}>
@@ -172,9 +186,15 @@ export function RunnersPage({
 				<Notice
 					level="error"
 					action={
-						<Button size="xs" variant="ghost" onClick={() => setFailure(undefined)}>
-							Dismiss
-						</Button>
+						back === undefined ? (
+							<Button size="xs" variant="ghost" onClick={() => setFailure(undefined)}>
+								Dismiss
+							</Button>
+						) : (
+							<Button size="sm" onClick={() => trade(back)}>
+								Try again
+							</Button>
+						)
 					}
 				>
 					{failure}
@@ -192,7 +212,7 @@ export function RunnersPage({
 					{messageOf(error, "Kantel couldn't read the runners.")}
 				</Notice>
 			)}
-			{back !== undefined ? (
+			{back !== undefined && failure === undefined ? (
 				<Notice>Connecting the App GitHub made.</Notice>
 			) : read === undefined ? (
 				error === undefined ? (
@@ -387,20 +407,6 @@ function Connection({
 				</Notice>
 			)}
 			<FieldList>
-				<Field label="Last webhook">
-					{connection.lastWebhookAt !== undefined ? (
-						agoText(connection.lastWebhookAt, now)
-					) : (
-						<span className="text-muted">None yet. GitHub sends one when the App is installed and for each job.</span>
-					)}
-				</Field>
-				<Field label="Longest wait">
-					{wait === undefined ? (
-						<span className="text-muted">No jobs waiting</span>
-					) : (
-						<StatusLabel status={wait.stuck ? "approval" : "waiting"}>{wait.text}</StatusLabel>
-					)}
-				</Field>
 				<Field label="GitHub">
 					{check.state.status === "loading" ? (
 						<span className="text-muted">Checking</span>
@@ -409,7 +415,7 @@ function Connection({
 							{check.state.status === "error"
 								? messageOf(check.state.error, "Kantel couldn't ask GitHub.")
 								: problems.length === 0 && checked?.installUrl === undefined
-									? "Nothing wrong"
+									? "Connected"
 									: "Needs attention"}
 							<Button size="xs" busy={check.pending} onClick={check.reload}>
 								Check again
@@ -417,11 +423,25 @@ function Connection({
 						</span>
 					)}
 				</Field>
+				<Field label="Last webhook">
+					{connection.lastWebhookAt !== undefined ? (
+						agoText(connection.lastWebhookAt, now)
+					) : (
+						<span className="text-muted">None yet. GitHub sends one when the App is installed and for each job.</span>
+					)}
+				</Field>
 				{failed === undefined ? null : (
 					<Field label="Last failure">
 						{failed.message} <span className="text-muted">({agoText(failed.at, now)})</span>
 					</Field>
 				)}
+				<Field label="Longest wait">
+					{wait === undefined ? (
+						<span className="text-muted">No jobs waiting</span>
+					) : (
+						<StatusLabel status={wait.stuck ? "approval" : "waiting"}>{wait.text}</StatusLabel>
+					)}
+				</Field>
 			</FieldList>
 			{kinds.length === 0 ? (
 				<EmptyState title="No runners yet" action={add}>
