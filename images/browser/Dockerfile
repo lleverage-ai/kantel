@@ -20,13 +20,13 @@
 # from brwsr diffs cleanly: biome.json leaves it out of `pnpm lint`, and each
 # file's header says what Kantel changed.
 
-# Base images are pinned by digest (the one brwsr's production ran on 23 Oct
-# 2026), so the same Dockerfile always starts from the same image. To update,
-# replace the digest (docker buildx imagetools inspect node:22-bookworm-slim).
-# apt-get below still installs Debian's current packages whenever the image is
-# rebuilt.
+# Base images are pinned by digest (Node 22.24.0, the December 2026 Node.js
+# security release, published 9 Dec 2026), so the same Dockerfile always starts
+# from the same image. To update, replace the digest (docker buildx imagetools
+# inspect node:22-bookworm-slim). apt-get below still installs Debian's current
+# packages whenever the image is rebuilt.
 
-FROM node:22-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # Keep this on Debian's chromium build when Debian has it, so a context saved
 # by one engine opens in the other (Chrome won't open a profile from a newer
