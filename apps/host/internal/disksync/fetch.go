@@ -352,10 +352,10 @@ func (f *Fetcher) Progress() []proto.FetchProgress {
 		failed[r] = fl
 	}
 	f.mu.Unlock()
-	// A version is reported fetching or held, never both: one queued may be of a version the host holds (asked for as
-	// the catalogue caught up), which it ends at once when its turn comes. The store is read without the lock.
+	// A version is reported fetching or held, never both: one asked for as the catalogue caught up may be of a version
+	// the host holds, which its fetch finds when its turn comes. The store is read without the lock.
 	out = slices.DeleteFunc(out, func(p proto.FetchProgress) bool {
-		return p.State == proto.FetchQueued && f.Store.Held(Ref{Kind: p.Kind, ObjectID: p.ObjectID, Version: p.Version})
+		return f.Store.Held(Ref{Kind: p.Kind, ObjectID: p.ObjectID, Version: p.Version})
 	})
 	if len(failed) > 0 {
 		// Without the lock: the store may be slow, and a fetch that starts meanwhile is reported next time.
