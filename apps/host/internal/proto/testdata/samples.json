@@ -170,6 +170,7 @@
 			"health": "unresponsive",
 			"healthReason": "no answer for 30 s",
 			"healthAt": 1767225600000,
+			"bootedAt": 1767225600000,
 			"stickyDisks": [
 				{ "diskId": "disk_1", "path": "/data", "version": "v1", "state": "mounted", "reason": "its copy is gone" }
 			]
@@ -555,7 +556,8 @@
 				"stream": true,
 				"detached": true,
 				"attribution": "acct_1",
-				"commandId": "cmd_1"
+				"commandId": "cmd_1",
+				"machineAt": 1767225600000
 			},
 			"result": { "$execResult": {}, "$execStatus": {} }
 		},
