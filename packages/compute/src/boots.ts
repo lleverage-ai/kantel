@@ -19,7 +19,8 @@ import {
 import { placedBase } from "./base-status.ts";
 import type { SandboxClaims } from "./claims.ts";
 import type { Commands } from "./commands.ts";
-import { type Egress, UNENFORCED, UNSUPPORTED_SIGNING } from "./egress.ts";
+import type { Egress } from "./egress.ts";
+import { UNENFORCED, UNSUPPORTED_SIGNING } from "./egress-enforcement.ts";
 import { environmentIdsOf } from "./environment-resolution.ts";
 import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
 import type { Events, Said } from "./events.ts";
