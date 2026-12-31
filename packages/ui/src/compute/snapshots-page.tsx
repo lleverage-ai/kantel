@@ -20,6 +20,7 @@ import { BaseOutdatedBadge } from "./base-outdated.tsx";
 import {
 	bytesText,
 	type ComputeAccount,
+	type ComputeSource,
 	expiresText,
 	SANDBOX_KIND_LABELS,
 	type Sandbox,
@@ -740,5 +741,86 @@ function DeleteDialog({
 			{children}
 			{failure === undefined ? null : <p className="kt-dialog-error">{failure}</p>}
 		</Dialog>
+	);
+}
+
+/**
+ * The Snapshots page, with a snapshot's files in the address (`?snapshot=ssn_1&path=/home/user&file=notes.md`), so Back,
+ * Forward and links reach them. The saved list and a sandbox's history are the page's own, under `/snapshots[/<id>]`.
+ */
+export function SnapshotsRoute({
+	source,
+	account,
+	sandboxId,
+	snapshot,
+	at,
+	href,
+	newFromHref,
+	navigate,
+	timing,
+}: {
+	source: ComputeSource;
+	account: ComputeAccount;
+	/** The sandbox whose history the address is of. */
+	sandboxId: string | undefined;
+	/** The snapshot whose files the address is of, and where in them; empty for none. */
+	snapshot: string;
+	at: FilesAt;
+	/** The address of the saved list, or a sandbox's history, with a snapshot's files open over it when given. */
+	href: (sandboxId: string | undefined, at: FilesAt, snapshot?: string) => string;
+	/** The address of New sandbox from a snapshot. */
+	newFromHref: (snapshotId: string) => string;
+	navigate: (path: string) => void;
+	timing: { readonly now?: number };
+}) {
+	const listed: SnapshotsView = sandboxId === undefined ? { name: "saved" } : { name: "sandbox", sandboxId };
+	const [list, setList] = useState<SnapshotsView>(listed);
+	// What each snapshot was called where it was opened, for its heading; a link to its files has none.
+	const [labels] = useState(() => new Map<string, string>());
+	// And the kind of sandbox it's of, which says where its files start; the page asks for it where a link doesn't say.
+	const [kinds] = useState(() => new Map<string, SandboxKind>());
+	const label = labels.get(snapshot);
+	const kind = kinds.get(snapshot);
+	const view: SnapshotsView =
+		snapshot === ""
+			? list
+			: {
+					name: "files",
+					snapshotId: snapshot,
+					...(label === undefined ? {} : { label }),
+					...(kind === undefined ? {} : { kind }),
+					...(at.path === undefined ? {} : { path: at.path }),
+					...(at.file === undefined ? {} : { file: at.file }),
+					back: list,
+				};
+	const page = list.name === "sandbox" && list.sandboxId !== undefined ? list.sandboxId : undefined;
+	const hrefOf = (next: SnapshotsView): string => {
+		if (next.name !== "files") return href(page, {});
+		const place = {
+			...(next.path === undefined ? {} : { path: next.path }),
+			...(next.file === undefined ? {} : { file: next.file }),
+		};
+		return href(page, place, next.snapshotId);
+	};
+	return (
+		<SnapshotsPage
+			source={source.snapshots}
+			sandboxes={source.sandboxes}
+			account={account}
+			view={view}
+			onViewChange={(next) => {
+				if (next.name === "files") {
+					if (next.label !== undefined) labels.set(next.snapshotId, next.label);
+					if (next.kind !== undefined) kinds.set(next.snapshotId, next.kind);
+					navigate(hrefOf(next));
+					return;
+				}
+				setList(next);
+				if (snapshot !== "") navigate(hrefOf(next));
+			}}
+			viewHref={hrefOf}
+			onStartFrom={({ id }) => navigate(newFromHref(id))}
+			{...timing}
+		/>
 	);
 }

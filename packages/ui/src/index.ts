@@ -16,17 +16,7 @@ export { KantelLockup, KantelMark, KantelWordmark } from "./brand/kantel.tsx";
 // variables, the account's egress (its log, rules and proxy settings) and each sandbox's, keys, webhooks,
 // OpenTelemetry, organisations, billing on hosted Kantel and a super-admin's hosts, through one `ComputeSource`. Its
 // sample data is `@kantel/ui/compute/fixtures` until the public API lands.
-export {
-	COMPUTE_PAGES,
-	ComputeConsole,
-	type ComputeConsoleProps,
-	type ComputePage,
-	type ComputeRoute,
-	computePath,
-	LIST_PARAMS,
-	parseComputePath,
-	preloadComputePath,
-} from "./compute/compute-console.tsx";
+export { ComputeConsole, type ComputeConsoleProps } from "./compute/compute-console.tsx";
 export type {
 	AccountsSource,
 	ApiKeysSource,
@@ -119,6 +109,15 @@ export {
 	sandboxActions,
 	sshWithoutCliCommand,
 } from "./compute/compute-model.ts";
+export {
+	COMPUTE_PAGES,
+	type ComputePage,
+	type ComputeRoute,
+	computePath,
+	LIST_PARAMS,
+	parseComputePath,
+} from "./compute/compute-paths.ts";
+export { preloadComputePath } from "./compute/page-chunks.ts";
 export { GITHUB_RETURN_PARAMS, type GithubReturn, githubReturnOf, type RunnersSource } from "./compute/runners.ts";
 // Identity: who is signed in, and Kantel's own email-code sign-in. SignInScreen itself is exported from
 // `@kantel/ui/sign-in` so a signed-in app loads it only when someone actually needs to sign in.
