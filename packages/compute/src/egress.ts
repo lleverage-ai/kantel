@@ -870,7 +870,7 @@ export function createEgress(options: EgressOptions): Egress {
 
 	async function sandboxEgressView(sandbox: StoredSandbox, limit: number): Promise<computeSchema.SandboxEgress> {
 		// Where to follow from first: what arrives as the log is read is then in it or in what follows.
-		const arrivals = await store.egressReads.arrivals(sandbox.accountId);
+		const arrivals = await store.egressReads.arrivals({ accountId: sandbox.accountId, sandboxId: sandbox.id });
 		const [environments, log] = await Promise.all([
 			environmentsOf(sandbox),
 			egressPage(store.egressReads, [sandbox.id], { size: limit }),

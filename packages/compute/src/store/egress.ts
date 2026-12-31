@@ -30,6 +30,12 @@ export interface EgressWrites {
 	): Promise<{ readonly removed: number; readonly nextAfterSeq: number; readonly done: boolean }>;
 }
 
+/** Whose entries a reader follows: an account's, or one of its sandboxes' alone. */
+export interface FollowedLog {
+	readonly accountId: string;
+	readonly sandboxId?: string;
+}
+
 /** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
 export interface EgressReads {
 	/** The next `take` places in each sandbox's log, newest first, strictly past `after`; one list for each asked for. */
@@ -39,15 +45,15 @@ export interface EgressReads {
 	): Promise<readonly (readonly NewestCursor[])[]>;
 	/** The entries at these places in the store, by place. One trimmed since is missing. */
 	at(seqs: readonly number[]): Promise<ReadonlyMap<number, StoredEgressEntry>>;
-	/** The ID of the account's last entry to arrive, where a reader of what arrives from now on begins; `""` for none. */
-	arrivals(accountId: string): Promise<string>;
+	/** The ID of the log's last entry to arrive, where a reader of what arrives from now on begins; `""` for none. */
+	arrivals(log: FollowedLog): Promise<string>;
 	/**
-	 * The account's entries that arrived after its entry `last`, in the order they did, and the last of them, where the
-	 * next read begins. None where more than `limit` did, or `last` is gone, or isn't the account's: the log is to be read
-	 * again.
+	 * The log's entries that arrived after `last`, in the order they did, and the last of them, where the next read
+	 * begins. `last` is any entry of the account's, so a sandbox's log is followed from another's too. None where more
+	 * than `limit` did, or `last` is gone, or isn't the account's: the log is to be read again.
 	 */
 	arrived(
-		accountId: string,
+		log: FollowedLog,
 		last: string,
 		limit: number,
 	): Promise<{ readonly entries: readonly StoredEgressEntry[]; readonly last: string } | undefined>;
@@ -110,6 +116,8 @@ function memoryEgressWrites(
 /** `EgressReads` over a memory table. */
 function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads {
 	const ofAccount = (accountId: string) => recordsOf(egress).filter((entry) => entry.accountId === accountId);
+	const isOf = (sandboxId: string | undefined) => (entry: StoredEgressEntry) =>
+		sandboxId === undefined || entry.sandboxId === sandboxId;
 	return {
 		places: async (logs, take) =>
 			logs.map(({ sandboxId, after }) =>
@@ -127,11 +135,11 @@ function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads 
 				egress.entries().flatMap(({ record, seq }) => (wanted.has(seq) ? [[seq, structuredClone(record)]] : [])),
 			);
 		},
-		arrivals: async (accountId) => ofAccount(accountId).at(-1)?.id ?? "",
-		async arrived(accountId, last, limit) {
+		arrivals: async ({ accountId, sandboxId }) => ofAccount(accountId).filter(isOf(sandboxId)).at(-1)?.id ?? "",
+		async arrived({ accountId, sandboxId }, last, limit) {
 			const all = ofAccount(accountId);
 			const from = last === "" ? 0 : all.findIndex(({ id }) => id === last) + 1;
-			const entries = structuredClone(all.slice(from));
+			const entries = structuredClone(all.slice(from).filter(isOf(sandboxId)));
 			if ((last !== "" && from === 0) || entries.length > limit) return undefined;
 			return { entries, last: entries.at(-1)?.id ?? last };
 		},
