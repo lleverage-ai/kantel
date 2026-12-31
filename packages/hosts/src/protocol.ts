@@ -869,14 +869,14 @@ export const FILE_STREAM_WINDOW_BYTES = 4 * 1024 * 1024;
 /** How often a file stream's receiver acknowledges what it has taken: each this many bytes. */
 export const FILE_STREAM_ACK_BYTES = 1024 * 1024;
 /**
- * The largest frame of a file a read's host sends (the host's are 32 KiB, `sendFile`'s buffer). With the window, what
- * Kantel holds of a read for its reader is bounded however the host behaves: a host is an account's own machine, so a
- * frame past this, or one sent once `FILE_STREAM_WINDOW_BYTES` are unacked, ends the read rather than being kept.
+ * The largest frame of a file a read's host sends (the host's are at most 256 KiB, `fileFrameBytes`). With the window,
+ * what Kantel holds of a read for its reader is bounded however the host behaves: a host is an account's own machine, so
+ * a frame past this, or one sent once `FILE_STREAM_WINDOW_BYTES` are unacked, ends the read rather than being kept.
  */
 export const FILE_STREAM_FRAME_MAX_BYTES = 1024 * 1024;
 /**
  * The most frames of a read kept for its reader. Each costs memory of its own however few bytes it carries, so a window
- * of tiny ones would hold many times its size; a host's window is 128 frames.
+ * of tiny ones would hold many times its size; a host's window is 16 frames, or 128 from one before it sent larger ones.
  */
 export const FILE_STREAM_FRAMES_MAX = 16 * 1024;
 
