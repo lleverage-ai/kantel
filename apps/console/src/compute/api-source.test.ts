@@ -1339,7 +1339,7 @@ describe("snapshots", () => {
 		expect(afterRename.sandboxName).toBe("renamed-box");
 		expect(requests).toEqual([{ method: "POST", path: "/v1/snapshots", search: "" }]);
 
-		// Both saved() and history() ask for limit=500 (LIST_PAGE), not the default 50.
+		// Every saved snapshot is read, so in the longest pages; a sandbox's history a short page at a time, as it is shown.
 		requests.length = 0;
 		await source.snapshots.saved(accountId);
 		expect(requests).toHaveLength(1);
@@ -1348,7 +1348,7 @@ describe("snapshots", () => {
 		requests.length = 0;
 		await source.snapshots.history(sandbox.id, accountId);
 		expect(requests).toHaveLength(1);
-		expect(new URLSearchParams(requests[0]?.search).get("limit")).toBe("500");
+		expect(new URLSearchParams(requests[0]?.search).get("limit")).toBeNull();
 
 		// A fresh source that has never read the sandbox falls back to GET /v1/sandboxes/{id} when the gateway omits sandboxName,
 		// and skips the GET when the gateway includes sandboxName on the save response.

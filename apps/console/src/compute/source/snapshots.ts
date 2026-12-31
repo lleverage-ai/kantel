@@ -122,7 +122,7 @@ export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource
 			// A list defaults to the person's own account, so it names the sandbox's.
 			const account = accountId ?? (await api.getSandbox(sandboxId)).accountId;
 			return historyPage(
-				(cursor) => api.listSnapshots({ account, sandboxId, kind: "automatic", limit: LIST_PAGE, ...after(cursor) }),
+				(cursor) => api.listSnapshots({ account, sandboxId, kind: "automatic", ...after(cursor) }),
 				(snapshot) => sandboxSnapshotOf(snapshot, sandboxId),
 			);
 		},
