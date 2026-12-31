@@ -179,10 +179,21 @@ type Proxy struct {
 	// made by publicDial, never one an ordinary sandbox's request made to an allowed private range.
 	publicTransport     *http.Transport
 	publicTransportOnce sync.Once
+	// The constants of those names (tests shorten them).
+	connectWait, headerWait time.Duration
 }
 
+// connectWait is how long an upstream proxy may take to answer a CONNECT, which asks of it only a connection.
+const connectWait = time.Minute
+
+// headerWait is how long the headers of an answer may take once its request has been sent. It ends only a wait nobody
+// is left at: a model may answer after many minutes, and its clients give up on their own first (10 minutes is their
+// usual limit, 15 for slow tiers), so it is twice the longest of those. A tunnel, and an answer that has begun, have
+// no limit.
+const headerWait = 30 * time.Minute
+
 func New(log *slog.Logger) *Proxy {
-	p := &Proxy{log: log}
+	p := &Proxy{log: log, connectWait: connectWait, headerWait: headerWait}
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second, Control: p.control}
 	p.Dial = d.Dial
 	p.transport = &http.Transport{
@@ -226,12 +237,13 @@ func (p *Proxy) directTransportFor(rules Rules) *http.Transport {
 	}
 	p.publicTransportOnce.Do(func() {
 		p.publicTransport = &http.Transport{
-			Dial:                p.publicDial,
-			TLSHandshakeTimeout: 15 * time.Second,
-			MaxIdleConns:        16,
-			IdleConnTimeout:     30 * time.Second,
-			ForceAttemptHTTP2:   false,
-			DisableCompression:  true,
+			Dial:                  p.publicDial,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: p.headerWait,
+			MaxIdleConns:          16,
+			IdleConnTimeout:       30 * time.Second,
+			ForceAttemptHTTP2:     false,
+			DisableCompression:    true,
 		}
 		if p.RootCAs != nil {
 			p.publicTransport.TLSClientConfig = &tls.Config{RootCAs: p.RootCAs}
@@ -243,6 +255,7 @@ func (p *Proxy) directTransportFor(rules Rules) *http.Transport {
 // directTransport is the transport for proxy-form requests, trusting RootCAs once they are set.
 func (p *Proxy) directTransport() *http.Transport {
 	p.transportOnce.Do(func() {
+		p.transport.ResponseHeaderTimeout = p.headerWait
 		if p.RootCAs != nil {
 			p.transport.TLSClientConfig = &tls.Config{RootCAs: p.RootCAs}
 		}
@@ -560,12 +573,18 @@ func safeError(err error) string {
 type upstreamProxyError struct {
 	status int
 	err    error
+	// publicOnly is the rules' PublicOnly, which says why an address of its was refused.
+	publicOnly bool
 }
 
 func (e *upstreamProxyError) Error() string {
 	switch {
 	case e.status != 0:
 		return fmt.Sprintf("the upstream proxy answered %d", e.status)
+	case errors.Is(e.err, ErrDestination) && e.publicOnly:
+		return "the upstream proxy's address isn't on the public internet, and a template's image build reaches only public addresses"
+	case errors.Is(e.err, ErrDestination):
+		return "the upstream proxy's address isn't one this host may reach (its egressAllowCIDRs)"
 	case e.err != nil:
 		return "the upstream proxy can't be reached: " + safeError(e.err)
 	}
@@ -842,15 +861,12 @@ func (p *Proxy) finish(rec Record, up, down int64, err error) {
 // forward passes a request on: a CONNECT as a tunnel, a proxy-form request through the upstream or directly. A
 // response is scrubbed of entries' values; status, when given, gets its status.
 func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, rules Rules, attribution, host string, port int, entries []protect.Entry, status *int) (int64, int64, error) {
-	extra := Headers(rules, attribution, time.Now())
 	req.Header.Del("Proxy-Authorization")
 	req.Header.Del("Proxy-Connection")
 	for _, name := range []string{"Kantel-Sandbox", "Kantel-Account", "Kantel-Attribution", "Kantel-Signature"} {
 		req.Header.Del(name)
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
-	var upstream net.Conn
-	var err error
 	if rules.Upstream != "" && rules.Protected && req.Method != http.MethodConnect && req.URL.Scheme == "https" {
 		// A protected sandbox's https:// request may carry a value: it goes through the upstream in a CONNECT
 		// tunnel, in TLS the proxy verifies with the real host, never in clear text to the upstream.
@@ -858,49 +874,32 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 		defer tr.CloseIdleConnections()
 		return p.roundTrip(conn, req, tr, entries, status)
 	}
-	if rules.Upstream != "" {
-		upstream, err = p.dialUpstream(context.Background(), rules)
-		if errors.Is(err, ErrDestination) && rules.PublicOnly {
-			return 0, 0, answer(conn, http.StatusForbidden, "the upstream proxy's address isn't on the public internet, and a template's image build reaches only public addresses", err)
-		}
-		if errors.Is(err, ErrDestination) {
-			return 0, 0, answer(conn, http.StatusForbidden, "the upstream proxy's address isn't one this host may reach (its egressAllowCIDRs)", err)
-		}
+	if rules.Upstream != "" && req.Method == http.MethodConnect {
+		// CONNECT through the upstream, carrying the sandbox's identity on the CONNECT itself; then the bytes
+		// (TLS from the sandbox, terminated by the upstream if it inspects) pass through.
+		tunnel, res, err := p.connectUpstream(context.Background(), rules, attribution, target)
 		if err != nil {
-			return 0, 0, answer(conn, http.StatusBadGateway, safeError(err), err)
+			return 0, 0, answerWith(conn, upstreamRefusal(target, err), err)
+		}
+		defer tunnel.Close()
+		if res.StatusCode != http.StatusOK {
+			// Pass the upstream's refusal on as it is: its reason is the useful part. EgressHeader says whose it is, as
+			// the sandbox's client would otherwise take it for the destination's or this proxy's.
+			res.Header.Set(EgressHeader, "upstream-proxy")
+			res.Close = true
+			_ = res.Write(conn)
+			return 0, 0, &upstreamProxyError{status: res.StatusCode}
+		}
+		io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+		return pipe(conn, reader, tunnel.Conn, tunnel.r)
+	}
+	if rules.Upstream != "" {
+		upstream, err := p.dialUpstream(context.Background(), rules)
+		if err != nil {
+			return 0, 0, answerWith(conn, upstreamRefusal(target, err), err)
 		}
 		defer upstream.Close()
-		if req.Method == http.MethodConnect {
-			// CONNECT through the upstream, carrying the sandbox's identity on the CONNECT itself; then the bytes
-			// (TLS from the sandbox, terminated by the upstream if it inspects) pass through.
-			var b strings.Builder
-			fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", target, target)
-			for k, vs := range extra {
-				for _, v := range vs {
-					fmt.Fprintf(&b, "%s: %s\r\n", k, v)
-				}
-			}
-			b.WriteString("\r\n")
-			if _, err := io.WriteString(upstream, b.String()); err != nil {
-				return 0, 0, answer(conn, http.StatusBadGateway, "the upstream proxy dropped the connection", err)
-			}
-			upReader := bufio.NewReader(upstream)
-			res, err := http.ReadResponse(upReader, &http.Request{Method: http.MethodConnect})
-			if err != nil {
-				return 0, 0, answer(conn, http.StatusBadGateway, "the upstream proxy dropped the connection", err)
-			}
-			if res.StatusCode != http.StatusOK {
-				// Pass the upstream's refusal on as it is: its reason is the useful part. EgressHeader says whose it is, as
-				// the sandbox's client would otherwise take it for the destination's or this proxy's.
-				res.Header.Set(EgressHeader, "upstream-proxy")
-				res.Close = true
-				_ = res.Write(conn)
-				return 0, 0, &upstreamProxyError{status: res.StatusCode}
-			}
-			io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
-			return pipe(conn, reader, upstream, upReader)
-		}
-		for k, vs := range extra {
+		for k, vs := range Headers(rules, attribution, time.Now()) {
 			req.Header[k] = vs
 		}
 		// One request per connection: piping the rest of a keep-alive connection would let a later request (to
@@ -915,10 +914,12 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 			}
 			return counted.n, 0, err
 		}
+		_ = upstream.SetReadDeadline(time.Now().Add(p.headerWait))
 		res, err := http.ReadResponse(bufio.NewReader(upstream), req)
 		if err != nil {
-			return counted.n, 0, answer(conn, http.StatusBadGateway, "the upstream proxy dropped the connection", err)
+			return counted.n, 0, answer(conn, http.StatusBadGateway, "the upstream proxy didn't answer: "+safeError(err), err)
 		}
+		_ = upstream.SetReadDeadline(time.Time{})
 		defer res.Body.Close()
 		if entries != nil {
 			// A body protect can't read could carry a value back: refused, never passed on.
@@ -938,7 +939,7 @@ func (p *Proxy) forward(conn net.Conn, reader *bufio.Reader, req *http.Request, 
 	if req.Method != http.MethodConnect {
 		return p.direct(conn, req, rules, entries, status)
 	}
-	upstream, err = p.dialFor(rules)("tcp", target)
+	upstream, err := p.dialFor(rules)("tcp", target)
 	if errors.Is(err, ErrDestination) {
 		return 0, 0, answer(conn, http.StatusForbidden, target+" isn't on the public internet", err)
 	}

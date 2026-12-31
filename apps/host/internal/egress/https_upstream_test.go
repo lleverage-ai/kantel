@@ -130,8 +130,9 @@ func throughHTTPSUpstream(t *testing.T, certName string, trusted bool) (*protect
 	return env, up
 }
 
-// upgrade asks for a WebSocket on c, a connection to the destination however it was made, and has one message echoed.
-func upgrade(t *testing.T, c net.Conn, host string) error {
+// upgrade asks for a WebSocket on c, a connection to the destination however it was made, and has one message echoed,
+// once it has been quiet for a while.
+func upgrade(t *testing.T, c net.Conn, host string, quiet time.Duration) error {
 	t.Helper()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	fmt.Fprintf(c, "GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", host)
@@ -144,6 +145,7 @@ func upgrade(t *testing.T, c net.Conn, host string) error {
 		body, _ := io.ReadAll(res.Body)
 		return fmt.Errorf("%d %s", res.StatusCode, body)
 	}
+	time.Sleep(quiet)
 	if err := writeFrame(c, 1, []byte("hello"), true); err != nil {
 		return err
 	}
@@ -172,7 +174,7 @@ var waysUpstream = map[string]func(t *testing.T, env *protectedEnv) error{
 		return ok(env.openIntercepted("api.example.com").send("GET /echo HTTP/1.1\r\nHost: api.example.com\r\n\r\n"))
 	},
 	"an intercepted WebSocket": func(t *testing.T, env *protectedEnv) error {
-		return upgrade(t, env.openIntercepted("api.example.com").c, "api.example.com")
+		return upgrade(t, env.openIntercepted("api.example.com").c, "api.example.com", 0)
 	},
 	"a proxy check": func(t *testing.T, env *protectedEnv) error {
 		return ok(env.openIntercepted("api.example.com").send("GET / HTTP/1.1\r\nHost: api.example.com\r\n" + CheckHeader + ": " + ghPlaceholder + "\r\n\r\n"))
@@ -272,7 +274,7 @@ func TestATunnelThroughAnHTTPSUpstreamCarriesAnything(t *testing.T) {
 	if res, err := http.ReadResponse(r, &http.Request{Method: http.MethodConnect}); err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT: %v %v", res, err)
 	}
-	if err := upgrade(t, tls.Client(conn, &tls.Config{ServerName: "api.example.com", InsecureSkipVerify: true}), "plain.example.com"); err != nil {
+	if err := upgrade(t, tls.Client(conn, &tls.Config{ServerName: "api.example.com", InsecureSkipVerify: true}), "plain.example.com", 0); err != nil {
 		t.Fatal(err)
 	}
 }
