@@ -20,8 +20,8 @@ type Tier interface {
 	Has(id string) bool
 	List() []proto.SandboxInfo
 	Exec(ctx context.Context, p proto.ExecParams, onOutput func(stdout, stderr string)) (proto.ExecResult, error)
-	// ReadFile answers the file (or with p.Length, at most that many bytes from p.Offset), its mode and its whole size.
-	ReadFile(ctx context.Context, p proto.FileParams) ([]byte, uint32, int64, error)
+	// ReadFile answers the file (or with p.Length, at most that many bytes from p.Offset).
+	ReadFile(ctx context.Context, p proto.FileParams) (proto.FileRead, error)
 	WriteFile(ctx context.Context, p proto.FileParams, data []byte) error
 	DeleteFile(ctx context.Context, p proto.FileParams) error
 	// ListFiles answers p's page, or the whole directory (not Paged) for the host to cut.

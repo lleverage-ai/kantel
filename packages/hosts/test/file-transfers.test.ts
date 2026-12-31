@@ -2,7 +2,7 @@
 // held, never while it moves, and its place given back.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
-import { FILE_STREAM_WINDOW_BYTES, HOST_FEATURES } from "../src/protocol.ts";
+import { FILE_STREAM_WINDOW_BYTES, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
@@ -59,6 +59,7 @@ async function setup(link: Link) {
 		plane,
 		places,
 		read: (path: string) => readFileStream("sbx", path),
+		write: (body: ReadableStream<Uint8Array>) => writeFileStream("sbx", "/f", body),
 		upload(bytes: number, signal?: AbortSignal) {
 			let left = bytes;
 			const body = new ReadableStream<Uint8Array>(
@@ -113,6 +114,38 @@ describe.each(["here", "in an object of its own"] as const)("a file's transfer o
 		expect(Date.now() - began).toBeGreaterThan(3 * IDLE_MS);
 	});
 
+	it("goes on while the sandbox takes what an upload has sent, though its sender has paused, and no longer", async () => {
+		const { host, write } = await setup(link);
+		host.holdAcks = true;
+		const paused = async () => {
+			let end: () => void = () => undefined;
+			const uploading = write(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new Uint8Array(4 * 1024 * 1024));
+						end = () => controller.close();
+					},
+				}),
+			);
+			uploading.catch(() => undefined);
+			await vi.waitFor(() => expect([...host.writes.values()].at(-1)?.chunks).toHaveLength(1));
+			const stream = [...host.writes.keys()].at(-1) ?? 0;
+			return { uploading, stream, end };
+		};
+		const taking = await paused();
+		for (let step = 1; step <= 8; step += 1) {
+			await pause(IDLE_MS / 2);
+			host.send({ type: "stream.ack", stream: taking.stream, acked: step * 512 * 1024 });
+		}
+		taking.end();
+		expect(await taking.uploading).toEqual({ size: 4 * 1024 * 1024 });
+
+		// The same said again is nothing more taken.
+		const stuck = await paused();
+		const again = setInterval(() => host.send({ type: "stream.ack", stream: stuck.stream, acked: 1 }), IDLE_MS / 4);
+		await expect(stuck.uploading.finally(() => clearInterval(again))).rejects.toMatchObject(stopped);
+	});
+
 	it("is ended once whoever asked for an upload has gone, though its host takes none of it", async () => {
 		const { host, places, upload } = await setup(link);
 		host.holdAcks = true;
@@ -143,6 +176,42 @@ describe.each(["here", "in an object of its own"] as const)("a file's transfer o
 		await expect(read("/none")).rejects.toMatchObject({ code: "not_found" });
 		expect(places.held).toBe(0);
 	});
+});
+
+it("a download in parts is of one file: whole if it stays, failed if another takes its place, of its size or not", async () => {
+	const { host, read } = await setup("here");
+	// As where its host's link is another replica's.
+	host.refuse = (method) => (method === HostMethods.fileOpen ? { code: "unsupported", message: "no" } : undefined);
+	const file = (byte: number, size = 3 * 1024 * 1024) => new Uint8Array(size).fill(byte);
+	const download = async (meanwhile: () => void) => {
+		host.files.set("/f", file(1));
+		host.revision = "one";
+		const reader = (await read("/f")).body.getReader();
+		const seen = new Set((await reader.read()).value);
+		meanwhile();
+		for (let next = await reader.read(); !next.done; next = await reader.read())
+			for (const byte of next.value) seen.add(byte);
+		return [...seen];
+	};
+	expect(await download(() => undefined)).toEqual([1]);
+	for (const size of [3, 2]) {
+		await expect(
+			download(() => {
+				host.files.set("/f", file(2, size * 1024 * 1024));
+				host.revision = "two";
+			}),
+		).rejects.toMatchObject({ code: "conflict" });
+	}
+	// From an older guest agent, which says no revision, its size is all there is.
+	await expect(
+		download(() => {
+			host.files.set("/f", file(2, 2 * 1024 * 1024));
+			host.revision = undefined;
+		}),
+	).rejects.toMatchObject({ code: "conflict" });
+	host.revision = undefined;
+	host.files.set("/f", file(1));
+	expect((await new Response((await read("/f")).body).arrayBuffer()).byteLength).toBe(3 * 1024 * 1024);
 });
 
 it("an upload is ended though the object holding its host's link has stopped answering", async () => {

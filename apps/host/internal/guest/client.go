@@ -287,9 +287,8 @@ func (c *Client) ExecStream(ctx context.Context, req ExecRequest, onEvent func(E
 	return errors.New("command stream ended without an exit")
 }
 
-// ReadFile reads the file at path, or with a length, at most length bytes of it from offset. It answers the bytes,
-// the file's mode and the whole file's size.
-func (c *Client) ReadFile(ctx context.Context, path string, offset, length int64) ([]byte, uint32, int64, error) {
+// ReadFile reads the file at path, or with a length, at most length bytes of it from offset.
+func (c *Client) ReadFile(ctx context.Context, path string, offset, length int64) (proto.FileRead, error) {
 	q := url.Values{"path": {path}}
 	if length > 0 {
 		q.Set("offset", strconv.FormatInt(offset, 10))
@@ -297,41 +296,41 @@ func (c *Client) ReadFile(ctx context.Context, path string, offset, length int64
 	}
 	res, err := c.do(ctx, http.MethodGet, "/files?"+q.Encode(), nil, nil)
 	if err != nil {
-		return nil, 0, 0, err
+		return proto.FileRead{}, err
 	}
 	defer res.Body.Close()
 	mode, _ := strconv.ParseUint(res.Header.Get("x-file-mode"), 8, 32)
+	read := proto.FileRead{Mode: uint32(mode), Revision: res.Header.Get("x-file-revision")}
 	if length <= 0 {
-		raw, err := io.ReadAll(res.Body)
-		return raw, uint32(mode), int64(len(raw)), err
+		read.Data, err = io.ReadAll(res.Body)
+		read.Size = int64(len(read.Data))
+		return read, err
 	}
 	if header := res.Header.Get("x-file-size"); header != "" {
-		size, err := strconv.ParseInt(header, 10, 64)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("guest agent: x-file-size %q", header)
+		if read.Size, err = strconv.ParseInt(header, 10, 64); err != nil {
+			return proto.FileRead{}, fmt.Errorf("guest agent: x-file-size %q", header)
 		}
-		raw, err := io.ReadAll(io.LimitReader(res.Body, length))
-		return raw, uint32(mode), size, err
+		read.Data, err = io.ReadAll(io.LimitReader(res.Body, length))
+		return read, err
 	}
 	// A guest agent from before ranged reads (in an older image) sends the whole file: skip to offset and keep length,
 	// without holding the rest.
 	skipped, err := io.CopyN(io.Discard, res.Body, offset)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, 0, err
+		return proto.FileRead{}, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, length))
-	if err != nil {
-		return nil, 0, 0, err
+	if read.Data, err = io.ReadAll(io.LimitReader(res.Body, length)); err != nil {
+		return proto.FileRead{}, err
 	}
-	size := res.ContentLength
-	if size < 0 {
+	read.Size = res.ContentLength
+	if read.Size < 0 {
 		rest, err := io.Copy(io.Discard, res.Body)
 		if err != nil {
-			return nil, 0, 0, err
+			return proto.FileRead{}, err
 		}
-		size = skipped + int64(len(raw)) + rest
+		read.Size = skipped + int64(len(read.Data)) + rest
 	}
-	return raw, uint32(mode), size, nil
+	return read, nil
 }
 
 func (c *Client) WriteFile(ctx context.Context, path string, data []byte, mode uint32) error {

@@ -988,8 +988,18 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("x-file-size", strconv.FormatInt(size, 10))
+	w.Header().Set("x-file-revision", fileRevision(info))
 	w.Header().Set("content-length", strconv.FormatInt(n, 10))
 	_, _ = io.CopyN(w, f, n)
+}
+
+// fileRevision is another once the file is replaced, as every write here does by a rename, or written to in place.
+func fileRevision(info fs.FileInfo) string {
+	var inode uint64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode = st.Ino
+	}
+	return fmt.Sprintf("%x-%x", inode, info.ModTime().UnixNano())
 }
 
 // fileRange is a read's offset and length; a length of 0 is the whole file.

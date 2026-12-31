@@ -147,9 +147,9 @@ func TestInjectedAgent(t *testing.T) {
 			if err := m.WriteFile(ctx, proto.FileParams{SandboxID: id, Path: "/opt/kantel-test/hello.txt", Data: base64.StdEncoding.EncodeToString([]byte(data))}, []byte(data)); err != nil {
 				t.Fatal(err)
 			}
-			got, _, _, err := m.ReadFile(ctx, proto.FileParams{SandboxID: id, Path: "/opt/kantel-test/hello.txt"})
-			if err != nil || string(got) != data {
-				t.Fatalf("read back %q, %v", got, err)
+			read, err := m.ReadFile(ctx, proto.FileParams{SandboxID: id, Path: "/opt/kantel-test/hello.txt"})
+			if err != nil || string(read.Data) != data {
+				t.Fatalf("read back %q, %v", read.Data, err)
 			}
 			if res := exec(proto.ExecParams{Command: "cat /opt/kantel-test/hello.txt"}); res.Stdout != data {
 				t.Errorf("cat: %q", res.Stdout)

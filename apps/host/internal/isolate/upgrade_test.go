@@ -327,8 +327,8 @@ func TestFreezeHoldsTheIsolateStillForItsUpgrade(t *testing.T) {
 		t.Fatal("a command ran in a frozen isolate")
 	}
 	// Reads go on.
-	if data, _, _, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"}); err != nil || string(data) != "a" {
-		t.Fatalf("read %q %v", data, err)
+	if data, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"}); err != nil || string(data.Data) != "a" {
+		t.Fatalf("read %q %v", data.Data, err)
 	}
 	if err := m.Freeze("iso_1", "upg_1", 0); err != nil {
 		t.Fatalf("freezing again for the same upgrade: %v", err)
@@ -358,8 +358,8 @@ func TestAFrozenIsolatesReadsKeepItsManifest(t *testing.T) {
 	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
 	s := m.sandboxes["iso_1"]
 	read := func() (string, error) {
-		data, _, _, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"})
-		return string(data), err
+		data, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"})
+		return string(data.Data), err
 	}
 	manifest := filepath.Join(s.dir, "manifest.json")
 	good, _ := os.ReadFile(manifest)

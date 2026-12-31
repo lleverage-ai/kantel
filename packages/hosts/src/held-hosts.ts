@@ -235,6 +235,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 			for (const each of said) {
 				if (over) return;
 				if ("data" in each) sink.data(each.data);
+				else if ("taken" in each) sink.taken?.();
 				else {
 					finish();
 					sink.end(each.end);
@@ -289,14 +290,14 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 					held.atEnd.delete(cut);
 					void out?.flushed().finally(finish);
 				},
-				async drained(left) {
+				async drained() {
 					if (over) return;
 					await out?.flushed();
 					if (over) return;
 					await new Promise<void>((resolve) => {
 						held.atEnd.add(resolve);
 						stream
-							.drained(left)
+							.drained()
 							.catch(() => undefined)
 							.finally(() => {
 								held.atEnd.delete(resolve);
@@ -471,7 +472,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 			async openFile(hostId, params, sink, opening) {
 				const held = welcomedSeat(hostId);
 				if (held === undefined) return local.openFile(hostId, params, sink, opening);
-				return open(held, { file: params }, sink, opening);
+				return open(held, { file: params, ...(sink.taken === undefined ? {} : { taken: true }) }, sink, opening);
 			},
 			rewelcome(hostId, welcome) {
 				const held = seats.get(hostId);

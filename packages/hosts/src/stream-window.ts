@@ -37,10 +37,10 @@ export interface SendWindow {
 	/** How much more may be sent now. */
 	room(): number;
 	sent(bytes: number): void;
-	/** The host's `stream.ack`: its sandbox has taken `bytes` in all. */
-	taken(bytes: number): void;
-	/** How much of what was sent hasn't been taken. */
-	untaken(): number;
+	/** The host's `stream.ack`: its sandbox has taken `bytes` in all. Answers whether that is more than before. */
+	taken(bytes: number): boolean;
+	/** Whether all that was sent has been taken. */
+	settled(): boolean;
 	/** The stream is over: what was on its way counts no more. */
 	end(): void;
 }
@@ -82,10 +82,11 @@ export function createLinkWindow(): LinkWindow {
 			const acked = (bytes: number) => {
 				// A host is anyone's machine: it acks no more than it was sent, and never less than before.
 				const now = Math.min(bytes, sent);
-				if (now <= taken) return;
+				if (now <= taken) return false;
 				unacked -= now - taken;
 				taken = now;
 				wake();
+				return true;
 			};
 			return {
 				room: () => Math.min(most, Math.max(least, LINK_WINDOW_BYTES - unacked)) - (sent - taken),
@@ -94,8 +95,8 @@ export function createLinkWindow(): LinkWindow {
 					unacked += bytes;
 				},
 				taken: acked,
-				untaken: () => sent - taken,
-				end: () => acked(sent),
+				settled: () => taken === sent,
+				end: () => void acked(sent),
 			};
 		},
 	};
@@ -220,7 +221,7 @@ export function createPortWriter(
 		unhook?.();
 		unhook = undefined;
 		told();
-		if (closing && window.untaken() === 0) end();
+		if (closing && window.settled()) end();
 	};
 	return {
 		write(bytes) {

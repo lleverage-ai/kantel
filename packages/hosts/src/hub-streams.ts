@@ -26,6 +26,8 @@ export interface PortSink {
 	data(bytes: Uint8Array): void;
 	/** The sandbox's side ended. */
 	end(reason: string): void;
+	/** Of a file's write: the sandbox has taken more of it (the host's `stream.ack`). */
+	taken?(): void;
 	/**
 	 * Whoever takes the bytes says how much it has taken (`PortStream.ack`), so the host stays within
 	 * `FILE_STREAM_WINDOW_BYTES` of that rather than sending all the port has: for a reader that may be slower than the
@@ -64,10 +66,9 @@ export interface FileStreamHandle extends PortStream {
 	/**
 	 * Resolves once the sandbox has taken all but `FILE_STREAM_WINDOW_BYTES` of what was written (the host's
 	 * `stream.ack`), and the host's socket has less than `FILE_STREAM_BUFFER_BYTES` waiting to go out, so a writer
-	 * doesn't pile a whole file into memory; at once when the stream has ended. With `left`, once at most that much of it
-	 * hasn't been taken: a holder from before that (held-link.ts) resolves as without.
+	 * doesn't pile a whole file into memory; at once when the stream has ended.
 	 */
-	drained(left?: number): Promise<void>;
+	drained(): Promise<void>;
 	/**
 	 * A read's reader has taken `taken` bytes of it in all: a `stream.ack` to the host, which sends no more than
 	 * `FILE_STREAM_WINDOW_BYTES` past what it was last told.
@@ -202,7 +203,7 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 			if (params.op === "write" && open()) {
 				connection.senders.set(stream, {
 					taken(bytes) {
-						window.taken(bytes);
+						if (window.taken(bytes)) sink.taken?.();
 						wake?.();
 					},
 					end: () => window.end(),
@@ -224,10 +225,10 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				ack(bytes) {
 					if (params.op === "read" && open()) send(connection, { type: "stream.ack", stream, acked: bytes });
 				},
-				drained(left = Number.POSITIVE_INFINITY) {
+				drained() {
 					const waiting = () => {
 						if (!open()) return false;
-						if (window.room() <= 0 || window.untaken() > left) return true;
+						if (window.room() <= 0) return true;
 						const buffered = connection.socket.bufferedAmount?.();
 						return buffered !== undefined && buffered >= FILE_STREAM_BUFFER_BYTES;
 					};

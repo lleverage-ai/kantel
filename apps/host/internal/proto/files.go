@@ -15,7 +15,7 @@ const FeatureFilesExtract = "files-extract"
 const FeatureFileParts = "file-parts"
 
 // FileParams is sandbox.files.read/write/delete/list. Data is base64. A read with a Length reads at most that many
-// bytes from Offset (a ranged read); its answer's fileSize is the whole file's size.
+// bytes from Offset (a ranged read); it answers a FileRead.
 type FileParams struct {
 	SandboxID string `json:"sandboxId"`
 	Path      string `json:"path"`
@@ -29,6 +29,17 @@ type FileParams struct {
 	// {ok, fenced}), so it never lands over a newer one. 0 is unfenced.
 	Fence int64 `json:"fence,omitempty"`
 	FilePage
+}
+
+// FileRead is what a read of a file found: its bytes, or the range of them asked for, with the whole file's mode and
+// size. Kantel gets it as data (base64), mode, size (of data), fileSize and revision.
+type FileRead struct {
+	Data []byte
+	Mode uint32
+	Size int64
+	// Revision, on a ranged read, is another once the file is replaced or written to, so that a file read in parts isn't
+	// put together from two. It means nothing else. Empty from a guest agent from before it.
+	Revision string
 }
 
 // FilePage is the part of a directory that sandbox.files.list and snapshot.tree are asked for: at most Limit entries,
