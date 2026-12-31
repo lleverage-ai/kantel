@@ -12,6 +12,7 @@
  * (`GET /v1/hosts/connect`), accepted here and handed to the hub `src/compute.ts` keeps, so the compute API's calls reach
  * the host over the connection the host opened. The socket isn't hibernated (the hub's calls in flight live in
  * memory), so the object stays in memory while any host is connected; with account hosts off no socket is ever taken.
+ * With KANTEL_HOST_OBJECTS, objects of the hosts' own hold their links instead (`HOST-OBJECTS.md`), each attached here.
  *
  * Its SQLite still holds what the agent plane kept there (the session runtime's directory, profiles and each session's
  * Pi storage, the session homes table); nothing reads it now, and nothing deletes it. The alarm the runtime used to arm
@@ -20,16 +21,19 @@
 import { DurableObject } from "cloudflare:workers";
 import { markSqlDriverInstrumented, recordStoreQuery } from "@kantel/compute";
 import { withKantelEnv } from "@kantel/contracts/env";
-import { preOpenBuffer } from "@kantel/hosts/pre-open-buffer";
+import type { Attached, HeldLink } from "@kantel/hosts/held-link";
+import type { HostHello } from "@kantel/hosts/protocol";
 import type { SqlDriver } from "@kantel/sql";
 import { d1Driver } from "@kantel/sql/sqlite";
 import { objectSqlDriver } from "./audit-outbox.ts";
 import {
 	createAlarmCoordinator,
 	HOSTS_CONNECT_PATH,
+	type HostObjects,
+	type HostWay,
 	hostCredential,
-	onMessages,
 	type StackHosts,
+	type StillOpen,
 	tunnelTicket,
 } from "./compute.ts";
 import type { GatewayVars } from "./config.ts";
@@ -37,8 +41,9 @@ import { gatewayConfig } from "./config.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { createIndexBuilder } from "./index-builds.ts";
 import type { MailCounts, SendEmailBinding } from "./mail.ts";
-import { type PlacementVars, STACK_HEALTH_PATH } from "./route.ts";
+import { type PlacementVars, type RequestHead, STACK_HEALTH_PATH } from "./route.ts";
 import type { SignUpRecord } from "./sign-up.ts";
+import { hostConnection, isWebSocket, rawTunnel, relaySocket } from "./sockets.ts";
 import { type BootstrapRecord, createStack, type Stack, type StackOptions, type StackStorage } from "./stack.ts";
 import { startOnce } from "./start.ts";
 import { createStorageReporter } from "./storage-report.ts";
@@ -47,6 +52,8 @@ export { STACK_NAME } from "./route.ts";
 
 export interface Env extends GatewayVars, PlacementVars {
 	readonly STACK: DurableObjectNamespace;
+	/** Hosts' own objects (`src/host-object.ts`): bound once a deploy has had KANTEL_HOST_OBJECTS set. */
+	readonly HOST_LINKS?: DurableObjectNamespace;
 	readonly ASSETS: Fetcher;
 	readonly DB: D1Database;
 	/** The `send_email` binding sign-in codes and invites go through, limited to KANTEL_SIGN_IN_FROM. */
@@ -203,7 +210,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		const hosts = stack.compute.hosts;
 		// An exposed port's name (`src/route.ts` sends every one here): only the sandbox's page and its WebSockets answer.
 		if (stack.compute.isPortName(url.hostname)) {
-			if (hosts !== undefined && isWebSocket(request)) return (await relaySocket(hosts, request)) ?? notFound();
+			if (hosts !== undefined && isWebSocket(request)) return (await relayed(hosts, request)) ?? notFound();
 			return stack.compute.servePort(request);
 		}
 		if (url.pathname === STACK_HEALTH_PATH) {
@@ -211,55 +218,47 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		}
 		if (hosts !== undefined) {
 			const path = url.pathname;
-			if (path === HOSTS_CONNECT_PATH) return hostConnection(hosts, request);
+			if (path === HOSTS_CONNECT_PATH) {
+				return hostConnection(request, (socket) => hosts.connect(hostCredential(request), socket));
+			}
 			const ticket = tunnelTicket(path);
-			if (ticket !== undefined) return rawTunnel(hosts, ticket, request);
+			if (ticket !== undefined) return rawTunnel(request, (client) => hosts.tunnel(ticket, client));
 			// A desktop's stream, a browser's CDP: passed through to the sandbox's port.
 			if (isWebSocket(request)) {
-				const relayed = await relaySocket(hosts, request);
-				if (relayed !== undefined) return relayed;
+				const passed = await relayed(hosts, request);
+				if (passed !== undefined) return passed;
 			}
 		}
 		return gateway.fetch(request);
 	}
+
+	/** What the Worker and the hosts' own objects ask, over RPC (`src/host-object.ts`): nothing with them off. */
+	async #objects(): Promise<HostObjects | undefined> {
+		return (await this.ready()).stack.compute.hosts?.objects;
+	}
+
+	async wayTo(head: RequestHead): Promise<HostWay | undefined> {
+		return (await this.#objects())?.wayTo(new Request(head.url, head));
+	}
+
+	async attachHost(hostId: string, hello: HostHello, link: HeldLink): Promise<Attached> {
+		const objects = await this.#objects();
+		return objects === undefined
+			? { refused: "Hosts' links are the stack's to hold" }
+			: objects.attach(hostId, hello, link);
+	}
+
+	async stillOpen(questions: readonly StillOpen[]): Promise<boolean[]> {
+		return (await this.#objects())?.stillOpen(questions) ?? questions.map(() => false);
+	}
+
+	async portNotRunning(sandboxId: string): Promise<string | undefined> {
+		return (await this.#objects())?.notRunning(sandboxId);
+	}
 }
 
-/**
- * A host's connection: the WebSocket is accepted first, so a refusal is a close with 4003, which kantel-host reads as
- * "stop, don't retry" (a plain 401 to an upgrade looks to it like a network fault, and it would retry for ever).
- */
-async function hostConnection(hosts: StackHosts, request: Request): Promise<Response> {
-	if (request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-		return Response.json({ error: { code: "invalid", message: "A host connects with a WebSocket" } }, { status: 426 });
-	}
-	const { 0: client, 1: server } = new WebSocketPair();
-	server.accept();
-	const held = await hosts.connect(hostCredential(request), {
-		sendText: (text) => server.send(text),
-		sendBinary: (bytes) => server.send(bytes),
-		close: (code, reason) => server.close(code, reason),
-	});
-	if (held !== undefined) {
-		onMessages(server, (frame) => held.receive(frame));
-		server.addEventListener("close", (event) => held.closed(event.code, event.reason));
-		server.addEventListener("error", () => held.closed(1011, "The host's connection failed"));
-	}
-	return new Response(null, { status: 101, webSocket: client });
-}
-
-const isWebSocket = (request: Request) =>
-	request.method === "GET" && request.headers.get("upgrade")?.toLowerCase() === "websocket";
-
-const notFound = () => Response.json({ error: { code: "not_found", message: "No such route" } }, { status: 404 });
-
-/**
- * A WebSocket passed through to a sandbox's port (`StackHosts.socketTarget`): a desktop's stream, a browser's CDP, an
- * exposed port's. Accepted first, so a refusal is a close with a code saying why (4003 for a wrong or expired ticket,
- * 4000 plus the HTTP status for a port's), as self-hosted does. Undefined for an upgrade that is none of these. The
- * client's subprotocols are offered to the sandbox's server, and the 101 waits for its answer so it carries the one it
- * chose (a Vite dev server's `vite-hmr`, say).
- */
-async function relaySocket(hosts: StackHosts, request: Request): Promise<Response | undefined> {
+/** A WebSocket to a sandbox's port (`StackHosts.socketTarget`); undefined for an upgrade that is none of these. */
+async function relayed(hosts: StackHosts, request: Request): Promise<Response | undefined> {
 	let target: Awaited<ReturnType<StackHosts["socketTarget"]>>;
 	try {
 		target = await hosts.socketTarget(request);
@@ -268,100 +267,8 @@ async function relaySocket(hosts: StackHosts, request: Request): Promise<Respons
 		target = { refused: { code: 4502, reason: "The gateway could not check the URL" } };
 	}
 	if (target === undefined) return undefined;
-	const { 0: client, 1: server } = new WebSocketPair();
-	server.accept();
-	if ("refused" in target) {
-		server.close(target.refused.code, target.refused.reason);
-		return new Response(null, { status: 101, webSocket: client });
-	}
-	const offered = (request.headers.get("sec-websocket-protocol") ?? "")
-		.split(",")
-		.map((name) => name.trim())
-		.filter((name) => name !== "");
-	const relayed = hosts.relay(
-		target,
-		{
-			send: (data) => server.send(data),
-			close: (code, reason) => server.close(code, reason),
-		},
-		offered,
-	);
-	onMessages(server, (frame) => relayed.send(frame));
-	server.addEventListener("close", () => relayed.close());
-	server.addEventListener("error", () => relayed.close());
-	// Refused, failed or too slow: the client is already closed with why, which it hears once this 101 is taken.
-	const answer = await relayed.ready;
-	const protocol = answer?.protocol;
-	return new Response(null, {
-		status: 101,
-		webSocket: client,
-		...(protocol !== undefined && offered.includes(protocol)
-			? { headers: { "sec-websocket-protocol": protocol } }
-			: {}),
-	});
+	const to = target;
+	return relaySocket(request, "refused" in to ? to : (client, offered) => hosts.relay(to, client, offered));
 }
 
-/** A raw tunnel (SSH's ProxyCommand): the sandbox's port as binary frames, over the host's connection. */
-async function rawTunnel(hosts: StackHosts, ticket: string, request: Request): Promise<Response> {
-	if (request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-		return Response.json({ error: { code: "invalid", message: "A tunnel is a WebSocket" } }, { status: 426 });
-	}
-	const { 0: client, 1: server } = new WebSocketPair();
-	server.accept();
-	// What the client sends before the port is open waits here, bounded (preOpenBuffer): the one stack object holds
-	// every tunnel, so a client that floods a tunnel whose host never answers is closed rather than kept in memory. It
-	// is let go of however the tunnel ends.
-	const pending = preOpenBuffer();
-	let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
-	let done = false;
-	const end = () => {
-		done = true;
-		pending.clear();
-		stream?.close();
-	};
-	const shut = (code: number, reason: string) => {
-		done = true;
-		pending.clear();
-		try {
-			server.close(code, reason);
-		} catch {
-			// Already closed.
-		}
-	};
-	onMessages(server, (frame) => {
-		if (done) return;
-		const bytes = typeof frame === "string" ? new TextEncoder().encode(frame) : frame;
-		if (stream !== undefined) return stream.write(bytes);
-		if (!pending.hold(bytes)) {
-			end();
-			shut(1009, "Too much sent before the tunnel opened");
-		}
-	});
-	server.addEventListener("close", end);
-	server.addEventListener("error", end);
-	void hosts
-		.tunnel(ticket, {
-			// The host can send before its port.open reply (SSH's banner), even after the client has gone: dropped then.
-			send: (bytes) => {
-				if (done) return;
-				try {
-					server.send(bytes);
-				} catch {
-					end();
-				}
-			},
-			close: (code, reason) => shut(code, reason),
-		})
-		.then((opened) => {
-			// Refused (the ticket, its grant): closed already, with nothing to write.
-			if (opened === undefined) return pending.clear();
-			stream = opened;
-			if (done) return opened.close();
-			for (const chunk of pending.take()) opened.write(chunk);
-		})
-		.catch((error: unknown) => {
-			console.error("kantel: a tunnel failed", error);
-			shut(1011, "The gateway could not open the tunnel");
-		});
-	return new Response(null, { status: 101, webSocket: client });
-}
+const notFound = () => Response.json({ error: { code: "not_found", message: "No such route" } }, { status: 404 });

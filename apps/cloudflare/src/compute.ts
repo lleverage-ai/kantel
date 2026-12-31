@@ -77,7 +77,8 @@ import {
 } from "@kantel/contracts";
 import { BROWSER_PORT, createHostBackend, SSH_PORT } from "@kantel/hosts/backend";
 import { createDesktopRoutes, HOSTS_DESKTOP_PATH } from "@kantel/hosts/desktop";
-import { createFairBudget } from "@kantel/hosts/fair-budget";
+import { createHeldHosts, type HeldHosts } from "@kantel/hosts/held-hosts";
+import type { Attached, HeldLink } from "@kantel/hosts/held-link";
 import {
 	createHostsApi,
 	DEFAULT_HOST_IMAGES,
@@ -86,16 +87,9 @@ import {
 	HOSTS_REGISTER_PATH,
 	HOSTS_RELEASE_CHECK_PATH,
 } from "@kantel/hosts/http";
-import { type AcceptedHost, closeQuietly, type HostSocket } from "@kantel/hosts/hub";
-import { openPortWebSocket, type PortWebSocket } from "@kantel/hosts/port-websocket";
-import {
-	createPortRouter,
-	LEGACY_PORT_COOKIE,
-	PORT_COOKIE,
-	PORT_COOKIE_BASE,
-	type PortRouter,
-} from "@kantel/hosts/ports";
-import { HOST_CLOSE_REVOKED } from "@kantel/hosts/protocol";
+import type { AcceptedHost, HostSocket } from "@kantel/hosts/hub";
+import { createPortRouter, type PortPassage, type PortRouter } from "@kantel/hosts/ports";
+import { HOST_CLOSE_REVOKED, type HostHello } from "@kantel/hosts/protocol";
 import {
 	createRelayAccess,
 	type PortExposure,
@@ -112,6 +106,17 @@ import { hashSessionToken, isSessionToken } from "@kantel/identity/otp";
 import type { SqlDriver } from "@kantel/sql";
 import { HOSTED_PORTS_DOMAIN, isPortName } from "./config.ts";
 import { createPortServing, type PortServingLimits } from "./port-serving.ts";
+import {
+	createRelays,
+	portSocketHeaders,
+	type RelayedSocket,
+	type RelayLimits,
+	type SocketClient,
+	type SocketRefusal,
+	type SocketTarget,
+	type TunnelClient,
+	type TunnelTarget,
+} from "./relays.ts";
 import { buffered } from "./route.ts";
 
 /** Where Cloudflare Access puts the signed-in person's token on each request it lets through. */
@@ -196,70 +201,32 @@ export interface StackHosts {
 	 * access to the sandbox. What the sandbox sends is held only within `RelayLimits` while it arrives.
 	 */
 	relay(target: SocketTarget, client: SocketClient, protocols?: readonly string[]): RelayedSocket;
+	/** With hosts' links in objects of their own (`src/host-object.ts`): what those and the Worker ask. Absent, none are. */
+	readonly objects?: HostObjects;
 }
 
-/** The most of one message from a sandbox a relay holds while it arrives. */
-export const RELAY_MESSAGE_LIMIT = 16 * 1024 * 1024;
-/** The most every relay together holds of messages from sandboxes still arriving, shared fairly between accounts. */
-export const RELAY_BUDGET = 32 * 1024 * 1024;
-/** How long a sandbox's server has to answer a relayed WebSocket's handshake. */
-export const RELAY_HANDSHAKE_MS = 15_000;
+/** Whether something a client was let in to may stay open: a grantee's access to a sandbox, or a port's exposure. */
+export type StillOpen = { readonly sandboxId: string; readonly grantee?: string } | { readonly exposure: PortExposure };
 
-/**
- * Bounds on relayed WebSockets in the one stack object (which also holds every account's API and host connection):
- * a message from a sandbox past `messageBytes`, or one there is no room for in `budgetBytes`, which every relay shares,
- * or in its account's part of them, closes its socket (1009) before more of it is held.
- */
-export interface RelayLimits {
-	readonly messageBytes?: number;
-	readonly budgetBytes?: number;
-	readonly handshakeMs?: number;
-}
+/** Where the Worker takes a request itself: to the object holding the host's link, for this. */
+export type HostWay = { readonly hostId: string } & (
+	| { readonly to: "connect" }
+	| { readonly to: "tunnel"; readonly target: TunnelTarget }
+	| { readonly to: "socket"; readonly target: SocketTarget }
+	| { readonly to: "page"; readonly passage: PortPassage; readonly accountId: string }
+);
 
-/** A WebSocket to pass through to a sandbox's port. */
-export interface SocketTarget {
-	readonly sandboxId: string;
-	/** The sandbox's account, for its part of `RELAY_BUDGET`. */
-	readonly accountId: string;
-	readonly port: number;
-	/** Path and query on the port. */
-	readonly path: string;
-	/** The Host it is opened with: an exposed port's public name; absent, `127.0.0.1:{port}` (DevTools wants that). */
-	readonly host?: string;
-	/** Whether a client message may pass (a view-only desktop's filter); absent, all do. */
-	readonly accept?: (data: string | Uint8Array, binary: boolean) => boolean;
-	/** What the relay's access log calls it: `desktop`, `cdp`, `port 3000`. */
-	readonly kind: string;
-	readonly grantee?: string;
-	/** An exposed port's: the relay ends with that exposure. */
-	readonly exposure?: PortExposure;
+export interface HostObjects {
 	/**
-	 * Headers for the sandbox's server: an exposed port's application cookies (Kantel's gate cookie taken out) and
-	 * `Authorization`, as its pages get them. None for a desktop or CDP, which never get the console's credentials.
+	 * Where a request goes that isn't to pass the stack: a host's dial, or a client let in to a port of a sandbox whose
+	 * host's link an object holds. Undefined for every other, one that is to be refused included: the stack answers it.
 	 */
-	readonly headers?: Readonly<Record<string, string>>;
-}
-
-/** A WebSocket upgrade refused: accepted, then closed with this, as self-hosted does. */
-export interface SocketRefusal {
-	readonly refused: { readonly code: number; readonly reason: string };
-}
-
-/** The client's side of a relayed WebSocket. */
-export interface SocketClient {
-	send(data: string | Uint8Array): void;
-	close(code: number, reason: string): void;
-}
-
-/** What the client sends, to the sandbox. */
-export interface RelayedSocket {
-	/**
-	 * Settles once the sandbox's server has answered the handshake, with the subprotocol it chose of those offered (the
-	 * client's 101 must carry it), or undefined when it refused, failed or took too long (the client is closed then).
-	 */
-	readonly ready: Promise<{ readonly protocol?: string } | undefined>;
-	send(data: string | Uint8Array): void;
-	close(): void;
+	wayTo(request: Request): Promise<HostWay | undefined>;
+	/** An object takes the link of the host it is for (`HeldHosts.attach`). */
+	attach(hostId: string, hello: HostHello, link: HeldLink): Promise<Attached>;
+	stillOpen(questions: readonly StillOpen[]): Promise<boolean[]>;
+	/** `PortRouterOptions.notRunning`. */
+	notRunning(sandboxId: string): Promise<string | undefined>;
 }
 
 /** `/v1/hosts/tunnel/{ticket}[/{path}]`: a sandbox's port, as the ticket grants. */
@@ -267,71 +234,6 @@ const TUNNEL_PATH = new RegExp(`^${HOSTS_TUNNEL_PATH}/([A-Za-z0-9_-]+\\.[A-Za-z0
 
 /** The close code standing for an HTTP refusal of an upgrade, as self-hosted's (4000 plus the status). */
 const refusalCode = (status: number) => 4000 + status;
-
-/** The client's side of a raw tunnel. */
-export interface TunnelClient {
-	send(bytes: Uint8Array): void;
-	close(code: number, reason: string): void;
-}
-
-/** What `onMessages` needs of an accepted WebSocket. */
-export interface MessageSocket {
-	binaryType?: string;
-	addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
-}
-
-/**
- * Hands an accepted socket's messages to `handle` in order, binary ones as bytes. Workers deliver binary messages as a
- * `Blob` unless asked for an `ArrayBuffer` (and the hub drops anything else), so the socket is asked; a `Blob` that
- * comes anyway is read without letting a later message overtake it. When nothing is queued ahead of a string or
- * `ArrayBuffer` frame it is handled synchronously without allocating a promise chain. A frame whose handling fails is
- * logged and skipped, so one bad frame never leaves a host's connection open but deaf.
- */
-export function onMessages(
-	socket: MessageSocket,
-	handle: (frame: string | Uint8Array) => void,
-	log: (message: string, error: unknown) => void = (message, error) => console.error(message, error),
-): void {
-	try {
-		socket.binaryType = "arraybuffer";
-	} catch {
-		// A runtime that won't: Blobs, read below.
-	}
-	let queue: Promise<void> | undefined;
-	const failed = (error: unknown) => log("kantel: a WebSocket frame could not be handled", error);
-	const deliver = (frame: string | Uint8Array) => {
-		try {
-			handle(frame);
-		} catch (error) {
-			failed(error);
-		}
-	};
-	const enqueue = (step: () => Promise<void> | void) => {
-		const prev = queue ?? Promise.resolve();
-		const next = prev.then(async () => {
-			try {
-				await step();
-			} catch (error) {
-				failed(error);
-			}
-			if (queue === next) queue = undefined;
-		});
-		queue = next;
-	};
-	socket.addEventListener("message", (event) => {
-		const data = event.data;
-		if (typeof data === "string" || data instanceof ArrayBuffer) {
-			const frame = typeof data === "string" ? data : new Uint8Array(data);
-			if (queue === undefined) deliver(frame);
-			else enqueue(() => handle(frame));
-		} else if (data instanceof Blob) {
-			const read = data.arrayBuffer();
-			// Read now, handled in turn; a read that fails is caught there, not left unhandled meanwhile.
-			read.catch(() => undefined);
-			enqueue(async () => handle(new Uint8Array(await read)));
-		}
-	});
-}
 
 /** Safety alarm armed before a Durable Object alarm runs, so a crash or eviction never leaves no wake behind. */
 export const ALARM_SAFETY_MS = 60_000;
@@ -466,6 +368,8 @@ export interface StackComputeOptions {
 		readonly releasesUrl?: string;
 		/** KANTEL_RELEASE_CHECK_TOKEN: the bearer `POST /v1/hosts/releases/check` takes. Absent, it refuses every call. */
 		readonly releaseToken?: string;
+		/** KANTEL_HOST_OBJECTS: the hosts whose links objects of their own hold (`HOST-OBJECTS.md`). Absent, none. */
+		readonly hostObjects?: ReadonlySet<string> | "all";
 	};
 	/** Templates (KANTEL_TEMPLATES=experimental): versioned microVM profiles and their snapshot cache. Default off. */
 	readonly templates?: boolean;
@@ -817,6 +721,7 @@ async function accountHostsSide(
 		readonly relayLimits?: RelayLimits;
 		readonly releasesUrl?: string;
 		readonly releaseToken?: string;
+		readonly hostObjects?: ReadonlySet<string> | "all";
 		readonly fetch?: typeof fetch;
 		readonly startedAt?: number;
 	},
@@ -853,6 +758,8 @@ async function accountHostsSide(
 					// in its SQLite as well, so the gap between them holds across the object being evicted or redeployed.
 					...(sql === undefined ? {} : { store: createSqlHostReleasesStore(sql) }),
 				});
+	const inObject = (hostId: string) => config.hostObjects === "all" || config.hostObjects?.has(hostId) === true;
+	let heldHosts: HeldHosts | undefined;
 	const service = createHostsService({
 		store: hostStore,
 		publicUrl: config.publicUrl,
@@ -860,6 +767,14 @@ async function accountHostsSide(
 		...(releases === undefined ? {} : { releases }),
 		onHostCall: recordHostWait,
 		...(config.startedAt === undefined ? {} : { startedAt: config.startedAt }),
+		...(config.hostObjects === undefined
+			? {}
+			: {
+					hub: (hooks) => {
+						heldHosts = createHeldHosts(hooks);
+						return heldHosts.hub;
+					},
+				}),
 	});
 	const relay = sql === undefined ? createMemoryRelayStore() : createSqlRelayStore(sql);
 	const tickets = sweptAsUsed(createTunnelTickets(relay, now), now);
@@ -892,28 +807,133 @@ async function accountHostsSide(
 		now,
 	});
 	const refused = (code: number, reason: string): SocketRefusal => ({ refused: { code, reason } });
-	const relayLimits = config.relayLimits ?? {};
-	/** What every relay holds together of messages from sandboxes still arriving (`openPortWebSocket`'s budget). */
-	const relayBudget = createFairBudget(relayLimits.budgetBytes ?? RELAY_BUDGET);
-	/** Holds a session in the relay's access while it is open; the answer lets go of it. */
-	const held = (
-		session: Pick<SocketTarget, "sandboxId" | "kind" | "grantee" | "exposure">,
-		end: (reason: string) => void,
-	) => {
-		const release = access.track({
-			sandboxId: session.sandboxId,
-			kind: session.kind,
-			...(session.grantee === undefined ? {} : { grantee: session.grantee }),
-			...(session.exposure === undefined ? {} : { exposure: session.exposure }),
-			end,
-		});
-		access.start();
-		let released = false;
-		return () => {
-			if (released) return;
-			released = true;
-			release();
-			if (access.size === 0) access.stop();
+	const relays = createRelays({
+		openPort: (sandboxId, port, sink) => service.sandboxes.openPort(sandboxId, port, sink),
+		access,
+		...(config.relayLimits === undefined ? {} : { limits: config.relayLimits }),
+	});
+	/** Where a raw tunnel's ticket goes, while its holder may still open the sandbox. */
+	const tunnelTarget = async (ticket: string): Promise<TunnelTarget | SocketRefusal> => {
+		const grant = await tickets.verify(ticket, now());
+		// A desktop's ticket opens only the desktop's route, which isn't served here.
+		if (grant === undefined || grant.desktop !== undefined) {
+			return refused(HOST_CLOSE_REVOKED, "The tunnel URL is wrong or has expired");
+		}
+		if (!(await access.allowed(grant.grantee, grant.sandboxId))) {
+			return refused(RELAY_CLOSE_REVOKED, RELAY_REVOKED_REASON);
+		}
+		const { sandboxId, port, grantee } = grant;
+		return { sandboxId, port, ...(grantee === undefined ? {} : { grantee }) };
+	};
+	const socketTarget: StackHosts["socketTarget"] = async (request) => {
+		const url = new URL(request.url);
+		if (isPortName(url.hostname, config.portsDomain)) {
+			// An exposed port's name (a dev server's hot reload, an app's own WebSocket): only with its token, as its
+			// pages, and its cookie only from the port's own pages or the same sandbox's (by Origin).
+			const origin = request.headers.get("origin");
+			const cookie = request.headers.get("cookie");
+			const port = await ports.upgrade(
+				request.headers.get("host") ?? url.host,
+				`${url.pathname}${url.search}`,
+				cookie ?? undefined,
+				{ origin: origin ?? undefined },
+			);
+			if (port === undefined) return refused(refusalCode(404), "No sandbox port is exposed here");
+			if (!port.ok) return refused(refusalCode(port.status), port.reason);
+			return {
+				sandboxId: port.sandboxId,
+				accountId: await accountOf(port.sandboxId),
+				port: port.port,
+				path: port.path,
+				host: port.host,
+				kind: `port ${port.port}`,
+				...(port.grantee === undefined ? {} : { grantee: port.grantee }),
+				exposure: port.exposure,
+				headers: portSocketHeaders(request.headers, url),
+			};
+		}
+		if (url.pathname.startsWith(`${HOSTS_DESKTOP_PATH}/`)) {
+			const target = await desktops.socket(`${url.pathname}${url.search}`);
+			// Refused too when the ticket's holder has lost access.
+			if (target === undefined || target === "refused") {
+				return refused(HOST_CLOSE_REVOKED, "The desktop URL is wrong or has expired");
+			}
+			return {
+				sandboxId: target.sandboxId,
+				accountId: await accountOf(target.sandboxId),
+				port: target.port,
+				path: target.path,
+				...(target.grant.desktop === "view" ? { viewOnly: true } : {}),
+				kind: target.surface,
+				...(target.grant.grantee === undefined ? {} : { grantee: target.grant.grantee }),
+			};
+		}
+		const tunnel = TUNNEL_PATH.exec(url.pathname);
+		// A raw tunnel (no path) is `tunnel`'s.
+		if (tunnel?.[1] === undefined || tunnel[2] === undefined) return undefined;
+		const grant = await tunnelTarget(tunnel[1]);
+		if ("refused" in grant) return grant;
+		return {
+			sandboxId: grant.sandboxId,
+			accountId: await accountOf(grant.sandboxId),
+			port: grant.port,
+			// A tunnel's path takes the request's query.
+			path: `${tunnel[2]}${url.search}`,
+			kind: sessionKind(grant.port, tunnel[2]),
+			...(grant.grantee === undefined ? {} : { grantee: grant.grantee }),
+		};
+	};
+	const hostObjects = (links: HeldHosts): HostObjects => {
+		/** The host of a sandbox, if an object has its link, or is to once the host is back from a moment ago. */
+		const objectOf = async (sandboxId: string): Promise<string | undefined> => {
+			const hostId = (await service.sandboxes.placement(sandboxId))?.hostId;
+			if (hostId === undefined || links.held(hostId)) return hostId;
+			if (!inObject(hostId) || service.hub.connected(hostId)) return undefined;
+			const host = await hostStore.getHost(hostId);
+			return host !== undefined && service.hub.expected(hostId, host) ? hostId : undefined;
+		};
+		return {
+			async wayTo(request) {
+				const url = new URL(request.url);
+				const socket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+				if (isPortName(url.hostname, config.portsDomain) && !socket) {
+					const passage = await ports.admit(request);
+					if (passage === undefined || passage instanceof Response) return undefined;
+					const hostId = await objectOf(passage.sandboxId);
+					if (hostId === undefined) return undefined;
+					return { hostId, to: "page", passage, accountId: await accountOf(passage.sandboxId) };
+				}
+				if (!socket) return undefined;
+				if (url.pathname === HOSTS_CONNECT_PATH && !isPortName(url.hostname, config.portsDomain)) {
+					const credential = hostCredential(request);
+					const host = credential === undefined ? undefined : await service.authenticate(credential);
+					return host === undefined || !inObject(host.id) ? undefined : { hostId: host.id, to: "connect" };
+				}
+				const ticket = isPortName(url.hostname, config.portsDomain) ? undefined : tunnelTicket(url.pathname);
+				if (ticket !== undefined) {
+					const target = await tunnelTarget(ticket);
+					const hostId = "refused" in target ? undefined : await objectOf(target.sandboxId);
+					return hostId === undefined ? undefined : { hostId, to: "tunnel", target: target as TunnelTarget };
+				}
+				const target = await socketTarget(request);
+				if (target === undefined || "refused" in target) return undefined;
+				const hostId = await objectOf(target.sandboxId);
+				return hostId === undefined ? undefined : { hostId, to: "socket", target };
+			},
+			attach(hostId, hello, link) {
+				// Turned off for it since it dialled: the object closes its link, and it dials the stack.
+				if (!inObject(hostId)) return Promise.resolve({ refused: "The host's link is the stack's to hold" });
+				return links.attach(hostId, hello, link);
+			},
+			stillOpen: (questions) =>
+				Promise.all(
+					questions.map((each) =>
+						"exposure" in each
+							? ports.stillExposed(each.exposure)
+							: (check?.(each.grantee, each.sandboxId) ?? Promise.resolve(false)),
+					),
+				),
+			notRunning: (sandboxId) => stopped?.(sandboxId) ?? Promise.resolve(undefined),
 		};
 	};
 	// Registration only: the compute API serves hosts' management, so the registry's own admin
@@ -960,135 +980,7 @@ async function accountHostsSide(
 				if (path.startsWith(`${HOSTS_DESKTOP_PATH}/`)) return desktops.fetch(request);
 				return undefined;
 			},
-			async socketTarget(request) {
-				const url = new URL(request.url);
-				if (isPortName(url.hostname, config.portsDomain)) {
-					// An exposed port's name (a dev server's hot reload, an app's own WebSocket): only with its token, as its
-					// pages, and its cookie only from the port's own pages or the same sandbox's (by Origin).
-					const origin = request.headers.get("origin");
-					const cookie = request.headers.get("cookie");
-					const port = await ports.upgrade(
-						request.headers.get("host") ?? url.host,
-						`${url.pathname}${url.search}`,
-						cookie ?? undefined,
-						{ origin: origin ?? undefined },
-					);
-					if (port === undefined) return refused(refusalCode(404), "No sandbox port is exposed here");
-					if (!port.ok) return refused(refusalCode(port.status), port.reason);
-					return {
-						sandboxId: port.sandboxId,
-						accountId: await accountOf(port.sandboxId),
-						port: port.port,
-						path: port.path,
-						host: port.host,
-						kind: `port ${port.port}`,
-						...(port.grantee === undefined ? {} : { grantee: port.grantee }),
-						exposure: port.exposure,
-						headers: portSocketHeaders(request.headers, url),
-					};
-				}
-				if (url.pathname.startsWith(`${HOSTS_DESKTOP_PATH}/`)) {
-					const target = await desktops.socket(`${url.pathname}${url.search}`);
-					// Refused too when the ticket's holder has lost access.
-					if (target === undefined || target === "refused") {
-						return refused(HOST_CLOSE_REVOKED, "The desktop URL is wrong or has expired");
-					}
-					return {
-						sandboxId: target.sandboxId,
-						accountId: await accountOf(target.sandboxId),
-						port: target.port,
-						path: target.path,
-						...(target.accept === undefined ? {} : { accept: target.accept }),
-						kind: target.surface,
-						...(target.grant.grantee === undefined ? {} : { grantee: target.grant.grantee }),
-					};
-				}
-				const tunnel = TUNNEL_PATH.exec(url.pathname);
-				// A raw tunnel (no path) is `tunnel`'s.
-				if (tunnel?.[1] === undefined || tunnel[2] === undefined) return undefined;
-				const grant = await tickets.verify(tunnel[1], now());
-				// A desktop's ticket opens only the desktop's route, where its mode is enforced.
-				if (grant === undefined || grant.desktop !== undefined) {
-					return refused(HOST_CLOSE_REVOKED, "The tunnel URL is wrong or has expired");
-				}
-				if (!(await access.allowed(grant.grantee, grant.sandboxId))) {
-					return refused(RELAY_CLOSE_REVOKED, RELAY_REVOKED_REASON);
-				}
-				return {
-					sandboxId: grant.sandboxId,
-					accountId: await accountOf(grant.sandboxId),
-					port: grant.port,
-					// A tunnel's path takes the request's query.
-					path: `${tunnel[2]}${url.search}`,
-					kind: sessionKind(grant.port, tunnel[2]),
-					...(grant.grantee === undefined ? {} : { grantee: grant.grantee }),
-				};
-			},
-			relay(target, client, protocols = []) {
-				let ended = false;
-				const decoder = new TextDecoder();
-				let inner: PortWebSocket | undefined;
-				let settle: (answer: { protocol?: string } | undefined) => void = () => undefined;
-				const ready = new Promise<{ protocol?: string } | undefined>((resolve) => {
-					settle = resolve;
-				});
-				const release = held(target, (reason) => {
-					// The client hears why first; closing the port's side then ends it there too.
-					ended = true;
-					closeQuietly(client, RELAY_CLOSE_REVOKED, reason);
-					inner?.close();
-				});
-				const finish = () => {
-					ended = true;
-					settle(undefined);
-					release();
-				};
-				inner = openPortWebSocket(
-					(sink) => service.sandboxes.openPort(target.sandboxId, target.port, sink),
-					target.port,
-					target.path,
-					{
-						open: (protocol) => settle(protocol === undefined ? {} : { protocol }),
-						// Never throws into the host's connection: a client that can't take a message is closed instead.
-						message: (data, binary) => {
-							if (ended) return;
-							try {
-								client.send(binary ? data : decoder.decode(data));
-							} catch {
-								finish();
-								closeQuietly(client, 1011, "The client is gone");
-								inner?.close();
-							}
-						},
-						close: (code, reason) => {
-							finish();
-							closeQuietly(client, sendableCode(code), reason);
-						},
-					},
-					target.host,
-					{
-						protocols,
-						...(target.headers === undefined ? {} : { headers: target.headers }),
-						maxMessageBytes: relayLimits.messageBytes ?? RELAY_MESSAGE_LIMIT,
-						budget: relayBudget.share(target.accountId),
-						openMs: relayLimits.handshakeMs ?? RELAY_HANDSHAKE_MS,
-					},
-				);
-				const opened = inner;
-				return {
-					ready,
-					send(data) {
-						if (ended) return;
-						const binary = typeof data !== "string";
-						if (target.accept !== undefined && !target.accept(data, binary)) return;
-						opened.send(data, binary);
-					},
-					close() {
-						finish();
-						opened.close();
-					},
-				};
-			},
+			socketTarget,
 			async connect(credential, socket) {
 				const host = credential === undefined ? undefined : await service.authenticate(credential);
 				if (host === undefined) {
@@ -1097,63 +989,14 @@ async function accountHostsSide(
 				}
 				return service.hub.accept(host.id, socket);
 			},
+			relay: relays.relay,
 			async tunnel(ticket, client) {
-				const grant = await tickets.verify(ticket, now());
-				// A desktop's ticket opens only the desktop's route, which isn't served here.
-				if (grant === undefined || grant.desktop !== undefined) {
-					client.close(HOST_CLOSE_REVOKED, "The tunnel URL is wrong or has expired");
-					return undefined;
-				}
-				if (!(await access.allowed(grant.grantee, grant.sandboxId))) {
-					client.close(RELAY_CLOSE_REVOKED, RELAY_REVOKED_REASON);
-					return undefined;
-				}
-				let stream: { write(bytes: Uint8Array): void; close(): void } | undefined;
-				const release = access.track({
-					sandboxId: grant.sandboxId,
-					kind: grant.port === 22 ? "ssh" : `tunnel ${grant.port}`,
-					...(grant.grantee === undefined ? {} : { grantee: grant.grantee }),
-					end: (reason) => {
-						client.close(RELAY_CLOSE_REVOKED, reason);
-						stream?.close();
-					},
-				});
-				access.start();
-				const done = () => {
-					release();
-					if (access.size === 0) access.stop();
-				};
-				try {
-					stream = await service.sandboxes.openPort(grant.sandboxId, grant.port, {
-						// Never throws into the host's connection: a client that can't take bytes is closed instead.
-						data: (bytes) => {
-							try {
-								client.send(bytes);
-							} catch {
-								closeQuietly(client, 1011, "The tunnel's client is gone");
-								stream?.close();
-							}
-						},
-						// The host's reason, ended or refused with: cut to fit and never thrown (`closeQuietly`).
-						end: (reason) => {
-							done();
-							closeQuietly(client, 1000, reason);
-						},
-					});
-				} catch (error) {
-					done();
-					closeQuietly(client, 1011, error instanceof Error ? error.message : String(error));
-					return undefined;
-				}
-				const opened = stream;
-				return {
-					write: (bytes) => opened.write(bytes),
-					close() {
-						done();
-						opened.close();
-					},
-				};
+				const target = await tunnelTarget(ticket);
+				if (!("refused" in target)) return relays.tunnel(target, client);
+				client.close(target.refused.code, target.refused.reason);
+				return undefined;
 			},
+			...(heldHosts === undefined ? {} : { objects: hostObjects(heldHosts) }),
 		},
 	};
 }
@@ -1164,31 +1007,6 @@ function sessionKind(port: number, path: string | undefined): string {
 	if (port === BROWSER_PORT) return "cdp";
 	return path === undefined ? `tunnel ${port}` : `port ${port}`;
 }
-
-/**
- * An exposed port's WebSocket handshake headers for the sandbox, as its pages get them (`@kantel/hosts/ports`): the
- * application's cookies, less every name Kantel's gate cookie has had, its `Authorization`, and where it came from.
- */
-export function portSocketHeaders(headers: Headers, url: URL): Record<string, string> {
-	const out: Record<string, string> = { "x-forwarded-proto": "https", "x-forwarded-host": url.host };
-	const gate = new Set([PORT_COOKIE, PORT_COOKIE_BASE, LEGACY_PORT_COOKIE]);
-	const cookie = (headers.get("cookie") ?? "")
-		.split(";")
-		.map((part) => part.trim())
-		.filter((part) => part !== "" && !gate.has(part.split("=")[0]?.trim() ?? ""))
-		.join("; ");
-	if (cookie !== "") out.cookie = cookie;
-	for (const name of ["authorization", "origin", "user-agent"]) {
-		const value = headers.get(name);
-		if (value !== null) out[name] = value;
-	}
-	const address = headers.get("cf-connecting-ip");
-	if (address !== null) out["x-forwarded-for"] = address;
-	return out;
-}
-
-/** A close code a client may be sent: the port's own, or 1011 for one only a runtime may use. */
-const sendableCode = (code: number) => (code >= 1000 && code < 5000 && code !== 1005 && code !== 1006 ? code : 1011);
 
 /** How often issuing a ticket also forgets long-expired ones. */
 const TICKET_SWEEP_MS = 10 * 60_000;

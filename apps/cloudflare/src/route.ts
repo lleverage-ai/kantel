@@ -26,6 +26,9 @@
  */
 import { API_KEYS_PATH, INVITES_PATH, KantelError } from "@kantel/contracts";
 import { CONSOLE_PAGE_HEADERS } from "@kantel/contracts/console-page";
+import { HOSTS_DESKTOP_PATH } from "@kantel/hosts/desktop";
+import { HOSTS_CONNECT_PATH } from "@kantel/hosts/http";
+import { HOSTS_TUNNEL_PATH } from "@kantel/hosts/tunnel";
 import { API_KEY_BODY_LIMIT } from "@kantel/identity/http";
 import { type GatewayVars, isPortName, portsDomainOf } from "./config.ts";
 
@@ -139,9 +142,25 @@ export async function readLimited(request: Request, limit: number): Promise<Uint
 	return body;
 }
 
+/** What of a request says where it goes, its body left out. */
+export interface RequestHead {
+	readonly method: string;
+	readonly url: string;
+	readonly headers: [string, string][];
+}
+
+/** The stack, as asked over RPC: whose link a request goes to (`HostObjects.wayTo`). */
+interface Ways {
+	wayTo(head: RequestHead): Promise<{ readonly hostId: string } | undefined>;
+}
+
 /** What routing needs from the Worker's bindings. */
-export interface RouteEnv<StackId = unknown> extends PlacementVars, Pick<GatewayVars, "KANTEL_COMPUTE_PORTS_DOMAIN"> {
+export interface RouteEnv<StackId = unknown, LinkId = unknown>
+	extends PlacementVars,
+		Pick<GatewayVars, "KANTEL_COMPUTE_PORTS_DOMAIN" | "KANTEL_HOST_OBJECTS"> {
 	readonly STACK: NamedObjects<StackId>;
+	/** Hosts' own objects (`src/host-object.ts`), where the deployment has any. */
+	readonly HOST_LINKS?: NamedObjects<LinkId>;
 	readonly ASSETS: Answers;
 }
 
@@ -189,9 +208,58 @@ export async function routeRequest<StackId>(request: Request, env: RouteEnv<Stac
 	}
 }
 
+/** Where the Worker says what a request it hands a host's object is for. Only ever read there, and always set here. */
+const WAY_HEADER = "x-kantel-way";
+
+/** What `toHostObject` wrote, taken off the request. */
+export function wayOf<Way>(request: Request): { readonly way: Way; readonly request: Request } {
+	const headers = new Headers(request.headers);
+	const text = headers.get(WAY_HEADER) ?? "";
+	headers.delete(WAY_HEADER);
+	const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+	return { way: JSON.parse(new TextDecoder().decode(bytes)) as Way, request: new Request(request, { headers }) };
+}
+
+/**
+ * The answer of the object that holds a host's link (KANTEL_HOST_OBJECTS), for a request that is its to serve: a host's
+ * dial, or a client's of a sandbox's port. The stack says which those are, having checked who asks; undefined for any
+ * other, which the stack answers itself. With the switch off nothing is asked.
+ */
+async function toHostObject<StackId>(
+	request: Request,
+	url: URL,
+	stack: Answers,
+	env: RouteEnv<StackId>,
+): Promise<Response | undefined> {
+	const links = env.HOST_LINKS;
+	const switched = (env.KANTEL_HOST_OBJECTS ?? "").trim();
+	if (links === undefined || switched === "" || switched === "off") return undefined;
+	const relayed = [HOSTS_CONNECT_PATH, `${HOSTS_TUNNEL_PATH}/`, `${HOSTS_DESKTOP_PATH}/`];
+	const socket = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+	const mayBe =
+		isPortName(url.hostname, portsDomainOf(env)) || (socket && relayed.some((path) => url.pathname.startsWith(path)));
+	if (!mayBe) return undefined;
+	let way: { readonly hostId: string } | undefined;
+	try {
+		const head = { method: request.method, url: request.url, headers: [...request.headers] as [string, string][] };
+		way = await (stack as unknown as Ways).wayTo(head);
+	} catch (error) {
+		if (isTransientObjectError(error)) throw error;
+		// A stack of a version from before it can say, during a deploy: it serves the request as it did.
+		console.warn("kantel: the stack couldn't say whose link a request goes to; it serves it", error);
+	}
+	if (way === undefined) return undefined;
+	const headers = new Headers(request.headers);
+	const bytes = new TextEncoder().encode(JSON.stringify(way));
+	headers.set(WAY_HEADER, btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")));
+	return namedObject(links, way.hostId, env).fetch(new Request(request, { headers }));
+}
+
 async function routeOnce<StackId>(request: Request, env: RouteEnv<StackId>): Promise<Response> {
 	const url = new URL(request.url);
 	const path = url.pathname;
+	const passed = await toHostObject(request, url, namedObject(env.STACK, STACK_NAME, env), env);
+	if (passed !== undefined) return passed;
 	// An exposed port's page: its body streams through to the sandbox, bounded there (`proxyHttp`).
 	if (isPortName(url.hostname, portsDomainOf(env))) return namedObject(env.STACK, STACK_NAME, env).fetch(request);
 	if (path === "/healthz") return Response.json({ ok: true, service: "kantel" });

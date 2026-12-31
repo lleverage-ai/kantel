@@ -303,6 +303,7 @@ describe("a file read as a stream when its host's link drops", () => {
 		const { body, size } = (await backend.readFileStream?.(id, "/a")) ?? {};
 		if (body === undefined) throw new Error("no stream");
 		host.drop();
+		await new Promise((resolve) => setTimeout(resolve, 5));
 		const read = await text(body);
 		expect(read.length).toBe(size);
 	});
@@ -512,7 +513,7 @@ describe("a host that sends before its stream is open", () => {
 		await service.sandboxes.openPort(id, 80, { data: () => undefined, end: failing });
 		await service.sandboxes.openPort(id, 81, { data: () => undefined, end: (why) => ends.push(why) });
 		expect(() => host.connection.closed(1006, "")).not.toThrow();
-		expect(ends).toEqual(["the host disconnected"]);
+		await vi.waitFor(() => expect(ends).toEqual(["the host disconnected"]));
 	});
 });
 

@@ -15,7 +15,7 @@ import { namedObject, routeRequest, STACK_NAME } from "./route.ts";
 import type { StackOptions } from "./stack.ts";
 import { type Env, KantelStackBase } from "./stack-object.ts";
 
-export { KantelSession, KantelTunnel } from "./index.ts";
+export { KantelHostLink, KantelSession, KantelTunnel } from "./index.ts";
 
 const DEV_PREFIX = "/__dev/";
 
