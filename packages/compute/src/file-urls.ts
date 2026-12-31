@@ -6,7 +6,7 @@ import type { SandboxBackend } from "./backend.ts";
 import { FILE_URL_PATH } from "./body-limits.ts";
 import { refuseInMount } from "./guest-calls.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
-import type { ComputeStore } from "./store.ts";
+import type { ComputeStore, StoredFileUrl, StoredSandbox } from "./store.ts";
 import { homeFor, randomSecret, resolvePath, sha256Hex } from "./util.ts";
 
 const cantStream = () =>
@@ -14,6 +14,11 @@ const cantStream = () =>
 		"not_supported",
 		"This sandbox's files can't be streamed: use the file routes, which take parts of one",
 	);
+
+const gone = () => new KantelError("not_found", "This file URL is unknown or has expired");
+
+/** How long what was asked of a URL's maker holds: a wait shorter than this is no wait. */
+const ASKED_FOR_MS = 1_000;
 
 /**
  * Where a file URL bound to its maker (`StoredFileUrl.grantee`) is kept: not the bare SHA-256 of its token, which a
@@ -84,6 +89,24 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		await store.pruneExpiredFileUrls(now(), 100);
 	}
 
+	/**
+	 * Refuses a URL past its time, or whose maker may no longer read and write the sandbox's files: a revoked key or
+	 * personal token, an ended sign-in, a member who left, or an organisation that blocked personal tokens ends the URL
+	 * with it. Answers the sandbox as read for that: none for a URL made before its maker was kept, which has nobody to
+	 * check, and lapses within its hour.
+	 */
+	async function stillGood(grant: StoredFileUrl): Promise<StoredSandbox | undefined> {
+		if (grant.expiresAt <= now()) throw gone();
+		if (grant.grantee === undefined) return undefined;
+		const maker = await access.granteePrincipal(grant.grantee);
+		if (maker === undefined) throw gone();
+		try {
+			return (await access.sandboxFor(maker, grant.sandboxId, "files")).sandbox;
+		} catch (error) {
+			throw error instanceof KantelError ? gone() : error;
+		}
+	}
+
 	const handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "createUploadUrl" | "createDownloadUrl"> = {
 		createUploadUrl: (principal, { params, body }, request) =>
 			fileUrl(principal, params.sandboxId, body, "PUT", request),
@@ -99,31 +122,17 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			// One bound to its maker first; else one made before they were, which lapses within its hour.
 			const grant =
 				(await store.fileUrls.get(await boundFileUrlId(token))) ?? (await store.fileUrls.get(await sha256Hex(token)));
-			if (grant === undefined || grant.expiresAt <= now()) {
-				throw new KantelError("not_found", "This file URL is unknown or has expired");
-			}
+			if (grant === undefined) throw gone();
+			const read = await stillGood(grant);
 			const wants = request.method === "HEAD" ? "GET" : request.method;
 			if (wants !== grant.method) {
 				throw new KantelError("invalid", `This file URL is for ${grant.method === "GET" ? "GET (or HEAD)" : "PUT"}`);
 			}
-			// Whoever made it must still be able to read and write the sandbox's files: a revoked key or personal token, an
-			// ended sign-in, a member who left, or an organisation that blocked personal tokens ends the URL with it. One
-			// made before this was kept has no maker to check, and lapses within its hour.
-			if (grant.grantee !== undefined) {
-				const maker = await access.granteePrincipal(grant.grantee);
-				const allowed =
-					maker !== undefined &&
-					(await access.sandboxFor(maker, grant.sandboxId, "files").then(
-						() => true,
-						(error: unknown) => {
-							if (error instanceof KantelError) return false;
-							throw error;
-						},
-					));
-				if (!allowed) throw new KantelError("not_found", "This file URL is unknown or has expired");
-			}
-			// One that is starting is waited for, as for any call that needs it running; a stopped one stays stopped.
-			const sandbox = await access.requireRunningByToken(grant.sandboxId);
+			// One that is starting is waited for, as for any call that needs it running; a stopped one stays stopped. The URL
+			// may have ended during that wait, or one for the host's link: asked again only after either.
+			const asked = now();
+			const sandbox = await access.requireRunningByToken(grant.sandboxId, read);
+			if (sandbox !== read || now() - asked >= ASKED_FOR_MS) await stillGood(grant);
 			// The URL is the permission: no page it is opened from, or goes on to, is told it.
 			const headers = {
 				"cache-control": "no-store",
@@ -134,26 +143,30 @@ export function createFileUrls(deps: FileUrlsDeps) {
 				refuseInMount(sandbox, grant.path);
 				if (request.body === null) throw new KantelError("invalid", "Send the file as the request's body");
 				if (backend.writeFileStream === undefined) throw cantStream();
-				const { size } = await backend.writeFileStream(sandbox.id, grant.path, request.body);
+				const { size } = await backend.writeFileStream(sandbox.id, grant.path, request.body, undefined, request.signal);
 				return new Response(JSON.stringify({ path: grant.path, size }), {
 					status: 200,
 					headers: { ...headers, "content-type": "application/json; charset=utf-8" },
 				});
 			}
+			const name = grant.path.slice(grant.path.lastIndexOf("/") + 1);
+			const answer = (body: ReadableStream<Uint8Array> | null, size: number | undefined) =>
+				new Response(body, {
+					status: 200,
+					headers: {
+						...headers,
+						"content-type": "application/octet-stream",
+						"content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+						...(size === undefined ? {} : { "content-length": String(size) }),
+					},
+				});
+			if (request.method === "HEAD") {
+				if (backend.fileStreamSize === undefined) throw cantStream();
+				return answer(null, await backend.fileStreamSize(sandbox.id, grant.path));
+			}
 			if (backend.readFileStream === undefined) throw cantStream();
 			const file = await backend.readFileStream(sandbox.id, grant.path);
-			const name = grant.path.slice(grant.path.lastIndexOf("/") + 1);
-			const out: Record<string, string> = {
-				...headers,
-				"content-type": "application/octet-stream",
-				"content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-				...(file.size === undefined ? {} : { "content-length": String(file.size) }),
-			};
-			if (request.method === "HEAD") {
-				await file.body.cancel().catch(() => undefined);
-				return new Response(null, { status: 200, headers: out });
-			}
-			return new Response(file.body, { status: 200, headers: out });
+			return answer(file.body, file.size);
 		},
 	};
 }

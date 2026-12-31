@@ -80,11 +80,11 @@ func (m *memoryTier) Exec(ctx context.Context, p proto.ExecParams, _ func(string
 	return proto.ExecResult{Stdout: words[2]}, nil
 }
 
-func (m *memoryTier) ReadFile(ctx context.Context, p proto.FileParams) ([]byte, uint32, int64, error) {
+func (m *memoryTier) ReadFile(ctx context.Context, p proto.FileParams) (proto.FileRead, error) {
 	if err := m.take(ctx, 50); err != nil {
-		return nil, 0, 0, err
+		return proto.FileRead{}, err
 	}
-	return []byte(p.Path), 0o644, int64(len(p.Path)), nil
+	return proto.FileRead{Data: []byte(p.Path), Mode: 0o644, Size: int64(len(p.Path))}, nil
 }
 
 func (m *memoryTier) WriteFile(ctx context.Context, p proto.FileParams, _ []byte) error {

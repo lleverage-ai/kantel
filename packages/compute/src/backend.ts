@@ -1377,10 +1377,13 @@ export interface SandboxBackend {
 	streamsFiles?(sandboxId: string): Promise<boolean>;
 	/** Streams a file out of a running sandbox, whatever its size. `not_supported` where the sandbox's host can't. */
 	readFileStream?(sandboxId: string, path: string): Promise<FileStream>;
+	/** The size of a file `readFileStream` would stream now, opening no stream; rejects where that would. */
+	fileStreamSize?(sandboxId: string, path: string): Promise<number>;
 	/**
 	 * Streams `body` into a file, making its directories, replacing what was there only once the whole body has arrived
 	 * (signed upload URLs, archives). `not_supported`, with none of `body` read, where the sandbox's host can't. Once
-	 * `signal` aborts it rejects with the signal's reason, whatever it was waiting for, and what was there stays.
+	 * `signal` aborts it rejects (`aborted`), whatever it was waiting for, and what was there stays. One that stops
+	 * moving is ended the same (`unavailable`).
 	 */
 	writeFileStream?(
 		sandboxId: string,

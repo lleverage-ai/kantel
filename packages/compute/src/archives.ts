@@ -42,7 +42,7 @@ export function createArchives(
 			const cleanUp = () => backend.deleteFile(running.id, staged).catch(() => undefined);
 			let summary: ReturnType<TarCheck["end"]>;
 			try {
-				await backend.writeFileStream(running.id, staged, checked);
+				await backend.writeFileStream(running.id, staged, checked, undefined, request.signal);
 				summary = check.end();
 			} catch (error) {
 				await cleanUp();

@@ -26,6 +26,8 @@ export interface PortSink {
 	data(bytes: Uint8Array): void;
 	/** The sandbox's side ended. */
 	end(reason: string): void;
+	/** Of a file's write: the sandbox has taken more of it (the host's `stream.ack`). */
+	taken?(): void;
 	/**
 	 * Whoever takes the bytes says how much it has taken (`PortStream.ack`), so the host stays within
 	 * `FILE_STREAM_WINDOW_BYTES` of that rather than sending all the port has: for a reader that may be slower than the
@@ -201,7 +203,7 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 			if (params.op === "write" && open()) {
 				connection.senders.set(stream, {
 					taken(bytes) {
-						window.taken(bytes);
+						if (window.taken(bytes)) sink.taken?.();
 						wake?.();
 					},
 					end: () => window.end(),

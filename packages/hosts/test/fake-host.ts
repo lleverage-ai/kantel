@@ -71,6 +71,8 @@ export class FakeHost {
 	deletesMissing = false;
 	/** Files `sandbox.files.open` streams, by path; a write lands here once all of it has arrived. */
 	readonly files = new Map<string, Uint8Array>();
+	/** For a test: what a ranged read says a file's revision is; absent, none (a guest agent too old to say). */
+	revision?: string;
 	/** How many bytes a read's frames carry each. */
 	chunkBytes = 4;
 	/** For a test: a write ends with `error <this>` instead of landing. */
@@ -476,6 +478,18 @@ export class FakeHost {
 				if (sandbox === undefined) return fail("not_found", "no such sandbox");
 				const has = sandbox.state === "running" || this.memories.has(sandbox.id);
 				return answer({ memory: has, bytes: has ? 512 * 1024 * 1024 : 0, ...(has ? { runtime: this.runtime } : {}) });
+			}
+			case "sandbox.files.read": {
+				const { path, offset = 0, length = 0 } = message.params as { path: string; offset?: number; length?: number };
+				const data = this.files.get(path);
+				if (data === undefined) return fail("not_found", "no such file");
+				// A length of 0 is the whole file, as kantel-host takes it.
+				const part = length > 0 ? data.subarray(offset, offset + length) : data;
+				return answer({
+					data: Buffer.from(part).toString("base64"),
+					fileSize: data.byteLength,
+					revision: this.revision,
+				});
 			}
 			case "sandbox.files.open": {
 				const open = message.params as HostFileOpen;

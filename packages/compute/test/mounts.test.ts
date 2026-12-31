@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError, MOUNTS_OFF } from "@kantel/contracts";
 import { pgliteDatabase } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend, SandboxSpec } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
@@ -1044,6 +1044,96 @@ describe("signed file URLs", () => {
 		const got = await held;
 		expect(got.status).toBe(200);
 		expect(await got.text()).toBe("kept");
+	});
+
+	it("are asked again whether they still hold after a wait, just before a file is opened", async () => {
+		let release: () => void = () => {};
+		let clock = Date.now();
+		const opens: string[] = [];
+		const { tom, client, fetchApi } = setup({
+			mounts: false,
+			now: () => clock,
+			backend: (stub) => ({
+				resume: async (sandboxId, options) => {
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+					return stub.resume(sandboxId, options);
+				},
+				readFileStream: async (_id, path) => {
+					opens.push(path);
+					return { body: new Response("x").body as ReadableStream<Uint8Array> };
+				},
+				writeFileStream: async (_id, path) => {
+					opens.push(path);
+					return { size: 0 };
+				},
+			}),
+		});
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const key = await tom.createApiKey({ name: "k", preset: "agent" });
+		const lapsing = await tom.createDownloadUrl(sandbox.id, { path: "lapsing", ttlSeconds: 60 });
+		const revoked = await client(key.secret).createUploadUrl(sandbox.id, { path: "revoked", ttlSeconds: 3600 });
+		const kept = await tom.createDownloadUrl(sandbox.id, { path: "kept", ttlSeconds: 3600 });
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		await tom.resumeSandbox(sandbox.id, { wait: false });
+		const held = [fetchApi(lapsing.url), fetchApi(revoked.url, { method: "PUT", body: "x" }), fetchApi(kept.url)];
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await tom.revokeApiKey(key.key.id);
+		clock += 61_000;
+		release();
+		expect((await Promise.all(held)).map(({ status }) => status)).toEqual([404, 404, 200]);
+		expect(opens).toEqual(["/home/user/kept"]);
+	});
+
+	it("answer HEAD from the file's size, opening no stream, and refuse one for a file that can't be read", async () => {
+		let opened = 0;
+		const { tom, fetchApi } = setup({
+			mounts: false,
+			backend: () => ({
+				readFileStream: async () => {
+					opened += 1;
+					throw new Error("a HEAD opened a stream");
+				},
+			}),
+		});
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.writeFile(sandbox.id, { path: "note.txt", content: "kept" });
+		const head = async (path: string) =>
+			fetchApi((await tom.createDownloadUrl(sandbox.id, { path })).url, { method: "HEAD" });
+		const there = await head("note.txt");
+		expect([there.status, there.headers.get("content-length")]).toEqual([200, "4"]);
+		expect((await head("none.txt")).status).toBe(404);
+		expect(opened).toBe(0);
+	});
+
+	it("give an upload up, an archive's too, once whoever sends it has gone", async () => {
+		const given: (AbortSignal | undefined)[] = [];
+		const { tom, fetchApi } = setup({
+			backend: () => ({
+				extractArchive: async () => undefined,
+				writeFileStream: (_id, _path, _body, _mode, signal) => {
+					given.push(signal);
+					return new Promise((_, reject) => {
+						signal?.addEventListener("abort", () => reject(new KantelError("aborted", "gone")));
+					});
+				},
+			}),
+		});
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const { url } = await tom.createUploadUrl(sandbox.id, { path: "up" });
+		const headers = { authorization: "Bearer tom-token" };
+		for (const [to, init] of [
+			[url, {}],
+			[`${BASE_URL}/sandboxes/${sandbox.id}/files/archive?path=work`, { headers }],
+		] as const) {
+			const sender = new AbortController();
+			const answer = fetchApi(to, { ...init, method: "PUT", body: SKILLS.slice(), signal: sender.signal });
+			const calls = given.length;
+			await vi.waitFor(() => expect(given).toHaveLength(calls + 1));
+			sender.abort();
+			expect((await answer).ok).toBe(false);
+		}
 	});
 
 	it("aren't given for a sandbox whose files can't be streamed, and a stream refused later is passed on as it is", async () => {

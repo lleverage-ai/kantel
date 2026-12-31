@@ -97,6 +97,7 @@ describe.each([
 
 		const head = await send("HEAD", path);
 		expect([head.statusCode, head.headers["content-length"]]).toEqual([200, String(file.byteLength)]);
+		expect(host.streams).toHaveLength(1);
 	});
 
 	it("is let go once its client has gone, and its place with it", async () => {
@@ -115,6 +116,8 @@ describe.each([
 		const statuses: (number | undefined)[] = [];
 		for (let n = 0; n < FILE_STREAMS; n += 1) statuses.push((await send("GET", path)).statusCode);
 		expect(new Set(statuses)).toEqual(new Set([200, 429]));
+		// And said so of a HEAD, asked before a browser is sent to the file.
+		expect((await send("HEAD", path)).statusCode).toBe(429);
 	});
 
 	it("goes up no faster than its sandbox takes it, whole", async () => {

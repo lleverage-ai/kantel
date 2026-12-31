@@ -249,6 +249,31 @@ func TestAFileIsReadOnItsStream(t *testing.T) {
 	}
 }
 
+// revisedTier's reads say what they are of, where revision is set.
+type revisedTier struct {
+	*streamTier
+	revision string
+}
+
+func (r *revisedTier) ReadFile(context.Context, proto.FileParams) (proto.FileRead, error) {
+	return proto.FileRead{Data: []byte("part"), Mode: 0o644, Size: 9, Revision: r.revision}, nil
+}
+
+// A ranged read passes on what the guest agent says it is of, and nothing from an agent that doesn't say.
+func TestAReadSaysItsRevision(t *testing.T) {
+	for _, revision := range []string{"1f-2a", ""} {
+		h := streamHost(t, &revisedTier{newStreamTier(nil), revision})
+		answer, err := h.readFile(context.Background(), proto.FileParams{SandboxID: "sbx_one", Path: "/a", Length: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		said, has := answer.(map[string]any)["revision"]
+		if has != (revision != "") || (has && said != revision) {
+			t.Fatalf("%q: answered %v", revision, answer)
+		}
+	}
+}
+
 // A write answers {}, takes the bytes Kantel sends and an empty frame for the end, keeps the file only then, and
 // ends the stream with "ok <size>". On the way it may ack what the tier has taken (stream.ack), rising, never more
 // than was sent.

@@ -2,6 +2,7 @@
 // over a real WebSocket to one of them, and the replicas reaching each other over HTTP and WebSocket, signed. Whatever
 // replica a request lands on reaches the host; a tunnel URL either gave out works on both; revoking the host from the
 // other replica closes its connection; and in a rolling restart the host moves and the routing follows it.
+import { createHostBackend } from "@kantel/hosts/backend";
 import { createReplicaKey, createSqlClusterStore } from "@kantel/hosts/cluster";
 import { encodeStreamFrame, HOST_CLOSE_REVOKED, HOST_FEATURES } from "@kantel/hosts/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +33,9 @@ const echoThrough = async (target: { url: string }, ticket: string) => {
 	return echoed;
 };
 
+/** What it fails with. Not `rejects`: on Bun that breaks the host's socket, whose message it is waited for in. */
+const refused = (work: Promise<unknown> | undefined) => work?.then(() => undefined).catch((error: unknown) => error);
+
 describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 	it("reach a host connected to either one: calls, their events, and tunnels from both", async () => {
 		const driver = await sharedDatabase(cleanups);
@@ -61,6 +65,81 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 		const fromA = await a.relay.tickets.issue({ sandboxId: "sbx-far", port: 22, expiresAt });
 		expect(await echoThrough(b, fromA)).toBe("echo:again");
 		expect(await echoThrough(a, fromB)).toBe("echo:again");
+	});
+
+	it("read a file whole from either, and say alike of both whether it can be read", async () => {
+		const driver = await sharedDatabase(cleanups);
+		const a = await startReplica(driver, cleanups);
+		const b = await startReplica(driver, cleanups);
+		const { hostId, credential } = await joinHost(a);
+		const file = new Uint8Array(2 * 1024 * 1024 + 77).map((_, at) => (at * 31) % 251);
+		const files = new Map([
+			["/big", file],
+			["/empty", new Uint8Array()],
+		]);
+		const host = await connectHost(a, hostId, credential, cleanups, [], {
+			facts: { features: [HOST_FEATURES.fileStreams] },
+			files,
+		});
+		await b.cluster.cluster.tick();
+		await a.relay.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-far" });
+		for (const { relay } of [a, b]) {
+			const backend = createHostBackend({
+				hosts: relay.service,
+				publicUrl: "http://kantel.test",
+				tickets: relay.tickets,
+			});
+			for (const [path, data] of files) {
+				expect(await backend.fileStreamSize?.("sbx-far", path)).toBe(data.byteLength);
+				const read = await backend.readFileStream?.("sbx-far", path);
+				expect(read?.size).toBe(data.byteLength);
+				expect(Buffer.compare(Buffer.from(await new Response(read?.body).arrayBuffer()), Buffer.from(data))).toBe(0);
+			}
+			expect(await refused(backend.fileStreamSize?.("sbx-far", "/none"))).toMatchObject({ code: "not_found" });
+			expect(await refused(backend.readFileStream?.("sbx-far", "/none"))).toMatchObject({ code: "not_found" });
+			// Written only by the replica holding its host: refused with nothing of the body read.
+			if (relay === b.relay) {
+				const body = new Response("x").body as ReadableStream<Uint8Array>;
+				expect(await refused(backend.writeFileStream?.("sbx-far", "/up", body))).toMatchObject({
+					code: "not_supported",
+				});
+				expect(body.locked).toBe(false);
+			}
+		}
+		// Streamed by the replica holding the host alone.
+		expect(host.calls.filter((method) => method === "sandbox.files.open")).toHaveLength(3);
+	});
+
+	it("refuse a large file of a host that can't tell one from another, whole or asked about, but where it streams", async () => {
+		const driver = await sharedDatabase(cleanups);
+		const a = await startReplica(driver, cleanups);
+		const b = await startReplica(driver, cleanups);
+		const { hostId, credential } = await joinHost(a);
+		await connectHost(a, hostId, credential, cleanups, [], {
+			facts: { features: [HOST_FEATURES.fileStreams] },
+			files: new Map([
+				["/big", new Uint8Array(1024 * 1024 + 1)],
+				["/small", new Uint8Array(1024 * 1024)],
+			]),
+			unrevised: true,
+		});
+		await b.cluster.cluster.tick();
+		await a.relay.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-far" });
+		for (const { relay } of [a, b]) {
+			const backend = createHostBackend({
+				hosts: relay.service,
+				publicUrl: "http://kantel.test",
+				tickets: relay.tickets,
+			});
+			const both = async (path: string) => {
+				const said = await backend.fileStreamSize?.("sbx-far", path).catch((error) => error.code);
+				const read = await backend.readFileStream?.("sbx-far", path).catch((error) => error.code);
+				return [said, typeof read === "string" ? read : read?.size];
+			};
+			expect(await both("/small")).toEqual([1024 * 1024, 1024 * 1024]);
+			const big = relay === a.relay ? 1024 * 1024 + 1 : "not_supported";
+			expect(await both("/big")).toEqual([big, big]);
+		}
 	});
 
 	it("open a port again where its host's link drops as the other replica opens it", async () => {

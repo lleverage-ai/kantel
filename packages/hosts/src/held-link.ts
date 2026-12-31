@@ -66,10 +66,11 @@ export type LinkCall = (
 /** A stream to open: a sandbox's port, or a file. */
 export type LinkOpen =
 	| { readonly sandboxId: string; readonly port: number; readonly acks?: boolean }
-	| { readonly file: FileOpenParams };
+	/** `taken`: say as the sandbox takes a write. Only then, as a control plane from before takes that for its end. */
+	| { readonly file: FileOpenParams; readonly taken?: true };
 
 /** What comes of an open stream, in order. */
-export type StreamSaid = { readonly data: Uint8Array } | { readonly end: string };
+export type StreamSaid = { readonly data: Uint8Array } | { readonly taken: true } | { readonly end: string };
 /** What is done to it, in order. */
 export type StreamDone =
 	| { readonly data: Uint8Array }

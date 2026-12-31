@@ -429,6 +429,10 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 				calls.push(`readFileStream ${id} ${path}`);
 				return { size: 0, body: emptyStream() };
 			},
+			fileStreamSize: async (id, path) => {
+				calls.push(`fileStreamSize ${id} ${path}`);
+				return 7;
+			},
 			writeFileStream: async (id, path, _body, mode, signal) => {
 				calls.push(`writeFileStream ${id} ${path} ${mode ?? ""}${signal?.aborted === true ? " given up" : ""}`.trim());
 				return { size: 3 };
@@ -451,12 +455,14 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 		expect(await routed.streamsFiles?.("sbx_p1")).toBe(true);
 		expect(await routed.streamsFiles?.("sbx_f1")).toBe(false);
 		expect((await routed.readFileStream?.("sbx_p1", "/a"))?.size).toBe(0);
+		expect(await routed.fileStreamSize?.("sbx_p1", "/a")).toBe(7);
 		expect(await routed.writeFileStream?.("sbx_p1", "/a", emptyStream(), 0o644)).toEqual({ size: 3 });
 		await routed.writeFileStream?.("sbx_p1", "/b", emptyStream(), undefined, AbortSignal.abort());
 		await routed.extractArchive?.("sbx_p1", "/tmp/a.tar", "/out");
 		expect(await routed.refreshMounts?.("sbx_p1", "/data")).toEqual([{ path: "/data", status: "ready", listedAt: 1 }]);
 		expect(calls).toEqual([
 			"readFileStream sbx_p1 /a",
+			"fileStreamSize sbx_p1 /a",
 			"writeFileStream sbx_p1 /a 420",
 			"writeFileStream sbx_p1 /b  given up",
 			"extractArchive sbx_p1 /tmp/a.tar /out",
@@ -473,6 +479,7 @@ describe("createRoutedBackend's optional file and mount methods", () => {
 			},
 			{ highWaterMark: 0 },
 		);
+		await expect(routed.fileStreamSize?.("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
 		await expect(routed.readFileStream?.("sbx_f1", "/a")).rejects.toMatchObject({ code: "not_supported" });
 		await expect(routed.writeFileStream?.("sbx_f1", "/a", body)).rejects.toMatchObject({ code: "not_supported" });
 		expect(readBody).toBe(false);

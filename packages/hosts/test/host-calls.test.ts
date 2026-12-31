@@ -10,7 +10,7 @@ import { HostCallError } from "../src/host-call-error.ts";
 import { createReliableHub, replayOf } from "../src/host-calls.ts";
 import type { HostHub } from "../src/hub.ts";
 import { OPEN_TIMEOUT_MS, type PortSink, type PortStream } from "../src/hub-streams.ts";
-import { encodeStreamFrame, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
+import { encodeStreamFrame, FILE_STREAM_FRAMES_MAX, HOST_FEATURES, HostMethods } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
@@ -319,6 +319,32 @@ describe("a file read as a stream when its host's link drops", () => {
 		await expect(text(body)).rejects.toThrow();
 	});
 
+	it("is held to its window as it is read again, and closed if its reader leaves meanwhile", async () => {
+		const { backend, host, id } = await reading();
+		const first = await backend.readFileStream?.(id, "/a");
+		host.ignoreWindow = true;
+		host.drop();
+		await expect(text(first?.body as ReadableStream<Uint8Array>)).rejects.toMatchObject({ code: "unavailable" });
+
+		host.ignoreWindow = false;
+		const second = await backend.readFileStream?.(id, "/a");
+		let open: () => void = () => undefined;
+		host.hold = (method) =>
+			method !== HostMethods.fileOpen
+				? undefined
+				: new Promise((resolve) => {
+						open = resolve;
+					});
+		const opened = host.calls.length;
+		host.drop();
+		await vi.waitFor(() =>
+			expect(host.calls.slice(opened).some(({ method }) => method === HostMethods.fileOpen)).toBe(true),
+		);
+		await second?.body.cancel();
+		open();
+		await vi.waitFor(() => expect(host.aborted).toHaveLength(1));
+	});
+
 	it("fails once some of it has, rather than join two reads that may differ", async () => {
 		const { backend, host, id } = await reading();
 		const { body } = (await backend.readFileStream?.(id, "/a")) ?? {};
@@ -491,6 +517,33 @@ describe("a host that sends before its stream is open", () => {
 			),
 		).rejects.toMatchObject({ message: expect.stringMatching(/before the stream opened/) });
 		expect(taken).toEqual([]);
+	});
+
+	it("is held to as many frames as an open stream keeps, however small", async () => {
+		const { root, service, host } = await setup();
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const opening = (frames: number) => {
+			host.hold = (method) => {
+				if (method !== HostMethods.fileOpen) return undefined;
+				const stream = Number(host.calls.at(-1)?.params.stream);
+				for (let n = 0; n < frames; n += 1) host.connection.receive(encodeStreamFrame(stream, new Uint8Array(1)));
+				return Promise.resolve();
+			};
+			return service.sandboxes.openFile(
+				id,
+				{ path: "/a", op: "read" },
+				{ data: () => (taken += 1), end: () => undefined },
+			);
+		};
+		host.files.set("/a", new Uint8Array());
+		let taken = 0;
+		await opening(FILE_STREAM_FRAMES_MAX);
+		expect(taken).toBe(FILE_STREAM_FRAMES_MAX);
+		taken = 0;
+		await expect(opening(FILE_STREAM_FRAMES_MAX + 1)).rejects.toMatchObject({
+			message: expect.stringMatching(/before the stream opened/),
+		});
+		expect(taken).toBe(0);
 	});
 
 	it("never has an error thrown at the socket that delivers it, nor at a teardown", async () => {

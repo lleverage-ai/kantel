@@ -4,7 +4,6 @@ import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { ReliableHub } from "./host-calls.ts";
 import { kantelErrorFromHost, leftOnHost } from "./host-errors.ts";
-import type { HostHub } from "./hub.ts";
 import type { CallOptions } from "./hub-calls.ts";
 import type { PortStream } from "./hub-streams.ts";
 import { shortId } from "./ids.ts";
@@ -16,15 +15,12 @@ import type { HostStore } from "./store.ts";
 export function createSandboxCalls({
 	store,
 	hub,
-	local,
 	onHost,
 	records: { placementOf, applyReport },
 	compute,
 }: {
 	readonly store: HostStore;
 	readonly hub: ReliableHub;
-	/** The hub of the hosts connected here. */
-	readonly local: Pick<HostHub, "connected">;
 	readonly onHost: OnHost;
 	readonly records: Pick<PlacementRecords, "placementOf" | "applyReport">;
 	readonly compute: LinkedCompute;
@@ -105,11 +101,6 @@ export function createSandboxCalls({
 		async openFile(sandboxId, params, sink, knownHostId) {
 			if (params.op !== "read" && params.op !== "write") throw new KantelError("invalid", "op is read or write");
 			const hostId = knownHostId ?? (await placementOf(sandboxId)).hostId;
-			// A file stream's bytes aren't relayed between replicas (`cluster.ts` relays calls and port streams only): the
-			// compute service falls back to the file calls, which are.
-			if (!local.connected(hostId) && hub.connected(hostId)) {
-				throw new KantelError("not_supported", "File streams need the sandbox's host connected to this gateway");
-			}
 			try {
 				return await hub.openFile(hostId, { ...params, sandboxId }, sink);
 			} catch (error) {

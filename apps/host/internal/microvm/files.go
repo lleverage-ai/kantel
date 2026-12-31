@@ -8,16 +8,16 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-func (m *Manager) ReadFile(ctx context.Context, p proto.FileParams) ([]byte, uint32, int64, error) {
+func (m *Manager) ReadFile(ctx context.Context, p proto.FileParams) (proto.FileRead, error) {
 	client, err := m.running(p.SandboxID)
 	if err != nil {
-		return nil, 0, 0, err
+		return proto.FileRead{}, err
 	}
-	data, mode, size, err := client.ReadFile(ctx, p.Path, p.Offset, p.Length)
+	read, err := client.ReadFile(ctx, p.Path, p.Offset, p.Length)
 	if guest.IsNotFound(err) {
-		return nil, 0, 0, &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
+		return proto.FileRead{}, &proto.Error{Code: proto.ErrNotFound, Message: err.Error()}
 	}
-	return data, mode, size, err
+	return read, err
 }
 
 func (m *Manager) WriteFile(ctx context.Context, p proto.FileParams, data []byte) error {

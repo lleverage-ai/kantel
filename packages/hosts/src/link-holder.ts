@@ -250,6 +250,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			});
 			const sink: PortSink = {
 				data: (data) => out.push({ data }),
+				...("file" in what && what.taken === true ? { taken: () => out.push({ taken: true }) } : {}),
 				end(end) {
 					out.push({ end });
 					void out.flushed().finally(finish);

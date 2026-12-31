@@ -20,15 +20,19 @@ func (h *Host) readFile(ctx context.Context, p proto.FileParams) (any, error) {
 	if p.Offset < 0 || p.Length < 0 {
 		return nil, invalid("offset and length can't be negative")
 	}
-	data, mode, size, err := t.ReadFile(ctx, p)
+	read, err := t.ReadFile(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	// fileSize, the whole file's, also tells the control plane this host reads ranges: one from before them answers
 	// the whole file whatever it was asked.
-	return map[string]any{
-		"data": base64.StdEncoding.EncodeToString(data), "mode": mode, "size": len(data), "fileSize": size,
-	}, nil
+	answer := map[string]any{
+		"data": base64.StdEncoding.EncodeToString(read.Data), "mode": read.Mode, "size": len(read.Data), "fileSize": read.Size,
+	}
+	if read.Revision != "" {
+		answer["revision"] = read.Revision
+	}
+	return answer, nil
 }
 
 // writeFile is sandbox.files.write.

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // clientFor is a Client that reaches handler over TCP rather than a VM's vsock.
@@ -46,9 +47,9 @@ func TestReadFileRanges(t *testing.T) {
 	client := clientFor(t, (&Server{}).Handler())
 	ctx := context.Background()
 
-	whole, mode, size, err := client.ReadFile(ctx, path, 0, 0)
-	if err != nil || !bytes.Equal(whole, content) || size != 3000 || mode != 0o640 {
-		t.Fatalf("whole file: %d bytes, mode %o, size %d, %v", len(whole), mode, size, err)
+	whole, err := client.ReadFile(ctx, path, 0, 0)
+	if err != nil || !bytes.Equal(whole.Data, content) || whole.Size != 3000 || whole.Mode != 0o640 {
+		t.Fatalf("whole file: %d bytes, mode %o, size %d, %v", len(whole.Data), whole.Mode, whole.Size, err)
 	}
 	for _, c := range []struct{ offset, length, want int64 }{
 		{0, 1024, 1024},
@@ -57,17 +58,63 @@ func TestReadFileRanges(t *testing.T) {
 		{3000, 1024, 0},   // at the end
 		{5000, 1024, 0},   // past it
 	} {
-		part, _, size, err := client.ReadFile(ctx, path, c.offset, c.length)
+		read, err := client.ReadFile(ctx, path, c.offset, c.length)
 		if err != nil {
 			t.Fatalf("offset %d: %v", c.offset, err)
 		}
+		part, size := read.Data, read.Size
 		start := min(c.offset, 3000)
 		if size != 3000 || int64(len(part)) != c.want || !bytes.Equal(part, content[start:start+c.want]) {
 			t.Fatalf("offset %d length %d: %d bytes of a %d-byte file, want %d", c.offset, c.length, len(part), size, c.want)
 		}
 	}
-	if _, _, _, err := client.ReadFile(ctx, filepath.Join(filepath.Dir(path), "missing"), 0, 10); !IsNotFound(err) {
+	if _, err := client.ReadFile(ctx, filepath.Join(filepath.Dir(path), "missing"), 0, 10); !IsNotFound(err) {
 		t.Fatalf("a missing file: %v", err)
+	}
+}
+
+// Every part of one file says the same revision, and a part of what replaced it, or of it written to, another: whatever
+// its size, so parts of two are never taken for one file's.
+func TestReadFileRangesSayWhatTheyReadOf(t *testing.T) {
+	path, content := testFile(t, 3000)
+	client := clientFor(t, (&Server{}).Handler())
+	ctx := context.Background()
+	revision := func(offset int64) string {
+		t.Helper()
+		part, err := client.ReadFile(ctx, path, offset, 1000)
+		if err != nil || part.Revision == "" {
+			t.Fatalf("offset %d: revision %q, %v", offset, part.Revision, err)
+		}
+		return part.Revision
+	}
+	last := revision(0)
+	if again := revision(1000); again != last {
+		t.Fatalf("one file's parts say %q and %q", last, again)
+	}
+	other := bytes.Repeat([]byte("x"), len(content))
+	for what, change := range map[string]func() error{
+		"replaced by one of its size": func() error { return client.WriteFile(ctx, path, other, 0o640) },
+		"replaced by a shorter one":   func() error { return client.WriteFile(ctx, path, other[:2500], 0o640) },
+		"written to in place": func() error {
+			// Past the clock's step, which two writes at once may share.
+			time.Sleep(20 * time.Millisecond)
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = f.WriteAt([]byte("y"), 2000)
+			return err
+		},
+	} {
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		now := revision(1000)
+		if now == last {
+			t.Fatalf("%s, it still says %q", what, now)
+		}
+		last = now
 	}
 }
 
@@ -81,13 +128,13 @@ func TestReadFileRangeFromAnOlderAgent(t *testing.T) {
 		_, _ = w.Write(content)
 	})
 	client := clientFor(t, older)
-	part, mode, size, err := client.ReadFile(context.Background(), path, 1000, 500)
-	if err != nil || size != 3000 || mode != 0o640 || !bytes.Equal(part, content[1000:1500]) {
-		t.Fatalf("%d bytes, mode %o, size %d, %v", len(part), mode, size, err)
+	part, err := client.ReadFile(context.Background(), path, 1000, 500)
+	if err != nil || part.Size != 3000 || part.Mode != 0o640 || part.Revision != "" || !bytes.Equal(part.Data, content[1000:1500]) {
+		t.Fatalf("%d bytes, mode %o, size %d, revision %q, %v", len(part.Data), part.Mode, part.Size, part.Revision, err)
 	}
-	tail, _, size, err := client.ReadFile(context.Background(), path, 2900, 500)
-	if err != nil || size != 3000 || !bytes.Equal(tail, content[2900:]) {
-		t.Fatalf("the tail: %d bytes, size %d, %v", len(tail), size, err)
+	tail, err := client.ReadFile(context.Background(), path, 2900, 500)
+	if err != nil || tail.Size != 3000 || !bytes.Equal(tail.Data, content[2900:]) {
+		t.Fatalf("the tail: %d bytes, size %d, %v", len(tail.Data), tail.Size, err)
 	}
 }
 

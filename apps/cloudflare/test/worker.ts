@@ -382,6 +382,13 @@ export class DialledHost {
 				this.commands.push(given.command ?? "");
 				await this.hold;
 				return { result: { exitCode: 0, stdout: `${given.command}\n`, stderr: "" } };
+			case "sandbox.files.read": {
+				const { path, offset, length } = params as { path: string; offset: number; length: number };
+				const data = this.files.get(path);
+				if (data === undefined) return { error: { code: "not_found", message: "no such file" } };
+				const part = Buffer.from(data.subarray(offset, offset + length)).toString("base64");
+				return { result: { data: part, fileSize: data.byteLength } };
+			}
 			case "port.open":
 				return { result: {} };
 			case HostMethods.fileOpen: {
