@@ -268,7 +268,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	const { recordUsage, sampleUsage, waitingSummaries } = usage;
 
 	// Sandboxes as the API answers them (`sandbox-view.ts`).
-	const views = createSandboxViews({ now, rates, hosts: hostRegistry, usage, baseView });
+	const views = createSandboxViews({ store, now, rates, hosts: hostRegistry, usage, baseView });
 	const { sandboxView } = views;
 
 	// Sticky disks (`sticky-disks.ts`).

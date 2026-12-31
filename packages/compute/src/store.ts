@@ -131,7 +131,7 @@ export {
 	UNLISTED_SANDBOX_FIELDS,
 } from "./store/sandboxes.ts";
 export type { StoredProxy, StoredSetting, StoredTelemetry } from "./store/settings.ts";
-export type { SavedSnapshotDisk, StoredSnapshot } from "./store/snapshots.ts";
+export type { SavedForName, SavedSnapshotDisk, StoredSnapshot } from "./store/snapshots.ts";
 export {
 	STICKY_PREFETCH_MS,
 	STICKY_RAN_EVERY_MS,
