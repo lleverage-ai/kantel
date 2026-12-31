@@ -98,6 +98,8 @@ These hold for every collection (`Collection<T>` in `store/collection.ts`), and 
   - a sandbox's change and the events it says (`sandboxes.update` with `Says`), each with its outbox record (§5);
   - new sandboxes, all of them or none, with their events, and within the account's limit where there is one
     (`insertSandboxesWithinLimit`);
+  - a saved snapshot let through, and the end of the one it replaces, only while its account's saved snapshots are as its
+    name and their number were checked against (`admitSavedSnapshot`);
   - a change to an environment or to proxy settings that sandboxes must hear of, and the `policyChanges` record of it
     (`PolicyCollection`). It is deleted once each sandbox's `egressRevision` has moved on, and the sweep of any gateway
     carries out one still there after 30 s;
