@@ -5,6 +5,7 @@
 import type { StoredCommand } from "./commands.ts";
 import type { StoredEgressEntry } from "./egress.ts";
 import type { StoredEvent, StoredEventOutbox } from "./events.ts";
+import type { StoredJoinToken } from "./hosts.ts";
 import type { StoredIdempotency } from "./idempotency.ts";
 import { type MemoryTable, removeSome } from "./memory.ts";
 import type { StoredSandbox } from "./sandboxes.ts";
@@ -23,6 +24,14 @@ export interface ExpiryWrites {
 	 */
 	pruneOldest(
 		kind: "idempotency" | "deliveries",
+		afterSeq: number,
+		before: number,
+	): Promise<{ readonly removed: number; readonly next?: number }>;
+	/**
+	 * Unused join tokens after `afterSeq` whose `expiresAt` is at or before `before`. Spent tokens (those with `usedAt`
+	 * or `hostId`) are always kept, as host enrolment reads them (`enrolmentOf`).
+	 */
+	pruneExpiredJoinTokens(
 		afterSeq: number,
 		before: number,
 	): Promise<{ readonly removed: number; readonly next?: number }>;
@@ -54,6 +63,7 @@ export interface ExpiryStore {
 /** `ExpiryWrites` in memory: all there is to remove in one batch. */
 function memoryExpiryWrites(
 	oldest: { readonly idempotency: MemoryTable<StoredIdempotency>; readonly deliveries: MemoryTable<StoredDelivery> },
+	joinTokens: MemoryTable<StoredJoinToken>,
 	commands: MemoryTable<StoredCommand>,
 	sandboxes: MemoryTable<StoredSandbox>,
 ): ExpiryWrites {
@@ -65,6 +75,15 @@ function memoryExpiryWrites(
 				if (record.createdAt >= before) break;
 				if ("state" in record && record.state === "pending") continue;
 				if (oldest[kind].remove(record.id)) removed++;
+			}
+			return { removed };
+		},
+		async pruneExpiredJoinTokens(afterSeq, before) {
+			let removed = 0;
+			for (const { seq, record } of joinTokens.entries()) {
+				if (seq <= afterSeq) continue;
+				if (record.usedAt !== undefined || record.hostId !== undefined || record.expiresAt > before) continue;
+				if (joinTokens.remove(record.id)) removed++;
 			}
 			return { removed };
 		},
@@ -88,11 +107,13 @@ export function memoryExpiry({
 	commands,
 	sandboxes,
 	idempotency,
+	joinTokens,
 	...history
 }: {
 	readonly commands: MemoryTable<StoredCommand>;
 	readonly sandboxes: MemoryTable<StoredSandbox>;
 	readonly idempotency: MemoryTable<StoredIdempotency>;
+	readonly joinTokens: MemoryTable<StoredJoinToken>;
 	readonly deliveries: MemoryTable<StoredDelivery>;
 	readonly events: MemoryTable<StoredEvent>;
 	readonly eventOutbox: MemoryTable<StoredEventOutbox>;
@@ -100,7 +121,7 @@ export function memoryExpiry({
 	readonly sandboxSamples: MemoryTable<StoredSandboxSamples>;
 }): ExpiryStore {
 	return {
-		expiry: memoryExpiryWrites({ idempotency, deliveries: history.deliveries }, commands, sandboxes),
+		expiry: memoryExpiryWrites({ idempotency, deliveries: history.deliveries }, joinTokens, commands, sandboxes),
 		async deleteAccountHistory(kind, accountId, limit) {
 			const table: MemoryTable<{ readonly id: string; readonly accountId: string }> = history[kind];
 			return removeSome(table, limit, (record) => record.accountId === accountId);

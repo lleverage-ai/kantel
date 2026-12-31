@@ -199,5 +199,24 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			}
 			return needed;
 		},
+		async snapshotRefCounts(refs) {
+			const counts = new Map<string, number>();
+			const wanted = new Set(refs);
+			if (wanted.size === 0) return counts;
+			const refField = textField(postgres, "ref");
+			const isWanted = postgres
+				? "= ANY (ARRAY(SELECT jsonb_array_elements_text(CAST(? AS jsonb))))"
+				: "IN (SELECT value FROM json_each(?))";
+			const rows = await driver.query(
+				`SELECT ${refField} AS ref, COUNT(*) AS count FROM compute_api_records
+					WHERE kind = 'snapshots' AND ${refField} ${isWanted}
+					GROUP BY ${refField}`,
+				[JSON.stringify([...wanted])],
+			);
+			for (const row of rows) {
+				if (typeof row.ref === "string") counts.set(row.ref, sqlNumber(row.count));
+			}
+			return counts;
+		},
 	};
 }

@@ -652,6 +652,18 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(ids(await store.listExpiredAutomaticSnapshots(1_000))).toEqual(["snap_due_1", "snap_due_2"]);
 		expect(ids(await store.listExpiredAutomaticSnapshots(499))).toEqual([]);
 
+		// Ref counts: single, shared across automatic and saved, missing, and empty.
+		await putSnap("snap_shared_save", { kind: "saved", ref: "host_1/snap_due_1", expiresAt: undefined });
+		expect(await store.snapshotRefCounts([])).toEqual(new Map());
+		expect(
+			await store.snapshotRefCounts(["host_1/snap_due_1", "host_1/snap_due_2", "host_1/missing", "host_1/snap_due_1"]),
+		).toEqual(
+			new Map([
+				["host_1/snap_due_1", 2],
+				["host_1/snap_due_2", 1],
+			]),
+		);
+
 		const baseSandbox = (id: string, fields: Partial<StoredSandbox> = {}): StoredSandbox => ({
 			id,
 			accountId: "acc_a",

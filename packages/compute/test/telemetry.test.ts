@@ -881,4 +881,62 @@ describe("the exporter", () => {
 		]);
 		expect((await base.telemetry.get("acc_good"))?.lastExport).toEqual({ at: 55, ok: true, status: 200 });
 	});
+
+	it("writes lastExport once per account flush when both logs and metrics are exported", async () => {
+		const database = await nodeSqliteDatabase.open();
+		try {
+			await migrateComputeStore(database.driver);
+			const queries: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const driver: SqlDriver = {
+				...database.driver,
+				query(sql, params = []) {
+					queries.push({ sql, params });
+					return database.driver.query(sql, params);
+				},
+			};
+			const store = createSqlComputeStore(driver);
+			await store.telemetry.put({
+				id: "acc_1",
+				accountId: "acc_1",
+				endpoint: "https://otel.example",
+				headerNames: [],
+				headers: {},
+				signals: ["logs", "metrics"],
+				updatedAt: 0,
+			});
+			const sample: TelemetryUsageSample = {
+				accountId: "acc_1",
+				sandboxId: "sbx_1",
+				sandboxType: "microvm",
+				cpu: 0.5,
+				memoryBytes: 2048,
+				runningSeconds: 60,
+				at: 1_700_000_060_000,
+				startedAt: 1_700_000_000_000,
+			};
+			const { sent, fakeFetch } = fakeCollector(200);
+			const exporter = createTelemetryExporter({
+				store,
+				fetch: fakeFetch,
+				now: () => 123,
+				collect: async () => [sample],
+			});
+			exporter.record({ event, sandboxType: "microvm" });
+
+			queries.length = 0;
+			await exporter.flush();
+
+			expect(sent.map((request) => request.url)).toEqual([
+				"https://otel.example/v1/logs",
+				"https://otel.example/v1/metrics",
+			]);
+			const telemetryUpdates = queries.filter(
+				({ sql, params }) => sql.startsWith("UPDATE compute_api_records") && params.includes("telemetry"),
+			);
+			expect(telemetryUpdates).toHaveLength(1);
+			expect((await store.telemetry.get("acc_1"))?.lastExport).toEqual({ at: 123, ok: true, status: 200 });
+		} finally {
+			await database.close();
+		}
+	});
 });
