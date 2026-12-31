@@ -105,10 +105,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 				const reachable = host.connected !== false;
 				// A host enrolled into an account stays that account's: the registry says so, or the enrolment it spent does
 				// (looked up once, when the host is first seen). Once private, never shared again.
-				const enrolment =
-					known === undefined && (host.accountId === undefined || host.poolId === undefined)
-						? await enrolmentOf(host.id)
-						: undefined;
+				const enrolment = known === undefined ? await enrolmentOf(host.id) : undefined;
 				const accountId = known?.accountId ?? host.accountId ?? enrolment?.accountId;
 				// Its pool: the one it is in; else, first seen, the one its join token named; else (one from before pools, or
 				// a pool that has gone) its owner's default (`poolFor`). A revoked host's is left.
@@ -194,6 +191,7 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 					labels: { ...host.labels },
 					...(accountId === undefined ? {} : { accountId }),
 					...(poolId === undefined ? {} : { poolId }),
+					...(enrolment === undefined ? {} : { joinTokenId: enrolment.id }),
 					joinedAt: now(),
 					lastSeenAt: now(),
 				};

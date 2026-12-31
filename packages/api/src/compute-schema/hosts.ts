@@ -339,6 +339,12 @@ export const Host = Type.Object(
 					"only from a host this control plane hasn't seen since pools came in.",
 			),
 		),
+		joinTokenId: Type.Optional(
+			id(
+				"The ID of the join token it joined with (`HostJoinToken`), so whoever made the token can tell the host is " +
+					"theirs. Absent from a host that joined before this was kept.",
+			),
+		),
 		joinedAt: Timestamp,
 		lastSeenAt: Type.Optional(Timestamp),
 		drainedAt: Type.Optional(

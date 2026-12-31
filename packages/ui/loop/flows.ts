@@ -30,6 +30,17 @@ async function until(page: Page, what: string, test: () => unknown): Promise<voi
 	});
 }
 
+/** Waits for `read` to answer `wanted`, as the page catches up with the pointer, or says what it answered instead. */
+async function settles<T>(what: string, read: () => Promise<T>, wanted: T): Promise<void> {
+	const until = Date.now() + 5_000;
+	let found = await read();
+	while (found !== wanted && Date.now() < until) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		found = await read();
+	}
+	is(what, found, wanted);
+}
+
 /** What has focus: its element, and its accessible name. */
 const focused = (page: Page): Promise<string> =>
 	page.evaluate(() => {
@@ -1158,19 +1169,19 @@ const FLOWS: readonly Flow[] = [
 				const fill = () => row.evaluate((element) => getComputedStyle(element).backgroundColor);
 				await page.mouse.move(0, 0);
 				const plain = await fill();
-				is(`${name}'s actions at rest`, await actions.isVisible(), stays);
+				await settles(`${name}'s actions at rest`, () => actions.isVisible(), stays);
 				await row.hover();
 				await actions.click();
 				await page.getByRole("menuitem", { name: "Rename" }).waitFor();
 				await page.mouse.move(0, 0);
-				is(`${name}'s actions with the menu open`, await actions.isVisible(), true);
-				is(`${name}'s trailing slot with the menu open`, await status.isVisible(), false);
-				is(`${name} is lit with the menu open`, (await fill()) !== plain, true);
+				await settles(`${name}'s actions with the menu open`, () => actions.isVisible(), true);
+				await settles(`${name}'s trailing slot with the menu open`, () => status.isVisible(), false);
+				await settles(`${name} is lit with the menu open`, async () => (await fill()) !== plain, true);
 				await page.keyboard.press("Escape");
 				await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-				is(`${name}'s actions once it is closed`, await actions.isVisible(), stays);
-				is(`${name}'s trailing slot once it is closed`, await status.isVisible(), true);
-				is(`${name} is lit once it is closed`, (await fill()) !== plain, false);
+				await settles(`${name}'s actions once it is closed`, () => actions.isVisible(), stays);
+				await settles(`${name}'s trailing slot once it is closed`, () => status.isVisible(), true);
+				await settles(`${name} is lit once it is closed`, async () => (await fill()) !== plain, false);
 			}
 		},
 	},

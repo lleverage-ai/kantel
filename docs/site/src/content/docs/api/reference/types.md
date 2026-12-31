@@ -1379,6 +1379,7 @@ A machine that runs sandboxes. It dials out to the control plane; it takes no in
 | `labels` | Record&lt;string, string&gt; | yes |  |
 | `accountId` | string | no | The account the host belongs to, when it was added to one by its people: only that account's sandboxes run on it. Absent for a host the deployment's super-admin joined, which any account's sandboxes may use. |
 | `poolId` | string | no | The pool it is in (`Pool`): one of its account's pools, or of the deployment's for a shared host. Absent only from a host this control plane hasn't seen since pools came in. |
+| `joinTokenId` | string | no | The ID of the join token it joined with (`HostJoinToken`), so whoever made the token can tell the host is theirs. Absent from a host that joined before this was kept. |
 | `joinedAt` | integer | yes | Epoch milliseconds, UTC. |
 | `lastSeenAt` | integer | no | Epoch milliseconds, UTC. |
 | `drainedAt` | integer | no | Unix timestamp in ms when the host entered draining state. Absent when not draining. |

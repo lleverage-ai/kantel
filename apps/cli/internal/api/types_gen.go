@@ -1757,6 +1757,8 @@ type Host struct {
 	Evacuation *HostEvacuationProgress `json:"evacuation,omitempty"`
 	// The host's ID, such as `host_6t5r4e`.
 	ID string `json:"id"`
+	// The ID of the join token it joined with (`HostJoinToken`), so whoever made the token can tell the host is theirs. Absent from a host that joined before this was kept.
+	JoinTokenID *string `json:"joinTokenId,omitempty"`
 	// Epoch milliseconds, UTC.
 	JoinedAt int64             `json:"joinedAt"`
 	KVM      bool              `json:"kvm"`
