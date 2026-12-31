@@ -178,6 +178,8 @@ export interface HostsService
 				sink: PortSink,
 				hostId?: string,
 			): Promise<OpenedFile>;
+			/** Whether a host's files stream through this gateway: its link is here, not another replica's. */
+			streamsHere(hostId: string): boolean;
 		};
 	/** Template snapshots, which hosts build and keep apart from sandboxes' snapshots (microVMs only). */
 	readonly templates: TemplateBuilds;
@@ -580,6 +582,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		grantKeysChanged: welcomes.grantKeysChanged,
 		poolChanged: welcomes.poolChanged,
 		sandboxes: {
+			streamsHere: (hostId) => local.connected(hostId),
 			choose: placing.choose,
 			create: placing.create,
 			fork: placing.fork,

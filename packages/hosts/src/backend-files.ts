@@ -152,6 +152,24 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		};
 	};
 
+	/**
+	 * Refuses a file that would take several ranged reads and says no revision: each opens the path again, and only that
+	 * tells one file from another of its size put in its place.
+	 */
+	function requireTellable({
+		size,
+		revision,
+	}: {
+		readonly size: number;
+		readonly revision?: string | undefined;
+	}): void {
+		if (size <= READ_PART_BYTES || revision !== undefined) return;
+		throw new KantelError(
+			"not_supported",
+			"This sandbox's file can't be streamed by this gateway: its host's agent or image is too old. Read it in parts",
+		);
+	}
+
 	/** The file in ranged reads, one at a time as its reader takes them: a call each, which any host and replica carries. */
 	async function readInParts(sandboxId: string, path: string): Promise<FileStream> {
 		const part = async (offset: number) => {
@@ -161,13 +179,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		// Read before it is answered, so a file that can't be is refused, not cut short.
 		let next: Awaited<ReturnType<typeof part>> | undefined = await part(0);
 		const { size, revision } = next;
-		// Each part opens the path again: only a revision tells one file from another of its size put in its place.
-		if (revision === undefined && next.bytes.byteLength < size) {
-			throw new KantelError(
-				"not_supported",
-				"This sandbox's file can't be streamed by this gateway: its host's agent or image is too old. Read it in parts",
-			);
-		}
+		requireTellable(next);
 		let at = 0;
 		const body = new ReadableStream<Uint8Array>(
 			{
@@ -321,9 +333,11 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		async fileStreamSize(sandboxId, path) {
 			const leave = await place(sandboxId);
 			try {
-				await requireStreamingHost(sandboxId);
+				const hostId = await requireStreamingHost(sandboxId);
 				// A byte of it: a host takes a length of 0 for the whole file.
-				return (await readFile(sandboxId, path, { offset: 0, length: 1 })).size;
+				const read = await readFile(sandboxId, path, { offset: 0, length: 1 });
+				if (!hosts.sandboxes.streamsHere(hostId)) requireTellable(read);
+				return read.size;
 			} finally {
 				leave();
 			}

@@ -110,6 +110,38 @@ describe("gateway replicas behind a load balancer", { timeout: 30_000 }, () => {
 		expect(host.calls.filter((method) => method === "sandbox.files.open")).toHaveLength(3);
 	});
 
+	it("refuse a large file of a host that can't tell one from another, whole or asked about, but where it streams", async () => {
+		const driver = await sharedDatabase(cleanups);
+		const a = await startReplica(driver, cleanups);
+		const b = await startReplica(driver, cleanups);
+		const { hostId, credential } = await joinHost(a);
+		await connectHost(a, hostId, credential, cleanups, [], {
+			facts: { features: [HOST_FEATURES.fileStreams] },
+			files: new Map([
+				["/big", new Uint8Array(1024 * 1024 + 1)],
+				["/small", new Uint8Array(1024 * 1024)],
+			]),
+			unrevised: true,
+		});
+		await b.cluster.cluster.tick();
+		await a.relay.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-far" });
+		for (const { relay } of [a, b]) {
+			const backend = createHostBackend({
+				hosts: relay.service,
+				publicUrl: "http://kantel.test",
+				tickets: relay.tickets,
+			});
+			const both = async (path: string) => {
+				const said = await backend.fileStreamSize?.("sbx-far", path).catch((error) => error.code);
+				const read = await backend.readFileStream?.("sbx-far", path).catch((error) => error.code);
+				return [said, typeof read === "string" ? read : read?.size];
+			};
+			expect(await both("/small")).toEqual([1024 * 1024, 1024 * 1024]);
+			const big = relay === a.relay ? 1024 * 1024 + 1 : "not_supported";
+			expect(await both("/big")).toEqual([big, big]);
+		}
+	});
+
 	it("open a port again where its host's link drops as the other replica opens it", async () => {
 		const driver = await sharedDatabase(cleanups);
 		const a = await startReplica(driver, cleanups);
