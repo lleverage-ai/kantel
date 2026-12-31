@@ -3511,7 +3511,7 @@
 			"get": {
 				"operationId": "listCommands",
 				"summary": "List a sandbox's commands",
-				"description": "Its commands, newest first, also while it is stopped. A key needs `exec`.",
+				"description": "Its commands, newest first, also while it is stopped, each with the end of its output (`outputBytes`): one with more says so (`outputCut`). A page is about 4 MiB at most, so it may hold fewer than `limit`; `nextCursor` goes on. A key needs `exec`.",
 				"tags": ["commands"],
 				"parameters": [
 					{
@@ -3541,6 +3541,36 @@
 						"description": "A previous page's `nextCursor`.",
 						"schema": {
 							"type": "string"
+						}
+					},
+					{
+						"name": "outputBytes",
+						"in": "query",
+						"required": false,
+						"description": "Answer at most this many bytes of the end of each command's `stdout` and `stderr`: default 4096, at most 65536. 0 answers none.",
+						"schema": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 65536
+						}
+					},
+					{
+						"name": "since",
+						"in": "query",
+						"required": false,
+						"description": "Only commands started at or after this time. To follow a list, ask from its newest command's `startedAt`, with those last seen running in `also`.",
+						"schema": {
+							"type": "integer"
+						}
+					},
+					{
+						"name": "also",
+						"in": "query",
+						"required": false,
+						"description": "With `since`: these commands too, whenever they started, after the others. Their IDs, separated by commas.",
+						"schema": {
+							"type": "string",
+							"maxLength": 4096
 						}
 					}
 				],
@@ -17107,6 +17137,10 @@
 					"truncated": {
 						"type": "boolean"
 					},
+					"outputCut": {
+						"type": "boolean",
+						"description": "In a list: `stdout` or `stderr` here is only the end of what Kantel keeps (`outputBytes`). `readCommandOutput` reads the rest, and `getCommand` answers up to 1 MiB of each."
+					},
 					"startedAt": {
 						"type": "integer",
 						"description": "Epoch milliseconds, UTC."
@@ -17117,6 +17151,9 @@
 					},
 					"durationMs": {
 						"type": "integer"
+					},
+					"createdBy": {
+						"$ref": "#/components/schemas/CreatedBy"
 					},
 					"needsMicrovm": {
 						"$ref": "#/components/schemas/CommandNeedsMicrovm"
@@ -17284,6 +17321,9 @@
 					},
 					"durationMs": {
 						"type": "integer"
+					},
+					"createdBy": {
+						"$ref": "#/components/schemas/CreatedBy"
 					},
 					"needsMicrovm": {
 						"$ref": "#/components/schemas/CommandNeedsMicrovm"

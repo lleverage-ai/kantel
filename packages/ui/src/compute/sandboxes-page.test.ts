@@ -100,11 +100,12 @@ describe("a sandbox's logs", () => {
 			createdBy: "Ada",
 			environments: [{ id: "e", name: "dev" }],
 		};
+		const silent = { stdout: "", stderr: "", outputCut: false };
 		const timeline = sandboxTimeline(
 			sandbox,
 			[
-				{ id: "cmd_a", command: "ls", startedAt: 300, by: "Ada" },
-				{ id: "cmd_b", command: "make", startedAt: 500, exitCode: 2, by: "", output: "error" },
+				{ id: "cmd_a", command: "ls", startedAt: 300, by: "Ada", state: "running", ...silent },
+				{ id: "cmd_b", command: "make", startedAt: 500, state: "exited", exitCode: 2, by: "", ...silent },
 			],
 			[
 				{ id: "snap_1", sandboxId: sandbox.id, takenAt: 200, reason: "periodic", sizeBytes: 0, expiresAt: 0 },

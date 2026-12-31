@@ -97,6 +97,96 @@ const FLOWS: readonly Flow[] = [
 			is("focus after Save", await focused(page), "button Actions for api-server");
 		},
 	},
+	{
+		name: "a running command's output follows while it is open and on screen, and at no other time",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const command = page.getByRole("button", { name: "npm run dev" });
+			const output = page.getByRole("region", { name: "stdout" });
+			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
+			const show = (state: "visible" | "hidden") =>
+				page.evaluate((visibility) => {
+					Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
+					document.dispatchEvent(new Event("visibilitychange"));
+				}, state);
+			await command.press("Enter");
+			is("focus", await focused(page), "button npm run dev");
+			await output.waitFor();
+			const first = await lines();
+			await page.waitForTimeout(2_500);
+			const later = await lines();
+			is("more came while it was open", later > first, true);
+			await show("hidden");
+			const hidden = await lines();
+			await page.waitForTimeout(2_500);
+			is("lines while hidden", await lines(), hidden);
+			await show("visible");
+			await page.waitForTimeout(1_500);
+			is("it goes on when shown again", (await lines()) > hidden, true);
+			await command.press("Enter");
+			is("outputs once closed", await output.count(), 0);
+		},
+	},
+	{
+		name: "a long output is read a page at a time, back and on again",
+		story: "compute--sandbox-logs--long-output",
+		run: async (page) => {
+			const output = page.getByRole("region", { name: "stdout" });
+			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
+			await page.getByRole("button", { name: "Earlier" }).press("Enter");
+			await page.getByText("61 KB to 125 KB of 189 KB").waitFor();
+			is("one page of it at most", ((await output.textContent()) ?? "").length <= 65_536, true);
+			await page.getByRole("button", { name: "Later" }).click();
+			await page.getByText("125 KB to 189 KB of 189 KB").waitFor();
+		},
+	},
+	{
+		name: "a running command's earlier output is read without being pulled back to its end",
+		story: "compute--sandbox-logs--running-long",
+		run: async (page) => {
+			const output = page.getByRole("region", { name: "stdout" });
+			const text = async () => (await output.textContent()) ?? "";
+			await page.getByRole("button", { name: "Earlier" }).press("Enter");
+			await page.waitForTimeout(500);
+			const earlier = await text();
+			await page.waitForTimeout(2_500);
+			is("it stays while more is printed", (await text()) === earlier, true);
+			await page.getByRole("button", { name: "Later" }).click();
+			await page.waitForTimeout(500);
+			const last = await text();
+			is("it moved on", last === earlier, false);
+			// A page it filled while it was being read is one more press.
+			if (await page.getByRole("button", { name: "Later" }).isEnabled())
+				await page.getByRole("button", { name: "Later" }).click();
+			await page.waitForTimeout(2_500);
+			is("and is followed again", (await text()) === last, false);
+		},
+	},
+	{
+		name: "a running command that isn't followed has its earlier output too",
+		story: "compute--sandbox-logs--four-running",
+		run: async (page) => {
+			const last = page.getByRole("region", { name: "stdout" }).nth(3);
+			const text = async () => (await last.textContent()) ?? "";
+			const earlier = page.getByRole("button", { name: "Earlier" }).nth(3);
+			await earlier.waitFor();
+			const end = await text();
+			await page.waitForTimeout(2_500);
+			is("it isn't followed", (await text()) === end, true);
+			await earlier.click();
+			await page.waitForTimeout(500);
+			const before = await text();
+			is("it went back", before === end, false);
+			// Closing one that is followed gives it that one's place; what is being read stays.
+			await page.getByRole("button", { name: "npm run dev", exact: true }).click();
+			await page.waitForTimeout(2_000);
+			is(
+				"it stays where it was",
+				(await page.getByRole("region", { name: "stdout" }).nth(2).textContent()) === before,
+				true,
+			);
+		},
+	},
 	// In these two the first press is never answered, and a second that got through would be refused with a notice.
 	{
 		name: "Stop, pressed twice, is asked once and keeps focus",

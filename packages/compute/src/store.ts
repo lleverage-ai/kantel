@@ -17,6 +17,7 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
 import type { BackendDiskUsage, CpuFingerprint, SandboxTemplateBoot, SnapshotMadeOn } from "./backend.ts";
+import { type ListedCommand, listed } from "./command-output.ts";
 import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "./github-runners.ts";
 import type { DiskKind } from "./grants.ts";
 import type { SealedValue } from "./secrets.ts";
@@ -1505,6 +1506,25 @@ export interface NewestCursor {
 	readonly seq: number;
 }
 
+export interface CommandsPageOptions {
+	readonly limit: number;
+	/** Strictly past this, or past the first `offset` (an older gateway's cursor). */
+	readonly after?: NewestCursor;
+	readonly offset?: number;
+	/** Only those started at or after this, and those of these IDs. */
+	readonly since?: number;
+	readonly also?: readonly string[];
+	readonly outputBytes: number;
+	/** Stops after the command that takes the page to this many bytes of JSON: one at least is answered. */
+	readonly maxBytes: number;
+}
+
+export interface CommandsPage {
+	readonly items: ListedCommand[];
+	/** Where the next page starts; absent when nothing follows. */
+	readonly next?: NewestCursor;
+}
+
 /** One newest-first batch keyed by `NewestCursor`, with each item's cursor and where the next batch starts. */
 export interface NewestPage<T> {
 	readonly items: T[];
@@ -1698,15 +1718,14 @@ export interface ComputeStore {
 	/** Writes that may take an owner from an organisation, which never leave it without one. */
 	readonly ownerWrites: OwnerWrites;
 	/**
-	 * One page of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
-	 * `newestFirst`), skipping `offset` and returning at most `limit` commands plus whether more follow. SQL stores
-	 * pick the page's IDs from a covering index first and read `data` (which holds stdout and stderr) only for the
-	 * commands answered.
+	 * Up to `limit` of `sandboxId`'s commands, newest first (`startedAt` descending, then `seq` ascending to match
+	 * `newestFirst`), each with at most the last `outputBytes` of its stdout and stderr. SQL stores pick the page's IDs
+	 * from a covering index and cut the output in the database, so the rest of it is never read out; there a NUL or a lone
+	 * surrogate may come as U+FFFD.
 	 */
-	listCommandsPage(
-		sandboxId: string,
-		options: { readonly offset: number; readonly limit: number },
-	): Promise<{ readonly items: StoredCommand[]; readonly hasMore: boolean }>;
+	listCommandsPage(sandboxId: string, options: CommandsPageOptions): Promise<CommandsPage>;
+	/** The IDs of `sandboxId`'s killed commands whose kill its backend hasn't taken yet (`killPending`). */
+	pendingKills(sandboxId: string): Promise<string[]>;
 	/**
 	 * Up to `limit` non-deleting snapshots matching `where`, newest first (`createdAt` descending, then `seq` ascending
 	 * to match `newestFirst`), strictly past `after` when given. SQL stores walk an index on the narrowed key without
@@ -2657,17 +2676,38 @@ export function createMemoryStore(): ComputeStore {
 		diskHolders: diskHolders.collection,
 		diskReports: diskReports.collection,
 		diskHolderWrites: memoryDiskHolderWrites(diskReports, diskHolders, stickyDiskVersions),
-		async listCommandsPage(sandboxId, { offset, limit }) {
-			const take = Math.max(1, limit);
-			const skip = Math.max(0, offset);
+		async listCommandsPage(sandboxId, { limit, after, offset = 0, since, also = [], outputBytes, maxBytes }) {
 			const sorted = commands
 				.entries()
-				.filter(({ record }) => record.sandboxId === sandboxId)
-				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq);
+				.filter(
+					({ seq, record }) =>
+						record.sandboxId === sandboxId &&
+						(since === undefined || record.startedAt >= since || also.includes(record.id)) &&
+						(after === undefined || record.startedAt < after.at || (record.startedAt === after.at && seq > after.seq)),
+				)
+				.sort((a, b) => b.record.startedAt - a.record.startedAt || a.seq - b.seq)
+				.slice(offset);
+			const items: ListedCommand[] = [];
+			let bytes = 0;
+			for (const { record } of sorted.slice(0, Math.max(1, limit))) {
+				if (bytes >= maxBytes) break;
+				const item = listed(structuredClone(record), outputBytes);
+				bytes += new TextEncoder().encode(JSON.stringify(item)).byteLength;
+				items.push(item);
+			}
+			const last = sorted[items.length - 1];
 			return {
-				items: sorted.slice(skip, skip + take).map(({ record }) => structuredClone(record)),
-				hasMore: skip + take < sorted.length,
+				items,
+				...(last !== undefined && items.length < sorted.length
+					? { next: { at: last.record.startedAt, seq: last.seq } }
+					: {}),
 			};
+		},
+		async pendingKills(sandboxId) {
+			return commands
+				.entries()
+				.filter(({ record }) => record.sandboxId === sandboxId && record.state === "killed" && record.killPending)
+				.map(({ record }) => record.id);
 		},
 		async listSnapshotsPage(where, { limit, after }) {
 			const take = Math.max(1, limit);

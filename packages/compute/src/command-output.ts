@@ -56,6 +56,31 @@ const storedBytes = (text: string): number => storedPrefix(text, Number.POSITIVE
 
 export type CommandStream = "stdout" | "stderr";
 
+/** A command without its output. */
+export type CommandHead = Omit<StoredCommand, CommandStream | "truncated" | "cut">;
+
+/** A command as a list has it: with only the end of each stream, and whether that left any out (`outputCut`). */
+export type ListedCommand = CommandHead & Pick<StoredCommand, CommandStream | "truncated"> & { outputCut: boolean };
+
+const isWithin = (byte: number | undefined): boolean => byte !== undefined && (byte & 0xc0) === 0x80;
+
+/** The end of `text` that fits in `max` bytes of UTF-8, in whole characters. */
+export function outputEnd(text: string, max: number): string {
+	const bytes = new TextEncoder().encode(text);
+	let from = Math.max(0, bytes.byteLength - max);
+	if (from === 0) return text;
+	while (isWithin(bytes[from])) from++;
+	return new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes.subarray(from));
+}
+
+/** A command read whole, as a list has it. */
+export function listed(command: StoredCommand, outputBytes: number): ListedCommand {
+	const { cut: _, ...rest } = command;
+	const stdout = outputEnd(command.stdout, outputBytes);
+	const stderr = outputEnd(command.stderr, outputBytes);
+	return { ...rest, stdout, stderr, outputCut: stdout !== command.stdout || stderr !== command.stderr };
+}
+
 /** What a record keeps of a stream, and whether some of the stream was left out. */
 interface Kept {
 	readonly text: string;

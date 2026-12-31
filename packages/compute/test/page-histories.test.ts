@@ -58,23 +58,19 @@ describe("paged histories and prefix deletion", () => {
 		const timeout = kind.testTimeoutMs === undefined ? {} : { timeout: kind.testTimeoutMs };
 
 		it(
-			`pages commands newest-first on ${kind.name} without reading output of unanswered commands`,
+			`pages commands newest-first on ${kind.name} without reading out more of their output than it answers`,
 			timeout,
 			async () => {
 				const database = await kind.open();
 				cleanups.push(() => database.close());
 				await migrateComputeStore(database.driver);
 
-				const readBodies: string[] = [];
+				let readOut = 0;
 				const trackedDriver: SqlDriver = {
 					dialect: database.driver.dialect,
 					async query<Row extends SqlRow = SqlRow>(sql: string, params?: readonly SqlValue[]): Promise<Row[]> {
 						const rows = await database.driver.query<Row>(sql, params);
-						if (sql.includes("kind = 'commands'")) {
-							for (const row of rows) {
-								if (typeof row.data === "string") readBodies.push(row.data);
-							}
-						}
+						if (sql.includes("kind = 'commands'")) readOut += JSON.stringify(rows).length;
 						return rows;
 					},
 					batch: (stmts) => database.driver.batch(stmts),
@@ -107,7 +103,7 @@ describe("paged histories and prefix deletion", () => {
 							cwd: "/",
 							state: "exited",
 							exitCode: 0,
-							stdout: `MARKER_CMD_${i}_${"a".repeat(256)}`,
+							stdout: `${"a".repeat(100_000)}END_${i}`,
 							stderr: "",
 							truncated: false,
 							startedAt,
@@ -118,25 +114,18 @@ describe("paged histories and prefix deletion", () => {
 					}
 
 					wholeCommandLists.splice(0);
-					readBodies.splice(0);
+					readOut = 0;
 
 					const pages: string[][] = [];
 					const cursors: (string | undefined)[] = [];
 					let cursor: string | undefined;
 					for (;;) {
-						const beforeReads = readBodies.length;
-						const page = await tom.listCommands(sandbox.id, { limit: 2, cursor });
+						const page = await tom.listCommands(sandbox.id, { limit: 2, cursor, outputBytes: 5 });
 						const ids = page.items.map((item) => item.id);
 						pages.push(ids);
 						cursors.push(page.nextCursor);
-						if (store === watchedSql) {
-							// Every `data` blob read for this page must belong strictly to the commands returned on this page.
-							const pageReads = readBodies.slice(beforeReads);
-							expect(pageReads).toHaveLength(ids.length);
-							for (const body of pageReads) {
-								const parsed = JSON.parse(body) as StoredCommand;
-								expect(ids).toContain(parsed.id);
-							}
+						for (const { id, stdout, outputCut } of page.items) {
+							expect([stdout, outputCut]).toEqual([id.replace("cmd", "END"), true]);
 						}
 						if (page.nextCursor === undefined) break;
 						cursor = page.nextCursor;
@@ -144,11 +133,17 @@ describe("paged histories and prefix deletion", () => {
 					answers.push({ pages, cursors });
 				}
 
+				expect(readOut).toBeLessThan(10_000);
 				expect(wholeCommandLists).toEqual([]);
-				expect(answers[1]).toEqual(answers[0]);
+				expect(answers[1]?.pages).toEqual(answers[0]?.pages);
 				expect(answers[1]?.pages).toEqual([["cmd_6", "cmd_5"], ["cmd_4", "cmd_1"], ["cmd_2", "cmd_3"], ["cmd_0"]]);
-				// Offset cursors remain compatible with previous gateways (`btoa(String(offset))`).
-				expect(answers[1]?.cursors).toEqual([btoa("2"), btoa("4"), btoa("6"), undefined]);
+				// A cursor an older gateway gave, an offset, goes on from there, and by position after.
+				const { tom } = setup(watchedSql);
+				const [sandbox] = (await tom.listSandboxes()).items;
+				const older = await tom.listCommands(sandbox!.id, { limit: 2, cursor: btoa("4") });
+				expect(older.items.map((item) => item.id)).toEqual(["cmd_2", "cmd_3"]);
+				expect(older.nextCursor).toBe(answers[1]?.cursors[2]);
+				expect(atob(older.nextCursor ?? "")).toMatch(/^t:2000:\d+$/);
 			},
 		);
 

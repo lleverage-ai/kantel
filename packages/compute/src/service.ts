@@ -1387,6 +1387,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 		startPollMs,
 		work,
 		access,
+		makers,
 		activity,
 		fence,
 		once,

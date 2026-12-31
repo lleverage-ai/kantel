@@ -202,6 +202,8 @@ kantel ps sbx_g2yy5jhyqr                # the sandbox's commands, newest first
 kantel kill sbx_g2yy5jhyqr "$cmd"
 ```
 
+`kantel ps --json` has the end of each command's output, with `outputCut` where there is more; `attach` prints it from the start.
+
 `attach` exits with the command's exit code once it ends. Kantel keeps the first 1 MiB of each of a command's streams, so send a chatty job's output to a file and copy the file out.
 
 `kantel exec` starts every command by its ID and follows it, so a command keeps running when its sandbox's host reconnects to Kantel or Kantel's gateway restarts, and `exec` and `attach` carry on following it, its output still coming as it is written. If `kantel` can't reach Kantel for two minutes, its own connection reset included, it stops following and exits `1` with the command's ID, which may still be running: `kantel attach <sandbox> <command>` picks it up again, from its output so far. If the start itself gets no answer, `kantel` can't know the ID and says so: `kantel ps <sandbox>` lists the command if it started. A host on a kantel-host from before this ends its commands when it reconnects, and says so in the command's stderr.

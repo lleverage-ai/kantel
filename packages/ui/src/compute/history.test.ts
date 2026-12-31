@@ -26,7 +26,10 @@ describe("a history read again", () => {
 
 describe("a sandbox's timeline read in parts", () => {
 	it("shows nothing from before the time both its commands and its snapshots are read back to", () => {
-		const command = (at: number) => ({ id: `cmd_${at}`, command: "true", startedAt: at, by: "" });
+		const command = (at: number) => ({
+			...{ id: `cmd_${at}`, command: "true", startedAt: at, by: "", state: "exited" as const },
+			...{ stdout: "", stderr: "", outputCut: false },
+		});
 		const snapshot = (at: number) => ({
 			id: `snap_${at}`,
 			sandboxId: "sbx_1",

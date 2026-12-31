@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -501,9 +502,19 @@ func commandsAndFiles() cli.Section {
 					return err
 				}
 				var raw json.RawMessage
-				page, err := client.ListCommands(c.Ctx, id, &api.ListCommandsQuery{Cursor: StrPtr(c, "cursor")}, api.Raw(&raw))
+				query := &api.ListCommandsQuery{Cursor: StrPtr(c, "cursor")}
+				if !c.JSON {
+					// The table has none of their output.
+					query.OutputBytes = intp(0)
+				}
+				page, err := client.ListCommands(c.Ctx, id, query, api.Raw(&raw))
 				if err != nil {
 					return err
+				}
+				if c.JSON && slices.ContainsFunc(page.Items, func(command api.Command) bool {
+					return command.OutputCut != nil && *command.OutputCut
+				}) {
+					c.Note("kantel: where outputCut is true, stdout and stderr are only their ends; kantel attach " + id + " <command> prints them whole")
 				}
 				c.Emit(raw, page, func() string {
 					if len(page.Items) == 0 {

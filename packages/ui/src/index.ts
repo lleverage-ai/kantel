@@ -35,6 +35,8 @@ export type {
 	BaseImageTemplate,
 	BaseImageVersion,
 	BillingSource,
+	CommandEnd,
+	CommandOutputPart,
 	ComputeAccount,
 	ComputeSource,
 	ComputeViewer,
