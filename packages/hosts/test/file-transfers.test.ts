@@ -202,16 +202,14 @@ it("a download in parts is of one file: whole if it stays, failed if another tak
 			}),
 		).rejects.toMatchObject({ code: "conflict" });
 	}
-	// From an older guest agent, which says no revision, its size is all there is.
-	await expect(
-		download(() => {
-			host.files.set("/f", file(2, 2 * 1024 * 1024));
-			host.revision = undefined;
-		}),
-	).rejects.toMatchObject({ code: "conflict" });
+	// An older guest agent says no revision, so two files of a size can't be told apart: only one that comes whole in the
+	// first part is read.
 	host.revision = undefined;
-	host.files.set("/f", file(1));
-	expect((await new Response((await read("/f")).body).arrayBuffer()).byteLength).toBe(3 * 1024 * 1024);
+	await expect(read("/f")).rejects.toMatchObject({ code: "not_supported" });
+	for (const size of [0, 1024 * 1024]) {
+		host.files.set("/f", file(1, size));
+		expect((await new Response((await read("/f")).body).arrayBuffer()).byteLength).toBe(size);
+	}
 });
 
 it("an upload is ended though the object holding its host's link has stopped answering", async () => {

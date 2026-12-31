@@ -161,6 +161,13 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		// Read before it is answered, so a file that can't be is refused, not cut short.
 		let next: Awaited<ReturnType<typeof part>> | undefined = await part(0);
 		const { size, revision } = next;
+		// Each part opens the path again: only a revision tells one file from another of its size put in its place.
+		if (revision === undefined && next.bytes.byteLength < size) {
+			throw new KantelError(
+				"not_supported",
+				"This sandbox's file can't be streamed by this gateway: its host's agent or image is too old. Read it in parts",
+			);
+		}
 		let at = 0;
 		const body = new ReadableStream<Uint8Array>(
 			{
@@ -169,7 +176,6 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 					const read = next ?? (await part(at));
 					const { bytes } = read;
 					next = undefined;
-					// Each part opens the path again. One from before revisions has its size alone to go by.
 					if (read.size !== size || read.revision !== revision || bytes.byteLength === 0) {
 						throw new KantelError("conflict", "The file changed while it was read");
 					}

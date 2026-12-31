@@ -272,7 +272,7 @@ export async function connectHost(
 					}
 					if (message.method === "sandbox.files.read") {
 						const part = data.subarray(file.offset, (file.offset ?? 0) + (file.length ?? data.byteLength));
-						return answer({ data: Buffer.from(part).toString("base64"), fileSize: data.byteLength });
+						return answer({ data: Buffer.from(part).toString("base64"), fileSize: data.byteLength, revision: "one" });
 					}
 					answer({ size: data.byteLength });
 					for (let at = 0; at < data.byteLength; at += 32 * 1024) {
