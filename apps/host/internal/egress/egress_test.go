@@ -278,6 +278,37 @@ func TestUpstreamHeadersCantSpoofIdentity(t *testing.T) {
 	}
 }
 
+// A user and password in the upstream's URL are sent it on every way out, as Proxy-Authorization, but a header that
+// says otherwise is what the account chose.
+func TestCredentialsInTheUpstreamsURL(t *testing.T) {
+	up := newUpstream(t)
+	for _, c := range []struct {
+		userinfo string
+		headers  map[string]string
+		want     string
+	}{
+		{"team:p%40ss@", nil, "Basic dGVhbTpwQHNz"},
+		{"team:p%40ss@", map[string]string{"proxy-authorization": "Bearer t"}, "Bearer t"},
+		{"@", nil, ""},
+	} {
+		p := startProxy(t, map[netip.Addr]Rules{loopback: {SandboxID: "sbx_1", Mode: "proxy", Upstream: "http://" + c.userinfo + up.l.Addr().String(), Headers: c.headers}})
+		for _, request := range []string{
+			"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+		} {
+			conn, r := dial(t, p)
+			io.WriteString(conn, request)
+			if _, err := http.ReadResponse(r, nil); err != nil {
+				t.Fatal(err)
+			}
+			if h, _ := up.last(); h.Get("Proxy-Authorization") != c.want {
+				t.Errorf("%s with %v sent %q, want %q", c.userinfo, c.headers, h.Get("Proxy-Authorization"), c.want)
+			}
+			conn.Close()
+		}
+	}
+}
+
 // Credentials that are fetched go to the upstream they are for, signed; while they can't be had, what the rules allow is
 // refused, never sent on without them or straight out, and what they deny is refused as ever.
 func TestUpstreamCredentialsAreFetched(t *testing.T) {
