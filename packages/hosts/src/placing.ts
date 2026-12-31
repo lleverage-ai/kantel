@@ -707,7 +707,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			}
 			const { tier, shape, chosen, template, placement, admitted } = attempt;
 			if (over.owed?.fenced === true) fenceSoon(over.owed.hostId);
-			reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
+			const release = reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
 			const mounts = mountHandoff(chosen.host.facts?.features, input.mounts);
 			try {
 				const sandbox = await onHost<HostSandbox>(
@@ -763,6 +763,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 				};
 			} catch (error) {
 				if (lateErrors.has(error as object)) throw error;
+				// Its host made nothing: the room it was given is free again for what is placed next, its own next try too.
+				if (!unanswered(error)) release();
 				// What a lost host's fence held is put back: its copy's removal is still owed.
 				if (replacing !== undefined && !unanswered(error)) {
 					await putBackLost(placement, over.existing);

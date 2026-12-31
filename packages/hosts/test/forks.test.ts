@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 /** A running sandbox on a host that takes 20 ms over each fork, and counts how many it is at. */
-async function setup(features: readonly string[]) {
+async function setup(features: readonly string[], freeMemoryMiB = 20_000) {
 	const service = createHostsService({
 		store: createMemoryHostStore(),
 		publicUrl: "https://kantel.test",
@@ -46,6 +46,7 @@ async function setup(features: readonly string[]) {
 	});
 	const { hostId } = await service.register({ token: (await root.createHostJoinToken({ name: "box" })).token });
 	const host = new FakeHost(service, hostId, features);
+	host.freeMemoryMiB = freeMemoryMiB;
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 	const { id } = await root.createSandbox({ type: "microvm", wait: true });
@@ -109,5 +110,35 @@ describe("a live fork of several", () => {
 				: undefined;
 		const { items } = await root.forkSandbox(id, { count: 5, wait: true });
 		expect(items.map(({ state }) => state).sort()).toEqual(["error", "error", "running", "running", "running"]);
+	});
+});
+
+describe("a fork of several from a stopped sandbox's snapshot", () => {
+	it("tries one its host refused for room again after the others, which its tries before don't stand in the way of", async () => {
+		// Room for four in all, until the host's next report: the source, as it was made, and its three forks.
+		const { root, host, id } = await setup([HOST_FEATURES.liveForks], 9_000);
+		await root.stopSandbox(id, { wait: true });
+		let making = 0;
+		let refused = 0;
+		const refusing = new Set<unknown>();
+		host.hold = async (method, params) => {
+			if (method !== "sandbox.create") return;
+			// It makes one at a time.
+			if (making > 0) {
+				refusing.add(params.sandboxId);
+				return;
+			}
+			making += 1;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			making -= 1;
+		};
+		host.refuse = (method, { sandboxId }) => {
+			if (method !== "sandbox.create" || !refusing.delete(sandboxId)) return undefined;
+			refused += 1;
+			return { code: "capacity", message: "this host hasn't the disk free" };
+		};
+		const { items } = await root.forkSandbox(id, { count: 3, wait: true });
+		expect(refused).toBeGreaterThan(0);
+		expect(items.map(({ state }) => state)).toEqual(["running", "running", "running"]);
 	});
 });
