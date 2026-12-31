@@ -17,6 +17,7 @@ import {
 } from "./compute-model.ts";
 import { ACTING_STATES, SandboxStateLabel } from "./parts.tsx";
 import { moveProgressText } from "./sandbox-move.tsx";
+import { lostText } from "./sandbox-row-failure.tsx";
 
 /** Its environments, each a link to its page where there is one. */
 function EnvironmentNames({
@@ -191,7 +192,7 @@ function LostNotice({
 						),
 					})}
 		>
-			{sandbox.error ?? "Its host was lost."} Its files went with it.
+			{lostText(sandbox)}
 			{left === undefined ? null : ` ${left.name}, saved from it ${agoText(left.createdAt, now)}, is on another host.`}
 			{failed ? " Its saved snapshots couldn't be checked." : null}
 		</Notice>
