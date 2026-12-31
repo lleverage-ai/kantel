@@ -45,7 +45,21 @@ export interface RouterOptions {
  * Answers a request for one of the routes, or resolves undefined when none matches its method and path, so the server
  * can try its other routes. A request that matches but fails a check rejects with an `invalid` KantelError.
  */
-export type Router<Ctx> = (ctx: Ctx, request: Request) => Promise<Response | undefined>;
+export interface Router<Ctx> {
+	(ctx: Ctx, request: Request): Promise<Response | undefined>;
+	/**
+	 * The route a request is for, not answered yet, so the server can say which it is before it signs the caller in. One
+	 * of the path's in another method where none takes the request's; undefined when the path is no route's.
+	 */
+	find(request: Request): FoundRoute<Ctx> | undefined;
+}
+
+export interface FoundRoute<Ctx> {
+	/** The route's path as it is defined, under the base path: never an ID or a token. */
+	readonly template: string;
+	/** Answers the request, as the router does. Absent when the path doesn't take the request's method. */
+	readonly answer?: (ctx: Ctx) => Promise<Response>;
+}
 
 interface Compiled {
 	readonly route: RouteDefinition;
@@ -184,30 +198,44 @@ export function createRouter<const Rs extends { readonly [id: string]: RouteDefi
 		handler: handlers[id as keyof Rs] as unknown as RouteHandler<RouteDefinition, unknown>,
 	}));
 
-	return async (ctx, request) => {
+	const answerWith = async (
+		{ route, pattern, names, handler }: Compiled,
+		url: URL,
+		path: string,
+		ctx: Ctx,
+		request: Request,
+	): Promise<Response> => {
+		const params = route.params === undefined ? {} : checked(route.params, paramsOf(names, pattern, path), "path");
+		const query =
+			route.query === undefined ? {} : checked(route.query, queryOf(route.query, url.searchParams), "query");
+		const body =
+			route.body === undefined ? undefined : checked(route.body, await readBody(request, maxBodyBytes), "body");
+		const idempotencyKey = route.idempotent === true ? idempotencyKeyOf(request) : undefined;
+		const input = {
+			params,
+			query,
+			body,
+			...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+		} as RouteInput<RouteDefinition>;
+		const output = await handler(ctx, input, request);
+		return output instanceof Response ? output : answer(route.answer.status, output);
+	};
+
+	const find = (request: Request): FoundRoute<Ctx> | undefined => {
 		const url = new URL(request.url);
 		if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) return undefined;
 		const path = url.pathname.slice(basePath.length) || "/";
-		for (const { route, pattern, names, handler } of compiled) {
-			if (route.method !== request.method) continue;
-			const rawParams = paramsOf(names, pattern, path);
-			if (rawParams === undefined) continue;
-			const params = route.params === undefined ? {} : checked(route.params, rawParams, "path");
-			const query =
-				route.query === undefined ? {} : checked(route.query, queryOf(route.query, url.searchParams), "query");
-			const body =
-				route.body === undefined ? undefined : checked(route.body, await readBody(request, maxBodyBytes), "body");
-			const idempotencyKey = route.idempotent === true ? idempotencyKeyOf(request) : undefined;
-			const input = {
-				params,
-				query,
-				body,
-				...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-			} as RouteInput<RouteDefinition>;
-			const output = await handler(ctx, input, request);
-			if (output instanceof Response) return output;
-			return answer(route.answer.status, output);
+		let other: string | undefined;
+		for (const each of compiled) {
+			if (!each.pattern.test(path)) continue;
+			const template = `${basePath}${each.route.path}`;
+			if (each.route.method === request.method) {
+				return { template, answer: (ctx) => answerWith(each, url, path, ctx, request) };
+			}
+			other = template;
 		}
-		return undefined;
+		return other === undefined ? undefined : { template: other };
 	};
+
+	return Object.assign(async (ctx: Ctx, request: Request) => find(request)?.answer?.(ctx), { find });
 }

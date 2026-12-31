@@ -13,7 +13,6 @@
 import {
 	computeRoutes,
 	createRouter,
-	pathPattern,
 	publicComputeRoutes,
 	type SignedInComputeRoutes,
 	STATUS_BY_CODE,
@@ -203,11 +202,6 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 	const router = createRouter(signedInRoutes, created.handlers, routerOptions);
 	// The routes that take no credential are answered before anyone is signed in.
 	const publicRouter = createRouter(publicComputeRoutes, created.publicHandlers, routerOptions);
-	const routes = Object.values(computeRoutes).map((route) => ({
-		method: route.method,
-		pattern: pathPattern(route.path),
-		template: `${basePath}${route.path}`,
-	}));
 	const fileUrlTemplate = `${basePath}${FILE_URL_PATH}/{token}`;
 	const githubWebhookTemplate = `${basePath}/github-runners/{integrationId}/webhook`;
 	const onRequest = options.onRequest;
@@ -247,23 +241,18 @@ export function createComputeApi(options: ComputeApiOptions): ComputeApi {
 				);
 			}
 			if (HOST_AGENT_PATH.test(path)) return undefined;
-			let matched: string | undefined;
-			for (const route of routes) {
-				if (!route.pattern.test(path)) continue;
-				matched = route.template;
-				if (route.method === request.method) break;
-			}
-			if (matched === undefined) return undefined;
-			return runTimed(request.method, matched, async () => {
-				const open = await publicRouter(undefined, request);
-				if (open !== undefined) return open;
+			const open = publicRouter.find(request);
+			const signedIn = open?.answer === undefined ? router.find(request) : undefined;
+			const template = signedIn?.template ?? open?.template;
+			if (template === undefined) return undefined;
+			return runTimed(request.method, template, async () => {
+				if (open?.answer !== undefined) return open.answer(undefined);
 				const principal = await authenticate(request, {
 					store,
 					now: now(),
 					...(options.authenticatePerson === undefined ? {} : { authenticatePerson: options.authenticatePerson }),
 				});
-				const answered = await router(principal, request);
-				if (answered !== undefined) return answered;
+				if (signedIn?.answer !== undefined) return signedIn.answer(principal);
 				return json({ error: { code: "invalid", message: `${request.method} is not allowed here` } }, 405);
 			});
 		},
