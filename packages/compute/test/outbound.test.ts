@@ -27,10 +27,14 @@ function guard(names: { readonly [host: string]: readonly string[] }, allow = ""
 			if (answer === undefined) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
 			return answer;
 		},
-		async reach() {},
-		async post(_url, address) {
-			dialled.push(address);
-			return 200;
+		async connect(_url, address) {
+			return {
+				async post() {
+					dialled.push(address);
+					return 200;
+				},
+				close() {},
+			};
 		},
 	};
 	return { outbound: createOutbound({ dialer, allow: parseOutboundAllow(allow) }), dialled };
@@ -165,23 +169,29 @@ describe("a name with several addresses", () => {
 	const several = (reached: { readonly [address: string]: "opens" | "stalls" | "refuses" }, posted?: () => never) => {
 		const tried: string[] = [];
 		const sent: string[] = [];
+		const closed: string[] = [];
 		const outbound = createOutbound({
 			dialer: {
 				resolve: async () => ["10.0.0.1", ...Object.keys(reached)],
-				async reach(_url, address, signal) {
+				async connect(_url, address, signal) {
 					tried.push(address);
 					if (reached[address] === "refuses") throw Object.assign(new Error("no"), { code: "ECONNREFUSED" });
 					if (reached[address] === "stalls") {
 						await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
 					}
-				},
-				async post(_url, address) {
-					sent.push(address);
-					return posted?.() ?? 200;
+					return {
+						async post() {
+							sent.push(address);
+							return posted?.() ?? 200;
+						},
+						close() {
+							closed.push(address);
+						},
+					};
 				},
 			},
 		});
-		return { tried, sent, post: () => outbound.post("https://hooks.example/", "The endpoint", REQUEST) };
+		return { tried, sent, closed, post: () => outbound.post("https://hooks.example/", "The endpoint", REQUEST) };
 	};
 
 	it("sends to one that connects when another stalls or refuses, never to one that isn't permitted", async () => {
@@ -189,9 +199,11 @@ describe("a name with several addresses", () => {
 		expect((await stalled.post()).status).toBe(200);
 		expect(stalled.sent).toEqual(["2606:4700::1"]);
 		expect(stalled.tried).toEqual(["1.1.1.1", "2606:4700::1"]);
+		expect(stalled.closed).toEqual(["2606:4700::1"]);
 		const refused = several({ "1.1.1.1": "refuses", "1.0.0.1": "opens" });
 		expect((await refused.post()).status).toBe(200);
 		expect(refused.sent).toEqual(["1.0.0.1"]);
+		expect(refused.closed).toEqual(["1.0.0.1"]);
 	});
 
 	it("sends nothing when none connects, within the time allowed, and never sends a failed POST again", async () => {
@@ -205,6 +217,37 @@ describe("a name with several addresses", () => {
 		});
 		expect((await failing.post()).ok).toBe(false);
 		expect(failing.sent).toEqual(["1.1.1.1"]);
+		expect(failing.closed).toEqual(["1.1.1.1"]);
+	});
+
+	it("closes any losing connection that resolves after a winner is chosen", async () => {
+		const closed: string[] = [];
+		const resolvers: (() => void)[] = [];
+		const outbound = createOutbound({
+			dialer: {
+				resolve: async () => ["1.1.1.1", "2606:4700::1"],
+				connect(_url, address) {
+					return new Promise((resolve) => {
+						resolvers.push(() =>
+							resolve({
+								async post() {
+									return 200;
+								},
+								close() {
+									closed.push(address);
+								},
+							}),
+						);
+						// Both resolve together once the staggered second attempt has begun.
+						if (resolvers.length === 2) {
+							for (const finish of resolvers) finish();
+						}
+					});
+				},
+			},
+		});
+		expect((await outbound.post("https://hooks.example/", "The endpoint", REQUEST)).status).toBe(200);
+		expect(closed.sort()).toEqual(["1.1.1.1", "2606:4700::1"]);
 	});
 });
 

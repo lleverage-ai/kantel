@@ -66,8 +66,16 @@ async function checks(cert: Buffer, key: Buffer): Promise<void> {
 	const endless = new Promise<void>((resolve) => {
 		endlessClosed = resolve;
 	});
+	let secureConnections = 0;
+	let plainConnections = 0;
 	const secure = createHttpsServer({ cert, key }, answer);
+	secure.on("connection", () => {
+		secureConnections++;
+	});
 	const plain = createHttpServer(answer);
+	plain.on("connection", () => {
+		plainConnections++;
+	});
 	const port = await listening(secure);
 	const plainPort = await listening(plain);
 	const url = `https://hook.test:${port}/in?a=1`;
@@ -110,9 +118,20 @@ async function checks(cert: Buffer, key: Buffer): Promise<void> {
 		0,
 	);
 
-	// Of several addresses only those that pass are dialled, and one that refuses the connection gives way to the next.
+	// Of several addresses only those that pass are dialled, one that refuses gives way to the next, and the winning
+	// connection carries the POST itself (one TCP connection, not a probe plus a second dial).
+	const secureBefore = secureConnections;
 	const several = guarded({ "hook.test": [["10.255.255.1", "127.0.0.2", "127.0.0.1"]] }, "127.0.0.0/8");
 	assert.equal((await several.outbound.post(url, "The endpoint", REQUEST)).status, 200);
+	assert.equal(secureConnections - secureBefore, 1);
+
+	const plainBefore = plainConnections;
+	const severalPlain = guarded({ "hook.test": [["127.0.0.2", "127.0.0.1"]] }, "127.0.0.0/8");
+	assert.equal(
+		(await severalPlain.outbound.post(`http://hook.test:${plainPort}/in`, "The endpoint", REQUEST)).status,
+		200,
+	);
+	assert.equal(plainConnections - plainBefore, 1);
 
 	// The certificate is still the name's to prove.
 	const misnamed = await guarded({ "other.test": [["127.0.0.1"]] }, "other.test").outbound.post(
@@ -169,6 +188,25 @@ async function checks(cert: Buffer, key: Buffer): Promise<void> {
 	);
 	assert.deepEqual(late, { ok: false, error: "The endpoint didn't answer within 0.5 seconds" });
 	assert.ok(Date.now() - started < 3_000);
+
+	// An interim 100 Continue is skipped to read the final status, and oversized headers are rejected.
+	const raw = createTcpServer((socket) => {
+		socket.on("error", () => undefined);
+		socket.once("data", (chunk) => {
+			if (chunk.toString().startsWith("POST /continue ")) {
+				socket.write("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n");
+			} else {
+				socket.write(`HTTP/1.1 200 OK\r\n${"x-pad: aaaaaaaaaa\r\n".repeat(1200)}\r\n`);
+			}
+		});
+	});
+	const rawPort = await listening(raw);
+	const rawOutbound = createNodeOutbound(parseOutboundAllow("127.0.0.1"));
+	assert.deepEqual(await rawOutbound.post(`http://127.0.0.1:${rawPort}/continue`, "The endpoint", REQUEST), {
+		ok: true,
+		status: 204,
+	});
+	assert.equal((await rawOutbound.post(`http://127.0.0.1:${rawPort}/overflow`, "The endpoint", REQUEST)).ok, false);
 }
 
 const script = fileURLToPath(import.meta.url);

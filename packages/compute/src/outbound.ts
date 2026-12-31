@@ -211,14 +211,20 @@ export interface OutboundResult {
 	readonly refused?: boolean;
 }
 
+/** A connection opened to one of a host's permitted addresses, before the POST is sent over it. */
+export interface OutboundConnection {
+	/** Posts to `url` over this connection, following nothing, and answers its status. */
+	post(url: URL, headers: Headers, body: string, signal: AbortSignal): Promise<number>;
+	/** Closes the connection when unused or after the POST finishes. */
+	close(): void;
+}
+
 /** Resolves names and connects to a chosen address, where the runtime can (`outbound-node.ts`). */
 export interface OutboundDialer {
 	/** Every address a name has now. */
 	resolve(host: string): Promise<readonly string[]>;
-	/** Resolves once a connection to `address` opens, and closes it: which of a name's addresses to use. */
-	reach(url: URL, address: string, signal: AbortSignal): Promise<void>;
-	/** Posts to `url` over a connection to `address`, following nothing, and answers its status. */
-	post(url: URL, address: string, headers: Headers, body: string, signal: AbortSignal): Promise<number>;
+	/** Opens a connection to `address` (`OutboundConnection`), so one of a name's addresses is dialled and used once. */
+	connect(url: URL, address: string, signal: AbortSignal): Promise<OutboundConnection>;
 }
 
 export interface Outbound {
@@ -375,7 +381,14 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 			const url = read(text);
 			const refuse = (why: string): OutboundResult => ({ ok: false, refused: true, error: `Not sent: the URL ${why}` });
 			if (typeof url === "string") return refuse(url);
-			const signal = AbortSignal.timeout(request.timeoutMs);
+			const controller = new AbortController();
+			const { signal } = controller;
+			// A timer of our own rather than `AbortSignal.timeout`: Bun 1.3 cancels a timeout signal's timer once its last
+			// listener is removed between `connect` and `post`, and clearing it here leaves no timer behind once answered.
+			const timer = setTimeout(
+				() => controller.abort(Object.assign(new Error("Timed out"), { name: "TimeoutError" })),
+				request.timeoutMs,
+			);
 			try {
 				const headers = new Headers(request.headers);
 				for (const name of FRAMING) headers.delete(name);
@@ -394,9 +407,13 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 					const addresses = await addressesOf(url, dialer, signal);
 					const permitted = addresses.filter((address) => permits(url, address));
 					if (permitted.length === 0) return refuse(whyNot(url, addresses));
-					// One address gets the POST, chosen before anything is sent, so none is ever sent twice.
-					const address = await firstReached(dialer, url, permitted, signal);
-					status = await dialer.post(url, address, headers, request.body, signal);
+					// One connection gets the POST, opened to a permitted address before anything is sent, so none is ever sent twice.
+					const connection = await firstReached(dialer, url, permitted, signal);
+					try {
+						status = await connection.post(url, headers, request.body, signal);
+					} finally {
+						connection.close();
+					}
 				}
 				if (status !== undefined && status >= 200 && status <= 299) return { ok: true, status };
 				const moved = status !== undefined && status >= 300 && status <= 399 && status !== 304;
@@ -407,24 +424,27 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 				};
 			} catch (error) {
 				return { ok: false, error: failure(error, who, signal, request.timeoutMs) };
+			} finally {
+				clearTimeout(timer);
 			}
 		},
 	};
 }
 
 /**
- * The first of a host's permitted addresses that takes a connection, each tried `STAGGER_MS` after the one before or as
- * soon as that one fails, IPv4 and IPv6 in turn: one that never answers doesn't use up the time the others have. A host
- * with one address isn't tried first, so it costs no connection more.
+ * Opens a connection to the first of a host's permitted addresses that answers, each tried `STAGGER_MS` after the one
+ * before or as soon as that one fails, IPv4 and IPv6 in turn: one that never answers doesn't use up the time the others
+ * have, and the winning connection itself carries the POST (no second dial). Any losing connection that opens after a
+ * winner is closed immediately.
  */
 async function firstReached(
 	dialer: OutboundDialer,
 	url: URL,
 	permitted: readonly string[],
 	signal: AbortSignal,
-): Promise<string> {
+): Promise<OutboundConnection> {
 	const [only] = permitted;
-	if (only !== undefined && permitted.length === 1) return only;
+	if (only !== undefined && permitted.length === 1) return dialer.connect(url, only, signal);
 	const four = permitted.filter((address) => !address.includes(":"));
 	const six = permitted.filter((address) => address.includes(":"));
 	const order = Array.from({ length: Math.max(four.length, six.length) }, (_, index) => [four[index], six[index]])
@@ -433,20 +453,28 @@ async function firstReached(
 		.slice(0, MAX_TRIED);
 	// Ends the tries still open once one has won.
 	const settled = new AbortController();
+	let won = false;
 	try {
 		let previous: Promise<unknown> = Promise.resolve();
 		const tries = order.map((address, index) => {
 			const turn = index === 0 ? previous : Promise.race([previous, delay(index * STAGGER_MS, settled.signal)]);
-			const attempt = turn.then(() => {
+			const attempt = turn.then(async () => {
 				settled.signal.throwIfAborted();
-				return dialer.reach(url, address, AbortSignal.any([signal, settled.signal]));
+				const connection = await dialer.connect(url, address, AbortSignal.any([signal, settled.signal]));
+				if (won || signal.aborted) {
+					connection.close();
+					throw settled.signal.reason ?? signal.reason ?? new Error("Aborted");
+				}
+				won = true;
+				settled.abort();
+				return connection;
 			});
 			// The next one's turn comes when this fails; when it succeeds, there is no next.
 			previous = attempt.then(
 				() => new Promise<never>(() => undefined),
 				() => undefined,
 			);
-			return attempt.then(() => address);
+			return attempt;
 		});
 		return await Promise.any(tries);
 	} catch (error) {
