@@ -3,6 +3,7 @@
 // straight to the hub the object hands sockets to), and the account's sandboxes run on it while an organisation with no
 // host of its own keeps the stub. Off, none of it is served and the Worker is as it was.
 
+import { createHash } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { createMemoryStore, HOST_NOT_REVOCABLE, PROTECTED_VALUES_UNSUPPORTED } from "@kantel/compute";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
@@ -212,8 +213,10 @@ function fakeHost(
 				// The first subprotocol offered, if any, is the one chosen.
 				const offered = headers.find((header) => /^sec-websocket-protocol:/i.test(header));
 				const chosen = offered?.split(":")[1]?.split(",")[0]?.trim();
+				const key = headers.find((header) => /^sec-websocket-key:/i.test(header))?.split(": ")[1];
+				const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
 				const accepted =
-					"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+					`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n` +
 					(chosen === undefined ? "" : `Sec-WebSocket-Protocol: ${chosen}\r\n`) +
 					"\r\n";
 				receive(encodeStreamFrame(frame.stream, new TextEncoder().encode(accepted)));

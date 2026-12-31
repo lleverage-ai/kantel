@@ -253,16 +253,20 @@ const DUE_KEY = "kantel:storage-report-due:2";
 export interface StorageReporter {
 	/** When the next report is due: a while after the first start, then a day after each. */
 	dueAt(): number;
-	/** Logs the report if it is due (in yielded batches), and answers when the next one is. It never throws. */
-	report(): Promise<number>;
+	/** Starts the report in the background if it is due, and answers when the next one is. It never throws. */
+	report(): number;
 }
 
-/** The daily report, for the object's alarm. `kv` is its `storage.kv`. */
+/**
+ * The daily report, for the object's alarm. `kv` is its `storage.kv`. It takes many turns, so it is handed to `background`:
+ * what else the alarm has to do doesn't wait for it.
+ */
 export function createStorageReporter(
 	storage: {
 		readonly sql: ObjectSqlLike & { readonly databaseSize: number };
 		readonly kv: { get(key: string): unknown; put(key: string, value: number): void };
 	},
+	background: (work: Promise<void>) => void,
 	now: () => number = Date.now,
 ): StorageReporter {
 	let due: number | undefined;
@@ -283,18 +287,21 @@ export function createStorageReporter(
 		due = kept;
 		return kept;
 	};
+	const make = async (): Promise<void> => {
+		try {
+			const report = await storageReportChunked(storage.sql);
+			const say = report.percentFull >= WARN_FROM * 100 ? console.warn : console.log;
+			say(`kantel: the stack object's storage is ${report.percentFull}% full`, JSON.stringify(report));
+		} catch (error) {
+			console.error("kantel: could not read how full the stack object's storage is", error);
+		}
+	};
 	return {
 		dueAt,
-		async report() {
+		report() {
 			if (now() < dueAt()) return dueAt();
 			const next = setDue(now() + STORAGE_REPORT_EVERY_MS);
-			try {
-				const report = await storageReportChunked(storage.sql);
-				const say = report.percentFull >= WARN_FROM * 100 ? console.warn : console.log;
-				say(`kantel: the stack object's storage is ${report.percentFull}% full`, JSON.stringify(report));
-			} catch (error) {
-				console.error("kantel: could not read how full the stack object's storage is", error);
-			}
+			background(make());
 			return next;
 		},
 	};

@@ -17,6 +17,16 @@ import {
 	type Template,
 } from "./compute-model.ts";
 import { API_SERVER, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "./fixtures.ts";
+import {
+	hostOptions,
+	hostProblem,
+	hostsInPool,
+	newSandboxInput,
+	newSandboxType,
+	poolChoices,
+	poolSent,
+	requestedTemplate,
+} from "./new-sandbox-form.ts";
 import { SandboxStateLabel } from "./parts.tsx";
 import {
 	AUTO_STOP_CHOICES,
@@ -24,7 +34,7 @@ import {
 	canRestartOnLatest,
 	canSaveSnapshot,
 	IDLE_STOP_CHOICES,
-	idleStopChoices,
+	stopChoices,
 	useSandboxMenu,
 } from "./sandbox-actions.tsx";
 import {
@@ -47,15 +57,7 @@ import { filtersOffered } from "./sandbox-toolbar.tsx";
 import {
 	countdownText,
 	failureOf,
-	hostOptions,
-	hostProblem,
-	hostsInPool,
-	newSandboxInput,
-	newSandboxType,
-	poolChoices,
-	poolSent,
 	quickSandbox,
-	requestedTemplate,
 	SandboxesPage,
 	sandboxesShown,
 	shortId,
@@ -604,11 +606,10 @@ describe("New sandbox", () => {
 		const pools = [pool("pool_default", "default", true), pool("pool_ci", "ci")];
 
 		it("offers a picker only once the pools are read and there's more than one, so one pool changes nothing", () => {
-			expect(poolChoices({ status: "ready", pools })).toEqual(pools);
-			expect(poolChoices({ status: "ready", pools: [pools[0] as Pool] })).toBeUndefined();
-			expect(poolChoices({ status: "ready", pools: [] })).toBeUndefined();
-			expect(poolChoices({ status: "loading" })).toBeUndefined();
-			expect(poolChoices({ status: "failed" })).toBeUndefined();
+			expect(poolChoices(pools)).toEqual(pools);
+			expect(poolChoices([pools[0] as Pool])).toBeUndefined();
+			expect(poolChoices([])).toBeUndefined();
+			expect(poolChoices(undefined)).toBeUndefined();
 		});
 
 		it("sends the pool picked, and none for the default, so a sandbox may still go on shared hosts", () => {
@@ -682,28 +683,18 @@ describe("New sandbox", () => {
 		expect(autoStopChoices(480).slice(1)).toEqual(AUTO_STOP_CHOICES);
 	});
 
-	it("keeps a sandbox's own idle stop in its dialog when no preset matches it, so an untouched Save keeps it", () => {
-		// Below, between and above the presets, as the CLI or API may set them.
-		for (const [minutes, label] of [
-			[1, "1 minute"],
-			[45, "45 minutes"],
-			[120, "2 hours"],
-			[1440, "1 day"],
-			[43_200, "30 days"],
-		] as const) {
-			const { options, choice } = idleStopChoices(minutes);
-			// Saving the first choice sends its own minutes, unchanged.
-			expect(Number(choice)).toBe(minutes);
-			expect(options).toContainEqual({ value: String(minutes), label });
-			// The presets and Never are still there to pick, in order, Never first.
-			for (const preset of IDLE_STOP_CHOICES) expect(options).toContainEqual(preset);
-			expect(options[0]?.value).toBe("never");
-			const values = options.slice(1).map((option) => Number(option.value));
-			expect(values).toEqual([...values].sort((a, b) => a - b));
-		}
-		// A preset or none: the presets alone.
-		expect(idleStopChoices(30)).toEqual({ options: IDLE_STOP_CHOICES, choice: "30" });
-		expect(idleStopChoices(undefined)).toEqual({ options: IDLE_STOP_CHOICES, choice: "never" });
+	it("offers a stop no preset is as it is, in its place among them, so an untouched Save or Create keeps it", () => {
+		const labels = (presets: typeof IDLE_STOP_CHOICES | typeof AUTO_STOP_CHOICES, value: string) =>
+			stopChoices(presets, value).map((choice) => choice.label);
+		// Below, between and above the presets, as the CLI or API may set them. Never stays first, or last, as it was.
+		expect(labels(IDLE_STOP_CHOICES, "1").slice(0, 3)).toEqual(["Never", "1 minute", "15 minutes"]);
+		expect(labels(IDLE_STOP_CHOICES, "45").slice(2, 5)).toEqual(["30 minutes", "45 minutes", "1 hour"]);
+		expect(labels(IDLE_STOP_CHOICES, "43200").slice(-2)).toEqual(["4 hours", "30 days"]);
+		expect(labels(AUTO_STOP_CHOICES, "120").slice(1, 4)).toEqual(["1 hour", "2 hours", "8 hours"]);
+		expect(labels(AUTO_STOP_CHOICES, "4320").slice(-3)).toEqual(["1 day", "3 days", "Never"]);
+		// A preset, or none: the presets alone.
+		expect(stopChoices(IDLE_STOP_CHOICES, "30")).toBe(IDLE_STOP_CHOICES);
+		expect(stopChoices(AUTO_STOP_CHOICES, "never")).toBe(AUTO_STOP_CHOICES);
 	});
 
 	it("sends an idle stop only when one is chosen", () => {

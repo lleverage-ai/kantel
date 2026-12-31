@@ -72,7 +72,6 @@ import type {
 } from "./compute-model.ts";
 import {
 	cliLoginCommand,
-	cliSshCommand,
 	DEFAULT_SANDBOX_SHAPES,
 	FilesRefusedError,
 	MAX_SANDBOX_ENVIRONMENTS,
@@ -1978,7 +1977,10 @@ export function sampleCommandOutput(printed = 0): CommandOutputSource {
 		return { bytes: bytes.slice(from, from + length), offset: from, size: bytes.length, truncated: false };
 	};
 	return {
-		read: async (_id, commandId, stream, { offset, length }) => part(commandId, stream, offset, length),
+		read: async (_id, commandId, stream, { offset, length, last }) => {
+			if (last === undefined) return part(commandId, stream, offset, length);
+			return part(commandId, stream, Math.max(0, part(commandId, stream, 0, 0).size - last), last);
+		},
 		follow: async (_id, commandId, from, signal) => {
 			await new Promise<void>((resolve) => {
 				const timer = setTimeout(resolve, 1000);
@@ -2010,8 +2012,10 @@ export interface ComputeFixtureOptions {
 	readonly now?: number;
 	/** Every read waits forever: a loading state. */
 	readonly hang?: boolean;
-	/** A stop or a resume is never answered, and a second of one sandbox is refused: a button pressed and still busy. */
+	/** A stop, a resume or a fork is never answered, and a second of one sandbox is refused: a button pressed and still busy. */
 	readonly slow?: boolean;
+	/** The first stop, resume or fork of each sandbox, and the first create, is refused, `late` after 2 s; the next works. */
+	readonly refusesFirst?: boolean | "late";
 	/** Every read fails: an error state. */
 	readonly fail?: boolean;
 	/** No sandboxes, snapshots, keys, webhooks, hosts, images, bundles or bucket sources: the empty states. */
@@ -2415,8 +2419,15 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 		return make();
 	};
 	const asked = new Set<string>();
-	/** A stop's or a resume's answer: with `slow`, none to the first. */
-	const answer = <T>(call: string, make: () => T): Promise<T> => {
+	/** A create's, stop's, resume's or fork's answer: with `slow`, none to the first; with `refusesFirst`, a refusal. */
+	const answer = <T>(call: string, make: () => T | Promise<T>): Promise<T> => {
+		if (options.refusesFirst !== undefined && options.refusesFirst !== false && !asked.has(call)) {
+			asked.add(call);
+			return gate<T>(async () => {
+				if (options.refusesFirst === "late") await new Promise((resolve) => setTimeout(resolve, 2_000));
+				throw new Error("The host isn't answering. Try again.");
+			});
+		}
 		if (options.slow !== true) return gate(make);
 		if (asked.has(call)) return Promise.reject(new Error("Asked twice."));
 		asked.add(call);
@@ -2718,7 +2729,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 						.sort((a, b) => b.createdAt - a.createdAt),
 				),
 			create: (input: CreateSandboxInput) =>
-				gate(async () => {
+				answer("create", async () => {
 					// The sample's hosts run microVMs, so that is what Kantel would pick.
 					const kind = input.kind === "auto" ? "microvm" : input.kind;
 					// In a pool, on one of its hosts that is up and runs the type; refused as Kantel refuses it, naming the pool.
@@ -2829,7 +2840,7 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					return box;
 				}),
 			fork: (id) =>
-				gate(() => {
+				answer(`fork ${id}`, () => {
 					const from = find(sandboxes, id, "sandbox");
 					const forkId = nextId("sbx");
 					const name = `${from.name}-fork`;
@@ -2922,19 +2933,12 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					sandboxes.delete(id);
 					history.delete(id);
 				}),
-			access: (id) =>
+			screen: (id) =>
 				gate(() => {
-					const box = find(sandboxes, id, "sandbox");
-					const token = fakeSecret("").slice(0, 16);
-					return {
-						ssh: cliSshCommand(box.id),
-						cliLogin: cliLoginCommand("https://kantel.example.com"),
-						sshWithoutCli: true,
-						desktopUrl: `https://${box.hostname}/desktop?token=${token}`,
-						desktopViewUrl: `https://${box.hostname}/desktop?token=${token}#shared`,
-						browserUrl: `https://${box.hostname}/browser?token=${token}`,
-					};
+					find(sandboxes, id, "sandbox");
+					return {};
 				}),
+			cliLogin: cliLoginCommand("https://kantel.example.com"),
 			sshKey: (id, publicKey) =>
 				gate(() => {
 					const box = find(sandboxes, id, "sandbox");
@@ -3023,12 +3027,6 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 					return put(
 						minutes === undefined ? box : { ...box, idleStopMinutes: minutes, idleStopsAt: now() + minutes * MINUTE },
 					);
-				}),
-			usageNow: (id) =>
-				gate(() => {
-					const box = find(sandboxes, id, "sandbox");
-					const spec = sampleSpec(box);
-					return { memoryGb: Math.round(spec.memoryGb * 0.32 * 10) / 10, diskGb: Math.round(spec.diskGb * 0.32) };
 				}),
 			// Live on this browser's clock, whatever time the rest is at: the graphs move.
 			usageSeries: (id, since) => gate(() => sandboxUsage(id, since, Date.now())),

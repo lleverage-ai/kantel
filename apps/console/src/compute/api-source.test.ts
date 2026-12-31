@@ -459,36 +459,47 @@ describe("sandboxes", () => {
 		expect(await source.sandboxes.get(made.id)).not.toHaveProperty("deleted");
 	});
 
-	it("opens a microVM's desktop and browser, and says why not where the gateway refuses them", async () => {
+	it("opens only the screen asked for, and says why not where the gateway refuses it", async () => {
 		const { api, fetchApi } = setup();
-		const source = await open(fetchApi);
+		const asked: string[] = [];
+		const source = await open(async (input, init) => {
+			asked.push(new URL(input instanceof Request ? input.url : String(input), ORIGIN).pathname);
+			return fetchApi(input, init);
+		});
 		const accountId = await personalAccount(source);
 		const made = await source.sandboxes.create({ accountId, kind: "microvm" });
 		await api.service.idle();
-		const access = await source.sandboxes.access(made.id);
-		expect(access.unavailable).toBeUndefined();
-		expect(access.embed?.desktop).toMatch(/embed=1$/);
-		expect(access.browserUrl).not.toBe("");
+		asked.length = 0;
+		expect((await source.sandboxes.screen(made.id, "desktop")).url).toMatch(/embed=1$/);
+		expect(asked).toEqual([`/v1/sandboxes/${made.id}/desktop`]);
+		asked.length = 0;
+		expect((await source.sandboxes.screen(made.id, "browser")).url).toContain("browser");
+		expect(asked).toEqual([`/v1/sandboxes/${made.id}/browser`]);
 
-		// A deployment that doesn't serve this sandbox's screens refuses them: SSH stays, the screens say why.
 		const stub = createStubBackend();
-		const refuse = async (): Promise<never> => {
-			throw new KantelError("not_supported", "Not served here");
+		const refuse = (code: "not_supported" | "unavailable") => async (): Promise<never> => {
+			throw new KantelError(code, "Not now");
 		};
-		const refusing = setup({ backend: { ...stub, openDesktop: refuse, openBrowser: refuse } });
-		const there = await open(refusing.fetchApi);
-		const box = await there.sandboxes.create({
-			accountId: await personalAccount(there),
-			kind: "microvm",
-		});
-		await refusing.api.service.idle();
-		const refused = await there.sandboxes.access(box.id);
-		expect(refused.ssh).toBe(`kantel ssh ${box.id}`);
-		expect(refused.unavailable).toEqual({ desktop: SCREENS_NOT_SERVED, browser: SCREENS_NOT_SERVED });
-		expect([refused.desktopUrl, refused.desktopViewUrl, refused.browserUrl]).toEqual(["", "", ""]);
+		const screens = async (backend: SandboxBackend) => {
+			const { api, fetchApi } = setup({ backend });
+			const { sandboxes, ...rest } = await open(fetchApi);
+			const box = await sandboxes.create({
+				accountId: await personalAccount({ sandboxes, ...rest }),
+				kind: "microvm",
+			});
+			await api.service.idle();
+			return Promise.all([sandboxes.screen(box.id, "desktop"), sandboxes.screen(box.id, "browser")]);
+		};
+		// A deployment that doesn't serve this sandbox's screens refuses them, which each says.
+		const refused = { unavailable: SCREENS_NOT_SERVED };
+		const no = refuse("not_supported");
+		expect(await screens({ ...stub, openDesktop: no, openBrowser: no })).toEqual([refused, refused]);
+		// While Chromium starts, the desktop it runs on stands in for it.
+		const [, starting] = await screens({ ...createStubBackend(), openBrowser: refuse("unavailable") });
+		expect(starting.url).toContain("desktop");
 	});
 
-	it("shows the CLI's ssh and lets a key in for plain ssh only when asked, with the private key Kantel made", async () => {
+	it("lets a key in for plain ssh only when asked, with the private key Kantel made", async () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
 		const source = await open(async (input, init) => {
@@ -501,15 +512,11 @@ describe("sandboxes", () => {
 		});
 		await api.service.idle();
 
-		// Opening the page lets no key in: the CLI's command needs nothing from the API.
-		const access = await source.sandboxes.access(made.id);
-		expect(access.ssh).toBe(`kantel ssh ${made.id}`);
-		expect(access.sshWithoutCli).toBe(true);
-		expect(asked.filter((path) => path.endsWith("/ssh"))).toEqual([]);
 		// Served by a gateway, the page says to sign the CLI in to it: the gateway is this page's origin.
+		expect(source.sandboxes.cliLogin).toBeUndefined();
 		vi.stubGlobal("location", { origin: "https://app.kantel.dev" });
 		try {
-			expect((await source.sandboxes.access(made.id)).cliLogin).toBe("kantel login");
+			expect((await open(fetchApi)).sandboxes.cliLogin).toBe("kantel login");
 		} finally {
 			vi.unstubAllGlobals();
 		}
@@ -917,6 +924,15 @@ describe("snapshots", () => {
 			items: [taken, ...older],
 		} = await source.snapshots.history(sandbox.id);
 		expect(older).toEqual([]);
+		// By the account its page knows it is in, without asking for the sandbox first.
+		const asked: string[] = [];
+		const told = await open(async (input, init) => {
+			asked.push(String(input).split("?")[0] ?? "");
+			return fetchApi(input, init);
+		});
+		asked.length = 0;
+		expect((await told.snapshots.history(sandbox.id, accountId)).items).toEqual([taken]);
+		expect(asked).toEqual(["/v1/snapshots"]);
 		expect(taken).toMatchObject({ sandboxId: sandbox.id, reason: "stop" });
 		if (taken === undefined) throw new Error("No snapshot");
 

@@ -101,7 +101,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 	});
 
 	/** Logs how full this object's storage is, once a day (`storage-report.ts`). */
-	readonly #storageReporter = createStorageReporter(this.ctx.storage);
+	readonly #storageReporter = createStorageReporter(this.ctx.storage, (work) => this.ctx.waitUntil(work));
 
 	/** Builds the compute store's missing indexes, one at a time (`index-builds.ts`). */
 	readonly #indexBuilder = createIndexBuilder(this.ctx.storage, this.#ownSql());
@@ -188,7 +188,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		await this.#alarms.run(async () => {
 			const { stack } = await this.ready();
 			const owed = await stack.compute.alarm();
-			const reported = await this.#storageReporter.report();
+			const reported = this.#storageReporter.report();
 			const next = [owed, reported, await this.#indexBuilder.pass()].filter((at) => at !== undefined);
 			return Math.min(...next);
 		});

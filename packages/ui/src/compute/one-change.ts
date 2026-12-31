@@ -50,3 +50,6 @@ export const autoStopChanges: Changes<string> = oneChangeEach(
 export const idleStopChanges: Changes<string> = oneChangeEach(
 	() => "Its idle stop is still changing. Try again in a moment.",
 );
+
+/** Each sandbox's fork, for as long as the console runs: two at once would make two machines. */
+export const forks: Changes<string> = oneChangeEach(() => "It's being forked already. Try again in a moment.");

@@ -24,14 +24,8 @@ import {
 	unlikeTemplate,
 	vcpuRangeFor,
 } from "./compute-model.ts";
-import {
-	DiskField,
-	NewSandboxDialog,
-	type NewSandboxForm,
-	newSandboxInput,
-	optionsText,
-	ShapeFields,
-} from "./sandboxes-page.tsx";
+import { DiskField, NewSandboxDialog, ShapeFields } from "./new-sandbox.tsx";
+import { type NewSandboxAsk, newSandboxInput, optionsText } from "./new-sandbox-form.ts";
 
 describe("sandbox shapes", () => {
 	it("isolates take 128 to 512 MB in 64 MB steps, 256 by default", () => {
@@ -261,7 +255,7 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		expect(isolate.shape).toEqual({ vcpus: 0, memoryMb: 256 });
 		expect(newSandboxInput({ ...form, shape: { vcpus: 4, memoryMb: 8192 } }).shape).not.toHaveProperty("diskGb");
 		// A template's own machine sends no shape, so no disk; one chosen goes with the shape.
-		const template = { id: "tpl_1", spec: { vcpus: 2, memoryMb: 4096 } } as NonNullable<NewSandboxForm["template"]>;
+		const template = { id: "tpl_1", spec: { vcpus: 2, memoryMb: 4096 } } as NonNullable<NewSandboxAsk["template"]>;
 		const own = newSandboxInput({ ...form, shape: { vcpus: 2, memoryMb: 4096 }, template });
 		expect(own).not.toHaveProperty("shape");
 		expect(own.templateId).toBe("tpl_1");

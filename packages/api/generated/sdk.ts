@@ -2269,6 +2269,8 @@ export interface ReadCommandOutputQuery {
 	readonly offset?: number;
 	/** Read at most this many bytes: default, and at most, 1 MiB (1048576). */
 	readonly length?: number;
+	/** Read the stream's last this many bytes, or all of a shorter one, whatever `offset` and `length` say. A gateway from before it goes by those. */
+	readonly last?: number;
 }
 
 export interface ReadFileQuery {

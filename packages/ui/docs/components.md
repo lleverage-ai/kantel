@@ -150,6 +150,11 @@ and value pairs with an optional `extra` (a badge, a copy button).
 
 **Not for** anything the person must decide (use a card) or a whole empty screen (use `EmptyState`).
 
+What an action on a sandbox came to is an `ActionNotice` (`src/compute/action-notice.tsx`), with Dismiss. The next action
+takes it away as it starts (`onNotice(undefined)`), so a retry that works leaves no failure over it. Good news goes by
+itself after 10 seconds; it stays while the pointer or focus is on it, while its tab is hidden, or with something in it
+to press, such as a fork's Open.
+
 ### useLoad and OutOfDate
 
 **For** one read a page shows: loading, its value or its error, and `reload`. When a reload gets no answer (the network,
@@ -483,7 +488,7 @@ each change made on it.
 
 ### New sandbox's pool picker
 
-New sandbox (`NewSandboxDialog` in `src/compute/sandboxes-page.tsx`) picks the pool a sandbox goes in with the Hosts
+New sandbox (`NewSandboxDialog` in `src/compute/new-sandbox.tsx`, its form one value in `new-sandbox-form.ts`) picks the pool a sandbox goes in with the Hosts
 page's `PoolPicker`, where the `SandboxesSource` has `pools` and the account has more than one, starting on the default
 (or on the page's `pool`). With one pool, while the pools are being read, or with none (account hosts off) there is no
 picker and nothing else changes: the sandbox goes in the default pool. The default sends no `pool`, so a create goes
@@ -590,8 +595,8 @@ read, an older gateway and a phone; the switch on, off, read only and refused. A
 A history that grows for as long as it's kept (`src/compute/history.tsx`): a sandbox's commands and snapshots, a
 webhook's deliveries. `useHistory` reads its newest part when it opens, and the next each time Show more is pressed;
 read again, it keeps what was read past the newest part. `ShowMore`, under the table, is the button while there is more,
-with the reason beside it when the next part couldn't be read. A sandbox's Logs reads two, and shows neither past the
-time both are read back to.
+with the reason beside it when the next part couldn't be read. A sandbox's Logs reads two: All shows neither past the
+time both are read back to, and Commands and Events each go by their own.
 
 **Don't use it for** a list someone searches or picks from, which needs all of it: `useLoad`, with its `show` for the
 parts as they come.
@@ -610,10 +615,11 @@ says Running, how long for, and shows its output as it comes. By says nothing wh
 **Don't use it for** a file or a script, which has all of its text already: `CodeWell`.
 
 **States:** closed, running, passed, failed with both streams, long, the rest on its way, the rest that can't be read,
-no output, loading, a failed read and a phone. All in its stories.
+an end that came without its output, a slow earlier page, snapshots all newer than its commands, no output, loading, a
+failed read and a phone. All in its stories.
 
-**Cost:** one read of the list as it opens. Nothing more to open a command whose output the list has whole, and two
-small reads and a page for each stream of one it hasn't. Follow makes one call every 5 seconds, for the commands started
+**Cost:** one read each of the commands and the snapshots as it opens. Nothing more to open a command whose output the
+list has whole, and one read of each stream, both at once, of one it hasn't. Follow makes one call every 5 seconds, for the commands started
 since the newest and those last seen running. The 3 newest running ones that are open each hold a call for their output.
 A page that isn't on screen asks for nothing. One page of each open stream is all that is kept.
 

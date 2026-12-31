@@ -109,9 +109,9 @@ async function setup(features?: readonly string[]) {
 		await vi.waitFor(() => expect(back.welcomed()).toBe(true));
 		return back;
 	};
-	/** `on`'s sweep, run past every lease, and what it set going. */
+	/** `on`'s sweep, run past every lease (one renewed a moment ago included), and what it set going. */
 	const sweepPastLeases = async (on: ReturnType<typeof gateway> = { api, root }) => {
-		skew += UPGRADE_STALE_MS;
+		skew += UPGRADE_STALE_MS + 1_000;
 		await on.api.service.sweep();
 		await on.api.service.idle();
 	};

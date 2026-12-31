@@ -6,7 +6,7 @@ import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@
 import { KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import type { Activity } from "./activity.ts";
-import { encodeGrantee, type Principal, UnauthenticatedError } from "./auth.ts";
+import { encodeGrantee, type Principal } from "./auth.ts";
 import {
 	type CommandOutputPart,
 	type CommandProgress,
@@ -23,6 +23,7 @@ import {
 	MAX_OUTPUT_CHARS,
 	noted,
 	outputCut,
+	outputUnkept,
 	recordOutput,
 } from "./command-output.ts";
 import { ACTIVITY_WRITE_MS } from "./due.ts";
@@ -34,7 +35,7 @@ import { delay } from "./not-running.ts";
 import { encodeNewestCursor, parseNewestCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
-import { bytesToBase64, homeFor, messageOf, notFound, randomId, resolvePath } from "./util.ts";
+import { bytesToBase64, homeFor, inTurns, messageOf, notFound, randomId, resolvePath } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
@@ -52,7 +53,9 @@ const EXEC_FOLLOW_MAX_MS = 30_000;
 const STOP_SETTLE_MS = 120_000;
 /** The most a list of commands answers, in bytes of JSON, but for the command that takes it there. */
 const LIST_MAX_BYTES = 4 * 1024 * 1024;
-/** The longest a stop or delete waits to bring in the ends of a sandbox's detached commands no gateway here follows. */
+/** How many of a list's running commands their sandbox's host is asked about at once. */
+const LIST_AT_ONCE = 8;
+/** The longest a stop, a delete or a list waits to bring in the ends of a sandbox's commands no gateway here follows. */
 const RECONCILE_MS = 5_000;
 
 /**
@@ -91,7 +94,7 @@ export interface CommandsOptions {
 	/** How often a sandbox another gateway is changing is read again. */
 	readonly startPollMs: number;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pauseUnlessClosed">;
-	readonly access: Pick<SandboxAccess, "mayUse" | "requireRunning" | "sandboxFor" | "watcherNow">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "requireRunning" | "sandboxFor" | "sandboxStillFor">;
 	readonly makers: Pick<Makers, "actorOf">;
 	readonly activity: Pick<Activity, "noteActivity">;
 	readonly fence: Pick<AccountFence, "accountClosed" | "accountOpen">;
@@ -137,7 +140,7 @@ export interface Commands {
 export function createCommands(options: CommandsOptions): Commands {
 	const { store, backend, now, startPollMs, once, moveNote, upgradeIsolate } = options;
 	const { closed, keepGoing, pauseUnlessClosed } = options.work;
-	const { mayUse, requireRunning, sandboxFor, watcherNow } = options.access;
+	const { mayUse, requireRunning, sandboxFor, sandboxStillFor } = options.access;
 	const { actorOf } = options.makers;
 	const { noteActivity } = options.activity;
 	const { accountClosed, accountOpen } = options.fence;
@@ -150,7 +153,8 @@ export function createCommands(options: CommandsOptions): Commands {
 		backend,
 		closed,
 		awaited: (commandId) => runningCommands.has(commandId),
-		fetched: fetchedCommand,
+		fetched: (command, progress, signal) => fetchedCommand(command, { progress, signal }),
+		whole: (commandId) => store.commands.get(commandId),
 		recorded: recordedOutput,
 		now,
 	});
@@ -164,21 +168,17 @@ export function createCommands(options: CommandsOptions): Commands {
 		return (createdBy?.kind === self.kind && createdBy.id === self.id) || mayUse(principal, "account:read", role);
 	};
 
-	const commandView = (
-		command: StoredCommand | ListedCommand,
+	const statusView = (
+		command: CommandHead,
 		principal: Principal,
 		role: MemberRole,
-	): computeSchema.Command => ({
+	): Omit<computeSchema.Command, "stdout" | "stderr" | "truncated" | "outputCut"> => ({
 		id: command.id,
 		sandboxId: command.sandboxId,
 		command: command.command,
 		cwd: command.cwd,
 		state: command.state,
 		exitCode: command.exitCode,
-		stdout: command.stdout,
-		stderr: command.stderr,
-		truncated: command.truncated,
-		...(command.outputCut === true ? { outputCut: true } : {}),
 		startedAt: command.startedAt,
 		endedAt: command.endedAt,
 		durationMs: command.durationMs,
@@ -189,6 +189,18 @@ export function createCommands(options: CommandsOptions): Commands {
 		...(command.terminated === undefined ? {} : { terminated: command.terminated }),
 		...(command.rerunAs === undefined ? {} : { rerunAs: command.rerunAs }),
 		...(command.rerunOf === undefined ? {} : { rerunOf: command.rerunOf }),
+	});
+
+	const commandView = (
+		command: StoredCommand | ListedCommand,
+		principal: Principal,
+		role: MemberRole,
+	): computeSchema.Command => ({
+		...statusView(command, principal, role),
+		stdout: command.stdout,
+		stderr: command.stderr,
+		truncated: command.truncated,
+		...(command.outputCut === true ? { outputCut: true } : {}),
 	});
 
 	/**
@@ -282,19 +294,26 @@ export function createCommands(options: CommandsOptions): Commands {
 	 *
 	 * `progress`, a held follow's (`follow.ts`), is given its output so far, and says whether to record it: it looks more
 	 * often than the record needs writing, and has just read the command with its sandbox (`endedWithMemory`) itself.
-	 * `signal` ends its wait for the backend, which leaves the command as it was.
+	 * `signal` ends its wait for the backend, which leaves the command as it was. `sandbox`: its sandbox as just read, if
+	 * the caller has it. `endOnly`: its output so far isn't wanted, only its end.
 	 */
 	async function fetchedCommand<C extends CommandHead>(
 		command: C,
-		progress?: (progress: CommandProgress) => boolean,
-		signal?: AbortSignal,
+		how: {
+			readonly progress?: (progress: CommandProgress) => boolean;
+			readonly signal?: AbortSignal;
+			readonly sandbox?: StoredSandbox;
+			readonly endOnly?: boolean;
+		} = {},
 	): Promise<C | StoredCommand> {
+		const { progress, signal, sandbox } = how;
 		if (command.state !== "running") return command;
 		// Its memory let go by a boot since it started: killed, saying why, never asked for.
-		const gone = progress === undefined ? await endedWithMemory(command).catch(() => command) : undefined;
+		const gone = progress === undefined ? await endedWithMemory(command, sandbox).catch(() => command) : undefined;
 		if (gone !== undefined) return gone;
 		if (backend.commandResult === undefined) return command;
 		const followed = runningCommands.has(command.id);
+		if (how.endOnly === true && (followed || (await stillRuns(command, signal)))) return command;
 		// A foreground one a gateway here waits for is ended by that wait, and only its output so far is recorded; one none
 		// here does outlived its gateway (on a backend that runs commands on past their call) or is another replica's, and
 		// is asked for as a detached one is.
@@ -349,6 +368,20 @@ export function createCommands(options: CommandsOptions): Commands {
 	}
 
 	/**
+	 * Whether a command's sandbox, asked for none of its output, says it still runs, or can't be asked now. Not where it
+	 * has ended, or keeps no output to say so with: its result says then.
+	 */
+	async function stillRuns({ sandboxId, id }: CommandHead, signal?: AbortSignal): Promise<boolean> {
+		if (backend.commandOutput === undefined) return false;
+		const none = { offset: Number.MAX_SAFE_INTEGER, length: 1 };
+		try {
+			return !(await backend.commandOutput(sandboxId, id, "stdout", none, signal)).ended;
+		} catch (error) {
+			return !outputUnkept(error);
+		}
+	}
+
+	/**
 	 * A running foreground command's output so far, from its backend, for one a gateway here waits for: recorded, while
 	 * its end is left to that wait (the backend's answer to it has the whole of its output). A backend that can't say
 	 * leaves it as it is.
@@ -369,8 +402,10 @@ export function createCommands(options: CommandsOptions): Commands {
 	 * (its backend keeps the start of each stream, so it only grows).
 	 */
 	async function recordProgress(commandId: string, progress: CommandProgress): Promise<StoredCommand | undefined> {
+		let seen: StoredCommand | undefined;
 		return store.commands
 			.update(commandId, (latest) => {
+				seen = latest;
 				if (latest.state !== "running") return undefined;
 				const output = recordOutput(latest, progress, "running");
 				// Nothing new of it: most of a full command's readings.
@@ -383,7 +418,7 @@ export function createCommands(options: CommandsOptions): Commands {
 					);
 				return same ? undefined : { ...latest, ...output };
 			})
-			.then(async (written) => written ?? (await store.commands.get(commandId)));
+			.then((written) => written ?? seen);
 	}
 
 	/**
@@ -675,24 +710,31 @@ export function createCommands(options: CommandsOptions): Commands {
 
 	/** A command and its sandbox for a call held on them (`follows`), read and answered as its caller may see them each time. */
 	function followedBy(principal: Principal, sandboxId: string, commandId: string) {
-		let checked = false;
-		let reader: { readonly principal: Principal; readonly role: MemberRole } = { principal, role: "member" };
-		const read = async () => {
+		let reader: { readonly principal: Principal; readonly role: MemberRole; readonly accountId: string } | undefined;
+		const check = async (): Promise<StoredSandbox> => {
 			// Read again while the call is held, it is for the caller as they are now, as `watchEvents` checks: one whose
 			// key or token was revoked or has run out, or whose sign-in has ended, is told no more.
-			const current = checked ? await watcherNow(principal) : principal;
-			checked = true;
-			if (current === undefined) throw new UnauthenticatedError("The credentials are no longer valid");
-			const { sandbox, role } = await sandboxFor(current, sandboxId, "exec");
-			reader = { principal: current, role };
-			const stored = await store.commands.get(commandId);
+			const { sandbox, ...current } =
+				reader === undefined
+					? { principal, ...(await sandboxFor(principal, sandboxId, "exec")) }
+					: await sandboxStillFor(principal, { id: sandboxId, accountId: reader.accountId }, "exec");
+			reader = { ...current, accountId: sandbox.accountId };
+			return sandbox;
+		};
+		const read = async () => {
+			const [sandbox, stored] = await Promise.all([check(), store.commandHead(commandId)]);
 			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
 			const command = (await endedWithMemory(stored, sandbox).catch(() => undefined)) ?? stored;
 			// Followed, it is a use of its sandbox for as long as the call is held, written no more often than any.
 			if (command.state === "running") noteActivity(sandbox.id);
 			return { sandbox, command };
 		};
-		return { read, view: (command: StoredCommand) => commandView(command, reader.principal, reader.role) };
+		/** Its answer, for the caller as they were last read. */
+		const view = <V>(as: (principal: Principal, role: MemberRole) => V): V => {
+			if (reader === undefined) throw notFound("command");
+			return as(reader.principal, reader.role);
+		};
+		return { check, read, view };
 	}
 
 	/**
@@ -973,12 +1015,15 @@ export function createCommands(options: CommandsOptions): Commands {
 				.follow({
 					caller: encodeGrantee(principal),
 					read: following.read,
+					check: following.check,
 					offsets: {},
 					waitMs: body.waitMs ?? 0,
 					signal: request.signal,
 				})
 				.catch(() => undefined);
-			return held === undefined ? started : following.view(held.command);
+			// Still running, nothing was asked for its output: it is as it was answered when it started.
+			const whole = held !== undefined && "stdout" in held.command ? held.command : undefined;
+			return whole === undefined ? started : following.view((...reader) => commandView(whole, ...reader));
 		},
 
 		listCommands: async (principal, { params, query }) => {
@@ -994,69 +1039,91 @@ export function createCommands(options: CommandsOptions): Commands {
 				outputBytes,
 				maxBytes: LIST_MAX_BYTES,
 			});
-			// A detached command no gateway here follows is brought up to date from its backend first, as getCommand does.
-			const items = await Promise.all(
-				page.items.map(async (item) => {
-					const fetched = await fetchedCommand(item);
-					return commandView(fetched === item ? item : listed(fetched, outputBytes), principal, role);
-				}),
-			);
+			// A running command is brought up to date from its backend first, as getCommand does, or for a list without output
+			// only its end is: a few at a time, and for at most RECONCILE_MS in all, those left then as their records are.
+			const letGo = new AbortController();
+			const over = new Promise<undefined>((resolve) => {
+				letGo.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+			});
+			const timer = setTimeout(() => letGo.abort(), RECONCILE_MS);
+			const how = { sandbox, endOnly: outputBytes === 0, signal: letGo.signal };
+			const items = await inTurns(page.items, LIST_AT_ONCE, async (item) => {
+				const fetched = letGo.signal.aborted ? item : ((await Promise.race([fetchedCommand(item, how), over])) ?? item);
+				return commandView(fetched === item ? item : listed(fetched, outputBytes), principal, role);
+			}).finally(() => clearTimeout(timer));
 			return { items, ...(page.next === undefined ? {} : { nextCursor: encodeNewestCursor(page.next) }) };
 		},
 		getCommand: async (principal, { params }) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "exec");
 			const command = await store.commands.get(params.commandId);
 			if (command === undefined || command.sandboxId !== sandbox.id) throw notFound("command");
-			const fetched = await fetchedCommand(command);
+			const fetched = await fetchedCommand(command, { sandbox });
 			// Following a command that still runs (`kantel exec --attach`, an MCP client's `command_get`) is a use.
 			if (fetched.state === "running") noteActivity(sandbox.id);
 			return commandView(fetched, principal, role);
 		},
 
 		readCommandOutput: async (principal, { params, query }) => {
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "exec");
-			const stored = await store.commands.get(params.commandId);
-			if (stored === undefined || stored.sandboxId !== sandbox.id) throw notFound("command");
-			const command = await fetchedCommand(stored);
-			if (command.state === "running") noteActivity(sandbox.id);
+			const [{ sandbox }, head] = await Promise.all([
+				sandboxFor(principal, params.sandboxId, "exec"),
+				store.commandHead(params.commandId),
+			]);
+			if (head === undefined || head.sandboxId !== sandbox.id) throw notFound("command");
 			const stream = query.stream ?? "stdout";
 			const encoding = query.encoding ?? "utf8";
 			const range = { offset: query.offset ?? 0, length: Math.min(query.length ?? MAX_FILE_BYTES, MAX_FILE_BYTES) };
-			const answer = (part: CommandOutputPart) => ({
-				commandId: command.id,
+			const partOf = async (
+				read: (range: FileRange) => CommandOutputPart | Promise<CommandOutputPart>,
+			): Promise<CommandOutputPart> => {
+				const { last } = query;
+				if (last === undefined) return read(range);
+				// Most streams are shorter than what is asked for: read from their start, that is all of them.
+				const start = await read({ offset: 0, length: last });
+				return start.size <= last ? start : read({ offset: start.size - last, length: last });
+			};
+			// Its sandbox may keep it all (a microVM's guest agent, on its disk), read while it runs, as files are: from there
+			// whenever it can, so one reader's offsets stay the sandbox's bytes. Undefined where it keeps none (an older
+			// kantel-host or guest agent), or none of this command (it ran on one).
+			const read = sandbox.type === "isolate" ? undefined : backend.commandOutput?.bind(backend);
+			const kept = async (): Promise<CommandOutputPart | undefined> => {
+				if (read === undefined) return undefined;
+				await requireRunning(principal, sandbox);
+				try {
+					return await partOf((part) => read(sandbox.id, head.id, stream, part));
+				} catch (error) {
+					if (outputUnkept(error)) return undefined;
+					throw error;
+				}
+			};
+			const running = sandbox.state === "running";
+			let part = running ? await kept() : undefined;
+			if (part === undefined) {
+				const stored = await store.commands.get(head.id);
+				if (stored === undefined) throw notFound("command");
+				const command = await fetchedCommand(stored, { sandbox });
+				if (command.state === "running") noteActivity(sandbox.id);
+				// Stopped, the record answers for a command that exited (its end its backend's own) with none of it cut;
+				// anything else needs the sandbox running. A record with U+FFFD may stand for bytes that weren't UTF-8 (its
+				// host's JSON replaced them), so its offsets wouldn't be the sandbox's: it doesn't answer for it.
+				const whole =
+					(command.state === "exited" || command.state === "timed_out") &&
+					!command.truncated &&
+					!command.stdout.includes("\uFFFD") &&
+					!command.stderr.includes("\uFFFD");
+				if (!running && !whole) part = await kept();
+				part ??= await partOf((range) => recordedOutput(command, stream, range));
+			}
+			return {
+				commandId: head.id,
 				stream,
 				encoding,
-				content:
-					encoding === "base64" ? bytesToBase64(part.bytes) : decodeUtf8(part.bytes, `${command.id}'s ${stream}`),
+				content: encoding === "base64" ? bytesToBase64(part.bytes) : decodeUtf8(part.bytes, `${head.id}'s ${stream}`),
 				offset: part.offset,
 				size: part.size,
 				ended: part.ended,
 				truncated: part.truncated,
 				limit: part.limit,
-			});
-			// Its sandbox may keep it all (a microVM's guest agent, on its disk), read while it runs, as files are: from there
-			// whenever it can, so one reader's offsets stay the sandbox's bytes. Stopped, the record answers for a command that
-			// exited (its end its backend's own) with none of it cut; anything else needs the sandbox running.
-			// A record with U+FFFD may stand for bytes that weren't UTF-8 (its host's JSON replaced them), so its offsets
-			// wouldn't be the sandbox's: it doesn't answer for it.
-			const whole =
-				(command.state === "exited" || command.state === "timed_out") &&
-				!command.truncated &&
-				!command.stdout.includes("\uFFFD") &&
-				!command.stderr.includes("\uFFFD");
-			const read = sandbox.type === "isolate" ? undefined : backend.commandOutput?.bind(backend);
-			if (read !== undefined && (sandbox.state === "running" || !whole)) {
-				await requireRunning(principal, sandbox);
-				try {
-					return answer(await read(sandbox.id, command.id, stream, range));
-				} catch (error) {
-					// A sandbox that keeps none (an older kantel-host or guest agent), or none of this command (it ran on one).
-					if (!(error instanceof KantelError && (error.code === "not_supported" || error.code === "not_found"))) {
-						throw error;
-					}
-				}
-			}
-			return answer(recordedOutput(command, stream, range));
+			};
 		},
 
 		followCommand: async (principal, { params, query }, request) => {
@@ -1064,13 +1131,13 @@ export function createCommands(options: CommandsOptions): Commands {
 			const followed = await follows.follow({
 				caller: encodeGrantee(principal),
 				read: following.read,
+				check: following.check,
 				offsets: { stdout: query.stdoutOffset, stderr: query.stderrOffset },
 				waitMs: query.waitMs ?? computeSchema.FOLLOW_DEFAULT_WAIT_MS,
 				signal: request.signal,
 			});
-			const { stdout: _stdout, stderr: _stderr, truncated: _truncated, ...command } = following.view(followed.command);
 			return {
-				command,
+				command: following.view((...reader) => statusView(followed.command, ...reader)),
 				...(followed.stdout === undefined ? {} : { stdout: followed.stdout }),
 				...(followed.stderr === undefined ? {} : { stderr: followed.stderr }),
 			};

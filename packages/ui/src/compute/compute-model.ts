@@ -902,13 +902,18 @@ export interface CommandOutputPart {
 	readonly truncated: boolean;
 }
 
+/** Part of a stream: with `last`, its last so many bytes, but for a gateway from before that, which answers the range. */
+export interface OutputRange extends FileRange {
+	readonly last?: number;
+}
+
 /** What a command printed, a part at a time, and as it prints it. `signal` lets go of a call. */
 export interface CommandOutputSource {
 	read(
 		sandboxId: string,
 		commandId: string,
 		stream: CommandStream,
-		range: FileRange,
+		range: OutputRange,
 		signal: AbortSignal,
 	): Promise<CommandOutputPart>;
 	/** Answers once there is more of a stream than `from`, or it has ended, or after a while with neither. */
@@ -920,38 +925,12 @@ export interface CommandOutputSource {
 	): Promise<{ readonly end: CommandEnd } & { readonly [stream in CommandStream]?: CommandOutputPart }>;
 }
 
-/** How to reach a sandbox, made when asked for: tokens in it are short-lived. */
-export interface SandboxAccess {
-	/**
-	 * The Kantel CLI's command that SSHes in: `kantel ssh <id>`, which lets a key of its own in and needs nothing else.
-	 * It has no token, so it works whenever it's run.
-	 */
-	readonly ssh: string;
-	/**
-	 * Signs the CLI in to the Kantel this console belongs to, once, before `ssh` works: `kantel login --url <gateway>`.
-	 * Absent where there's no gateway to name (the sample data, or a page with no origin).
-	 */
-	readonly cliLogin?: string;
-	/**
-	 * Whether plain `ssh` can get in without the CLI, through `SandboxesSource.sshKey`. Absent: no.
-	 */
-	readonly sshWithoutCli?: boolean;
-	/** Its desktop in the browser. */
-	readonly desktopUrl: string;
-	/** The same desktop to watch only: Kantel drops the viewer's keyboard and mouse. */
-	readonly desktopViewUrl: string;
-	/** Only its browser, without the desktop. */
-	readonly browserUrl: string;
-	/**
-	 * The same three for a frame in the console. Absent where there's nothing real to show (the sample data): the
-	 * console draws a stand-in.
-	 */
-	readonly embed?: { readonly desktop: string; readonly watch: string; readonly browser: string };
-	/**
-	 * Why Desktop or Browser can't open for this sandbox yet, in a few words ("Not available here yet"). Absent, it can.
-	 * One that can't is shown disabled with its reason, never opened onto an error page; its URLs are then unused.
-	 */
-	readonly unavailable?: { readonly desktop?: string; readonly browser?: string };
+/** One of a sandbox's screens, opened for a frame in the console. */
+export interface SandboxScreen {
+	/** Its address, whose token is short-lived. Absent where there's nothing real to show: the console draws a stand-in. */
+	readonly url?: string;
+	/** Why it can't open, in a few words ("Not available here yet"). */
+	readonly unavailable?: string;
 }
 
 /** The one line that installs the Kantel CLI (`kantel`), from kantel.dev: it pastes the same into bash, zsh and fish. */
@@ -1019,10 +998,6 @@ export function sshWithoutCliCommand(target: SshTarget, identityFile?: string): 
 	return identityFile === undefined ? line : `chmod 600 ${shellWord(identityFile)} && ${line}`;
 }
 
-/** Why a screen can't open, from its access: the desktop's reason for Watch too. Undefined when it can. */
-export const screenUnavailable = (access: SandboxAccess, view: "desktop" | "watch" | "browser"): string | undefined =>
-	access.unavailable?.[view === "browser" ? "browser" : "desktop"];
-
 /** A port in a sandbox with an HTTPS URL of its own. */
 export interface SandboxPort {
 	readonly port: number;
@@ -1040,14 +1015,6 @@ export type SandboxEntry = SnapshotEntry;
 export interface SandboxFolder {
 	readonly entries: readonly SandboxEntry[];
 	readonly more: boolean;
-}
-
-/** What a running sandbox is using now, where its host says. */
-export interface SandboxUsageNow {
-	/** Memory in use, in GB. */
-	readonly memoryGb?: number;
-	/** Disk in use, in GB. */
-	readonly diskGb?: number;
 }
 
 /** What a sandbox or a host used over one interval. */
@@ -1167,7 +1134,13 @@ export interface SandboxesSource {
 	move?(id: string, choice: MoveChoice): Promise<Sandbox>;
 	/** Deletes the sandbox and every snapshot of it, for good. */
 	remove(id: string): Promise<void>;
-	access(id: string): Promise<SandboxAccess>;
+	/** Opens one of a microVM's screens, for the page that shows it: a gateway may ask the sandbox's machine for it. */
+	screen(id: string, view: SandboxScreenView): Promise<SandboxScreen>;
+	/**
+	 * Signs the CLI in to the Kantel this console belongs to, once, before `kantel ssh` works: `kantel login --url
+	 * <gateway>`. Absent where there's no gateway to name (a page with no origin).
+	 */
+	readonly cliLogin?: string;
 	/**
 	 * SSH without the CLI: lets `publicKey` (one OpenSSH public key) in, or, without one, a key pair Kantel makes and
 	 * answers once. Absent: the page offers the CLI's command only.
@@ -1193,9 +1166,7 @@ export interface SandboxesSource {
 	 * offers no idle stop.
 	 */
 	setIdleStop?(id: string, minutes: number | undefined): Promise<Sandbox>;
-	/** What a running sandbox is using now. Absent: its page shows CPU only. */
-	usageNow?(id: string): Promise<SandboxUsageNow>;
-	/** Its CPU and memory every few seconds, for the live graphs. Absent: they draw `usage` and don't move. */
+	/** Its CPU, memory and disk every few seconds, for the live graphs. Absent: they draw `usage` and don't move. */
 	readonly usageSeries?: UsageRead;
 	/**
 	 * Its metrics over the last hour, day or week, for its metrics dialog: points at an interval that suits the range.
@@ -1383,8 +1354,8 @@ export interface SaveSnapshotOptions {
 export interface SnapshotsSource {
 	/** The account's saved snapshots. `show` gets those read so far, where they come in parts. */
 	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
-	/** Each sandbox's own snapshots. */
-	history(sandboxId: string): Promise<HistoryPage<SandboxSnapshot>>;
+	/** Each sandbox's own snapshots. Without its account, the sandbox is asked for that first. */
+	history(sandboxId: string, accountId?: string): Promise<HistoryPage<SandboxSnapshot>>;
 	save(sandboxId: string, name: string, options?: SaveSnapshotOptions): Promise<SavedSnapshot>;
 	removeSaved(id: string): Promise<void>;
 	removeSnapshot(id: string): Promise<void>;

@@ -102,12 +102,23 @@ describe("the stack object's storage report", () => {
 
 	describe("made once a day", () => {
 		let at = 0;
+		const making: Promise<void>[] = [];
 		const kvOf = (kept = new Map<string, unknown>()) => ({
 			get: (key: string) => kept.get(key),
 			put: (key: string, value: number) => void kept.set(key, value),
 		});
 		const reporter = (sql: Parameters<typeof storageReport>[0], kv = kvOf()) =>
-			createStorageReporter({ sql, kv }, () => at);
+			createStorageReporter(
+				{ sql, kv },
+				(work) => void making.push(work),
+				() => at,
+			);
+		/** What the alarm does with one, and then the reports it left going. */
+		const report = async (of: ReturnType<typeof reporter>) => {
+			const next = of.report();
+			await Promise.all(making.splice(0));
+			return next;
+		};
 		beforeEach(() => {
 			at = 0;
 		});
@@ -117,22 +128,25 @@ describe("the stack object's storage report", () => {
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 			const roomy = reporter(objectSql(OBJECT_STORAGE_LIMIT / 2).sql);
 			expect(roomy.dueAt()).toBe(FIRST_STORAGE_REPORT_MS);
-			expect(await roomy.report()).toBe(FIRST_STORAGE_REPORT_MS);
+			expect(await report(roomy)).toBe(FIRST_STORAGE_REPORT_MS);
 			expect(log).not.toHaveBeenCalled();
 			at = FIRST_STORAGE_REPORT_MS;
-			expect(await roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
-			expect(await roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await report(roomy)).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await report(roomy)).toBe(at + STORAGE_REPORT_EVERY_MS);
 			expect(log).toHaveBeenCalledTimes(1);
 			expect(log.mock.calls[0]?.[0]).toContain("50% full");
+			// It is made after the answer, so nothing else the alarm does waits for it.
 			at += STORAGE_REPORT_EVERY_MS;
-			await roomy.report();
+			expect(roomy.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(log).toHaveBeenCalledTimes(1);
+			await Promise.all(making.splice(0));
 			expect(log).toHaveBeenCalledTimes(2);
 
 			at = 0;
 			const full = reporter(objectSql(OBJECT_STORAGE_LIMIT * 0.9).sql);
 			full.dueAt();
 			at = FIRST_STORAGE_REPORT_MS;
-			await full.report();
+			await report(full);
 			expect(warn.mock.calls[0]?.[0]).toContain("90% full");
 		});
 
@@ -170,7 +184,7 @@ describe("the stack object's storage report", () => {
 				// The alarm wakes a new object, whose start asks when the report is due and whose alarm then makes it.
 				const woken = reporter(sql, kv);
 				at = woken.dueAt();
-				expect(await woken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+				expect(await report(woken)).toBe(at + STORAGE_REPORT_EVERY_MS);
 				expect(log).toHaveBeenCalledTimes(made);
 			}
 		});
@@ -183,13 +197,13 @@ describe("the stack object's storage report", () => {
 			};
 			const broken = reporter({ databaseSize: 1, exec: fail });
 			at = broken.dueAt();
-			expect(await broken.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await report(broken)).toBe(at + STORAGE_REPORT_EVERY_MS);
 			expect(error).toHaveBeenCalledTimes(1);
 
 			const full = reporter(objectSql(1).sql, { ...kvOf(), put: fail });
 			at = full.dueAt();
-			expect(await full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
-			expect(await full.report()).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await report(full)).toBe(at + STORAGE_REPORT_EVERY_MS);
+			expect(await report(full)).toBe(at + STORAGE_REPORT_EVERY_MS);
 			expect(log).toHaveBeenCalledTimes(1);
 		});
 	});

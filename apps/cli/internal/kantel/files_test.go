@@ -115,7 +115,14 @@ func TestExecExitsZeroOr124(t *testing.T) {
 	}}})
 	eq(t, "slow exit", slow.Code, 124)
 	contains(t, "slow stderr", slow.Stderr, "timed out after 10 s")
+	notContains(t, "a limit they gave", slow.Stderr, "--timeout 0")
 	eq(t, "slow body", string(slow.Calls[0].Raw), `{"command":"sleep 5","detached":true,"timeoutMs":10000,"waitMs":500}`)
+	// Ended by the default limit, which they may not know of: it says how to run it without one.
+	plain := run(t, []string{"exec", "sbx_test1", "--", "sleep 50"}, opts{routes: routes{commands: func(call) any {
+		return command(map[string]any{"state": "timed_out", "exitCode": nil})
+	}}})
+	eq(t, "plain exit", plain.Code, 124)
+	contains(t, "plain stderr", plain.Stderr, "timed out after 30 s and was killed; --timeout 0 runs it with no limit")
 }
 
 func TestExecJSONKeepsItsExitCode(t *testing.T) {

@@ -126,34 +126,6 @@
 		// (src/config.ts). Empty: Kantel's latest GitHub Release; `off` reads none; or a mirror's URL. The deploy sets it
 		// from the repository variable of the same name.
 		"KANTEL_HOST_RELEASES": "",
-		// The CLIProxyAPI model the `default` route serves (src/models.ts). Its key is the KANTEL_CPA_API_KEY secret.
-		"KANTEL_DEFAULT_MODEL": "claude-sonnet-5-5",
-		// Which isolate backend sessions run on (src/sandboxes.ts): in-process, #94's just-bash in the stack object, or
-		// dynamic-worker, the same shell in a Dynamic Worker per session. The measurement can run on either.
-		"KANTEL_ISOLATE_BACKEND": "in-process",
-		// Experimental: `off` takes the `present_files` tool away (@kantel/sandbox/present-files). Anything else offers it,
-		// and the console shows the files it presents as cards that open a viewer.
-		"KANTEL_PRESENT_FILES": "on",
-		// How many seconds a session may sit open with nothing to do (no work, no sleep, nobody watching) before the stack puts
-		// it away and frees its memory (src/session-idle.ts); the next call opens it again from SQLite. `off` keeps it open.
-		"KANTEL_SESSION_IDLE_SECONDS": "120",
-		// `on` offers the experimental `subagent` tool (@kantel/subagents): a session hands a task to a child session, which the
-		// console shows as a card in the thread that opens it. Anything else (the default) offers none.
-		"KANTEL_SUBAGENTS": "on",
-		// How recall is rendered, and so what fits its byte budgets (src/recall-renderer.ts): default, Kantel's own, or sal,
-		// a Sal worker's, for a deployment that serves Sal's memory and should recall what a local Sal worker does.
-		"KANTEL_RECALL_RENDERER": "default",
-		// `off` stops serving a session's events over a compressed WebSocket (src/stack-object.ts); the console then reads
-		// them as server-sent events. Anything else serves both, and the console prefers the socket.
-		"KANTEL_SESSION_WEBSOCKET": "on",
-		// `on`: each message a session accepts warms its sandbox in the background while the model writes its first answer,
-		// starting its container before its first command when its profile has `bash` (src/gateway.ts). Anything else:
-		// only POST /v1/sessions/{id}/warm warms. On for harbour.myslop.app (TASK-4486).
-		"KANTEL_WARM_ON_MESSAGE": "on",
-		// `off` stops writing one usage row per model call (src/usage.ts,
-		// docs/site/src/content/docs/api/results-and-usage.md). Anything else writes them to the stack object's ledger
-		// and ships them to `usage_calls` in D1.
-		"KANTEL_USAGE": "on",
 		// The location hint the stack and vault objects are created with (src/route.ts): weur, the region Amsterdam is in.
 		// Only a new object takes it; one that exists stays where it was created. The deploy can override it.
 		"KANTEL_LOCATION_HINT": "weur",
@@ -161,24 +133,9 @@
 		// `kantel`, Kantel's own browsers (src/browser-object.ts; needs the KANTEL_BROWSER_VIEW_KEY and
 		// KANTEL_BROWSER_SEAL_KEY secrets, and the container app, KANTEL_BROWSER_CONTAINERS=on at deploy).
 		"KANTEL_BROWSER_PROVIDER": "brwsr",
-		// Experimental: the platform's default for browser goal mode (`browser_run`, src/browser.ts), which each project's
-		// settings override (`PATCH /v1/projects/{id}/settings`). `on` offers it to every project that hasn't switched it off;
-		// anything else only to those that switched it on. Its decision model's default: `clef` (Workers AI) or `jev` (the
-		// KANTEL_JEV_API_KEY secret). Kantel's own browsers only (KANTEL_BROWSER_PROVIDER=kantel).
-		"KANTEL_BROWSER_GOAL_MODE": "off",
-		"KANTEL_BROWSER_DECISION_MODEL": "clef",
 		// `on` only with the sandbox containers' app (src/sandbox-object.ts): the deploy sets it with
 		// KANTEL_SANDBOX_CONTAINERS=on (scripts/deploy-config.ts). Off, a command that needs a container is refused.
-		"KANTEL_SANDBOX_CONTAINERS": "off",
-		// Experimental, off by default: `experimental` turns on tool servers (src/tool-servers.ts,
-		// docs/site/src/content/docs/api/tool-servers.md), MCP servers sessions call for tools over a tunnel each dials to
-		// /v1/tool-servers/{id}/connect, held by its KantelTunnel object. Anything else: no routes, no upgrade, no tables.
-		"KANTEL_TOOL_SERVERS": "",
-		// Experimental: `on` starts each new session in its own KantelSession object (src/session-homes.ts), so long
-		// sessions at once don't share the stack object's memory; the stack keeps the directory, profiles, schedules and the
-		// rest. Anything else: every session in the stack object. Sessions keep the object they started in either way.
-		// On for harbour.myslop.app (TASK-4487), to be ironed out through use; `off` and a deploy turns it off.
-		"KANTEL_SESSION_OBJECTS": "on"
+		"KANTEL_SANDBOX_CONTAINERS": "off"
 	},
 	"env": {
 		// `wrangler dev --env dev` (pnpm dev): src/dev.ts adds a mock Access issuer and a dev API key for local testing.
@@ -243,9 +200,7 @@
 				// The container tier in local Docker (src/sandbox-object.ts).
 				"KANTEL_SANDBOX_CONTAINERS": "on",
 				"KANTEL_BROWSER_VIEW_KEY": "harbour-local-dev-browser-view-key-0001",
-				"KANTEL_BROWSER_SEAL_KEY": "harbour-local-dev-browser-seal-key-0001",
-				// Subagents, as deployed: the dev model's `delegate a > b > c` errand (src/dev-browser-model.ts) nests them.
-				"KANTEL_SUBAGENTS": "on"
+				"KANTEL_BROWSER_SEAL_KEY": "harbour-local-dev-browser-seal-key-0001"
 			}
 		}
 	}

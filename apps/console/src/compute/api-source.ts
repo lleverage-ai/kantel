@@ -115,7 +115,6 @@ import type {
 } from "@kantel/ui";
 import {
 	cliLoginCommand,
-	cliSshCommand,
 	DEFAULT_SANDBOX_SHAPES,
 	FilesRefusedError,
 	FileTooLargeError,
@@ -822,59 +821,25 @@ function sandboxesSource(context: Context): SandboxesSource {
 		remove: async (id) => {
 			await api.deleteSandbox(id);
 		},
-		access: async (id) => {
-			// microVMs only: an isolate's `not_supported` rejects the lot. SSH is the CLI's `kantel ssh`, which lets a key of
-			// its own in when it's run, so nothing is asked for it here: a key for plain ssh is `sshKey`'s, made only when
-			// someone asks. The browser is driven where it runs, on the desktop, so its page is a desktop page too; while
-			// Chromium is still starting, the API refuses it and the desktop's stands in.
-			//
-			// Desktop and Browser that can't open are said so rather than opened onto an error page: where the gateway
-			// refuses them (`not_supported`: a deployment that doesn't serve this sandbox's desktop).
-			const screen = async <T>(open: () => Promise<T>): Promise<Opened<T>> => {
-				try {
-					return { value: await open() };
-				} catch (error) {
-					if (isCode(error, "not_supported")) return { refused: SCREENS_NOT_SERVED };
+		// microVMs only. The browser is driven where it runs, on the desktop, so its page is a desktop page too, and while
+		// Chromium is still starting, which the API refuses as `unavailable`, the desktop's stands in. One the gateway
+		// refuses (`not_supported`: a deployment that doesn't serve this sandbox's screens) is said so.
+		screen: async (id, view) => {
+			const browser = () =>
+				api.openBrowser(id).catch((error: unknown) => {
+					if (isCode(error, "unavailable")) return api.openDesktop(id);
 					throw error;
-				}
-			};
-			const [desktop, watch, browser] = await Promise.all([
-				screen(() => api.openDesktop(id)),
-				screen(() => api.openDesktop(id, { viewOnly: true })),
-				screen(() =>
-					api.openBrowser(id).catch((error: unknown) => {
-						if (isCode(error, "unavailable")) return undefined;
-						throw error;
-					}),
-				),
-			]);
-			const desktopRefused = desktop.refused ?? watch.refused;
-			const desktopUrl = desktopRefused === undefined ? desktop.value?.url : undefined;
-			// While Chromium starts, the desktop's page stands in for the browser's, and its reason when it has one.
-			const browserUrl = browser.value?.url ?? desktopUrl;
-			const browserRefused = browser.refused ?? (browserUrl === undefined ? desktopRefused : undefined);
-			const unavailable = {
-				...(desktopRefused === undefined ? {} : { desktop: desktopRefused }),
-				...(browserRefused === undefined ? {} : { browser: browserRefused }),
-			};
-			return {
-				ssh: cliSshCommand(id),
-				// The CLI signs in to the gateway that serves this page, under /v1 on its origin.
-				...(globalThis.location?.origin !== undefined ? { cliLogin: cliLoginCommand(globalThis.location.origin) } : {}),
-				sshWithoutCli: true,
-				// What can't open has no address: nothing links or frames it.
-				desktopUrl: desktopUrl ?? "",
-				desktopViewUrl: (desktopRefused === undefined ? watch.value?.url : undefined) ?? "",
-				browserUrl: browserUrl ?? "",
-				// The browser's page is a desktop page, which a frame can show as it is.
-				embed: {
-					desktop: (desktopRefused === undefined ? desktop.value?.embedUrl : undefined) ?? "",
-					watch: (desktopRefused === undefined ? watch.value?.embedUrl : undefined) ?? "",
-					browser: browserUrl ?? "",
-				},
-				...(Object.keys(unavailable).length === 0 ? {} : { unavailable }),
-			};
+				});
+			try {
+				if (view === "browser") return { url: (await browser()).url };
+				return { url: (await api.openDesktop(id, view === "watch" ? { viewOnly: true } : {})).embedUrl };
+			} catch (error) {
+				if (isCode(error, "not_supported")) return { unavailable: SCREENS_NOT_SERVED };
+				throw error;
+			}
 		},
+		// The CLI signs in to the gateway that serves this page, under /v1 on its origin.
+		...(globalThis.location?.origin === undefined ? {} : { cliLogin: cliLoginCommand(globalThis.location.origin) }),
 		sshKey: async (id, publicKey) => {
 			const grant = await api.openSsh(id, publicKey === undefined ? {} : { publicKey });
 			context.learnHost(grant.host);
@@ -942,16 +907,6 @@ function sandboxesSource(context: Context): SandboxesSource {
 		// The API's `null` is always on.
 		setAutoStop: async (id, minutes) => view(await api.updateSandbox(id, { autoStopMinutes: minutes ?? null })),
 		setIdleStop: async (id, minutes) => view(await api.updateSandbox(id, { idleStopMinutes: minutes ?? null })),
-		usageNow: async (id) => {
-			// The latest point's memory, and its disk where its host sends it (a microVM's guest).
-			const latest = (await api.getSandboxUsage(id)).points.at(-1);
-			if (latest === undefined) return {};
-			const gb = (bytes: number) => Math.round((bytes / 1024 ** 3) * 10) / 10;
-			return {
-				memoryGb: Math.round((latest.memoryMb / 1024) * 10) / 10,
-				...(latest.diskUsedBytes === undefined ? {} : { diskGb: gb(latest.diskUsedBytes) }),
-			};
-		},
 		// A microVM's busiest processes, which its guest agent reads when asked.
 		processes: async (id) => {
 			try {
@@ -1028,11 +983,6 @@ const refusedPath = (error: unknown): error is KantelApiError =>
 
 /** Desktop and Browser where the gateway refuses them: this deployment doesn't serve the sandbox's screens yet. */
 export const SCREENS_NOT_SERVED = "Not available here yet";
-
-/** A screen's access, or why it can't open. */
-type Opened<T> =
-	| { readonly value: T; readonly refused?: undefined }
-	| { readonly refused: string; readonly value?: undefined };
 
 /** The API reads at most this much of a file at a time. */
 const MAX_READ_BYTES = 1024 * 1024;
@@ -1142,11 +1092,11 @@ function snapshotsSource({ api }: Context): SnapshotsSource {
 			]);
 			return read.map(view);
 		},
-		history: async (sandboxId) => {
+		history: async (sandboxId, accountId) => {
 			// A list defaults to the person's own account, so it names the sandbox's.
-			const sandbox = await api.getSandbox(sandboxId);
+			const account = accountId ?? (await api.getSandbox(sandboxId)).accountId;
 			return historyPage(
-				(cursor) => api.listSnapshots({ account: sandbox.accountId, sandboxId, kind: "automatic", ...after(cursor) }),
+				(cursor) => api.listSnapshots({ account, sandboxId, kind: "automatic", ...after(cursor) }),
 				(snapshot) => sandboxSnapshotOf(snapshot, sandboxId),
 			);
 		},

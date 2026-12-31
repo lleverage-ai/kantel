@@ -6,16 +6,25 @@
 import { pendingIndexChanges } from "@kantel/compute/sql";
 import type { SqlDriver } from "@kantel/sql";
 
-/** The largest store an index is built in. In one of 10 GB it takes over a minute, which is when the object is reset. */
-export const BUILD_UP_TO_BYTES = 1024 ** 3;
+/**
+ * The largest store an index is built in. In one of 10 GB it takes over a minute, which is when the object is reset; in
+ * a local one of 1.2 GB, half a second and 1.3 s at most.
+ */
+export const BUILD_UP_TO_BYTES = 3 * 1024 ** 3;
+/** A build that takes longer than this holds calls up too long: none is begun again in a store nearly as large. */
+export const SLOW_BUILD_MS = 10_000;
+/** How much smaller a store must be than one a build was slow in. */
+const SMALLER = 0.75;
 /** Between one index and the next, so what was held up meanwhile is answered first. */
-export const BUILD_EVERY_MS = 5 * 60_000;
+export const BUILD_EVERY_MS = 2 * 60_000;
 /** How soon a store no index can be built in now is looked at again. */
 export const LOOK_AGAIN_MS = 3_600_000;
 /** How long none is built after a build that didn't end: it failed, or the object was reset under it. */
 export const TRY_AGAIN_MS = 24 * 3_600_000;
 /** When each was last begun, by name, among the object's own keys, so an evicted or reset one goes on from there. */
 const BEGUN_KEY = "kantel:index-builds";
+/** How large the store was, in bytes, when a build was slow in it, among the same keys. */
+const SLOW_KEY = "kantel:index-builds-slow";
 
 export interface IndexBuilder {
 	/** Makes one change if it is time (`pendingIndexChanges`), and answers when to call again: undefined once none is left. */
@@ -25,7 +34,10 @@ export interface IndexBuilder {
 export function createIndexBuilder(
 	storage: {
 		readonly sql: { readonly databaseSize: number };
-		readonly kv: { get(key: string): unknown; put(key: string, value: Readonly<Record<string, number>>): void };
+		readonly kv: {
+			get(key: string): unknown;
+			put(key: string, value: Readonly<Record<string, number>> | number): void;
+		};
 	},
 	driver: SqlDriver,
 	now: () => number = Date.now,
@@ -37,7 +49,8 @@ export function createIndexBuilder(
 		const [next, ...others] = await pendingIndexChanges(driver);
 		if (next === undefined) return undefined;
 		const bytes = storage.sql.databaseSize;
-		if (bytes > BUILD_UP_TO_BYTES) {
+		const slowAt = storage.kv.get(SLOW_KEY);
+		if (bytes > Math.min(BUILD_UP_TO_BYTES, typeof slowAt === "number" ? slowAt * SMALLER : BUILD_UP_TO_BYTES)) {
 			if (!saidTooLarge) {
 				console.warn(
 					`kantel: ${others.length + 1} index changes wait for the store to shrink`,
@@ -58,8 +71,10 @@ export function createIndexBuilder(
 		const started = now();
 		await driver.batch([{ sql: next.sql }]);
 		await driver.flush?.();
+		const took = now() - started;
+		if (took > SLOW_BUILD_MS) storage.kv.put(SLOW_KEY, bytes);
 		console.log(
-			`kantel: ${next.sql.startsWith("DROP") ? "dropped" : "built"} the index ${next.name} in ${now() - started} ms`,
+			`kantel: ${next.sql.startsWith("DROP") ? "dropped" : "built"} the index ${next.name} in ${took} ms`,
 			JSON.stringify({ bytes, left: others.length }),
 		);
 		return others.length === 0 ? undefined : now() + BUILD_EVERY_MS;

@@ -244,6 +244,19 @@ func TestHelpJSONAndExamples(t *testing.T) {
 	}
 }
 
+// A command's help shows how it is typed before it explains anything: kantel new has pages to explain.
+func TestCommandHelpOpensWithExamplesAndFlags(t *testing.T) {
+	help := run(t, []string{"new", "--help"}, opts{}).Stdout
+	at := -1
+	for _, part := range []string{"Usage: kantel new", "Examples:", "Flags:", "  --type <isolate|microvm>", "Details:", "Flags on every command:"} {
+		next := strings.Index(help, part)
+		if next <= at {
+			t.Errorf("%q is at %d, after %d", part, next, at)
+		}
+		at = next
+	}
+}
+
 // The help opens with what people use every day and the groups; --all has every command.
 func TestHelpOpensShort(t *testing.T) {
 	short := run(t, nil, opts{}).Stdout

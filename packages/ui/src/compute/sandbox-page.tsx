@@ -1,21 +1,20 @@
 // A sandbox's page (compute console): everything about one sandbox and every way into it. The header has its name and
-// state, its one screen (Desktop, or Browser where there's no desktop) and Stop, and ⋯ for Fork, Save snapshot,
-// Auto-stop and Delete; under it its address, its environments and when it stops. Five tabs follow. Overview: SSH
-// (sandbox-ssh.tsx), its ports, its environments (sandbox-environments.tsx), its CPU and memory, its details and its
-// read-only mounts, where it has any; no screen
-// streams until Desktop or Browser opens it. Logs: commands and what happened to it, in one timeline. Egress: its
-// egress log. Snapshots: its own history. Files: what's in it now, or in its latest snapshot while it's stopped. On a
-// phone Stop goes (Stop is in ⋯) and the sections stack. Every call goes through the sources the host binds; stories
-// bind them to fixtures.
+// state, its one screen (Desktop, or Browser where there's no desktop; opened only by its own page) and Stop, and ⋯ for
+// Fork, Save snapshot, Auto-stop and Delete; under it its address, its environments and when it stops. Five tabs
+// follow. Overview: SSH (sandbox-ssh.tsx), its ports, its environments (sandbox-environments.tsx), its CPU and memory,
+// its details and its read-only mounts, where it has any; no screen streams until Desktop or Browser opens it. Logs:
+// commands and what happened to it, in one timeline. Egress: its egress log. Snapshots: its own history. Files: what's
+// in it now, or in its latest snapshot while it's stopped. On a phone Stop goes (Stop is in ⋯) and the sections stack.
+// Every call goes through the sources the host binds; stories bind them to fixtures.
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Breadcrumbs } from "../primitives/breadcrumbs.tsx";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { CopyButton } from "../primitives/controls.tsx";
 import { keepingFocus } from "../primitives/focus.ts";
 import { compactAge } from "../primitives/format.ts";
 import { CheckIcon, ClockIcon, GlobeIcon, MinusCircleIcon, PlusIcon, StopIcon } from "../primitives/icons.tsx";
-import { useLoad, useReloadOn } from "../primitives/load.ts";
+import { useLoad } from "../primitives/load.ts";
 import {
 	DesktopIcon,
 	EllipsisIcon,
@@ -28,6 +27,7 @@ import { Menu, type MenuEntry } from "../primitives/menu.tsx";
 import { PageTabs } from "../primitives/page-tabs.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
+import { ActionNotice } from "./action-notice.tsx";
 import { BaseOutdatedBadge, behindText } from "./base-outdated.tsx";
 import {
 	costText,
@@ -41,10 +41,11 @@ import {
 	SANDBOX_KIND_LABELS,
 	SANDBOX_VIEWS,
 	type Sandbox,
-	type SandboxAccess,
 	type SandboxesSource,
 	type SandboxFeature,
 	type SandboxImage,
+	type SandboxScreen,
+	type SandboxScreenView,
 	type SandboxTab,
 	type SandboxView,
 	type SnapshotsSource,
@@ -53,7 +54,6 @@ import {
 	sandboxMoving,
 	sandboxScreen,
 	sandboxSpec,
-	screenUnavailable,
 	showsCpu,
 	sizeText,
 	stoppedByText,
@@ -69,15 +69,15 @@ import { SandboxEnvironments } from "./sandbox-environments.tsx";
 import { SandboxLogs } from "./sandbox-logs.tsx";
 import { SandboxMounts } from "./sandbox-mounts.tsx";
 import { moveProgressText } from "./sandbox-move.tsx";
-import { SandboxPorts } from "./sandbox-ports.tsx";
-import { SandboxViewer, type ScreenView } from "./sandbox-screen.tsx";
+import { listsPorts, SandboxPorts } from "./sandbox-ports.tsx";
+import { SandboxViewer } from "./sandbox-screen.tsx";
 import { SandboxSsh } from "./sandbox-ssh.tsx";
 import { type FilesAt, filesRoot, SnapshotFiles } from "./snapshot-files.tsx";
 import { agoText, SandboxHistory } from "./snapshots-page.tsx";
 
 export { SANDBOX_VIEWS, type SandboxTab, type SandboxView };
 
-const isScreen = (view: SandboxView): view is ScreenView =>
+const isScreen = (view: SandboxView): view is SandboxScreenView =>
 	view === "desktop" || view === "watch" || view === "browser";
 
 /**
@@ -92,8 +92,8 @@ export function sandboxViewShown(
 	return tabs.includes(asked) ? asked : "overview";
 }
 
-/** Access older than this is read again before a screen opens: its tokens last ten minutes. */
-const ACCESS_FRESH_MS = 5 * 60_000;
+/** A screen opened longer ago than this is opened again for a new connection: its token lasts ten minutes. */
+const SCREEN_FRESH_MS = 5 * 60_000;
 
 export interface SandboxPageProps {
 	readonly source: SandboxesSource;
@@ -119,6 +119,8 @@ export interface SandboxPageProps {
 	readonly environments?: (accountId: string) => Promise<readonly Environment[]>;
 	/** A template's page, from the template the sandbox was made from. */
 	readonly templateHref?: (templateId: string) => string;
+	/** Another sandbox's page: a fork's. */
+	readonly sandboxHref?: (sandboxId: string) => string;
 	/** New sandbox, set as this one is: the menu's New like this. */
 	readonly newLikeHref?: string;
 	/** Goes to a path in the app; without it the page changes view in place. */
@@ -139,57 +141,37 @@ export interface SandboxPageProps {
 	readonly filesHref?: (at: FilesAt) => string;
 }
 
-type HeldAccess = { readonly value: SandboxAccess | "loading" | Error; readonly at: number };
-
-const youngAccess = (held: HeldAccess | undefined): SandboxAccess | undefined =>
-	held !== undefined &&
-	held.value !== "loading" &&
-	!(held.value instanceof Error) &&
-	Date.now() - held.at <= ACCESS_FRESH_MS
-		? held.value
-		: undefined;
-
 /**
- * Reads a sandbox's access while it can be reached, and again on asking. `fresh` answers access young enough for a
- * new connection (an SSH command to copy, a pop-out) without replacing what the screens on show use.
+ * Opens a sandbox's screen while its page shows one (`view`), and again on asking. One already opened is never shown for
+ * another view or a new attempt: its token may be spent.
  */
-function useAccess(source: SandboxesSource, sandboxId: string, reachable: boolean) {
-	const [access, setAccess] = useState<HeldAccess>();
-	const held = useRef<HeldAccess | undefined>(undefined);
-	held.current = access;
-	const spare = useRef<HeldAccess | undefined>(undefined);
-	const generation = useRef(0);
-	const read = useCallback(() => {
-		generation.current += 1;
-		const mine = generation.current;
-		setAccess({ value: "loading", at: Date.now() });
-		source.access(sandboxId).then(
-			(value) => mine === generation.current && setAccess({ value, at: Date.now() }),
-			(caught: unknown) =>
-				mine === generation.current &&
-				setAccess({ value: caught instanceof Error ? caught : new Error(String(caught)), at: Date.now() }),
-		);
-	}, [source, sandboxId]);
+function useScreen(source: SandboxesSource, sandboxId: string, view: SandboxScreenView | undefined) {
+	const [attempt, setAttempt] = useState(0);
+	const [held, setHeld] = useState<{ key: string; value: SandboxScreen | Error; at: number }>();
+	const key = `${sandboxId} ${view} ${attempt}`;
 	useEffect(() => {
-		if (reachable) read();
-		else {
-			generation.current += 1;
-			setAccess(undefined);
-		}
-		return () => {
-			generation.current += 1;
+		if (view === undefined) return;
+		let live = true;
+		const hold = (value: SandboxScreen | Error) => {
+			if (live) setHeld({ key, value, at: Date.now() });
 		};
-	}, [reachable, read]);
-	const fresh = useCallback(async (): Promise<SandboxAccess> => {
-		const young = youngAccess(held.current) ?? youngAccess(spare.current);
-		if (young !== undefined) return young;
-		const value = await source.access(sandboxId);
-		spare.current = { value, at: Date.now() };
-		return value;
-	}, [source, sandboxId]);
-	// Old access, or none that worked, when a new screen or preview is about to open.
-	const stale = () => access !== undefined && access.value !== "loading" && youngAccess(access) === undefined;
-	return { access, read, fresh, stale };
+		source.screen(sandboxId, view).then(hold, (caught: unknown) => {
+			hold(caught instanceof Error ? caught : new Error(String(caught)));
+		});
+		return () => {
+			live = false;
+		};
+	}, [source, sandboxId, view, key]);
+	const current = held?.key === key ? held : undefined;
+	const reopen = () => setAttempt((count) => count + 1);
+	return {
+		screen: current?.value ?? ("loading" as const),
+		reopen,
+		/** The page is shown again after its stream was let go: an old screen is opened again. */
+		wake: () => {
+			if (current !== undefined && Date.now() - current.at > SCREEN_FRESH_MS) reopen();
+		},
+	};
 }
 
 /** The live graphs' edges: they span the last ten minutes. */
@@ -209,6 +191,7 @@ export function SandboxPage({
 	environmentHref,
 	environments,
 	templateHref,
+	sandboxHref,
 	newLikeHref,
 	navigate,
 	onName,
@@ -265,7 +248,6 @@ export function SandboxPage({
 	// No way in to one whose guest agent doesn't answer, or whose host isn't connected: its SSH, screens and ports would
 	// be refused.
 	const windows = running && !away && sandbox?.unresponsive === undefined && sandbox?.kind === "microvm";
-	const { access, read: readAccess, stale: accessStale } = useAccess(source, sandboxId, windows);
 
 	// A lost one's commands and files went with its host; what Kantel kept of it, its egress and snapshots, is still here.
 	const lost = sandbox?.state === "lost";
@@ -284,18 +266,12 @@ export function SandboxPage({
 	const view = lacked
 		? "overview"
 		: sandboxViewShown(asked, { windows, known: sandbox !== undefined, tabs: tabsShown });
-	// A screen mounts a new connection: old access is read again first. Overview shows none.
-	const opensScreens = isScreen;
+	const shownScreen = windows && isScreen(view) ? view : undefined;
+	const { screen, reopen, wake } = useScreen(source, sandboxId, shownScreen);
 	const go = (next: SandboxView) => {
-		if (opensScreens(next) && next !== view && accessStale()) readAccess();
 		if (navigate === undefined) setOwn(next);
 		else navigate(href(next));
 	};
-	// The same when the address changes the view (Back and Forward), not this page.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only a change of view opens new connections.
-	useEffect(() => {
-		if (opensScreens(view) && accessStale()) readAccess();
-	}, [view]);
 	// A screen's page for a sandbox that can't show one (stopped, an isolate, an image without it) goes to its Overview,
 	// in the console, rather than a bare page with nothing on it.
 	const fellBack = isScreen(asked) && !isScreen(view);
@@ -303,18 +279,6 @@ export function SandboxPage({
 	useEffect(() => {
 		if (fellBack) navigate?.(href(view));
 	}, [fellBack]);
-
-	const counts = useLoad(async () => {
-		const [history, log] = await Promise.all([
-			snapshots.history(sandboxId).catch(() => undefined),
-			egress?.get(sandboxId).catch(() => undefined),
-		]);
-		const snapshotsText =
-			history === undefined ? undefined : `${history.items.length}${history.more === undefined ? "" : "+"}`;
-		return { snapshots: snapshotsText, egress: log?.entries.length.toString() };
-	}, [snapshots, egress, sandboxId]);
-	// A stop or a save adds a snapshot to count.
-	useReloadOn(sandbox?.snapshot?.id, counts.reload);
 
 	const menu = useSandboxMenu(sandbox, {
 		source,
@@ -328,6 +292,7 @@ export function SandboxPage({
 			} else setLocal(box);
 		},
 		onNotice: setNotice,
+		...(sandboxHref === undefined ? {} : { sandboxHref }),
 	});
 
 	// The one of these on its way. While it is, the state says what it does, and none can be pressed again.
@@ -335,6 +300,7 @@ export function SandboxPage({
 	const act = (what: keyof typeof ACTING_STATES, call: () => Promise<Sandbox>) => {
 		if (sandbox === undefined || acting !== undefined) return;
 		setActing(what);
+		setNotice(undefined);
 		call().then(
 			(box) => {
 				// The button that was pressed goes with the state it was for.
@@ -405,15 +371,14 @@ export function SandboxPage({
 			<SandboxViewer
 				name={sandbox.name}
 				view={view}
-				access={access?.value ?? "loading"}
+				screen={screen}
+				desktop={imageLacks(sandbox, "desktop") === undefined}
 				sandboxesHref={sandboxesHref}
 				sandboxHref={href("overview")}
 				viewHref={href}
 				onView={go}
-				onRetry={readAccess}
-				onWake={() => {
-					if (accessStale()) readAccess();
-				}}
+				onRetry={reopen}
+				onWake={wake}
 				narrow={narrow}
 			/>
 		);
@@ -448,46 +413,25 @@ export function SandboxPage({
 				]),
 		...menu.entries,
 	];
-	const held = access?.value;
-	const readyAccess = held !== undefined && held !== "loading" && !(held instanceof Error) ? held : undefined;
-	const screenLink = (to: ScreenView, label: string, icon: ReactNode) => {
-		// One its image lacks isn't offered at all: Overview's Image section says what's missing.
-		if (imageLacks(sandbox, to === "browser" ? "browser" : "desktop") !== undefined) return null;
-		// One that can't open here is shown disabled with its reason, never opened onto an error page.
-		const unavailable = readyAccess === undefined ? undefined : screenUnavailable(readyAccess, to);
-		const link =
-			unavailable !== undefined ? (
-				<Button
-					size={narrow ? "md" : "sm"}
-					icon={icon}
-					disabled
-					title={unavailable}
-					className={narrow ? "w-full" : undefined}
-				>
-					{label}
-				</Button>
-			) : (
-				// A page of its own in a new tab, its address to share.
-				<a
-					className={`${buttonClass("secondary", narrow ? "md" : "sm")} no-underline ${narrow ? "w-full" : ""}`}
-					href={href(to)}
-					target="_blank"
-					rel="noopener"
-				>
-					{icon}
-					<span className={buttonLabelClass}>{label}</span>
-				</a>
-			);
-		// A button doesn't grow; on a phone its wrapper does, so the two share the row.
-		return narrow ? <span className="flex min-w-0 flex-1">{link}</span> : link;
-	};
+	// A page of its own in a new tab, its address to share.
+	const screenLink = (to: SandboxScreenView, label: string, icon: ReactNode) => (
+		<a
+			className={`${buttonClass("secondary", narrow ? "md" : "sm")} no-underline ${narrow ? "min-w-0 flex-1" : ""}`}
+			href={href(to)}
+			target="_blank"
+			rel="noopener"
+		>
+			{icon}
+			<span className={buttonLabelClass}>{label}</span>
+		</a>
+	);
 	// One screen: the browser runs on the desktop, so where there's a desktop, Browser would show the same picture.
-	const screen = sandboxScreen(sandbox);
+	const offered = sandboxScreen(sandbox);
 	const actions = (
 		<>
-			{!windows || screen === undefined
+			{!windows || offered === undefined
 				? null
-				: screen === "desktop"
+				: offered === "desktop"
 					? screenLink("desktop", "Desktop", <DesktopIcon size="sm" />)
 					: screenLink("browser", "Browser", <GlobeIcon size="sm" />)}
 			{can.recover ? (
@@ -532,12 +476,6 @@ export function SandboxPage({
 	const stops = stopsInText(sandbox, now);
 	const idle = idleStopText(sandbox, now);
 	const stoppedBy = stoppedByText(sandbox);
-	const tabCount = (tab: SandboxTab): string | undefined => {
-		if (counts.state.status !== "ready") return undefined;
-		const count =
-			tab === "egress" ? counts.state.value.egress : tab === "snapshots" ? counts.state.value.snapshots : undefined;
-		return count === "0" ? undefined : count;
-	};
 	const labels: Readonly<Record<SandboxTab, string>> = {
 		overview: "Overview",
 		logs: "Logs",
@@ -668,30 +606,10 @@ export function SandboxPage({
 						: "Base image outdated."}
 				</Notice>
 			) : null}
-			{notice === undefined ? null : (
-				<Notice
-					level={notice.level}
-					action={
-						<Button size="xs" variant="ghost" onClick={() => setNotice(undefined)}>
-							Dismiss
-						</Button>
-					}
-				>
-					{notice.text}
-				</Notice>
-			)}
+			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
 			<PageTabs
 				label={sandbox.name}
-				tabs={tabsShown.map((tab) => {
-					const count = tabCount(tab);
-					return {
-						id: tab,
-						label: labels[tab],
-						href: href(tab),
-						selected: tab === view,
-						...(count === undefined ? {} : { count }),
-					};
-				})}
+				tabs={tabsShown.map((tab) => ({ id: tab, label: labels[tab], href: href(tab), selected: tab === view }))}
 				onSelect={(id) => go(id as SandboxView)}
 			/>
 			{view === "overview" ? (
@@ -702,10 +620,7 @@ export function SandboxPage({
 					now={now}
 					narrow={narrow}
 					windows={windows}
-					access={access?.value}
-					onAccessRetry={readAccess}
 					onNotice={setNotice}
-					usageKey={state}
 					onChanged={reload}
 					{...(environmentHref === undefined ? {} : { environmentHref })}
 					{...(environments === undefined ? {} : { environments: () => environments(sandbox.accountId) })}
@@ -754,10 +669,7 @@ function Overview({
 	now,
 	narrow,
 	windows,
-	access,
-	onAccessRetry,
 	onNotice,
-	usageKey,
 	onChanged,
 	environmentHref,
 	environments,
@@ -768,11 +680,7 @@ function Overview({
 	now: number;
 	narrow: boolean;
 	windows: boolean;
-	access: SandboxAccess | "loading" | Error | undefined;
-	onAccessRetry: () => void;
 	onNotice: (notice: SandboxNotice | undefined) => void;
-	/** Changes with each read of the sandbox, so memory and disk are read again with its CPU. */
-	usageKey: unknown;
 	/** After a change to its environments: the sandbox is read again. */
 	onChanged: () => void;
 	environmentHref?: (environmentId: string) => string;
@@ -780,17 +688,12 @@ function Overview({
 	environments?: () => Promise<readonly Environment[]>;
 }) {
 	const spec = sandboxSpec(sandbox);
-	const { ports, exposePort, hidePort } = source;
-	const portsShown = ports !== undefined && exposePort !== undefined && hidePort !== undefined;
-
 	// No screen is shown here, so nothing streams until Desktop (or Browser) opens one in a tab of its own.
 	const screen = sandboxScreen(sandbox);
 
-	const ssh = !windows ? null : (
-		<SandboxSsh source={source} sandboxId={sandbox.id} access={access} onAccessRetry={onAccessRetry} now={now} />
-	);
+	const ssh = !windows ? null : <SandboxSsh source={source} sandboxId={sandbox.id} now={now} />;
 
-	const usage = showsCpu(sandbox) ? <Usage source={source} sandbox={sandbox} refreshKey={usageKey} /> : null;
+	const usage = showsCpu(sandbox) ? <Usage source={source} sandbox={sandbox} /> : null;
 	const image = sandbox.image === undefined ? null : <ImageSection image={sandbox.image} />;
 
 	const created = compactAge(sandbox.createdAt, now);
@@ -882,9 +785,7 @@ function Overview({
 
 	const portsSection =
 		// A port's URL reaches a running microVM only.
-		portsShown && windows ? (
-			<SandboxPorts source={{ ports, exposePort, hidePort }} sandboxId={sandbox.id} onNotice={onNotice} />
-		) : null;
+		windows && listsPorts(source) ? <SandboxPorts source={source} sandboxId={sandbox.id} onNotice={onNotice} /> : null;
 
 	// Why there's no way in, when there isn't one.
 	const hint =
@@ -1009,16 +910,9 @@ export function ImageSection({ image }: { image: SandboxImage }) {
 /**
  * Its CPU and its memory against its limit as live graphs over the last 10 minutes, read again every few seconds while
  * the page is visible, and its disk where the host says. Without a live source, the CPU line is its recent CPU as
- * listed and memory is a meter, as the host last said.
+ * listed.
  */
-function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandbox: Sandbox; refreshKey: unknown }) {
-	const { usageNow } = source;
-	const { state, reload } = useLoad(
-		() => (usageNow === undefined ? Promise.resolve(undefined) : usageNow(sandbox.id)),
-		[usageNow, sandbox.id],
-	);
-	// Each read of the sandbox: disk follows, keeping the last while it's read.
-	useReloadOn(refreshKey, reload);
+function Usage({ source, sandbox }: { source: SandboxesSource; sandbox: Sandbox }) {
 	const live = useLiveUsage(sandbox.state === "error" ? undefined : source.usageSeries, sandbox.id);
 	const series = seriesOf(live);
 	const loading = live.status === "loading";
@@ -1035,7 +929,8 @@ function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandb
 	const latestMemory = memory.at(-1);
 	const peak = Math.round(Math.max(0, ...cpu) * 100);
 	const span = series === undefined ? "lately" : "over the last 10 minutes";
-	const now = state.status === "ready" ? state.value : undefined;
+	const diskBytes = lineOf(series, (point) => point.diskUsedBytes, USAGE_KEEP_MS).values.at(-1);
+	const diskGb = diskBytes === undefined ? undefined : Math.round((diskBytes / gbBytes(1)) * 10) / 10;
 	const meter = (label: string, used: number, total: number) => (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex justify-between gap-3">
@@ -1070,11 +965,7 @@ function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandb
 					{...(series === undefined ? {} : { ends: GRAPH_ENDS })}
 					label={cpu.length === 0 ? "No CPU readings yet" : `CPU ${span}, peak ${peak}%`}
 				/>
-				{live.status === "off" ? (
-					now?.memoryGb === undefined || spec === undefined ? null : (
-						meter("Memory", now.memoryGb, spec.memoryGb)
-					)
-				) : (
+				{live.status === "off" ? null : (
 					<UsageGraph
 						title="Memory"
 						{...(latestMemory === undefined ? {} : { value: `${gbText(latestMemory)}${ofLimit} GB` })}
@@ -1092,9 +983,9 @@ function Usage({ source, sandbox, refreshKey }: { source: SandboxesSource; sandb
 					/>
 				)}
 				{/* No disk of its own (an isolate's is 0), or none its host has said yet: nothing to measure against, as Details says. */}
-				{now?.diskGb === undefined || spec?.diskGb === undefined || spec.diskGb <= 0
+				{diskGb === undefined || spec?.diskGb === undefined || spec.diskGb <= 0
 					? null
-					: meter("Disk", now.diskGb, spec.diskGb)}
+					: meter("Disk", diskGb, spec.diskGb)}
 			</div>
 		</section>
 	);

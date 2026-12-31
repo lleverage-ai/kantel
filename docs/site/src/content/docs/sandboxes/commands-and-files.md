@@ -139,7 +139,7 @@ for (;;) {
 }
 ```
 
-The answer is a [CommandOutput](/api/reference/types/#commandoutput). `stream` is `stdout` (the default) or `stderr`, and one read answers at most 1 MiB. `size` is how much of the stream is kept now, and grows while the command runs; `ended` says it has ended, so `size` is all there is. Read again from `offset` plus the part's length until you reach `size`. Use `encoding=base64` for parts, as a cut can fall inside a UTF-8 character. `truncated` says some of it may be missing past what is kept: the stream went past `limit`, the most kept of it, or past what the sandbox keeps in all, or the command ended with its machine.
+The answer is a [CommandOutput](/api/reference/types/#commandoutput). `stream` is `stdout` (the default) or `stderr`, and one read answers at most 1 MiB. `size` is how much of the stream is kept now, and grows while the command runs; `ended` says it has ended, so `size` is all there is. Read again from `offset` plus the part's length until you reach `size`. To start from the end, ask for the `last` so many bytes instead of a range (`last=65536`), and read back from the answer's `offset`. Use `encoding=base64` for parts, as a cut can fall inside a UTF-8 character. `truncated` says some of it may be missing past what is kept: the stream went past `limit`, the most kept of it, or past what the sandbox keeps in all, or the command ended with its machine.
 
 What is kept, and where:
 

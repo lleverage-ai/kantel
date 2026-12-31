@@ -16,6 +16,7 @@ import {
 	requireScope,
 	roleIn,
 	tokenPrincipal,
+	UnauthenticatedError,
 } from "./auth.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import { personName } from "./names.ts";
@@ -56,7 +57,6 @@ export interface SandboxAccessOptions {
 export interface SandboxAccess {
 	mayUse(principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean;
 	granteePrincipal(text: string): Promise<Principal | undefined>;
-	watcherNow(principal: Principal): Promise<Principal | undefined>;
 	/** A watcher as they are now, together with their current role in `accountId`, in one store lookup where possible. */
 	watcherInAccount(
 		principal: Principal,
@@ -69,6 +69,15 @@ export interface SandboxAccess {
 		scope: computeSchema.ApiKeyScope,
 		deleted?: boolean,
 	): Promise<{ sandbox: StoredSandbox; role: MemberRole }>;
+	/**
+	 * `sandboxFor` again, for a call held on a sandbox it answered: for its caller as they are now, in the sandbox's
+	 * account as it was, read with the sandbox in one round trip.
+	 */
+	sandboxStillFor(
+		principal: Principal,
+		held: Pick<StoredSandbox, "id" | "accountId">,
+		scope: computeSchema.ApiKeyScope,
+	): Promise<{ principal: Principal; sandbox: StoredSandbox; role: MemberRole }>;
 	/** Each of the sandboxes named that the caller may read, as `sandboxFor` decides it, by ID. */
 	readableOf(principal: Principal, sandboxIds: readonly string[]): Promise<Map<string, ReadSandbox>>;
 	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
@@ -196,9 +205,34 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		const sandbox = await store.sandboxes.get(sandboxId);
 		if (sandbox === undefined || (!deleted && sandbox.state === "deleted")) throw notFound("sandbox");
 		const role = await mayReach(principal, sandbox, scope, await roleIn(store, principal, sandbox.accountId));
-		// A lost sandbox (`markLostHosts`) takes reads and its delete alone: anything else is a conflict saying so.
-		if (sandbox.state === "lost" && !LOST_SCOPES.has(scope)) throw sandboxNotRunning(sandbox, apiBasePath);
+		refuseLost(sandbox, scope);
 		return { sandbox, role };
+	}
+
+	/** A lost sandbox (`markLostHosts`) takes reads and its delete alone: anything else is a conflict saying so. */
+	function refuseLost(sandbox: StoredSandbox, scope: computeSchema.ApiKeyScope): void {
+		if (sandbox.state === "lost" && !LOST_SCOPES.has(scope)) throw sandboxNotRunning(sandbox, apiBasePath);
+	}
+
+	async function sandboxStillFor(
+		principal: Principal,
+		held: Pick<StoredSandbox, "id" | "accountId">,
+		scope: computeSchema.ApiKeyScope,
+	): Promise<{ principal: Principal; sandbox: StoredSandbox; role: MemberRole }> {
+		const [watcher, sandbox] = await Promise.all([
+			watcherInAccount(principal, held.accountId),
+			store.sandboxes.get(held.id),
+		]);
+		if (watcher === undefined && (await watcherNow(principal)) === undefined) {
+			throw new UnauthenticatedError("The credentials are no longer valid");
+		}
+		// Signed in still, with no place in the account any more; or the sandbox is gone, or another account's.
+		if (watcher === undefined || sandbox?.accountId !== held.accountId || sandbox.state === "deleted") {
+			throw notFound("sandbox");
+		}
+		const role = await mayReach(watcher.principal, sandbox, scope, watcher.role);
+		refuseLost(sandbox, scope);
+		return { principal: watcher.principal, sandbox, role };
 	}
 
 	/** The caller's `role` in a sandbox's account, once it is checked that it lets them reach the sandbox with `scope`. */
@@ -352,10 +386,10 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	return {
 		mayUse,
 		granteePrincipal,
-		watcherNow,
 		watcherInAccount,
 		canSee,
 		sandboxFor,
+		sandboxStillFor,
 		readableOf,
 		settledFor,
 		requireRunning,
