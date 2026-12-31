@@ -21,7 +21,7 @@ function Scenario({
 	unshaped = false,
 	uncheckable = false,
 	unsaved = false,
-	fileLinks = false,
+	fileLinks,
 }: {
 	sandboxId?: string;
 	/** Where the Files tab opens, as the address would say. */
@@ -41,8 +41,8 @@ function Scenario({
 	uncheckable?: boolean;
 	/** Stopped, but its host couldn't take a snapshot of it. */
 	unsaved?: boolean;
-	/** The deployment has links to download files from. */
-	fileLinks?: boolean;
+	/** Files have links to download them from, or its host answers that it has none. */
+	fileLinks?: "given" | "none";
 }) {
 	const [source] = useState(() => {
 		const made = createComputeFixtures({ hosting, ...options });
@@ -54,12 +54,18 @@ function Scenario({
 		};
 	});
 	const [sandboxes] = useState(() => {
-		if (unavailable === undefined && !unshaped && !unsaved && !fileLinks) return source.sandboxes;
+		if (unavailable === undefined && !unshaped && !unsaved && fileLinks === undefined) return source.sandboxes;
 		const { files } = source.sandboxes;
 		return {
 			...source.sandboxes,
-			...(fileLinks && files !== undefined
-				? { files: { ...files, downloadLink: async (_id: string, path: string) => `data:text/plain,${path}` } }
+			...(fileLinks !== undefined && files !== undefined
+				? {
+						files: {
+							...files,
+							downloadLink: async (_id: string, path: string) =>
+								fileLinks === "given" ? `data:text/plain,${path}` : undefined,
+						},
+					}
 				: {}),
 			...(unsaved
 				? {
@@ -173,9 +179,14 @@ export const Files: Story = () => <Scenario view="files" />;
 /** A file too big for Download, which holds it in the page: the CLI's command for it. */
 export const FileTooBig: Story = () => <Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} />;
 
-/** The same file where the deployment has download links: Download, whatever its size. */
+/** The same file with a link to download it from: Download, whatever its size. */
 export const FileLinked: Story = () => (
-	<Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} fileLinks />
+	<Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} fileLinks="given" />
+);
+
+/** The same file on a host that turns out to have no links: press Download for the CLI's command. */
+export const FileUnlinked: Story = () => (
+	<Scenario view="files" filesAt={{ path: "var", file: "backup.tar.gz" }} fileLinks="none" />
 );
 
 /** Its desktop, full size in the console. */

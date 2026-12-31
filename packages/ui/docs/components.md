@@ -496,7 +496,8 @@ page, accounts' own hosts are in their accounts' pools, not the deployment's: th
 pools under their own heading (`AccountHostsHeading`), with no pool menu and no Move to pool. New pool and Rename take a name the API takes (lower-case letters, digits and dashes), checked as it's typed
 (`PoolNameDialog`); Delete asks first, and says that a join command made for the pool and not yet used still works,
 its host joining the default (`DeletePoolDialog`). Make default runs one change at a time, greyed out on every pool
-while one is under way (`oneAtATime`), as Kantel makes the change it handles last the default.
+while one is under way (`oneAtATime`), as Kantel makes the change it handles last the default. On a phone the page's
+header keeps Add beside the title, with New pool and Check for updates in a menu after it.
 
 A host's menu has Move to pool where the source has `move` and there's another pool. Kantel moves only a drained host
 with no sandboxes, so `MoveHostDialog` says so first, then what stands in the way as the page last read it (not
