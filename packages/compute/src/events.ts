@@ -10,7 +10,15 @@ import type { Outbound } from "./outbound.ts";
 import { collectPage, encodeNewestCursor, encodeSeqCursor, parseNewestCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { Sealer } from "./secrets.ts";
-import type { ComputeStore, Says, StoredEvent, StoredSandbox, StoredTelemetry, StoredWebhook } from "./store.ts";
+import {
+	type ComputeStore,
+	replaceRecord,
+	type Says,
+	type StoredEvent,
+	type StoredSandbox,
+	type StoredTelemetry,
+	type StoredWebhook,
+} from "./store.ts";
 import { requireSameOrigin, type StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter } from "./telemetry.ts";
 import { DAY_MS, notFound, randomId, unique } from "./util.ts";
@@ -384,31 +392,32 @@ export function createEvents(options: EventsOptions): Events {
 			const { account, role } = await actingAccount(store, principal, body.account);
 			requireScope(principal, "account:admin", role);
 			await outbound.check(body.endpoint, "The endpoint");
-			const existing = await store.telemetry.get(account.id);
-			const given = existing && { url: existing.endpoint, headerNames: existing.headerNames };
-			requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
+			/** Refuses to send the header values an export has to another origin than they were given for. */
+			const checked = (existing: StoredTelemetry | undefined) => {
+				const given = existing && { url: existing.endpoint, headerNames: telemetryView(existing).headerNames };
+				requireSameOrigin(given, { url: body.endpoint, headers: body.headers }, "The endpoint");
+				return existing;
+			};
+			const before = checked(await store.telemetry.get(account.id));
 			const signals: readonly ("metrics" | "logs")[] = body.signals ?? ["metrics", "logs"];
-			const headers = body.headers ?? (existing === undefined ? {} : await secrets.telemetry.open(existing));
+			const headers = body.headers ?? (before === undefined ? {} : await secrets.telemetry.open(before));
 			const configured = { endpoint: body.endpoint, signals: unique(signals), updatedAt: now() };
 			const test = await exporter.test({ ...configured, headers });
-			// Header values kept from before stay in the form they are in until they are converted, below.
-			const place =
-				body.headers !== undefined || existing === undefined
-					? await secrets.telemetry.keep(account.id, headers)
-					: (record: StoredTelemetry): StoredTelemetry => ({
-							...record,
-							headers: existing.headers,
-							...(existing.sealedHeaders === undefined ? {} : { sealedHeaders: existing.sealedHeaders }),
-						});
-			const saved = place({
-				id: account.id,
-				accountId: account.id,
-				...configured,
-				headerNames: Object.keys(headers),
-				headers: {},
-				lastExport: { at: now(), ok: test.ok, status: test.status, error: test.error },
+			const withGiven = body.headers && (await secrets.telemetry.keep(account.id, body.headers));
+			const lastExport = { at: now(), ok: test.ok, status: test.status, error: test.error };
+			const saved = await replaceRecord(store.telemetry, account.id, "The export's settings", (current) => {
+				const existing = checked(current);
+				const settings = { id: account.id, accountId: account.id, ...configured, headers: {}, lastExport };
+				if (withGiven !== undefined) return withGiven({ ...settings, headerNames: Object.keys(headers) });
+				// Header values kept from before are the record's as it is now, and in the form they are in until they are
+				// converted, below: they may have been sealed again, or set, since they were read for the test.
+				return {
+					...settings,
+					headerNames: existing === undefined ? [] : telemetryView(existing).headerNames,
+					headers: existing?.headers ?? {},
+					...(existing?.sealedHeaders === undefined ? {} : { sealedHeaders: existing.sealedHeaders }),
+				};
 			});
-			await store.telemetry.put(saved);
 			await secrets.telemetry.convert(saved);
 			return { telemetry: telemetryView(saved), test: { ok: test.ok, status: test.status, error: test.error } };
 		},

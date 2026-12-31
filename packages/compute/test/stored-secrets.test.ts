@@ -533,6 +533,80 @@ describe("the migration", () => {
 	});
 });
 
+describe("an edit that keeps the header values", () => {
+	/** Both edits over a store where `meanwhile` happens just after each has read its record, if it reads it first. */
+	async function editing(meanwhile: (store: ComputeStore) => Promise<unknown>) {
+		const { store } = await database();
+		const old = gateway(store, "on");
+		const { accountId } = (await old.client.putTelemetry(OTEL)).telemetry;
+		await old.client.putProxySettings(PROXY);
+		let left = 0;
+		const once = async () => {
+			if (left-- > 0) await meanwhile(store);
+		};
+		const reading = <T extends "telemetry" | "proxies">(kind: T): ComputeStore[T] => ({
+			...store[kind],
+			get: async (id: string) => {
+				const read = await store[kind].get(id);
+				await once();
+				return read;
+			},
+		});
+		const { client } = gateway({ ...store, telemetry: reading("telemetry"), proxies: reading("proxies") }, "on");
+		/** `edit`, with `meanwhile` done by its end whether or not it read first. */
+		const through = async (edit: () => Promise<unknown>) => {
+			left = 1;
+			await edit();
+			await once();
+		};
+		return { store, client, accountId, through };
+	}
+	const reseal = (store: ComputeStore) => gateway(store, "on", OTHER_KEY, createStubBackend(), [KEY]).migrate();
+	const alone = createSealer(OTHER_KEY);
+
+	it("keeps them as another gateway has sealed them again, not as it read them", async () => {
+		const { store, client, accountId, through } = await editing(reseal);
+		await through(() => client.putTelemetry({ endpoint: `${OTEL.endpoint}/v2`, signals: ["logs"] }));
+		const telemetry = await store.telemetry.get(accountId);
+		expect(telemetry).toMatchObject({ endpoint: `${OTEL.endpoint}/v2`, signals: ["logs"], headerNames: ["x-otel"] });
+		const headers = telemetry?.sealedHeaders;
+		expect(headers && JSON.parse(await alone.openText(headers, `telemetry:${accountId}:headers`))).toEqual(
+			OTEL.headers,
+		);
+
+		await through(() => client.putProxySettings({ enabled: false, upstream: { url: PROXY.upstream.url } }));
+		const proxy = await store.proxies.get(accountId);
+		expect(proxy).toMatchObject({ enabled: false, upstream: { headerNames: ["x-proxy"] } });
+		const upstream = proxy?.sealedUpstreamHeaders;
+		expect(upstream && JSON.parse(await alone.openText(upstream, `proxies:${accountId}:upstreamHeaders`))).toEqual(
+			PROXY.upstream.headers,
+		);
+	});
+
+	it("gives way to ones it is given", async () => {
+		const { store, client, accountId, through } = await editing(reseal);
+		await through(() => client.putTelemetry({ ...OTEL, headers: { "x-new": "one" } }));
+		const { telemetry } = createStoredSecrets({ store, sealer: createSealer(OTHER_KEY, [KEY]) });
+		const saved = await store.telemetry.get(accountId);
+		expect(saved?.headerNames).toEqual(["x-new"]);
+		expect(saved && (await telemetry.open(saved))).toEqual({ "x-new": "one" });
+	});
+
+	it("never takes values given meanwhile for another address to its own", async () => {
+		const elsewhere = { endpoint: "https://elsewhere.example", headers: { "x-theirs": "theirs" } };
+		const { store, client, accountId, through } = await editing((store) =>
+			gateway(store, "on").client.putTelemetry(elsewhere),
+		);
+		await through(() =>
+			expect(client.putTelemetry({ endpoint: OTEL.endpoint })).rejects.toMatchObject({ code: "invalid" }),
+		);
+		expect(await store.telemetry.get(accountId)).toMatchObject({
+			endpoint: elsewhere.endpoint,
+			headerNames: ["x-theirs"],
+		});
+	});
+});
+
 it("reads KANTEL_SEAL_STORED_SECRETS strictly", () => {
 	expect([undefined, "", " off ", "ON", "undo"].map(parseSealMode)).toEqual(["off", "off", "off", "on", "undo"]);
 	expect(() => parseSealMode("true")).toThrow(/KANTEL_SEAL_STORED_SECRETS/);

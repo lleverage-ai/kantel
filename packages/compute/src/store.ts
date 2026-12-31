@@ -90,6 +90,26 @@ export interface Collection<T extends { readonly id: string }> {
 	): Promise<{ readonly items: T[]; readonly seqs: readonly number[]; readonly nextBeforeSeq?: number }>;
 }
 
+/**
+ * Writes what `make` makes of the record with this ID as it is when it is written, or of none when there is none: so what
+ * it keeps of the record is never from an earlier read, which another writer may have changed since. `make` may throw to
+ * write nothing, and may run more than once. A record that comes and goes meanwhile, again and again, is a `conflict`.
+ */
+export async function replaceRecord<T extends { readonly id: string }>(
+	collection: Pick<Collection<T>, "insert" | "update">,
+	id: string,
+	what: string,
+	make: (existing: T | undefined) => T,
+): Promise<T> {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const changed = await collection.update(id, make);
+		if (changed !== undefined) return changed;
+		const made = make(undefined);
+		if (await collection.insert(made)) return made;
+	}
+	throw new KantelError("conflict", `${what} keep changing; read them again and redo the change`);
+}
+
 export type Labels = { readonly [key: string]: string };
 
 /** Whether `record` has each of `labels` among its own. */

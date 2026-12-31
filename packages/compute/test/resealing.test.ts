@@ -1,5 +1,5 @@
 import { testDatabaseKinds } from "@kantel/sql/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANY_TIME, NEVER } from "../src/due.ts";
 import { SEALED_COLLECTIONS } from "../src/resealing.ts";
 import type { StoredGithubRunners } from "../src/runner-records.ts";
@@ -221,9 +221,13 @@ describe("a deployment with one key", () => {
 		expect(only.warned).toEqual([]);
 		expect(await store.environments.get("env_1")).toEqual(before);
 		expect(only.secrets.dueAt()).toBe(NEVER);
-		const again = gateway(store, OLD);
+		// A start after that reads the one setting, and writes nothing.
+		const settings = { ...store.settings, get: vi.fn(store.settings.get), update: vi.fn(store.settings.update) };
+		const again = gateway({ ...store, settings }, OLD);
 		await again.secrets.start();
 		expect(again.secrets.dueAt()).toBe(NEVER);
+		expect(settings.get).toHaveBeenCalledTimes(1);
+		expect(settings.update).not.toHaveBeenCalled();
 	});
 });
 
@@ -360,8 +364,8 @@ it("tries a look again when the store fails as it ends, from the first record", 
 	const { update } = store.settings;
 	let writes = 0;
 	store.settings.update = (id, change) => {
-		// Each of two looks notes its key as it begins; then the second takes the old one out.
-		if (id === "sealKeys" && ++writes === 3) return Promise.reject(new Error("the store is away"));
+		// The first look notes its key as it begins; the second takes the old one out as it ends.
+		if (id === "sealKeys" && ++writes === 2) return Promise.reject(new Error("the store is away"));
 		return update(id, change);
 	};
 	await expect(changed.run()).rejects.toThrow("the store is away");

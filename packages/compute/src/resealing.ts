@@ -19,6 +19,7 @@ import {
 	sealedAt,
 } from "./secrets.ts";
 import type { Collection, ComputeStore, StoredSetting } from "./store.ts";
+import { unique } from "./util.ts";
 
 declare const gone: unique symbol;
 /** A sealed value `Swap` was given: what it answered. */
@@ -202,7 +203,8 @@ export function createResealing(options: {
 				await store.settings.insert(record);
 				kept = await store.settings.get(SEAL_KEYS);
 			}
-			noted = idsIn((await setKeys((ids) => (ids.includes(own) ? ids : [...ids, own]))) ?? kept);
+			if (!idsIn(kept).includes(own)) kept = (await setKeys((ids) => unique([...ids, own]))) ?? kept;
+			noted = idsIn(kept);
 			const missing = noted.filter((id) => id !== UNNAMED && id !== own && !others.includes(id));
 			if (missing.length > 0 && !warned) {
 				warned = true;
