@@ -95,7 +95,7 @@ export interface UsageMeta {
 }
 
 /**
- * A 5-minute mean: `at` is its start. `readings`: how many points it is the mean of. `local`: whether any was taken
+ * A 5-minute mean, each point counting for as long as it covers: `at` is its start. `readings`: how many points it has. `local`: whether any was taken
  * here rather than passed on (`UsagePoint.shared`), so this replica may keep it. Disk and IO pressure are the means of
  * the points that had them: `noDisk` when none did, no `ioPressure` when none did. `diskReadings` and `ioReadings`:
  * how many points had each, so a longer mean can weight them by those alone. `cpuMax` and `memMaxBytes`: the highest
@@ -137,6 +137,8 @@ export interface UsageSeries {
 interface Bucket {
 	from: number;
 	count: number;
+	/** How long its points cover, which its sums are weighted by: an idle host's are a minute apart, a busy one's 5 s. */
+	ms: number;
 	/** Of `count`, the points taken here. */
 	local: number;
 	cpu: number;
@@ -145,9 +147,11 @@ interface Bucket {
 	memMax: number;
 	memMaxAt: number;
 	disk: number;
-	/** Of `count`, the points with a disk figure, and those with IO pressure (and its sum). */
+	/** Of `count` and `ms`, the points with a disk figure, and those with IO pressure (and its sum). */
 	disks: number;
+	diskMs: number;
 	ios: number;
+	ioMs: number;
 	io: number;
 }
 
@@ -165,14 +169,14 @@ const bytes = (value: number) => (Number.isFinite(value) && value > 0 ? Math.rou
 
 const mean = (bucket: Bucket): Rollup => ({
 	at: bucket.from,
-	cpu: clamp01(bucket.cpu / bucket.count),
-	memUsedBytes: bytes(bucket.mem / bucket.count),
+	cpu: clamp01(bucket.cpu / bucket.ms),
+	memUsedBytes: bytes(bucket.mem / bucket.ms),
 	cpuMax: clamp01(bucket.cpuMax),
 	memMaxBytes: bytes(bucket.memMax),
 	memMaxAt: bucket.memMaxAt,
-	diskUsedBytes: bucket.disks === 0 ? 0 : bytes(bucket.disk / bucket.disks),
+	diskUsedBytes: bucket.disks === 0 ? 0 : bytes(bucket.disk / bucket.diskMs),
 	...(bucket.disks === 0 ? { noDisk: true } : {}),
-	...(bucket.ios === 0 ? {} : { ioPressure: clamp01(bucket.io / bucket.ios) }),
+	...(bucket.ios === 0 ? {} : { ioPressure: clamp01(bucket.io / bucket.ioMs) }),
 	readings: bucket.count,
 	diskReadings: bucket.disks,
 	ioReadings: bucket.ios,
@@ -253,6 +257,7 @@ export function createUsageSeries(): UsageSeries {
 			track.bucket ??= {
 				from,
 				count: 0,
+				ms: 0,
 				local: 0,
 				cpu: 0,
 				mem: 0,
@@ -261,25 +266,31 @@ export function createUsageSeries(): UsageSeries {
 				memMaxAt: clean.at,
 				disk: 0,
 				disks: 0,
+				diskMs: 0,
 				ios: 0,
+				ioMs: 0,
 				io: 0,
 			};
+			const ms = meta.intervalMs > 0 ? Math.min(meta.intervalMs, ROLLUP_MS) : USAGE_INTERVAL_MS;
 			track.bucket.count += 1;
+			track.bucket.ms += ms;
 			if (clean.shared !== true) track.bucket.local += 1;
-			track.bucket.cpu += clean.cpu;
-			track.bucket.mem += clean.memUsedBytes;
+			track.bucket.cpu += clean.cpu * ms;
+			track.bucket.mem += clean.memUsedBytes * ms;
 			track.bucket.cpuMax = Math.max(track.bucket.cpuMax, clean.cpu);
 			if (clean.memUsedBytes > track.bucket.memMax) {
 				track.bucket.memMax = clean.memUsedBytes;
 				track.bucket.memMaxAt = clean.at;
 			}
 			if (clean.noDisk !== true) {
-				track.bucket.disk += clean.diskUsedBytes;
+				track.bucket.disk += clean.diskUsedBytes * ms;
 				track.bucket.disks += 1;
+				track.bucket.diskMs += ms;
 			}
 			if (clean.ioPressure !== undefined) {
-				track.bucket.io += clean.ioPressure;
+				track.bucket.io += clean.ioPressure * ms;
 				track.bucket.ios += 1;
+				track.bucket.ioMs += ms;
 			}
 			return closed;
 		},
