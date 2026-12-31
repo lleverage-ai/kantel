@@ -451,8 +451,11 @@ export class FakeHost {
 			case "sandbox.resume": {
 				const sandbox = this.sandboxes.get(params.sandboxId);
 				if (sandbox === undefined) return fail("not_found", "no such sandbox");
+				// How its machine came back, as kantel-host says: from its memory, or booted. One that runs already says neither.
+				let source: string | undefined;
 				if (sandbox.state !== "running") {
 					const kept = message.method === "sandbox.resume" ? this.memories.get(sandbox.id) : undefined;
+					source = kept === undefined ? "boot" : "snapshot";
 					this.processes.set(sandbox.id, kept ?? "booted");
 					this.memories.delete(sandbox.id);
 					// Booted afresh, its guest knows none of the commands its memory ran.
@@ -464,7 +467,7 @@ export class FakeHost {
 				}
 				const running = { ...sandbox, state: "running" as const };
 				this.sandboxes.set(sandbox.id, running);
-				return answer(withMounts(running));
+				return answer({ ...withMounts(running), ...(source === undefined ? {} : { source }) });
 			}
 			case "sandbox.list":
 				return answer([...this.sandboxes.values()]);

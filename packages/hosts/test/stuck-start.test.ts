@@ -505,6 +505,65 @@ describe("a start whose gateway went quiet", () => {
 	});
 });
 
+describe("a resume whose host booted it from its disk", () => {
+	/** A paused sandbox with a command its memory kept. */
+	async function paused() {
+		const set = await setup();
+		await set.root.stopSandbox(set.id, { keepMemory: true, wait: true });
+		await set.keptCommand("cmd_kept");
+		return { ...set, command: () => set.api.store.commands.get("cmd_kept") };
+	}
+
+	it("ends what ran in the memory it was paused with, saying why, as it runs", async () => {
+		const { api, root, host, id, stored, command } = await paused();
+		// Its host restarted while it was paused, and the memory it kept went.
+		host.memories.delete(id);
+		await root.resumeSandbox(id, { wait: true });
+		const resumed = await stored();
+		expect(resumed).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+		expect(resumed.pausedSnapshotId).toBeUndefined();
+		expect(await command()).toMatchObject({
+			state: "killed",
+			stderr: expect.stringContaining("the memory it was paused with was gone"),
+		});
+		// What it runs from now on is of its new memory.
+		await api.store.commands.put({
+			...((await command()) as NonNullable<unknown>),
+			id: "cmd_new",
+			state: "running",
+			memoryGeneration: 1,
+		} as never);
+		await api.service.sweep();
+		await api.service.idle();
+		expect((await api.store.commands.get("cmd_new"))?.state).toBe("running");
+	});
+
+	it("ends it too where an earlier resume had failed and kept the memory", async () => {
+		const { root, host, id, stored, command } = await paused();
+		host.refuse = (called) => (called === "sandbox.resume" ? { code: "internal", message: "no room" } : undefined);
+		await root.resumeSandbox(id, { wait: true });
+		host.refuse = undefined;
+		expect((await stored()).state).toBe("error");
+		expect((await command())?.state).toBe("running");
+		host.memories.delete(id);
+		await root.resumeSandbox(id, { wait: true });
+		expect(await stored()).toMatchObject({ state: "running", memoryDropped: { generation: 1 } });
+		expect((await command())?.state).toBe("killed");
+	});
+
+	it("ends nothing where its memory came back, or it had none", async () => {
+		const { root, host, id, stored, command } = await paused();
+		await root.resumeSandbox(id, { wait: true });
+		expect(host.processes.get(id)).toBe("booted");
+		expect((await stored()).memoryDropped).toBeUndefined();
+		expect((await command())?.state).toBe("running");
+		await root.stopSandbox(id, { wait: true });
+		await root.resumeSandbox(id, { wait: true });
+		expect(await stored()).toMatchObject({ state: "running" });
+		expect((await stored()).memoryDropped).toBeUndefined();
+	});
+});
+
 describe("a boot its host says failed", () => {
 	/** A paused sandbox with a command its memory kept, whose `method` its host refuses, its memory gone or not. */
 	async function refused(method: "sandbox.resume" | "sandbox.start", memoryDropped: boolean) {

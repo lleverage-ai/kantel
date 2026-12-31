@@ -3095,7 +3095,11 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 								? { ...command, state: "killed" as const, durationMs: MINUTE }
 								: command,
 						)
-						.filter(({ id, startedAt }) => newer === undefined || startedAt >= newer.since || newer.also.includes(id));
+						.filter(
+							({ id, startedAt }) =>
+								newer === undefined ||
+								((startedAt >= newer.since || newer.also.includes(id)) && newer.except?.includes(id) !== true),
+						);
 					return { items };
 				}),
 			commandOutput: sampleCommandOutput(),

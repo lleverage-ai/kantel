@@ -935,6 +935,19 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		await store.commands.put({ ...other, id: "cmd_other", sandboxId: "sbx_2" });
 		const also = { ...whole, since: 1100, also: ["cmd_1", "cmd_2", "cmd_other", "cmd_none"], limit: 5 };
 		expect(ids((await store.listCommandsPage("sbx_1", also)).items)).toEqual(["cmd_3", "cmd_2", "cmd_1"]);
+		// But not those the caller has, whichever way they'd come, nor in place of one that is new: as many as were asked for.
+		for (const [except, limit, left, more] of [
+			[["cmd_3"], 5, ["cmd_2", "cmd_1"], false],
+			[["cmd_3", "cmd_2", "cmd_1"], 5, [], false],
+			[["cmd_3", "cmd_none"], 1, ["cmd_2"], true],
+		] as const) {
+			const page = await store.listCommandsPage("sbx_1", { ...also, except, limit });
+			expect(ids(page.items)).toEqual(left);
+			expect(page.next !== undefined).toBe(more);
+		}
+		// It goes with `since`.
+		const all = await store.listCommandsPage("sbx_1", { ...whole, except: ["cmd_3"], limit: 5 });
+		expect(all.items).toHaveLength(4);
 		// One list to page through, by number and by size: nothing named comes round again.
 		const named = { ...also, also: ["cmd_0", "cmd_1", "cmd_3", "cmd_other"] };
 		for (const bound of [{ limit: 1 }, { limit: 3 }, { limit: 10, maxBytes: 1 }]) {

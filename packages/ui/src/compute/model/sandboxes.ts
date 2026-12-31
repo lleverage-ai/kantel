@@ -277,11 +277,11 @@ export interface SandboxesSource {
 	sshKey?(id: string, publicKey?: string): Promise<SandboxSshKey>;
 	/**
 	 * The commands run in it. `newer`: only those started since then, and these by ID as they are now, to bring a history
-	 * already read up to date.
+	 * already read up to date; `except`, those of them it has the end of, which needn't be read again but may be.
 	 */
 	history(
 		id: string,
-		newer?: { readonly since: number; readonly also: readonly string[] },
+		newer?: { readonly since: number; readonly also: readonly string[]; readonly except?: readonly string[] },
 	): Promise<HistoryPage<SandboxCommand>>;
 	/** What happened to it, of every type. */
 	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
