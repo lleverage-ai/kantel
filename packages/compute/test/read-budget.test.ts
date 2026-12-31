@@ -89,6 +89,80 @@ afterEach(async () => {
 });
 
 describe("hot route statement and row read budgets", { timeout: 60_000 }, () => {
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"lists every sandbox, those with a label and a person's accounts in as many reads however many there are ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => NOW,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+			const box = await client.createSandbox({ wait: true, labels: { team: "a" } });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+			const spent = async (call: () => Promise<unknown>) => {
+				counter.reset();
+				await call();
+				return counter.stats();
+			};
+			const rare = () => client.listSandboxes({ all: true, limit: 10, label: { ticket: "PROJ-1" } });
+			const every = () => client.listSandboxes({ all: true, limit: 10 });
+			const accounts = () => client.listAccounts();
+			const members = () => client.listMembers("acc_org_0");
+
+			await store.sandboxes.put({ ...proto, id: "sbx_rare", labels: { ticket: "PROJ-1" } });
+			const join = async (at: number) => {
+				await store.accounts.put({
+					id: `acc_org_${at}`,
+					kind: "organisation",
+					name: `Org ${at}`,
+					defaultVisibility: "private",
+					createdAt: NOW + at,
+				});
+				for (const [accountId, userId] of [
+					[`acc_org_${at}`, "usr_tom"],
+					["acc_org_0", `usr_${at}`],
+				] as const) {
+					const user = { id: userId, name: userId, superAdmin: false, personalAccountId: `acc_p_${userId}` };
+					if (userId !== "usr_tom") await store.users.put({ ...user, createdAt: NOW });
+					await store.members.put({ id: `${accountId}:${userId}`, accountId, userId, role: "member", joinedAt: NOW });
+				}
+			};
+			await join(0);
+			const calls = [rare, every, accounts, members];
+			const few: ReadStats[] = [];
+			for (const call of calls) few.push(await spent(call));
+
+			const states = ["running", "stopped", "paused", "error"] as const;
+			for (let at = 0; at < 300; at++) {
+				await store.sandboxes.put({ ...proto, id: `sbx_${at}`, state: states[at % 4] ?? "stopped" });
+			}
+			for (let at = 1; at < 12; at++) await join(at);
+			const many: ReadStats[] = [];
+			for (const call of calls) many.push(await spent(call));
+
+			expect(many.map(({ statements }) => statements)).toEqual(few.map(({ statements }) => statements));
+			expect((await rare()).items.map(({ id }) => id)).toEqual(["sbx_rare"]);
+			// None of the rest is read out for the one with the label, nor for a page of every one, past the page and the next.
+			expect(many[0]?.rowsRead).toBe(few[0]?.rowsRead);
+			expect((many[1]?.rowsRead ?? 0) - (few[1]?.rowsRead ?? 0)).toBeLessThanOrEqual(11);
+			expect((await accounts()).items).toHaveLength(13);
+			expect((await members()).items).toHaveLength(13);
+		},
+	);
+
 	it("keeps command get, lists, sandbox lifecycle, device login, file URLs, webhooks and sweep within budget despite large history", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());

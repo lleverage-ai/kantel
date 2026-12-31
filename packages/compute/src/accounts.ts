@@ -24,7 +24,7 @@ import type { Makers } from "./makers.ts";
 import { isPlaceholderName, personName } from "./names.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
-import type { ComputeStore, StoredAccount, StoredInvite } from "./store.ts";
+import type { AnyOf, Collection, ComputeStore, StoredAccount, StoredInvite } from "./store.ts";
 import { newestFirst, notFound, randomId, randomSecret, sha256Hex } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -200,20 +200,27 @@ export function createAccounts(options: AccountsOptions): Accounts {
 		createdAt: account.createdAt,
 	});
 
+	/** The records with these IDs, in one read. */
+	const byIds = async <T extends { readonly id: string }>(collection: Collection<T>, ids: readonly string[]) =>
+		new Map((await collection.list(undefined, { id: ids } as AnyOf<T>)).map((record) => [record.id, record]));
+
 	async function membersView(accountId: string): Promise<computeSchema.Member[]> {
-		const members: computeSchema.Member[] = [];
-		for (const member of await store.members.list({ accountId })) {
-			const user = await store.users.get(member.userId);
-			members.push({
+		const members = await store.members.list({ accountId });
+		const users = await byIds(
+			store.users,
+			members.map((member) => member.userId),
+		);
+		return members.map((member) => {
+			const user = users.get(member.userId);
+			return {
 				userId: member.userId,
 				// A record made while gateways named people by their user ID still has it: their email, then.
 				name: personName({ userId: member.userId, name: user?.name, email: user?.email }),
 				email: user?.email,
 				role: member.role,
 				joinedAt: member.joinedAt,
-			});
-		}
-		return members;
+			};
+		});
 	}
 
 	async function accountsOf(principal: Principal): Promise<computeSchema.Account[]> {
@@ -228,8 +235,13 @@ export function createAccounts(options: AccountsOptions): Accounts {
 			return [accountView(named, role)];
 		}
 		const accounts: computeSchema.Account[] = [];
-		for (const member of await store.members.list({ userId: principal.userId })) {
-			const account = await store.accounts.get(member.accountId);
+		const members = await store.members.list({ userId: principal.userId });
+		const records = await byIds(
+			store.accounts,
+			members.map((member) => member.accountId),
+		);
+		for (const member of members) {
+			const account = records.get(member.accountId);
 			// A personal token lists only the accounts it may act in.
 			if (account === undefined || beingDeleted(account)) continue;
 			if (tokenRefusal(principal, account.id, account) !== undefined) continue;
