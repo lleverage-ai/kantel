@@ -98,9 +98,8 @@ func (sp *spool) cancel(path string) {
 	}
 	sp.mu.Lock()
 	delete(sp.targets, path)
-	sp.release(path)
 	sp.mu.Unlock()
-	_ = os.Remove(path)
+	sp.free(path)
 }
 
 // hold keeps a file that isn't going to the disk until as many have let go of it.
@@ -124,8 +123,11 @@ func (sp *spool) letGo(path string) {
 	}
 }
 
-// release gives back what path was charged, once. Called with mu held.
-func (sp *spool) release(path string) {
+// free removes path and then gives back what it was charged, once: its room is another's only when its RAM is free.
+func (sp *spool) free(path string) {
+	_ = os.Remove(path)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
 	sp.used -= sp.charged[path]
 	delete(sp.charged, path)
 	delete(sp.waits, path)
@@ -244,7 +246,6 @@ func (sp *spool) flush(path string) {
 		left := slices.DeleteFunc(slices.Clone(sp.targets[path]), func(target string) bool { return !pointsAt(target, path) })
 		if _, err := os.Stat(path); len(left) == 0 || errors.Is(err, fs.ErrNotExist) {
 			delete(sp.targets, path)
-			sp.release(path)
 			sp.mu.Unlock()
 			break
 		}
@@ -260,7 +261,7 @@ func (sp *spool) flush(path string) {
 		sp.mu.Unlock()
 		// A link made while copying is another symlink to place: go round again for it.
 	}
-	_ = os.Remove(path)
+	sp.free(path)
 }
 
 // pointsAt says whether target is still a symlink to the spooled file at path.
