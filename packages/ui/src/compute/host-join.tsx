@@ -2,13 +2,15 @@
 // then a wait for the machine to join. Add host's dialog and the first run's first step share it. Where the address in
 // the command is the control plane's loopback (a default install's `http://127.0.0.1:58090`), no other machine could
 // follow it: a warning says so and, for a super-admin, takes the address hosts should use instead, then makes the
-// command again with it.
+// command again with it. It is made again too once its token has run out.
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
+import { useNow } from "../primitives/clock.ts";
 import { Disclosure, TextField } from "../primitives/controls.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { CommandBlock } from "../primitives/one-time-secret.tsx";
+import { usePageShown } from "../primitives/page-shown.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { Notice } from "../primitives/surface.tsx";
@@ -17,6 +19,10 @@ import { messageOf } from "./parts.tsx";
 
 /** How often the wait reads the hosts again. */
 const POLL_MS = 3000;
+/** How long the wait is before it says what to run on the host: an install fetches its images before it joins. */
+const SLOW_MS = 120_000;
+/** The least time from one command to the next made in its place, however wrong this machine's clock is. */
+const AGAIN_MS = 60_000;
 
 export type HostJoinInput = {
 	readonly name?: string;
@@ -29,8 +35,10 @@ export interface HostJoinCommandProps {
 	readonly source: HostsSource;
 	/** The new host's name, labels and pool, which go with its token: a change makes the command again. */
 	readonly input?: HostJoinInput;
-	/** A fixed time, for stories. */
+	/** The page's own time as this first shows, which ticks on from there; absent, the clock's. */
 	readonly now?: number;
+	/** How long the wait is before it says what to run on the host, for a story. */
+	readonly slowMs?: number;
 	/** A host joined: one the hosts didn't have when the command was made. */
 	readonly onJoined?: (host: Host) => void;
 	/** Stops reading the hosts, for a story whose fixtures never change. */
@@ -51,18 +59,19 @@ export function looksLikeOrigin(text: string): boolean {
 
 /**
  * The join command, the loopback warning when it needs one, what the machine needs, and the wait for it. Makes a
- * new command whenever `input` changes or the public URL is set.
+ * new command whenever `input` changes, the public URL is set, or the last one has run out while the page is on screen.
  */
 export function HostJoinCommand({
 	source,
 	input,
-	now: fixedNow,
+	now: nowAtFirst,
+	slowMs = SLOW_MS,
 	onJoined,
 	poll = true,
 	after,
 	onBlocked,
 }: HostJoinCommandProps) {
-	const [made, setMade] = useState<{ readonly join?: HostJoin; readonly error?: string }>({});
+	const [made, setMade] = useState<{ readonly join?: HostJoin; readonly at?: number; readonly error?: string }>({});
 	const [generation, setGeneration] = useState(0);
 	const inputKey = JSON.stringify(input ?? {});
 	const latestInput = useRef(input);
@@ -80,7 +89,7 @@ export function HostJoinCommand({
 		setMade({});
 		source.join(latestInput.current ?? {}).then(
 			(join) => {
-				if (live) setMade({ join });
+				if (live) setMade({ join, at: Date.now() });
 			},
 			(caught: unknown) => {
 				if (live) setMade({ error: messageOf(caught, "Kantel couldn't make a join command. Try again.") });
@@ -101,7 +110,15 @@ export function HostJoinCommand({
 
 	useJoinWait(source, waiting ? baseline.known : undefined, onJoined);
 
-	const now = fixedNow ?? Date.now();
+	const shown = usePageShown();
+	const tick = useNow(1000, shown);
+	const ahead = useRef((nowAtFirst ?? tick) - tick);
+	const now = tick + ahead.current;
+	const age = made.at === undefined ? 0 : tick - made.at;
+	const ranOut = made.join !== undefined && now >= made.join.expiresAt && age >= AGAIN_MS;
+	useEffect(() => {
+		if (ranOut && shown) setGeneration((value) => value + 1);
+	}, [ranOut, shown]);
 	// While other machines can't reach the console, the command works only on this machine: say so before it, with the
 	// field that fixes it, so the address is set before the command is copied.
 	const unreachable = url?.loopback === true && source.publicUrl !== undefined;
@@ -135,6 +152,16 @@ export function HostJoinCommand({
 				: `The token works once and ${expiresText(made.join.expiresAt, now).toLowerCase()}.`}
 		</p>
 	);
+	const slow =
+		waiting && made.join !== undefined && age >= slowMs ? (
+			<p className="m-0 text-sm text-muted" role="status">
+				Nothing yet? On the host, run{" "}
+				<code className="rounded-xs bg-active px-1 font-mono text-code whitespace-nowrap text-fg">
+					sudo kantel-host doctor
+				</code>
+				.
+			</p>
+		) : null;
 	const warning = unreachable ? (
 		<LoopbackWarning
 			url={url}
@@ -156,6 +183,7 @@ export function HostJoinCommand({
 					<div className="flex min-w-0 flex-col gap-3">
 						{command}
 						{requirements}
+						{slow}
 						{after}
 					</div>
 				</Disclosure>
@@ -163,6 +191,7 @@ export function HostJoinCommand({
 				<>
 					{command}
 					{requirements}
+					{slow}
 					{after}
 				</>
 			)}

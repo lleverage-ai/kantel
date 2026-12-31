@@ -47,6 +47,13 @@ async function held(page: Page, work: () => Promise<void>): Promise<void> {
 	await page.clock.resume();
 }
 
+/** Puts the page's tab on screen, or off it. */
+const show = (page: Page, state: "visible" | "hidden") =>
+	page.evaluate((visibility) => {
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
+		document.dispatchEvent(new Event("visibilitychange"));
+	}, state);
+
 const FLOWS: readonly Flow[] = [
 	{
 		name: "moving between pages names the window and moves focus to the page",
@@ -234,17 +241,48 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a join command that ran out is made again, once, and only on screen",
+		story: "compute--host-join--ran-out",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByText("Commands made: 1").waitFor();
+			await page.getByText("expires in 1h").waitFor();
+			await page.clock.runFor(2_000);
+			await page.getByText("expires in 59m").waitFor();
+			is("said early", await page.getByText("kantel-host doctor").count(), 0);
+			await page.clock.fastForward(120_000);
+			await page.getByText("kantel-host doctor").waitFor();
+			await show(page, "hidden");
+			for (let hour = 0; hour < 3; hour += 1) await page.clock.fastForward(3_600_000);
+			await page.clock.runFor(5_000);
+			is("made while hidden", await page.getByText("Commands made: 1").count(), 1);
+			await show(page, "visible");
+			await page.getByText("Commands made: 2").waitFor();
+			await page.getByText("expires in 1h").waitFor();
+			await page.clock.runFor(30_000);
+			is("made once shown", await page.getByText("Commands made: 2").count(), 1);
+			is("said of the new one", await page.getByText("kantel-host doctor").count(), 0);
+			await page.clock.fastForward(3_600_000);
+			await page.getByText("Commands made: 3").waitFor();
+		},
+	},
+	{
+		name: "a clock far ahead doesn't make one join command after another",
+		story: "compute--host-join--clock-ahead",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			await page.getByText("Commands made: 1").waitFor();
+			await page.clock.runFor(30_000);
+			is("made in half a minute", await page.getByText("Commands made: 1").count(), 1);
+		},
+	},
+	{
 		name: "a running command's output follows while it is open and on screen, and at no other time",
 		story: "compute--sandbox-logs--default",
 		run: async (page) => {
 			const command = page.getByRole("button", { name: "npm run dev" });
 			const output = page.getByRole("region", { name: "stdout" });
 			const lines = async () => ((await output.textContent()) ?? "").split("\n").length;
-			const show = (state: "visible" | "hidden") =>
-				page.evaluate((visibility) => {
-					Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
-					document.dispatchEvent(new Event("visibilitychange"));
-				}, state);
 			await command.press("Enter");
 			is("focus", await focused(page), "button npm run dev");
 			await output.waitFor();
@@ -252,11 +290,11 @@ const FLOWS: readonly Flow[] = [
 			await page.waitForTimeout(2_500);
 			const later = await lines();
 			is("more came while it was open", later > first, true);
-			await show("hidden");
+			await show(page, "hidden");
 			const hidden = await lines();
 			await page.waitForTimeout(2_500);
 			is("lines while hidden", await lines(), hidden);
-			await show("visible");
+			await show(page, "visible");
 			await page.waitForTimeout(1_500);
 			is("it goes on when shown again", (await lines()) > hidden, true);
 			await command.press("Enter");
