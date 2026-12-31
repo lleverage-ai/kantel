@@ -437,17 +437,22 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 		let needRequery = outbox.acted || pending.length >= batchSize;
 		let nextDelivery = pending[due.length] === undefined ? NEVER : (pending[due.length]?.nextAttemptAt ?? 0);
 		if (due.length > 0) {
-			// Initial endpoint URLs are only a scheduling hint so distinct endpoints can start together; every attempt
-			// re-reads the webhook right before claiming and sending so disables, URL edits and secret rotations made
-			// mid-drain take effect immediately and per-endpoint caps follow the live URL.
+			// Initial webhooks are read once in a batch for endpoint scheduling and reused by the first wave of attempts
+			// started right away; any attempt queued behind an in-flight delivery re-reads the webhook so disables, URL
+			// edits and secret rotations made mid-drain take effect immediately and per-endpoint caps follow the live URL.
 			const endpointHints = new Map<string, string>();
+			const prefetched = new Map<string, StoredWebhook | undefined>();
 			const resolveHints = async (deliveries: readonly StoredDelivery[]) => {
 				const missing = [...new Set(deliveries.map((delivery) => delivery.webhookId))].filter(
 					(webhookId) => !endpointHints.has(webhookId),
 				);
 				if (missing.length === 0) return;
-				const found = new Map((await store.webhooks.list(undefined, { id: missing })).map((w) => [w.id, w.url]));
-				for (const webhookId of missing) endpointHints.set(webhookId, found.get(webhookId) ?? webhookId);
+				const found = new Map((await store.webhooks.list(undefined, { id: missing })).map((w) => [w.id, w]));
+				for (const webhookId of missing) {
+					const webhook = found.get(webhookId);
+					prefetched.set(webhookId, webhook);
+					endpointHints.set(webhookId, webhook?.url ?? webhookId);
+				}
 			};
 			await resolveHints(due);
 			// If a full batch of due deliveries is dominated by a few webhooks, pull due deliveries for other webhooks too so
@@ -516,16 +521,23 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 					const [delivery] = remaining.splice(index, 1);
 					if (delivery === undefined) break;
 					let endpoint = endpointOf(delivery.webhookId);
+					const cached = prefetched.has(delivery.webhookId)
+						? { webhook: prefetched.get(delivery.webhookId) }
+						: undefined;
 					inFlightTotal++;
 					incEndpoint(endpoint);
 					const task = (async () => {
 						let webhook: StoredWebhook | undefined;
-						try {
-							webhook = await store.webhooks.get(delivery.webhookId);
-						} catch {
-							// Left for a later drain.
-							needRequery = true;
-							return;
+						if (cached !== undefined) {
+							webhook = cached.webhook;
+						} else {
+							try {
+								webhook = await store.webhooks.get(delivery.webhookId);
+							} catch {
+								// Left for a later drain.
+								needRequery = true;
+								return;
+							}
 						}
 						const actualEndpoint = webhook?.url ?? delivery.webhookId;
 						endpointHints.set(delivery.webhookId, actualEndpoint);
@@ -553,6 +565,7 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			};
 
 			schedule();
+			prefetched.clear();
 			while (active.size > 0) await Promise.race(active);
 			if (remaining.length > 0) needRequery = true;
 		}

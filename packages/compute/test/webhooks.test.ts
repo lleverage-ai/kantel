@@ -6,6 +6,7 @@ import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts"
 import { type ComputeStore, createMemoryStore, OUTBOX_GRACE_MS, type StoredWebhook } from "../src/store.ts";
 import {
 	createWebhookDispatcher,
+	DEFAULT_MAX_CONCURRENCY,
 	DELIVERY_CLAIM_GRACE_MS,
 	DELIVERY_RETENTION_MS,
 	DELIVERY_TIMEOUT_MS,
@@ -1397,6 +1398,14 @@ for (const each of STORES) {
 					(q) => q.sql.includes("kind = 'webhooks'") && q.sql.includes("id IN ("),
 				);
 				expect(batchedHintQueries).toHaveLength(1);
+				// The initial wave (`DEFAULT_MAX_CONCURRENCY = 6`) reuses the webhooks `resolveHints` just read instead of
+				// immediately re-reading them; only the 6 deliveries started after an in-flight attempt re-read their webhook.
+				const webhookGets = queries.filter(
+					(q) =>
+						q.sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") &&
+						q.params[0] === "webhooks",
+				);
+				expect(webhookGets).toHaveLength(hookCount - DEFAULT_MAX_CONCURRENCY);
 				// Each delivery was claimed via UPDATE_IF_SAME (`expected`), with zero extra SELECT version, data reads on deliveries.
 				const deliveryVersionReads = queries.filter(
 					(q) => q.sql.includes("SELECT version, data") && q.params[0] === "deliveries",
@@ -1404,6 +1413,35 @@ for (const each of STORES) {
 				expect(deliveryVersionReads).toHaveLength(0);
 				for (let i = 0; i < hookCount; i++) {
 					expect((await store.deliveries.get(`dlv_batch_${i}`))?.state).toBe("delivered");
+				}
+
+				// A single-wave drain (<= maxConcurrency) performs zero individual `webhooks.get` calls.
+				for (let i = 0; i < DEFAULT_MAX_CONCURRENCY; i++) {
+					await store.deliveries.put({
+						id: `dlv_wave_${i}`,
+						webhookId: `whk_batch_${i}`,
+						accountId: "acc_1",
+						eventId: `evt_wave_${i}`,
+						eventType: "sandbox.running",
+						body: JSON.stringify({ id: `evt_wave_${i}` }),
+						state: "pending",
+						attempts: 0,
+						nextAttemptAt: clock - 1,
+						history: [],
+						createdAt: clock,
+					});
+				}
+				queries.length = 0;
+				await dispatcher.drain();
+				expect(
+					queries.filter(
+						(q) =>
+							q.sql.startsWith("SELECT data FROM compute_api_records WHERE kind = ? AND id = ?") &&
+							q.params[0] === "webhooks",
+					),
+				).toHaveLength(0);
+				for (let i = 0; i < DEFAULT_MAX_CONCURRENCY; i++) {
+					expect((await store.deliveries.get(`dlv_wave_${i}`))?.state).toBe("delivered");
 				}
 			});
 		}
