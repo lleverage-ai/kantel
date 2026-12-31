@@ -34,15 +34,11 @@ export interface SandboxChange {
 	readonly at: number;
 }
 
-/** A change as a watcher gets it, with the sandbox's record. */
+/** A change as a watcher gets it. Who may see the sandbox is asked of its record as it is when the change is sent. */
 export interface PublishedChange {
 	readonly change: SandboxChange;
-	/**
-	 * The record as the change left it (as it last was, for one deleted outright), or, for another gateway's change, as it
-	 * is now, read once however many watch: undefined once it is gone. Rejects when it couldn't be read, which is not
-	 * "gone": a watcher that can't tell whether it may see the sandbox is sent nothing of it.
-	 */
-	sandbox(): Promise<StoredSandbox | undefined>;
+	/** The record as a change made here left it, or as it last was, for one deleted outright, which has no other. */
+	readonly last?: StoredSandbox;
 }
 
 /** One watcher of an account, as the feed holds it. */
@@ -84,8 +80,6 @@ export interface LiveFeed {
 }
 
 export interface LiveFeedOptions {
-	/** Reads the record of a sandbox another gateway changed, for the watchers' checks. */
-	readonly read: (sandboxId: string) => Promise<StoredSandbox | undefined>;
 	readonly now: () => number;
 	readonly relay?: LiveRelay;
 }
@@ -112,23 +106,13 @@ export function createLiveFeed(options: LiveFeedOptions): LiveFeed {
 		recent.set(sandboxId, { at: options.now(), published });
 		for (const watcher of byAccount.get(accountId) ?? []) watcher.change(published);
 	};
-	const receive = (change: SandboxChange) => {
-		let read: Promise<StoredSandbox | undefined> | undefined;
-		deliver({
-			change,
-			sandbox: () => {
-				read ??= options.read(change.sandboxId);
-				return read;
-			},
-		});
-	};
 	const resync = () => {
 		for (const watchers of byAccount.values()) for (const watcher of watchers) watcher.resync();
 	};
-	options.relay?.start(receive, resync);
+	options.relay?.start((change) => deliver({ change }), resync);
 	return {
 		publish(change, sandbox) {
-			deliver({ change, sandbox: async () => sandbox });
+			deliver({ change, last: sandbox });
 			options.relay?.send(change);
 		},
 		watch(accountId, watcher) {

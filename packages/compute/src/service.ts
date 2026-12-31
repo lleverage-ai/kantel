@@ -628,7 +628,6 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 	// Every change of a sandbox's state is a write of its record, so the feed publishes from the store itself: whoever moved
 	// it (a call, the sweep's auto-stop, a host's report), the watchers hear of it (`live.ts`).
 	const live = createLiveFeed({
-		read: (sandboxId) => options.store.sandboxes.get(sandboxId),
 		now,
 		...(options.liveRelay === undefined ? {} : { relay: options.liveRelay }),
 	});

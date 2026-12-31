@@ -212,10 +212,13 @@ export function createEvents(options: EventsOptions): Events {
 						return undefined;
 					}
 					const limited = current.kind === "key" && current.limits.sandboxIds !== undefined;
+					// Asked of their records as they are now: one made private since it changed is its owner's alone at once.
+					const ids = changes.map(({ change }) => change.sandboxId);
+					const records = new Map((await store.sandboxesRead(ids)).map((record) => [record.id, record]));
 					const seen = await Promise.all(
-						changes.map(async (published) => {
-							const sandbox = await published.sandbox();
-							// One whose record is gone (a create that failed) stays with the account's admins and unlimited keys.
+						changes.map(async ({ change, last }) => {
+							const sandbox = records.get(change.sandboxId) ?? last;
+							// Gone (a create that failed) at another gateway, it stays with the account's admins and unlimited keys.
 							if (sandbox === undefined) return !limited && (roleNow === "owner" || roleNow === "admin");
 							return canSee(current, sandbox, roleNow);
 						}),

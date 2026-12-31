@@ -174,6 +174,58 @@ describe("the live feed", () => {
 		expect(annWatch.frames).toHaveLength(2);
 	});
 
+	it("sends a sandbox made private since it changed to its owner alone, whoever comes to watch or was watching", async () => {
+		const store = createMemoryStore();
+		let receive: ((change: SandboxChange) => void) | undefined;
+		let held: Promise<void> | undefined;
+		const { tom, ann } = setup({
+			store: {
+				...store,
+				sandboxesRead: async (ids) => {
+					await held;
+					return store.sandboxesRead(ids);
+				},
+			},
+			liveRelay: {
+				send: () => undefined,
+				start: (taken) => {
+					receive = taken;
+				},
+				stop: () => undefined,
+			},
+		});
+		const org = await tom.createOrganisation({ name: "Acme" });
+		await ann.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "member" })).code ?? "" });
+		const shared = () => tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+		const [here, elsewhere, waiting] = [await shared(), await shared(), await shared()];
+		const before = watch(ann, org.id);
+		await before.until(() => before.states(waiting.id).length > 0, "the shared ones");
+		// One changed here, and one by another gateway, which a watcher has been sent already; then both are made private.
+		receive?.({ sandboxId: elsewhere.id, accountId: org.id, state: "running", at: Date.now() });
+		await before.until(() => before.states(elsewhere.id).length > 1, "the other gateway's");
+		for (const { id } of [here, elsewhere]) await tom.updateSandbox(id, { visibility: "private" });
+		const [annWatch, tomWatch] = [watch(ann, org.id), watch(tom, org.id)];
+		await tomWatch.until(
+			() => tomWatch.states(here.id).length > 0 && tomWatch.states(elsewhere.id).length > 0,
+			"tom's",
+		);
+		await annWatch.until(() => annWatch.states(waiting.id).length > 0, "the one still shared");
+		expect([...annWatch.states(here.id), ...annWatch.states(elsewhere.id)]).toEqual([]);
+
+		// And one made private between its change and the check of a watcher who was there all along.
+		const told = before.states(waiting.id).length;
+		let release = () => {};
+		held = new Promise((resolve) => {
+			release = resolve;
+		});
+		await tom.stopSandbox(waiting.id, { wait: true });
+		await tom.updateSandbox(waiting.id, { visibility: "private" });
+		release();
+		await tomWatch.until(() => tomWatch.states(waiting.id).includes("stopped"), "tom's stop");
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(before.states(waiting.id)).toHaveLength(told);
+	});
+
 	it("sends nothing for a write that leaves the state as it was", async () => {
 		let clock = Date.UTC(2026, 10, 5);
 		const { tom } = setup({ now: () => clock });
@@ -229,10 +281,8 @@ describe("the live feed", () => {
 		const { tom, ann } = setup({
 			store: {
 				...store,
-				sandboxes: {
-					...store.sandboxes,
-					get: (id) => (failReads ? Promise.reject(new Error("the database is away")) : store.sandboxes.get(id)),
-				},
+				sandboxesRead: (ids) =>
+					failReads ? Promise.reject(new Error("the database is away")) : store.sandboxesRead(ids),
 			},
 			liveRelay: {
 				send: () => undefined,
@@ -404,7 +454,7 @@ describe("watchResponse", () => {
 	}
 
 	it("is server-sent events with keep-alives, and ends after its lifetime and with its request", async () => {
-		const feed = createLiveFeed({ read: async () => undefined, now: () => 1 });
+		const feed = createLiveFeed({ now: () => 1 });
 		const aborter = new AbortController();
 		const response = watchResponse({
 			feed,
@@ -439,7 +489,7 @@ describe("watchResponse", () => {
 
 	/** A feed and a watcher of it whose checks and reads the test does. */
 	function watched(mayWatch: WatchOptions["mayWatch"], keepAliveMs?: number) {
-		const feed = createLiveFeed({ read: async () => undefined, now: () => 1 });
+		const feed = createLiveFeed({ now: () => 1 });
 		const response = watchResponse({
 			feed,
 			accountId: "acc_1",
