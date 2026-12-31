@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -219,6 +220,31 @@ func setMountStatus(s *sandbox, status []proto.MountStatus) {
 	s.meta.MountsAt = at
 }
 
+// assignDrives chooses the drives of the bundles in want (digests, in their mounts' order, some perhaps twice), given
+// what each drive holds now (slots; "" is an empty one): the drive a bundle is on already, else the first one that is
+// empty or holds a bundle no longer wanted. It answers what each drive is to hold, and each bundle's drive: none for
+// one there was no drive left for.
+func assignDrives(slots, want []string) (next []string, slotOf map[string]int) {
+	next = make([]string, len(slots))
+	slotOf = map[string]int{}
+	for i, digest := range slots {
+		if digest != "" && slices.Contains(want, digest) {
+			next[i] = digest
+			slotOf[digest] = i
+		}
+	}
+	for _, digest := range want {
+		if _, ok := slotOf[digest]; ok {
+			continue
+		}
+		if free := slices.Index(next, ""); free >= 0 {
+			next[free] = digest
+			slotOf[digest] = free
+		}
+	}
+	return next, slotOf
+}
+
 // attachBundles attaches a running sandbox's bundles to its drives and has its guest mount them, waiting up to wait
 // for an image that is still being built; one that takes longer stays pending and is attached when it is ready
 // (finishBundles). It records each bundle mount's status in the sandbox's meta (written by the caller) and answers
@@ -273,56 +299,20 @@ func (m *Manager) attachBundles(ctx context.Context, s *sandbox, wait time.Durat
 		}
 	}
 	ready := map[string]bool{}
+	var want []string
 	for _, mt := range mounts {
 		o := byDigest[mt.Digest]
 		if o.state == "" {
 			ready[mt.Digest] = true
+			want = append(want, mt.Digest)
 		} else {
 			set(mt, o.state, o.msg)
 		}
 	}
 
-	// Which drive each ready bundle goes on: the one it's on already, else a free one.
 	slots := make([]string, s.meta.BundleDrives)
 	copy(slots, s.meta.BundleSlots)
-	want := map[string]bool{}
-	for _, mt := range mounts {
-		if ready[mt.Digest] {
-			want[mt.Digest] = true
-		}
-	}
-	next := append([]string(nil), slots...)
-	for i, digest := range next {
-		if digest != "" && !want[digest] {
-			next[i] = ""
-		}
-	}
-	slotOf := map[string]int{}
-	for i, digest := range next {
-		if digest != "" {
-			slotOf[digest] = i
-		}
-	}
-	for _, mt := range mounts {
-		if !ready[mt.Digest] {
-			continue
-		}
-		if _, ok := slotOf[mt.Digest]; ok {
-			continue
-		}
-		free := -1
-		for i, digest := range next {
-			if digest == "" {
-				free = i
-				break
-			}
-		}
-		if free < 0 {
-			continue
-		}
-		next[free] = mt.Digest
-		slotOf[mt.Digest] = free
-	}
+	next, slotOf := assignDrives(slots, want)
 	for _, mt := range mounts {
 		if _, ok := slotOf[mt.Digest]; !ok && ready[mt.Digest] {
 			set(mt, proto.MountFailed, fmt.Sprintf("this sandbox can mount at most %d different bundles", s.meta.BundleDrives))
