@@ -571,7 +571,8 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				}
 				return rows;
 			},
-			async batch(stmts) {
+			batch: async (stmts) => void (await driver.batchQuery!(stmts)),
+			async batchQuery(stmts) {
 				statements += stmts.length;
 				for (const s of stmts) {
 					observed.push(s.sql);
@@ -581,7 +582,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 						for (const p of s.params ?? []) if (typeof p === "string") bytesWritten += p.length;
 					}
 				}
-				return database.driver.batch(stmts);
+				return database.driver.batchQuery!(stmts);
 			},
 		};
 		const reset = () => {

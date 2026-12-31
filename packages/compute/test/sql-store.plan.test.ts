@@ -1372,10 +1372,11 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		const driver: SqlDriver = {
 			dialect: database.driver.dialect,
 			query: (sql, params) => database.driver.query(sql, params),
-			batch(statements) {
-				const found = statements.find((s) => s.sql.includes("WHERE EXISTS ("));
+			batch: (statements) => database.driver.batch(statements),
+			batchQuery(statements) {
+				const found = statements.find((s) => s.sql.includes("'eventOutbox'"));
 				if (found !== undefined) outboxStatement = { sql: found.sql, params: found.params ?? [] };
-				return database.driver.batch(statements);
+				return database.driver.batchQuery!(statements);
 			},
 		};
 		const store = createSqlComputeStore(driver);
