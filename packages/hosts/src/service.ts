@@ -382,7 +382,9 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		async onFence(hostId, call) {
 			// One deferred is tried again once the host is welcomed (`onWelcomed`), and on its heartbeats after.
-			await runFences(hostId, call);
+			await runFences(hostId, (method, params, callOptions) =>
+				deletionTold(method, params, () => call(method, params, callOptions)),
+			);
 		},
 		onWelcomed(hostId) {
 			returning.welcomed(hostId);
@@ -397,28 +399,39 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
 		...(options.clock === undefined ? {} : { now: () => clock.now() }),
 	});
+	/**
+	 * A host says it deleted a sandbox (a `deleted` event) before it answers the delete, both on its own link: here, on the
+	 * replica holding it, whichever asked. So its word is applied before that one hears the answer, and is never still to
+	 * be taken for word on what is placed there next.
+	 */
+	const deletionTold = async <T>(method: string, params: unknown, call: () => Promise<T>): Promise<T> => {
+		if (method !== HostMethods.delete) return call();
+		try {
+			return await call();
+		} finally {
+			await reports.deletionApplied(String((params as { readonly sandboxId?: unknown }).sandboxId));
+		}
+	};
 	// What every call goes through: one whose host's link drops waits for it and is asked again (`host-calls.ts`).
 	// In multi-replica mode, a placement forwarded to this replica marks the host's next heartbeat to persist `lastSeenAt`
 	// even if capacity returns to its prior values (e.g. create then delete before the next tick) so peer replicas clear
 	// their reservations (`reservedOn`).
-	const clusteredLocal: typeof local =
-		cluster === undefined
-			? local
-			: {
-					...local,
-					call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
-						if (
-							method === HostMethods.create ||
-							method === HostMethods.start ||
-							method === HostMethods.resume ||
-							method === HostMethods.upgrade
-						) {
-							heartbeats.persistNext(hostId);
-						}
-						return local.call<T>(hostId, method, params, callOptions);
-					},
-				};
-	const returning = createReliableHub(cluster === undefined ? local : cluster.route(clusteredLocal), {
+	const called: typeof local = {
+		...local,
+		call<T = unknown>(hostId: string, method: string, params: unknown, callOptions?: CallOptions): Promise<T> {
+			if (
+				cluster !== undefined &&
+				(method === HostMethods.create ||
+					method === HostMethods.start ||
+					method === HostMethods.resume ||
+					method === HostMethods.upgrade)
+			) {
+				heartbeats.persistNext(hostId);
+			}
+			return deletionTold(method, params, () => local.call<T>(hostId, method, params, callOptions));
+		},
+	};
+	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called), {
 		host: (hostId) => store.getHost(hostId),
 		now: () => clock.now(),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
@@ -464,7 +477,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		compute,
 		clustered: cluster !== undefined,
 		clock,
-		deletionApplied: (sandboxId) => reports.deletionApplied(sandboxId),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
 		log,
 		report,

@@ -64,7 +64,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		},
 		disconnect: async (to, hostId, code, reason) => peer(to.id).disconnect(hostId, code, reason),
 	};
-	const replica = async (id: string) => {
+	const replica = async (id: string, registry = hosts) => {
 		const node = createHostCluster({
 			store,
 			transport,
@@ -78,7 +78,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		});
 		replicas.set(id, node);
 		const service: HostsService = createHostsService({
-			store: hosts,
+			store: registry,
 			publicUrl: "https://kantel.example.com",
 			clock: { now },
 			cluster: node,
@@ -93,7 +93,7 @@ function cluster(options: { now?: () => number; store?: ClusterStore } = {}) {
 		const token = await service.createJoinToken({ name: "box" });
 		return (await service.register({ token: token.token, facts: facts() })).hostId;
 	};
-	return { store, replica, join, forwarded, sharedUsage };
+	return { hosts, store, replica, join, forwarded, sharedUsage };
 }
 
 describe("gateway replicas", () => {
@@ -142,6 +142,56 @@ describe("gateway replicas", () => {
 		// A serves its own host itself.
 		await a.service.sandboxes.call<HostSandbox>("sbx-far", "sandbox.stop");
 		expect(forwarded).toHaveLength(3);
+	});
+
+	it("hear that a sandbox is deleted once its host's word of it is taken by the replica holding the host", async () => {
+		const { hosts, replica, join, forwarded } = cluster();
+		// The holder's own reads, one of which a test holds.
+		let reading: (() => void) | undefined;
+		let held = false;
+		const a = await replica("rep_a", {
+			...hosts,
+			getPlacement: async (sandboxId) => {
+				if (held) {
+					held = false;
+					await new Promise<void>((resolve) => {
+						reading = resolve;
+					});
+				}
+				return hosts.getPlacement(sandboxId);
+			},
+		});
+		const b = await replica("rep_b");
+		const hostId = await join(a.service);
+		// It names no placement in what it says (`HOST_FEATURES.admissions`).
+		const host = new FakeHost(a.service, hostId);
+		host.connect();
+		await tick();
+		await b.node.tick();
+		const make = (attempt: number) => b.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-again", attempt });
+		await make(0);
+		host.hold = async (method) => {
+			if (method !== "sandbox.delete") return;
+			held = true;
+			host.send({
+				type: "event",
+				event: {
+					kind: "sandbox",
+					sandbox: { id: "sbx-again", tier: "microvm", size: "default", state: "deleted", createdAt: 1 },
+				},
+			});
+		};
+		const ending = b.service.sandboxes.delete("sbx-again", { attempt: 0 });
+		await vi.waitFor(() => expect(reading).toBeDefined());
+		await vi.waitFor(() => expect(host.sandboxes.has("sbx-again")).toBe(false));
+		await tick();
+		expect(forwarded).toContain("rep_a sandbox.delete");
+		await expect(make(2)).rejects.toThrow(/still being deleted/);
+		reading?.();
+		await ending;
+		await make(2);
+		await tick();
+		expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 	});
 
 	it("stop counting what they placed on a host held elsewhere once it reports again, so it isn't full for ever", async () => {

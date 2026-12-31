@@ -52,8 +52,6 @@ export interface LeftCopiesOptions {
 	/** Whether other replicas share the store, any of which may fence a sandbox on a host connected here. */
 	readonly clustered: boolean;
 	readonly clock: Clock;
-	/** Its host's `deleted` events of a sandbox received here, once they are applied (`SandboxReports.deletionApplied`). */
-	readonly deletionApplied: (sandboxId: string) => Promise<void> | undefined;
 	/** The time limit of a delete sent to a host. */
 	readonly callTimeoutMs: number;
 	readonly log: (message: string) => void;
@@ -112,7 +110,7 @@ export interface LeftCopies {
 }
 
 export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
-	const { store, hub, onHost, compute, clock, callTimeoutMs, deletionApplied, log, report } = options;
+	const { store, hub, onHost, compute, clock, callTimeoutMs, log, report } = options;
 
 	/**
 	 * Removes the isolate an upgrade left on `hostId` once its microVM was placed elsewhere (`cleanup`), and clears what
@@ -274,8 +272,6 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 					throw converted;
 				}
 			}
-			// A host says it deleted one before it answers: taken first, so it is never applied to what is placed there next.
-			await deletionApplied(placement.sandboxId);
 			await forgetPlacement(placement.sandboxId, deleter.ours);
 			const why = placement.orphan === true ? "where it was no longer wanted" : "which was lost with it";
 			log(`[hosts] sandbox ${placement.sandboxId} deleted on host ${hostId}, ${why}`);
