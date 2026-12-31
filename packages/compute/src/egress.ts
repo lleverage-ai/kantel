@@ -325,7 +325,7 @@ export function createEgress(options: EgressOptions): Egress {
 		else trimming ??= setTimeout(trimGrown, EGRESS_TRIM_MS);
 	}
 	function trimGrown(): void {
-		clearTimeout(trimming);
+		if (trimming !== undefined) clearTimeout(trimming);
 		trimming = undefined;
 		keepGoing(trimLogs([...untrimmed.keys()]), "egress-trim");
 	}
