@@ -100,7 +100,7 @@ export function keepRead(source: object, key: string, value: unknown): void {
  * Reads `load()` when `deps` change and on `reload()`. A read that a newer one replaced, or that finishes after the
  * component unmounted, never touches the state. While a reload runs the last value stays on screen, and `pending`
  * says one is on its way, for a caller that polls and mustn't overtake it. A reload that gets no answer keeps that
- * value too, marked `stale`, and tries again after a while.
+ * value too, marked `stale`, and tries again after a while, once the page is on screen.
  *
  * A read that comes in parts passes `show` what it has so far, which shows until the whole does. Over a whole value
  * already on screen it shows nothing: a reload never makes a list shorter for a moment. `signal` aborts once nobody
@@ -182,8 +182,20 @@ export function useLoad<T>(
 	}, [reload, stale]);
 	useEffect(() => {
 		if (stale === undefined || pending) return;
-		const timer = setTimeout(reload, STALE_RETRY_MS);
-		return () => clearTimeout(timer);
+		// Not behind another tab: it is tried as the page is looked at again.
+		let due = false;
+		const retry = () => {
+			if (due && document.visibilityState !== "hidden") reload();
+		};
+		const timer = setTimeout(() => {
+			due = true;
+			retry();
+		}, STALE_RETRY_MS);
+		document.addEventListener("visibilitychange", retry);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", retry);
+		};
 	}, [stale, pending, reload]);
 	return { state, reload, pending };
 }

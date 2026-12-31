@@ -79,6 +79,23 @@ const show = (page: Page, state: "visible" | "hidden") =>
 
 const FLOWS: readonly Flow[] = [
 	{
+		name: "a read that got no answer isn't tried again behind another tab, and is as soon as the page is back",
+		story: "compute--console--out-of-date",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const reads = async () => Number(await page.locator("[data-reads]").getAttribute("data-reads"));
+			await page.getByText("may be out of date").first().waitFor();
+			const failed = await reads();
+			await page.clock.runFor(16_000);
+			await settles("read again on screen", reads, failed + 1);
+			await show(page, "hidden");
+			await page.clock.runFor(60_000);
+			is("read behind another tab", await reads(), failed + 1);
+			await show(page, "visible");
+			await settles("read again once back", reads, failed + 2);
+		},
+	},
+	{
 		name: "moving between pages names the window and moves focus to the page",
 		story: "compute--console--sandboxes",
 		run: async (page) => {

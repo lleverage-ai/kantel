@@ -240,17 +240,17 @@ MobileEgress.meta = { width: 390 };
 export const MobileAdmin: Story = () => <Scenario page="hosts" narrow />;
 MobileAdmin.meta = { width: 390 };
 
-/** A read that answers once and never again, as every page's do while Kantel is away. */
+/** A read that answers once and never again, as every page's do while Kantel is away; it says how many times it was asked. */
 function AnsweredOnce() {
-	const answered = useRef(false);
+	const reads = useRef(0);
 	const { state, reload } = useLoad(async () => {
-		if (answered.current) throw new TypeError("Failed to fetch");
-		answered.current = true;
+		reads.current += 1;
+		if (reads.current > 1) throw new TypeError("Failed to fetch");
 	}, []);
 	useEffect(() => {
 		if (state.status === "ready" && state.stale === undefined) reload();
 	}, [state, reload]);
-	return null;
+	return <span hidden data-reads={reads.current} />;
 }
 /** Kantel stopped answering: the list stays, under a notice that it may be out of date. */
 export const OutOfDate: Story = () => (
