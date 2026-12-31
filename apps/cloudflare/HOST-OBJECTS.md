@@ -109,6 +109,12 @@ Past 8 MiB unsaid, the object closes its host's link, and the host says everythi
 
 An old host or CLI sees nothing. After a stack reset a host gets one more welcome, as when its settings change.
 
+## Changing what they say to each other
+
+A deploy reaches the Worker at once, and the stack and each host's object some minutes later, each in its own time. So once
+the class has been deployed, a change to `wayTo`, to `HostWay` or to what an object asks of the stack takes two deploys: the
+first reads the new form beside the old, and the second writes it. A rollback is the same in reverse.
+
 ## Measured
 
 kantel-host's link code to the Worker in workerd, on one busy machine (`test/host-objects-drill.ts`). The objects share a
