@@ -12,7 +12,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { bytesText, compactAge, countText, fullTime } from "../primitives/format.ts";
+import { bytesText, compactAge, fullTime, plural } from "../primitives/format.ts";
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -226,7 +226,7 @@ function GroupHeading({ group, poolsRead }: { group: StickyDiskGroup; poolsRead:
 			<span className="text-sm font-regular text-muted">
 				{group.id === ""
 					? "Each joins the pool of the first sandbox it's attached to."
-					: countText(group.disks.length, "disk")}
+					: plural(group.disks.length, "disk")}
 			</span>
 		</div>
 	);
@@ -488,7 +488,7 @@ function DiskHosts({ hosts }: { hosts: readonly StickyDiskHost[] }) {
 							{hostLabel(host)}
 						</span>
 						<span className="flex flex-none items-center gap-3 tabular-nums">
-							<span className="text-muted">{countText(host.versions, "version")}</span>
+							<span className="text-muted">{plural(host.versions, "version")}</span>
 							<span className="text-fg">{bytesText(host.allocatedBytes)}</span>
 						</span>
 					</li>

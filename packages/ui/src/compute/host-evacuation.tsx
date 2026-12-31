@@ -6,7 +6,7 @@
 
 import { useEffect } from "react";
 import { Button } from "../primitives/button.tsx";
-import { countText } from "../primitives/format.ts";
+import { plural } from "../primitives/format.ts";
 import { useLoad, useReloadOn } from "../primitives/load.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -112,7 +112,7 @@ function Summary({ evacuation }: { evacuation: HostEvacuation }) {
 		case "running":
 			return (
 				<StatusLabel status="working">
-					{`${evacuation.moved.toLocaleString("en-GB")} of ${countText(total, "sandbox", "sandboxes")} moved`}
+					{`${evacuation.moved.toLocaleString("en-GB")} of ${plural(total, "sandbox", "sandboxes")} moved`}
 				</StatusLabel>
 			);
 		case "done":

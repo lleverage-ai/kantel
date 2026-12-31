@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { countText } from "../primitives/format.ts";
+import { numberText, plural } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { DefaultIcon, EllipsisIcon, RenameIcon, TrashIcon } from "../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../primitives/menu.tsx";
@@ -46,8 +46,6 @@ export function poolGroups(hosts: readonly Host[], pools: readonly Pool[]): Pool
 	}));
 }
 
-const number = (value: number): string => value.toLocaleString("en-GB");
-
 /** How many of the hosts are connected, a draining one too, and how many of those take new sandboxes. */
 export function hostsConnected(hosts: readonly Host[]): { readonly connected: number; readonly taking: number } {
 	const taking = hosts.filter((host) => host.state === "online").length;
@@ -65,11 +63,11 @@ export function poolSummaryText(hosts: readonly Host[]): string {
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
 	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes, 0);
 	return [
-		countText(hosts.length, "host"),
-		`${number(connected)} connected`,
-		...(taking === connected ? [] : [`${number(taking)} taking new sandboxes`]),
-		`${number(used)} of ${number(vcpus)} vCPU in use`,
-		countText(sandboxes, "sandbox", "sandboxes"),
+		plural(hosts.length, "host"),
+		`${numberText(connected)} connected`,
+		...(taking === connected ? [] : [`${numberText(taking)} taking new sandboxes`]),
+		`${numberText(used)} of ${numberText(vcpus)} vCPU in use`,
+		plural(sandboxes, "sandbox", "sandboxes"),
 	].join(", ");
 }
 
@@ -376,7 +374,7 @@ export function MoveHostDialog({
 					</Notice>
 				) : left > 0 ? (
 					<Notice level="warning">
-						It's drained but still has {left === 1 ? "a sandbox" : `${number(left)} sandboxes`}. Move it once{" "}
+						It's drained but still has {left === 1 ? "a sandbox" : `${numberText(left)} sandboxes`}. Move it once{" "}
 						{left === 1 ? "it has" : "they have"} gone.
 					</Notice>
 				) : null}

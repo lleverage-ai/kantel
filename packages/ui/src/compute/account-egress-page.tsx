@@ -13,6 +13,7 @@ import { Button } from "../primitives/button.tsx";
 import { useNow } from "../primitives/clock.ts";
 import { SegmentedControl, TextField } from "../primitives/controls.tsx";
 import { FormActions, FormField, FormLayout, FormSection, PageHeader } from "../primitives/form-layout.tsx";
+import { plural } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { keepRead, lastRead, useLoad } from "../primitives/load.ts";
 import { type PageTab, PageTabs } from "../primitives/page-tabs.tsx";
@@ -399,8 +400,8 @@ export function AccountEgressPage({
 						</p>
 						{proxy === undefined || proxy.allow.length === 0 ? null : (
 							<p className="m-0">
-								The {proxy.allow.length === 1 ? "rule" : `${proxy.allow.length} rules`} allowing hosts for every sandbox{" "}
-								{proxy.allow.length === 1 ? "is" : "are"} removed.
+								The {proxy.allow.length === 1 ? "rule" : plural(proxy.allow.length, "rule")} allowing hosts for every
+								sandbox {proxy.allow.length === 1 ? "is" : "are"} removed.
 							</p>
 						)}
 					</div>

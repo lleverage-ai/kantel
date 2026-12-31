@@ -7,7 +7,7 @@ import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
-import { minutesText } from "../primitives/format.ts";
+import { minutesText, plural } from "../primitives/format.ts";
 import { ClockIcon, ForkIcon } from "../primitives/icons.tsx";
 import { MoveHostIcon, ReplayIcon, ServerIcon, SnapshotIcon, TrashIcon } from "../primitives/lucide.tsx";
 import type { MenuEntry } from "../primitives/menu.tsx";
@@ -380,8 +380,8 @@ export function DeleteDialog({
 				</p>
 			) : (
 				<p>
-					<strong>{sandboxes.length} sandboxes</strong> and every snapshot of them go for good. Saved snapshots made
-					from them stay.
+					<strong>{plural(sandboxes.length, "sandbox", "sandboxes")}</strong> and every snapshot of them go for good.
+					Saved snapshots made from them stay.
 				</p>
 			)}
 		</ConfirmDialog>

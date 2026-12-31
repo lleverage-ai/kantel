@@ -2,6 +2,7 @@
 // each pool where the source has pools.
 
 import type { ReactNode } from "react";
+import { numberText } from "../primitives/format.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import type { Host } from "./compute-model.ts";
@@ -13,7 +14,7 @@ import {
 	type PoolGroup,
 	PoolHeading,
 } from "./host-pools.tsx";
-import { COLUMNS, cell, HostPhoneRow, HostRow, type HostRowProps, number } from "./host-row.tsx";
+import { COLUMNS, cell, HostPhoneRow, HostRow, type HostRowProps } from "./host-row.tsx";
 import { table, tableFrame } from "./parts.tsx";
 
 const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
@@ -36,11 +37,11 @@ function HostsSummary({ hosts }: { hosts: readonly Host[] }) {
 	const used = hosts.reduce((sum, host) => sum + host.used.vcpus, 0);
 	const sandboxes = hosts.reduce((sum, host) => sum + host.sandboxes, 0);
 	const stats = [
-		{ value: `${number(connected)} of ${number(hosts.length)}`, label: "connected" },
-		...(taking === connected ? [] : [{ value: number(taking), label: "taking new sandboxes" }]),
-		{ value: `${number(used)} of ${number(vcpus)}`, label: "vCPU in use" },
-		{ value: number(sandboxes), label: sandboxes === 1 ? "sandbox running" : "sandboxes running" },
-		...(behind === 0 ? [] : [{ value: number(behind), label: "out of date" }]),
+		{ value: `${numberText(connected)} of ${numberText(hosts.length)}`, label: "connected" },
+		...(taking === connected ? [] : [{ value: numberText(taking), label: "taking new sandboxes" }]),
+		{ value: `${numberText(used)} of ${numberText(vcpus)}`, label: "vCPU in use" },
+		{ value: numberText(sandboxes), label: sandboxes === 1 ? "sandbox running" : "sandboxes running" },
+		...(behind === 0 ? [] : [{ value: numberText(behind), label: "out of date" }]),
 	];
 	return (
 		<dl className="kt-host-summary m-0 flex min-w-0 flex-wrap gap-x-5 gap-y-1 text-sm">

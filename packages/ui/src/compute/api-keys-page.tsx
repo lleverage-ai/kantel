@@ -10,7 +10,7 @@ import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
-import { compactAge, fullTime, plural } from "../primitives/format.ts";
+import { compactAge, fullTime, numberText, plural } from "../primitives/format.ts";
 import { ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -235,7 +235,7 @@ function KeyList({
 				onClick={() => setOpen((was) => !was)}
 			>
 				<ChevronRightIcon size="sm" className={`transition-transform ${open ? "rotate-90" : ""}`} />
-				{revoked.length} revoked
+				{numberText(revoked.length)} revoked
 			</button>
 		);
 	if (narrow) {
