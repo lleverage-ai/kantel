@@ -1471,7 +1471,7 @@
 			"post": {
 				"operationId": "createSandbox",
 				"summary": "Create a sandbox",
-				"description": "Makes a sandbox and starts it: an isolate unless `type` says `microvm`, from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`.",
+				"description": "Makes a sandbox and starts it: an isolate unless `type` says `microvm`, or `auto` for a microVM where a host offers one; from a snapshot when `from` names one. `resources` sets its vCPUs and memory, and a microVM's disk (`diskGb`), which may also go alone or beside `size` (`getSandboxShapes` says what may be asked); `size`, a named size, still works for now. Answers as soon as it is placed (`starting`), or once it runs with `wait`. A full deployment is `exhausted`; no host able to run the type is `unavailable`. `mounts` (experimental) are for microVMs only: an isolate's are refused (`not_supported`), because an isolate is a shell over files the host keeps, with no file system of its own to mount a drive or a bucket into. A mount whose bundle or bucket source isn't the account's is `not_found`; with the deployment's `KANTEL_MOUNTS` switch off, any `mounts` are `not_supported`. A key needs `sandboxes:write`.",
 				"tags": ["sandboxes"],
 				"parameters": [
 					{
@@ -17826,7 +17826,7 @@
 						"description": "Default: a generated name, such as `brave-otter`."
 					},
 					"type": {
-						"$ref": "#/components/schemas/SandboxType"
+						"$ref": "#/components/schemas/NewSandboxType"
 					},
 					"size": {
 						"$ref": "#/components/schemas/SandboxSizeName"
@@ -21216,6 +21216,24 @@
 				},
 				"title": "MoveSandboxBody",
 				"description": "Where to move it, and whether its memory goes with it. Every field is optional."
+			},
+			"NewSandboxType": {
+				"anyOf": [
+					{
+						"type": "string",
+						"const": "isolate"
+					},
+					{
+						"type": "string",
+						"const": "microvm"
+					},
+					{
+						"type": "string",
+						"const": "auto"
+					}
+				],
+				"title": "NewSandboxType",
+				"description": "What to make: a `SandboxType`, or `auto`, a microVM where a host the sandbox may go on (its `host`, `pool` and `hostLabels`) runs them, else an isolate; the answer's `type` says which. A create of type `auto` that names something only a microVM has (`size`, `image`, `mounts`, `stickyDisks`, vCPUs or a disk) makes a microVM, or is refused as one. A Kantel from before `auto` refuses it (`invalid`) and makes nothing. Default: what `from` is a snapshot of, a microVM from a `template`, else an isolate."
 			},
 			"PersonalToken": {
 				"type": "object",

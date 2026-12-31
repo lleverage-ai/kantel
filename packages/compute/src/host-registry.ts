@@ -139,6 +139,13 @@ export interface HostRegistry {
 		hosts: readonly StoredHost[],
 		shared: boolean,
 	): Promise<PoolChoice>;
+	hostsAskedFor(
+		principal: Principal,
+		accountId: string,
+		asked: Pick<computeSchema.CreateSandboxBody, "host" | "pool" | "hostLabels">,
+		hosts: readonly StoredHost[],
+		shared: boolean,
+	): Promise<(type: SandboxType) => string[]>;
 	poolOfSandbox(sandbox: StoredSandbox): Promise<PoolChoice | undefined>;
 	poolChoiceOf(poolId: string): Promise<PoolChoice>;
 	livePool(poolId: string | undefined): Promise<string | undefined>;
@@ -637,6 +644,26 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	}
 
 	/**
+	 * The hosts a new sandbox naming a host, pool or labels may go on, for each type: what `getSandboxShapes` says may be
+	 * asked of them, and what one of type `auto` is made by. Pinned to a host and naming no pool, it goes wherever that is.
+	 */
+	async function hostsAskedFor(
+		principal: Principal,
+		accountId: string,
+		asked: Pick<computeSchema.CreateSandboxBody, "host" | "pool" | "hostLabels">,
+		hosts: readonly StoredHost[],
+		shared: boolean,
+	): Promise<(type: SandboxType) => string[]> {
+		const pinned = asked.host === undefined ? undefined : pinnableHost(principal, accountId, hosts, asked.host);
+		const pool =
+			pinned !== undefined && asked.pool === undefined
+				? undefined
+				: await placementPool(accountId, asked.pool, hosts, shared);
+		const among = pinned === undefined ? hosts : [pinned];
+		return (type) => requireHostsOrNone(among, accountId, type, asked.hostLabels ?? {}, false, shared, false, pool);
+	}
+
+	/**
 	 * The pools a sandbox placed before may be placed in again: its own (`poolId`) only; any, for one from before pools;
 	 * none, where its pool has gone (it isn't placed elsewhere).
 	 */
@@ -829,6 +856,7 @@ export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 		requireHosts,
 		requireHostsOrNone,
 		placementPool,
+		hostsAskedFor,
 		poolOfSandbox,
 		poolChoiceOf,
 		livePool,
