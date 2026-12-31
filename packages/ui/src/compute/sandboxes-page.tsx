@@ -365,7 +365,7 @@ export function SandboxesPage({
 	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
 	const dialog = useRef({ open: newOpen, like });
 	dialog.current = { open: newOpen, like };
-	const create = async (input: CreateSandboxInput, refused?: (why: string) => void) => {
+	const create = async (input: CreateSandboxInput, refused?: (why: string) => boolean) => {
 		setNewOpen(false);
 		setNotice(undefined);
 		// The new row is at the top, so show it whatever was filtered.
@@ -407,10 +407,8 @@ export function SandboxesPage({
 			change(null, pendingId);
 			const text = messageOf(caught, "Kantel couldn't create the sandbox. Try again.");
 			// Back to the choices it was refused with, unless the person has moved on to another.
-			if (refused !== undefined && !dialog.current.open && dialog.current.like === like) {
-				refused(text);
-				setNewOpen(true);
-			} else setNotice({ level: "error", text });
+			if (!dialog.current.open && dialog.current.like === like && refused?.(text) === true) setNewOpen(true);
+			else setNotice({ level: "error", text });
 		}
 	};
 

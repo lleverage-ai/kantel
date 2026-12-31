@@ -109,14 +109,20 @@ function autoStopOf({ autoStopMinutes, state, stopsAt }: Sandbox): string {
 	return state === "running" && stopsAt === undefined ? "never" : "60";
 }
 
-/** The form once its sandbox was asked for: ready for another of the same size and stops. */
-export const formAfterCreate = (form: NewSandboxForm): NewSandboxForm => ({
-	...form,
+/** The form once its sandbox was asked for: ready for another of the same type (`kind`, the one made), size and stops. */
+export const formAfterCreate = (form: NewSandboxForm, kind: SandboxKind): NewSandboxForm => ({
+	...withStart(form, "", kind),
 	name: "",
-	from: "",
 	template: "",
 	environments: [],
 	sizeChosen: false,
+});
+
+/** The form starting from another saved snapshot, or none: of the type it shows (`kind`), where the last one gave it. */
+export const withStart = (form: NewSandboxForm, from: string, kind: SandboxKind): NewSandboxForm => ({
+	...form,
+	from,
+	kind: form.from === "" ? form.kind : kind,
 });
 
 /** The form with another template picked: its own size, or with the one it opened with, or none, the size it opened with. */

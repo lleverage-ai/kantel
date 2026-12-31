@@ -2011,8 +2011,8 @@ export interface ComputeFixtureOptions {
 	readonly hang?: boolean;
 	/** A stop, a resume or a fork is never answered, and a second of one sandbox is refused: a button pressed and still busy. */
 	readonly slow?: boolean;
-	/** The first stop, resume or fork of each sandbox, and the first create, is refused; the next works. */
-	readonly refusesFirst?: boolean;
+	/** The first stop, resume or fork of each sandbox, and the first create, is refused, `late` after 2 s; the next works. */
+	readonly refusesFirst?: boolean | "late";
 	/** Every read fails: an error state. */
 	readonly fail?: boolean;
 	/** No sandboxes, snapshots, keys, webhooks, hosts, images, bundles or bucket sources: the empty states. */
@@ -2418,9 +2418,10 @@ export function createComputeFixtures(options: ComputeFixtureOptions = {}): Comp
 	const asked = new Set<string>();
 	/** A create's, stop's, resume's or fork's answer: with `slow`, none to the first; with `refusesFirst`, a refusal. */
 	const answer = <T>(call: string, make: () => T | Promise<T>): Promise<T> => {
-		if (options.refusesFirst === true && !asked.has(call)) {
+		if (options.refusesFirst !== undefined && options.refusesFirst !== false && !asked.has(call)) {
 			asked.add(call);
-			return gate<T>(() => {
+			return gate<T>(async () => {
+				if (options.refusesFirst === "late") await new Promise((resolve) => setTimeout(resolve, 2_000));
 				throw new Error("The host isn't answering. Try again.");
 			});
 		}

@@ -55,6 +55,7 @@ import {
 	sizeOf,
 	type TemplatesRead,
 	typedName,
+	withStart,
 	withTemplate,
 } from "./new-sandbox-form.ts";
 import { PoolPicker } from "./pool-picker.tsx";
@@ -310,14 +311,25 @@ export function NewSandboxDialog({
 	like?: Sandbox;
 	now: number;
 	onClose: () => void;
-	/** `refused`: call it with why, before opening this again, when the create is refused. */
-	onCreate: (input: CreateSandboxInput, refused: (why: string) => void) => void;
+	/**
+	 * `refused`: call it with why when the create is refused. It answers whether the form is as it was asked for again, to
+	 * open: not once the person has set it for, or made, another.
+	 */
+	onCreate: (input: CreateSandboxInput, refused: (why: string) => boolean) => void;
 }) {
 	// What it was opened with, which stays on offer: a time or a size none of the presets is.
 	const [opened] = useState(() =>
 		formFrom(like === undefined ? { template: initialTemplate, snapshot: initialFrom, pool: initialPool } : { like }),
 	);
 	const [form, setForm] = useState(opened);
+	// The form as it is now, for a create's answer to find; none once this is another's.
+	const latest = useRef<NewSandboxForm>(undefined);
+	useEffect(() => {
+		latest.current = form;
+		return () => {
+			latest.current = undefined;
+		};
+	}, [form]);
 	const set = (change: Partial<NewSandboxForm>) => setForm((current) => ({ ...current, ...change }));
 	const { name, template: templateId } = form;
 	const [more, setMore] = useState(false);
@@ -402,6 +414,7 @@ export function NewSandboxDialog({
 		requested.problem === undefined;
 	const submit = () => {
 		if (!ready) return;
+		const left = formAfterCreate(form, kind);
 		onCreate(
 			newSandboxInput({
 				accountId: account.id,
@@ -419,12 +432,14 @@ export function NewSandboxDialog({
 				pool: sentPool,
 			}),
 			(why) => {
+				if (latest.current !== left) return false;
 				setForm(form);
 				setRefusal(why);
+				return true;
 			},
 		);
 		setRefusal(undefined);
-		setForm(formAfterCreate(form));
+		setForm(left);
 	};
 	const close = () => {
 		setRefusal(undefined);
@@ -594,7 +609,7 @@ export function NewSandboxDialog({
 									label="Start from"
 									value={startUnread || fromProblem !== undefined ? form.from : from}
 									{...(fromProblem === undefined ? {} : { error: fromProblem })}
-									onChange={(event) => set({ from: event.currentTarget.value })}
+									onChange={(event) => setForm(withStart(form, event.currentTarget.value, kind))}
 									options={[
 										{ value: "", label: kind === "microvm" ? "A clean Ubuntu" : "A clean isolate" },
 										// The one asked for stays picked until it's read, or refused, rather than becoming a clean start.

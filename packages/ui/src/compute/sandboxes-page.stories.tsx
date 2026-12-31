@@ -142,6 +142,9 @@ export const AnsweringSlowly: Story = () => <Scenario options={{ slow: true }} /
 /** Kantel refuses the first of each: try Resume or New again, and the failure goes as the second starts. */
 export const RefusedOnce: Story = () => <Scenario options={{ refusesFirst: true }} />;
 
+/** The first create is refused after a while: its New sandbox comes back, unless another was set or made meanwhile. */
+export const RefusedLate: Story = () => <Scenario options={{ refusesFirst: "late" }} />;
+
 /** Each running sandbox's usage while its first readings load. */
 export const UsageLoading: Story = () => <Scenario usage="loading" />;
 

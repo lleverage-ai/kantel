@@ -328,6 +328,37 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a create refused late brings its form back, but not over one made since",
+		story: "compute--sandboxes-page--refused-late",
+		run: async (page) => {
+			const dialog = page.getByRole("dialog", { name: "New sandbox" });
+			const stops = dialog.getByLabel("Stop after");
+			const ask = async (name: string, minutes: string) => {
+				await page.keyboard.press("n");
+				await dialog.getByLabel("Name").fill(name);
+				if (!(await stops.isVisible())) await dialog.getByRole("button", { name: "Options" }).click();
+				await stops.selectOption(minutes);
+				await dialog.getByRole("button", { name: "Create" }).click();
+				await dialog.waitFor({ state: "hidden" });
+			};
+			await ask("first", "480");
+			await ask("second", "1440");
+			await page.getByRole("link", { name: "second", exact: true }).waitFor();
+			await page.getByRole("alert").filter({ hasText: "The host isn't answering" }).waitFor();
+			is("forms open", await dialog.count(), 0);
+			await page.keyboard.press("n");
+			is("name", await dialog.getByLabel("Name").inputValue(), "");
+			is("stop after", await stops.inputValue(), "1440");
+
+			await page.reload();
+			await page.getByRole("link", { name: "api-server", exact: true }).waitFor();
+			await ask("only", "480");
+			await dialog.getByText("The host isn't answering").waitFor();
+			is("name again", await dialog.getByLabel("Name").inputValue(), "only");
+			is("stop after again", await stops.inputValue(), "480");
+		},
+	},
+	{
 		name: "good news goes by itself, but not from under the pointer or the focus",
 		story: "compute--sandbox-page--overview",
 		before: (page) => page.clock.install(),

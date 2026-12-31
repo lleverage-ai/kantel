@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SANDBOX_SHAPES, type Sandbox, type SandboxShapes } from "./compute-model.ts";
-import { formAfterCreate, formFrom, type NewSandboxForm, sizeOf, withTemplate } from "./new-sandbox-form.ts";
+import { formAfterCreate, formFrom, type NewSandboxForm, sizeOf, withStart, withTemplate } from "./new-sandbox-form.ts";
 
 const CLEAN: NewSandboxForm = {
 	name: "",
@@ -86,7 +86,15 @@ describe("New sandbox's form", () => {
 
 	it("starts over after a create but for the size and the stops, so another like it is one press", () => {
 		const made = { ...like({ autoStopMinutes: 480 }), name: "x", from: "ssn_a", environments: ["env_a"] };
-		expect(formAfterCreate(made)).toEqual({ ...made, name: "", from: "", environments: [] });
+		expect(formAfterCreate(made, "microvm")).toEqual({ ...made, name: "", from: "", environments: [] });
+	});
+
+	it("keeps the type its snapshot gave it when that goes, and leaves a type nobody gave to be picked", () => {
+		const fromIsolate = formFrom({ snapshot: "ssn_isolate" });
+		expect(withStart(fromIsolate, "", "isolate")).toEqual({ ...fromIsolate, from: "", kind: "isolate" });
+		expect(formAfterCreate(fromIsolate, "isolate")).toMatchObject({ from: "", kind: "isolate" });
+		expect(withStart(CLEAN, "ssn_isolate", "microvm")).toEqual({ ...CLEAN, from: "ssn_isolate" });
+		expect(formAfterCreate(CLEAN, "microvm").kind).toBeUndefined();
 	});
 });
 
