@@ -122,7 +122,7 @@ export interface SnapshotsSource {
 	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
 	/**
 	 * The newest snapshot saved from a sandbox lost with its host that another host holds, so a new one can start from
-	 * it: undefined where there is none, or none that can be told to be elsewhere.
+	 * it: undefined where there is none, or none that can be told to be elsewhere. Fails where it can't tell.
 	 */
 	survivor(sandbox: Pick<Sandbox, "id" | "accountId" | "hostId">): Promise<SavedSnapshot | undefined>;
 	/** Each sandbox's own snapshots. Without its account, the sandbox is asked for that first. */
