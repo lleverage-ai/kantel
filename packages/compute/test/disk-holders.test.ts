@@ -1414,6 +1414,12 @@ describe("disk holders", () => {
 		for (const each of [isolate, old]) {
 			expect((await hostsOf(each.id))?.map((host) => [host.hostId, host.state])).toEqual([[STUB_HOST_ID, "held"]]);
 		}
+		// A list has each one's as its details do, where it's asked for them.
+		await report([id]);
+		const { items } = await tom.listSnapshots({ kind: "saved", hosts: true });
+		expect(items.map((each) => each.id).sort()).toEqual([snap.id, isolate.id, old.id].sort());
+		for (const each of items) expect(each.hosts).toEqual(await hostsOf(each.id));
+		expect((await tom.listSnapshots({ kind: "saved" })).items.some((each) => each.hosts !== undefined)).toBe(false);
 	});
 
 	for (const [name, kind] of [

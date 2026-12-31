@@ -95,7 +95,7 @@ afterEach(async () => {
 
 describe("hot route statement and row read budgets", { timeout: 60_000 }, () => {
 	it.each([nodeSqliteDatabase, pgliteDatabase])(
-		"lists every sandbox, those with a label and a person's accounts in as many reads however many there are ($name)",
+		"lists every sandbox, those with a label, a person's accounts and saved snapshots with their hosts in as many reads however many there are ($name)",
 		async (kind) => {
 			const database = await kind.open();
 			cleanups.push(() => database.close());
@@ -126,6 +126,37 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			const every = () => client.listSandboxes({ all: true, limit: 10 });
 			const accounts = () => client.listAccounts();
 			const members = () => client.listMembers("acc_org_0");
+			const held = () => client.listSnapshots({ sandboxId: box.id, kind: "saved", hosts: true, limit: 100 });
+			const save = async (at: number) => {
+				const ref = `ssnap_${at}`;
+				await store.snapshots.put({
+					id: `snap_${at}`,
+					accountId: box.accountId,
+					kind: "saved",
+					name: `saved-${at}`,
+					sandboxId: box.id,
+					sandboxType: "microvm",
+					state: "ready",
+					memory: false,
+					ref,
+					hostId: STUB_HOST_ID,
+					createdAt: NOW + at,
+				});
+				for (const hostId of [STUB_HOST_ID, "host_b"]) {
+					const id = `snapshot:${ref}:disk:${hostId}`;
+					await store.diskHolders.put({
+						id,
+						kind: "snapshot",
+						objectId: ref,
+						version: "disk",
+						hostId,
+						state: "held",
+						since: NOW,
+						ref,
+					});
+				}
+			};
+			await save(0);
 
 			await store.sandboxes.put({ ...proto, id: "sbx_rare", labels: { ticket: "PROJ-1" } });
 			const join = async (at: number) => {
@@ -146,7 +177,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				}
 			};
 			await join(0);
-			const calls = [rare, every, accounts, members];
+			const calls = [rare, every, accounts, members, held];
 			const few: ReadStats[] = [];
 			for (const call of calls) few.push(await spent(call));
 
@@ -155,6 +186,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 				await store.sandboxes.put({ ...proto, id: `sbx_${at}`, state: states[at % 4] ?? "stopped" });
 			}
 			for (let at = 1; at < 12; at++) await join(at);
+			for (let at = 1; at < 40; at++) await save(at);
 			const many: ReadStats[] = [];
 			for (const call of calls) many.push(await spent(call));
 
@@ -164,6 +196,7 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(many[0]?.rowsRead).toBe(few[0]?.rowsRead);
 			expect((many[1]?.rowsRead ?? 0) - (few[1]?.rowsRead ?? 0)).toBeLessThanOrEqual(11);
 			expect((await members()).items).toHaveLength(13);
+			expect((await held()).items.map(({ hosts }) => hosts?.length)).toEqual(Array(40).fill(2));
 			// Each with its people counted, read as no more rows than its accounts and the caller's memberships.
 			const listed = (await client.listAccounts()).items;
 			expect(listed).toHaveLength(13);

@@ -117,7 +117,7 @@ export const Snapshot = Type.Object(
 		hosts: Type.Optional(
 			Type.Array(SnapshotHost, {
 				description:
-					"Only in a saved snapshot's details (`getSnapshot`): the hosts it is on, the one it was taken on first, then " +
+					"Only in a saved snapshot's details (`getSnapshot`), and in a list asked for them (`listSnapshots` with `hosts`): the hosts it is on, the one it was taken on first, then " +
 					"each with a copy, or fetching one, as they last reported: none until its host has reported it, usually within a minute of the save. An isolate's is listed on the host it was taken on. Kantel keeps a saved snapshot on two hosts of " +
 					"its pool where the account's `snapshotCopies` is on and the pool has two or more that can hold it.",
 			}),
@@ -135,6 +135,12 @@ export const ListSnapshotsQuery = Type.Object(
 		account: accountQuery,
 		kind: Type.Optional(SnapshotKind),
 		sandboxId: Type.Optional(Type.String()),
+		hosts: Type.Optional(
+			Type.Boolean({
+				description:
+					"Give each saved snapshot its `hosts`, as its details have them. A gateway from before this leaves them out.",
+			}),
+		),
 		limit,
 		cursor,
 	},

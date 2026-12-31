@@ -617,6 +617,8 @@ type ListSnapshotsQuery struct {
 	// `automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted.
 	Kind      *SnapshotKind
 	SandboxID *string
+	// Give each saved snapshot its `hosts`, as its details have them. A gateway from before this leaves them out.
+	Hosts *bool
 	// At most this many; default 50.
 	Limit *int64
 	// A previous page's `nextCursor`.
@@ -631,6 +633,7 @@ func (q *ListSnapshotsQuery) values() url.Values {
 	setQuery(v, "account", q.Account)
 	setQuery(v, "kind", q.Kind)
 	setQuery(v, "sandboxId", q.SandboxID)
+	setQuery(v, "hosts", q.Hosts)
 	setQuery(v, "limit", q.Limit)
 	setQuery(v, "cursor", q.Cursor)
 	return v
