@@ -17,7 +17,7 @@ import {
 } from "../src/backend.ts";
 import { SHARED_KEY_REFUSED } from "../src/credentials.ts";
 import { HOST_REVOKED_REASON, isLoopbackUrl, publicOrigin } from "../src/host-admin.ts";
-import { HOST_SEEN_PRECISION_MS } from "../src/host-registry.ts";
+import { HOST_SEEN_PRECISION_MS } from "../src/host-records.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { joinTokenSpender } from "../src/join-tokens.ts";
 import { memoryOf, restoreAsked } from "../src/machine.ts";

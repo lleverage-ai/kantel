@@ -1,0 +1,89 @@
+/**
+ * A drained host moved to another of its owner's pools, once it holds no sandbox.
+ */
+import { KantelError } from "@kantel/contracts";
+import type { SandboxBackend } from "./backend.ts";
+import { NOT_DELETED } from "./sandbox-records.ts";
+import type { ComputeStore, StoredHost, StoredPool } from "./store.ts";
+import type { TemplateChanges } from "./template-changes.ts";
+
+export interface HostPoolMovesOptions {
+	readonly store: Pick<ComputeStore, "hosts" | "sandboxes">;
+	readonly backend: SandboxBackend;
+	readonly now: () => number;
+	/** Told as hosts change: templates' snapshots are reconciled against them. */
+	readonly templates: Pick<TemplateChanges, "markDirty">;
+}
+
+export interface HostPoolMoves {
+	moveHost(host: StoredHost, into: StoredPool): Promise<StoredHost>;
+}
+
+export function createHostPoolMoves(options: HostPoolMovesOptions): HostPoolMoves {
+	const { store, backend, now, templates } = options;
+
+	/**
+	 * Whether a host holds a sandbox. Its backend's scheduler says first where it can (`hostHolds`: a placement, one
+	 * being made included, which a drained host takes no more of). Then the records here: a create, fork or upgrade that
+	 * doesn't name the host yet (starting, or `error` from a call never answered, which the host may still have made),
+	 * found by where its backend placed it, as `strandOn` finds them; and one whose record names the host, in any state
+	 * but `deleted`. Read in that order, so one that comes to name it between the reads is found by the last.
+	 */
+	async function holdsSandboxes(hostId: string): Promise<boolean> {
+		if ((await backend.hostHolds?.(hostId)) === true) return true;
+		if (backend.placedOn !== undefined) {
+			const unnamed = (
+				await Promise.all([store.sandboxes.list({ state: "starting" }), store.sandboxes.list({ state: "error" })])
+			)
+				.flat()
+				.filter((sandbox) => sandbox.hostId === undefined);
+			for (const sandbox of unnamed) {
+				if ((await backend.placedOn(sandbox.id)) === hostId) return true;
+			}
+		}
+		// Only the states it asks about, so a host's deleted sandboxes (a runner pool's host has thousands) aren't read.
+		const named = await store.sandboxes.list({ hostId }, { state: NOT_DELETED });
+		return named.some((sandbox) => NOT_DELETED.includes(sandbox.state));
+	}
+
+	/**
+	 * Moves a drained host with no sandboxes to another of its owner's pools: one conditional write, made only while the
+	 * host is still draining and in the pool it was read in, so a host undrained or moved meanwhile isn't moved. A draining
+	 * host takes no new sandbox (here or in the registry, whose scheduler refuses one too), so none can land after the
+	 * check. Then the registry is told, which a later read tells again should that fail (`tellPool`). It stays draining:
+	 * whoever moved it undrains it.
+	 */
+	async function moveHost(host: StoredHost, into: StoredPool): Promise<StoredHost> {
+		if (into.id === host.poolId) return host;
+		if (host.state !== "draining") {
+			throw new KantelError(
+				"conflict",
+				"Drain the host before moving it to another pool, and move it once it has no sandboxes",
+			);
+		}
+		if (await holdsSandboxes(host.id)) {
+			throw new KantelError("conflict", "The host still has sandboxes: move it once they are deleted");
+		}
+		const from = host.poolId;
+		const drain = host.drainEpoch;
+		let refused: string | undefined;
+		const moved = await store.hosts.update(host.id, (current) => {
+			refused =
+				current.state === "revoked"
+					? "The host is revoked"
+					: current.state !== "draining" || current.drainEpoch !== drain
+						? "The host was undrained meanwhile: drain it again to move it"
+						: current.poolId !== from
+							? "The host was moved meanwhile"
+							: undefined;
+			return refused === undefined ? { ...current, poolId: into.id, poolSince: now() } : undefined;
+		});
+		if (refused !== undefined) throw new KantelError("conflict", refused);
+		if (moved === undefined) throw new KantelError("not_found", "No such host");
+		templates.markDirty();
+		await backend.updateHost?.(host.id, { poolId: into.id }).catch(() => undefined);
+		return moved;
+	}
+
+	return { moveHost };
+}
