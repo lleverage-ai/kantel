@@ -304,6 +304,32 @@ test("a body over the limit is refused with 413", async () => {
 	expect(response.status).toBe(413);
 });
 
+test("a client still sending a body over the limit hears 413, and one that never stops is cut off", async () => {
+	const port = Number(new URL(server.url).port);
+	const piece = Buffer.alloc(256 * 1024, "x");
+	for (const pieces of [30, Number.POSITIVE_INFINITY]) {
+		const answer = await new Promise<string>((resolve) => {
+			let heard = "";
+			const socket = connect(port, "127.0.0.1", () => {
+				const length = pieces === Number.POSITIVE_INFINITY ? 2 ** 40 : pieces * piece.length;
+				socket.write(`POST /v1/projects HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${length}\r\n\r\n`);
+				let sent = 0;
+				const next = () => {
+					if (sent++ < pieces && !socket.destroyed) socket.write(piece, () => setTimeout(next, 2));
+				};
+				next();
+			});
+			socket.on("data", (bytes) => {
+				heard += bytes.toString();
+			});
+			socket.on("error", () => {});
+			socket.on("close", () => resolve(heard));
+		});
+		expect(answer).toMatch(/^HTTP\/1\.1 413 /);
+		expect(answer).toContain("Request body too large");
+	}
+});
+
 test("a request whose body never finishes is cut off", async () => {
 	// A client that sends half a body and stalls.
 	const port = new URL(server.url).port;
