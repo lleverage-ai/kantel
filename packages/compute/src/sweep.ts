@@ -279,7 +279,8 @@ export function createSweep(options: SweepOptions): Sweep {
 		if (!egressBehind(summary) || summary.hostId === undefined) return;
 		if (!(await scan.connected()).has(summary.hostId)) return;
 		const full = await scan.load(summary.id);
-		if (full !== undefined) pushEgress([full]);
+		// Asked again of the record as it is now: a delivery may have finished since the summary was read.
+		if (full !== undefined && egressBehind(full)) pushEgress([full]);
 	}
 
 	/**

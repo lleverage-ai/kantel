@@ -21,9 +21,9 @@ import type { GatewayWork } from "./work.ts";
 const PAUSE_STOPPED_COLD =
 	"kantel: killed: the sandbox's host couldn't pause it keeping its memory, so it stopped it, which ended its processes\n";
 
-/** Why a sandbox has no snapshot of its stop, which its host carried out all the same. */
-const unsavedReason = (error: unknown): string =>
-	`It was stopped, its disk kept on its host, but the stop couldn't be finished: ${messageOf(error)}`;
+/** Why a sandbox has no snapshot of its stop, which its host carried out all the same: its reason, and its caller's error. */
+const unsavedReason = (error: unknown, left: "paused" | "stopped"): string =>
+	`It is ${left}, its disk kept on its host, but the stop couldn't be finished: ${messageOf(error)}`;
 
 /** What a stop adds to the commands it ends: nothing, as whoever asked for it knows. */
 const STOPPED_WITH_IT = "";
@@ -273,7 +273,7 @@ export function createStops(options: StopsOptions): Stops {
 					.catch((error: unknown) => {
 						// Failed with its machine down: stopped all the same, with no snapshot of it.
 						const left = leftByStop(error);
-						if (left === undefined) throw error;
+						if (left === undefined || !(error instanceof KantelError)) throw error;
 						return { memoryKept: left === "paused", memory: false, unsaved: error };
 					});
 				at = "taken";
@@ -329,7 +329,8 @@ export function createStops(options: StopsOptions): Stops {
 						// resume keeps them as they were, the same URL and token (`BootOptions.ports`).
 						pausedSnapshotId: kept ? snapshot?.id : undefined,
 						// Why Kantel stopped it (its auto-stop time, a rule), for a call refused while it is stopped; until it starts.
-						reason: reason ?? ("unsaved" in taken ? unsavedReason(taken.unsaved) : undefined),
+						reason:
+							reason ?? ("unsaved" in taken ? unsavedReason(taken.unsaved, kept ? "paused" : "stopped") : undefined),
 					});
 				const said = saying(() => [
 					{
@@ -343,7 +344,10 @@ export function createStops(options: StopsOptions): Stops {
 				]);
 				await transition(sandbox.id, "stopping", finished, ours, said);
 				// Recorded as it is, and still a failure to whoever asked, such as a restart that needs its disk saved first.
-				if ("unsaved" in taken) throw taken.unsaved;
+				if ("unsaved" in taken) {
+					const { code, details } = taken.unsaved;
+					throw new KantelError(code, unsavedReason(taken.unsaved, kept ? "paused" : "stopped"), details);
+				}
 			} catch (error) {
 				// What the host itself refused is an answer; any other failure to ask it (a read of where it is placed, say),
 				// isn't.

@@ -44,8 +44,12 @@ describe("sandboxes", () => {
 		const { tom } = setup(backend, { store });
 		for (how of ["stopped", "paused"] as const) {
 			const vm = await tom.createSandbox({ type: "microvm", wait: true });
-			await tom.stopSandbox(vm.id, { wait: true, keepMemory: how === "paused" }).catch(() => undefined);
-			expect(await tom.getSandbox(vm.id)).toMatchObject({ state: how });
+			const message = `It is ${how}, its disk kept on its host, but the stop couldn't be finished: no space left on device`;
+			await expect(tom.stopSandbox(vm.id, { wait: true, keepMemory: how === "paused" })).rejects.toMatchObject({
+				code: "unavailable",
+				message,
+			});
+			expect(await tom.getSandbox(vm.id)).toMatchObject({ state: how, reason: message });
 			expect((await tom.getSandbox(vm.id)).latestSnapshotId).toBeUndefined();
 			expect(await tom.saveSnapshot({ sandboxId: vm.id, name: how })).toMatchObject({ state: "ready", name: how });
 		}
