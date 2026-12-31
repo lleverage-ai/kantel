@@ -1,7 +1,5 @@
 import { useNow } from "./clock.ts";
-import { clockTime, compactAge, DAY, duration, MINUTE } from "./format.ts";
-
-const absolute = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+import { clockTime, compactAge, DAY, duration, longTime, MINUTE } from "./format.ts";
 
 /**
  * A compact age ("4m") with the full date and time on hover. It re-renders once a minute, on the page's one shared
@@ -10,7 +8,7 @@ const absolute = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeSty
 export function RelativeTime({ at }: { at: number }) {
 	const now = useNow(MINUTE, Date.now() - at < DAY);
 	return (
-		<time className="kt-time" dateTime={new Date(at).toISOString()} title={absolute.format(at)}>
+		<time className="kt-time" dateTime={new Date(at).toISOString()} title={longTime(at)}>
 			{compactAge(at, now)}
 		</time>
 	);
@@ -22,7 +20,7 @@ export function RelativeTime({ at }: { at: number }) {
  */
 export function ClockTime({ at, now, className = "kt-time" }: { at: number; now?: number; className?: string }) {
 	return (
-		<time className={className} dateTime={new Date(at).toISOString()} title={absolute.format(at)}>
+		<time className={className} dateTime={new Date(at).toISOString()} title={longTime(at)}>
 			{clockTime(at, now ?? Date.now())}
 		</time>
 	);

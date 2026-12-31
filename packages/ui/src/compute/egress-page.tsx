@@ -7,6 +7,7 @@ import { useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { SegmentedControl } from "../primitives/controls.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
+import { fullTime } from "../primitives/format.ts";
 import { useLoad } from "../primitives/load.ts";
 import { BackIcon } from "../primitives/lucide.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -229,7 +230,7 @@ export function EgressPage({
 								{entries.map((entry) => (
 									<tr key={entry.id} data-egress={entry.id} data-decision={entry.decision}>
 										<td className={td}>
-											<span className="text-muted tabular-nums" title={new Date(entry.at).toLocaleString("en-GB")}>
+											<span className="text-muted tabular-nums" title={fullTime(entry.at)}>
 												{timeText(entry.at)}
 											</span>
 										</td>

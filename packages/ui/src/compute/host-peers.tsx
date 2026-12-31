@@ -3,7 +3,7 @@
 // as the host last reported them (every heartbeat). So a link that's down shows before a sync across it fails. A host
 // without a mesh (its pool's sync off, or an older host agent), or that isn't connected, says so instead.
 
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, fullTime } from "../primitives/format.ts";
 import { SideScroll } from "../primitives/side-scroll.tsx";
 import { StatusLabel } from "../primitives/status.tsx";
 import { type Host, type HostMeshPeer, meshPeerReachable } from "./compute-model.ts";
@@ -170,11 +170,7 @@ export function HostPeers({ host, names, now, narrow = false }: HostPeersProps) 
 									</td>
 									<td
 										className={td}
-										title={
-											peer.lastHandshake === undefined
-												? undefined
-												: new Date(peer.lastHandshake).toLocaleString("en-GB")
-										}
+										title={peer.lastHandshake === undefined ? undefined : fullTime(peer.lastHandshake)}
 									>
 										{handshakeText(peer.lastHandshake, now)}
 									</td>

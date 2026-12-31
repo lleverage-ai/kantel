@@ -1,3 +1,5 @@
+import { plainClick } from "./plain-click.ts";
+
 // Styled with Tailwind utilities (src/tokens/tailwind.css, docs/tailwind.md).
 
 /**
@@ -53,8 +55,7 @@ export function PageTabs({ label, tabs, onSelect, className }: PageTabsProps) {
 					href={item.href}
 					aria-current={item.selected ? "page" : undefined}
 					onClick={(event) => {
-						if (onSelect === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey)
-							return;
+						if (onSelect === undefined || !plainClick(event)) return;
 						event.preventDefault();
 						onSelect(item.id);
 					}}

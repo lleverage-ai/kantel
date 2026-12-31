@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useRef, useState, useSyncExt
 import { KantelLockup } from "../brand/kantel.tsx";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { TextField } from "../primitives/controls.tsx";
-import { clockTime } from "../primitives/format.ts";
+import { clockTime, plural } from "../primitives/format.ts";
 import { Spinner } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import { PROVIDER_NAMES, ProviderMark } from "./provider-marks.tsx";
@@ -84,8 +84,6 @@ export interface SignInScreenProps {
 	/** Whether the deployment signs people in with an email code. Default true; false shows only the providers. */
 	readonly emailCode?: boolean;
 }
-
-const tries = (count: number) => (count === 1 ? "1 try" : `${count} tries`);
 
 /** The sentence for a problem, or undefined for one the code field shows itself. */
 function problemText(problem: SignInProblem | undefined, now: number, product: string): string | undefined {
@@ -353,7 +351,7 @@ function CodeStep({
 			? `Enter all ${SIGN_IN_CODE_DIGITS} digits of the code.`
 			: wrong === undefined
 				? undefined
-				: `That code isn't right. You have ${tries(wrong.triesLeft)} left.`;
+				: `That code isn't right. You have ${plural(wrong.triesLeft, "try", "tries")} left.`;
 
 	return (
 		<>

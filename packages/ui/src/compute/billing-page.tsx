@@ -6,7 +6,7 @@
 
 import { type ReactNode, useState } from "react";
 import { Button } from "../primitives/button.tsx";
-import { DAY } from "../primitives/format.ts";
+import { DAY, plural } from "../primitives/format.ts";
 import { useLoad } from "../primitives/load.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
@@ -182,8 +182,7 @@ function ThisPeriod({ summary, now }: { summary: BillingSummary; now: number }) 
 						{plan.name} plan, {priceText(plan.priceCents)} a month
 					</p>
 					<p className="m-0 text-sm text-muted">
-						{dayText.format(summary.periodStart)} to {dayText.format(summary.periodEnd)},{" "}
-						{left === 1 ? "1 day" : `${left} days`} left
+						{dayText.format(summary.periodStart)} to {dayText.format(summary.periodEnd)}, {plural(left, "day")} left
 					</p>
 				</div>
 				<div className="grid min-w-0 grid-cols-1 gap-4 py-1 sm:grid-cols-3">
@@ -224,9 +223,7 @@ function ThisPeriod({ summary, now }: { summary: BillingSummary; now: number }) 
 function DailySpend({ summary, days }: { summary: BillingSummary; days: number }) {
 	const max = Math.max(1, ...summary.daily);
 	const total = summary.daily.reduce((sum, cents) => sum + cents, 0);
-	const label = `Daily spend this period: ${costText(total)} over ${summary.daily.length} ${
-		summary.daily.length === 1 ? "day" : "days"
-	}, at most ${costText(Math.max(0, ...summary.daily))} in a day.`;
+	const label = `Daily spend this period: ${costText(total)} over ${plural(summary.daily.length, "day")}, at most ${costText(Math.max(0, ...summary.daily))} in a day.`;
 	return (
 		<div className="flex min-w-0 flex-col gap-1.5 border-t border-border pt-3">
 			<span className="text-sm text-muted">Daily spend</span>

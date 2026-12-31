@@ -10,7 +10,7 @@ import { Button } from "../primitives/button.tsx";
 import { CheckboxField, SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, fullTime, plural } from "../primitives/format.ts";
 import { ChevronRightIcon, PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -73,7 +73,7 @@ const scopeLabel = (scope: ApiScope): string => API_SCOPES.find((entry) => entry
 function accessText(scopes: readonly ApiScope[]): string {
 	const preset = presetOf(scopes);
 	if (preset !== undefined) return preset.label;
-	return scopes.length === 1 ? "1 scope" : `${scopes.length} scopes`;
+	return plural(scopes.length, "scope");
 }
 
 /** Newest first; revoked keys most recently revoked first. */
@@ -81,9 +81,6 @@ function keyOrder(a: ApiKey, b: ApiKey): number {
 	if (a.revokedAt !== undefined && b.revokedAt !== undefined) return b.revokedAt - a.revokedAt;
 	return b.createdAt - a.createdAt;
 }
-
-/** A date for a cell's tooltip. */
-const when = (at: number): string => new Date(at).toLocaleString("en-GB");
 
 export function ComputeApiKeysPage({
 	source,
@@ -312,11 +309,11 @@ function KeyList({
 /** A key's state for its Expires cell: "in 69 days", "Never", "Expired" or "Revoked 3d ago". */
 function expiry(apiKey: ApiKey, now: number): { text: string; title?: string; done: boolean } {
 	if (apiKey.revokedAt !== undefined) {
-		return { text: `Revoked ${compactAge(apiKey.revokedAt, now)} ago`, title: when(apiKey.revokedAt), done: true };
+		return { text: `Revoked ${compactAge(apiKey.revokedAt, now)} ago`, title: fullTime(apiKey.revokedAt), done: true };
 	}
 	if (apiKey.expiresAt === undefined) return { text: "Never", done: false };
 	const left = untilText(apiKey.expiresAt, now);
-	return { text: left ?? "Expired", title: when(apiKey.expiresAt), done: left === undefined };
+	return { text: left ?? "Expired", title: fullTime(apiKey.expiresAt), done: left === undefined };
 }
 
 /** Revoke, in the row's ⋯; a revoked key has none, but keeps the room so rows line up. */
@@ -365,7 +362,7 @@ function KeyRow({ apiKey, now, onRevoke }: { apiKey: ApiKey; now: number; onRevo
 				{apiKey.lastUsedAt === undefined ? (
 					<span className="text-faint">Never</span>
 				) : (
-					<span className="text-muted" title={when(apiKey.lastUsedAt)}>
+					<span className="text-muted" title={fullTime(apiKey.lastUsedAt)}>
 						{compactAge(apiKey.lastUsedAt, now)} ago
 					</span>
 				)}
@@ -376,7 +373,7 @@ function KeyRow({ apiKey, now, onRevoke }: { apiKey: ApiKey; now: number; onRevo
 				</span>
 			</td>
 			<td className={cell}>
-				<span className="text-muted" title={`Created ${when(apiKey.createdAt)}`}>
+				<span className="text-muted" title={`Created ${fullTime(apiKey.createdAt)}`}>
 					{apiKey.createdBy}
 				</span>
 			</td>

@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { Button } from "../primitives/button.tsx";
 import { PageHeader } from "../primitives/form-layout.tsx";
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { PlusIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EmptyState, Notice } from "../primitives/surface.tsx";
@@ -155,7 +155,7 @@ function EnvironmentsTable({
 								</td>
 								<td className={`${td} text-right tabular-nums`}>{env.sandboxCount}</td>
 								<td className={td}>
-									<span className="text-muted" title={new Date(env.updatedAt).toLocaleString("en-GB")}>
+									<span className="text-muted" title={fullTime(env.updatedAt)}>
 										{agoText(env.updatedAt, now)}
 									</span>
 								</td>

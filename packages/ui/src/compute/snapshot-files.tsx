@@ -18,6 +18,7 @@ import { fileTypeIcon } from "../primitives/file-icons.ts";
 import { PageHeader } from "../primitives/form-layout.tsx";
 import { compactAge } from "../primitives/format.ts";
 import { FolderUpIcon, LucideFolderIcon } from "../primitives/lucide.tsx";
+import { plainClick } from "../primitives/plain-click.ts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Notice } from "../primitives/surface.tsx";
 import {
@@ -180,7 +181,7 @@ const join = (folder: string, name: string): string => (folder === "" ? name : `
 
 /** A primary click on a link the browser follows itself; any other is left to the browser (a new tab). */
 const follow = (event: MouseEvent, go: () => void) => {
-	if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+	if (!plainClick(event) || event.altKey) return;
 	event.preventDefault();
 	go();
 };

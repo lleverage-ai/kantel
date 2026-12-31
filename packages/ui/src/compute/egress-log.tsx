@@ -9,7 +9,7 @@
 import { Fragment, type ReactNode, useId, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../primitives/button.tsx";
 import { SegmentedControl, SelectField, TextField } from "../primitives/controls.tsx";
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import { BreakableCommand } from "../primitives/one-time-secret.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
@@ -428,7 +428,7 @@ function WideEntry({
 				}
 			>
 				<td className={td}>
-					<span className="text-muted tabular-nums" title={new Date(entry.at).toLocaleString("en-GB")}>
+					<span className="text-muted tabular-nums" title={fullTime(entry.at)}>
 						{agoText(entry.at, now)}
 					</span>
 				</td>
@@ -503,7 +503,7 @@ function PhoneEntry({
 					<RequestCell entry={entry} open={expanded} detailId={detailId} onToggle={onToggle} wrap chevron={false} />
 				</span>
 				<span className="flex flex-none items-center gap-1 pt-0.5 text-sm text-muted">
-					<span className="tabular-nums" title={new Date(entry.at).toLocaleString("en-GB")}>
+					<span className="tabular-nums" title={fullTime(entry.at)}>
 						{agoText(entry.at, now)}
 					</span>
 					<span className="flex w-4 justify-end text-faint" aria-hidden="true">

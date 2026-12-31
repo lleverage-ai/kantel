@@ -8,7 +8,7 @@ import { Button } from "../primitives/button.tsx";
 import { CheckboxField, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormField } from "../primitives/form-layout.tsx";
-import { agoText } from "../primitives/format.ts";
+import { agoText, fullTime } from "../primitives/format.ts";
 import { ChevronRightIcon, PencilIcon, PlusIcon, SendIcon } from "../primitives/icons.tsx";
 import { useLoad } from "../primitives/load.ts";
 import { EllipsisIcon, TrashIcon } from "../primitives/lucide.tsx";
@@ -471,7 +471,7 @@ function Deliveries({ webhook, source, now }: { webhook: Webhook; source: Webhoo
 									</span>
 								</td>
 								<td className={td}>
-									<span className="text-muted" title={new Date(delivery.at).toLocaleString("en-GB")}>
+									<span className="text-muted" title={fullTime(delivery.at)}>
 										{agoText(delivery.at, now)}
 									</span>
 								</td>

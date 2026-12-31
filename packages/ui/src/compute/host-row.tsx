@@ -1,7 +1,7 @@
 // A host on the Hosts page: its row in the table or on a phone, its ⋯, and what opening it shows.
 
 import { useEffect, useState } from "react";
-import { compactAge } from "../primitives/format.ts";
+import { compactAge, countText, fullTime } from "../primitives/format.ts";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../primitives/icons.tsx";
 import {
 	DownloadIcon,
@@ -27,9 +27,6 @@ import { HostCpu, HostGraphs, HostMemory, useHostUsage } from "./host-usage.tsx"
 import { lineOf, ROW_SPAN_MS, seriesOf } from "./live-usage.ts";
 import { Sparkline } from "./parts.tsx";
 
-const count = (value: number, one: string, many: string): string =>
-	`${value.toLocaleString("en-GB")} ${value === 1 ? one : many}`;
-
 export const number = (value: number): string => value.toLocaleString("en-GB");
 
 export const cell = "border-b border-border px-2 py-2.5 align-middle whitespace-nowrap";
@@ -42,7 +39,7 @@ function HostState({ host, now }: { host: Host; now: number }) {
 		<StatusLabel status={HOST_STATE_STATUS[host.state]}>
 			{HOST_STATE_LABELS[host.state]}
 			{host.state === "offline" ? (
-				<span className="text-muted" title={new Date(host.lastSeenAt).toLocaleString("en-GB")}>
+				<span className="text-muted" title={fullTime(host.lastSeenAt)}>
 					{" "}
 					{compactAge(host.lastSeenAt, now)}
 				</span>
@@ -440,7 +437,7 @@ export function HostPhoneRow(props: HostRowProps) {
 							<span>
 								{number(host.used.vcpus)} of {number(host.vcpus)} vCPU
 							</span>
-							<span>{count(host.sandboxes, "sandbox", "sandboxes")}</span>
+							<span>{countText(host.sandboxes, "sandbox", "sandboxes")}</span>
 							{host.updating !== undefined ? (
 								<span>Updating to {host.updating.version}</span>
 							) : host.updateFailed !== undefined ? (
