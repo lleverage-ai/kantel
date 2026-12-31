@@ -191,7 +191,7 @@ const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r
 	"- Copy files: `kantel push \"$id\" .` (git-tracked files, to /home/user/<dir>); into a sandbox that already has\n" +
 	"  a clone of the repository (one from a snapshot), `kantel sync \"$id\" --git` sends only a patch; or\n" +
 	"  `kantel scp ./file \"$id\":/home/user/` and `kantel scp \"$id\":/home/user/out.zip .` (`-r` for a directory).\n" +
-	"- A URL for a port: `kantel host \"$id\" 3000` (private, with a token; `--public` for none).\n" +
+	"- A URL for a port: `kantel port expose \"$id\" 3000` (private, with a token; `--public` for none).\n" +
 	"- When done: `kantel stop \"$id\"`. It keeps the disk, costs nothing stopped, and `kantel resume \"$id\"`\n" +
 	"  brings it back. Don't delete sandboxes: tell the user the IDs you made.\n" +
 	"- Always pass the sandbox ID. `kantel help --all` lists every command; `--json` prints Kantel's answer as JSON."

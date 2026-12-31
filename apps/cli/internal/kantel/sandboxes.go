@@ -636,7 +636,7 @@ func runNew(c *cli.Context) error {
 			if portErr == nil {
 				portErr = err
 			}
-			command := fmt.Sprintf("kantel host %s %d", sandbox.ID, h.Port)
+			command := fmt.Sprintf("kantel port expose %s %d", sandbox.ID, h.Port)
 			if h.Public != nil {
 				command += " --public"
 			}
