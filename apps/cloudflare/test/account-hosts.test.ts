@@ -1631,7 +1631,9 @@ describe("Account hosts on the Worker", () => {
 		const ada = await on.signIn("ada@example.test");
 		const bob = await on.signIn("bob@example.test");
 		// Bob, who signed up too, is given a role on one of the deployment's projects only.
-		const bobId = ((await on.call("GET", "/v1/whoami", { token: bob })).body.user as { id: string }).id;
+		const outside = (await on.call("GET", "/v1/whoami", { token: bob })).body;
+		expect(outside).toMatchObject({ superAdmin: false, sharedHosts: false });
+		const bobId = (outside.user as { id: string }).id;
 		const website = await on.stack.identity.createProject(on.stack.admin, { name: "Website" });
 		await on.stack.identity.grantRole(on.stack.admin, {
 			principal: { kind: "user", userId: bobId },
@@ -1640,6 +1642,8 @@ describe("Account hosts on the Worker", () => {
 		});
 		const deployment = on.stack.admin.organisationId;
 		const asBob = { token: bob, organisation: deployment };
+		// At once, though he was told a moment ago that he couldn't.
+		expect((await on.call("GET", "/v1/whoami", asBob)).body).toMatchObject({ sharedHosts: true });
 		const scopes = ["sandboxes:read", "sandboxes:write", "exec"];
 		const keyOf = async (options: { token: string; organisation?: string }) => {
 			const made = await on.call("POST", "/v1/api-keys", { ...options, body: { name: "cli", scopes } });

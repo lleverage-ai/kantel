@@ -173,7 +173,7 @@ function Scenario({
 			{...(like === undefined ? {} : { like })}
 			{...(from === undefined ? {} : { from })}
 			{...(templates === undefined ? {} : { templates: (id: string) => templates.list(id) })}
-			{...(noHosts ? { addHostHref: "#add-host" } : {})}
+			{...(noHosts ? { hosts: "none", addHostHref: "#add-host" } : {})}
 		/>
 	);
 }

@@ -340,6 +340,7 @@ Who is calling, the accounts they may act in, and the deployment's mode and what
 | `accountId` | string | yes | The account the call acts in when it names none. |
 | `accounts` | [Account](/api/reference/types/#account)[] | yes |  |
 | `superAdmin` | boolean | yes | Whether the caller may manage the deployment's hosts. |
+| `sharedHosts` | boolean | no | Whether the caller's sandboxes may go on the deployment's shared hosts. Where they may not, a sandbox needs a host of its account's own (`/v1/hosts`). Absent from a gateway before it. |
 | `mode` | [DeploymentMode](/api/reference/types/#deploymentmode) | yes |  |
 | `sandboxDomain` | string | no | The domain sandboxes' addresses are under: a sandbox's is `<subdomain>.<sandboxDomain>` and its exposed ports `<port>-<subdomain>.<sandboxDomain>`, such as `kantel.run` on Kantel's hosted service. Absent when the deployment names none. |
 | `protectedValues` | boolean | no | Whether the deployment keeps environments' protected variables and secret files (and bucket sources' credentials). `false`: setting one is refused with `not_supported`, and plain variables still work. Absent from a deployment older than this field: try, and read the error. |
