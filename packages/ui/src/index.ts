@@ -109,6 +109,7 @@ export {
 	SNAPSHOT_FILE_MAX_BYTES,
 	sameProxySettings,
 	sandboxActions,
+	sandboxStep,
 	sshWithoutCliCommand,
 } from "./compute/compute-model.ts";
 export {

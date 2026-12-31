@@ -1339,7 +1339,7 @@
 						"name": "state",
 						"in": "query",
 						"required": false,
-						"description": "`starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.",
+						"description": "`starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; its `nextStep` says what to do. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots.",
 						"schema": {
 							"$ref": "#/components/schemas/SandboxState"
 						}
@@ -2890,6 +2890,16 @@
 						}
 					}
 				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/RecoverSandboxBody"
+							}
+						}
+					}
+				},
 				"responses": {
 					"200": {
 						"description": "The sandbox, starting.",
@@ -17305,6 +17315,10 @@
 						"type": "boolean",
 						"description": "Whether the caller may manage the deployment's hosts."
 					},
+					"sharedHosts": {
+						"type": "boolean",
+						"description": "Whether the caller's sandboxes may go on the deployment's shared hosts. Where they may not, a sandbox needs a host of its account's own (`/v1/hosts`). Absent from a gateway before it."
+					},
 					"mode": {
 						"$ref": "#/components/schemas/DeploymentMode"
 					},
@@ -22371,6 +22385,16 @@
 				},
 				"title": "PutTelemetryBody"
 			},
+			"RecoverSandboxBody": {
+				"type": "object",
+				"properties": {
+					"wait": {
+						"type": "boolean",
+						"description": "Answer once it is `running` (or `error`)."
+					}
+				},
+				"title": "RecoverSandboxBody"
+			},
 			"RefreshedMount": {
 				"type": "object",
 				"required": ["path", "source", "status"],
@@ -22542,6 +22566,9 @@
 					"reason": {
 						"type": "string",
 						"description": "Why it is in `error` or `degraded`, in words; or why Kantel stopped or paused it: `auto-stop` when its auto-stop time came, `idle-stop` when it went `idleStopMinutes` without use, or a rule's reason. A stop someone asked for has none."
+					},
+					"nextStep": {
+						"$ref": "#/components/schemas/SandboxNextStep"
 					},
 					"placementReason": {
 						"$ref": "#/components/schemas/PlacementReason"
@@ -23188,6 +23215,24 @@
 				},
 				"title": "SandboxMoveTarget"
 			},
+			"SandboxNextStep": {
+				"anyOf": [
+					{
+						"type": "string",
+						"const": "resume"
+					},
+					{
+						"type": "string",
+						"const": "recover"
+					},
+					{
+						"type": "string",
+						"const": "delete"
+					}
+				],
+				"title": "SandboxNextStep",
+				"description": "What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again. Later versions may add others."
+			},
 			"SandboxNotRunning": {
 				"type": "object",
 				"required": ["code", "sandboxId", "state", "hint"],
@@ -23208,6 +23253,9 @@
 					"hint": {
 						"type": "string",
 						"description": "What to do, in words, such as `Resume it with kantel resume sbx_4kq9x2mt or POST /v1/sandboxes/sbx_4kq9x2mt/resume, then try again`."
+					},
+					"nextStep": {
+						"$ref": "#/components/schemas/SandboxNextStep"
 					}
 				},
 				"title": "SandboxNotRunning",
@@ -23648,7 +23696,7 @@
 					}
 				],
 				"title": "SandboxState",
-				"description": "`starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; `recover` or `resume` it. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots."
+				"description": "`starting`: being placed and booted. `running`: commands run now. `stopping`: its disk is being saved. `moving`: being moved to another host (`POST /sandboxes/{sandboxId}/move`; its `move` says how far), then started there; commands and file calls wait for it as they do for a start, except while a running sandbox's first copy is made (`copying`), when it still runs them. `stopped`: no machine; its disk is kept as its newest snapshot, and running programs are gone. `paused`: like `stopped`, but its memory is kept too, so `resume` carries on where it left off (microVMs only). `error`: the last operation failed or the machine was lost; its `nextStep` says what to do. `lost`: its host stayed disconnected past the deployment's deadline (`KANTEL_HOST_LOST_AFTER_MINUTES`, 5 minutes by default), so Kantel no longer counts on its machine or disk; the host deletes it if it comes back, and the only call it takes is a delete. A sandbox whose `onHostLost` is `recreate` is made again on another host instead, where it can be. `deleting`, `deleted`: erased for good, with its snapshots."
 			},
 			"SandboxStickyDisk": {
 				"type": "object",

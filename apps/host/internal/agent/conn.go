@@ -69,9 +69,23 @@ func (s *session) send(ctx context.Context, m proto.Message) error {
 }
 
 func (s *session) sendBinary(ctx context.Context, stream uint32, payload []byte) error {
-	frame := make([]byte, 4+len(payload))
+	frame := streamFrame(stream, len(payload))
+	copy(frame[streamFrameHead:], payload)
+	return s.sendFrame(ctx, frame)
+}
+
+// streamFrameHead is a binary frame's stream number, before its payload.
+const streamFrameHead = 4
+
+// streamFrame is a binary frame on stream, with room for size bytes after its head.
+func streamFrame(stream uint32, size int) []byte {
+	frame := make([]byte, streamFrameHead+size)
 	binary.BigEndian.PutUint32(frame, stream)
-	copy(frame[4:], payload)
+	return frame
+}
+
+// sendFrame sends a whole frame (streamFrame), and is done with it once it returns.
+func (s *session) sendFrame(ctx context.Context, frame []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)

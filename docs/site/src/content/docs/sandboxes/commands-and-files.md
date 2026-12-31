@@ -333,7 +333,7 @@ Kantel never resumes a sandbox for such a call. Auto-stop is a lifetime from the
 | `sandbox_stopping` | stopping | Once it has stopped, resume it |
 | `sandbox_stopped` | stopped | Resume it |
 | `sandbox_paused` | paused | Resume it |
-| `sandbox_error` | in `error`: its start or its last operation failed | Resume it, or recover it |
+| `sandbox_error` | in `error`: its start or its last operation failed | What its `nextStep` says: usually resume it |
 | `sandbox_deleting` | being deleted | Use another sandbox |
 
 `stopReason` is `auto-stop` when the sandbox reached its stop time, the rule's reason when Kantel stopped it, such as egress it couldn't apply, or what failed for a sandbox in `error`. A stop someone asked for has no `stopReason`. It is the sandbox's own `reason`, and not `details.reason`, which only a sandbox that can't be placed has. To resume, call `POST /v1/sandboxes/{sandboxId}/resume` (`resumeSandbox`) or run `kantel resume <id>`, then send the call again. In the SDK, the error is a `KantelApiError` with the details in `error.details`:

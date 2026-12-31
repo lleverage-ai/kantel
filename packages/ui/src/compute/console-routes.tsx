@@ -9,6 +9,7 @@ import {
 	type ComputeViewer,
 	EGRESS_TABS,
 	type EgressTab,
+	managesAccount,
 	type SandboxView,
 } from "./compute-model.ts";
 import {
@@ -54,7 +55,7 @@ export interface RouteProps {
 	/** The sandbox, environment or template the page is about has been read, or renamed. */
 	readonly onName: (id: string, name: string) => void;
 	readonly hosts: ConsoleHosts;
-	/** The first run's chunk, while there's no host and a super-admin to add one: it's in the list's place. */
+	/** The first run's chunk, while there's no host to use and this person may add one: it's in the list's place. */
 	readonly firstRun: ChunkModules["first-run"] | undefined;
 	readonly onCreate: () => void;
 	readonly onJoin: () => void;
@@ -126,9 +127,8 @@ const SandboxesRoute: PageRoute<"sandboxes"> = (props) => {
 	const template = new URLSearchParams(props.search).get("template");
 	const sandboxHref = useSandboxHref(props);
 	const filters = useMemo(() => filtersOf(props.search), [props.search]);
-	// The deployment's hosts (a super-admin's) tell whether there's any; an account's own don't, since it may still use
-	// shared hosts, so none of its own only adds a link to Add a host beside New sandbox.
-	const noHosts = props.hosts.count === 0;
+	const { hosts } = props;
+	const addHostHref = `${computePath("hosts", props.base)}?add`;
 	return (
 		<SandboxesPage
 			source={props.source.sandboxes}
@@ -150,16 +150,17 @@ const SandboxesRoute: PageRoute<"sandboxes"> = (props) => {
 			creating={asks(props.search, "new")}
 			{...newFrom(props.search)}
 			narrow={props.narrow}
-			{...(noHosts
-				? { [props.hosts.own ? "ownHostHref" : "addHostHref"]: `${computePath("hosts", props.base)}?add` }
-				: {})}
-			{...(props.hosts.source !== undefined && props.firstRun !== undefined
+			hosts={hosts.toUse}
+			// None of the account's own, but there may be shared ones it can use.
+			{...(hosts.toUse === "some" && hosts.count === 0 ? { ownHostHref: addHostHref } : {})}
+			{...(hosts.toUse === "none" && (!hosts.own || managesAccount(props.account)) ? { addHostHref } : {})}
+			{...(hosts.source !== undefined && props.firstRun !== undefined
 				? {
 						firstRun: (
 							<props.firstRun.FirstRun
-								source={props.hosts.source}
+								source={hosts.source}
 								cliLogin={props.source.sandboxes.cliLogin}
-								onJoined={props.hosts.read.reload}
+								onJoined={hosts.read.reload}
 								{...props.timing}
 							/>
 						),

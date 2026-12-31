@@ -765,6 +765,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
 			githubRunners: runnerSettings !== undefined,
 		},
 		accounts,
+		hosts: hostRegistry,
 	});
 
 	// What hosts report (`host-reports.ts`), and ask for (`host-answers.ts`).

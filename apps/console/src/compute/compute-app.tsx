@@ -124,7 +124,10 @@ function namedFor(
 			(await source.accounts.list()).map((account) => (account.kind === "personal" ? { ...account, name } : account)),
 		// Their own row in an organisation's members too.
 		members: async (accountId) => {
-			const [viewer, members] = await Promise.all([source.accounts.viewer(), source.accounts.members(accountId)]);
+			const [viewer, members] = await Promise.all([
+				initialViewer === undefined ? source.accounts.viewer() : Promise.resolve(initialViewer),
+				source.accounts.members(accountId),
+			]);
 			return members.map((member) =>
 				member.id === viewer.id
 					? { ...member, name, ...(member.email === "" && person.email !== undefined ? { email: person.email } : {}) }

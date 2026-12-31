@@ -62,22 +62,44 @@ it("is removed by the sweep, once an hour, with nothing a caller can still read"
 	await store.sandboxes.put({ id: "sbx_a", state: "deleted", createdAt: at, runs: [{ from: at, to: at }] } as never);
 	await store.commands.put({ id: "cmd_a", sandboxId: "sbx_a", startedAt: at } as never);
 	await store.idempotency.put({ id: "key_a", createdAt: at, body: "{}" });
-	const left = async () => [(await store.commands.list()).length, (await store.idempotency.list()).length];
+	await store.joinTokens.put({
+		id: "hjt_unused",
+		tokenHash: "hash_unused",
+		labels: {},
+		expiresAt: at + HOUR,
+		createdAt: at,
+	});
+	await store.joinTokens.put({
+		id: "hjt_spent",
+		tokenHash: "hash_spent",
+		labels: {},
+		expiresAt: at + HOUR,
+		createdAt: at,
+		usedAt: at + 1_000,
+		hostId: "host_1",
+	});
+	const left = async () => [
+		(await store.commands.list()).length,
+		(await store.idempotency.list()).length,
+		(await store.joinTokens.list()).length,
+	];
 
 	clock = at + 24 * HOUR;
 	await api.service.sweep();
-	await vi.waitFor(async () => expect(await left()).toEqual([1, 1]));
+	await vi.waitFor(async () => expect(await left()).toEqual([1, 1, 1]));
 	// Within the hour of that look, nothing is looked at again.
 	clock += HOUR / 2;
 	await api.service.sweep();
-	expect(await left()).toEqual([1, 1]);
+	expect(await left()).toEqual([1, 1, 1]);
 	clock += HOUR;
 	await vi.waitFor(async () => {
 		// The look before may still be ending.
 		await api.service.sweep();
-		expect(await left()).toEqual([0, 0]);
+		expect(await left()).toEqual([0, 0, 1]);
 	});
 	expect(await store.sandboxes.get("sbx_a")).toBeDefined();
+	expect((await store.joinTokens.get("hjt_spent"))?.hostId).toBe("host_1");
+	expect(await store.joinTokens.get("hjt_unused")).toBeUndefined();
 });
 
 async function all<At>(first: At, batch: (at: At) => Promise<{ readonly removed: number; readonly next?: At }>) {
@@ -195,14 +217,84 @@ describe("what a store removes past its time", () => {
 		expect(await all(0, (at) => expiry.pruneOldest("idempotency", at, 100))).toEqual([1, 1, 1]);
 	});
 
+	it.each(STORES)(
+		"removes expired unused join tokens in batches, keeping spent and unexpired ones (%s)",
+		async (name, make) => {
+			const { expiry, put, ids } = await make();
+			await put("joinTokens", [
+				// Unexpired long-TTL token inserted first: must not stop later expired tokens from being pruned.
+				{ id: "hjt_long", tokenHash: "h_long", labels: {}, createdAt: 1, expiresAt: 5_000 },
+				// Spent token (needed by host enrolment lookups): kept forever even after expiresAt.
+				{
+					id: "hjt_spent",
+					tokenHash: "h_spent",
+					labels: {},
+					createdAt: 2,
+					expiresAt: 100,
+					usedAt: 50,
+					hostId: "host_1",
+				},
+				// 60 expired unused tokens to span multiple 25-row SQL batches.
+				...Array.from({ length: 60 }, (_, at) => ({
+					id: `hjt_exp_${String(at).padStart(2, "0")}`,
+					tokenHash: `h_exp_${at}`,
+					labels: {},
+					createdAt: 10 + at,
+					expiresAt: 500 + at,
+				})),
+				// Unexpired token inserted last.
+				{ id: "hjt_fresh", tokenHash: "h_fresh", labels: {}, createdAt: 900, expiresAt: 2_000 },
+			]);
+			const removed = await all(0, (at) => expiry.pruneExpiredJoinTokens(at, 1_000));
+			expect(removed.reduce((sum, count) => sum + count, 0)).toBe(60);
+			if (name !== "memory") expect(removed.length).toBeGreaterThanOrEqual(3);
+			expect(await ids("joinTokens")).toEqual(["hjt_fresh", "hjt_long", "hjt_spent"]);
+		},
+	);
+
+	it("never deletes a join token spent concurrently between reading and deleting", async () => {
+		const database = await nodeSqliteDatabase.open();
+		closers.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const rawStore = createSqlComputeStore(database.driver);
+		await rawStore.joinTokens.put({
+			id: "hjt_race",
+			tokenHash: "h_race",
+			labels: {},
+			createdAt: 1,
+			expiresAt: 100,
+		});
+		let spentDuringDelete = false;
+		const racingDriver: SqlDriver = {
+			...database.driver,
+			query: async (sql, params = []) => {
+				if (sql.startsWith("DELETE FROM compute_api_records") && sql.includes("joinTokens") && !spentDuringDelete) {
+					spentDuringDelete = true;
+					await rawStore.joinTokens.update("hjt_race", (current) => ({
+						...current,
+						usedAt: 99,
+						hostId: "host_race",
+					}));
+				}
+				return database.driver.query(sql, params);
+			},
+		};
+		const racingStore = createSqlComputeStore(racingDriver);
+		const done = await racingStore.expiry.pruneExpiredJoinTokens(0, 1_000);
+		expect(done.removed).toBe(0);
+		expect((await rawStore.joinTokens.get("hjt_race"))?.hostId).toBe("host_race");
+	});
+
 	it("finds them all by indexes the store has, never by reading its commands' output", async () => {
 		const { expiry, put, seen, driver } = await open();
 		await put("sandboxes", [{ id: "sbx_a", state: "deleted", createdAt: 1, runs: [] }]);
 		await put("commands", [{ id: "cmd_a", sandboxId: "sbx_a" }]);
+		await put("joinTokens", [{ id: "hjt_a", tokenHash: "h_a", labels: {}, createdAt: 1, expiresAt: 50 }]);
 		seen.length = 0;
 		await commandsBefore(expiry, 100);
 		await all(0, (at) => expiry.pruneOldest("idempotency", at, 100));
 		await all(0, (at) => expiry.pruneOldest("deliveries", at, 100));
+		await all(0, (at) => expiry.pruneExpiredJoinTokens(at, 100));
 		const plans = await Promise.all(
 			seen.map(async ({ sql, params }) =>
 				(await driver.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, params))

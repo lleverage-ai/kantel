@@ -1,6 +1,7 @@
-// The first run (compute console): a super-admin's Sandboxes on a deployment with no host yet. Nothing can run a
-// sandbox until a host joins, so the page leads with adding one: the join command, made as the page opens, and a wait
-// for the host, then the two steps after it. Once a host joins, `onJoined` lets the console show Sandboxes as usual.
+// The first run (compute console): Sandboxes while there is no host to use, for a super-admin the deployment's first, and
+// for someone kept off its shared hosts their account's own. Nothing can run a sandbox until a host joins, so the page
+// leads with adding one: the join command, made as the page opens, and a wait for the host, then the two steps after
+// it. Once a host joins, `onJoined` lets the console show Sandboxes as usual.
 
 import { type ReactNode, useState } from "react";
 import { CliSetup } from "./cli-setup.tsx";

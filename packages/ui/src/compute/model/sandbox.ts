@@ -105,6 +105,8 @@ export interface Sandbox {
 	 * Recover (a restart that keeps its disk) is offered. Absent while it answers.
 	 */
 	readonly unresponsive?: string;
+	/** What Kantel says to do first about one that isn't working; absent from an older Kantel, or with nothing wrong. */
+	readonly nextStep?: "resume" | "recover" | "delete";
 	/** How many processes its kernel has killed for memory since it booted, where its host says. */
 	readonly oomKills?: number;
 	/** It can be paused, its memory kept, while it runs. */
@@ -396,6 +398,23 @@ export function sandboxActions(
 		fork: answering || state === "stopped" || state === "paused" || state === "error",
 		recover: state === "error" || (state === "running" && unresponsive),
 	};
+}
+
+/**
+ * The one button that gets a sandbox running again, Resume or Recover; undefined where neither would. It is the step
+ * Kantel names, or from an older one that names none, Resume wherever it can be. `recover` is whether Recover goes in its
+ * menu beside a Resume, for one a resume can't bring back.
+ */
+export function sandboxStep(sandbox: Pick<Sandbox, "state" | "unresponsive" | "hostUnreachable" | "nextStep">): {
+	readonly first: "resume" | "recover" | undefined;
+	readonly recover: boolean;
+} {
+	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
+	const { nextStep } = sandbox;
+	if (sandbox.state === "error" && nextStep === "delete") return { first: undefined, recover: false };
+	const named = (nextStep === "resume" || nextStep === "recover") && can[nextStep] ? nextStep : undefined;
+	const first = named ?? (can.resume ? "resume" : can.recover ? "recover" : undefined);
+	return { first, recover: can.recover && first !== "recover" };
 }
 
 /**

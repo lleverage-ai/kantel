@@ -5,6 +5,7 @@
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
 import type { Accounts } from "./accounts.ts";
 import { defaultAccountOf, type Principal } from "./auth.ts";
+import type { HostRegistry } from "./host-registry.ts";
 import { personName } from "./names.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import type { ComputeStore } from "./store.ts";
@@ -16,6 +17,7 @@ export interface CallerOptions extends Pick<ComputeServiceOptions, "sandboxDomai
 	readonly protectedValues: boolean;
 	readonly features: computeSchema.CallerFeatures;
 	readonly accounts: Pick<Accounts, "accountsOf">;
+	readonly hosts: Pick<HostRegistry, "mayShare">;
 }
 
 export function createCaller(
@@ -23,6 +25,7 @@ export function createCaller(
 ): Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "getCaller"> {
 	const { store, mode, protectedValues, features } = options;
 	const { accountsOf } = options.accounts;
+	const { mayShare } = options.hosts;
 	const deploymentDomain = options.sandboxDomain === undefined ? {} : { sandboxDomain: options.sandboxDomain };
 
 	async function personSummary(userId: string) {
@@ -34,7 +37,7 @@ export function createCaller(
 
 	return {
 		getCaller: async (principal) => {
-			const accounts = await accountsOf(principal);
+			const [accounts, sharedHosts] = await Promise.all([accountsOf(principal), mayShare(principal, { fresh: true })]);
 			if (principal.kind === "key") {
 				const key = await store.apiKeys.get(principal.keyId);
 				return {
@@ -43,6 +46,7 @@ export function createCaller(
 					accountId: principal.accountId,
 					accounts,
 					superAdmin: principal.superAdmin,
+					sharedHosts,
 					mode,
 					...deploymentDomain,
 					protectedValues,
@@ -65,6 +69,7 @@ export function createCaller(
 				accountId: defaultAccountOf(principal),
 				accounts,
 				superAdmin: principal.superAdmin,
+				sharedHosts,
 				mode,
 				...deploymentDomain,
 				protectedValues,

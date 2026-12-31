@@ -30,23 +30,25 @@ export const MEMBERSHIP_CACHE_MS = 5000;
  * Whether a user is a member of the deployment's organisation, who may use the stub: as sign-in has it (the
  * organisation they were created in, or any role there, a project's included), which `getUser` asked as Kantel
  * answers. Anything else, an error included, is no. Answers are reused for `MEMBERSHIP_CACHE_MS`, since every
- * sandbox call on the stub asks.
+ * sandbox call on the stub asks. `fresh` asks again, and keeps no "no": `whoami` is most clients' first call, and
+ * someone let in just after it mustn't be refused for it.
  */
 export function membersOf(
 	identity: Pick<IdentityDirectory, "getUser">,
 	organisationId: string,
 	now: () => number,
-): (userId: string) => Promise<boolean> {
+): (userId: string, options?: { readonly fresh?: boolean }) => Promise<boolean> {
 	const answers = new Map<string, { at: number; member: boolean }>();
-	return async (userId) => {
-		const cached = answers.get(userId);
+	return async (userId, { fresh = false } = {}) => {
+		const cached = fresh ? undefined : answers.get(userId);
 		if (cached !== undefined && now() - cached.at < MEMBERSHIP_CACHE_MS) return cached.member;
 		const member = await identity.getUser({ ...systemContext("compute"), organisationId }, userId).then(
 			() => true,
 			() => false,
 		);
 		if (answers.size >= 1000) answers.clear();
-		answers.set(userId, { at: now(), member });
+		if (fresh && !member) answers.delete(userId);
+		else answers.set(userId, { at: now(), member });
 		return member;
 	};
 }

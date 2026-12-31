@@ -53,6 +53,7 @@ export function createExpiry(options: {
 			"finished deliveries",
 			() => untilDone(0, (at) => expiry.pruneOldest("deliveries", at, now() - DELIVERY_RETENTION_MS)),
 		],
+		["expired join tokens", () => untilDone(0, (at) => expiry.pruneExpiredJoinTokens(at, now()))],
 		[
 			"commands of deleted sandboxes",
 			() => untilDone("", (at) => expiry.pruneCommandsOfDeleted(at, now() - DELETED_COMMANDS_KEPT_MS)),

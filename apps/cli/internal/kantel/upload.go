@@ -8,14 +8,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -56,6 +59,74 @@ const (
 
 // errPartsUnsupported is putParts' answer when the sandbox, its host or Kantel doesn't take files in parts.
 var errPartsUnsupported = errors.New("files in parts aren't supported here")
+
+// putBySignedURL streams size bytes from f to p by a signed upload URL, and answers whether p is that file now. Its
+// failure is no error, for the reasons copyBySignedURL's isn't: nothing is at p until all of it has arrived, so parts
+// begin again and say what is wrong. That f changed as it was read is one.
+func putBySignedURL(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64) (bool, error) {
+	was, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	signed, err := client.CreateUploadURL(ctx, sandboxID, api.FileURLBody{Path: p})
+	if err != nil {
+		return false, nil
+	}
+	body := &steadyFile{f: f, size: size, was: was}
+	req, err := signedRequest(ctx, client, http.MethodPut, signed.URL, body)
+	if err != nil {
+		return false, nil
+	}
+	req.ContentLength = size
+	// Asked first: a proxy that takes no body this long, or a gateway already streaming as many files as it may, says so
+	// before any of it is sent.
+	req.Header.Set("Expect", "100-continue")
+	res, err := signedClient(client).Do(req)
+	if body.changed.Load() {
+		return false, cli.Fail(f.Name() + " changed while it was uploaded")
+	}
+	if err != nil {
+		return false, ctx.Err()
+	}
+	defer res.Body.Close()
+	var written struct {
+		Size int64 `json:"size"`
+	}
+	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&written) == nil && written.Size == size, nil
+}
+
+// steadyFile reads size bytes of f, failing rather than giving the last of them where f is no longer as it was: the
+// upload is then short of its length, and what was in the sandbox stays.
+type steadyFile struct {
+	f    *os.File
+	size int64
+	was  fs.FileInfo
+	at   int64
+	// Read by the upload's caller, which may have its answer while the body is still being sent.
+	changed atomic.Bool
+}
+
+func (s *steadyFile) Read(p []byte) (int, error) {
+	if s.at >= s.size {
+		return 0, io.EOF
+	}
+	n, err := s.f.ReadAt(p[:min(int64(len(p)), s.size-s.at)], s.at)
+	s.at += int64(n)
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	if err == io.EOF || s.at == s.size {
+		now, err := s.f.Stat()
+		if err != nil {
+			return 0, err
+		}
+		if s.at < s.size || now.Size() != s.was.Size() || !now.ModTime().Equal(s.was.ModTime()) {
+			s.changed.Store(true)
+			return 0, io.ErrUnexpectedEOF
+		}
+	}
+	return n, nil
+}
 
 // partsUpload is one file going up in raw parts (files/parts) to p.
 type partsUpload struct {
@@ -257,6 +328,12 @@ func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remot
 		}
 		defer kept.discard()
 		f, size = kept.File, kept.size
+	}
+	// A signed URL takes no mode.
+	if mode == "" {
+		if done, err := putBySignedURL(ctx, client, sandboxID, remote, f, size); done || err != nil {
+			return size, err
+		}
 	}
 	if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
 		return size, err

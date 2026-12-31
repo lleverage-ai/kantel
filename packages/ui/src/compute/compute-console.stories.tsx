@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLoad } from "../primitives/load.ts";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
 import { ComputeConsole } from "./compute-console.tsx";
-import type { ComputeSource, HostingMode } from "./compute-model.ts";
+import type { AccountRole, ComputeSource, HostingMode } from "./compute-model.ts";
 import { type ComputePage, computePath } from "./compute-paths.ts";
 import { type ComputeFixtureOptions, createComputeFixtures, FIXTURE_NOW } from "./fixtures.ts";
 
@@ -96,6 +96,30 @@ export const Runners: Story = () => <Scenario page="runners" options={{ runners:
 export const RunnersEmpty: Story = () => (
 	<Scenario page="runners" account="acc_tom" options={{ runners: "working", templates: true }} />
 );
+/**
+ * Someone kept off the deployment's shared hosts, whose account's own are the sample's. `may`: what the gateway says of
+ * them, or nothing, as one from before it did.
+ */
+const ownHostsOnly =
+	({ role = "owner", may = false }: { role?: AccountRole; may?: boolean | "unsaid" } = {}) =>
+	({ hosts, ...source }: ComputeSource): ComputeSource => {
+		if (hosts === undefined) return source;
+		const { publicUrl: _, checkForUpdates: __, ...own } = hosts;
+		return {
+			...source,
+			accounts: {
+				...source.accounts,
+				viewer: async () => ({
+					...(await source.accounts.viewer()),
+					superAdmin: false,
+					...(may === "unsaid" ? {} : { sharedHosts: may }),
+				}),
+				list: async () => (await source.accounts.list()).map((account) => ({ ...account, role })),
+			},
+			ownHosts: () => own,
+		};
+	};
+
 /** Marks each read of the hosts and the pools, for the flow that counts them. */
 const markReads = (source: ComputeSource): ComputeSource => {
 	const { hosts } = source;
@@ -126,6 +150,22 @@ export const FirstRunReachable: Story = () => (
 /** The first run on a phone. */
 export const MobileFirstRun: Story = () => <Scenario options={{ noHosts: true }} narrow />;
 MobileFirstRun.meta = { width: 390 };
+const PUBLIC = { noHosts: true, publicUrl: "https://kantel.example.com" };
+/** The first run of someone kept off the deployment's shared hosts, whose account has none of its own: no New. */
+export const FirstRunOwnHost: Story = () => <Scenario hosting="hosted" options={PUBLIC} change={ownHostsOnly()} />;
+/** The same on a phone. */
+export const MobileFirstRunOwnHost: Story = () => (
+	<Scenario hosting="hosted" options={PUBLIC} change={ownHostsOnly()} narrow />
+);
+MobileFirstRunOwnHost.meta = { width: 390 };
+/** The same for a member of an organisation, who can't add a host to it. */
+export const NoHostMember: Story = () => (
+	<Scenario hosting="hosted" options={PUBLIC} change={ownHostsOnly({ role: "member" })} />
+);
+/** No host of the account's own, where there may be shared ones it can use, as a gateway that doesn't say has: New. */
+export const NoOwnHost: Story = () => (
+	<Scenario hosting="hosted" options={PUBLIC} change={ownHostsOnly({ may: "unsaid" })} />
+);
 /** Admin's Install on a phone: Hosts and Install in a row over the page. */
 export const MobileInstall: Story = () => <Scenario page="install" narrow />;
 MobileInstall.meta = { width: 390 };

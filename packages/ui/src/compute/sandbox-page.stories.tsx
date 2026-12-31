@@ -233,8 +233,11 @@ export const StoppedFiles: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" vi
 /** Stopped without a snapshot: its files are on its host, and show once it runs. */
 export const StoppedUnsavedFiles: Story = () => <Scenario sandboxId="sbx_2q8w5e1rz4" view="files" unsaved />;
 
-/** One that failed: what went wrong, and Recover. */
+/** One that failed: what went wrong, and Resume. */
 export const Failed: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" />;
+
+/** Its menu, with Recover for one a resume can't bring back. */
+export const FailedMenu: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" menuOpen />;
 
 /**
  * A running microVM whose host isn't connected: Host unreachable in place of Running, why, no previews, SSH or ports,

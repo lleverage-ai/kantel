@@ -238,13 +238,18 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 	return result, start, nil
 }
 
+// fileFrameBytes is the most of a file sent in one frame: well within proto.FileStreamFrameMaxBytes, past which Kantel
+// ends the read.
+const fileFrameBytes = 256 << 10
+
 // sendFile sends r's bytes on a stream (on the session's context: a cancelled one closes the WebSocket) and answers how
 // many it sent; fewer or more than size is an error, as the file changed while it was read. When Kantel's reader acks
 // (FileOpenParams.Acks), it stays within FileStreamWindowBytes of what that has taken (conn's stream.acks), waiting
 // while it can't, until the stream ends (tctx).
 func (s *session) sendFile(ctx, tctx context.Context, conn *fileConn, stream uint32, r io.Reader, size int64) (int64, error) {
-	// Well within proto.FileStreamFrameMaxBytes, past which Kantel ends the read.
-	buf := make([]byte, min(32*1024, proto.FileStreamFrameMaxBytes))
+	// One frame, written again for each: its stream's number, then what is read after it. No larger than a small file needs.
+	frame := streamFrame(stream, int(min(fileFrameBytes, max(size, 4<<10))))
+	buf := frame[streamFrameHead:]
 	var sent int64
 	for {
 		for conn.more != nil && sent-conn.acked.Load() >= proto.FileStreamWindowBytes {
@@ -256,7 +261,7 @@ func (s *session) sendFile(ctx, tctx context.Context, conn *fileConn, stream uin
 		}
 		n, err := r.Read(buf)
 		if n > 0 {
-			if werr := s.sendBinary(ctx, stream, buf[:n]); werr != nil {
+			if werr := s.sendFrame(ctx, frame[:streamFrameHead+n]); werr != nil {
 				return sent, werr
 			}
 			sent += int64(n)

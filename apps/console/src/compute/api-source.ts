@@ -84,6 +84,7 @@ function contextFor(api: KantelClient, caller: Caller, hosting: HostingMode): Co
 		caller,
 		environmentNames: new Map(),
 		hostNames: new Map(),
+		sandboxNames: new Map(),
 		bucketSources: new Map(),
 		unnamed: new Set(),
 		live: liveSandboxes(api),

@@ -179,33 +179,6 @@ export function createSnapshotExpiry(
 		return (await releaseBytes(current).catch(() => false)) ? "gone" : "settling";
 	}
 
-	/**
-	 * How many snapshot records name each of `refs`, in one bulk read (indexed by snapshots_by_ref on SQLite; a single
-	 * pass on Postgres rather than one full scan per expired ref).
-	 */
-	async function recordsNaming(refs: readonly string[]): Promise<ReadonlyMap<string, number>> {
-		const named = new Map<string, number>();
-		if (refs.length <= 500) {
-			for (const snapshot of await store.snapshots.list(undefined, { ref: refs })) {
-				if (snapshot.ref !== undefined) named.set(snapshot.ref, (named.get(snapshot.ref) ?? 0) + 1);
-			}
-		} else {
-			const wanted = new Set(refs);
-			let beforeSeq: number | undefined;
-			for (;;) {
-				const batch = await store.snapshots.listNewest(undefined, { limit: 500, beforeSeq });
-				for (const snapshot of batch.items) {
-					if (snapshot.ref !== undefined && wanted.has(snapshot.ref)) {
-						named.set(snapshot.ref, (named.get(snapshot.ref) ?? 0) + 1);
-					}
-				}
-				if (batch.nextBeforeSeq === undefined) break;
-				beforeSeq = batch.nextBeforeSeq;
-			}
-		}
-		return named;
-	}
-
 	/** Marks what is past its `expiresAt` at `at` and may go (the model above), and answers what it marked. */
 	async function markExpired(at: number): Promise<readonly StoredSnapshot[]> {
 		const expired = await store.listExpiredAutomaticSnapshots(at);
@@ -218,7 +191,7 @@ export function createSnapshotExpiry(
 		}
 		if (candidates.length === 0) return [];
 		const candidateRefs = [...new Set(candidates.flatMap((snapshot) => (snapshot.ref ? [snapshot.ref] : [])))];
-		const named = await recordsNaming(candidateRefs);
+		const named = await store.snapshotRefCounts(candidateRefs);
 		const marked: StoredSnapshot[] = [];
 		for (const snapshot of candidates) {
 			if (snapshot.ref === undefined || (named.get(snapshot.ref) ?? 0) > 1) continue;

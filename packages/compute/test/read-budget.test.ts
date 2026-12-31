@@ -1931,4 +1931,109 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 		expect((await tom.runCommand(id, { command: "true" })).state).toBe("exited");
 		expect(reads).toHaveBeenCalledTimes(2);
 	});
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"counts > 500 expired snapshot candidate refs in one grouped SQL query without reading unrelated snapshots ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const inner = countingDriver(database.driver);
+			const observed: { readonly sql: string; readonly params: readonly SqlValue[] }[] = [];
+			const traced: SqlDriver = {
+				dialect: inner.driver.dialect,
+				query(sql, params = []) {
+					observed.push({ sql, params });
+					return inner.driver.query(sql, params);
+				},
+				batch: (stmts) => inner.driver.batch(stmts),
+				...(inner.driver.batchQuery === undefined ? {} : { batchQuery: (stmts) => inner.driver.batchQuery!(stmts) }),
+			};
+			const store = createSqlComputeStore(traced);
+			let clock = NOW;
+			const api = createComputeApi({
+				backend: createStubBackend(),
+				store,
+				now: () => clock,
+				snapshotExpiry: true,
+				snapshotExpiryDelayMs: 0,
+			});
+			cleanups.push(() => api.close());
+
+			// Seed 520 expired automatic snapshots (> 500 old threshold) plus 200 unrelated saved snapshots.
+			const expiredCount = 520;
+			for (let i = 0; i < expiredCount; i++) {
+				await store.snapshots.put({
+					id: `snap_exp_${i}`,
+					accountId: "acc_a",
+					sandboxId: `sbx_old_${i}`,
+					sandboxType: "microvm",
+					kind: "automatic",
+					state: "ready",
+					memory: false,
+					sizeBytes: 1024,
+					createdAt: NOW - AUTOMATIC_SNAPSHOT_TTL_MS - 1_000,
+					expiresAt: NOW - 1_000,
+					ref: `${STUB_HOST_ID}/exp_${i}`,
+				});
+			}
+			// One saved snapshot shares ref with snap_exp_0 so it must be preserved.
+			await store.snapshots.put({
+				id: "snap_saved_shared",
+				accountId: "acc_a",
+				sandboxId: "sbx_old_0",
+				sandboxType: "microvm",
+				kind: "saved",
+				state: "ready",
+				memory: false,
+				sizeBytes: 1024,
+				createdAt: NOW - 500,
+				ref: `${STUB_HOST_ID}/exp_0`,
+			});
+			for (let i = 0; i < 200; i++) {
+				await store.snapshots.put({
+					id: `snap_unrelated_${i}`,
+					accountId: "acc_b",
+					sandboxId: `sbx_other_${i}`,
+					sandboxType: "microvm",
+					kind: "saved",
+					state: "ready",
+					memory: false,
+					sizeBytes: 1024,
+					createdAt: NOW - 500,
+					ref: `${STUB_HOST_ID}/unrelated_${i}`,
+				});
+			}
+
+			// First check store.snapshotRefCounts directly with > 500 candidate refs.
+			const candidateRefs = Array.from({ length: expiredCount }, (_, i) => `${STUB_HOST_ID}/exp_${i}`);
+			inner.reset();
+			observed.splice(0);
+			const counts = await store.snapshotRefCounts(candidateRefs);
+			const refCountStats = inner.stats();
+			expect(counts.size).toBe(expiredCount);
+			expect(counts.get(`${STUB_HOST_ID}/exp_0`)).toBe(2);
+			expect(counts.get(`${STUB_HOST_ID}/exp_1`)).toBe(1);
+			expect(refCountStats.statements).toBe(1);
+			expect(refCountStats.rowsRead).toBe(expiredCount);
+			expect(refCountStats.bytesRead).toBe(0);
+
+			// End-to-end expiry pass: never runs a full-store listNewest scan of snapshots, keeps the shared ref.
+			clock += SNAPSHOT_EXPIRY_EVERY_MS;
+			observed.splice(0);
+			await api.service.sweep();
+			await api.service.idle();
+			const fullSnapshotScans = observed.filter(
+				({ sql }) => sql.includes("kind = 'snapshots'") && sql.includes("ORDER BY seq DESC LIMIT"),
+			);
+			expect(fullSnapshotScans).toHaveLength(0);
+			const groupedRefQueries = observed.filter(
+				({ sql }) => sql.includes("kind = 'snapshots'") && sql.includes("GROUP BY"),
+			);
+			expect(groupedRefQueries).toHaveLength(1);
+			expect((await store.snapshots.get("snap_exp_0"))?.state).toBe("ready");
+			expect(await store.snapshots.get("snap_exp_1")).toBeUndefined();
+			expect(await store.snapshots.get("snap_unrelated_0")).toBeDefined();
+		},
+	);
 });

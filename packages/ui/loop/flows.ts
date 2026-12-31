@@ -421,11 +421,11 @@ const FLOWS: readonly Flow[] = [
 				await page.keyboard.press("Enter");
 				is("still open", await dialog.isVisible(), true);
 				await page.keyboard.press("Tab");
-				is("focus after Tab", await focused(page), "button Done");
+				is("focus after Tab", await focused(page), "button Close");
 			});
 			await dialog.getByLabel("Pool").waitFor();
 			await dialog.getByText("Public URL").waitFor();
-			is("focus once it has loaded", await focused(page), "button Done");
+			is("focus once it has loaded", await focused(page), "button Close");
 		},
 	},
 	{

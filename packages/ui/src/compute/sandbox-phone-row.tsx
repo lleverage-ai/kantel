@@ -12,7 +12,7 @@ import { TickBox } from "./tick-box.tsx";
 
 /**
  * A phone's row, a link to the sandbox's page: the name with its state beside it, the machine, who made it and when it
- * stops on a line under it, then its usage chart and a chevron. A failed one says why instead, whole, with Recover. The
+ * stops on a line under it, then its usage chart and a chevron. A failed one says why instead, whole, with Resume or Recover. The
  * page has the other actions. The tick box and the usage chart (a button that opens its metrics) are beside the link,
  * not in it.
  */
@@ -36,7 +36,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 	onTick: (id: string, on: boolean) => void;
 }) {
 	const actions = useRowActions(sandbox, calls);
-	const { row, shown, busy, pending, href, onLink, can, act } = actions;
+	const { row, shown, busy, pending, href, onLink, step, act } = actions;
 	const stops = stopsInText(sandbox, now);
 	const failure = failureOf(sandbox);
 	const made = creator === "" ? undefined : creator;
@@ -100,8 +100,9 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 				<Failure
 					sandbox={sandbox}
 					text={failure}
-					recover={can.recover ? () => void act("recover") : undefined}
-					busy={busy === "recover"}
+					step={step.first}
+					act={(what) => void act(what)}
+					busy={busy}
 					className="basis-full flex-wrap pb-3 pl-6.5"
 				/>
 			)}

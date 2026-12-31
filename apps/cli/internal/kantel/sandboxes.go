@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +104,31 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	}
 }
 
+// recoverPoll is how often a recovery is asked after, where Kantel answered while the sandbox was still starting, and
+// recoverWait the longest it is.
+const (
+	recoverPoll = time.Second
+	recoverWait = 10 * time.Minute
+)
+
+// recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
+// answers at once, so the sandbox is read until it is no longer starting: still so after longest, it is an error.
+func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	sandbox, err := client.RecoverSandbox(ctx, id, api.RecoverSandboxBody{Wait: api.Ptr(true)}, api.Raw(raw))
+	for deadline := time.Now().Add(longest); err == nil && sandbox.State == api.SandboxStateStarting; {
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("sandbox %s is still starting after %s: its recovery may yet finish", id, longest)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(recoverPoll):
+		}
+		sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw))
+	}
+	return sandbox, err
+}
+
 func resumeBody(c *cli.Context) (api.ResumeSandboxBody, error) {
 	size, err := sizeOf(c)
 	return api.ResumeSandboxBody{Wait: api.Ptr(!c.Bool("no-wait")), Size: size}, err
@@ -200,9 +226,12 @@ func sandboxes() cli.Section {
 				}
 				return client.ResumeSandbox(c.Ctx, id, body, api.Raw(raw))
 			}),
-		lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", nil, nil,
+		lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", []cli.Flag{noWaitFlag}, nil,
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
-				return client.RecoverSandbox(c.Ctx, id, api.Raw(raw))
+				if c.Bool("no-wait") {
+					return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
+				}
+				return recoverAndWait(c.Ctx, client, id, raw, recoverWait)
 			}),
 		upgradeCommand(),
 		moveCommand(),
@@ -235,10 +264,10 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return err
 				}
-				var failed []string
+				var failed []api.Sandbox
 				for _, s := range forked.Items {
 					if s.State == api.SandboxStateError {
-						failed = append(failed, s.ID)
+						failed = append(failed, s)
 					}
 				}
 				c.Emit(raw, forked, func() string {
@@ -626,7 +655,7 @@ func runNew(c *cli.Context) error {
 	c.Emit(raw, value, func() string {
 		if sandbox.State == api.SandboxStateError {
 			return fmt.Sprintf("Couldn't start %s (%s): %s%s, %s.\n", s.Paint(cli.Bold, sandbox.ID), sandbox.Name,
-				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + failedNext(c, sandbox.ID)
+				KindOf(*sandbox), diskOf(*sandbox), s.State(StateOf(*sandbox))) + failedNext(c, *sandbox)
 		}
 		tick := ""
 		if s.On {
@@ -661,9 +690,19 @@ func runNew(c *cli.Context) error {
 }
 
 // failedNext is what to type next for sandboxes that were made but couldn't start: they are kept, in error.
-func failedNext(c *cli.Context, ids ...string) string {
-	return "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel start", ids) + "\n" +
-		"  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
+func failedNext(c *cli.Context, failed ...api.Sandbox) string {
+	var ids, resumable []string
+	for _, s := range failed {
+		ids = append(ids, s.ID)
+		if nextStep(s) != api.SandboxNextStepDelete {
+			resumable = append(resumable, s.ID)
+		}
+	}
+	again := ""
+	if len(resumable) > 0 {
+		again = "  " + c.Style.Paint(cli.Dim, "Try again:") + "  " + commandFor("kantel resume", resumable) + "\n"
+	}
+	return again + "  " + c.Style.Paint(cli.Dim, "Delete:") + "     " + commandFor("kantel delete", ids, "--yes")
 }
 
 // refusesAuto is whether a create of type auto was refused by a Kantel from before it, which checks the body before
@@ -733,6 +772,12 @@ func listCommand() *cli.Command {
 			if query.Account, err = AccountPtr(c); err != nil {
 				return err
 			}
+			var waitAll func() allSandboxesResult
+			if !all && !c.JSON && query.Cursor == nil {
+				var stopAll func()
+				waitAll, stopAll = allSandboxesMeanwhile(c, client, *query)
+				defer stopAll()
+			}
 			var raw json.RawMessage
 			page, err := client.ListSandboxes(c.Ctx, query, api.Raw(&raw))
 			if err != nil {
@@ -762,7 +807,7 @@ func listCommand() *cli.Command {
 				return SandboxTable(c, page.Items) + More(page.NextCursor, strings.Join(command, " "))
 			})
 			if !all && !c.JSON && page.NextCursor == nil {
-				if note := notShown(c, client, *query, page.Items); note != "" {
+				if note := notShown(waitAll, page.Items); note != "" {
 					c.Note(note)
 				}
 			}
@@ -774,21 +819,48 @@ func listCommand() *cli.Command {
 // onlyRunningShown is what a list without --all leaves out, where it can't say how many.
 const onlyRunningShown = "Stopped, paused and failed sandboxes aren't shown; --all shows them."
 
-// notShown is what the list query answered leaves out, by state: "2 not shown: 1 in error, 1 stopped; --all shows them."
-// It asks once for a page of the same list with all, and where that fails, or the list ran to several pages, gives no
-// numbers.
-func notShown(c *cli.Context, client *api.Client, query api.ListSandboxesQuery, shown []api.Sandbox) string {
-	if query.Cursor != nil {
-		return onlyRunningShown
-	}
+type allSandboxesResult struct {
+	page *api.SandboxPage
+	err  error
+}
+
+// allSandboxesMeanwhile asks once for a page of the same list with all=true beside the running list, so kantel list
+// doesn't wait a second round trip just to say what it left out. Callers must call stop so the goroutine finishes
+// before returning.
+func allSandboxesMeanwhile(c *cli.Context, client *api.Client, query api.ListSandboxesQuery) (wait func() allSandboxesResult, stop func()) {
 	ctx, cancel := withTimeout(c, 2*time.Second)
-	defer cancel()
-	client.RetryDelays = []time.Duration{}
 	query.All = api.Ptr(true)
-	page, err := client.ListSandboxes(ctx, &query)
-	if err != nil {
+	answer := make(chan allSandboxesResult, 1)
+	go func() {
+		page, err := client.ListSandboxes(ctx, &query, api.NoRetry())
+		answer <- allSandboxesResult{page, err}
+	}()
+	var once sync.Once
+	var res allSandboxesResult
+	finish := func() allSandboxesResult {
+		once.Do(func() {
+			res = <-answer
+			cancel()
+		})
+		return res
+	}
+	return finish, func() {
+		cancel()
+		finish()
+	}
+}
+
+// notShown is what the list query answered leaves out, by state: "2 not shown: 1 in error, 1 stopped; --all shows them."
+// Where waitAll is nil (a later page) or failed, it gives no numbers.
+func notShown(waitAll func() allSandboxesResult, shown []api.Sandbox) string {
+	if waitAll == nil {
 		return onlyRunningShown
 	}
+	got := waitAll()
+	if got.err != nil {
+		return onlyRunningShown
+	}
+	page := got.page
 	listed := map[string]bool{}
 	for _, s := range shown {
 		listed[s.ID] = true

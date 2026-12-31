@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1904,5 +1905,143 @@ func TestDownloadRefusesALinkInTheTarget(t *testing.T) {
 	}
 	if err := noLinkBelow(target, filepath.Join(target, "fresh", "file")); err != nil {
 		t.Errorf("a new path: %v", err)
+	}
+}
+
+// partsInto are the routes that take a file of size bytes in parts, putting them in got.
+func partsInto(got []byte) routes {
+	var mu sync.Mutex
+	return routes{
+		"GET /v1/sandboxes/sbx_test1/files/list": func(call) any { return map[string]any{"path": "/srv", "items": []any{}} },
+		"PUT /v1/sandboxes/sbx_test1/files/parts": func(c call) any {
+			offset, _ := strconv.Atoi(url.Values(c.Query).Get("offset"))
+			mu.Lock()
+			defer mu.Unlock()
+			copy(got[offset:], c.Raw)
+			return map[string]any{"path": "/srv/big", "upload": "u", "offset": offset, "size": len(c.Raw)}
+		},
+		"POST /v1/sandboxes/sbx_test1/files/parts/complete": func(c call) any {
+			return map[string]any{"name": "big", "path": "/srv/big", "kind": "file", "size": len(got)}
+		},
+	}
+}
+
+func signedUpload(call) any {
+	return map[string]any{"url": signedOrigin + "/v1/file-urls/kfu_secret", "method": "PUT", "path": "/srv/big", "expiresAt": 1}
+}
+
+func TestALargeFileGoesUpInOneStream(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(2*1024*1024 + 513)
+	_ = os.WriteFile(filepath.Join(dir, "big"), big, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "run"), big, 0o755)
+	inParts, streamed := make([]byte, len(big)), []byte(nil)
+	rs := partsInto(inParts)
+	rs["POST /v1/sandboxes/sbx_test1/files/upload-url"] = signedUpload
+	rs["PUT /v1/file-urls/kfu_secret"] = func(c call) any {
+		eq(t, "authorization", c.Auth, "")
+		streamed = c.Raw
+		return map[string]any{"path": "/srv/big", "size": len(c.Raw)}
+	}
+	r := run(t, []string{"scp", "big", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "streamed", bytes.Equal(streamed, big), true)
+	eq(t, "none in parts", inParts[0], byte(0))
+	// Its mode doesn't go with a signed URL.
+	streamed = nil
+	r = run(t, []string{"scp", "run", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "an executable, streamed", len(streamed), 0)
+	eq(t, "an executable, in parts", bytes.Equal(inParts, big), true)
+}
+
+func TestAnUploadThatCantStreamGoesInParts(t *testing.T) {
+	dir := t.TempDir()
+	big := bigPattern(2*1024*1024 + 37)
+	_ = os.WriteFile(filepath.Join(dir, "big"), big, 0o644)
+	for name, c := range map[string]struct{ sign, put func(call) any }{
+		"no signed URLs":     {sign: func(call) any { return kantelError(501, "not_supported", "No streams") }},
+		"an older Kantel":    {sign: func(call) any { return kantelError(404, "not_found", "No such route") }},
+		"too many at once":   {signedUpload, func(call) any { return kantelError(429, "exhausted", "Too many files") }},
+		"too long for proxy": {signedUpload, func(call) any { return reply{Status: 413, Text: "<html>Too large</html>"} }},
+		"a redirect": {signedUpload, answeredBy(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://elsewhere.invalid/", http.StatusTemporaryRedirect)
+		})},
+		"a connection that broke": {signedUpload, answeredBy(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })},
+		"not all of it there":     {signedUpload, func(c call) any { return map[string]any{"path": "/srv/big", "size": len(c.Raw) - 1} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := make([]byte, len(big))
+			rs := partsInto(got)
+			rs["POST /v1/sandboxes/sbx_test1/files/upload-url"] = c.sign
+			rs["PUT /v1/file-urls/kfu_secret"] = c.put
+			r := run(t, []string{"scp", "big", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
+			eq(t, "exit", r.Code, 0)
+			eq(t, "whole", bytes.Equal(got, big), true)
+			notContains(t, "the URL said", r.Stdout+r.Stderr, "kfu_secret")
+		})
+	}
+}
+
+// Refused by its length, or as too many are streaming, a file isn't sent before it goes in parts.
+func TestAnUploadRefusedAtOnceSendsNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big")
+	big := bigPattern(2 * 1024 * 1024)
+	_ = os.WriteFile(path, big, 0o644)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	was, _ := f.Stat()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusRequestEntityTooLarge) }))
+	defer server.Close()
+	client := &api.Client{BaseURL: server.URL + "/v1"}
+	body := &steadyFile{f: f, size: int64(len(big)), was: was}
+	req, _ := signedRequest(t.Context(), client, http.MethodPut, "https://kantel.invalid/v1/file-urls/kfu_1", body)
+	req.ContentLength = int64(len(big))
+	req.Header.Set("Expect", "100-continue")
+	res, err := signedClient(client).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	eq(t, "status", res.StatusCode, http.StatusRequestEntityTooLarge)
+	eq(t, "read of the file", body.at, int64(0))
+}
+
+func TestAnUploadOfAFileThatChangesIsNeverWhole(t *testing.T) {
+	big := bigPattern(3 * 1024 * 1024)
+	for name, change := range map[string]func(path string){
+		"written over": func(path string) {
+			f, _ := os.OpenFile(path, os.O_WRONLY, 0)
+			_, _ = f.WriteAt([]byte("changed"), 10)
+			f.Close()
+		},
+		"cut short": func(path string) { _ = os.Truncate(path, 1024) },
+		"added to": func(path string) {
+			f, _ := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+			_, _ = f.WriteString("more")
+			f.Close()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "big")
+			_ = os.WriteFile(path, big, 0o644)
+			// Told apart from how it was, whatever the clock's step.
+			_ = os.Chtimes(path, time.Unix(1, 0), time.Unix(1, 0))
+			whole := make(chan bool, 1)
+			rs := partsInto(make([]byte, len(big)))
+			rs["POST /v1/sandboxes/sbx_test1/files/upload-url"] = func(c call) any { change(path); return signedUpload(c) }
+			rs["PUT /v1/file-urls/kfu_secret"] = func(c call) any {
+				whole <- len(c.Raw) >= len(big)
+				return map[string]any{"path": "/srv/big", "size": len(c.Raw)}
+			}
+			r := run(t, []string{"scp", "big", "sbx_test1:/srv/big"}, opts{configDir: dir, routes: rs})
+			eq(t, "exit", r.Code, 1)
+			contains(t, "stderr", r.Stderr, "changed while it was uploaded")
+			eq(t, "whole", <-whole, false)
+		})
 	}
 }
