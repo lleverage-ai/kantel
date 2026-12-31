@@ -359,9 +359,13 @@ describe("a create placed late, once a start has taken its place", () => {
 });
 
 describe("the clean-ups of an attempt given up on", () => {
+	/** A host that keeps what each sandbox was made for. */
+	const NAMES = [HOST_FEATURES.making, HOST_FEATURES.admissions];
+	const DELETED = { tier: "microvm", size: "default", state: "deleted", createdAt: 1 } as const;
+
 	/** An attempt's machine on its host, and the calls that delete it there, each held until it is let go. */
 	async function leftOver(options: { readonly callTimeoutMs?: number } = {}) {
-		const made = await setup(undefined, options);
+		const made = await setup(NAMES, options);
 		const { service, host } = made;
 		const id = "sbx-again";
 		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
@@ -517,6 +521,129 @@ describe("the clean-ups of an attempt given up on", () => {
 		expect(asked()).toBe(2);
 		await again();
 		deletes.letGo();
+		await stands();
+	});
+
+	describe.each([
+		{ host: "tells the two apart", features: NAMES },
+		{ host: "can't tell the two apart", features: [HOST_FEATURES.making] },
+	])("and its create, sent only once a later attempt is placed, on a host that $host", ({ features }) => {
+		it("leave nothing of the first one's behind", async () => {
+			const { service, store, host } = await setup(features);
+			const id = "sbx-unsent";
+			const admitted = holding("admitted");
+			const admit = store.placeOnTakingHost.bind(store);
+			vi.spyOn(store, "placeOnTakingHost").mockImplementationOnce(async (...args) => {
+				const answer = await admit(...args);
+				await admitted.hold("admitted");
+				return answer;
+			});
+			// One of its ID is there already: refused, as kantel-host does.
+			host.refuse = (method) =>
+				method === "sandbox.create" && host.sandboxes.has(id)
+					? { code: "conflict", message: "already exists on this host" }
+					: undefined;
+			const create = (attempt: number) =>
+				service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt }).then(
+					() => "made",
+					() => "refused",
+				);
+			const first = create(0);
+			await admitted.held();
+			await service.sandboxes.delete(id, { attempt: 0 });
+			const creates = holding("sandbox.create");
+			host.hold = creates.hold;
+			const second = create(2);
+			await creates.held();
+			host.hold = undefined;
+			admitted.letGo();
+			expect(await first).toBe("refused");
+			creates.letGo();
+			const made = await second;
+			expect(made).toBe(features === NAMES ? "made" : "refused");
+			// The one refused is there to be made again: nothing holds its place.
+			await vi.waitFor(async () => expect(host.sandboxes.has(id)).toBe(made === "made"));
+			await vi.waitFor(async () =>
+				expect((await service.sandboxes.placement(id))?.state).toBe(made === "made" ? "running" : undefined),
+			);
+			if (made === "refused") expect(await create(4)).toBe("made");
+		});
+	});
+
+	it("take what the first one's create made late, its place given to another with nothing to delete then", async () => {
+		const { service, store, host } = await setup(NAMES);
+		const id = "sbx-late";
+		const admitted = holding("admitted");
+		const admit = store.placeOnTakingHost.bind(store);
+		vi.spyOn(store, "placeOnTakingHost").mockImplementationOnce(async (...args) => {
+			const answer = await admit(...args);
+			await admitted.hold("admitted");
+			return answer;
+		});
+		const first = service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+		await admitted.held();
+		// Its host said hello without it.
+		await store.updatePlacement(id, (latest) => ({ ...latest, state: "lost" }));
+		const creates = holding("sandbox.create");
+		host.hold = creates.hold;
+		const second = service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
+		await creates.held();
+		host.hold = undefined;
+		admitted.letGo();
+		await expect(first).rejects.toThrow(/replaced/);
+		expect(host.sandboxes.has(id)).toBe(false);
+		creates.letGo();
+		await second;
+		expect(host.sandboxes.get(id)?.state).toBe("running");
+		expect(await service.sandboxes.placement(id)).toMatchObject({ state: "running", attempt: 2 });
+	});
+
+	it("leave a later attempt placed where the host's word that it deleted the first comes after", async () => {
+		const { service, host, id, again, stands } = await leftOver();
+		const { admission } = (await service.sandboxes.placement(id)) ?? {};
+		host.hold = undefined;
+		await service.sandboxes.delete(id, { attempt: 0 });
+		await again();
+		host.send({ type: "event", event: { kind: "sandbox", sandbox: { id, admission, ...DELETED } } });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		await stands();
+	});
+
+	it("take their host's word that it deleted one before its place is free, on a host that names none", async () => {
+		const { service, store, host } = await setup();
+		const id = "sbx-word";
+		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 0 });
+		const deletes = holding("sandbox.delete");
+		host.hold = deletes.hold;
+		const ending = service.sandboxes.delete(id, { attempt: 0 });
+		await deletes.held();
+		const reads = holding("read");
+		const read = store.getPlacement.bind(store);
+		vi.spyOn(store, "getPlacement").mockImplementationOnce(async (sandboxId) => {
+			await reads.hold("read");
+			return read(sandboxId);
+		});
+		host.send({ type: "event", event: { kind: "sandbox", sandbox: { id, ...DELETED } } });
+		await reads.held();
+		deletes.letGo();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(await service.sandboxes.placement(id)).toMatchObject({ orphan: true });
+		reads.letGo();
+		await ending;
+		expect(await service.sandboxes.placement(id)).toBeUndefined();
+	});
+
+	it("are done as its host says hello with it, where no gateway was left to do them", async () => {
+		const { service, store, host, id, stands } = await leftOver();
+		host.hold = undefined;
+		// Placed again, its host asked for nothing yet: what it has is the first attempt's.
+		await store.updatePlacement(id, (latest) => ({ ...latest, admission: "adm_later", attempt: 2, state: "starting" }));
+		host.sent.length = 0;
+		host.drop();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		await vi.waitFor(() => expect(host.sandboxes.has(id)).toBe(false));
+		expect(await service.sandboxes.placement(id)).toMatchObject({ attempt: 2, state: "lost" });
+		await service.sandboxes.create({ tier: "microvm", sandboxId: id, attempt: 2 });
 		await stands();
 	});
 

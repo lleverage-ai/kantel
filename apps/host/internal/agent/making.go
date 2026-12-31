@@ -21,7 +21,7 @@ type underWay struct {
 
 // begin says a call is to make sandbox id, until the func it answers is called. Said before the call waits for anything
 // (its sandbox's lock, its source's), so with no tier: which one a fork is on is its source's to say.
-func (m *making) begin(id string) func() {
+func (m *making) begin(id, admission string) func() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.byID == nil {
@@ -29,8 +29,12 @@ func (m *making) begin(id string) func() {
 	}
 	u := m.byID[id]
 	if u == nil {
-		u = &underWay{info: proto.SandboxInfo{ID: id, State: proto.StateStarting}}
+		u = &underWay{info: proto.SandboxInfo{ID: id, Admission: admission, State: proto.StateStarting}}
 		m.byID[id] = u
+	}
+	if u.info.Admission != admission {
+		// One waits for the other: which of the two it is made for isn't known yet.
+		u.info.Admission = ""
 	}
 	u.calls++
 	return func() {

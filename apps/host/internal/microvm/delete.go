@@ -14,16 +14,6 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	return m.deleteSandbox(id, false)
 }
 
-// Admission is the placement sandbox id was made for ("" where none was named). It is set as the sandbox is made, and
-// never changes.
-func (m *Manager) Admission(id string) string {
-	s, err := m.get(id)
-	if err != nil {
-		return ""
-	}
-	return s.meta.Admission
-}
-
 // DeleteMoved removes a sandbox moved to another host (sandbox.delete with KeepSnapshots): as Delete, but its
 // automatic snapshots stay here, as the history Kantel keeps for it.
 func (m *Manager) DeleteMoved(id string) error {

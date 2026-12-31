@@ -242,22 +242,26 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * The copy a create or fork made on its host after its admission went, where it can't be fenced there
 	 * (`fenceOrphan`) because the sandbox is placed on another host now (a create of the same ID since): deleted on its
 	 * host now, which has just answered. Never where the placement is on that host (its own fence, or a newer admission
-	 * there, whose copy has this ID), owes that host a copy's removal (which deletes it), or has a move or upgrade under
-	 * way (which may have a copy there). Best effort: one its host doesn't take is logged.
+	 * there, whose copy has this ID), unless the host tells the two apart (`HOST_FEATURES.admissions`); nor where it owes
+	 * that host a copy's removal (which deletes it), or has a move or upgrade under way (which may have a copy there). Best
+	 * effort: one its host doesn't take is logged, and deleted as the host next says hello with it (`reconcile`).
 	 */
 	const deleteStray = async (admitted: PlacementRecord): Promise<void> => {
 		const latest = await store.getPlacement(admitted.sandboxId);
+		const tellsApart =
+			latest?.admission !== admitted.admission &&
+			storedFacts((await store.getHost(admitted.hostId))?.facts)?.features?.includes(HOST_FEATURES.admissions) === true;
 		if (
 			latest === undefined ||
-			latest.hostId === admitted.hostId ||
+			(latest.hostId === admitted.hostId && (!tellsApart || latest.fenced !== undefined)) ||
 			latest.cleanup?.hostId === admitted.hostId ||
 			latest.move !== undefined ||
 			latest.upgrade !== undefined
 		) {
 			return;
 		}
-		// Now or never: sent later, it could find what was placed on this host since.
-		await onHost(admitted.hostId, HostMethods.delete, deletionOf(admitted), { once: true }).then(
+		// Now or never, unless it can only find its own: sent later, it could find what was placed on this host since.
+		await onHost(admitted.hostId, HostMethods.delete, deletionOf(admitted), tellsApart ? {} : { once: true }).then(
 			() => log(`[hosts] sandbox ${admitted.sandboxId}'s late copy deleted on host ${admitted.hostId}`),
 			(error: unknown) => {
 				const why = error instanceof Error ? error.message : String(error);
@@ -351,6 +355,17 @@ export function createPlacing(options: PlacingOptions): Placing {
 		host: HostRecord | undefined,
 		error: unknown,
 	): Promise<unknown> => {
+		// The host has something under its ID already, which can only be an earlier attempt's, made late: its fence deletes
+		// that, by the ID on a host that can't tell the two apart.
+		if (isKantelError(error, "conflict")) {
+			const left = await store.updatePlacement(placement.sandboxId, (latest) =>
+				latest.hostId === placement.hostId && latest.createdAt === placement.createdAt && latest.fenced === undefined
+					? orphanOf(latest, clock.now())
+					: undefined,
+			);
+			if (left !== undefined) report(fenceConnected(left.hostId));
+			return error;
+		}
 		if (!unanswered(error)) {
 			// Its own only: refused late, it may have been given up on, and the sandbox placed again.
 			await store.removePlacementIf(

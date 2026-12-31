@@ -464,6 +464,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		compute,
 		clustered: cluster !== undefined,
 		clock,
+		deletionApplied: (sandboxId) => reports.deletionApplied(sandboxId),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
 		log,
 		report,

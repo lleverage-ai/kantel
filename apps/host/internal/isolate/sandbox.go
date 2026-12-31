@@ -98,7 +98,7 @@ func validID(id string) bool {
 }
 
 func (m *Manager) info(s *sandbox) proto.SandboxInfo {
-	info := proto.SandboxInfo{ID: s.meta.ID, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
+	info := proto.SandboxInfo{ID: s.meta.ID, Admission: s.meta.Admission, Tier: Tier, Size: "isolate", State: s.meta.State, Error: s.meta.Error, CreatedAt: s.meta.CreatedAt, Owner: s.meta.Owner, Isolate: m.RuntimeInfo()}
 	seen := info
 	s.seen.Store(&seen)
 	return info
@@ -328,15 +328,6 @@ func (m *Manager) Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxIn
 	}
 	info.Timings, info.Source = t, "fork"
 	return info, nil
-}
-
-// Admission is the placement sandbox id was made for ("" where none was named).
-func (m *Manager) Admission(id string) string {
-	s, err := m.get(id)
-	if err != nil {
-		return ""
-	}
-	return s.meta.Admission
 }
 
 func (m *Manager) Delete(_ context.Context, id string) error {

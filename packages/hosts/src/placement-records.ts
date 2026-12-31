@@ -38,6 +38,15 @@ export const asReported = (
 	};
 };
 
+/**
+ * Whether what a host says of a sandbox is of the one `placement` had made: not where it names another
+ * (`HOST_FEATURES.admissions`), which an earlier attempt under the same ID made.
+ */
+export const madeFor = (placement: PlacementRecord, sandbox: { readonly admission?: unknown }): boolean =>
+	typeof sandbox.admission !== "string" ||
+	placement.admission === undefined ||
+	sandbox.admission === placement.admission;
+
 export interface PlacementRecordsOptions {
 	readonly store: HostStore;
 	readonly clock: Clock;
