@@ -243,16 +243,20 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			return delivery;
 		}
 		if (!webhook.enabled && !force) {
-			const fenced = await store.deliveries.update(delivery.id, (current) => {
-				if (current.state !== "pending" || current.claimId !== delivery.claimId) return undefined;
-				const { claimId: _cleared, ...rest } = current;
-				return {
-					...rest,
-					state: "failed",
-					lastError: "The webhook is disabled",
-					nextAttemptAt: undefined,
-				};
-			});
+			const fenced = await store.deliveries.update(
+				delivery.id,
+				(current) => {
+					if (current.state !== "pending" || current.claimId !== delivery.claimId) return undefined;
+					const { claimId: _cleared, ...rest } = current;
+					return {
+						...rest,
+						state: "failed",
+						lastError: "The webhook is disabled",
+						nextAttemptAt: undefined,
+					};
+				},
+				delivery,
+			);
 			return fenced ?? delivery;
 		}
 		const sentAt = now();
@@ -376,8 +380,11 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			try {
 				const claimAt = now();
 				// Claimed as deliveries are: another dispatcher then leaves it, and one that dies holding it lets it fall due again.
-				const claimed = await store.eventOutbox.update(record.id, (current) =>
-					outboxDue(current) <= claimAt ? { ...current, claimedUntil: claimAt + OUTBOX_GRACE_MS } : undefined,
+				const claimed = await store.eventOutbox.update(
+					record.id,
+					(current) =>
+						outboxDue(current) <= claimAt ? { ...current, claimedUntil: claimAt + OUTBOX_GRACE_MS } : undefined,
+					record,
 				);
 				if (claimed === undefined) continue;
 				const event = await store.events.get(record.id);
@@ -405,10 +412,13 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			const claimId = randomId("clm");
 			// Claimed right before sending, at its own time (not a shared batch timestamp that can lapse mid-batch), with a
 			// unique claim ID that fences completion if this attempt later stalls past the lease.
-			const claimed = await store.deliveries.update(delivery.id, (current) =>
-				current.state === "pending" && (current.nextAttemptAt ?? 0) <= claimAt
-					? { ...current, nextAttemptAt: claimAt + timeoutMs + DELIVERY_CLAIM_GRACE_MS, claimId }
-					: undefined,
+			const claimed = await store.deliveries.update(
+				delivery.id,
+				(current) =>
+					current.state === "pending" && (current.nextAttemptAt ?? 0) <= claimAt
+						? { ...current, nextAttemptAt: claimAt + timeoutMs + DELIVERY_CLAIM_GRACE_MS, claimId }
+						: undefined,
+				delivery,
 			);
 			if (claimed === undefined) return undefined;
 			const done = await attempt(claimed, false, webhook);
@@ -432,11 +442,12 @@ export function createWebhookDispatcher(options: WebhookDispatcherOptions): Webh
 			// mid-drain take effect immediately and per-endpoint caps follow the live URL.
 			const endpointHints = new Map<string, string>();
 			const resolveHints = async (deliveries: readonly StoredDelivery[]) => {
-				for (const webhookId of new Set(deliveries.map((delivery) => delivery.webhookId))) {
-					if (endpointHints.has(webhookId)) continue;
-					const webhook = await store.webhooks.get(webhookId);
-					endpointHints.set(webhookId, webhook?.url ?? webhookId);
-				}
+				const missing = [...new Set(deliveries.map((delivery) => delivery.webhookId))].filter(
+					(webhookId) => !endpointHints.has(webhookId),
+				);
+				if (missing.length === 0) return;
+				const found = new Map((await store.webhooks.list(undefined, { id: missing })).map((w) => [w.id, w.url]));
+				for (const webhookId of missing) endpointHints.set(webhookId, found.get(webhookId) ?? webhookId);
 			};
 			await resolveHints(due);
 			// If a full batch of due deliveries is dominated by a few webhooks, pull due deliveries for other webhooks too so
