@@ -237,6 +237,81 @@ describe("a policy changed while its sandbox stops", () => {
 	);
 });
 
+describe("a policy changed in an account with many sandboxes", () => {
+	it("is written to a few at a time, and after a failure to those left alone", async () => {
+		const store = createMemoryStore();
+		const { update } = store.sandboxes;
+		let failing: string | undefined;
+		let under = 0;
+		let most = 0;
+		store.sandboxes.update = async (id, ...rest) => {
+			under++;
+			most = Math.max(most, under);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			under--;
+			if (id === failing) throw new KantelError("unavailable", "The store is away");
+			return update(id, ...rest);
+		};
+		const sent: string[] = [];
+		const secrets: string[] = [];
+		// Held as the marks are counted: what a host answers is written too.
+		let answer = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		let holding = false;
+		const { clock, gateway } = gateways(store, {
+			updateSecrets: async (id) => void secrets.push(id),
+			updateEgress: async (id) => {
+				sent.push(id);
+				if (holding) await answered;
+			},
+		});
+		const { api, tom } = gateway();
+		const { id: environment } = await tom.createEnvironment({ name: "work" });
+		await tom.setEnvironmentVariable(environment, "TOKEN", { value: "secret", protected: true, bindings: GITHUB });
+		const ids: string[] = [];
+		for (let at = 0; at < 20; at++) {
+			ids.push((await tom.createSandbox({ environment, wait: true, autoStopMinutes: null })).id);
+		}
+		await api.service.idle();
+		const revisions = async () =>
+			Promise.all(ids.map(async (id) => (await store.sandboxes.get(id))?.egressRevision ?? 0));
+		const before = await revisions();
+		sent.length = 0;
+		secrets.length = 0;
+		most = 0;
+
+		failing = ids[3];
+		holding = true;
+		await expect(tom.setEnvironmentVariable(environment, "TOKEN", { bindings: GITLAB })).rejects.toThrow();
+		expect(most).toBeLessThanOrEqual(8);
+		answer();
+		await api.service.idle();
+		// All but that one have it, and are sent it, at once.
+		const first = await revisions();
+		expect(first.map((revision, at) => revision > (before[at] ?? 0))).toEqual(ids.map((id) => id !== failing));
+		const others = ids.filter((id) => id !== failing).sort();
+		expect([...sent].sort()).toEqual(others);
+		expect([...secrets].sort()).toEqual(others);
+
+		sent.length = 0;
+		secrets.length = 0;
+		const left = failing;
+		failing = undefined;
+		clock.at += LATER_MS;
+		await api.service.sweep();
+		await api.service.idle();
+		// The one left alone: the rest keep the revision they have.
+		expect((await revisions()).map((revision, at) => revision > (first[at] ?? 0))).toEqual(
+			ids.map((id) => id === left),
+		);
+		expect(sent).toEqual([left]);
+		expect(secrets).toEqual([left]);
+		expect(await store.policyChanges.list()).toEqual([]);
+	});
+});
+
 describe.each(STORES)(
 	"a policy changed for a sandbox whose pause failed, its machine running on, %s",
 	(_name, open) => {
