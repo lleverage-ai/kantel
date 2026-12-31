@@ -527,6 +527,18 @@ func TestSaysWhenAKilledCommandMayStillRun(t *testing.T) {
 		contains(t, strings.Join(args, " "), run(t, args, opts{routes: rs}).Stderr, "marked killed, but its sandbox hasn't been told yet, "+
 			"so it may still be running. Kill it again with kantel kill sbx_test1 cmd_1; on a paused sandbox, the kill goes as it resumes\n")
 	}
+	// Ended itself as its sandbox was upgraded, and run again there: the kill is of that run.
+	ended := map[string]any{"state": "exited", "exitCode": 126, "rerunAs": "cmd_2"}
+	may = command(ended)
+	for _, args := range [][]string{{"kill", "sbx_test1", "cmd_1"}, {"exec", "sbx_test1", "--status", "cmd_1"}} {
+		eq(t, "run again, told", strings.Contains(run(t, args, opts{routes: rs}).Stderr, "may still be running"), false)
+	}
+	ended["mayBeRunning"] = true
+	may = command(ended)
+	for _, args := range [][]string{{"kill", "sbx_test1", "cmd_1"}, {"exec", "sbx_test1", "--status", "cmd_1"}} {
+		contains(t, strings.Join(args, " "), run(t, args, opts{routes: rs}).Stderr, "kantel: the command has ended, but its run again, cmd_2, "+
+			"hasn't been told it is killed yet, so it may still be running. Kill it again with kantel kill sbx_test1 cmd_1")
+	}
 	j := run(t, []string{"kill", "sbx_test1", "cmd_1", "--json"}, opts{routes: rs})
 	contains(t, "json", j.Stdout, `"mayBeRunning": true`)
 	eq(t, "json stderr", j.Stderr, "")

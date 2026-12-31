@@ -1052,6 +1052,18 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(cmdIdPlan[0]).toContain("USING COVERING INDEX compute_api_records_commands_by_sandbox_started");
 		expect(cmdIdPlan.join(" ")).not.toContain("TEMP B-TREE FOR ORDER BY");
 
+		// Those that may run: only the sandbox's running and killed ones are read.
+		queries.splice(0);
+		expect(await store.unendedCommands("sbx_1")).toEqual([]);
+		expect(queries).toHaveLength(1);
+		const searches = (await planOf(queries[0]!.sql, queries[0]!.params)).filter((step) =>
+			step.includes("compute_api_records"),
+		);
+		expect(searches).toHaveLength(2);
+		for (const step of searches) {
+			expect(step).toContain("compute_api_records_commands_by_sandbox_state (kind=? AND <expr>=? AND <expr>=?)");
+		}
+
 		// Snapshots: all three filter shapes walk their partial indexes without sorting, both first page and cursor page.
 		for (let i = 0; i < 5; i++) {
 			await store.snapshots.put({
@@ -1775,6 +1787,11 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			captured[0]!,
 			"compute_api_records_sandboxes_by_account_state",
 		);
+
+		// 4c. unendedCommands (each state's by index)
+		captured.splice(0);
+		await tracedStore.unendedCommands("sbx_1");
+		await expectIndexed("unendedCommands", captured[0]!, "compute_api_records_commands_by_sandbox_");
 
 		// 5. eventWrites.put (webhook interest check without LIKE or Seq Scan)
 		captured.splice(0);

@@ -65,7 +65,6 @@ export function createCommands(options: CommandsOptions): Commands {
 		runCommandOnce: runs.runCommandOnce,
 		reconciledCommands,
 		sendPendingKills: kills.sendPendingKills,
-		unendedCommands: kills.unendedCommands,
 		killCommandsOf: kills.killCommandsOf,
 		killDroppedOf: kills.killDroppedOf,
 		stopWaiting,

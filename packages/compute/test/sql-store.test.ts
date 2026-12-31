@@ -944,17 +944,24 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(ids((await page({ outputBytes: 1000, maxBytes: 1 })).items)).toEqual(["cmd_8"]);
 	});
 
-	it("names the killed commands whose kill is still to be sent", async () => {
+	it("reads the commands that may run, those killed and not told among them, without their output", async () => {
 		const { store } = await open();
 		const command = (id: string, record: Partial<StoredCommand>) => ({
-			...{ id, sandboxId: "sbx_1", accountId: "acc_a", command: "sleep 9", cwd: "/", stdout: "", stderr: "" },
+			...{ id, sandboxId: "sbx_1", accountId: "acc_a", command: "sleep 9", cwd: "/", stdout: "out", stderr: "err" },
 			...{ state: "killed" as const, truncated: false, startedAt: 1 },
 			...record,
 		});
 		await store.commands.put(command("cmd_sent", {}));
 		await store.commands.put(command("cmd_owed", { killPending: true }));
+		await store.commands.put(command("cmd_ended", { state: "exited" }));
+		await store.commands.put(command("cmd_runs", { state: "running" }));
 		await store.commands.put(command("cmd_other", { killPending: true, sandboxId: "sbx_2" }));
-		expect(await store.pendingKills("sbx_1")).toEqual(["cmd_owed"]);
+		const unended = await store.unendedCommands("sbx_1");
+		expect(unended.map(({ id, state, killPending }) => [id, state, killPending])).toEqual([
+			["cmd_owed", "killed", true],
+			["cmd_runs", "running", undefined],
+		]);
+		for (const each of unended) expect(Object.keys(each)).not.toEqual(expect.arrayContaining(["stdout"]));
 	});
 
 	it("pages commands, snapshots and deliveries newest-first, the later recorded of a tie before the other", async () => {
@@ -1826,7 +1833,7 @@ for (const kind of testDatabaseKinds()) {
 				["pruneGithubRunnerJobs", () => store.pruneGithubRunnerJobs?.("ghr_1", 100, 10) ?? Promise.resolve()],
 				["listCommandsPage", () => store.listCommandsPage("sbx_1", { limit: 10, outputBytes: 10, maxBytes: 1e6 })],
 				["commandHead", () => store.commandHead("cmd_1")],
-				["pendingKills", () => store.pendingKills("sbx_1")],
+				["unendedCommands", () => store.unendedCommands("sbx_1")],
 				[
 					"putSnapshotOf",
 					() =>

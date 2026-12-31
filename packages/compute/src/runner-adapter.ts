@@ -152,7 +152,7 @@ export function createRunnerAdapter(options: RunnerAdapterOptions): RunnerAdapte
 					const { sandbox } = await sandboxFor(principal, sandboxId, "exec");
 					const command = await store.commands.get(commandId);
 					if (command?.sandboxId !== sandbox.id) return false;
-					const [current] = await reconciledCommands(sandbox.id, [command]);
+					const [current] = await reconciledCommands([command]);
 					if (current?.state !== "running") return false;
 					// Following a command that still runs is a use of its sandbox, as `getCommand`'s is.
 					noteActivity(sandbox.id);

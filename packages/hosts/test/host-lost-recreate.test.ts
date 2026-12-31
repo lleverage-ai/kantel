@@ -7,8 +7,10 @@
 // to show it.
 import { createKantelClient } from "@kantel/api/sdk";
 import {
+	type ComputeStore,
 	CREATE_SETTLE_GRACE_MS,
 	createComputeApi,
+	createMemoryStore,
 	createOutcomeUnknown,
 	HOST_LOST_REASON,
 	joinTokenSpender,
@@ -59,6 +61,8 @@ async function setup(
 		readonly concurrentSandboxes?: number;
 		/** The deadline; default `LOST_AFTER_MS`. */
 		readonly lostAfterMs?: number;
+		/** The first gateway's store, else one of its own. */
+		readonly store?: ComputeStore;
 	} = {},
 ) {
 	const lostAfterMs = options.lostAfterMs ?? LOST_AFTER_MS;
@@ -93,7 +97,7 @@ async function setup(
 				? {}
 				: { limits: { concurrentSandboxes: options.concurrentSandboxes } }),
 		});
-	const api = gateway();
+	const api = gateway(options.store);
 	service.useJoinTokens(joinTokenSpender(api.store));
 	service.useCompute({
 		secrets: async () => undefined,
@@ -1253,7 +1257,29 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 	);
 
 	it("never ends a command its replacement runs from a loss pass that read the lost record late", async () => {
-		const { api, root, a, sandbox, save, secondGateway, advance } = await setup({ onHostLost: "recreate" });
+		// The first loss pass to list the lost sandbox's commands is held there until let go.
+		let held: (() => void) | undefined;
+		let reached: () => void = () => undefined;
+		const atList = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			held = resolve;
+		});
+		let gated = false;
+		const memory = createMemoryStore();
+		const store: ComputeStore = {
+			...memory,
+			unendedCommands: async (sandboxId) => {
+				if (!gated && (await memory.sandboxes.get(sandboxId))?.state === "lost") {
+					gated = true;
+					reached();
+					await gate;
+				}
+				return memory.unendedCommands(sandboxId);
+			},
+		};
+		const { api, root, a, sandbox, save, secondGateway, advance } = await setup({ onHostLost: "recreate", store });
 		await save("kept");
 		const command = (id: string, memoryGeneration?: number) => ({
 			id,
@@ -1270,25 +1296,6 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 			...(memoryGeneration === undefined ? {} : { memoryGeneration }),
 		});
 		await api.store.commands.put(command("cmd_old") as never);
-		// The first loss pass to list the lost sandbox's commands is held there until let go.
-		const list = api.store.commands.list.bind(api.store.commands);
-		let held: (() => void) | undefined;
-		let reached: () => void = () => undefined;
-		const atList = new Promise<void>((resolve) => {
-			reached = resolve;
-		});
-		const gate = new Promise<void>((resolve) => {
-			held = resolve;
-		});
-		let gated = false;
-		const spy = vi.spyOn(api.store.commands, "list").mockImplementation(async (...args) => {
-			if (!gated && (await api.store.sandboxes.get(sandbox.id))?.state === "lost") {
-				gated = true;
-				reached();
-				await gate;
-			}
-			return list(...args);
-		});
 		a.host.connection.closed(1006, "gone");
 		advance(LOST_AFTER_MS + 1_000);
 		const late = api.service.sweep();
@@ -1306,7 +1313,6 @@ describe("a lost host's sandbox set to be made again (onHostLost recreate)", () 
 		held?.();
 		await late;
 		await api.service.idle();
-		spy.mockRestore();
 		expect((await api.store.commands.get("cmd_old"))?.state).toBe("killed");
 		expect((await api.store.commands.get("cmd_new"))?.state).toBe("running");
 		expect((await root.getSandbox(sandbox.id)).state).toBe("running");

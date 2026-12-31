@@ -8,6 +8,15 @@ import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
 /** How long a command's end that needs a microVM waits for its owner to record it with its run again. */
 export const RERUN_CLAIM_MS = 10 * 60_000;
 
+/**
+ * Whether a command ran in a memory its sandbox has let go of since: nothing of it runs, so it has no end to ask for and
+ * no kill to be sent. By generations its sandbox's record counts, never a gateway's clock.
+ */
+export const ranInGoneMemory = (
+	{ memoryGeneration = 0 }: Pick<StoredCommand, "memoryGeneration">,
+	{ memoryDropped }: Pick<StoredSandbox, "memoryDropped">,
+): boolean => memoryGeneration < (memoryDropped?.generation ?? 0);
+
 export interface CommandEndsOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
@@ -175,11 +184,10 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 	}
 
 	/**
-	 * The one rule for a command whose memory went: one still `running` whose `memoryGeneration` is behind its
-	 * sandbox's `memoryDropped.generation` ran in a memory a boot let go, so it is killed, saying why (`memoryDropped.why`),
-	 * never asked of its backend (whose machine now is a new one, which doesn't know it) nor taken as lost. "Behind" is
-	 * by generations its sandbox's record counts, never a gateway's clock. Answers the command as it is then, or
-	 * undefined where the rule doesn't apply. `sandbox`: its sandbox as just read, if the caller has it.
+	 * The one rule for a command whose memory went (`ranInGoneMemory`): one still `running` is killed, saying why
+	 * (`memoryDropped.why`), never asked of its backend (whose machine now is a new one, which doesn't know it) nor taken
+	 * as lost. Answers the command as it is then, or undefined where the rule doesn't apply. `sandbox`: its sandbox as
+	 * just read, if the caller has it.
 	 */
 	async function endedWithMemory<C extends CommandHead>(
 		command: C,

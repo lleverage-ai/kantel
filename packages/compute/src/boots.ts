@@ -707,7 +707,7 @@ export function createBoots(options: BootsOptions): Boots {
 				if (read === undefined || !held(read)) return;
 				if (outcome.state === "running") {
 					// Resumed: a kill made while it was paused reaches the command its memory kept, as its boot would have sent it.
-					if (read.memoryDropping === undefined) await sendPendingKills(sandbox.id).catch(() => undefined);
+					await sendPendingKills(read, outcome.placement).catch(() => undefined);
 					// What egress its boot sent isn't known: its boot sends what it has now before it runs.
 					const booted = await boot(read, async () => outcome.placement, {
 						sent: { egressRevision: undefined },

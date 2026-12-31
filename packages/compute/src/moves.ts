@@ -10,6 +10,7 @@ import type { Principal } from "./auth.ts";
 import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement, type SandboxBackend } from "./backend.ts";
 import { type Boots, sizingOf } from "./boots.ts";
 import type { SandboxClaims } from "./claims.ts";
+import type { CommandHead } from "./command-output.ts";
 import type { Commands } from "./commands.ts";
 import type { Egress } from "./egress.ts";
 import type { EnvironmentSetup, Provisioning } from "./environment-setup.ts";
@@ -22,7 +23,7 @@ import { restartedByMove } from "./move-notes.ts";
 import { pooled } from "./pools.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
-import type { ComputeStore, StoredCommand, StoredSandbox } from "./store.ts";
+import type { ComputeStore, StoredSandbox } from "./store.ts";
 import { messageOf, randomId } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
@@ -74,7 +75,7 @@ export interface MovesOptions {
 	readonly access: Pick<SandboxAccess, "sandboxFor" | "settledFor">;
 	readonly fence: Pick<AccountFence, "holdAccount">;
 	readonly egress: Pick<Egress, "backendEgressOf" | "bootEgressFor" | "egressFor">;
-	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills" | "unendedCommands">;
+	readonly commands: Pick<Commands, "killCommandsOf" | "reconciledCommands" | "sendPendingKills">;
 	readonly boots: Pick<Boots, "boot">;
 	readonly environmentSetup: EnvironmentSetup;
 	readonly once: Idempotency["once"];
@@ -107,7 +108,7 @@ export function createMoves(options: MovesOptions): Moves {
 	const { sandboxFor, settledFor } = options.access;
 	const { holdAccount } = options.fence;
 	const { backendEgressOf, bootEgressFor, egressFor } = options.egress;
-	const { killCommandsOf, reconciledCommands, sendPendingKills, unendedCommands } = options.commands;
+	const { killCommandsOf, reconciledCommands, sendPendingKills } = options.commands;
 	const { boot } = options.boots;
 	const { provision, provisionedAgain, requireSetupScope } = options.environmentSetup;
 
@@ -335,7 +336,7 @@ export function createMoves(options: MovesOptions): Moves {
 				let keptMemory = false;
 				let restartReason: string | undefined;
 				// A running one's commands as its stop for a restart found them (`onStopping`), which that stop ends.
-				let stoppedWith: StoredCommand[] | undefined;
+				let stoppedWith: readonly CommandHead[] | undefined;
 				try {
 					placement = await move(
 						current.id,
@@ -357,8 +358,9 @@ export function createMoves(options: MovesOptions): Moves {
 											// keeps its end, and the rest, listed now it is `starting` (none starts until it runs on its new
 											// machine), end with its stop (`onFinalCopy`).
 											if (!keptMemory) {
-												stoppedWith = await unendedCommands(sandboxId)
-													.then((listed) => reconciledCommands(sandboxId, listed))
+												stoppedWith = await store
+													.unendedCommands(sandboxId)
+													.then((listed) => reconciledCommands(listed))
 													.catch(() => []);
 											}
 										},
@@ -588,7 +590,7 @@ export function createMoves(options: MovesOptions): Moves {
 					...(again.mounts === undefined ? {} : { mounts: backendMounts(again.mounts) }),
 				});
 				// Resumed from its memory: a kill made while it was stopped for the move reaches its command now.
-				if (resumes) await sendPendingKills(sandboxId).catch(() => undefined);
+				if (resumes) await sendPendingKills(again, placement).catch(() => undefined);
 				return placement;
 			},
 			{
@@ -628,7 +630,7 @@ export function createMoves(options: MovesOptions): Moves {
 		// Its memory kept: a kill made while it was stopped for the move (or paused before it) reaches its command, which
 		// runs on its new machine already, before it is published (whatever happens to its publishing).
 		if (moving.from !== "stopped" && moving.keepMemory === true)
-			await sendPendingKills(sandboxId).catch(() => undefined);
+			await sendPendingKills(latest, placement).catch(() => undefined);
 		const committed = await boot(latest, async () => placement, {
 			sent: {
 				egressRevision: moving.egressRevision,

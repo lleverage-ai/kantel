@@ -651,7 +651,9 @@ describe("commands that need a microVM, at once", () => {
 
 describe("a command killed while autoUpgrade runs it again", () => {
 	/** A sandbox with autoUpgrade whose `tar` needs a microVM, its upgrade held until `release`, and its runs in the microVM. */
-	function held(options: { readonly holdRerun?: boolean; readonly store?: ComputeStore } = {}) {
+	function held(
+		options: { readonly holdRerun?: boolean; readonly untold?: () => boolean; readonly store?: ComputeStore } = {},
+	) {
 		let upgraded = false;
 		let release = (): void => undefined;
 		const gate = new Promise<void>((resolve) => {
@@ -680,6 +682,7 @@ describe("a command killed while autoUpgrade runs it again", () => {
 				return placed;
 			},
 			kill: (_id, commandId) => {
+				if (options.untold?.() === true) throw new KantelError("unavailable", "the host disconnected");
 				kills.push(commandId);
 				rerunsKilled.get(commandId)?.();
 			},
@@ -770,6 +773,32 @@ describe("a command killed while autoUpgrade runs it again", () => {
 			if (!detached) expect(answered).toMatchObject({ id: rerunId, state: "killed" });
 			expect((await tom.listCommands(sandbox.id)).items.filter((command) => command.state === "running")).toEqual([]);
 		}
+	});
+
+	it("says its kill may have left its run again running, on every read, until that is told", async () => {
+		let untold = true;
+		const { tom, release, reruns } = held({ holdRerun: true, untold: () => untold });
+		const sandbox = await tom.createSandbox({ autoUpgrade: true, wait: true });
+		const { id } = await tom.runCommand(sandbox.id, { command: "tar -xf a.tar", detached: true });
+		release();
+		await until(() => reruns.length === 1);
+		await until(async () => (await tom.getCommand(sandbox.id, id)).rerunAs !== undefined);
+		// Its run again runs, as it should: nobody has stopped it.
+		expect(await tom.getCommand(sandbox.id, id)).not.toHaveProperty("mayBeRunning");
+		const reads = async () => {
+			const [read, { items }, followed] = await Promise.all([
+				tom.getCommand(sandbox.id, id),
+				tom.listCommands(sandbox.id),
+				tom.followCommand(sandbox.id, id, { waitMs: 0 }),
+			]);
+			return [read, items.find((item) => item.id === id), followed.command];
+		};
+		const killed = await tom.killCommand(sandbox.id, id);
+		expect(killed.rerunAs).toBe(reruns[0]);
+		for (const read of [killed, ...(await reads())]) expect(read?.mayBeRunning).toBe(true);
+		untold = false;
+		const again = await tom.killCommand(sandbox.id, id);
+		for (const read of [again, ...(await reads())]) expect(read).not.toHaveProperty("mayBeRunning");
 	});
 });
 

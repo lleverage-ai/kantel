@@ -229,7 +229,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			// Resumed (from paused, or from error after a resume that failed): a kill made while it was paused reaches the
 			// command its memory kept, if that memory came back; a guest that doesn't know the command takes it as done. As
 			// soon as it runs, before it is published (whatever happens to its publishing).
-			if (via === "resume") await sendPendingKills(starting.id).catch(() => undefined);
+			if (via === "resume") await sendPendingKills(starting, placement).catch(() => undefined);
 			return placement;
 		};
 		const work = claim.over(() => track([starting.id], () => bootProvisioned(starting, boot, provisioning, sent)));

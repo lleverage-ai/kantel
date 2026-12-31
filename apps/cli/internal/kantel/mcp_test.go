@@ -743,6 +743,12 @@ func TestKilledCommandsAnswer(t *testing.T) {
 	unsupported := "Kantel marked this command killed but couldn't stop it, so it may still be running: upgrade its kantel-host\n"
 	const killed, again, byHand = "The command was killed, and the processes it started with it.",
 		"Kill it again with command_kill", "nd it with sandbox_exec, such as pkill -f"
+	rerun := base
+	rerun.State, rerun.ExitCode, rerun.RerunAs = api.CommandStateExited, api.Ptr(int64(126)), api.Ptr("cmd_again")
+	contains(t, "run again, told", commandResult(rerun).Content[0].Text, "exited with code 126.\nIt needed a microVM")
+	rerun.MayBeRunning = api.Ptr(true)
+	contains(t, "run again, untold", commandResult(rerun).Content[0].Text, "exited with code 126.\nThe command has ended, but its run "+
+		"again, cmd_again, hasn't been told it is killed yet, so it may still be running. Kill it again with command_kill")
 	for name, tc := range map[string]struct {
 		may    bool
 		stderr string
