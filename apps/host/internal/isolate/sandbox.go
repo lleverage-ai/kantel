@@ -355,6 +355,12 @@ func (m *Manager) Delete(_ context.Context, id string) error {
 	return nil
 }
 
+// Has is whether the tier has a sandbox, without waiting for what is being done to it.
+func (m *Manager) Has(id string) bool {
+	_, err := m.get(id)
+	return err == nil
+}
+
 func (m *Manager) Get(id string) (proto.SandboxInfo, error) {
 	s, err := m.get(id)
 	if err != nil {

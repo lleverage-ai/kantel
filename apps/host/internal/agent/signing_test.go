@@ -30,6 +30,11 @@ type signingTier struct {
 	failNext int
 }
 
+func (f *signingTier) Has(id string) bool {
+	_, err := f.Get(id)
+	return err == nil
+}
+
 func (f *signingTier) Get(id string) (proto.SandboxInfo, error) {
 	if id != "sbx_1" {
 		return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrNotFound, Message: id}

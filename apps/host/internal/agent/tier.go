@@ -16,6 +16,8 @@ type Tier interface {
 	Fork(ctx context.Context, p proto.ForkParams) (proto.SandboxInfo, error)
 	Delete(ctx context.Context, id string) error
 	Get(id string) (proto.SandboxInfo, error)
+	// Has is whether it has a sandbox, whatever is being done to it: unlike Get, it waits for nothing.
+	Has(id string) bool
 	List() []proto.SandboxInfo
 	Exec(ctx context.Context, p proto.ExecParams, onOutput func(stdout, stderr string)) (proto.ExecResult, error)
 	// ReadFile answers the file (or with p.Length, at most that many bytes from p.Offset), its mode and its whole size.
@@ -68,6 +70,17 @@ func (h *Host) tierOfNamed(id string) (Tier, string, error) {
 	for _, name := range h.order {
 		t := h.tiers[name]
 		if _, err := t.Get(id); err == nil {
+			return t, name, nil
+		}
+	}
+	return nil, "", &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no sandbox %s on this host", id)}
+}
+
+// tierWith is tierOfNamed without waiting for what is being done to the sandbox: forks of one asked for together come to
+// it while it is paused for the first (microvm's captures).
+func (h *Host) tierWith(id string) (Tier, string, error) {
+	for _, name := range h.order {
+		if t := h.tiers[name]; t.Has(id) {
 			return t, name, nil
 		}
 	}

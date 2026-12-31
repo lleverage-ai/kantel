@@ -118,6 +118,8 @@ type sandbox struct {
 	// seen is what info last answered, or its start: what a List says of a sandbox an operation holds, without waiting
 	// for its lock. nil for one no one has asked about yet.
 	seen atomic.Pointer[proto.SandboxInfo]
+	// kept is its record as last written: what EgressOf reads of a sandbox an operation holds.
+	kept atomic.Pointer[meta]
 }
 
 func (s *sandbox) vmDir() string { return filepath.Join(s.dir, "vm") }
@@ -160,6 +162,8 @@ func (m *Manager) get(id string) (*sandbox, error) {
 
 func (m *Manager) writeMeta(s *sandbox) error {
 	s.meta.HealthAt = s.healthAt
+	kept := s.meta
+	s.kept.Store(&kept)
 	raw, err := json.MarshalIndent(s.meta, "", "  ")
 	if err != nil {
 		return err
@@ -200,6 +204,12 @@ func (m *Manager) emit(s *sandbox) {
 	if m.cfg.Events != nil {
 		m.cfg.Events(m.info(s))
 	}
+}
+
+// Has is whether the tier has a sandbox, without waiting for what is being done to it.
+func (m *Manager) Has(id string) bool {
+	_, err := m.get(id)
+	return err == nil
 }
 
 // Get is one sandbox.

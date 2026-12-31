@@ -262,6 +262,11 @@ func (f *fakeTier) Create(_ context.Context, p proto.CreateParams) (proto.Sandbo
 	return proto.SandboxInfo{ID: p.SandboxID, Tier: microvm.Tier, State: proto.StateRunning}, nil
 }
 
+func (f *fakeTier) Has(id string) bool {
+	_, err := f.Get(id)
+	return err == nil
+}
+
 func (f *fakeTier) Get(id string) (proto.SandboxInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

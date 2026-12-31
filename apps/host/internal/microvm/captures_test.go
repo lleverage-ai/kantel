@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
 // joining starts n forks of id and waits until each has joined a capture or is taking one.
@@ -194,5 +196,37 @@ func TestForksShareSpooledMemory(t *testing.T) {
 	}
 	if _, err := os.Stat(mem); !os.IsNotExist(err) {
 		t.Fatalf("still there: %v", err)
+	}
+}
+
+// What a fork asks of its source before it joins a capture waits for none under way: it would miss the next.
+func TestABusySourceAnswersItsForks(t *testing.T) {
+	m := &Manager{sandboxes: map[string]*sandbox{}}
+	s := &sandbox{dir: t.TempDir()}
+	s.meta.ID, s.meta.Egress = "sbx_src", &proto.Egress{Mode: "none", Revision: 3}
+	m.sandboxes["sbx_src"] = s
+	if err := m.writeMeta(s); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	answered := make(chan *proto.Egress, 1)
+	go func() {
+		if !m.Has("sbx_src") || m.Has("sbx_other") {
+			t.Error("it has the wrong ones")
+		}
+		e, err := m.EgressOf("sbx_src")
+		if err != nil {
+			t.Error(err)
+		}
+		answered <- e
+	}()
+	select {
+	case e := <-answered:
+		if e == nil || e.Revision != 3 {
+			t.Fatalf("its egress: %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it waited for what is being done to the sandbox")
 	}
 }
