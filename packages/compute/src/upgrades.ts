@@ -307,13 +307,16 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				const lost = result.lost;
 				// Stopped, its isolate's time ending now, never running again with the egress it had.
 				const stop = (reason: string) =>
-					enforceStop(sandboxId, reason, false, lost, undefined, (latest) => {
-						const at = now();
-						const was = before(latest);
-						return {
-							...was,
-							runs: (was.runs ?? latest.runs).map((run) => (run.to === undefined ? { ...run, to: at } : run)),
-						};
+					enforceStop(lost, {
+						reason,
+						publishing: (latest) => {
+							const at = now();
+							const was = before(latest);
+							return {
+								...was,
+								runs: (was.runs ?? latest.runs).map((run) => (run.to === undefined ? { ...run, to: at } : run)),
+							};
+						},
 					});
 				if (round >= BOOT_RECONCILE_ROUNDS) {
 					if (await stop("Its egress couldn't be applied to it as its upgrade was undone")) return;

@@ -369,7 +369,11 @@ export function createRecreations(options: RecreationsOptions): Recreations {
 		if (finished?.state !== "running" || finished.stopFor !== RECREATED_STOP_REASON) return;
 		// Queued behind whatever is at it now (`track`, never awaited here, so a caller inside one doesn't wait on itself).
 		const owed = (current: StoredSandbox) => current.stopFor === RECREATED_STOP_REASON;
-		const began = await beginStop(finished, false, RECREATED_STOP_REASON, undefined, owed, true).catch(() => undefined);
+		const began = await beginStop(finished, {
+			reason: RECREATED_STOP_REASON,
+			still: owed,
+			handBack: true,
+		}).catch(() => undefined);
 		if (began !== undefined) keepGoing(began.work, "recreate");
 	}
 

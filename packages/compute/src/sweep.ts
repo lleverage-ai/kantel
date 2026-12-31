@@ -157,7 +157,7 @@ export function createSweep(options: SweepOptions): Sweep {
 		const timeUp = sandbox.stopsAt !== undefined && sandbox.stopsAt <= at;
 		const reason = sandbox.stopFor ?? (timeUp ? AUTO_STOP_REASON : IDLE_STOP_REASON);
 		const keepMemory = sandbox.stopAsked?.keepMemory === true;
-		const began = await beginStop(sandbox, keepMemory, reason, undefined, due, true).catch(() => undefined);
+		const began = await beginStop(sandbox, { keepMemory, reason, still: due, handBack: true }).catch(() => undefined);
 		if (began !== undefined) keepGoing(began.work, "auto-stop");
 		return began;
 	}
