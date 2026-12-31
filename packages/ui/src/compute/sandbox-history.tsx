@@ -137,7 +137,7 @@ export function SandboxHistory({
 				</table>
 			</TableFrame>
 			<ShowMore of={read} />
-			<ConfirmDelete title="Delete snapshot?" name={`a snapshot of ${sandbox.name}`} {...confirm}>
+			<ConfirmDelete title="Delete snapshot?" name={`a snapshot of ${sandbox.name}`} of={deleting?.id} {...confirm}>
 				<p>
 					{sandbox.name}'s snapshot from {deleting === undefined ? "" : agoText(deleting.takenAt, now)} goes for good.
 				</p>

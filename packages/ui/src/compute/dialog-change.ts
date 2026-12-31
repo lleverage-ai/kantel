@@ -25,7 +25,7 @@ export function useDialogChange({
 	open = true,
 	onClose,
 	what,
-	of = what,
+	of,
 	otherwise = "Try again.",
 }: {
 	/** For a dialog that stays mounted while it's closed: whether it's open. */
@@ -35,10 +35,11 @@ export function useDialogChange({
 	/** The change, naming what it's about, after "Kantel couldn't": "revoke ci-runner". */
 	what: string;
 	/**
-	 * Which change it is, for one that can change the name it goes by: the record's ID. Otherwise `what` says it, whatever
-	 * else is typed.
+	 * Which change it is, as no other of the same is made until it ends: the ID of the record it's to, since a name can be
+	 * another's too, and can change meanwhile. With a verb before it, others to that record go on beside it. Undefined for
+	 * something new, which `what` says.
 	 */
-	of?: string | undefined;
+	of: string | undefined;
 	/** What is said after that when it fails without a reason. */
 	otherwise?: string;
 }) {
@@ -58,7 +59,7 @@ export function useDialogChange({
 	/** Makes the change, unless one is on its way or there is none to make (`undefined`). */
 	const make = (change: () => Promise<unknown> | undefined) => {
 		if (current.current !== undefined) return;
-		const begun = beginChange(of);
+		const begun = beginChange(of ?? what);
 		if (begun === undefined) return setShown({ busy: false, failure: STILL });
 		let mine: Promise<unknown> | undefined;
 		try {

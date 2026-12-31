@@ -152,6 +152,7 @@ export function SandboxEnvironments({
 			)}
 			{attaching && available !== undefined ? (
 				<AttachDialog
+					sandboxId={sandboxId}
 					available={available}
 					attached={listed ?? []}
 					stopped={state !== "running"}
@@ -172,6 +173,7 @@ export function SandboxEnvironments({
 			) : null}
 			{detaching === undefined ? null : (
 				<DetachDialog
+					sandboxId={sandboxId}
 					env={detaching}
 					onClose={() => setDetaching(undefined)}
 					onDetach={async () => {
@@ -250,12 +252,14 @@ function EnvironmentRow({
 }
 
 function AttachDialog({
+	sandboxId,
 	available,
 	attached,
 	stopped,
 	onClose,
 	onAttach,
 }: {
+	sandboxId: string;
 	available: () => Promise<readonly Environment[]>;
 	attached: readonly SandboxEnvironment[];
 	stopped: boolean;
@@ -269,6 +273,7 @@ function AttachDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `attach ${offered.find((env) => env.id === chosen)?.name}`,
+		of: `${sandboxId} ${chosen}`,
 	});
 	const submit = () => {
 		if (chosen !== "") make(() => onAttach(chosen));
@@ -336,10 +341,12 @@ function AttachDialog({
 }
 
 function DetachDialog({
+	sandboxId,
 	env,
 	onClose,
 	onDetach,
 }: {
+	sandboxId: string;
 	env: SandboxEnvironment;
 	onClose: () => void;
 	onDetach: () => Promise<void>;
@@ -349,6 +356,7 @@ function DetachDialog({
 			title="Detach this environment?"
 			action="Detach"
 			what={`detach ${env.name}`}
+			of={`${sandboxId} ${env.id}`}
 			onClose={onClose}
 			onConfirm={onDetach}
 		>

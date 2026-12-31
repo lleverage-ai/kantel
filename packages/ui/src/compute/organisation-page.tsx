@@ -827,6 +827,7 @@ function InviteDialog({
 			onClose();
 		},
 		what: `invite ${email.trim()}`,
+		of: undefined,
 	});
 	const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 	const submit = () => {
@@ -886,6 +887,7 @@ function LeaveDialog({
 			title={`Leave ${account.name}?`}
 			action="Leave"
 			what={`take you out of ${account.name}`}
+			of={account.id}
 			onClose={onClose}
 			onConfirm={onLeave}
 		>

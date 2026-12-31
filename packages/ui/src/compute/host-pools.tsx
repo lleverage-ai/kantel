@@ -279,6 +279,7 @@ export function DeletePoolDialog({
 			open={pool !== undefined}
 			title="Delete this pool?"
 			name={pool && `the pool ${pool.name}`}
+			of={pool?.id}
 			onClose={onClose}
 			onConfirm={() => pool && onDelete(pool)}
 		>
@@ -321,12 +322,14 @@ export function MoveHostDialog({
 			onClose();
 		},
 		what: `move ${host?.name}`,
+		of: host?.id,
 	});
 	// Its other change, which the dialog stays open after.
 	const draining = useDialogChange({
 		open,
 		onClose: () => {},
 		what: `drain ${host?.name}`,
+		of: host?.id,
 	});
 	const { close } = moving;
 	const failure = moving.failure ?? draining.failure;

@@ -250,7 +250,7 @@ export function SavedList({
 					<SavedSnapshotHosts key={hostsShown.id} source={source} snapshot={hostsShown} />
 				)}
 			</Dialog>
-			<ConfirmDelete title="Delete saved snapshot?" name={deleting?.name} {...confirm}>
+			<ConfirmDelete title="Delete saved snapshot?" name={deleting?.name} of={deleting?.id} {...confirm}>
 				<p>
 					<strong>{deleting?.name}</strong> goes for good. Sandboxes already started from it keep their own disks.
 				</p>

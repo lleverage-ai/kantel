@@ -9,6 +9,8 @@ interface ConfirmProps {
 	/** For one that stays mounted while it's closed: whether it's open. */
 	open?: boolean;
 	title: string;
+	/** Which change it is, by its record's ID (`useDialogChange`). */
+	of: string | undefined;
 	/** What it does. */
 	children: ReactNode;
 	onClose: () => void;
@@ -22,6 +24,7 @@ export function ConfirmDialog({
 	action,
 	variant = "danger",
 	what,
+	of,
 	children,
 	onClose,
 	onConfirm,
@@ -32,7 +35,7 @@ export function ConfirmDialog({
 	/** The change, naming what it's about, after "Kantel couldn't": "revoke ci-runner". */
 	what: string;
 }) {
-	const { busy, failure, close, make } = useDialogChange({ open, onClose, what });
+	const { busy, failure, close, make } = useDialogChange({ open, onClose, what, of });
 	return (
 		<Dialog
 			open={open}

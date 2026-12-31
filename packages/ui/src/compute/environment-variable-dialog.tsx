@@ -143,6 +143,7 @@ function BindingFields({
 
 /** Add variable, Add protected variable and Edit: a name, a value, and for a protected one where it may go. */
 export function VariableDialog({
+	environmentId,
 	variable,
 	protect,
 	canProtect = true,
@@ -150,6 +151,7 @@ export function VariableDialog({
 	onClose,
 	onSave,
 }: {
+	environmentId: string;
 	variable?: EnvironmentVariable;
 	protect: boolean;
 	/** Whether the deployment keeps protected values: without, there's no Protected switch. */
@@ -190,6 +192,7 @@ export function VariableDialog({
 			title={title}
 			submitLabel={editing ? "Save" : "Add variable"}
 			what={`save ${name}`}
+			of={`${environmentId} ${name}`}
 			onClose={onClose}
 			onSubmit={save}
 		>
@@ -248,10 +251,12 @@ export function VariableDialog({
 
 /** Rotate value: a protected variable's new value, nothing else. */
 export function RotateDialog({
+	environmentId,
 	variable,
 	onClose,
 	onRotate,
 }: {
+	environmentId: string;
 	variable: EnvironmentVariable;
 	onClose: () => void;
 	onRotate: (value: string) => Promise<void>;
@@ -263,6 +268,7 @@ export function RotateDialog({
 			submitLabel="Rotate"
 			disabled={value === ""}
 			what={`rotate ${variable.name}`}
+			of={`${environmentId} ${variable.name}`}
 			lead={
 				<p>
 					Running sandboxes use the new value from their next request. Their placeholder doesn't change, so nothing in

@@ -605,6 +605,7 @@ function DeleteDialog({
 			open={webhook !== undefined}
 			title="Delete this endpoint?"
 			name={webhook?.url}
+			of={webhook?.id}
 			onClose={onClose}
 			onConfirm={() => webhook && onDelete(webhook)}
 		>

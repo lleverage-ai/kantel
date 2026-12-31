@@ -157,6 +157,7 @@ function GrantDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (grant: E
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `add the grant for ${host.trim()}`,
+		of: undefined,
 	});
 	const hostError = hostProblem(host);
 	const pathList = splitList(paths);

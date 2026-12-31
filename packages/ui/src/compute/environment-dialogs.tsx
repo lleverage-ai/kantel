@@ -26,8 +26,8 @@ export function FormDialog({
 	disabled?: boolean;
 	/** The change, naming what it's about, after "Kantel couldn't": "save GITHUB_TOKEN". */
 	what: string;
-	/** The record it changes, where that can change its name (`useDialogChange`). */
-	of?: string | undefined;
+	/** Which change it is (`useDialogChange`). */
+	of: string | undefined;
 	/** What it does, over the fields. */
 	lead?: ReactNode;
 	/** The fields. */
@@ -122,7 +122,7 @@ export function DeleteEnvironmentDialog({
 	onDelete: () => Promise<void>;
 }) {
 	return (
-		<ConfirmDelete name={env.name} title="Delete this environment?" onClose={onClose} onConfirm={onDelete}>
+		<ConfirmDelete of={env.id} name={env.name} title="Delete this environment?" onClose={onClose} onConfirm={onDelete}>
 			<p>
 				<strong>{env.name}</strong> and its values go for good.{" "}
 				{env.sandboxCount === 0

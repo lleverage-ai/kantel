@@ -97,6 +97,7 @@ export function MoveDialog({ sandbox, targets, onClose, onMove }: MoveDialogProp
 			onClose();
 		},
 		what: `move ${sandbox?.name}`,
+		of: `move ${sandbox?.id}`,
 		otherwise: "It's where it was.",
 	});
 	/** The move under way from here: where to, and since when. */

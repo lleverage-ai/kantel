@@ -278,6 +278,7 @@ export function AddRuleDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `add the rule for ${host.trim()}`,
+		of: undefined,
 	});
 	const chosen = scopes.find((each) => scopeValue(each) === scope) ?? scopes[0] ?? { kind: "account" };
 	const everySandbox = chosen.kind === "account";

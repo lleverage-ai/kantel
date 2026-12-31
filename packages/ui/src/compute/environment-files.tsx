@@ -131,10 +131,12 @@ const MODES = [
 ] as const;
 
 export function FileDialog({
+	environmentId,
 	file,
 	onClose,
 	onSave,
 }: {
+	environmentId: string;
 	file?: EnvironmentFile;
 	onClose: () => void;
 	onSave: (input: { path: string; mode: number; content?: string }) => Promise<void>;
@@ -155,6 +157,7 @@ export function FileDialog({
 			title={file === undefined ? "Add secret file" : `Replace ${file.path}`}
 			submitLabel="Save"
 			what={`save ${path}`}
+			of={`${environmentId} ${path}`}
 			onClose={onClose}
 			onSubmit={save}
 		>

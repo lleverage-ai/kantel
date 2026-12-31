@@ -374,6 +374,7 @@ function NewTokenDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `make the token ${name.trim()}`,
+		of: undefined,
 	});
 	const preset = SCOPE_PRESETS.find((entry) => entry.id === access);
 	const valid = name.trim() !== "";
@@ -466,6 +467,7 @@ function RevokeDialog({
 			title="Revoke this token?"
 			action="Revoke"
 			what={`revoke ${token?.name}`}
+			of={token?.id}
 			onClose={onClose}
 			onConfirm={() => token && onRevoke(token)}
 		>

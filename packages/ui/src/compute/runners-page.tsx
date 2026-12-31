@@ -510,6 +510,7 @@ function Connection({
 			)}
 			{editing === undefined ? null : (
 				<KindDialog
+					connectionId={id}
 					kind={editing === "new" ? undefined : editing}
 					taken={kinds.map((kind) => kind.label)}
 					pools={pools}
@@ -538,6 +539,7 @@ function Connection({
 					title="Remove this runner?"
 					action="Remove"
 					what={`remove the runner ${removing.label}`}
+					of={`${id} ${removing.label}`}
 					onClose={() => setAsking(undefined)}
 					onConfirm={() => source.removeKind(id, removing.label).then(onChanged)}
 				>
@@ -552,6 +554,7 @@ function Connection({
 					title="New webhook secret?"
 					action="Replace"
 					what={`replace the webhook secret of ${owner}`}
+					of={id}
 					onClose={() => setAsking(undefined)}
 					onConfirm={() =>
 						creates
@@ -574,6 +577,7 @@ function Connection({
 					title={`Disconnect ${owner}?`}
 					action="Disconnect"
 					what={`disconnect ${owner}`}
+					of={id}
 					onClose={() => setAsking(undefined)}
 					onConfirm={() => source.disconnect(id).then(onChanged)}
 				>
@@ -669,6 +673,7 @@ function ConnectDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: "connect GitHub",
+		of: undefined,
 	});
 	const [where, setWhere] = useState<"organisation" | "person">("organisation");
 	const [owner, setOwner] = useState("");
@@ -790,6 +795,7 @@ const templateDocs = (
 
 /** Add runner and Edit: its label, template, size, pool and limit. */
 function KindDialog({
+	connectionId,
 	kind,
 	taken,
 	pools,
@@ -799,6 +805,7 @@ function KindDialog({
 	onClose,
 	onSave,
 }: {
+	connectionId: string;
 	kind: RunnerKind | undefined;
 	taken: readonly string[];
 	pools: readonly Pool[];
@@ -818,6 +825,7 @@ function KindDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `save the runner ${kind?.label ?? label}`,
+		of: `${connectionId} ${kind?.label ?? label}`,
 	});
 	const [picked, setPicked] = useState<string>();
 	const [vcpus, setVcpus] = useState(String(kind?.vcpus ?? 4));
@@ -1003,6 +1011,7 @@ function GroupDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `change the runner group of ${connection.owner}`,
+		of: connection.id,
 	});
 	const [group, setGroup] = useState(String(connection.runnerGroupId ?? ""));
 	const groups = check?.runnerGroups ?? [];

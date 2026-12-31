@@ -388,6 +388,7 @@ export function AccountEgressPage({
 					title="Allow nothing?"
 					action="Allow nothing"
 					what="change the egress policy"
+					of={account.id}
 					onClose={() => setDialog(undefined)}
 					onConfirm={() => fromDialog(() => editor.updateProxy("policy", { policy: "closed" }))}
 				>
@@ -410,6 +411,7 @@ export function AccountEgressPage({
 					title="Turn off the proxy?"
 					action="Turn off"
 					what="turn off the egress proxy"
+					of={account.id}
 					onClose={() => setDialog(undefined)}
 					// The warning over the page says so: no notice of its own.
 					onConfirm={() => fromDialog(() => editor.updateProxy("enabled", { enabled: false }))}

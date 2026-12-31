@@ -277,16 +277,18 @@ export function SandboxPorts({
 					</table>
 				</div>
 			)}
-			<ExposeDialog open={exposing} onClose={() => setExposing(false)} onExpose={expose} />
+			<ExposeDialog sandboxId={sandboxId} open={exposing} onClose={() => setExposing(false)} onExpose={expose} />
 		</section>
 	);
 }
 
 function ExposeDialog({
+	sandboxId,
 	open,
 	onClose,
 	onExpose,
 }: {
+	sandboxId: string;
 	open: boolean;
 	onClose: () => void;
 	onExpose: (port: number, isPublic: boolean) => Promise<void>;
@@ -301,6 +303,7 @@ function ExposeDialog({
 			onClose();
 		},
 		what: `expose port ${port}`,
+		of: `${sandboxId} ${port}`,
 	});
 	const number = Number(port);
 	const valid = /^\d+$/.test(port) && number >= 1 && number <= 65535;

@@ -45,6 +45,7 @@ export function CreateOrganisationDialog({
 			onClose();
 		},
 		what: `create the organisation ${name.trim()}`,
+		of: undefined,
 	});
 	const slug = editedSlug ?? slugFromName(name);
 	const slugValid = SLUG_PATTERN.test(slug);
@@ -135,6 +136,7 @@ export function JoinOrganisationDialog({
 			onClose();
 		},
 		what: "join with that code",
+		of: undefined,
 	});
 	const submit = () => {
 		if (code.trim() !== "") make(() => onJoin(code.trim()));

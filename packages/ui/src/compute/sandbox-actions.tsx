@@ -401,6 +401,7 @@ export function DeleteDialog({
 			title="Delete permanently?"
 			action={progress ?? "Delete"}
 			what={`delete ${sandbox?.name ?? "them"}`}
+			of={`delete ${sandboxes?.map(({ id }) => id)}`}
 			onClose={onClose}
 			onConfirm={() => sandboxes && onDelete(sandboxes)}
 		>
@@ -438,6 +439,7 @@ export function SaveSnapshotDialog({
 			onClose();
 		},
 		what: `save ${sandbox?.name} as ${name.trim()}`,
+		of: `save ${sandbox?.id} ${name.trim()}`,
 	});
 	// Only a running microVM has memory to keep: a stopped one is saved as its latest snapshot is.
 	const running = sandbox?.state === "running";
@@ -516,6 +518,7 @@ export function UpgradeDialog({
 		open: sandbox !== undefined,
 		onClose,
 		what: `upgrade ${sandbox?.name}`,
+		of: `upgrade ${sandbox?.id}`,
 		otherwise: "Its isolate is as it was.",
 	});
 	const { busy, failure } = change;
@@ -570,6 +573,7 @@ function RestartOnLatestDialog({
 			action="Restart"
 			variant="primary"
 			what={`restart ${sandbox?.name}`}
+			of={`restart ${sandbox?.id}`}
 			onClose={onClose}
 			onConfirm={() => sandbox && onRestart(sandbox)}
 		>
@@ -619,6 +623,7 @@ function IdleStopDialog({
 			onClose();
 		},
 		what: `change the idle stop of ${sandbox?.name}`,
+		of: `idle stop ${sandbox?.id}`,
 	});
 	const changing = useSyncExternalStore(idleStopChanges.subscribe, idleStopChanges.changing);
 	const elsewhere = !busy && sandbox !== undefined && changing.has(sandbox.id);
@@ -682,6 +687,7 @@ function AutoStopDialog({
 			onClose();
 		},
 		what: `change the auto-stop of ${sandbox?.name}`,
+		of: `auto-stop ${sandbox?.id}`,
 	});
 	// A change from another view, or from before this dialog last closed, still on its way.
 	const changing = useSyncExternalStore(autoStopChanges.subscribe, autoStopChanges.changing);

@@ -266,7 +266,13 @@ function DeleteTemplateDialog({
 	onDelete: () => Promise<void>;
 }) {
 	return (
-		<ConfirmDelete title={`Delete ${template.name}?`} name={template.name} onClose={onClose} onConfirm={onDelete}>
+		<ConfirmDelete
+			title={`Delete ${template.name}?`}
+			name={template.name}
+			of={template.id}
+			onClose={onClose}
+			onConfirm={onDelete}
+		>
 			<p className="m-0 text-sm text-muted">
 				Its versions and built snapshots go.{" "}
 				{template.sandboxCount === 0

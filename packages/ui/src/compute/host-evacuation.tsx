@@ -372,6 +372,7 @@ export function EvacuateDialog({
 			action="Move sandboxes off"
 			variant="primary"
 			what={`start moving sandboxes off ${host?.name}`}
+			of={host?.id}
 			onClose={onClose}
 			onConfirm={() => host && onStart(host)}
 		>

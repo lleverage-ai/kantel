@@ -47,6 +47,7 @@ export function SnapshotLimitDialog({
 			onClose();
 		},
 		what: `set the saved snapshot limit on ${host?.name}`,
+		of: host?.id,
 	});
 	const shown = text ?? (host?.savedSnapshotLimitBytes === undefined ? "" : limitText(host.savedSnapshotLimitBytes));
 	const set = (bytes: number | null) => make(() => host && onSet(host, bytes));
@@ -113,6 +114,7 @@ export const UpdateDialog = ({ host, onClose, onConfirm }: ConfirmProps) => (
 		action="Update"
 		variant="primary"
 		what={`update ${host?.name}`}
+		of={host?.id}
 		onClose={onClose}
 		onConfirm={() => host && onConfirm(host)}
 	>
@@ -130,6 +132,7 @@ export const RemoveDialog = ({ host, onClose, onConfirm }: ConfirmProps) => (
 		title="Remove this host?"
 		action="Remove"
 		what={`remove ${host?.name}`}
+		of={host?.id}
 		onClose={onClose}
 		onConfirm={() => host && onConfirm(host)}
 	>

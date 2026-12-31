@@ -181,6 +181,7 @@ export function StickyDisksPage({
 				open={deleting !== undefined}
 				title="Delete this disk?"
 				name={deleting?.name}
+				of={deleting?.id}
 				onClose={() => setDeleting(undefined)}
 				onConfirm={async () => {
 					if (deleting === undefined) return;
@@ -527,6 +528,7 @@ function NewDiskDialog({
 	const { busy, failure, refusal, setFailure, make } = useDialogChange({
 		onClose,
 		what: `make the disk ${name.trim()}`,
+		of: undefined,
 	});
 	// The API's refusal: a name already taken goes under the name, anything else under the form.
 	const taken = refusal === "conflict" ? failure : undefined;

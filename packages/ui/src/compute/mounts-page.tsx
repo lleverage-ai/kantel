@@ -238,6 +238,7 @@ function Bundles({
 				open={deleting !== undefined}
 				title="Delete this bundle?"
 				name={`the bundle ${deletingName}`}
+				of={deleting?.digest}
 				onClose={() => setDeleting(undefined)}
 				onConfirm={async () => {
 					if (deleting === undefined) return;
@@ -372,6 +373,7 @@ function BucketSources({
 				open={deleting !== undefined}
 				title="Delete this bucket source?"
 				name={deleting?.name}
+				of={deleting?.id}
 				onClose={() => setDeleting(undefined)}
 				onConfirm={async () => {
 					if (deleting === undefined) return;

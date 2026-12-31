@@ -479,6 +479,7 @@ function NewKeyDialog({
 	const { busy, failure, make } = useDialogChange({
 		onClose,
 		what: `make the key ${name.trim()}`,
+		of: undefined,
 	});
 	const valid = name.trim() !== "" && scopes.length > 0;
 
@@ -580,6 +581,7 @@ function RevokeDialog({
 			title="Revoke this key?"
 			action="Revoke"
 			what={`revoke ${apiKey?.name}`}
+			of={apiKey?.id}
 			onClose={onClose}
 			onConfirm={() => apiKey && onRevoke(apiKey)}
 		>

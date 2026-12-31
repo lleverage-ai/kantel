@@ -125,6 +125,7 @@ function DeleteAccountDialog({
 			title="Delete your account?"
 			action="Delete account"
 			what="delete your account"
+			of={undefined}
 			onClose={onClose}
 			onConfirm={onDelete}
 		>

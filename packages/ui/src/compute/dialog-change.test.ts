@@ -30,13 +30,17 @@ let opened: string | undefined;
 let dialogs: Record<string, Change>;
 /** What "one" is called now, which a rename changes under the dialog. */
 let called: string | undefined;
+/** What each says its change is. */
+let what: Record<string, string>;
 
 function Dialog({ name, open, onClose }: { name: string; open?: boolean; onClose: () => void }) {
+	const mine = `save ${(name === "one" ? called : undefined) ?? name}`;
+	what[name] = mine;
 	dialogs[name] = useDialogChange({
 		...(open === undefined ? {} : { open }),
 		onClose,
-		what: `save ${(name === "one" ? called : undefined) ?? name}`,
-		...(called === undefined ? {} : { of: `id of ${name}` }),
+		what: mine,
+		of: called === undefined ? undefined : `id of ${name}`,
 	});
 	return null;
 }
@@ -70,6 +74,7 @@ beforeEach(() => {
 	root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
 	dialogs = {};
 	called = undefined;
+	what = {};
 });
 afterEach(async () => {
 	await act(async () => root.unmount());
@@ -195,6 +200,20 @@ describe.each(Object.entries(kinds))("a dialog %s", (_kind, drawn) => {
 		await first.done();
 		await make("one", next);
 		expect(next).toHaveBeenCalledOnce();
+		await second.done();
+		expect(opened).toBeUndefined();
+	});
+
+	it("tells two of one name apart by their IDs", async () => {
+		called = "two";
+		await open("one");
+		const [first, second] = [underWay(), underWay()];
+		await make("one", first.make);
+		await open("two");
+		await make("two", second.make);
+		expect(what).toEqual({ one: "save two", two: "save two" });
+		expect(said("two").busy).toBe(true);
+		await first.done();
 		await second.done();
 		expect(opened).toBeUndefined();
 	});
