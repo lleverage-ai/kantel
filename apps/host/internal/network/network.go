@@ -50,8 +50,9 @@ type Link struct {
 	HostIP netip.Addr
 	// GuestCIDR is the guest's address with its /30 prefix.
 	GuestIP netip.Addr
-	MAC     string
-	Egress  string
+	// MAC is the guest's, HostMAC its device's on the host.
+	MAC, HostMAC string
+	Egress       string
 }
 
 func (l Link) GuestCIDR() string { return l.GuestIP.String() + "/30" }
@@ -351,8 +352,16 @@ func (m *Manager) settle() error {
 // LinkFor describes slot's link without creating it.
 func (m *Manager) LinkFor(slot int, egress string) Link {
 	host, guest := m.slotAddrs(slot)
-	b := guest.As4()
-	return Link{Slot: slot, Tap: fmt.Sprintf("kt%d", slot), HostIP: host, GuestIP: guest, MAC: fmt.Sprintf("06:00:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3]), Egress: egress}
+	return Link{Slot: slot, Tap: fmt.Sprintf("kt%d", slot), HostIP: host, GuestIP: guest, MAC: macOf(0x01, guest), HostMAC: macOf(0x00, host), Egress: egress}
+}
+
+// macOf is the MAC address of an end of a link, by its IP address. It is the same each time the slot is used: a guest
+// restored from memory goes on sending to the one it knew for the host's address, for up to 45 s, and the kernel gives a
+// new TAP device a random one. A guest that is given another slot, so another MAC of its own, forgets it. So does one
+// paused before the host's was fixed: guests' then began 06:00.
+func macOf(end byte, ip netip.Addr) string {
+	b := ip.As4()
+	return fmt.Sprintf("06:%02x:%02x:%02x:%02x:%02x", end, b[0], b[1], b[2], b[3])
 }
 
 func (m *Manager) disableIPv6(tap string) {
@@ -387,7 +396,7 @@ func (m *Manager) Add(egress string) (Link, error) {
 	go func() { rules <- m.change(func() { m.links[slot] = link }) }()
 	err := m.makeDevice(link)
 	if err = errors.Join(err, <-rules); err == nil {
-		err = m.open(link)
+		err = m.run("ip", "link", "set", link.Tap, "address", link.HostMAC, "up")
 	}
 	if err != nil {
 		m.Remove(link)

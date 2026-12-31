@@ -199,4 +199,19 @@ func TestARestartKeepsTheRules(t *testing.T) {
 	if off := m.Adopt([]Link{link}); len(off) != 0 || in(ask(link, link.GuestIP.String())).Run() != nil {
 		t.Errorf("a link the run before shut didn't reach the proxy (%v)", off)
 	}
+
+	// A device of its own, made again, has the address it had.
+	if _, err := os.Stat("/dev/net/tun"); err != nil {
+		return
+	}
+	for range 2 {
+		made, err := m.Add(EgressProxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dev, err := net.InterfaceByName(made.Tap); err != nil || dev.HardwareAddr.String() != made.HostMAC || dev.Flags&net.FlagUp == 0 {
+			t.Errorf("%s: %+v (%v), not up at %s", made.Tap, dev, err, made.HostMAC)
+		}
+		m.Remove(made)
+	}
 }
