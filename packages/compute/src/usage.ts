@@ -261,8 +261,6 @@ function foldSample(into: StoredSample, sample: StoredSample, end: number): Stor
 const MIB = 1024 * 1024;
 /** What a host reports when it sends its own usage ticks (`HOST_FEATURES.usage` in @kantel/hosts). */
 const USAGE_FEATURE = "usage";
-/** How a read of one of several refuses what the caller may not see or is gone (`eachSeen`). */
-const UNSEEN: ReadonlySet<string> = new Set(["not_found", "forbidden"]);
 export const round = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
 
 /** The milliseconds of `runs` inside `[from, to)`. */
@@ -296,7 +294,7 @@ export interface UsageOptions {
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
 	readonly access: Pick<SandboxAccess, "mayUse" | "readableOf" | "sandboxFor">;
 	readonly emit: Events["emit"];
-	readonly hosts: Pick<HostRegistry, "accountHostFor" | "hostFor">;
+	readonly hosts: Pick<HostRegistry, "accountHostFor" | "ensureHosts" | "hostFor" | "requireAccountHosts">;
 }
 
 export interface Usage {
@@ -325,7 +323,7 @@ export function createUsage(options: UsageOptions): Usage {
 	const { closed, keepGoing } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
 	const { mayUse, readableOf, sandboxFor } = options.access;
-	const { accountHostFor, hostFor } = options.hosts;
+	const { accountHostFor, ensureHosts, hostFor, requireAccountHosts } = options.hosts;
 
 	/** Each sandbox's readings, and each host's, as they came (`recordUsage`); in this process's memory. */
 	const sandboxSeries = createUsageSeries();
@@ -1096,22 +1094,6 @@ export function createUsage(options: UsageOptions): Usage {
 		};
 	}
 
-	/** `read` of each ID and its time, leaving out those the caller may not see and those that are gone. */
-	async function eachSeen<T>(
-		since: { readonly [id: string]: number },
-		read: (id: string, since: number) => Promise<T>,
-	): Promise<T[]> {
-		const items = await Promise.all(
-			Object.entries(since).map(([id, after]) =>
-				read(id, after).catch((error: unknown) => {
-					if (error instanceof KantelError && UNSEEN.has(error.code)) return undefined;
-					throw error;
-				}),
-			),
-		);
-		return items.filter((item) => item !== undefined);
-	}
-
 	/** A sandbox's peak with a 5-minute mean's highest readings in it: `peak` itself where they are no higher. */
 	function peakWith(
 		peak: StoredPeak | undefined,
@@ -1153,8 +1135,8 @@ export function createUsage(options: UsageOptions): Usage {
 		return { recentCpu: recent.map((point) => point.cpu), recentMemory: recent.map((point) => point.memUsedBytes) };
 	}
 
-	async function hostUsage(hostId: string, since: number | undefined): Promise<computeSchema.HostUsage> {
-		await catchUpUsage();
+	/** A host's readings after `since`, as this process has them: `catchUpUsage` first. */
+	function hostUsage(hostId: string, since: number | undefined): computeSchema.HostUsage {
 		const { meta, points } = hostSeries.read(hostId, since);
 		return {
 			hostId,
@@ -1294,23 +1276,50 @@ export function createUsage(options: UsageOptions): Usage {
 			};
 		},
 
-		getHostUsage: async (principal, { params, query }) =>
-			hostUsage((await hostFor(principal, params.hostId)).id, query.since),
+		getHostUsage: async (principal, { params, query }) => {
+			const host = await hostFor(principal, params.hostId);
+			await catchUpUsage();
+			return hostUsage(host.id, query.since);
+		},
 
-		getAccountHostUsage: async (principal, { params, query }) =>
-			hostUsage((await accountHostFor(principal, params.hostId, "account:read")).host.id, query.since),
+		getAccountHostUsage: async (principal, { params, query }) => {
+			const { host } = await accountHostFor(principal, params.hostId, "account:read");
+			await catchUpUsage();
+			return hostUsage(host.id, query.since);
+		},
 
+		// Those the caller may see, of each asked about, as the reads of one decide it (`hostFor`, `accountHostFor`): the
+		// hosts read once for them all, and the caller's place in an account once however many of them it has.
 		listHostUsage: async (principal, { query }) => {
 			const anyHost = mayUse(principal, "hosts:admin", "member");
 			if (!anyHost) requireScope(principal, "account:read");
-			return {
-				items: await eachSeen(query.since, async (id, since) => {
-					const host = anyHost
-						? await hostFor(principal, id)
-						: (await accountHostFor(principal, id, "account:read")).host;
-					return hostUsage(host.id, since);
-				}),
+			const asked = Object.entries(query.since);
+			if (asked.length === 0) return { items: [] };
+			if (!anyHost) requireAccountHosts();
+			const hosts = new Map((await ensureHosts()).map((host) => [host.id, host]));
+			const maySee = new Map<string, Promise<boolean>>();
+			const seen = (accountId: string | undefined) => {
+				if (anyHost || accountId === undefined) return anyHost;
+				const reading =
+					maySee.get(accountId) ??
+					accountById(store, principal, accountId).then(
+						({ role }) => mayUse(principal, "account:read", role),
+						(error: unknown) => {
+							if (error instanceof KantelError && error.code === "not_found") return false;
+							throw error;
+						},
+					);
+				maySee.set(accountId, reading);
+				return reading;
 			};
+			await catchUpUsage();
+			const items = await Promise.all(
+				asked.map(async ([id, since]) => {
+					const host = hosts.get(id);
+					return host !== undefined && (await seen(host.accountId)) ? [hostUsage(id, since)] : [];
+				}),
+			);
+			return { items: items.flat() };
 		},
 	};
 
