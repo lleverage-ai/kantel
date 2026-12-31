@@ -3,7 +3,7 @@
  * record of, stored and held, then booted. The API's handlers and the GitHub runner broker call the same functions.
  */
 import type { computeSchema, RouteHandlers, SignedInComputeRoutes } from "@kantel/api";
-import { KantelError } from "@kantel/contracts";
+import { isKantelError, KantelError } from "@kantel/contracts";
 import type { AccountFence } from "./account-fence.ts";
 import { actingAccount, encodeGrantee, type Principal, requireScope } from "./auth.ts";
 import type { SandboxBackend, SandboxTemplateBoot } from "./backend.ts";
@@ -33,13 +33,15 @@ import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
-import { randomId, randomSlug } from "./util.ts";
+import { inTurns, randomId, randomSlug } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
 
 type MemberRole = computeSchema.MemberRole;
 type Sandbox = computeSchema.Sandbox;
 
 const DEFAULT_AUTO_STOP_MINUTES = 60;
+/** How many of a call's forks have their records read or written at once. */
+const RECORDS_AT_ONCE = 8;
 
 /**
  * An isolate's until its host says what its runtime has (the placement's capabilities): no `node` or `python` yet,
@@ -459,26 +461,24 @@ export function createCreates(options: CreatesOptions): Creates {
 		const first = forks[0];
 		try {
 			if (mounts !== undefined && first?.mounts !== undefined) await mounts.holdSources(first);
-			for (const fork of forks) await dropDeleted(fork);
+			await inTurns(forks, RECORDS_AT_ONCE, dropDeleted);
 		} catch (error) {
 			await forget().catch(() => undefined);
 			throw error;
 		}
-		for (const fork of forks) await announce(fork);
+		await inTurns(forks, RECORDS_AT_ONCE, announce);
 		// The forks' egress is alike: their placeholders differ, but not the variables they stand for.
 		return bootEgressFor(plan.source.accountId, first ?? plan.source);
 	}
 
 	/**
-	 * Boots stored forks, queued behind the source too, so it isn't stopped while its live disk is copied. One target at a
-	 * time, each placement recorded as it lands: a backend makes a batch's targets one by one, so a failure part-way leaves
-	 * the earlier ones made, and they must keep their host (a start or recovery uses that machine) rather than be taken for
-	 * never made (`neverPlaced`).
+	 * Boots stored forks, queued behind the source too, so it isn't stopped while its live disk is copied: `atOnce` side by
+	 * side, each asked of the backend by itself and its placement recorded as it lands, whatever becomes of the others.
 	 */
 	function bootForks(
 		principal: Principal,
 		role: MemberRole,
-		{ eligibleHosts, ref, source }: ForkPlan,
+		{ atOnce, eligibleHosts, ref, source }: ForkPlan,
 		forks: readonly StoredSandbox[],
 		egress: BootEgress,
 	): Promise<void> {
@@ -488,12 +488,31 @@ export function createCreates(options: CreatesOptions): Creates {
 		// key still forks; its forks get no ports.
 		const ports = mayUse(principal, "access", role) ? source.ports.map((port) => ({ ...port })) : [];
 		const grantee = encodeGrantee(principal);
-		const leases = forks.map((fork) => claims.keep("booting", fork));
-		return track([source.id, ...forks.map((fork) => fork.id)], async () => {
-			for (const fork of forks) {
-				const booted = await boot(
-					fork,
-					async () => {
+		const making = new Set<Promise<unknown>>();
+		/**
+		 * `make`, again each time it is refused for want of room while others are being made: a host holds more for a
+		 * machine it is making than the machine then takes, so what doesn't fit beside them may after them.
+		 */
+		const inRoom = async <T>(make: () => Promise<T>): Promise<T> => {
+			for (;;) {
+				const made = make();
+				making.add(made);
+				try {
+					return await made;
+				} catch (error) {
+					making.delete(made);
+					if (!isKantelError(error, "exhausted") || making.size === 0) throw error;
+					await Promise.race(making).catch(() => undefined);
+				} finally {
+					making.delete(made);
+				}
+			}
+		};
+		const bootFork = async (fork: StoredSandbox): Promise<void> => {
+			const booted = await boot(
+				fork,
+				() =>
+					inRoom(async () => {
 						const [placement] = await backend.fork(
 							{ sandboxId: source.id, ...(ref === undefined ? {} : { snapshot: ref }) },
 							[
@@ -517,23 +536,28 @@ export function createCreates(options: CreatesOptions): Creates {
 						);
 						if (placement === undefined) throw new KantelError("unavailable", "The fork was not placed");
 						return placement;
-					},
-					undefined,
-					{ egressRevision: fork.egressRevision, ...egress.signing },
-				);
-				if (booted?.state !== "running") continue;
-				// An environment attached to its source while stopped: its files and repositories, which the copied disk
-				// never had.
-				if ((booted.pendingProvision?.length ?? 0) > 0) {
-					const provisioning = await provisionedAgain(principal, role, booted, true).catch(() => undefined);
-					if (provisioning !== undefined) await provision(booted.id, provisioning.environments).catch(() => undefined);
-				}
-				// Best effort, as each port is: a failure here (its records' store down, say) leaves this fork running without
-				// them, and never stops the batch's other forks booting.
-				if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(() => undefined);
+					}),
+				undefined,
+				{ egressRevision: fork.egressRevision, ...egress.signing },
+			);
+			if (booted?.state !== "running") return;
+			// An environment attached to its source while stopped: its files and repositories, which the copied disk
+			// never had.
+			if ((booted.pendingProvision?.length ?? 0) > 0) {
+				const provisioning = await provisionedAgain(principal, role, booted, true).catch(() => undefined);
+				if (provisioning !== undefined) await provision(booted.id, provisioning.environments).catch(() => undefined);
 			}
-		}).finally(() => {
-			for (const lease of leases) lease.end();
+			// Best effort, as each port is: a failure here (its records' store down, say) leaves this fork running without
+			// them.
+			if (fork.capabilities.ports) await copyPorts(booted, ports, grantee).catch(() => undefined);
+		};
+		const leased = forks.map((fork) => ({ fork, lease: claims.keep("booting", fork) }));
+		return track([source.id, ...forks.map((fork) => fork.id)], async () => {
+			// Each to its end, whatever becomes of another.
+			const ended = await inTurns(leased, atOnce, async ({ fork, lease }) =>
+				Promise.allSettled([lease.over(() => bootFork(fork))]),
+			);
+			for (const [end] of ended) if (end.status === "rejected") throw end.reason;
 		});
 	}
 
@@ -551,8 +575,11 @@ export function createCreates(options: CreatesOptions): Creates {
 			const work = bootForks(principal, role, plan, forks, egress);
 			if (body.wait === true) await work;
 			else keepGoing(work, "fork");
-			const items: Sandbox[] = [];
-			for (const fork of forks) items.push(await sandboxView(await mustGetSandbox(fork.id), principal));
+			// Their host's record read once for them all.
+			const hosts = new Map<string, Promise<StoredHost | undefined>>();
+			const items = await inTurns(forks, RECORDS_AT_ONCE, async (fork) =>
+				sandboxView(await mustGetSandbox(fork.id), principal, hosts),
+			);
 			return { items };
 		});
 	}

@@ -483,12 +483,20 @@ type sandboxLocks struct {
 }
 
 type sandboxLock struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	users int
 }
 
 // lock takes the locks of ids (in a fixed order, so two calls can't wait on each other) and answers their release.
-func (s *sandboxLocks) lock(ids ...string) func() {
+func (s *sandboxLocks) lock(ids ...string) func() { return s.take("", ids) }
+
+// lockSharing takes id's lock, and shared's with any others that share it: they go on beside each other, and a call that
+// takes shared's lock for itself waits for them all.
+func (s *sandboxLocks) lockSharing(shared, id string) func() {
+	return s.take(shared, []string{shared, id})
+}
+
+func (s *sandboxLocks) take(shared string, ids []string) func() {
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -505,12 +513,20 @@ func (s *sandboxLocks) lock(ids ...string) func() {
 		}
 		l.users++
 		s.mu.Unlock()
-		l.mu.Lock()
+		if id == shared {
+			l.mu.RLock()
+		} else {
+			l.mu.Lock()
+		}
 		held = append(held, l)
 	}
 	return func() {
 		for i := len(held) - 1; i >= 0; i-- {
-			held[i].mu.Unlock()
+			if ids[i] == shared {
+				held[i].mu.RUnlock()
+			} else {
+				held[i].mu.Unlock()
+			}
 			s.mu.Lock()
 			held[i].users--
 			if held[i].users == 0 {

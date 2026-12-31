@@ -60,6 +60,9 @@ func (h *Host) features() []string {
 	if _, ok := h.tiers[microvm.Tier]; ok {
 		features = append(features, proto.FeatureGuestHealth, proto.FeatureExitStamps, proto.FeatureStartMemoryDropped)
 	}
+	if h.liveForks() {
+		features = append(features, proto.FeatureLiveForks)
+	}
 	if anyTier[GuestReporter](h) {
 		features = append(features, proto.FeatureGuestFeatures)
 	}

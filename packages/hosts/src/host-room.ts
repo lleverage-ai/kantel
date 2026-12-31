@@ -17,8 +17,11 @@ export interface HostRoom {
 		readonly diskGiB: number;
 		readonly memory: readonly HeldMemory[];
 	};
-	/** Holds a sandbox's memory and disk on a host until its next report. */
-	reserve(hostId: string, memoryMiB: number, diskGiB: number): void;
+	/**
+	 * Holds a sandbox's memory and disk on a host until its next report, or until what this answers is called: its host
+	 * made nothing.
+	 */
+	reserve(hostId: string, memoryMiB: number, diskGiB: number): () => void;
 	/** Holds a template build's memory and disk on a host until a report names it, or what this answers is called. */
 	holdBuild(
 		hostId: string,
@@ -74,7 +77,13 @@ export function createHostRoom(options: HostRoomOptions): HostRoom {
 	};
 
 	const reserve = (hostId: string, memoryMiB: number, diskGiB: number) => {
-		reserved.set(hostId, [...(reserved.get(hostId) ?? []), { at: clock.now(), memoryMiB, diskGiB }]);
+		const entry = { at: clock.now(), memoryMiB, diskGiB };
+		reserved.set(hostId, [...(reserved.get(hostId) ?? []), entry]);
+		return () => {
+			const others = reserved.get(hostId)?.filter((each) => each !== entry) ?? [];
+			if (others.length === 0) reserved.delete(hostId);
+			else reserved.set(hostId, others);
+		};
 	};
 
 	return {

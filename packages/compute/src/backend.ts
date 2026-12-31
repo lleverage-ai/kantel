@@ -42,6 +42,9 @@ export const SANDBOX_ENV_FEATURE = "sandbox-env";
  * memory only and signs validated Git objects over a per-VM vsock endpoint.
  */
 export const GIT_SIGNING_FEATURE = "git-signing";
+/** A host that makes several live forks of one microVM at once (`HOST_FEATURES.liveForks`). */
+export const LIVE_FORKS_FEATURE = "live-forks";
+
 /**
  * A host that makes a microVM from one of its isolates itself (`HOST_FEATURES.isolateUpgrade`, `sandbox.upgrade`): the
  * isolate's files go from its blob store into the new microVM on the host, never through Kantel.

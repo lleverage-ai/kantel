@@ -232,6 +232,10 @@ type ResumeParams struct {
 	SigningVersion  int64       `json:"signingVersion,omitempty"`
 }
 
+// FeatureLiveForks (HOST_FEATURES.liveForks): several sandbox.fork of one running microVM may be under way at once.
+// Each one's snapshot is taken in turn, and is its own until it has started.
+const FeatureLiveForks = "live-forks"
+
 // ForkParams is sandbox.fork: a new sandbox from the source's current state (running: a live snapshot; stopped: its
 // newest snapshot).
 type ForkParams struct {
