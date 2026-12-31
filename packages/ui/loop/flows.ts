@@ -75,6 +75,61 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a filtered list is as it was after Back, at once",
+		story: "compute--console--sandboxes",
+		run: async (page) => {
+			const search = page.getByLabel("Search sandboxes");
+			await search.fill("er");
+			await page.getByRole("button", { name: "State" }).click();
+			await page.getByRole("menuitemradio", { name: "Running" }).click();
+			const shown = await page.locator("[data-sandbox]").count();
+			await page.locator("[data-sandbox]").first().getByRole("link").first().click();
+			await until(page, "the sandbox is open", () => document.title !== "Sandboxes – Kantel");
+			await page.evaluate(() => history.back());
+			await search.waitFor();
+			is("the search", await search.inputValue(), "er");
+			is("the rows", await page.locator("[data-sandbox]").count(), shown);
+			// Another page and back by its link starts afresh.
+			await page.getByRole("link", { name: "Snapshots" }).click();
+			await page.getByRole("link", { name: "Sandboxes" }).click();
+			await search.waitFor();
+			is("the search from the sidebar", await search.inputValue(), "");
+		},
+	},
+	{
+		name: "a link into another account opens there, and switching away by hand stays away",
+		story: "compute--console--sandbox-in-another-account",
+		run: async (page) => {
+			await until(page, "the sandbox is open", () => document.title === "api-server – Kantel");
+			await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+			const switcher = page.getByRole("complementary").locator("button[aria-haspopup=menu]").first();
+			is("its account is open", (await switcher.textContent())?.includes("Lleverage"), true);
+			await switcher.click();
+			await page.getByRole("menuitemradio", { name: /Personal/ }).click();
+			await until(page, "the list is open", () => document.title === "Sandboxes – Kantel");
+			await page.getByLabel("Search sandboxes").waitFor();
+			await page.waitForTimeout(500);
+			is("the other account stays open", (await switcher.textContent())?.includes("Lleverage"), false);
+		},
+	},
+	{
+		name: "Up and Down walk a long list's every row, and Select all ticks them",
+		story: "compute--sandboxes-page--many",
+		run: async (page) => {
+			const rows = page.locator("tr[data-sandbox]");
+			await rows.nth(59).waitFor({ state: "attached" });
+			await rows
+				.first()
+				.getByRole("button", { name: /^Metrics of/ })
+				.focus();
+			for (let at = 0; at < 59; at++) await page.keyboard.press("ArrowDown");
+			const last = await rows.nth(59).getAttribute("data-sandbox");
+			is("the row", await page.evaluate(() => document.activeElement?.closest("tr")?.dataset.sandbox), last);
+			await page.getByLabel("Select all sandboxes").check();
+			await page.getByText("60 selected").first().waitFor({ state: "attached" });
+		},
+	},
+	{
 		name: "Auto-stop is set from the keyboard, and gives focus back",
 		story: "compute--sandbox-page--overview",
 		run: async (page) => {

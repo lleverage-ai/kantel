@@ -75,7 +75,7 @@ function measure(scroller: HTMLElement): Edges {
 	if (!wide && !tall) return scrolls ? fits : { ...fits, scrolls };
 	return {
 		range: wide ? scrollWidth - clientWidth : undefined,
-		reachable: [...scroller.querySelectorAll(focusable)].some((element) => element !== scroller),
+		reachable: scroller.querySelector(focusable) !== null,
 		tall,
 		scrolls,
 		view: wide ? { top: clientTop, left: clientLeft, width: clientWidth, height: clientHeight } : noView,

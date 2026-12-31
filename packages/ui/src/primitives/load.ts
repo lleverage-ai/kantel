@@ -80,6 +80,20 @@ export interface UseLoadOptions<T> {
 	readonly initial?: T | undefined;
 	/** Do not run `load()` while true (for example, while the console shell renders before its source is ready). */
 	readonly skip?: boolean;
+	/** What an earlier read had (`lastRead`), to show at once in the skeleton's place while `load()` runs. */
+	readonly last?: T | undefined;
+}
+
+/** The last whole read of each thing, by its source and what of it was read, for as long as the source is. */
+const lastReads = new WeakMap<object, Map<string, unknown>>();
+
+/** What `keepRead` last kept of `source` under `key`: a page someone comes back to shows it while it reads again. */
+export const lastRead = <T>(source: object, key: string): T | undefined => lastReads.get(source)?.get(key) as T;
+
+/** Keeps `value` for the next page that reads `key` of `source`. */
+export function keepRead(source: object, key: string, value: unknown): void {
+	const kept = lastReads.get(source) ?? new Map<string, unknown>();
+	lastReads.set(source, kept.set(key, value));
 }
 
 /**
@@ -89,24 +103,29 @@ export interface UseLoadOptions<T> {
  * value too, marked `stale`, and tries again after a while.
  *
  * A read that comes in parts passes `show` what it has so far, which shows until the whole does. Over a whole value
- * already on screen it shows nothing: a reload never makes a list shorter for a moment.
+ * already on screen it shows nothing: a reload never makes a list shorter for a moment. `signal` aborts once nobody
+ * wants the read: a newer one replaced it, or the page is gone.
  */
 export function useLoad<T>(
-	load: (show: (soFar: T) => void) => Promise<T>,
+	load: (show: (soFar: T) => void, signal: AbortSignal) => Promise<T>,
 	deps: DependencyList,
 	options?: UseLoadOptions<T>,
 ): { readonly state: Loaded<T>; readonly reload: () => void; readonly pending: boolean } {
 	const initial = options?.initial;
 	const skip = options?.skip === true;
-	const [state, setState] = useState<Loaded<T>>(() =>
-		!skip && initial !== undefined ? { status: "ready", value: initial } : { status: "loading" },
-	);
+	const last = options?.last;
+	const [state, setState] = useState<Loaded<T>>(() => {
+		const known = initial ?? last;
+		return !skip && known !== undefined ? { status: "ready", value: known } : { status: "loading" };
+	});
 	const [pending, setPending] = useState(!skip && initial === undefined);
 	const [generation, setGeneration] = useState(0);
 	const latest = useRef(load);
 	latest.current = load;
 	const latestInitial = useRef(initial);
 	latestInitial.current = initial;
+	const latestLast = useRef(last);
+	latestLast.current = last;
 	const seen = useRef<number | undefined>(undefined);
 	// `deps` are the caller's, as for useEffect; `generation` is reload.
 	useEffect(() => {
@@ -123,8 +142,12 @@ export function useLoad<T>(
 			return;
 		}
 		let live = true;
-		// A change of what is read shows the skeleton again; a reload of the same thing keeps the last value.
-		if (!reloading) setState({ status: "loading" });
+		const unwanted = new AbortController();
+		// A change of what is read shows the skeleton again, or what was last read of it; a reload keeps the last value.
+		if (!reloading) {
+			const known = latestLast.current;
+			setState(known === undefined ? { status: "loading" } : { status: "ready", value: known });
+		}
 		setPending(true);
 		const show = (soFar: T) => {
 			if (!live) return;
@@ -134,7 +157,7 @@ export function useLoad<T>(
 					: { status: "ready", value: soFar, partial: true },
 			);
 		};
-		latest.current(show).then(
+		latest.current(show, unwanted.signal).then(
 			(value) => {
 				if (!live) return;
 				setState({ status: "ready", value });
@@ -148,6 +171,7 @@ export function useLoad<T>(
 		);
 		return () => {
 			live = false;
+			unwanted.abort();
 		};
 	}, [...deps, generation, skip]);
 	const reload = useCallback(() => setGeneration((value) => value + 1), []);

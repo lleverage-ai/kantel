@@ -401,7 +401,7 @@ function Connection({
 								: problems.length === 0 && checked?.installUrl === undefined
 									? "Nothing wrong"
 									: "Needs attention"}
-							<Button size="xs" variant="ghost" busy={check.pending} onClick={check.reload}>
+							<Button size="xs" busy={check.pending} onClick={check.reload}>
 								Check again
 							</Button>
 						</span>

@@ -844,13 +844,14 @@ function hostMenu(
 }
 
 /** Used of total, the used figure in the text colour, with a bar under it. */
-function Capacity({ used, total }: { used: number; total: number }) {
+function Capacity({ used, total, unit }: { used: number; total: number; unit?: string }) {
 	const share = usedShare(used, total);
 	const tone = share >= 0.9 ? "bg-status-error" : share >= 0.75 ? "bg-status-approval" : "bg-muted";
 	return (
 		<span className="kt-capacity flex w-24 min-w-0 flex-col gap-1">
 			<span className="text-muted tabular-nums">
 				<span className="text-fg">{number(used)}</span> of {number(total)}
+				{unit === undefined ? null : ` ${unit}`}
 			</span>
 			<span className="block h-1 w-full overflow-hidden rounded-mark bg-active" aria-hidden="true">
 				<span className={`block h-full rounded-mark ${tone}`} style={{ width: `${Math.round(share * 100)}%` }} />
@@ -969,7 +970,6 @@ function HostRow({
 	openings,
 	poll,
 }: RowProps) {
-	const labels = Object.entries(host.labels).sort(([a], [b]) => a.localeCompare(b));
 	const [open, setOpen] = useState(opened);
 	useEffect(() => {
 		if (openings > 0) setOpen(true);
@@ -993,11 +993,7 @@ function HostRow({
 						</span>
 						<span className="flex min-w-0 flex-col">
 							<span className="block truncate font-medium text-fg">{host.name}</span>
-							{labels.length === 0 ? null : (
-								<span className="block font-mono text-code wrap-anywhere whitespace-normal text-muted">
-									{labels.map(([key, value]) => `${key}=${value}`).join(" ")}
-								</span>
-							)}
+							<HostLabels host={host} />
 						</span>
 					</button>
 				</td>
@@ -1011,7 +1007,16 @@ function HostRow({
 					<Machine host={host} />
 				</td>
 				<td className={open ? cellOpen : cell}>
-					{shows ? <HostCpu host={host} live={live} /> : <Capacity used={host.used.vcpus} total={host.vcpus} />}
+					{shows ? (
+						<HostCpu host={host} live={live} />
+					) : (
+						// The heading has the unit where every host shows this; among live percentages this one says its own.
+						<Capacity
+							used={host.used.vcpus}
+							total={host.vcpus}
+							{...(source.usage === undefined ? {} : { unit: "vCPU" })}
+						/>
+					)}
 				</td>
 				<td className={open ? cellOpen : cell}>
 					{shows ? (
@@ -1057,9 +1062,20 @@ function HostRow({
 	);
 }
 
+/** A host's labels, as `key=value`, in order; nothing where it has none. */
+function HostLabels({ host }: { host: Host }) {
+	const labels = Object.entries(host.labels).sort(([a], [b]) => a.localeCompare(b));
+	if (labels.length === 0) return null;
+	return (
+		<span className="block font-mono text-code wrap-anywhere whitespace-normal text-muted">
+			{labels.map(([key, value]) => `${key}=${value}`).join(" ")}
+		</span>
+	);
+}
+
 /**
- * A phone's row: the name with its CPU line and state beside it, then the machine, its vCPU and sandboxes, and ⋯.
- * Tapping it opens its graphs under it.
+ * A phone's row: the name with its CPU line and state beside it, then the machine, its vCPU and sandboxes, its labels,
+ * and ⋯. Tapping it opens its graphs under it, as its chevron says.
  */
 function HostPhoneRow({
 	host,
@@ -1087,38 +1103,44 @@ function HostPhoneRow({
 			<div className="flex min-w-0 items-center gap-2">
 				<button
 					type="button"
-					className="kt-focusable flex min-w-0 flex-1 flex-col gap-1 rounded-control text-left"
+					className="kt-focusable flex min-w-0 flex-1 items-start gap-1 rounded-control text-left"
 					aria-expanded={open}
 					aria-controls={graphsId}
 					onClick={() => setOpen(!open)}
 				>
-					<span className="flex min-w-0 items-center gap-3">
-						<span className="min-w-0 flex-1 truncate text-md font-medium text-fg">{host.name}</span>
-						{source.usage !== undefined && live.status !== "off" ? (
-							<Sparkline
-								{...lineOf(seriesOf(live), (point) => point.cpu, ROW_SPAN_MS)}
-								tone="cpu"
-								loading={live.status === "loading"}
-								label={`${host.name}'s CPU over the last 2 minutes`}
-							/>
-						) : null}
-						<HostState host={host} now={now} />
+					<span className="flex h-6 items-center">
+						<Chevron open={open} />
 					</span>
-					<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
-						<span>
-							{host.os}, {host.arch}
+					<span className="flex min-w-0 flex-1 flex-col gap-1">
+						<span className="flex min-w-0 items-center gap-3">
+							<span className="min-w-0 flex-1 truncate text-md font-medium text-fg">{host.name}</span>
+							{source.usage !== undefined && live.status !== "off" ? (
+								<Sparkline
+									{...lineOf(seriesOf(live), (point) => point.cpu, ROW_SPAN_MS)}
+									tone="cpu"
+									loading={live.status === "loading"}
+									label={`${host.name}'s CPU over the last 2 minutes`}
+								/>
+							) : null}
+							<HostState host={host} now={now} />
 						</span>
-						<span>
-							{number(host.used.vcpus)} of {number(host.vcpus)} vCPU
+						<span className="flex min-w-0 flex-wrap gap-x-3 text-sm text-muted">
+							<span>
+								{host.os}, {host.arch}
+							</span>
+							<span>
+								{number(host.used.vcpus)} of {number(host.vcpus)} vCPU
+							</span>
+							<span>{count(running(host), "sandbox", "sandboxes")}</span>
+							{host.updating !== undefined ? (
+								<span>Updating to {host.updating.version}</span>
+							) : host.updateFailed !== undefined ? (
+								<span className="text-status-error">Update failed</span>
+							) : host.updateAvailable === undefined ? null : (
+								<span className="text-status-approval">Out of date</span>
+							)}
 						</span>
-						<span>{count(running(host), "sandbox", "sandboxes")}</span>
-						{host.updating !== undefined ? (
-							<span>Updating to {host.updating.version}</span>
-						) : host.updateFailed !== undefined ? (
-							<span className="text-status-error">Update failed</span>
-						) : host.updateAvailable === undefined ? null : (
-							<span className="text-status-approval">Out of date</span>
-						)}
+						<HostLabels host={host} />
 					</span>
 				</button>
 				{hostMenu(host, onDrain, onRemove, onUpdate, onLimit, onMove, onEvacuate)}

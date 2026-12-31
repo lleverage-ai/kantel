@@ -12,7 +12,7 @@ import { SegmentedControl, TextField } from "../primitives/controls.tsx";
 import { Dialog } from "../primitives/dialog.tsx";
 import { FormActions, FormField, FormLayout, FormSection, PageHeader } from "../primitives/form-layout.tsx";
 import { PlusIcon } from "../primitives/icons.tsx";
-import { useLoad } from "../primitives/load.ts";
+import { keepRead, lastRead, useLoad } from "../primitives/load.ts";
 import { type PageTab, PageTabs } from "../primitives/page-tabs.tsx";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { Badge } from "../primitives/status.tsx";
@@ -27,6 +27,7 @@ import {
 	type ProxySettingsChange,
 } from "./compute-model.ts";
 import { BUSY_TEXT, type ChangeResult, EgressEditor } from "./egress-editor.ts";
+import type { EgressLogFilters } from "./egress-filters.ts";
 import { EgressLog } from "./egress-log.tsx";
 import {
 	type EgressOverview,
@@ -69,6 +70,9 @@ export interface AccountEgressPageProps {
 	readonly tabHref?: (tab: EgressTab) => string;
 	/** Told when the person shows another view, to put it in the address. */
 	readonly onTab?: (tab: EgressTab) => void;
+	/** The log's filters, where the app keeps them (the address), and how it's told of a change. */
+	readonly filters?: EgressLogFilters;
+	readonly onFilters?: (filters: EgressLogFilters) => void;
 	/** An environment's page, where its rules and protected variables are edited. */
 	readonly environmentHref?: (environmentId: string) => string;
 	/** A sandbox's egress, from a rule that is its own. */
@@ -95,14 +99,21 @@ export function AccountEgressPage({
 	tab: initialTab = "log",
 	tabHref = (tab) => `?tab=${tab}`,
 	onTab,
+	filters,
+	onFilters,
 	environmentHref,
 	sandboxHref,
 	narrow = false,
 	now: fixedNow,
 }: AccountEgressPageProps) {
-	const { state, reload } = useLoad(() => loadEgressOverview(source, account.id), [source, account.id]);
+	const lastKey = `egress ${account.id}`;
+	const { state, reload, pending } = useLoad(() => loadEgressOverview(source, account.id), [source, account.id], {
+		last: lastRead<EgressOverview>(source, lastKey),
+	});
 	const loaded = state.status === "ready" ? state.value : undefined;
-	const [busy, setBusy] = useState<string>();
+	const [changing, setBusy] = useState<string>();
+	// What was last read shows while it is read again, with nothing to change until it has been.
+	const busy = changing ?? (pending ? "read" : undefined);
 	// What the editor has published, with the editor that published it: another account's, or an earlier read's, is old.
 	const [latest, setLatest] = useState<{ readonly editor: EgressEditor; readonly overview: EgressOverview }>();
 	// Every change goes through one editor, one at a time, each written from the newest snapshot.
@@ -126,6 +137,9 @@ export function AccountEgressPage({
 	const [settingsSaves, setSettingsSaves] = useState(0);
 	const now = fixedNow ?? Date.now();
 	const overview = latest !== undefined && latest.editor === editor ? latest.overview : loaded;
+	useEffect(() => {
+		if (overview !== undefined) keepRead(source, lastKey, overview);
+	}, [source, lastKey, overview]);
 
 	const header = (
 		<PageHeader
@@ -318,6 +332,8 @@ export function AccountEgressPage({
 							now={now}
 							narrow={narrow}
 							onAllow={allowFrom}
+							{...(filters === undefined ? {} : { filters })}
+							{...(onFilters === undefined ? {} : { onFilters })}
 							emptyText={
 								overview.sandboxes.length === 0
 									? "No sandboxes yet: their requests will show here."

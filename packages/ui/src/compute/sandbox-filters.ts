@@ -73,10 +73,18 @@ function labelValueText(label: LabelFilter): string {
 	return label;
 }
 
-/** Whether a sandbox has the label, as `labelValue` encodes it. */
-function hasLabel(box: Pick<Sandbox, "labels">, label: LabelFilter): boolean {
-	return Object.entries(box.labels ?? {}).some(([key, value]) => labelValue(key, value) === label);
+const encoded = new WeakMap<object, readonly LabelFilter[]>();
+
+/** A sandbox's labels, as `labelValue` encodes each: once, however often the list is filtered and counted. */
+function labelsOf({ labels }: Pick<Sandbox, "labels">): readonly LabelFilter[] {
+	if (labels === undefined) return [];
+	const known = encoded.get(labels) ?? Object.entries(labels).map(([key, value]) => labelValue(key, value));
+	encoded.set(labels, known);
+	return known;
 }
+
+/** One collator for every comparison: there may be a label for every sandbox, and `localeCompare` makes its own. */
+const byText = new Intl.Collator();
 
 /** Each filter's options, the first being "any". The label is the menu's row; `short`, the trigger's once chosen. */
 export const STATE_FILTERS: readonly { value: StateFilter; label: string }[] = [
@@ -124,36 +132,94 @@ export function matchesSearch(box: Pick<Sandbox, "id" | "name" | "hostname">, se
 	return [box.name, box.hostname, box.id].some((field) => field.toLowerCase().includes(needle));
 }
 
+/** Which options of a filter a sandbox counts under. */
+function optionsOf(box: Sandbox, key: "state" | "snapshot" | "type" | OptionalFilter, now: number): readonly unknown[] {
+	switch (key) {
+		case "state":
+			return [stateBucket(box.state)];
+		case "snapshot":
+			return [snapshotBucket(box, now)];
+		case "type":
+			return [box.kind];
+		case "creator":
+			return [box.creator?.id];
+		case "pool":
+			return [box.poolId];
+		case "host":
+			return [box.hostId];
+		case "label":
+			return labelsOf(box);
+	}
+}
+
+const FILTER_KEYS = ["state", "snapshot", "type", "creator", "pool", "host", "label"] as const;
+
 /** The sandboxes the filters and the search leave, in the order given. */
 export function sandboxesShown(
 	sandboxes: readonly Sandbox[],
 	filters: SandboxFilters,
 	now: number,
 ): readonly Sandbox[] {
+	const set = FILTER_KEYS.filter((key) => (filters[key] ?? "all") !== "all");
 	return sandboxes.filter(
-		(box) =>
-			(filters.state === "all" || stateBucket(box.state) === filters.state) &&
-			(filters.snapshot === "all" || snapshotBucket(box, now) === filters.snapshot) &&
-			(filters.type === "all" || box.kind === filters.type) &&
-			(anyOf(filters, "creator") || box.creator?.id === filters.creator) &&
-			(anyOf(filters, "pool") || box.poolId === filters.pool) &&
-			(anyOf(filters, "host") || box.hostId === filters.host) &&
-			(anyOf(filters, "label") || hasLabel(box, filters.label ?? "")) &&
-			matchesSearch(box, filters.search),
+		(box) => set.every((key) => optionsOf(box, key, now).includes(filters[key])) && matchesSearch(box, filters.search),
 	);
 }
 
 /** How many sandboxes each option of a filter would leave, the other filters and the search as they are. */
-export function filterCounts<K extends "state" | "snapshot" | "type" | OptionalFilter>(
+export function filterCounts<K extends (typeof FILTER_KEYS)[number]>(
 	sandboxes: readonly Sandbox[],
 	filters: SandboxFilters,
 	key: K,
 	options: readonly { value: NonNullable<SandboxFilters[K]> }[],
 	now: number,
 ): ReadonlyMap<NonNullable<SandboxFilters[K]>, number> {
-	return new Map(
-		options.map((option) => [option.value, sandboxesShown(sandboxes, { ...filters, [key]: option.value }, now).length]),
-	);
+	const left = sandboxesShown(sandboxes, { ...filters, [key]: "all" }, now);
+	const counts = new Map<unknown, number>([["all", left.length]]);
+	for (const box of left)
+		for (const option of optionsOf(box, key, now))
+			if (option !== "all") counts.set(option, (counts.get(option) ?? 0) + 1);
+	return new Map(options.map((option) => [option.value, counts.get(option.value) ?? 0]));
+}
+
+/** Each filter's name in the address. */
+const PARAMS: Readonly<Record<keyof SandboxFilters, string>> = {
+	search: "q",
+	state: "state",
+	type: "type",
+	snapshot: "saved",
+	creator: "by",
+	pool: "pool",
+	host: "host",
+	label: "label",
+};
+export const SANDBOX_FILTER_PARAMS: readonly string[] = Object.values(PARAMS);
+
+/** The filters and search an address's query names; a value that isn't one of a filter's is any. */
+export function filtersOf(search: string): SandboxFilters {
+	const params = new URLSearchParams(search);
+	const one = <T extends string>(key: keyof SandboxFilters, options: readonly { value: T }[]): T | "all" =>
+		options.find((option) => option.value === params.get(PARAMS[key]))?.value ?? "all";
+	const any = (key: OptionalFilter) => params.get(PARAMS[key]) || "all";
+	return {
+		search: params.get(PARAMS.search) ?? "",
+		state: one("state", STATE_FILTERS),
+		snapshot: one("snapshot", SNAPSHOT_FILTERS),
+		type: one("type", TYPE_FILTERS),
+		creator: any("creator"),
+		pool: any("pool"),
+		host: any("host"),
+		label: any("label"),
+	};
+}
+
+/** `params` with the filters in it, only those that narrow the list. */
+export function setFilters(params: URLSearchParams, filters: SandboxFilters): void {
+	for (const key of Object.keys(PARAMS) as (keyof SandboxFilters)[]) {
+		const value = filters[key] ?? "all";
+		if (value === NO_FILTERS[key]) params.delete(PARAMS[key]);
+		else params.set(PARAMS[key], value);
+	}
 }
 
 /** Whether anything narrows the list. */
@@ -246,16 +312,12 @@ export function labelFilters(
 	sandboxes: readonly Pick<Sandbox, "labels">[],
 	chosen: LabelFilter = "all",
 ): readonly { value: LabelFilter; label: string }[] {
-	const labels = new Map<LabelFilter, string>();
-	for (const box of sandboxes) {
-		for (const [key, value] of Object.entries(box.labels ?? {}))
-			labels.set(labelValue(key, value), labelText(key, value));
-	}
-	if (chosen !== "all" && !labels.has(chosen)) labels.set(chosen, labelValueText(chosen));
+	const labels = new Set(sandboxes.flatMap(labelsOf));
+	if (chosen !== "all") labels.add(chosen);
 	return [
 		{ value: "all", label: "Any label" },
 		...[...labels]
-			.map(([value, label]) => ({ value, label }))
-			.sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)),
+			.map((value) => ({ value, label: labelValueText(value) }))
+			.sort((a, b) => byText.compare(a.label, b.label) || byText.compare(a.value, b.value)),
 	];
 }

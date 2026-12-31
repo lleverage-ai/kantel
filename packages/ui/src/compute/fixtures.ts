@@ -1400,9 +1400,10 @@ export const TELEMETRY: TelemetrySettings = {
 	lastExport: { at: FIXTURE_NOW - 30_000, ok: true },
 };
 
-/** A host's disk as it measured it 3 minutes before `FIXTURE_NOW`: its parts in GB, the rest of 6% of it other. */
+/** A host's disk as it measured it 3 minutes before `FIXTURE_NOW`: what is used of it and its parts in GB, the rest other. */
 function sampleDiskUsage(
 	totalGb: number,
+	usedGb: number,
 	parts: {
 		readonly saved: number;
 		readonly automatic: number;
@@ -1413,18 +1414,17 @@ function sampleDiskUsage(
 	},
 ): HostDisk {
 	const gb = (value: number) => Math.round(value * 1024 ** 3);
-	const other = gb(totalGb * 0.06);
 	const known = gb(parts.saved + parts.automatic + parts.sandboxes + parts.images + parts.templates + parts.bundles);
 	return {
 		totalBytes: gb(totalGb),
-		usedBytes: known + other,
+		usedBytes: gb(usedGb),
 		savedSnapshots: gb(parts.saved),
 		automaticSnapshots: gb(parts.automatic),
 		sandboxes: gb(parts.sandboxes),
 		images: gb(parts.images),
 		templates: gb(parts.templates),
 		bundles: gb(parts.bundles),
-		other,
+		other: gb(usedGb) - known,
 		measuredAt: FIXTURE_NOW - 3 * MINUTE,
 	};
 }
@@ -1447,10 +1447,10 @@ export const HOSTS: readonly Host[] = [
 		labels: { site: "fsn1", tier: "microvm" },
 		lastSeenAt: FIXTURE_NOW - 3_000,
 		joinedAt: FIXTURE_NOW - 30 * DAY,
-		disk: sampleDiskUsage(3_840, {
-			saved: 182,
-			automatic: 611,
-			sandboxes: 1_204,
+		disk: sampleDiskUsage(3_840, 1_210, {
+			saved: 82,
+			automatic: 231,
+			sandboxes: 524,
 			images: 38,
 			templates: 96,
 			bundles: 9,
@@ -1482,16 +1482,16 @@ export const HOSTS: readonly Host[] = [
 		vcpus: 64,
 		memoryGb: 256,
 		diskGb: 3_840,
-		used: { vcpus: 12, memoryGb: 40, diskGb: 2_960 },
+		used: { vcpus: 12, memoryGb: 40, diskGb: 3_570 },
 		sandboxes: { isolates: 4, microvms: 3 },
 		kvm: true,
 		nestedVirtualisation: true,
 		labels: { site: "fsn1", tier: "microvm" },
 		lastSeenAt: FIXTURE_NOW - 5_000,
 		joinedAt: FIXTURE_NOW - 30 * DAY,
-		disk: sampleDiskUsage(3_840, {
+		disk: sampleDiskUsage(3_840, 3_570, {
 			saved: 1_310,
-			automatic: 1_906,
+			automatic: 1_604,
 			sandboxes: 288,
 			images: 38,
 			templates: 96,
@@ -1517,7 +1517,14 @@ export const HOSTS: readonly Host[] = [
 		labels: { owner: "tom", site: "home" },
 		lastSeenAt: FIXTURE_NOW - 2_000,
 		joinedAt: FIXTURE_NOW - 6 * DAY,
-		disk: sampleDiskUsage(1_000, { saved: 41, automatic: 66, sandboxes: 187, images: 21, templates: 24, bundles: 2 }),
+		disk: sampleDiskUsage(1_000, 310, {
+			saved: 41,
+			automatic: 66,
+			sandboxes: 96,
+			images: 21,
+			templates: 24,
+			bundles: 2,
+		}),
 		savedSnapshotLimitBytes: 50 * 1024 ** 3,
 		poolId: "pool_default",
 	},
