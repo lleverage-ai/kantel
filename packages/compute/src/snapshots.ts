@@ -21,7 +21,7 @@ import type { SandboxAccess } from "./sandbox-access.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
 import { hostRef, refHost, refId } from "./snapshot-refs.ts";
-import type { ComputeStore, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type { ComputeStore, StoredDiskHolder, StoredHost, StoredSandbox, StoredSnapshot } from "./store.ts";
 import type { ComputeLimits } from "./usage.ts";
 import { bytesToBase64, homeFor, newestFirst, notFound, randomId, resolvePath, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -152,52 +152,72 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	}
 
 	/**
-	 * The hosts a saved snapshot is on, for its details (`Snapshot.hosts`), as their hosts report them: the catalogue's
+	 * The hosts each saved snapshot is on (`Snapshot.hosts`), by its ID, as their hosts report them: the catalogue's
 	 * holders of its disk under its ref (`snapshot` holders), held or being fetched, the host it was taken on first, each
 	 * with whether a sandbox made from it there restores its memory (its own host, or a copy whose memory is held there
 	 * too). One rule for every snapshot whose holdings are reported. Those that aren't, an isolate's (only the microVM
 	 * tier reports snapshots) and a ref naming its host with no holder (its host may be from before hosts reported them),
 	 * are listed on the host they were taken on, as their save said, the only word there is. A revoked host holds
-	 * nothing. Each is named only to a caller who may be told of it (`mayKnowHost`). Undefined for an automatic
-	 * snapshot, or one not yet ready.
+	 * nothing. Each is named only to a caller who may be told of it (`mayKnowHost`). None for an automatic snapshot, or
+	 * one not yet ready. The holders and the hosts are each read once for them all.
 	 */
 	async function snapshotHostsView(
 		principal: Principal,
-		snapshot: StoredSnapshot,
-	): Promise<computeSchema.SnapshotHost[] | undefined> {
-		const { ref } = snapshot;
-		if (snapshot.kind !== "saved" || ref === undefined) return undefined;
-		const origin = await hostOfSnapshot(snapshot);
-		const byVersion = await diskHolders.holdersOf("snapshot", refId(ref));
-		const of = (version: string) => (byVersion.get(version) ?? []).filter((holder) => holder.ref === ref);
-		const disks = of("disk").filter((holder) => holder.state !== "deleting");
-		const unreported = snapshot.sandboxType === "isolate" || (refHost(ref) !== undefined && disks.length === 0);
-		let entries: { hostId: string; state: "held" | "fetching"; memory: boolean }[];
-		if (unreported) {
-			entries = origin === undefined ? [] : [{ hostId: origin, state: "held", memory: snapshot.memory }];
-		} else {
-			const withMemory = new Set(
-				of("memory")
-					.filter((holder) => holder.state === "held")
-					.map((holder) => holder.hostId),
-			);
-			entries = disks
-				.map((holder) => {
-					const held = holder.state === "held";
-					const memory = snapshot.memory && held && (holder.hostId === origin || withMemory.has(holder.hostId));
-					return { hostId: holder.hostId, state: held ? ("held" as const) : ("fetching" as const), memory };
-				})
-				.sort((a, b) => Number(b.hostId === origin) - Number(a.hostId === origin));
+		snapshots: readonly StoredSnapshot[],
+	): Promise<Map<string, computeSchema.SnapshotHost[]>> {
+		const saved = snapshots.flatMap((snapshot) =>
+			snapshot.kind === "saved" && snapshot.ref !== undefined ? [{ ...snapshot, ref: snapshot.ref }] : [],
+		);
+		if (saved.length === 0) return new Map();
+		const [holders, origins] = await Promise.all([
+			store.diskHolders.list({}, { objectId: unique(saved.map(({ ref }) => refId(ref))) }),
+			Promise.all(saved.map(hostOfSnapshot)),
+		]);
+		const placed = saved.map((snapshot, at) => ({
+			snapshot,
+			entries: heldOn(
+				snapshot,
+				origins[at],
+				holders.filter((holder) => holder.kind === "snapshot" && holder.ref === snapshot.ref),
+			),
+		}));
+		const hostIds = unique(placed.flatMap(({ entries }) => entries.map(({ hostId }) => hostId)));
+		const hosts = new Map(
+			hostIds.length === 0 ? [] : (await store.hosts.list(undefined, { id: hostIds })).map((host) => [host.id, host]),
+		);
+		return new Map(
+			placed.map(({ snapshot, entries }) => [
+				snapshot.id,
+				entries.flatMap(({ hostId, state, memory }) => {
+					const host = hosts.get(hostId);
+					if (host?.state === "revoked") return [];
+					const named = host !== undefined && mayKnowHost(principal, host, snapshot.accountId);
+					return [{ ...(named ? { hostId: host.id, hostName: host.name } : {}), state, memory }];
+				}),
+			]),
+		);
+	}
+
+	/** Where `snapshotHostsView` lists one snapshot, by its `holders` and the host it was taken on (`origin`). */
+	function heldOn(
+		snapshot: StoredSnapshot & { readonly ref: string },
+		origin: string | undefined,
+		holders: readonly StoredDiskHolder[],
+	): { hostId: string; state: "held" | "fetching"; memory: boolean }[] {
+		const disks = holders.filter((holder) => holder.version === "disk" && holder.state !== "deleting");
+		if (snapshot.sandboxType === "isolate" || (refHost(snapshot.ref) !== undefined && disks.length === 0)) {
+			return origin === undefined ? [] : [{ hostId: origin, state: "held", memory: snapshot.memory }];
 		}
-		if (entries.length === 0) return [];
-		const hostIds = unique(entries.map(({ hostId }) => hostId));
-		const hosts = new Map((await store.hosts.list(undefined, { id: hostIds })).map((host) => [host.id, host]));
-		return entries.flatMap(({ hostId, state, memory }) => {
-			const host = hosts.get(hostId);
-			if (host?.state === "revoked") return [];
-			const named = host !== undefined && mayKnowHost(principal, host, snapshot.accountId);
-			return [{ ...(named ? { hostId: host.id, hostName: host.name } : {}), state, memory }];
-		});
+		const withMemory = new Set(
+			holders.filter((holder) => holder.version === "memory" && holder.state === "held").map((holder) => holder.hostId),
+		);
+		return disks
+			.map((holder) => {
+				const held = holder.state === "held";
+				const memory = snapshot.memory && held && (holder.hostId === origin || withMemory.has(holder.hostId));
+				return { hostId: holder.hostId, state: held ? ("held" as const) : ("fetching" as const), memory };
+			})
+			.sort((a, b) => Number(b.hostId === origin) - Number(a.hostId === origin));
 	}
 
 	/**
@@ -437,16 +457,17 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const sources = unique(pageItems.flatMap((snapshot) => savedOf(snapshot) ?? []));
 			const readable =
 				sources.length === 0 ? undefined : await readableOf(principal, sources, "sandboxes:read", acting);
-			const items = pageItems.map((snapshot) => {
+			const told = pageItems.map((snapshot) => ({
+				...snapshot,
+				memory: snapshot.memory || (snapshot.ref !== undefined && memoryRefs.has(snapshot.ref)),
+			}));
+			const hostsOf = query.hosts === true ? await snapshotHostsView(principal, told) : undefined;
+			const items = told.map((snapshot) => {
 				const source = savedOf(snapshot);
+				const hosts = hostsOf?.get(snapshot.id);
 				return {
-					...snapshotView(
-						{
-							...snapshot,
-							memory: snapshot.memory || (snapshot.ref !== undefined && memoryRefs.has(snapshot.ref)),
-						},
-						uses.get(snapshot.id) ?? 0,
-					),
+					...snapshotView(snapshot, uses.get(snapshot.id) ?? 0),
+					...(hosts === undefined ? {} : { hosts }),
 					...(source === undefined ? {} : { sandboxName: readable?.get(source)?.name ?? "" }),
 				};
 			});
@@ -645,7 +666,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:read");
 			const uses = (await usesIn(snapshot.accountId, [snapshot.id])).get(snapshot.id) ?? 0;
 			const memory = await holdsMemory(snapshot);
-			const hosts = await snapshotHostsView(principal, { ...snapshot, memory });
+			const hosts = (await snapshotHostsView(principal, [{ ...snapshot, memory }])).get(snapshot.id);
 			return { ...snapshotView({ ...snapshot, memory }, uses), ...(hosts === undefined ? {} : { hosts }) };
 		},
 

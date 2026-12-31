@@ -22,6 +22,7 @@ The account's snapshots, newest first: saved ones, one sandbox's history (`sandb
 | `account` | string | no | The account to act in: the caller's personal account (the default for a person) or an organisation they belong to. An API key always acts in its own account, and naming another is `forbidden`. |
 | `kind` | [SnapshotKind](/api/reference/types/#snapshotkind) | no | `automatic`: one of a sandbox's own history, taken at each stop or pause and when asked for; the newest is what a resume, or a fork of a stopped sandbox, uses, and older ones expire. `saved`: kept under a name until deleted, and usable as a template for new sandboxes, even after its sandbox is deleted. |
 | `sandboxId` | string | no |  |
+| `hosts` | boolean | no | Give each saved snapshot its `hosts`, as its details have them. A gateway from before this leaves them out. |
 | `limit` | integer | no | At most this many; default 50. (minimum 1, maximum 500) |
 | `cursor` | string | no | A previous page's `nextCursor`. |
 
