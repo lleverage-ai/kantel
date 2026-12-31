@@ -483,7 +483,7 @@ func ownHosts() cli.Section {
 					sync = true
 				case "off":
 				default:
-					return cli.Fail("sync is on or off, not " + c.Arg(1))
+					return cli.Usage("sync is on or off, not " + c.Arg(1))
 				}
 				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
 					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Sync: &sync}, api.Raw(raw))
@@ -505,7 +505,7 @@ func ownHosts() cli.Section {
 			Run: func(c *cli.Context) error {
 				mode := api.UpdatePoolBodyPlacement(c.Arg(1))
 				if mode != "warm" && mode != "balanced" {
-					return cli.Fail("placement is warm or balanced, not " + c.Arg(1))
+					return cli.Usage("placement is warm or balanced, not " + c.Arg(1))
 				}
 				return poolCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Pool, error) {
 					return client.UpdateAccountPool(c.Ctx, id, api.UpdatePoolBody{Placement: &mode}, api.Raw(raw))
@@ -528,8 +528,8 @@ func ownHosts() cli.Section {
 				limit := api.Null[float64]()
 				if c.Arg(1) != "off" {
 					v, err := strconv.ParseFloat(c.Arg(1), 64)
-					if err != nil || v < 0.25 || v > 16 {
-						return cli.Fail("vcpus-per-cpu is a number from 0.25 to 16, or off, not " + c.Arg(1))
+					if err != nil || !(v >= 0.25 && v <= 16) {
+						return cli.Usage("vcpus-per-cpu is a number from 0.25 to 16, or off, not " + c.Arg(1))
 					}
 					limit = api.Of(v)
 				}

@@ -37,7 +37,7 @@ func viewAccessBody(c *cli.Context) (api.ViewAccessBody, error) {
 	return api.ViewAccessBody{ViewOnly: TruePtr(c, "view-only"), TTLMinutes: ttl}, err
 }
 
-// exposePort is host (and the older port expose): the port's URL.
+// exposePort is port expose: the port's URL.
 func exposePort(c *cli.Context) error {
 	port, err := WholeOf(c.Arg(1), "port", 1)
 	if err != nil {
@@ -59,20 +59,16 @@ func exposePort(c *cli.Context) error {
 func access() cli.Section {
 	return cli.Section{Title: "Ports, SSH, desktop and browser", Commands: []*cli.Command{
 		{
-			Name: "host", Summary: "Give a port in a sandbox an HTTPS URL, and print it", Args: idPortArgs,
+			Name: "port expose", Summary: "Give a port in a sandbox an HTTPS URL, and print it", Args: idPortArgs,
 			Flags: []cli.Flag{publicFlag},
 			Details: "The URL carries a token unless --public: anyone holding the whole URL can open it. Asking again for the\n" +
 				"same port gives the same URL. Start the server first, with kantel exec <sandbox> --detach -- <command>.\n" +
 				"kantel port list shows a sandbox's ports, and kantel port hide <sandbox> <port> stops one working.",
 			Examples: []cli.Example{
-				{What: "A private HTTPS URL for port 3000 (it carries a token)", Line: "kantel host sbx_4kq9x2mt 3000"},
-				{What: "One anyone may open", Line: "kantel host sbx_4kq9x2mt 8080 --public"},
+				{What: "A private HTTPS URL for port 3000 (it carries a token)", Line: "kantel port expose sbx_4kq9x2mt 3000"},
+				{What: "One anyone may open", Line: "kantel port expose sbx_4kq9x2mt 8080 --public"},
 			},
 			Run: exposePort,
-		},
-		{
-			Name: "port expose", Hidden: true, Summary: "Give a port in a sandbox an HTTPS URL", Args: idPortArgs,
-			Flags: []cli.Flag{publicFlag}, Run: exposePort,
 		},
 		{
 			Name: "port list", Summary: "A sandbox's exposed ports", Args: SandboxArg,

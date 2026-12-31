@@ -100,13 +100,13 @@ const freshBoot = ({
 	"snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages"
 > => fresh;
 
-export interface CreatesOptions extends Omit<CreatePlansOptions, "access" | "egress" | "mounts" | "stickyDisks"> {
+export interface CreatesOptions extends Omit<CreatePlansOptions, "egress" | "mounts" | "stickyDisks"> {
 	readonly store: ComputeStore;
 	readonly backend: SandboxBackend;
 	readonly work: Pick<GatewayWork, "keepGoing" | "track">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
 	readonly claims: Pick<SandboxClaims, "keep">;
-	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor" | "settledFor">;
+	readonly access: Pick<SandboxAccess, "mayUse" | "sandboxFor" | "settledFrom">;
 	readonly snapshotBytes: CreatePlansOptions["snapshotBytes"] & Pick<SnapshotBytes, "adopt" | "deletedMeanwhile">;
 	readonly stickyDisks: StickyDisks;
 	/** Absent with mounts off. */
@@ -142,13 +142,17 @@ export interface Creates {
 	): Promise<{ items: Sandbox[] }>;
 }
 
+/** A new sandbox's host's record, for its answer, from those read to place it: not read again. */
+const hostsRead = ({ hosts }: Pick<CreatePlan, "hosts">) =>
+	new Map(hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
+
 type BootEgress = Awaited<ReturnType<Egress["bootEgressFor"]>>;
 
 export function createCreates(options: CreatesOptions): Creates {
 	const { store, backend, now, claims, mounts, once, saying, insertWithinCapacity, sandboxView } = options;
 	const { keepGoing, track } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
-	const { mayUse, sandboxFor } = options.access;
+	const { mayUse, sandboxFor, settledFrom } = options.access;
 	const { adopt, deletedMeanwhile } = options.snapshotBytes;
 	const { bindStickyDisks, stickySpecOf } = options.stickyDisks;
 	const { bootEgressFor } = options.egress;
@@ -372,8 +376,7 @@ export function createCreates(options: CreatesOptions): Creates {
 			const sandbox = recordOf(principal, plan);
 			const { stored, egress } = await storeCreate(principal, plan, sandbox);
 			const work = claims.keep("booting", stored).over(() => bootCreated(plan, stored, egress));
-			// Its host's record from those read for placement, not read again.
-			const placedOn = new Map(plan.hosts.map((host) => [host.id, Promise.resolve<StoredHost | undefined>(host)]));
+			const placedOn = hostsRead(plan);
 			if (body.wait !== true) {
 				keepGoing(work, "create");
 				// As written, with none of its environments that went meanwhile: it is starting.
@@ -570,14 +573,13 @@ export function createCreates(options: CreatesOptions): Creates {
 	): Promise<{ items: Sandbox[] }> {
 		const { sandbox, role } = await sandboxFor(principal, sandboxId, "sandboxes:write");
 		return once(principal, "forkSandbox", { params: { sandboxId }, body, idempotencyKey }, async () => {
-			const plan = await planFork(principal, sandbox.id, body);
+			const plan = await planFork(principal, await settledFrom(principal, sandbox), body);
 			const forks = forkRecords(principal, plan);
 			const { stored, egress } = await storeForks(principal, plan, forks);
 			const work = bootForks(principal, role, plan, stored, egress);
 			if (body.wait === true) await work;
 			else keepGoing(work, "fork");
-			// Their host's record read once for them all.
-			const hosts = new Map<string, Promise<StoredHost | undefined>>();
+			const hosts = hostsRead(plan);
 			// As written while they start, without the environments that went meanwhile. Waited for, each is read once all have
 			// booted: one may have been stopped or deleted while the others did.
 			const items = await inTurns(stored, RECORDS_AT_ONCE, async (fork) =>

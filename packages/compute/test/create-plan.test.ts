@@ -107,13 +107,11 @@ async function plans(
 		if (found === undefined) throw notFound("snapshot");
 		return found;
 	};
-	let capacity = Number.POSITIVE_INFINITY;
 	const made = createCreatePlans({
 		store,
 		backend,
 		now,
 		hosts: registry,
-		access: { settledFor: async (_principal, id) => (await store.sandboxes.get(id)) as StoredSandbox },
 		snapshots: {
 			snapshotFrom: (_principal, _account, from) => snapshotNamed(from),
 			checkAutoUpgradeFrom: (_principal, _account, from) => snapshotNamed(from),
@@ -129,7 +127,7 @@ async function plans(
 			snapshotCopiesOf: async (each) => ({
 				holders: [{ hostId: each.hostId ?? "", memory: false }],
 				fetch,
-				memory: false,
+				memory: each.memory === true,
 			}),
 		},
 		stickyDisks: {
@@ -150,18 +148,13 @@ async function plans(
 		},
 		environments: { environmentsNamed: async () => [], refuseProtectedClashes: () => {} },
 		egress: { resolved: (environments) => resolveEnvironments(environments, (repo) => repo.url) },
-		requireCapacity: async (_account, adding) => {
-			if (adding > capacity) throw new KantelError("exhausted", "The account is full");
-		},
 	});
 	return {
 		store,
 		create: (body: CreateBody, account = ORG, principal: Principal = TOM) =>
 			made.planCreate(principal, { account, role: "member" }, body),
-		fork: (body: Parameters<typeof made.planFork>[2], room = capacity) => {
-			capacity = room;
-			return made.planFork(TOM, "sbx_source", body);
-		},
+		fork: async (body: Parameters<typeof made.planFork>[2]) =>
+			made.planFork(TOM, (await store.sandboxes.get("sbx_source")) as StoredSandbox, body),
 	};
 }
 
@@ -375,8 +368,6 @@ describe("a fork's plan", () => {
 			expect(await refusal(fork(body))).toMatch(as);
 			expect(await store.sandboxes.list()).toHaveLength(1);
 		}
-		const { fork } = await plans();
-		expect(await refusal(fork({ count: 3 }, 2))).toMatch(/^exhausted/);
 	});
 
 	it("copies the running machine, or the one its snapshot was taken of", async () => {

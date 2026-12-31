@@ -490,7 +490,7 @@ export const HostUnreachableMobile: Story = () => (
 );
 HostUnreachableMobile.meta = { width: 390 };
 
-/** One lost with its host: Lost, what happened under its row, and only New like this and Delete in its menu. */
+/** One lost with its host: Lost, what happened under its row, with New like this, and only that and Delete in its menu. */
 export const Lost: Story = () => <Scenario options={{ lost: ["sbx_7f3k2m9qa1"] }} />;
 
 /** The same on a phone. */

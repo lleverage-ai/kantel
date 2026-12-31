@@ -232,8 +232,11 @@ func TestExecEndsItsCommandWhenKantelIsEnded(t *testing.T) {
 		"a kill refused": {following: func() { kill(syscall.SIGINT) }, kill: kantelError(403, "forbidden", "No"), exit: 130,
 			says: "couldn't end the command (forbidden: No): kantel kill sbx_test1 cmd_1 tries again"},
 		"a kill its host didn't take": {following: func() { kill(syscall.SIGINT) },
-			kill: command(map[string]any{"state": "killed", "stderr": "it may still be running: host away"}), exit: 130,
-			says: "couldn't end the command"},
+			kill: command(map[string]any{"state": "killed", "mayBeRunning": true}), exit: 130,
+			says: "its sandbox hasn't been told yet, so it may still be running. Kill it again with kantel kill sbx_test1 cmd_1"},
+		"a kill an older gateway's host didn't take": {following: func() { kill(syscall.SIGINT) },
+			kill: command(map[string]any{"state": "killed", "stderr": killNote}), exit: 130,
+			says: "unless a later kill has, it may still be running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			killed := make(chan struct{})
@@ -486,6 +489,7 @@ func TestListsCommandsAndKillsOne(t *testing.T) {
 	k := run(t, []string{"kill", "sbx_test1", "cmd_1"}, opts{routes: rs})
 	eq(t, "kill exit", k.Code, 0)
 	eq(t, "kill", k.Stdout, "cmd_1 killed\n")
+	eq(t, "kill stderr", k.Stderr, "")
 	// exec --status and --kill.
 	status := run(t, []string{"exec", "sbx_test1", "--status", "cmd_1"}, opts{routes: routes{commandOne: func(call) any {
 		return running(map[string]any{"command": "npm run dev", "stdout": "ready\n"})
@@ -495,6 +499,37 @@ func TestListsCommandsAndKillsOne(t *testing.T) {
 	eq(t, "status stderr", status.Stderr, "kantel: cmd_1 running: npm run dev\n")
 	k = run(t, []string{"exec", "sbx_test1", "--kill", "cmd_1"}, opts{routes: rs})
 	eq(t, "exec --kill", k.Stdout, "cmd_1 killed\n")
+}
+
+// killNote is what Kantel leaves in a command's stderr when its host was out of reach of a kill.
+const killNote = "Kantel marked this command killed but couldn't stop it, so it may still be running: the host disconnected; kill it again to retry\n"
+
+func TestSaysWhenAKilledCommandMayStillRun(t *testing.T) {
+	killed := func(fields map[string]any) map[string]any {
+		fields["state"], fields["exitCode"] = "killed", 137
+		return command(fields)
+	}
+	may := killed(map[string]any{"mayBeRunning": true})
+	rs := routes{
+		"GET /v1/sandboxes/sbx_test1/commands": func(call) any {
+			return map[string]any{"items": []any{may, killed(map[string]any{"id": "cmd_2"})}}
+		},
+		killOne:       func(call) any { return may },
+		commandOne:    func(call) any { return may },
+		commandFollow: func(call) any { return map[string]any{"command": may} },
+	}
+	listed := run(t, []string{"ps", "sbx_test1"}, opts{routes: rs}).Stdout
+	if !regexp.MustCompile(`cmd_1\s+killed 137 \(may still be running\)`).MatchString(listed) || strings.Count(listed, "may still") != 1 {
+		t.Errorf("ps: %q", listed)
+	}
+	for _, args := range [][]string{{"kill", "sbx_test1", "cmd_1"}, {"exec", "sbx_test1", "--kill", "cmd_1"},
+		{"exec", "sbx_test1", "--status", "cmd_1"}, {"attach", "sbx_test1", "cmd_1"}} {
+		contains(t, strings.Join(args, " "), run(t, args, opts{routes: rs}).Stderr, "marked killed, but its sandbox hasn't been told yet, "+
+			"so it may still be running. Kill it again with kantel kill sbx_test1 cmd_1; on a paused sandbox, the kill goes as it resumes\n")
+	}
+	j := run(t, []string{"kill", "sbx_test1", "cmd_1", "--json"}, opts{routes: rs})
+	contains(t, "json", j.Stdout, `"mayBeRunning": true`)
+	eq(t, "json stderr", j.Stderr, "")
 }
 
 func TestPutStillWorksAsFilesPut(t *testing.T) {

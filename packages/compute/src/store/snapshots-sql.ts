@@ -3,6 +3,7 @@ import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
 import { type StoredSandbox, UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
 import {
+	type SavedForName,
 	type SavedSnapshotDisk,
 	SNAPSHOT_DEPENDENT_FIELDS,
 	type SnapshotsStore,
@@ -37,9 +38,31 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 	const savedOfAccount = `kind = 'snapshots' AND ${accountIs} AND ${snapshotByKind}`;
 	const writeAsRead =
 		"UPDATE compute_api_records SET data = ?, version = version + 1 WHERE kind = 'snapshots' AND id = ? AND version = ?";
-	/** Whether an account's saved snapshots are all as they were read: none is there that wasn't, or has changed since. */
-	const savedAsRead = `NOT EXISTS (SELECT 1 FROM compute_api_records WHERE ${savedOfAccount}
-		AND (id || ':' || version) NOT IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"}))`;
+	const isReady = `${textField(postgres, "state")} = 'ready'`;
+	const isNamed = `${isReady} AND ${textField(postgres, "name")} = ?`;
+	const jsonRow = "(seq, version, data)";
+	/**
+	 * One row, however many an account has saved: how many are ready, and the records of a name and of one ID, whole. No
+	 * index has a snapshot's name, so both come of one walk of the account's.
+	 */
+	const savedForNameSql = `SELECT COUNT(*) FILTER (WHERE ${isReady}) AS saved,
+			${postgres ? `json_agg(json_build_array${jsonRow})` : `json_group_array(json_array${jsonRow})`} FILTER (WHERE id = ? OR (${isNamed}))${postgres ? "::text" : ""} AS found
+		FROM compute_api_records WHERE ${savedOfAccount}`;
+	/** An account's ready saved snapshots of a name and their number, with the record `id`, each record with its version. */
+	async function readSaved(accountId: string, name: string, id: string) {
+		const [row] = await driver.query(savedForNameSql, [id, name, accountId, "saved"]);
+		const found = (JSON.parse(String(row?.found ?? "[]")) as [number, number, string][])
+			.sort(([one], [other]) => one - other)
+			.map(([, version, data]) => ({ version, record: JSON.parse(data) as StoredSnapshot }));
+		const named = found.filter(({ record }) => record.state === "ready" && record.name === name);
+		const saved: SavedForName = { named: named.map(({ record }) => record), count: sqlNumber(row?.saved) };
+		return { found, named, saved };
+	}
+	/** Whether a name's ready records are those that were read, unchanged, and no more are saved in all than were then. */
+	const savedAsRead = `(SELECT COUNT(*) FILTER (WHERE ${isReady}) <= ?
+			AND COUNT(*) FILTER (WHERE ${isNamed}) = ?
+			AND COUNT(*) FILTER (WHERE (id || ':' || version) IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"})) = ?
+		FROM compute_api_records WHERE ${savedOfAccount})`;
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
 	const expiredAutomaticSql = `SELECT data FROM compute_api_records
 		WHERE kind = 'snapshots'
@@ -226,20 +249,16 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		async listExpiredAutomaticSnapshots(at) {
 			return (await driver.query(expiredAutomaticSql, [at])).map((row) => parse<StoredSnapshot>(row));
 		},
-		async admitSavedSnapshot({ id, accountId }, admit) {
+		savedForName: async (accountId, name) => (await readSaved(accountId, name, "")).saved,
+		async admitSavedSnapshot({ id, accountId, name = "" }, admit) {
 			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQL driver with batchQuery");
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const rows = (
-					await driver.query(
-						`SELECT id, version, data FROM compute_api_records WHERE ${savedOfAccount} ORDER BY +seq`,
-						[accountId, "saved"],
-					)
-				).map((row) => ({ version: sqlNumber(row.version), record: parse<StoredSnapshot>(row) }));
-				const versions = new Map(rows.map(({ version, record }) => [record.id, version]));
+				const { found, named, saved } = await readSaved(accountId, name, id);
+				const versions = new Map(found.map(({ version, record }) => [record.id, version]));
 				const versionOf = (snapshotId: string) => versions.get(snapshotId) ?? 0;
-				const saving = rows.find(({ record }) => record.id === id)?.record;
+				const saving = found.find(({ record }) => record.id === id)?.record;
 				if (saving?.state !== "creating") return undefined;
-				const replaced = admit(rows.flatMap(({ record }) => (record.state === "ready" ? [record] : [])));
+				const replaced = admit(saved);
 				const data = JSON.stringify({ ...saving, state: "ready" } satisfies StoredSnapshot);
 				const writes = [id, ...replaced.map((record) => record.id)];
 				// On Postgres, saves of one account take turns, and what is to be written is held from here: so what the first
@@ -261,9 +280,13 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 							data,
 							id,
 							versionOf(id),
+							saved.count,
+							name,
+							named.length,
+							JSON.stringify(named.map(({ version, record }) => `${record.id}:${version}`)),
+							named.length,
 							accountId,
 							"saved",
-							JSON.stringify([...versions].map(([snapshotId, version]) => `${snapshotId}:${version}`)),
 						],
 					},
 					...replaced.map((record) => ({

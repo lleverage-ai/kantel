@@ -60,7 +60,7 @@ import { whyNoFork, whyNoForkFrom } from "./sandbox-fork.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
 import { countdownText, shortId } from "./sandbox-row-cells.tsx";
-import { failureOf } from "./sandbox-row-failure.tsx";
+import { Failure, failureOf } from "./sandbox-row-failure.tsx";
 import { filtersOffered } from "./sandbox-toolbar.tsx";
 import { sandboxViewShown } from "./sandbox-view.ts";
 import { quickSandbox } from "./sandboxes-new.tsx";
@@ -285,8 +285,19 @@ describe("a sandbox lost with its host", () => {
 	it("says Lost, and why under its row", () => {
 		const label = renderToStaticMarkup(createElement(SandboxStateLabel, { sandbox: lost })).replace(/<[^>]+>/g, "");
 		expect(label).toBe("Lost");
-		expect(failureOf({ state: "lost", error: "Its host stayed disconnected." })).toBe("Its host stayed disconnected.");
-		expect(failureOf({ state: "lost" })).toBe("Its host was lost, and it went with it.");
+		expect(failureOf({ state: "lost", error: "Its host stayed disconnected." })).toBe(
+			"Its host stayed disconnected. Its files went with it.",
+		);
+		expect(failureOf({ state: "lost" })).toBe("Its host was lost. Its files went with it.");
+	});
+
+	it("offers a new one like it beside why, where one can be made", () => {
+		const shown = (onLike: (() => void) | undefined) =>
+			renderToStaticMarkup(
+				createElement(Failure, { sandbox: lost, text: "", step: undefined, act: () => {}, onLike, busy: undefined }),
+			);
+		expect(shown(() => {})).toContain("New like this");
+		expect(shown(undefined)).not.toContain("button");
 	});
 
 	it("offers nothing the API refuses: no way in, start, fork or recovery, and Delete alone in its menu", () => {

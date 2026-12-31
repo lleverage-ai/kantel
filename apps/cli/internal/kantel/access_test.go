@@ -12,17 +12,22 @@ import (
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
-func TestHostPrintsAPortsURL(t *testing.T) {
-	r := run(t, []string{"host", "sbx_test1", "3000", "--public"}, opts{routes: routes{
-		"POST /v1/sandboxes/sbx_test1/ports": func(call) any {
-			return map[string]any{"port": 3000, "url": "https://p3000-brave-otter.kantel.test", "public": true, "createdAt": 1}
-		},
-	}})
-	eq(t, "exit", r.Code, 0)
-	eq(t, "stdout", r.Stdout, "https://p3000-brave-otter.kantel.test\n")
-	eq(t, "body", string(r.Calls[0].Raw), `{"port":3000,"public":true}`)
+func TestPortExposePrintsAPortsURL(t *testing.T) {
+	// host is its name from before, for scripts: it works as ever, and says nothing of it.
+	for _, name := range [][]string{{"port", "expose"}, {"host"}} {
+		r := run(t, append(name, "sbx_test1", "3000", "--public"), opts{routes: routes{
+			"POST /v1/sandboxes/sbx_test1/ports": func(call) any {
+				return map[string]any{"port": 3000, "url": "https://p3000-brave-otter.kantel.test", "public": true, "createdAt": 1}
+			},
+		}})
+		eq(t, "exit", r.Code, 0)
+		eq(t, "stdout", r.Stdout, "https://p3000-brave-otter.kantel.test\n")
+		eq(t, "stderr", r.Stderr, "")
+		eq(t, "body", string(r.Calls[0].Raw), `{"port":3000,"public":true}`)
+		contains(t, "help", run(t, append([]string{"help"}, name...), opts{}).Stdout, "kantel port expose <sandbox> <port>")
+	}
 
-	r = run(t, []string{"host", "sbx_test1", "web"}, opts{})
+	r := run(t, []string{"port", "expose", "sbx_test1", "web"}, opts{})
 	eq(t, "bad port", r.Code, 2)
 	contains(t, "bad port", r.Stderr, `port must be a whole number of at least 1, not "web"`)
 }
@@ -48,9 +53,16 @@ func TestPortListAndHide(t *testing.T) {
 	eq(t, "hide json", r.Stdout, "{\n  \"hidden\": 3000\n}\n")
 }
 
-func TestHelpHidesPortExposeAndHostListMoved(t *testing.T) {
+func TestHelpHidesHostAndHostListMoved(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"help", "--all"}} {
+		said := run(t, args, opts{}).Stdout
+		contains(t, "help", said, "  port expose <sandbox> <port>")
+		if strings.Contains(said, "  host ") {
+			t.Errorf("%v shows kantel host", args)
+		}
+	}
 	r := run(t, []string{"help", "--all"}, opts{})
-	if strings.Contains(r.Stdout, "port expose") || strings.Contains(r.Stdout, "ssh-proxy") {
+	if strings.Contains(r.Stdout, "ssh-proxy") {
 		t.Error("help shows a hidden command")
 	}
 	contains(t, "help", r.Stdout, "ssh <sandbox> [-- <command…>]")

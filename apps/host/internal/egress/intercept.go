@@ -34,6 +34,9 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
+// NetConn is the connection it reads for, as tls.Conn's is.
+func (c *bufferedConn) NetConn() net.Conn { return c.Conn }
+
 // noSecrets is the provider for a sandbox with no protected variables: nothing in its traffic is a placeholder.
 type noSecrets struct{}
 
@@ -222,6 +225,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 			return false
 		}
 	}
+	bodyEnded := takeUpload(req, client, p.bodyWait)
 	dest := protect.Destination{Host: host, Port: port, Method: req.Method, Path: rec.Path}
 	var entries []protect.Entry
 	if rules.Protected {
@@ -241,10 +245,12 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 	if req.Body != nil && req.Body != http.NoBody {
 		req.Body = &countReader{r: req.Body, n: &up}
 	}
+	a := p.attend(ctx, client)
+	defer a.end()
 	if webSocket {
-		return p.webSocket(ctx, client, br, req, tr, rules, dest, entries, rec, &up)
+		return p.webSocket(ctx, a, client, br, req, tr, rules, dest, entries, rec, &up)
 	}
-	resp, err := tr.RoundTrip(req)
+	resp, err := a.roundTrip(tr, req)
 	if err != nil {
 		rec.BytesUp = up.Load()
 		return p.refuseRecord(client, rec, upstreamRefusal(host, err))
@@ -261,7 +267,7 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 	closing := req.Close || resp.Close
 	resp.Close = closing
 	down := &countWriter{w: client}
-	err = resp.Write(down)
+	err = a.why(resp.Write(down))
 	rec.BytesUp, rec.BytesDown = up.Load(), down.n
 	rec.DurationMs = time.Since(rec.At).Milliseconds()
 	if err != nil {
@@ -272,13 +278,19 @@ func (p *Proxy) interceptOne(ctx context.Context, client *tls.Conn, br *bufio.Re
 		}
 	}
 	p.record(rec)
-	return err == nil && !closing
+	if err != nil {
+		return false
+	}
+	if closing {
+		_ = client.CloseWrite()
+	}
+	return bodyEnded() && !closing
 }
 
 // webSocket sends a WebSocket handshake on and, once the server switches protocols, relays its messages through
 // protect.Relay: placeholders swapped on the way up, values scrubbed on the way down.
-func (p *Proxy) webSocket(ctx context.Context, client *tls.Conn, br *bufio.Reader, req *http.Request, tr *http.Transport, rules Rules, dest protect.Destination, entries []protect.Entry, rec Record, up *atomic.Int64) bool {
-	resp, err := tr.RoundTrip(req)
+func (p *Proxy) webSocket(ctx context.Context, a *attended, client *tls.Conn, br *bufio.Reader, req *http.Request, tr *http.Transport, rules Rules, dest protect.Destination, entries []protect.Entry, rec Record, up *atomic.Int64) bool {
+	resp, err := a.roundTrip(tr, req)
 	if err != nil {
 		return p.refuseRecord(client, rec, upstreamRefusal(dest.Host, err))
 	}
@@ -295,7 +307,7 @@ func (p *Proxy) webSocket(ctx context.Context, client *tls.Conn, br *bufio.Reade
 		}
 		resp.Close = true
 		down := &countWriter{w: client}
-		err = resp.Write(down)
+		err = a.why(resp.Write(down))
 		rec.BytesUp, rec.BytesDown = up.Load(), down.n
 		if err != nil {
 			rec.Reason = safeError(err)
@@ -304,6 +316,8 @@ func (p *Proxy) webSocket(ctx context.Context, client *tls.Conn, br *bufio.Reade
 		p.record(rec)
 		return false
 	}
+	// Its relay sees either side go.
+	a.unwatch()
 	defer server.Close()
 	if entries != nil {
 		// The headers only: the body is the connection itself, which Relay scrubs.

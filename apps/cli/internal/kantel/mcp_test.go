@@ -368,6 +368,68 @@ func TestMCPKantelErrorsAreToolResults(t *testing.T) {
 	}
 }
 
+func TestAConflictsHintIsForWhatConflicts(t *testing.T) {
+	details := func(code, state string) map[string]any {
+		return map[string]any{"code": code, "sandboxId": "sbx_1", "state": state, "hint": "for the CLI"}
+	}
+	for name, tc := range map[string]struct {
+		message string
+		details map[string]any
+		hint    string
+	}{
+		"stopped":       {"The sandbox is stopped", details("sandbox_stopped", "stopped"), "Resume it with sandbox_resume first."},
+		"paused":        {"The sandbox is paused", details("sandbox_paused", "paused"), "Resume it with sandbox_resume first."},
+		"stopping":      {"The sandbox is stopping", details("sandbox_stopping", "stopping"), "Once it has stopped, resume it with sandbox_resume."},
+		"deleting":      {"The sandbox is being deleted", details("sandbox_deleting", "deleting"), ""},
+		"lost":          {"The sandbox is lost", details("sandbox_lost", "lost"), agentSteps[api.SandboxNextStepDelete]},
+		"a name taken":  {"A saved snapshot is already named base", nil, "Choose another name, or pass replace to replace that snapshot."},
+		"a mount":       {"/data/x is in the read-only mount at /data", nil, ""},
+		"other details": {"It changed meanwhile", map[string]any{"code": "pool_in_use"}, ""},
+	} {
+		want := "conflict: " + tc.message
+		if tc.hint != "" {
+			want += "\n" + tc.hint
+		}
+		eq(t, name, kantelErrorResult(&api.Error{Status: 409, Code: "conflict", Message: tc.message, Details: tc.details}).Content[0].Text, want)
+	}
+}
+
+func TestMCPTakesASandboxesNameForItsID(t *testing.T) {
+	web := mcpSandbox(map[string]any{"id": "sbx_web", "name": "web"})
+	twins := []any{mcpSandbox(map[string]any{"id": "sbx_a", "name": "twin"}), mcpSandbox(map[string]any{"id": "sbx_b", "name": "twin"})}
+	f := newFake(t, routes{
+		"GET /v1/sandboxes":         func(call) any { return map[string]any{"items": append([]any{web}, twins...)} },
+		"GET /v1/sandboxes/sbx_web": func(call) any { return web },
+		"GET /v1/snapshots":         func(call) any { return map[string]any{"items": []any{}} },
+	})
+	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "acc_1", nil), fake: f}
+	asked := 0
+	call := func(tool, ref string) (callResult, string) {
+		answer := resultOf(t, fixture.handle(t, toolCall(asked, tool, map[string]any{"sandboxId": ref}), nil))
+		calls := f.Lines()[asked:]
+		asked += len(calls)
+		return answer, strings.Join(calls, ", ")
+	}
+	_, calls := call("sandbox_get", "web")
+	eq(t, "by name", calls, "GET /v1/sandboxes, GET /v1/sandboxes/sbx_web")
+	query := url.Values(f.Calls()[0].Query)
+	eq(t, "looked up", query.Get("name")+" "+query.Get("all")+" "+query.Get("account"), "web true acc_1")
+	_, calls = call("sandbox_get", "sbx_web")
+	eq(t, "an ID asks nothing more", calls, "GET /v1/sandboxes/sbx_web")
+	call("snapshot_list", "web")
+	eq(t, "a filter", url.Values(f.Calls()[asked-1].Query).Get("sandboxId"), "sbx_web")
+
+	none, calls := call("sandbox_delete", "wbe")
+	eq(t, "none", none.isError, true)
+	contains(t, "none", none.text, `there is no sandbox called "wbe" in this account`)
+	contains(t, "none", none.text, "sandbox_list with all")
+	eq(t, "none calls", calls, "GET /v1/sandboxes")
+	several, calls := call("sandbox_delete", "twin")
+	contains(t, "several", several.text, `2 sandboxes are called "twin": give the ID of the one you mean`)
+	contains(t, "several", several.text, "sbx_b")
+	eq(t, "several calls", calls, "GET /v1/sandboxes")
+}
+
 func TestMCPNamesWhyASandboxCantBePlaced(t *testing.T) {
 	f := newMCPFixture(t, 5*time.Millisecond)
 	away := resultOf(t, f.handle(t, toolCall(20, "sandbox_resume", map[string]any{"sandboxId": "sbx_away"}), nil))
@@ -579,7 +641,7 @@ func TestMCPDetachedCommand(t *testing.T) {
 	contains(t, "exec", described["sandbox_exec"], "no time limit unless you give it a timeoutMs")
 	contains(t, "exec", described["sandbox_exec"], "predates exec-control still ends it after about 2 minutes")
 	contains(t, "kill", described["command_kill"], "Kill a running command and the processes it started")
-	contains(t, "kill", described["command_kill"], "predates exec-control it is only marked killed")
+	contains(t, "kill", described["command_kill"], "it is only marked killed: the answer says it may still be running")
 }
 
 func TestMCPCommandGetWaits(t *testing.T) {
@@ -678,12 +740,36 @@ func TestClipOutput(t *testing.T) {
 
 func TestKilledCommandsAnswer(t *testing.T) {
 	base := api.Command{ID: "cmd_k", SandboxID: "sbx_mcp1", Command: "./serve", State: "killed", ExitCode: api.Ptr(int64(137)), StartedAt: 1}
-	text := func(c api.Command) string { return commandResult(c).Content[0].Text }
-	contains(t, "killed", text(base), "The command was killed, and the processes it started with it.")
-	old := base
-	old.Stderr = "Kantel marked this command killed but couldn't stop it, so it may still be running: upgrade\n"
-	contains(t, "old host", text(old), "its host couldn't stop it")
-	contains(t, "old host", text(old), "pkill -f")
+	unsupported := "Kantel marked this command killed but couldn't stop it, so it may still be running: upgrade its kantel-host\n"
+	const killed, again, byHand = "The command was killed, and the processes it started with it.",
+		"Kill it again with command_kill", "nd it with sandbox_exec, such as pkill -f"
+	for name, tc := range map[string]struct {
+		may    bool
+		stderr string
+		says   []string
+	}{
+		"told":                {says: []string{killed}},
+		"paused":              {may: true, says: []string{"its sandbox hasn't been told yet", again, "on a paused sandbox, the kill goes as it resumes"}},
+		"failed":              {may: true, stderr: killNote, says: []string{"its sandbox hasn't been told yet", again}},
+		"a host that can't":   {may: true, stderr: killNote + unsupported, says: []string{"its host couldn't stop it", byHand}},
+		"its own words alone": {stderr: "it may still be running\n", says: []string{killed}},
+		// The same answer from a current gateway whose retry arrived and from an older one whose kill didn't.
+		"a note alone":              {stderr: killNote, says: []string{"unless a later kill has, it may still be running", again, byHand}},
+		"a note alone, can't again": {stderr: unsupported, says: []string{"unless a later kill has, it may still be running", byHand}},
+	} {
+		c := base
+		c.Stderr = tc.stderr
+		if tc.may {
+			c.MayBeRunning = api.Ptr(true)
+		}
+		said, _, _ := strings.Cut(commandResult(c).Content[0].Text, "\n")
+		for _, want := range tc.says {
+			contains(t, name, said, want)
+		}
+		if tc.says[0] != killed && strings.Contains(said, killed) {
+			t.Errorf("%s: says it was killed: %q", name, said)
+		}
+	}
 }
 
 // Serving on stdio.

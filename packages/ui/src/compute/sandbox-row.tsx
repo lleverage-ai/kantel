@@ -204,7 +204,14 @@ export const SandboxRow = memo(function SandboxRow({
 			<tr className={`kt-sandbox-row-failure flex ${hairline} ${ticked ? "bg-selected" : ""}`}>
 				<td className={column.tick} />
 				<td className="min-w-0 flex-1 px-2.5 pb-2.5" colSpan={hosting === "hosted" ? 9 : 8}>
-					<Failure sandbox={sandbox} text={failure} step={step.first} act={(what) => void act(what)} busy={busy} />
+					<Failure
+						sandbox={sandbox}
+						text={failure}
+						step={step.first}
+						act={(what) => void act(what)}
+						onLike={calls.onLike}
+						busy={busy}
+					/>
 				</td>
 			</tr>
 		</>

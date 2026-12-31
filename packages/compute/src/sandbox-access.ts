@@ -25,6 +25,7 @@ import {
 	UnauthenticatedError,
 } from "./auth.ts";
 import type { HostRegistry } from "./host-registry.ts";
+import { withSources } from "./next-step.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { ComputeStore, ReadSandbox, SeenSandbox, StoredHost, StoredSandbox, StoredUser } from "./store.ts";
@@ -110,7 +111,9 @@ export interface SandboxAccess {
 		scope: computeSchema.ApiKeyScope,
 	): Promise<Map<string, SeenSandbox>>;
 	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
-	requireRunning(principal: Principal, read: StoredSandbox): Promise<StoredSandbox>;
+	/** `settledFor` of a sandbox `sandboxFor` has just answered: read again only where something is, or was, under way on it. */
+	settledFrom(principal: Principal, read: StoredSandbox): Promise<StoredSandbox>;
+	requireRunning(principal: Principal, read: StoredSandbox, checked?: StoredSandbox): Promise<StoredSandbox>;
 	requireRunningByToken(sandboxId: string, read?: StoredSandbox): Promise<StoredSandbox>;
 	/** Whether someone given access to a sandbox may still open it (`ComputeService.stillAllowed`). */
 	stillAllowed(text: string | undefined, sandboxId: string): Promise<boolean>;
@@ -123,10 +126,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	const { mayShare, requireHostReachable } = options.hosts;
 	const { noteActivity } = options.activity;
 	/**
-	 * Whom each sandbox, as a call read it, has passed `refuseShared` for: `requireRunning` is mostly given the very record
-	 * its call has just checked, whose host needn't be read again. One read again is checked again.
+	 * Whom each sandbox, as a call read it, was let use for its host being an account's own (`refuseShared`): the very
+	 * record its call has checked needn't have its host read again. One read again is checked again, unless its reader
+	 * says what it had just checked and it is on the same host still (`requireRunning`).
 	 */
-	const sharedChecked = new WeakMap<StoredSandbox, Principal>();
+	const hostChecked = new WeakMap<object, Principal>();
 
 	/** Whether `principal` may make calls that need `scope` where they have `role` (`requireScope`), without refusing. */
 	const mayUse = (principal: Principal, scope: computeSchema.ApiKeyScope, role: MemberRole): boolean => {
@@ -280,7 +284,6 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		const sandbox = await store.sandboxes.get(sandboxId);
 		if (sandbox === undefined || (!deleted && sandbox.state === "deleted")) throw notFound("sandbox");
 		const role = await mayReach(principal, sandbox, scope, await roleIn(store, principal, sandbox.accountId));
-		if (sandbox.hostId !== undefined) sharedChecked.set(sandbox, principal);
 		return { sandbox, role };
 	}
 
@@ -389,9 +392,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		sandbox: Pick<SeenSandbox, "hostId">,
 		hostOf: HostOf = (hostId) => store.hosts.get(hostId),
 	): Promise<void> {
-		if (sandbox.hostId === undefined || (await mayShare(principal))) return;
-		const host = await hostOf(sandbox.hostId);
+		const { hostId } = sandbox;
+		if (hostId === undefined || hostChecked.get(sandbox) === principal || (await mayShare(principal))) return;
+		const host = await hostOf(hostId);
 		if (host?.accountId === undefined) throw new KantelError("forbidden", SHARED_HOSTS_REFUSED);
+		hostChecked.set(sandbox, principal);
 	}
 
 	/** The sandbox once its queued operations end (a placement among them), checked again with `refuseShared`. */
@@ -402,6 +407,11 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		return sandbox;
 	}
 
+	const settledFrom = async (principal: Principal, read: StoredSandbox): Promise<StoredSandbox> =>
+		pending.has(read.id) || read.state === "stopping" || read.state === "starting"
+			? settledFor(principal, read.id)
+			: read;
+
 	/**
 	 * `settledFor`, refused with `conflict` (`sandboxNotRunning`) unless the sandbox is running. One that is starting is
 	 * waited for, up to `startHoldMs`: its start's own work when this gateway carries it out, else read again every
@@ -409,13 +419,17 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	 * stays stopped.
 	 *
 	 * `read` is the sandbox as the caller has just read it, which only a refusal at once or a wait goes by: what is
-	 * answered is read here, after all that was waited for.
+	 * answered is read here, after all that was waited for. `checked`: what this answered for the caller just before
+	 * `read` was read, whose host needn't be read again where `read` is on it too.
 	 */
-	function requireRunning(principal: Principal, read: StoredSandbox): Promise<StoredSandbox> {
+	function requireRunning(principal: Principal, read: StoredSandbox, checked?: StoredSandbox): Promise<StoredSandbox> {
+		if (checked !== undefined && checked.hostId === read.hostId && hostChecked.get(checked) === principal) {
+			hostChecked.set(read, principal);
+		}
 		return runningOnce(
 			read,
 			(id) => settledFor(principal, id),
-			(sandbox) => (sharedChecked.get(sandbox) === principal ? Promise.resolve() : refuseShared(principal, sandbox)),
+			(sandbox) => refuseShared(principal, sandbox),
 		);
 	}
 
@@ -482,7 +496,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 						continue;
 					}
 					if (sandbox.state === "deleted") throw notFound("sandbox");
-					throw sandboxNotRunning(sandbox, apiBasePath);
+					const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
+					throw sandboxNotRunning(told, apiBasePath);
 				}
 				if (held) throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
 				// Its start's own work, when this gateway carries it out; never a tight loop on the store when it doesn't.
@@ -509,6 +524,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		readableOf,
 		readableIn,
 		settledFor,
+		settledFrom,
 		requireRunning,
 		requireRunningByToken,
 

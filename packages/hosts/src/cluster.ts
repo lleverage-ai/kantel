@@ -43,12 +43,16 @@ export interface HostOwner {
 	readonly claimedAt: number;
 }
 
+/** Every replica there is a record of, seen lately or not, and every host held. */
+export interface ClusterState {
+	readonly replicas: readonly ReplicaRecord[];
+	readonly owners: readonly HostOwner[];
+}
+
 export interface ClusterStore {
-	/** Inserts or refreshes a replica. */
-	putReplica(replica: ReplicaRecord): Promise<void>;
+	/** Inserts or refreshes a replica, and answers the cluster as it is with it: one statement in Postgres. */
+	putReplica(replica: ReplicaRecord): Promise<ClusterState>;
 	getReplica(id: string): Promise<ReplicaRecord | undefined>;
-	/** Replicas seen at or after `since`. */
-	liveReplicas(since: number): Promise<ReplicaRecord[]>;
 	/** Forgets a replica, and ends its claims (`releaseHost`). */
 	removeReplica(id: string): Promise<void>;
 	/** Forgets replicas not seen since `before`, and ends their claims. */
@@ -59,8 +63,8 @@ export interface ClusterStore {
 	releaseHost(hostId: string, replicaId: string, epoch: number): Promise<void>;
 	/** The epoch of a host's last claim, ended or not. */
 	lastEpoch(hostId: string): Promise<number | undefined>;
-	getOwner(hostId: string): Promise<HostOwner | undefined>;
-	owners(): Promise<HostOwner[]>;
+	/** Who holds a host, with their record while there is one. */
+	getOwner(hostId: string): Promise<(HostOwner & { readonly replica?: ReplicaRecord }) | undefined>;
 }
 
 /** What a host nobody holds has for its replica: its epoch is kept, so a later claim is never taken for an earlier one. */
@@ -77,13 +81,14 @@ export function createMemoryClusterStore(): ClusterStore {
 	return {
 		async putReplica(replica) {
 			replicas.set(replica.id, { ...replica });
+			return structuredClone({
+				replicas: [...replicas.values()],
+				owners: [...owners.values()].filter((owner) => owner.replicaId !== NOBODY),
+			});
 		},
 		async getReplica(id) {
 			const replica = replicas.get(id);
 			return replica === undefined ? undefined : { ...replica };
-		},
-		async liveReplicas(since) {
-			return [...replicas.values()].filter((replica) => replica.heartbeatAt >= since).map((r) => ({ ...r }));
 		},
 		async removeReplica(id) {
 			replicas.delete(id);
@@ -113,10 +118,9 @@ export function createMemoryClusterStore(): ClusterStore {
 		},
 		async getOwner(hostId) {
 			const owner = owners.get(hostId);
-			return owner === undefined || owner.replicaId === NOBODY ? undefined : { ...owner };
-		},
-		async owners() {
-			return [...owners.values()].filter((owner) => owner.replicaId !== NOBODY).map((owner) => ({ ...owner }));
+			if (owner === undefined || owner.replicaId === NOBODY) return undefined;
+			const replica = replicas.get(owner.replicaId);
+			return { ...owner, ...(replica === undefined ? {} : { replica: { ...replica } }) };
 		},
 	};
 }
@@ -159,24 +163,31 @@ const ownerOf = (row: Record<string, unknown>): HostOwner => ({
 
 /** The cluster's state in SQL. Run `migrateRelay` (which makes these tables too) first. */
 export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
+	const put = `INSERT INTO compute_gateway_replicas (id, url, public_key, started_at, heartbeat_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET url = excluded.url, public_key = excluded.public_key,
+			heartbeat_at = excluded.heartbeat_at`;
+	const state = `SELECT id, url, public_key, started_at, heartbeat_at,
+			NULL AS host_id, NULL AS replica_id, NULL AS epoch, NULL AS claimed_at FROM compute_gateway_replicas
+		UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, host_id, replica_id, epoch, claimed_at
+			FROM compute_host_owners WHERE replica_id <> ?`;
 	return {
 		async putReplica(replica) {
-			await driver.query(
-				`INSERT INTO compute_gateway_replicas (id, url, public_key, started_at, heartbeat_at) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT (id) DO UPDATE SET url = excluded.url, public_key = excluded.public_key,
-					heartbeat_at = excluded.heartbeat_at`,
-				[replica.id, replica.url, replica.publicKey, replica.startedAt, replica.heartbeatAt],
-			);
+			const written = [replica.id, replica.url, replica.publicKey, replica.startedAt, replica.heartbeatAt];
+			let rows: Record<string, unknown>[];
+			if (driver.dialect === "postgres") {
+				rows = await driver.query(`WITH put AS (${put}) ${state}`, [...written, NOBODY]);
+			} else {
+				// SQLite writes nothing in a WITH.
+				await driver.query(put, written);
+				rows = await driver.query(state, [NOBODY]);
+			}
+			// Postgres's read is of what was there before its own write.
+			const others = rows.filter((row) => row.id !== null && row.id !== replica.id).map(replicaOf);
+			return { replicas: [replica, ...others], owners: rows.filter((row) => row.host_id !== null).map(ownerOf) };
 		},
 		async getReplica(id) {
 			const [row] = await driver.query("SELECT * FROM compute_gateway_replicas WHERE id = ?", [id]);
 			return row === undefined ? undefined : replicaOf(row);
-		},
-		async liveReplicas(since) {
-			const rows = await driver.query("SELECT * FROM compute_gateway_replicas WHERE heartbeat_at >= ? ORDER BY id", [
-				since,
-			]);
-			return rows.map(replicaOf);
 		},
 		async removeReplica(id) {
 			await driver.batch([
@@ -214,17 +225,14 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 			return row === undefined ? undefined : sqlNumber(row.epoch);
 		},
 		async getOwner(hostId) {
-			const [row] = await driver.query("SELECT * FROM compute_host_owners WHERE host_id = ? AND replica_id <> ?", [
-				hostId,
-				NOBODY,
-			]);
-			return row === undefined ? undefined : ownerOf(row);
-		},
-		async owners() {
-			const rows = await driver.query("SELECT * FROM compute_host_owners WHERE replica_id <> ? ORDER BY host_id", [
-				NOBODY,
-			]);
-			return rows.map(ownerOf);
+			const [row] = await driver.query(
+				`SELECT held.*, replica.* FROM compute_host_owners held
+				LEFT JOIN compute_gateway_replicas replica ON replica.id = held.replica_id
+				WHERE held.host_id = ? AND held.replica_id <> ?`,
+				[hostId, NOBODY],
+			);
+			if (row === undefined) return undefined;
+			return { ...ownerOf(row), ...(row.id === null ? {} : { replica: replicaOf(row) }) };
 		},
 	};
 }
@@ -283,19 +291,8 @@ export async function createReplicaKey(): Promise<ReplicaKey> {
 	};
 }
 
-/** Whether `signature` is `publicKey`'s over `message`. */
-export async function verifyReplicaSignature(
-	publicKey: string,
-	message: Uint8Array,
-	signature: string,
-): Promise<boolean> {
-	try {
-		const key = await crypto.subtle.importKey("raw", fromBase64url(publicKey), { name: "Ed25519" }, false, ["verify"]);
-		return await crypto.subtle.verify("Ed25519", key, fromBase64url(signature), own(message));
-	} catch {
-		return false;
-	}
-}
+const importReplicaKey = (publicKey: string) =>
+	crypto.subtle.importKey("raw", fromBase64url(publicKey), { name: "Ed25519" }, false, ["verify"]);
 
 /**
  * What a replica signs for a request to another: the replica it is for (so no other replica takes it, where its nonce
@@ -316,10 +313,17 @@ export async function peerMessage(
 /** How long a signed request between replicas stays good. */
 export const PEER_SKEW_MS = 30_000;
 
+/** The most replicas' keys kept: more than a cluster has. */
+const MAX_PEER_KEYS = 64;
+
 /**
  * Checks requests from other replicas: the signer is a live replica, its signature holds over this replica's ID and the
  * operation, the time is within `PEER_SKEW_MS` and the nonce is new (a captured request can't be played again, here or
- * on another replica).
+ * on another replica). One that speaks for a host (`hostId`) is "elsewhere" when it is good but its signer doesn't hold
+ * the host.
+ *
+ * The signer's record is read for every request, so one that stopped, or whose key changed, is refused from the next on;
+ * only its key, imported, is kept, for as long as its record has that key.
  */
 export function createPeerVerifier(options: {
 	/** This replica: only requests signed for it pass. */
@@ -330,6 +334,21 @@ export function createPeerVerifier(options: {
 }) {
 	const now = options.now ?? Date.now;
 	const seen = new Map<string, number>();
+	const keys = new Map<string, { readonly publicKey: string; readonly key: ReturnType<typeof importReplicaKey> }>();
+	const signedBy = async (replica: ReplicaRecord, message: Uint8Array, signature: string): Promise<boolean> => {
+		let kept = keys.get(replica.id);
+		if (kept?.publicKey !== replica.publicKey) {
+			kept = { publicKey: replica.publicKey, key: importReplicaKey(replica.publicKey) };
+			keys.set(replica.id, kept);
+			// A replica's ID is its process's: those of the ones gone since are let go, most recent kept.
+			for (const id of keys.keys()) if (keys.size > MAX_PEER_KEYS) keys.delete(id);
+		}
+		try {
+			return await crypto.subtle.verify("Ed25519", await kept.key, fromBase64url(signature), own(message));
+		} catch {
+			return false;
+		}
+	};
 	return async (request: {
 		readonly replicaId: string;
 		readonly operation: string;
@@ -337,17 +356,23 @@ export function createPeerVerifier(options: {
 		readonly nonce: string;
 		readonly body: string | Uint8Array;
 		readonly signature: string;
-	}): Promise<boolean> => {
+		readonly hostId?: string;
+	}): Promise<boolean | "elsewhere"> => {
 		const at = now();
 		for (const [nonce, expires] of seen) if (expires < at) seen.delete(nonce);
 		if (!Number.isFinite(request.at) || Math.abs(at - request.at) > PEER_SKEW_MS) return false;
 		if (!/^[A-Za-z0-9_-]{16,64}$/.test(request.nonce) || seen.has(request.nonce)) return false;
-		const replica = await options.store.getReplica(request.replicaId);
-		if (replica === undefined || replica.heartbeatAt < at - options.staleMs) return false;
+		const owner = request.hostId === undefined ? undefined : await options.store.getOwner(request.hostId);
+		const holds = owner?.replicaId === request.replicaId;
+		const replica = (holds ? owner.replica : undefined) ?? (await options.store.getReplica(request.replicaId));
+		if (replica === undefined || replica.heartbeatAt < at - options.staleMs) {
+			keys.delete(request.replicaId);
+			return false;
+		}
 		const message = await peerMessage(options.replicaId, request.operation, request.at, request.nonce, request.body);
-		if (!(await verifyReplicaSignature(replica.publicKey, message, request.signature))) return false;
+		if (!(await signedBy(replica, message, request.signature))) return false;
 		seen.set(request.nonce, at + 2 * PEER_SKEW_MS);
-		return true;
+		return request.hostId === undefined || holds ? true : "elsewhere";
 	};
 }
 
@@ -449,10 +474,6 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 	let stopped = false;
 	let ticking: Promise<void> | undefined;
 	let tickAgain = false;
-	/** When stale replicas were last swept: a row only becomes sweepable after `3 * staleMs`. */
-	let lastSweepAt = Number.NEGATIVE_INFINITY;
-	/** A local host release failed, so the next tick must read `owners` to clear any leftover claim. */
-	let lostRelease = false;
 
 	const schedule = () => {
 		if (timer !== undefined) clearTimeout(timer);
@@ -470,26 +491,23 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 	/** The live replica other than this one holding the host, read now. */
 	const ownerOf = async (hostId: string): Promise<ReplicaRecord | undefined> => {
 		const owner = await store.getOwner(hostId);
-		if (owner === undefined || owner.replicaId === replicaId) return undefined;
-		const replica = await store.getReplica(owner.replicaId);
-		if (replica === undefined || replica.heartbeatAt < now() - staleMs) return undefined;
-		return replica;
+		if (owner?.replica === undefined || owner.replicaId === replicaId) return undefined;
+		return owner.replica.heartbeatAt < now() - staleMs ? undefined : owner.replica;
 	};
 
-	const heartbeat = () =>
-		store.putReplica({
+	const runTick = async () => {
+		if (stopped) return;
+		const at = now();
+		const { replicas, owners } = await store.putReplica({
 			id: replicaId,
 			url: options.url,
 			publicKey: options.key.publicKey,
 			startedAt,
-			heartbeatAt: now(),
+			heartbeatAt: at,
 		});
-
-	const runTick = async () => {
-		if (stopped) return;
-		await heartbeat();
-		const at = now();
-		const live = new Map((await store.liveReplicas(at - staleMs)).map((replica) => [replica.id, replica]));
+		const live = new Map(
+			replicas.filter((replica) => replica.heartbeatAt >= at - staleMs).map((replica) => [replica.id, replica]),
+		);
 		const previousPeers = new Set(peers.map((replica) => replica.id));
 		peers = [...live.values()].filter((replica) => replica.id !== replicaId);
 		if (transport.wake !== undefined) {
@@ -498,13 +516,6 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 			}
 		}
 		const local = localHub;
-		const needOwners =
-			peers.length > 0 ||
-			remote.size > 0 ||
-			!read ||
-			lostRelease ||
-			(local !== undefined && local.connectedHosts().length > 0);
-		const owners = needOwners ? await store.owners() : [];
 		const next = new Map<string, ReplicaRecord>();
 		const owned = new Map(owners.map((owner) => [owner.hostId, owner]));
 		for (const owner of owners) {
@@ -526,19 +537,13 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		}
 		read = true;
 		if (local === undefined) return;
-		let pendingOwnRelease = false;
 		for (const owner of owners) {
 			// A claim of this replica's whose connection is gone (its release was lost): let it go.
-			if (owner.replicaId === replicaId && !local.connected(owner.hostId)) {
-				if (owner.claimedAt < at - staleMs) {
-					claims.delete(owner.hostId);
-					await store.releaseHost(owner.hostId, replicaId, owner.epoch);
-				} else {
-					pendingOwnRelease = true;
-				}
+			if (owner.replicaId === replicaId && !local.connected(owner.hostId) && owner.claimedAt < at - staleMs) {
+				claims.delete(owner.hostId);
+				await store.releaseHost(owner.hostId, replicaId, owner.epoch);
 			}
 		}
-		if (needOwners) lostRelease = pendingOwnRelease;
 		for (const hostId of local.connectedHosts()) {
 			const owner = owned.get(hostId);
 			if (owner === undefined || !live.has(owner.replicaId)) {
@@ -551,10 +556,10 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 				local.disconnect(hostId, 4008, "A newer connection for the host took over");
 			}
 		}
-		// Replicas gone without saying so: sweep only as often as a row can cross the stale-sweep cutoff.
-		if (at - startedAt > staleMs && at - lastSweepAt >= 3 * staleMs) {
-			await store.sweepReplicas(at - 3 * staleMs);
-			lastSweepAt = at;
+		// Replicas gone without saying so.
+		const gone = at - 3 * staleMs;
+		if (at - startedAt > staleMs && replicas.some((replica) => replica.heartbeatAt < gone)) {
+			await store.sweepReplicas(gone);
 		}
 	};
 
@@ -681,13 +686,7 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 		release(hostId, epoch) {
 			if (epoch === undefined) return;
 			if (claims.get(hostId) === epoch) claims.delete(hostId);
-			safely(
-				`releasing host ${hostId}`,
-				store.releaseHost(hostId, replicaId, epoch).catch((error) => {
-					lostRelease = true;
-					throw error;
-				}),
-			);
+			safely(`releasing host ${hostId}`, store.releaseHost(hostId, replicaId, epoch));
 		},
 		async start() {
 			stopped = false;

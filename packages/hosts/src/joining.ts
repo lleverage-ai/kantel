@@ -150,13 +150,18 @@ export function createJoining(options: JoiningOptions): Joining {
 				joinedAt: now,
 				...(facts === undefined ? {} : { facts }),
 			});
-			if (
-				token.accountId !== undefined &&
-				joinTokens.stillGood !== undefined &&
-				!(await joinTokens.stillGood(token.id))
-			) {
-				await store.updateHost(hostId, (host) => ({ ...host, revoked: true }));
-				throw new KantelError("forbidden", "The join token is no longer good");
+			if (token.accountId !== undefined && joinTokens.stillGood !== undefined) {
+				// Asked with the host stored, so that an account closing meanwhile revokes it or is seen here. One that can't be
+				// asked is a no: nobody will be given this host's credential.
+				const revoke = () => store.updateHost(hostId, (host) => ({ ...host, revoked: true }));
+				const good = await joinTokens.stillGood(token.id).catch(async (error: unknown) => {
+					await revoke().catch(() => undefined);
+					throw error;
+				});
+				if (!good) {
+					await revoke();
+					throw new KantelError("forbidden", "The join token is no longer good");
+				}
 			}
 			const into = token.accountId === undefined ? "" : ` into account ${token.accountId}`;
 			log(`[hosts] host ${hostId} (${name}) joined with token ${token.id}${into}`);

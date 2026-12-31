@@ -9,6 +9,7 @@ import type { SandboxBackend } from "./backend.ts";
 import type { HostRegistry } from "./host-registry.ts";
 import type { Idempotency } from "./idempotency.ts";
 import type { Makers } from "./makers.ts";
+import { withSources } from "./next-step.ts";
 import { portNotRunningText } from "./not-running.ts";
 import { collectPage, encodeSeqCursor, parseSeqCursor } from "./paging.ts";
 import type { SandboxAccess } from "./sandbox-access.ts";
@@ -155,10 +156,11 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 			if (backend.usageReports !== undefined && page.items.some((sandbox) => sandbox.state === "running")) {
 				keepGoing(catchUpUsage(), "usage-catch-up");
 			}
+			const listed = await withSources(store.snapshots, page.items);
 			return {
 				items: await withSnapshotTimes(
 					await withMakersNamed(
-						await Promise.all(page.items.map((sandbox) => sandboxView(sandbox, principal, hosts, reach))),
+						await Promise.all(listed.map((sandbox) => sandboxView(sandbox, principal, hosts, reach))),
 					),
 				),
 				nextCursor: page.nextCursor,
@@ -263,7 +265,8 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 		async portNotRunning(sandboxId) {
 			const sandbox = await store.sandboxes.get(sandboxId);
 			if (sandbox === undefined || sandbox.state === "running" || sandbox.state === "deleted") return undefined;
-			return portNotRunningText(sandbox, apiBasePath);
+			const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
+			return portNotRunningText(told, apiBasePath);
 		},
 	};
 }

@@ -102,6 +102,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 					text={failure}
 					step={step.first}
 					act={(what) => void act(what)}
+					onLike={calls.onLike}
 					busy={busy}
 					className="basis-full flex-wrap pb-3 pl-6.5"
 				/>

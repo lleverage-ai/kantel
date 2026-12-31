@@ -13,6 +13,7 @@ import {
 	foldersBelow,
 	ISOLATE_ROOT,
 	MICROVM_ROOT,
+	PREVIEW_MAX_BYTES,
 	PREVIEW_PART_BYTES,
 	parentOf,
 	readStart,
@@ -264,8 +265,13 @@ describe("an open file read again", () => {
 			"log",
 			() => PREVIEW_PART_BYTES + 1,
 		);
-		expect([shown.bytes.byteLength, shown.size]).toEqual([2 * PREVIEW_PART_BYTES, file.byteLength]);
-		expect(shown.bytes).toEqual(file.subarray(0, 2 * PREVIEW_PART_BYTES));
+		expect([shown.bytes.byteLength, shown.size]).toEqual([PREVIEW_PART_BYTES + 1, file.byteLength]);
+		expect(shown.bytes).toEqual(file.subarray(0, PREVIEW_PART_BYTES + 1));
+		// 4 MiB, the most a preview shows, in 4 reads.
+		const long = reading(() => content(5 * 1024 * 1024));
+		const read = vi.spyOn(long, "read");
+		expect((await readStart(long, "sbx", "log", () => PREVIEW_MAX_BYTES)).bytes.byteLength).toBe(PREVIEW_MAX_BYTES);
+		expect(read).toHaveBeenCalledTimes(4);
 		const short = await readStart(
 			reading(() => content(5)),
 			"sbx",
@@ -277,8 +283,8 @@ describe("an open file read again", () => {
 
 	it("refuses to join parts of a file that shrank between them", async () => {
 		let reads = 0;
-		const shrinks = reading(() => content(reads++ < 2 ? 3 * PREVIEW_PART_BYTES : 10));
-		await expect(readStart(shrinks, "sbx", "log", () => 3 * PREVIEW_PART_BYTES)).rejects.toThrow("changed while");
+		const shrinks = reading(() => content(reads++ < 2 ? PREVIEW_MAX_BYTES : 10));
+		await expect(readStart(shrinks, "sbx", "log", () => PREVIEW_MAX_BYTES)).rejects.toThrow("changed while");
 	});
 });
 

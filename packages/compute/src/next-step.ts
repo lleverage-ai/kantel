@@ -9,10 +9,37 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { HOST_REVOKED_REASON } from "./host-admin.ts";
-import { neverPlaced, type StoredSandbox } from "./store.ts";
+import { type ComputeStore, neverPlaced, type StoredSandbox } from "./store.ts";
 
 type Said = Pick<StoredSandbox, "state"> &
-	Partial<Pick<StoredSandbox, "health" | "hostId" | "latestSnapshotId" | "reason" | "source">>;
+	Partial<Pick<StoredSandbox, "health" | "hostId" | "latestSnapshotId" | "reason" | "source">> & {
+		/** Whether the snapshot it was to be made from has gone (`withSources`). */
+		readonly sourceGone?: boolean;
+	};
+
+/**
+ * The sandboxes, each whose next step turns on it told whether the snapshot it was to be made from has gone: one in
+ * `error` that was never placed. One read for them all, and none where there is no such sandbox or each is told already.
+ */
+export async function withSources<T extends Said>(
+	snapshots: Pick<ComputeStore["snapshots"], "list">,
+	sandboxes: readonly T[],
+): Promise<readonly T[]> {
+	const sourceOf = (sandbox: T) =>
+		sandbox.state === "error" && sandbox.sourceGone === undefined && neverPlaced(sandbox)
+			? sandbox.source?.snapshotId
+			: undefined;
+	const ids = [...new Set(sandboxes.flatMap((sandbox) => sourceOf(sandbox) ?? []))];
+	if (ids.length === 0) return sandboxes;
+	// One marked by expiry may be put back, as this sandbox depends on it; one settling never is.
+	const there = new Set(
+		(await snapshots.list(undefined, { id: ids })).flatMap(({ id, retiring }) => (retiring?.settling ? [] : [id])),
+	);
+	return sandboxes.map((sandbox) => {
+		const from = sourceOf(sandbox);
+		return from === undefined ? sandbox : { ...sandbox, sourceGone: !there.has(from) };
+	});
+}
 
 /** Undefined where nothing is wrong, or what is under way ends by itself. */
 export function nextStepOf(sandbox: Said): computeSchema.SandboxNextStep | undefined {
@@ -22,9 +49,12 @@ export function nextStepOf(sandbox: Said): computeSchema.SandboxNextStep | undef
 		case "lost":
 			return "delete";
 		case "error": {
-			// A running sandbox's copy that was never made has nothing to make it from (`latestRef`).
+			// Nothing to make it from (`latestRef`): a running sandbox's copy that was never made, or one from a snapshot that
+			// has gone.
 			const nothingToMakeIt =
-				neverPlaced(sandbox) && sandbox.source !== undefined && sandbox.source.snapshotId === undefined;
+				neverPlaced(sandbox) &&
+				sandbox.source !== undefined &&
+				(sandbox.source.snapshotId === undefined || sandbox.sourceGone === true);
 			return nothingToMakeIt || sandbox.reason === HOST_REVOKED_REASON ? "delete" : "resume";
 		}
 		default:

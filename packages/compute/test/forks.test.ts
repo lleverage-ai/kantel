@@ -17,6 +17,34 @@ describe("sandboxes", () => {
 		expect(fork?.size).toBe("large");
 	});
 
+	it("forks a source being stopped, here or by another gateway, from what its stop leaves", async () => {
+		const stub = createStubBackend();
+		const memory = createMemoryStore();
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { tom } = setup({ ...stub, stop: (...stopped) => held.then(() => stub.stop(...stopped)) }, { store: memory });
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		expect((await tom.stopSandbox(id, {})).state).toBe("stopping");
+		const forking = tom.forkSandbox(id, { wait: true });
+		release();
+		const [fork] = (await forking).items;
+		const source = await memory.sandboxes.get(id);
+		expect(source).toMatchObject({ state: "stopped", latestSnapshotId: expect.any(String) });
+		expect(fork?.source).toMatchObject({ sandboxId: id, snapshotId: source?.latestSnapshotId });
+
+		// Another gateway's stop, which nothing here waits for, ends as the source is read: read again, as it was `stopping`.
+		const read = memory.sandboxes.get.bind(memory.sandboxes);
+		vi.spyOn(memory.sandboxes, "get").mockImplementationOnce(async (sandboxId) => {
+			const stopped = await read(sandboxId);
+			return stopped && { ...stopped, state: "stopping", latestSnapshotId: undefined };
+		});
+		expect((await tom.forkSandbox(id, { wait: true })).items[0]?.source).toMatchObject({
+			snapshotId: source?.latestSnapshotId,
+		});
+	});
+
 	it("gives a fork its source's machine from the moment it is made, a custom shape too, not only once it runs", async () => {
 		const stub = createStubBackend();
 		// Forks are held as a host copying a big machine holds them, so they can be read while they start.

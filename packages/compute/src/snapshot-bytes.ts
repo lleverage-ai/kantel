@@ -11,7 +11,7 @@ import { createSnapshotCopyKeeping, type SnapshotCopyKeeping } from "./snapshot-
 import { createSnapshotExpiry, type SnapshotExpiry } from "./snapshot-expiry.ts";
 import { hostRef, refHost, refId } from "./snapshot-refs.ts";
 import { createSnapshotSizes, type SnapshotSizes } from "./snapshot-sizes.ts";
-import type { ComputeStore, StoredSandbox, StoredSnapshot } from "./store.ts";
+import type { ComputeStore, SavedForName, StoredSandbox, StoredSnapshot } from "./store.ts";
 import type { GatewayWork } from "./work.ts";
 
 export {
@@ -47,8 +47,8 @@ export interface SaveTerms {
 	readonly replacing: StoredSnapshot | undefined;
 	/** Refuses it, once stored, where its account takes nothing new (`AccountFence.holdSnapshot`). */
 	readonly hold: (snapshot: StoredSnapshot) => Promise<void>;
-	/** Those it replaces, of its account's saved snapshots there are as it is let through; throws to refuse it. */
-	readonly replaces: (saved: readonly StoredSnapshot[]) => readonly StoredSnapshot[];
+	/** Those it replaces, of what its account has saved as it is let through; throws to refuse it. */
+	readonly replaces: (saved: SavedForName) => readonly StoredSnapshot[];
 }
 
 export interface SnapshotBytes extends SnapshotCopyKeeping, SnapshotSizes, Pick<SnapshotExpiry, "expireSnapshots"> {

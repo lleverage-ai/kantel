@@ -1,5 +1,5 @@
 /** Bulk removals in SQL (`expiry.ts`). */
-import { type SqlDriver, type SqlRow, sqlNumber } from "@kantel/sql";
+import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { ExpiryStore, ExpiryWrites } from "./expiry.ts";
 import { lastRunEnd, textField } from "./sql.ts";
 
@@ -14,9 +14,15 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 	const createdAt = postgres ? `(${text("createdAt")}::double precision)` : text("createdAt");
 	const expiresAt = postgres ? `(${text("expiresAt")}::double precision)` : text("expiresAt");
 	const startedAt = postgres ? `(${text("startedAt")}::double precision)` : text("startedAt");
-	const oldestSql = (kind: string) => `SELECT seq, id, octet_length(data) AS bytes,
+	const claimExpiresAt = postgres ? `(${text("claimExpiresAt")}::double precision)` : text("claimExpiresAt");
+	/** What isn't still under way: a delivery with nothing left to send, a call answered or whose claim lapsed (`?`: before). */
+	const endedSql = {
+		deliveries: { sql: `COALESCE(${text("state")}, '') <> 'pending'`, params: () => [] },
+		idempotency: { sql: `COALESCE(${claimExpiresAt}, 0) < ?`, params: (before: number) => [before] },
+	} as const;
+	const oldestSql = (kind: "deliveries" | "idempotency") => `SELECT seq, id, octet_length(data) AS bytes,
 			CASE WHEN ${createdAt} < ? THEN 1 ELSE 0 END AS old,
-			${kind === "deliveries" ? `CASE WHEN ${text("state")} = 'pending' THEN 0 ELSE 1 END` : "1"} AS ended
+			CASE WHEN ${endedSql[kind].sql} THEN 1 ELSE 0 END AS ended
 		FROM compute_api_records WHERE kind = '${kind}' AND seq > ? ORDER BY seq LIMIT ${EXPIRY_BATCH}`;
 	// Walks `joinTokens` in `compute_api_records_order` (no new index). Tokens may have different TTLs, so batches run to
 	// the end rather than stopping at the first unexpired token; spent ones (`usedAt` / `hostId`) are always kept.
@@ -44,44 +50,44 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 		});
 		return over === -1 ? rows : rows.slice(0, over);
 	};
-	const remove = async (kind: string, ids: readonly string[]): Promise<void> => {
-		if (ids.length === 0) return;
-		await driver.query(`DELETE FROM compute_api_records WHERE kind = ? AND id IN (${ids.map(() => "?").join(", ")})`, [
-			kind,
-			...ids,
-		]);
+	/**
+	 * Removes `ids`, those still past their time as `stillSql` has it: a record read a moment ago may have another in its
+	 * place by now, or have been taken up. Answers how many went.
+	 */
+	const remove = async (
+		kind: "commands" | "deliveries" | "idempotency" | "joinTokens",
+		ids: readonly string[],
+		stillSql: string,
+		params: readonly SqlValue[] = [],
+	): Promise<number> => {
+		if (ids.length === 0) return 0;
+		const gone = await driver.query(
+			`DELETE FROM compute_api_records WHERE kind = '${kind}' AND id IN (${ids.map(() => "?").join(", ")}) AND ${stillSql}
+				RETURNING id`,
+			[...ids, ...params],
+		);
 		await driver.flush?.();
+		return gone.length;
 	};
 
 	return {
 		async pruneOldest(kind, afterSeq, before) {
-			const rows = await driver.query(oldestSql(kind), [before, afterSeq]);
+			const still = endedSql[kind];
+			const rows = await driver.query(oldestSql(kind), [before, ...still.params(before), afterSeq]);
 			const newer = rows.findIndex((row) => sqlNumber(row.old) !== 1);
 			const old = newer === -1 ? rows : rows.slice(0, newer);
 			const batch = fitting(old);
 			const ended = batch.filter((row) => sqlNumber(row.ended) === 1).map((row) => String(row.id));
-			await remove(kind, ended);
+			const removed = await remove(kind, ended, `${createdAt} < ? AND ${still.sql}`, [before, ...still.params(before)]);
 			const last = batch.at(-1);
 			const more = batch.length < old.length || (newer === -1 && rows.length === EXPIRY_BATCH);
-			return { removed: ended.length, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
+			return { removed, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
 		},
 		async pruneExpiredJoinTokens(afterSeq, before) {
 			const rows = await driver.query(expiredJoinTokensSql, [before, afterSeq]);
 			const batch = fitting(rows);
 			const expired = batch.filter((row) => sqlNumber(row.expired) === 1).map((row) => String(row.id));
-			let removed = 0;
-			if (expired.length > 0) {
-				// Re-check `usedAt` and `hostId` on the delete itself so a token spent concurrently is never removed.
-				const deleted = await driver.query(
-					`DELETE FROM compute_api_records
-						WHERE kind = 'joinTokens' AND id IN (${expired.map(() => "?").join(", ")})
-							AND ${text("usedAt")} IS NULL AND ${text("hostId")} IS NULL
-						RETURNING id`,
-					expired,
-				);
-				await driver.flush?.();
-				removed = deleted.length;
-			}
+			const removed = await remove("joinTokens", expired, `${text("usedAt")} IS NULL AND ${text("hostId")} IS NULL`);
 			const last = batch.at(-1);
 			const more = batch.length < rows.length || rows.length === EXPIRY_BATCH;
 			return { removed, ...(last !== undefined && more ? { next: sqlNumber(last.seq) } : {}) };
@@ -97,6 +103,7 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 			await remove(
 				"commands",
 				batch.map((row) => String(row.id)),
+				"1 = 1",
 			);
 			// The same sandbox again while it has more.
 			const more = rows.length === EXPIRY_BATCH || batch.length < rows.length;

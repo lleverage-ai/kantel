@@ -12,8 +12,8 @@ import { openAnswer, sealedAnswer } from "./stored-secrets.ts";
 import { randomId, sha256Hex } from "./util.ts";
 
 /**
- * How long an idempotency key's claim lasts without a renewal: a gateway that dies mid-call frees its key within this,
- * and a retry then does the work. The holder renews it every `IDEMPOTENCY_RENEW_MS` while the work runs.
+ * How long an idempotency key's claim lasts without a renewal, which its holder makes every `IDEMPOTENCY_RENEW_MS` while
+ * the work runs. Once it lapses, as its gateway died mid-call, a retry is told so, and never does the work (`claimKey`).
  */
 export const IDEMPOTENCY_CLAIM_MS = 60_000;
 export const IDEMPOTENCY_RENEW_MS = 20_000;
@@ -195,8 +195,8 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 			const claim = randomId("claim");
 			const held = await claimKey(id, claim, fingerprint);
 			if (held !== true) return storedAnswer<T>(held);
-			// Only while the claim is still this call's: one that lapsed (this gateway stalled) and was taken over is the
-			// other call's to answer or release, so this one neither deletes nor overwrites what that one keeps.
+			// Only while the claim is still this call's: one that lapsed (this gateway stalled) for so long that it expired may
+			// have another call's in its place, which this one neither deletes nor overwrites.
 			const holding = (current: StoredIdempotency) => current.claim === claim && current.body === undefined;
 			const renewal = keepRenewed(async () => {
 				const renewed = await store.idempotency.update(id, (current) =>

@@ -36,7 +36,7 @@ func syncArg(value string) (bool, error) {
 	case "off":
 		return false, nil
 	}
-	return false, cli.Fail("sync is on or off, not " + value)
+	return false, cli.Usage("sync is on or off, not " + value)
 }
 
 // syncWords is how a pool's sync reads.
