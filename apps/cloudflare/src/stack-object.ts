@@ -189,7 +189,7 @@ export abstract class KantelStackBase extends DurableObject<Env> {
 		await this.#alarms.run(async () => {
 			const { stack } = await this.ready();
 			const owed = await stack.compute.alarm();
-			const reported = this.#storageReporter.report();
+			const reported = this.#storageReporter.report(stack.compute.waitingSummaries());
 			const next = [owed, reported, await this.#indexBuilder.pass()].filter((at) => at !== undefined);
 			return Math.min(...next);
 		});

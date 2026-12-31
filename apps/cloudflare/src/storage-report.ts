@@ -5,6 +5,7 @@
  * The share of each kind of record is estimated from rows picked at random: a count or a sum over the whole table would
  * read all of it, with the object answering nothing meanwhile.
  */
+import type { WaitingSummaries } from "@kantel/compute";
 import type { ObjectSqlLike } from "./audit-outbox.ts";
 
 /** The most one SQLite-backed Durable Object holds. */
@@ -248,13 +249,16 @@ export async function storageReportChunked(
  * Where the time of the next report is kept, among the object's own keys: one that is evicted meanwhile still makes it.
  * Numbered for what the report says, so one that says more is made soon after it is deployed, not up to a day later.
  */
-const DUE_KEY = "kantel:storage-report-due:2";
+const DUE_KEY = "kantel:storage-report-due:3";
 
 export interface StorageReporter {
 	/** When the next report is due: a while after the first start, then a day after each. */
 	dueAt(): number;
-	/** Starts the report in the background if it is due, and answers when the next one is. It never throws. */
-	report(): number;
+	/**
+	 * Starts the report in the background if it is due, and answers when the next one is. It never throws. `waiting` is
+	 * what is still to be written to the storage, said beside how full it is.
+	 */
+	report(waiting?: WaitingSummaries): number;
 }
 
 /**
@@ -287,9 +291,13 @@ export function createStorageReporter(
 		due = kept;
 		return kept;
 	};
-	const make = async (): Promise<void> => {
+	const make = async (waiting: WaitingSummaries | undefined): Promise<void> => {
+		const waitingSummaries = waiting && {
+			count: waiting.count,
+			...(waiting.oldestAt === undefined ? {} : { oldestMinutes: Math.round((now() - waiting.oldestAt) / 60_000) }),
+		};
 		try {
-			const report = await storageReportChunked(storage.sql);
+			const report = { ...(await storageReportChunked(storage.sql)), waitingSummaries };
 			const say = report.percentFull >= WARN_FROM * 100 ? console.warn : console.log;
 			say(`kantel: the stack object's storage is ${report.percentFull}% full`, JSON.stringify(report));
 		} catch (error) {
@@ -298,10 +306,10 @@ export function createStorageReporter(
 	};
 	return {
 		dueAt,
-		report() {
+		report(waiting) {
 			if (now() < dueAt()) return dueAt();
 			const next = setDue(now() + STORAGE_REPORT_EVERY_MS);
-			background(make());
+			background(make(waiting));
 			return next;
 		},
 	};

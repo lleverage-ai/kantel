@@ -24,7 +24,7 @@ import type { SnapshotSizeReport } from "./snapshot-bytes.ts";
 import type { ComputeStore } from "./store.ts";
 import type { StoredSecrets } from "./stored-secrets.ts";
 import type { TelemetryExporter, TelemetryUsageSample } from "./telemetry.ts";
-import type { ComputeLimits, RateTable } from "./usage.ts";
+import type { ComputeLimits, RateTable, WaitingSummaries } from "./usage.ts";
 import type { ReportedUsage } from "./usage-series.ts";
 import type { WebhookDispatcher } from "./webhooks.ts";
 
@@ -226,6 +226,8 @@ export interface ComputeService {
 	 * resolves once the tick is in its series: what the host's link acknowledges (`usage.ack`).
 	 */
 	recordUsage(hostId: string, report: ReportedUsage, how?: { readonly shared?: boolean }): Promise<void>;
+	/** The sandboxes' 5-minute means still to be written to the store, which this process ending would lose. */
+	waitingSummaries(): WaitingSummaries;
 	/**
 	 * A sandbox's protected values, opened, for the host that asked over its link (`secrets.fetch`): `undefined` unless
 	 * the sandbox is on `hostId` or starting there (`isServedBy`), so a host learns only its own sandboxes' values.

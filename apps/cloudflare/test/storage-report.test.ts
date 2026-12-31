@@ -142,6 +142,17 @@ describe("the stack object's storage report", () => {
 			await Promise.all(making.splice(0));
 			expect(log).toHaveBeenCalledTimes(2);
 
+			// What is still to be written is said with it: 90 minutes' worth, and nothing.
+			at += STORAGE_REPORT_EVERY_MS;
+			roomy.report({ count: 1200, oldestAt: at - 90 * 60_000 });
+			at += STORAGE_REPORT_EVERY_MS;
+			roomy.report({ count: 0 });
+			await Promise.all(making.splice(0));
+			expect(log.mock.calls.slice(2).map(([, report]) => JSON.parse(report).waitingSummaries)).toEqual([
+				{ count: 1200, oldestMinutes: 90 },
+				{ count: 0 },
+			]);
+
 			at = 0;
 			const full = reporter(objectSql(OBJECT_STORAGE_LIMIT * 0.9).sql);
 			full.dueAt();

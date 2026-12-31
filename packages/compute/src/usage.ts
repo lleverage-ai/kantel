@@ -93,9 +93,10 @@ export const FALLBACK_INTERVAL_MS = 60_000;
 export const FALLBACK_READ_GAP_MS = 15_000;
 /** How often a host's tick also closes the 5-minute means of sandboxes that stopped reporting. */
 const SETTLE_EVERY_MS = 60_000;
-/** The most closed 5-minute means kept in memory for a later pass to write: over half an hour of 1,000 sandboxes'. */
-const OWED_ROLLUPS_MAX = 10_000;
-/** How many sandboxes' closed 5-minute means are persisted at once (`keepRollups`). */
+/** The most closed 5-minute means waiting in memory to be written: over half an hour of 1,000 sandboxes'. */
+export const ROLLUPS_WAITING_MAX = 10_000;
+/** How many of them are taken to be written at a time, and how many written at once (`writeRollups`). */
+const ROLLUP_BATCH = 64;
 const ROLLUP_CONCURRENCY = 8;
 /** The longest a read of a sandbox's usage waits for closed means to be written. */
 const ROLLUP_WAIT_MS = 1_000;
@@ -120,6 +121,16 @@ interface HeldUsage {
 	readonly report: NumberedUsage;
 	readonly shared: boolean;
 	exported?: boolean;
+}
+/** A sandbox's closed 5-minute mean, by the sandbox's ID. */
+interface ClosedRollup {
+	readonly key: string;
+	readonly rollup: Rollup;
+}
+/** The closed 5-minute means not written yet: how many, and when the oldest's 5 minutes began. */
+export interface WaitingSummaries {
+	readonly count: number;
+	readonly oldestAt?: number;
 }
 /** A host is reporting while its last tick came within this, or 3 of its intervals if longer. */
 const REPORTING_WITHIN_MS = 15_000;
@@ -296,6 +307,8 @@ export interface Usage {
 	/** Takes the backend's own ticks since the last call (the stub's). */
 	catchUpUsage(): Promise<boolean>;
 	sweepUsageClaims(): void;
+	/** The 5-minute means waiting to be written (`ComputeService.waitingSummaries`). */
+	waitingSummaries(): WaitingSummaries;
 	rateOf(sandbox: SandboxRuns): number;
 	costOf(sandbox: SandboxRuns, from: number, to: number): number;
 	meanCpu(sandbox: StoredSandbox, from?: number, to?: number, stored?: readonly StoredSample[]): number;
@@ -315,8 +328,14 @@ export function createUsage(options: UsageOptions): Usage {
 
 	/** Each sandbox's readings, and each host's, as they came (`recordUsage`); in this process's memory. */
 	const sandboxSeries = createUsageSeries();
-	/** Closed 5-minute means whose write failed, to be written by a later pass (`keepOwedRollups`). */
-	const owedRollups: { readonly key: string; readonly rollup: Rollup }[] = [];
+	/**
+	 * Closed 5-minute means waiting to be written (`queueRollups`). This process's memory is the only place they are: the
+	 * readings they are made of are nowhere else either, once their host is told they are in. So a process that ends
+	 * without `close` loses these and the 5 minutes under way.
+	 */
+	const waitingRollups: ClosedRollup[] = [];
+	/** Those being written now, by sandbox. */
+	const writingRollups = new Map<string, ClosedRollup>();
 	const hostSeries = createUsageSeries();
 	/** When each sandbox was last read by running a command in it (the fallback, `readUsage`). */
 	const fallbackReadAt = new Map<string, number>();
@@ -457,47 +476,55 @@ export function createUsage(options: UsageOptions): Usage {
 		);
 	}
 
-	/**
-	 * Keeps closed 5-minute means (`keepRollup`), a few at a time. One whose write fails is owed, and written by a later
-	 * pass (`keepOwedRollups`): this process's memory is the only other place it is.
-	 */
-	async function keepRollups(closed: readonly { readonly key: string; readonly rollup: Rollup }[]): Promise<void> {
-		if (closed.length === 0) return;
-		await inTurns(closed, ROLLUP_CONCURRENCY, (each) =>
-			keepRollup(each.key, each.rollup).catch(() => {
-				owedRollups.push(each);
-			}),
-		);
-		// The oldest go first, as the newest are what a sandbox's sparkline shows.
-		if (owedRollups.length > OWED_ROLLUPS_MAX) owedRollups.splice(0, owedRollups.length - OWED_ROLLUPS_MAX);
-	}
-
-	/** Serialises rollup batches so consecutive 5-minute windows never contend on the same sandbox. */
+	/** The last pass over the means waiting (`writeRollups`), and the one yet to begin, if any: passes never overlap. */
 	let rollupQueue: Promise<void> = Promise.resolve();
-	function runRollupTask(work: () => Promise<void>): Promise<void> {
-		const next = rollupQueue.then(work);
-		rollupQueue = next.catch(() => undefined);
-		return next;
-	}
-	function queueRollups(closed: readonly { readonly key: string; readonly rollup: Rollup }[]): void {
-		if (closed.length === 0) return;
-		keepGoing(
-			runRollupTask(() => keepRollups(closed)),
-			"usage.rollups",
-		);
+	let nextPass: Promise<void> | undefined;
+
+	/**
+	 * Has closed 5-minute means written after those waiting already, and answers once each has been tried. Past
+	 * `ROLLUPS_WAITING_MAX` the oldest are given up, as the newest are what a sandbox's sparkline shows. They are charts
+	 * and peaks alone: what running costs is from a sandbox's `runs`, never from these.
+	 */
+	function queueRollups(closed: readonly ClosedRollup[]): Promise<void> {
+		waitingRollups.push(...closed);
+		const over = waitingRollups.length - ROLLUPS_WAITING_MAX;
+		if (over > 0) waitingRollups.sort((a, b) => a.rollup.at - b.rollup.at).splice(0, over);
+		if (nextPass === undefined) {
+			nextPass = rollupQueue.then(() => {
+				nextPass = undefined;
+				return writeRollups(waitingRollups.length);
+			});
+			rollupQueue = nextPass;
+		}
+		return nextPass;
 	}
 
-	/** Writes the means owed, until one fails again: it goes last, so one that can't be written holds up no other for long. */
-	async function keepOwedRollups(): Promise<void> {
-		for (let left = owedRollups.length; left > 0; left -= 1) {
-			const each = owedRollups.shift();
-			if (each === undefined) return;
-			try {
-				await keepRollup(each.key, each.rollup);
-			} catch {
-				owedRollups.push(each);
-				return;
+	/**
+	 * Tries the first `left` means waiting, a few at a time, never two of one sandbox's at once. One that fails waits
+	 * again behind the rest, for the next pass, so one that can't be written holds up no other. Where a whole batch fails
+	 * the store is most likely away, and the rest are left for that pass too.
+	 */
+	async function writeRollups(left: number): Promise<void> {
+		while (left > 0 && waitingRollups.length > 0) {
+			for (const each of waitingRollups) {
+				if (writingRollups.size === Math.min(ROLLUP_BATCH, left) || writingRollups.has(each.key)) break;
+				writingRollups.set(each.key, each);
 			}
+			const batch = [...writingRollups.values()];
+			waitingRollups.splice(0, batch.length);
+			left -= batch.length;
+			let failed = 0;
+			await inTurns(batch, ROLLUP_CONCURRENCY, async (each) => {
+				try {
+					await keepRollup(each.key, each.rollup);
+				} catch {
+					failed += 1;
+					waitingRollups.push(each);
+				} finally {
+					writingRollups.delete(each.key);
+				}
+			});
+			if (failed === batch.length) return;
 		}
 	}
 
@@ -542,10 +569,7 @@ export function createUsage(options: UsageOptions): Usage {
 		const asOf = backend.usageReports === undefined ? now() : Math.min(now(), pulledUntil);
 		hostSeries.settle(asOf);
 		const closed = sandboxSeries.settle(asOf);
-		await runRollupTask(async () => {
-			await keepOwedRollups();
-			await keepRollups(closed);
-		});
+		await queueRollups(closed);
 		for (const [hostId, at] of tickArrivedAt) if (at < now() - RAW_WINDOW_MS) tickArrivedAt.delete(hostId);
 		// A host's backlog is minutes long: an hour without a tick, none of what it would send again is still to come.
 		for (const hostId of takenSeq.keys()) if (!tickArrivedAt.has(hostId)) takenSeq.delete(hostId);
@@ -604,7 +628,7 @@ export function createUsage(options: UsageOptions): Usage {
 			{ ...meta, memTotalBytes: report.host.memTotalBytes, diskTotalBytes: report.host.diskTotalBytes },
 		);
 		if (report.sandboxes.length > 0) {
-			const closed: { readonly key: string; readonly rollup: Rollup }[] = [];
+			const closed: ClosedRollup[] = [];
 			const oomCounts: { readonly id: string; readonly count: number; readonly limit: number }[] = [];
 			for (const reading of report.sandboxes) {
 				if (!held.has(reading.id)) continue;
@@ -650,7 +674,7 @@ export function createUsage(options: UsageOptions): Usage {
 			}
 			// Closed 5-minute chart history is made from already-acknowledged ticks and never fails a tick, so persist it
 			// after the host's acknowledgement rather than stalling `usage.ack` and subsequent ticks behind it.
-			queueRollups(closed);
+			if (closed.length > 0) keepGoing(queueRollups(closed), "usage.rollups");
 			for (const each of oomCounts) {
 				// Not taken: its record is as it was, so the next reading tries again.
 				await takeOOMKills(each.id, each.count, Math.round(at), each.limit).catch(() => undefined);
@@ -1016,7 +1040,7 @@ export function createUsage(options: UsageOptions): Usage {
 			{ at, cpu: reading.cpu, memUsedBytes: reading.memoryBytes, diskUsedBytes: 0, noDisk: true },
 			{ intervalMs: FALLBACK_INTERVAL_MS, ...limit },
 		);
-		if (closed !== undefined) await keepRollups([{ key: sandbox.id, rollup: closed }]);
+		if (closed !== undefined) await queueRollups([{ key: sandbox.id, rollup: closed }]);
 		return closed !== undefined;
 	}
 
@@ -1293,6 +1317,12 @@ export function createUsage(options: UsageOptions): Usage {
 		handlers,
 		catchUpUsage,
 		sweepUsageClaims,
+		waitingSummaries() {
+			const waiting = [...writingRollups.values(), ...waitingRollups];
+			if (waiting.length === 0) return { count: 0 };
+			const oldestAt = waiting.reduce((at, { rollup }) => Math.min(at, rollup.at), Number.POSITIVE_INFINITY);
+			return { count: waiting.length, oldestAt };
+		},
 		rateOf,
 		costOf,
 		meanCpu,

@@ -64,6 +64,7 @@ import {
 	type SealMode,
 	type StoredSandbox,
 	secretsKeyMissing,
+	type WaitingSummaries,
 } from "@kantel/compute";
 import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
@@ -167,6 +168,8 @@ export interface StackCompute {
 	 * next, or undefined with nothing owed.
 	 */
 	alarm(): Promise<number | undefined>;
+	/** What of sandboxes' usage is still to be written to the storage (`ComputeService.waitingSummaries`). */
+	waitingSummaries(): WaitingSummaries;
 	close(): Promise<void>;
 }
 
@@ -715,6 +718,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			if (connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS) return next;
 			return Math.min(next ?? Number.POSITIVE_INFINITY, now() + STEADY_CHECK_MS);
 		},
+		waitingSummaries: () => api.service.waitingSummaries(),
 		async close() {
 			timers.stop();
 			closed = true;
