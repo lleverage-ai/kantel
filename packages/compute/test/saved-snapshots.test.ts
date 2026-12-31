@@ -61,6 +61,28 @@ describe("sandboxes", () => {
 		expect((await store.snapshots.get(paused.latestSnapshotId ?? ""))?.memory).toBe(false);
 	});
 
+	it("says why Kantel stopped a sandbox as well as why its snapshot couldn't be saved", async () => {
+		const stub = createStubBackend();
+		const backend: SandboxBackend = {
+			...stub,
+			stop: async (id, options) => {
+				await stub.stop(id, options);
+				throw stopLeft(new KantelError("exhausted", "the host's disk is full"), "stopped");
+			},
+		};
+		let at = Date.UTC(2026, 0, 1);
+		const { api, tom } = setup(backend, { store: createMemoryStore(), now: () => at });
+		const vm = await tom.createSandbox({ type: "microvm", wait: true, autoStopMinutes: 5 });
+		at += 6 * 60_000;
+		await api.service.sweep();
+		await api.service.idle();
+		expect(await tom.getSandbox(vm.id)).toMatchObject({
+			state: "stopped",
+			reason:
+				"Its auto-stop time came. It is stopped, its disk kept on its host, but the stop couldn't be finished: the host's disk is full",
+		});
+	});
+
 	it("keeps a stopped sandbox's save, and a history entry's, under refs of their own", async () => {
 		const store = createMemoryStore();
 		const backend = createStubBackend();
