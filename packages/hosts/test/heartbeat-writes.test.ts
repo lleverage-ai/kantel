@@ -188,6 +188,8 @@ describe("heartbeat persistence", () => {
 				id: "rep_1",
 				route: (local: unknown) => local,
 				claim: async () => undefined,
+				claimOf: () => 1,
+				holds: async () => true,
 				release: () => undefined,
 				shareUsage: () => undefined,
 				onRemoteChange: () => () => undefined,
