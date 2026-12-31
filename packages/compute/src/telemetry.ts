@@ -309,7 +309,7 @@ export function createTelemetryExporter(options: TelemetryExporterOptions): Tele
 				// One that can't be sent, or whose account closed meanwhile, holds up no other.
 				try {
 					const latest = events === undefined ? config : await send(config, "/v1/logs", otlpLogs(accountId, events));
-					if (latest !== undefined && readings !== undefined) {
+					if (readings !== undefined && latest?.signals.includes("metrics") === true) {
 						await send(latest, "/v1/metrics", otlpMetrics(accountId, readings));
 					}
 				} catch {}
