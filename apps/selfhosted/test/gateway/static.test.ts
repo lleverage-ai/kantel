@@ -48,12 +48,16 @@ describe("createStaticHandler", () => {
 		expect(asset.status).toBe(200);
 		expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
 		expect(asset.headers.get("etag")).toMatch(/^W\/"[0-9a-f]{16}"$/);
+		expect(asset.headers.get("content-security-policy")).toBeNull();
 
 		for (const path of ["/", "/index.html", "/sandboxes", "/hosts"]) {
 			const page = await handler(new Request(`http://localhost${path}`));
 			expect(page.status).toBe(200);
 			expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
 			expect(page.headers.get("cache-control")).toBe("no-cache");
+			// No other site shows the console in a frame.
+			expect(page.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+			expect(page.headers.get("x-frame-options")).toBe("DENY");
 			const etag = page.headers.get("etag");
 			expect(etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
 
