@@ -4,7 +4,7 @@
  */
 import type { SqlDriver } from "@kantel/sql";
 import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-indexes";
-import { LOSS_RECOVERY_SANDBOX_STATES, PLACED_SANDBOX_STATES, UNDELETED_SANDBOX_STATES } from "../store.ts";
+import { LOSS_RECOVERY_SANDBOX_STATES, PLACED_SANDBOX_STATES, UNDELETED_SANDBOX_STATES } from "./sandboxes.ts";
 import { lastRunEnd, outboxDueSql, SQLITE_LABELS, snapshotOf, textField } from "./sql.ts";
 
 /** The advisory lock a Postgres migration takes, so two gateways starting at once don't race to create the table. */

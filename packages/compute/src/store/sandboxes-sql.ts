@@ -1,0 +1,222 @@
+/**
+ * Sandboxes in SQL (`sandboxes.ts`): each read asks for only the fields it answers, by an index that has no deleted
+ * ones where it wants none.
+ */
+import { type SqlDriver, sqlNumber } from "@kantel/sql";
+import type { StoredEvent } from "./events.ts";
+import { type Landed, sqlSaying } from "./events-sql.ts";
+import {
+	LOSS_RECOVERY_SANDBOX_STATES,
+	type ReadSandbox,
+	type SandboxCollection,
+	type SandboxesStore,
+	type SandboxRuns,
+	type Says,
+	type SeenSandbox,
+	type StoredSandbox,
+	UNDELETED_SANDBOX_STATES,
+} from "./sandboxes.ts";
+import {
+	type Bound,
+	chunksOf,
+	fieldsObject,
+	lastRunEnd,
+	parse,
+	SELECT_VERSIONED,
+	sqlCollection,
+	textField,
+	UPDATE_ATTEMPTS,
+	UPDATE_IF_SAME,
+	UPDATE_VERSIONED,
+	withoutNulls,
+} from "./sql.ts";
+
+const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
+const SEEN_SANDBOX_FIELDS = [
+	"id",
+	"name",
+	"accountId",
+	"state",
+	"hostId",
+	"ownerUserId",
+	"visibility",
+	"createdBy",
+] as const satisfies readonly (keyof SeenSandbox)[];
+const READ_SANDBOX_FIELDS = [
+	...SEEN_SANDBOX_FIELDS,
+	"resources",
+	"samples",
+] as const satisfies readonly (keyof ReadSandbox)[];
+const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
+
+/** Tells `says` of each of `events` once they have landed. */
+async function tellStored(
+	says: Says,
+	said: readonly { readonly event: StoredEvent; readonly sandbox: StoredSandbox }[],
+	wanted: Landed["wanted"],
+): Promise<void> {
+	for (const [at, { event, sandbox }] of said.entries()) await says.stored(event, sandbox, wanted[at]);
+}
+
+/** The sandboxes' collection in SQL: `update` writes the events a change says (`Says`) with it. */
+function sqlSandboxCollection(driver: SqlDriver): SandboxCollection {
+	const kind = "sandboxes";
+	const collection = sqlCollection<StoredSandbox>(driver, kind);
+	const saying = sqlSaying(driver);
+	/** Makes `change` over the record stored as `was`, at `version` where that was read; undefined where it isn't so now. */
+	async function write(
+		id: string,
+		was: string,
+		version: number | undefined,
+		change: (current: StoredSandbox) => StoredSandbox | undefined,
+		says: Says,
+	): Promise<{ readonly written: StoredSandbox | undefined } | undefined> {
+		const next = change(JSON.parse(was) as StoredSandbox);
+		if (next === undefined) return { written: undefined };
+		const data = JSON.stringify(next);
+		const written = JSON.parse(data) as StoredSandbox;
+		const update: Bound =
+			version === undefined
+				? { sql: UPDATE_IF_SAME, params: [data, kind, id, was] }
+				: { sql: UPDATE_VERSIONED, params: [data, kind, id, version, was] };
+		const events = says.events(written, JSON.parse(was) as StoredSandbox);
+		if (events.length === 0) {
+			return (await driver.query(update.sql, update.params)).length > 0 ? { written } : undefined;
+		}
+		const asRead: Bound = {
+			sql: `EXISTS (SELECT 1 FROM compute_api_records WHERE kind = '${kind}' AND id = ? AND data = ?${
+				version === undefined ? "" : " AND version = ?"
+			})`,
+			params: [id, was, ...(version === undefined ? [] : [version])],
+		};
+		const { landed, wanted } =
+			driver.dialect === "postgres"
+				? await saying.together(update, events)
+				: await saying.batch(asRead, events, update);
+		if (!landed) return undefined;
+		await tellStored(
+			says,
+			events.map((event) => ({ event, sandbox: written })),
+			wanted,
+		);
+		return { written };
+	}
+	return {
+		...collection,
+		async update(id, change, expected, says) {
+			if (says === undefined) return collection.update(id, change, expected);
+			// The caller's copy first, as `sqlCollection` tries it.
+			if (expected !== undefined && expected.id === id) {
+				const made = await write(id, JSON.stringify(expected), undefined, change, says);
+				if (made?.written !== undefined) return made.written;
+			}
+			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+				const [row] = await driver.query(SELECT_VERSIONED, [kind, id]);
+				if (row === undefined) return undefined;
+				const made = await write(id, String(row.data), sqlNumber(row.version), change, says);
+				if (made !== undefined) return made.written;
+			}
+			throw new Error(`The sandbox ${id} kept changing while it was updated; gave up after ${UPDATE_ATTEMPTS} tries`);
+		},
+	};
+}
+
+/** `SandboxesStore` in SQL. */
+export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
+	const postgres = driver.dialect === "postgres";
+	const accountIs = `${textField(postgres, "accountId")} = ?`;
+	const stateIs = textField(postgres, "state");
+	const runEnd = lastRunEnd(postgres);
+	/** Some fields of each of an account's sandboxes but deleted ones. */
+	const undeletedSql = (fields: readonly string[]) => {
+		const undeleted = `kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
+		return postgres
+			? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${undeleted}
+			)
+			SELECT ${fieldsObject(true, fields)} AS data FROM matched`
+			: `SELECT ${fieldsObject(false, fields)} AS data FROM compute_api_records WHERE ${undeleted}`;
+	};
+	const undeletedRunsSql = undeletedSql(SANDBOX_RUNS_FIELDS);
+	const seenSandboxesSql = undeletedSql(SEEN_SANDBOX_FIELDS);
+	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
+	const deletedRunsSql = postgres
+		? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc, ${runEnd} AS ended_at, seq FROM compute_api_records
+				WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
+				ORDER BY ${runEnd}, seq LIMIT ?
+			)
+			SELECT ${sandboxRunsObject(true)} AS data, ended_at, seq FROM matched`
+		: `SELECT ${sandboxRunsObject(false)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
+			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
+			ORDER BY ${runEnd}, seq LIMIT ?`;
+	const lossRecoveryStateList = LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const listSandboxesForLossRecoverySql = postgres
+		? `SELECT data FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (compute_api_jsonb(data) ->> 'state') IN (${lossRecoveryStateList})
+				AND ((compute_api_jsonb(data) -> 'recreating') IS NOT NULL OR (compute_api_jsonb(data) -> 'losing') IS NOT NULL OR (compute_api_jsonb(data) -> 'lostEvent') IS NOT NULL)
+			ORDER BY seq`
+		: `SELECT data FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.state') IN (${lossRecoveryStateList})
+				AND (json_extract(data, '$.recreating') IS NOT NULL OR json_extract(data, '$.losing') IS NOT NULL OR json_extract(data, '$.lostEvent') IS NOT NULL)
+			ORDER BY seq`;
+	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+	const listMicrovmsMissingPortsSql = postgres
+		? `SELECT id FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND (compute_api_jsonb(data) ->> 'type') = 'microvm'
+				AND (compute_api_jsonb(data) ->> 'state') <> 'deleted'
+				AND COALESCE((compute_api_jsonb(data) -> 'capabilities' ->> 'ports')::boolean, false) = false`
+		: `SELECT id FROM compute_api_records
+			WHERE kind = 'sandboxes'
+				AND json_extract(data, '$.type') = 'microvm'
+				AND json_extract(data, '$.state') IN (${undeletedStateList})
+				AND COALESCE(json_extract(data, '$.capabilities.ports'), 0) = 0`;
+	return {
+		sandboxes: sqlSandboxCollection(driver),
+		async sandboxRuns(accountId, since, { limit, after }) {
+			// The undeleted ones come with the first page, over its limit, and first: a sandbox may stop, resume or be deleted
+			// as the pages are read, but a deleted one never changes again, so none slips between the two reads.
+			const undeleted = after === undefined ? await driver.query(undeletedRunsSql, [accountId]) : [];
+			const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
+			const deleted = await driver.query(deletedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
+			const last = deleted.at(-1);
+			return {
+				items: [...undeleted, ...deleted].map((row) => withoutNulls(parse<SandboxRuns>(row))),
+				...(deleted.length === limit && last !== undefined
+					? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
+					: {}),
+			};
+		},
+		async sandboxesRead(ids) {
+			const parts = await Promise.all(
+				chunksOf([...new Set(ids)]).map((part) => {
+					const named = `kind = 'sandboxes' AND id IN (${part.map(() => "?").join(", ")})`;
+					return driver.query(
+						postgres
+							? `WITH matched AS MATERIALIZED (
+								SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${named}
+							)
+							SELECT ${fieldsObject(true, READ_SANDBOX_FIELDS)} AS data FROM matched`
+							: `SELECT ${fieldsObject(false, READ_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${named}`,
+						part,
+					);
+				}),
+			);
+			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
+		},
+		async sandboxesSeen(accountId) {
+			return (await driver.query(seenSandboxesSql, [accountId])).map((row) => withoutNulls(parse<SeenSandbox>(row)));
+		},
+		async listMicrovmsMissingPorts() {
+			const rows = await driver.query(listMicrovmsMissingPortsSql);
+			return rows.map((row) => String(row.id));
+		},
+		async listSandboxesForLossRecovery() {
+			const rows = await driver.query(listSandboxesForLossRecoverySql);
+			return rows.map((row) => JSON.parse(String(row.data)) as StoredSandbox);
+		},
+	};
+}

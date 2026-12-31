@@ -67,6 +67,11 @@ export const textField = (postgres: boolean, name: string): string =>
 /** A field of a record, as a number, in SQL. */
 export const numberField = (postgres: boolean, name: string): string =>
 	postgres ? `(compute_api_jsonb(data) ->> '${name}')::double precision` : `json_extract(data, '$.${name}')`;
+/** A new record's place in its kind, in SQL. On SQLite its kind is `kind`, or bound where the statement doesn't say it. */
+export const nextSeq = (postgres: boolean, kind?: string): string =>
+	postgres
+		? "nextval('compute_api_records_seq')"
+		: `(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ${kind === undefined ? "?" : `'${kind}'`})`;
 /** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. A deleted one's have all ended. */
 export const lastRunEnd = (postgres: boolean): string =>
 	postgres
@@ -457,4 +462,24 @@ export function sqlCursors(driver: SqlDriver): CursorsStore {
 			return row === undefined ? undefined : sqlNumber(row.seq);
 		},
 	};
+}
+
+/** Deletes up to `limit` (one at least) of a kind's records that `where` finds, by what it binds; answers how many went. */
+export async function deleteSome(
+	driver: SqlDriver,
+	kind: string,
+	where: string,
+	params: readonly SqlValue[],
+	limit: number,
+): Promise<number> {
+	const rows = await driver.query(
+		`DELETE FROM compute_api_records
+			WHERE kind = '${kind}' AND id IN (
+				SELECT id FROM compute_api_records
+				WHERE kind = '${kind}' AND ${where}
+				LIMIT ?
+			) RETURNING id`,
+		[...params, Math.max(1, limit)],
+	);
+	return rows.length;
 }

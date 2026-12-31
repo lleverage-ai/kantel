@@ -4,6 +4,8 @@ import {
 	type CursorsStore,
 	hasLabels,
 	matches,
+	type NewestCursor,
+	type NewestPage,
 	type PagedKind,
 	UniqueViolation,
 } from "./collection.ts";
@@ -145,4 +147,47 @@ export function memoryCursors(
 			return found !== undefined && matches<object>(found.record, of) ? found.seq : undefined;
 		},
 	};
+}
+
+/**
+ * Up to `limit` of the table's records that `asked` picks, newest first (`createdAt`, then `seq`), strictly past `after`,
+ * and where the next page starts.
+ */
+export function newestPage<T extends { readonly id: string; readonly createdAt: number }>(
+	table: MemoryTable<T>,
+	asked: (record: T) => boolean,
+	{ limit, after }: { readonly limit: number; readonly after?: NewestCursor },
+): NewestPage<T> {
+	const take = Math.max(1, limit);
+	const sorted = table
+		.entries()
+		.filter(
+			({ seq, record }) =>
+				asked(record) &&
+				(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq < after.seq)),
+		)
+		.sort((a, b) => b.record.createdAt - a.record.createdAt || b.seq - a.seq)
+		.slice(0, take);
+	const last = sorted.at(-1);
+	return {
+		items: sorted.map(({ record }) => structuredClone(record)),
+		...(sorted.length === take && last !== undefined
+			? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
+			: {}),
+	};
+}
+
+/** Removes up to `limit` (one at least) of the table's records that `asked` picks, oldest first; answers how many went. */
+export function removeSome<T extends { readonly id: string }>(
+	table: MemoryTable<T>,
+	limit: number,
+	asked: (record: T) => boolean,
+): number {
+	const batch = Math.max(1, limit);
+	let removed = 0;
+	for (const { record } of table.entries()) {
+		if (removed >= batch) break;
+		if (asked(record) && table.remove(record.id)) removed++;
+	}
+	return removed;
 }

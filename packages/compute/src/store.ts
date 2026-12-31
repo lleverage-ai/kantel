@@ -4,6 +4,10 @@
  * `sql-store.ts`) keeps them in SQL, so a gateway keeps them across restarts and its replicas share them, and the
  * service doesn't change. Records are copied in and out, so a caller changes one only by putting it back.
  *
+ * Each kind's records are in a module of their own in `store/`: what one holds, the part of `ComputeStore` that reads and
+ * writes them, and that part in memory, with its SQL beside it (`webhooks.ts` and `webhooks-sql.ts`). This one makes the
+ * whole of them.
+ *
  * API keys, invite codes, device codes and host join tokens are kept as the SHA-256 hex of the secret. What has to be
  * read again is kept sealed (AES-256-GCM, `secrets.ts`) and opened only to use it: an environment's protected variable
  * values and secret files, to send them to a sandbox's host; and webhooks' signing secrets and the header values of
@@ -16,20 +20,25 @@
 
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import type { BackendDiskUsage, CpuFingerprint, SandboxTemplateBoot, SnapshotMadeOn } from "./backend.ts";
+import type { BackendDiskUsage, CpuFingerprint, SnapshotMadeOn } from "./backend.ts";
 import { type ListedCommand, listed, type SizedCommand } from "./command-output.ts";
 import type { StoredGithubRunnerJob, StoredGithubRunnerMachine, StoredGithubRunners } from "./github-runners.ts";
 import type { DiskKind } from "./grants.ts";
 import type { SealedValue } from "./secrets.ts";
 import type { Collection, CursorsStore, NewestCursor, NewestPage } from "./store/collection.ts";
 import {
-	type MemoryTable,
-	memoryCollection,
-	memoryCursors,
-	memoryTable,
-	recordsOf,
-	soonestDue,
-} from "./store/memory.ts";
+	type EventsStore,
+	memoryEvents,
+	memoryPutEvent,
+	type StoredEvent,
+	type StoredEventOutbox,
+} from "./store/events.ts";
+import { type MemoryTable, memoryCollection, memoryCursors, memoryTable, recordsOf } from "./store/memory.ts";
+import { memorySandboxPlaces, type SandboxPlacesStore } from "./store/sandbox-places.ts";
+import { memorySandboxSweep, type SandboxSweepStore } from "./store/sandbox-sweep.ts";
+import { memorySandboxes, type SandboxesStore, type Says, type StoredSandbox } from "./store/sandboxes.ts";
+import { memoryUsage, type StoredSandboxSamples, type UsageStore } from "./store/usage.ts";
+import { memoryWebhooks, type StoredDelivery, type StoredWebhook, type WebhooksStore } from "./store/webhooks.ts";
 
 export {
 	type AnyOf,
@@ -44,169 +53,42 @@ export {
 	replaceRecord,
 	UniqueViolation,
 } from "./store/collection.ts";
+export {
+	type EventWrites,
+	eventOutboxOf,
+	OUTBOX_GRACE_MS,
+	outboxDue,
+	type StoredEvent,
+	type StoredEventOutbox,
+} from "./store/events.ts";
 export { memoryCollection } from "./store/memory.ts";
-
-/**
- * A `sandbox.oom_kill` taken and not yet stored (`StoredSandbox.oomKills`): its event's ID, how many kills it reports,
- * the sandbox's memory then and the reading's time. Never changed once written, so every try stores the same event.
- */
-export interface OOMPending {
-	readonly eventId: string;
-	readonly kills: number;
-	readonly memLimitBytes: number;
-	readonly at: number;
-}
-
-/**
- * Every sandbox state except `deleted`, for indexed queries (`compute_api_records_by_account_state`,
- * `compute_api_records_sandboxes_by_host_state`) that must never scan deleted sandbox history.
- */
-export const UNDELETED_SANDBOX_STATES = Object.keys({
-	starting: true,
-	running: true,
-	stopping: true,
-	stopped: true,
-	paused: true,
-	moving: true,
-	error: true,
-	lost: true,
-	deleting: true,
-} satisfies Record<Exclude<computeSchema.SandboxState, "deleted">, true>) as readonly computeSchema.SandboxState[];
-
-/** The sandbox states the control-plane sweep inspects (`ComputeService.sweep`, `listSandboxesForSweep`). */
-export const SWEEP_SANDBOX_STATES = [
-	"starting",
-	"stopping",
-	"error",
-	"deleting",
-	"running",
-] as const satisfies readonly computeSchema.SandboxState[];
-
-/** The states a host's sandbox is in while it still counts as the host's (`listHostSandboxesForUsage`). */
-export const PLACED_SANDBOX_STATES = [
-	"starting",
-	"running",
-	"stopping",
-	"stopped",
-	"paused",
-	"moving",
-	"error",
-] as const satisfies readonly computeSchema.SandboxState[];
-
-/** The states in which a sandbox may hold unfinished loss or recreate recovery (`listSandboxesForLossRecovery`). */
-export const LOSS_RECOVERY_SANDBOX_STATES = [
-	...PLACED_SANDBOX_STATES,
-	"lost",
-] as const satisfies readonly computeSchema.SandboxState[];
-
-/** The states a sandbox counts against an account's concurrent sandboxes limit (`countActiveSandboxes`). */
-export const ACTIVE_SANDBOX_STATES = [
-	"starting",
-	"running",
-	"stopping",
-] as const satisfies readonly computeSchema.SandboxState[];
-
-/** Whether a sandbox in `state` holds one of its account's places. */
-export const holdsPlace = (state: computeSchema.SandboxState): boolean =>
-	(ACTIVE_SANDBOX_STATES as readonly computeSchema.SandboxState[]).includes(state);
-
-/** Whether a sandbox's change takes one of its account's places: it begins to boot, having held none. A stop never does. */
-export const takesPlace = (from: Pick<StoredSandbox, "state">, to: Pick<StoredSandbox, "state">): boolean =>
-	to.state === "starting" && !holdsPlace(from.state);
-
-/** Compact per-sandbox summary kept on `StoredSandbox` so list/get views render sparklines without loading full samples. */
-export interface StoredSampleSummary {
-	readonly cpuWeighted: number;
-	readonly weightMs: number;
-	readonly recent: readonly { readonly at: number; readonly cpu: number; readonly memoryMb: number }[];
-	readonly lastAt: number;
-	/** The `revision` of the samples it is of (`StoredSandboxSamples`). */
-	readonly revision?: number;
-}
-
-/** A sandbox's full kept metric samples, stored in its own record (`kind = 'sandboxSamples'`, keyed by sandbox ID). */
-export interface StoredSandboxSamples {
-	readonly id: string;
-	readonly accountId: string;
-	readonly samples: readonly StoredSample[];
-	/** One more each time `samples` is written, so summaries of them are kept in order. Absent from an older record. */
-	readonly revision?: number;
-}
-
-/** Lightweight projection of a host's placed sandbox for 5 s usage tick ingestion (`listHostSandboxesForUsage`). */
-export interface HostSandboxUsageInfo {
-	readonly id: string;
-	readonly oomKills?: StoredSandbox["oomKills"];
-}
-
-/**
- * The small fields of a sandbox the sweep inspects before deciding whether to act on it: SQL stores project these from
- * a covering partial index without reading or parsing the full record (which carries a day of metric samples).
- */
-export interface SweepSandboxSummary {
-	readonly id: string;
-	readonly state: computeSchema.SandboxState;
-	readonly type: computeSchema.SandboxType;
-	readonly hostId?: string;
-	readonly latestSnapshotId?: string;
-	readonly stopsAt?: number;
-	readonly stopFor?: string;
-	readonly stopClaimedAt?: number;
-	readonly idleStopMinutes?: number | null;
-	readonly lastActiveAt?: number;
-	readonly startedAt?: number;
-	readonly egressRevision?: number;
-	readonly egressApplied?: number;
-	readonly signingFloor?: number;
-	readonly signingApplied?: number;
-	readonly signingAppliedState?: string;
-	readonly environmentId?: string;
-	readonly environmentIds?: string[];
-	readonly memoryDroppedAt?: number;
-	readonly movingHeartbeatAt?: number;
-	readonly upgradingHeartbeatAt?: number;
-	readonly bootingHeartbeatAt?: number;
-	readonly recreatingHeartbeatAt?: number;
-	readonly deleteOwedAt?: number;
-	readonly deleteOwedClaimedAt?: number;
-	readonly hasLosing?: boolean;
-	readonly hasLostEvent?: boolean;
-}
-
-/** Projects a full `StoredSandbox` down to its `SweepSandboxSummary`. */
-export function sweepSummaryOf(sandbox: StoredSandbox): SweepSandboxSummary {
-	return {
-		id: sandbox.id,
-		state: sandbox.state,
-		type: sandbox.type,
-		...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
-		...(sandbox.latestSnapshotId === undefined ? {} : { latestSnapshotId: sandbox.latestSnapshotId }),
-		...(sandbox.stopsAt === undefined ? {} : { stopsAt: sandbox.stopsAt }),
-		...(sandbox.stopFor === undefined ? {} : { stopFor: sandbox.stopFor }),
-		...(sandbox.stopClaimedAt === undefined ? {} : { stopClaimedAt: sandbox.stopClaimedAt }),
-		...(sandbox.idleStopMinutes === undefined || sandbox.idleStopMinutes === null
-			? {}
-			: { idleStopMinutes: sandbox.idleStopMinutes }),
-		...(sandbox.lastActiveAt === undefined ? {} : { lastActiveAt: sandbox.lastActiveAt }),
-		...(sandbox.startedAt === undefined ? {} : { startedAt: sandbox.startedAt }),
-		...(sandbox.egressRevision === undefined ? {} : { egressRevision: sandbox.egressRevision }),
-		...(sandbox.egressApplied === undefined ? {} : { egressApplied: sandbox.egressApplied }),
-		...(sandbox.signingFloor === undefined ? {} : { signingFloor: sandbox.signingFloor }),
-		...(sandbox.signingApplied === undefined ? {} : { signingApplied: sandbox.signingApplied }),
-		...(sandbox.signingAppliedState === undefined ? {} : { signingAppliedState: sandbox.signingAppliedState }),
-		...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
-		...(sandbox.environmentIds === undefined ? {} : { environmentIds: sandbox.environmentIds }),
-		...(sandbox.memoryDropped === undefined ? {} : { memoryDroppedAt: sandbox.memoryDropped.at }),
-		...(sandbox.moving === undefined ? {} : { movingHeartbeatAt: sandbox.moving.heartbeatAt }),
-		...(sandbox.upgrading === undefined ? {} : { upgradingHeartbeatAt: sandbox.upgrading.heartbeatAt }),
-		...(sandbox.booting === undefined ? {} : { bootingHeartbeatAt: sandbox.booting.heartbeatAt }),
-		...(sandbox.recreating === undefined ? {} : { recreatingHeartbeatAt: sandbox.recreating.heartbeatAt }),
-		...(sandbox.deleteOwed === undefined ? {} : { deleteOwedAt: sandbox.deleteOwed.at }),
-		...(sandbox.deleteOwed?.claimedAt === undefined ? {} : { deleteOwedClaimedAt: sandbox.deleteOwed.claimedAt }),
-		...(sandbox.losing === undefined ? {} : { hasLosing: true }),
-		...(sandbox.lostEvent === undefined ? {} : { hasLostEvent: true }),
-	};
-}
+export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
+export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
+export {
+	LOSS_RECOVERY_SANDBOX_STATES,
+	type OOMPending,
+	PLACED_SANDBOX_STATES,
+	type ProvisionWork,
+	type ReadSandbox,
+	type SandboxCollection,
+	type SandboxRuns,
+	type SandboxRunsCursor,
+	type Says,
+	type SeenSandbox,
+	type StoredSandbox,
+	UNDELETED_SANDBOX_STATES,
+} from "./store/sandboxes.ts";
+export {
+	type HostSandboxUsageInfo,
+	type RunPeriod,
+	type StoredPeak,
+	type StoredSample,
+	type StoredSampleSummary,
+	type StoredSandboxSamples,
+	type StoredUsageClaim,
+	usageClaimId,
+} from "./store/usage.ts";
+export { type DeliveryAttempt, type StoredDelivery, type StoredWebhook, webhookWants } from "./store/webhooks.ts";
 
 export interface StoredUser {
 	readonly id: string;
@@ -333,416 +215,6 @@ export interface StoredInvite {
 	readonly revokedAt?: number;
 }
 
-/** A period a sandbox ran: from a start or resume to a stop, pause, error or delete. */
-export interface RunPeriod {
-	readonly from: number;
-	readonly to?: number;
-	/**
-	 * What an hour of it cost, where that isn't the sandbox's rate now: an upgraded sandbox's isolate run, priced as the
-	 * isolate it was. Absent: the sandbox's rate.
-	 */
-	readonly ratePerHour?: number;
-}
-
-/** A CPU and memory reading of a running sandbox. */
-export interface StoredSample {
-	readonly at: number;
-	readonly cpu: number;
-	readonly memoryMb: number;
-	/**
-	 * The highest reading of its span, where it is a mean: CPU 0 to 1, memory in MiB. Absent on a single reading and on a
-	 * mean kept before peaks were, whose highest is taken as its mean.
-	 */
-	readonly cpuMax?: number;
-	readonly memoryMbMax?: number;
-	/**
-	 * A 5-minute mean's (what hosts' ticks are kept as, `at` its start): how many readings it is the mean of. Absent on a
-	 * single reading, as samples were kept before hosts sent ticks.
-	 */
-	readonly readings?: number;
-	/**
-	 * A mean of 5-minute means folded together once they are a day old (`keptSamples`): the time from `at` it covers,
-	 * up to an hour. Absent on a 5-minute mean (it covers `ROLLUP_MS`) and a single reading.
-	 */
-	readonly spanMs?: number;
-	/** The sandbox's own disk in use, in MiB, from a host that sends it; absent from one that doesn't. */
-	readonly diskMb?: number;
-	/** IO pressure, 0 to 1, from a guest with the figures. */
-	readonly io?: number;
-	/**
-	 * Of `readings`, how many had a disk figure and how many IO pressure, where not all of them did (a guest that
-	 * didn't answer in time, one restored from an older snapshot): `diskMb` and `io` are the means of those alone.
-	 */
-	readonly diskReadings?: number;
-	readonly ioReadings?: number;
-}
-
-/** A sandbox's highest readings (`StoredSandbox.peak`). */
-export interface StoredPeak {
-	readonly memoryBytes: number;
-	readonly memoryAt: number;
-	readonly cpu: number;
-}
-
-/** One piece of a sandbox's environment set-up (`StoredSandbox.pendingProvision`). */
-export interface ProvisionWork {
-	readonly id: string;
-	/**
-	 * `files`: the environment's secret files at the paths it wins. `repos`: its repositories, cloned (only by a set-up a
-	 * caller who may run commands started). `paths`: whatever file wins each of `paths` now (a move changed the winner).
-	 */
-	readonly kind: "files" | "repos" | "paths";
-	readonly environmentId?: string;
-	readonly paths?: readonly string[];
-}
-
-/** A sandbox: its wire shape (but its cost and usage, worked out when answered) and what the service keeps besides. */
-export type StoredSandbox = Omit<
-	computeSchema.Sandbox,
-	"cost" | "usage" | "grants" | "base" | "hostReachable" | "move"
-> & {
-	/** The person it belongs to: its maker, or the person whose key made it. */
-	readonly ownerUserId: string;
-	/** What every command sees: its environments' plain variables and placeholders, in order, then the create's own. */
-	readonly env: { readonly [name: string]: string };
-	/**
-	 * Moves on (`Math.max(now, previous + 1)`) with every change to what its egress is made of (its grants, its
-	 * environment's, the account's proxy settings) while it runs or starts, and rides each egress sent for it, so its
-	 * host ignores one read before a later change. Absent: none sent yet.
-	 */
-	readonly egressRevision?: number;
-	/**
-	 * The latest `egressRevision` its backend has taken (at its boot, or acknowledging an update). Behind
-	 * `egressRevision`, an update didn't get through (its host away, say), and the sweep sends the egress as it is now.
-	 */
-	readonly egressApplied?: number;
-	/**
-	 * The last time a boot let go of the memory its commands ran in, so they were ended though it runs again (a start or
-	 * a restart on the latest base from paused, a move that restarted it): `generation` counts these (absent: 0), and
-	 * `why` is what each command killed so says (`StoredCommand.memoryGeneration`). Written as its new machine is
-	 * published (`boot`), once the host has booted it fresh.
-	 */
-	readonly memoryDropped?: { readonly at: number; readonly generation: number; readonly why: string };
-	/**
-	 * A boot from its disk under way that lets go of the memory it was paused with once it has booted fresh: `why`, as
-	 * `memoryDropped.why` becomes when it is published. Only while it is `starting`: a boot that fails leaves the memory
-	 * where it was, and its commands running.
-	 */
-	readonly memoryDropping?: string;
-	/** The write that last took it a place within its account's limit (`updateSandboxWithinLimit`), by its own ID. */
-	readonly placeId?: string;
-	/**
-	 * An ordinary boot of a placed sandbox under way (a start, resume, recovery or restart on the latest base; it is
-	 * `starting`): when its gateway last said it was at it (`heartbeatAt`), so one gone quiet (its publish failed, its
-	 * host's answer was lost, or the gateway went) is settled by the sweep from what its host has; and, started from
-	 * paused, what it was paused as (`paused`), which settling it back to `paused` puts back. Written with its move to
-	 * `starting`; any change of its state clears it. A record from before these were kept is given one by the sweep.
-	 */
-	readonly booting?: {
-		readonly heartbeatAt: number;
-		readonly paused?: {
-			readonly stoppedAt?: number;
-			readonly pausedSnapshotId?: string;
-			readonly size?: computeSchema.SandboxSizeName;
-			readonly shape?: { readonly vcpus: number; readonly memoryMb: number; readonly diskGb?: number };
-			readonly mounts?: StoredSandbox["mounts"];
-			readonly mountsAt?: number;
-		};
-	};
-	/**
-	 * When its host put it on `base` (`Placement.baseAt`, the host's clock; 0 or absent: not said). A host's later report
-	 * of its base replaces `base` only when it says a later time (`ComputeService.recordBases`).
-	 */
-	readonly baseAt?: number;
-	/**
-	 * When its host set the `mounts` statuses it has (`Placement.mountsAt`, the host's clock, later with each change; absent:
-	 * not said, or set by this plane, as a boot's `pending`). A host's report of them that says an earlier time is older
-	 * than what is here, and doesn't replace it (`reportMountStatuses`, `mountsAfter`).
-	 */
-	readonly mountsAt?: number;
-	/**
-	 * Moves on by one with every change of its state (`withState`), so a lifecycle step that read it earlier can claim
-	 * the next only while nothing else has moved it since, even if it is back in the state it read (a restart in
-	 * between). Absent: 0, a record from before it was kept.
-	 */
-	readonly lifecycle?: number;
-	/**
-	 * Hosts revoked while its boot was under way there, as far as its placement said (`strandOn`): its boot's move from
-	 * `starting` is `error` when the host it ended up on is one of them (`boot`), since only the boot knows for certain
-	 * where its attempt went. Cleared by every change of its state.
-	 */
-	readonly strandedOn?: readonly string[];
-	/**
-	 * The host's clock (ms) when it set the guest-agent health last taken (`ComputeService.reportHealth`): a report that
-	 * says an earlier or the same time is older than what is here, and is dropped.
-	 */
-	readonly healthAt?: number;
-	/**
-	 * Its guest's OOM-kill count (since boot) as last taken from a reading here, for `sandbox.oom_kill`: `count` and the
-	 * reading's time `at`, written only when the count changes, so every gateway measures a rise from the same place
-	 * and a range of kills is reported once. Every newer reading moves the count, and the kills it adds go to
-	 * `unreported`; with no event pending, what is unreported becomes `pending`, an event with the ID it is stored
-	 * under and all it says, never changed, until it is stored.
-	 */
-	readonly oomKills?: {
-		readonly count: number;
-		readonly at: number;
-		readonly unreported?: number;
-		readonly pending?: OOMPending;
-	};
-	/**
-	 * A delete begun and not finished, written with its move to `deleting`: what the sandbox was before it, and who asked
-	 * (absent where a gateway from before that was kept began it). Its gateway gone meanwhile, or its host unreachable
-	 * (`error`), it is finished once the host is connected (`reportHostConnection`) or by the sweep, so neither leaves a
-	 * running VM stranded.
-	 */
-	readonly deleteOwed?: {
-		readonly at: number;
-		readonly previousState: computeSchema.SandboxState;
-		readonly actor?: StoredSandbox["createdBy"];
-		/** When the gateway at it last said so: past `STOP_LEASE_MS`, another takes it over (`finishOwedDelete`). */
-		readonly claimedAt?: number;
-		/**
-		 * The attempt it was last made at (`lifecycle`, as its host was told), where its record names no host: what tells
-		 * its placement from an earlier attempt's, as the delete moves `lifecycle` on.
-		 */
-		readonly attempt?: number;
-	};
-	/**
-	 * Its `sandbox.created` event isn't stored yet: from when it is until nothing can refuse its create any more, whose
-	 * last write says it (`Events.saying`). Where that gateway went first, the next change of its state that says an event
-	 * says this one before it. So a create that is refused never has an event to take back.
-	 */
-	readonly createdOwed?: true;
-	/**
-	 * Its `sandbox.lost` event, written with its move to `lost` and not yet stored: the ID it is stored under and the
-	 * state it was lost from, never changed, so every try (any gateway's, after any restart) stores the same event once.
-	 * Cleared once stored. `recreate`: its `onHostLost` was `recreate` as it was lost, so it is made again on another host
-	 * first (`recreating`, under the same event ID), and its loss is said only where that can't be done, with `reason`
-	 * (the event's and its record's) saying why.
-	 */
-	readonly lostEvent?: {
-		readonly eventId: string;
-		readonly previousState: computeSchema.SandboxState;
-		readonly recreate?: true;
-		readonly reason?: string;
-	};
-	/**
-	 * Its making again on another host after its host was lost (`onHostLost` `recreate`), begun and not finished: the
-	 * lost host (`hostId`), the `sandbox.recreated` event's ID (its loss's, so every try stores one event) and the state it
-	 * was lost in, the saved snapshot it is made from, and when the gateway at it last said so (`heartbeatAt`). Written
-	 * with its move from `lost` to `starting`, never placed; a sweep settles one whose gateway went quiet
-	 * (`settleLostCreate`). Once it runs (or its new machine ended), its event is stored, it is stopped again where it was
-	 * lost stopped, and the marker cleared; where it can't be made, it goes back to `lost`, saying why. Where the host its
-	 * create was admitted on is lost too before it runs, it is lost to that host, as any create is, the marker going with
-	 * it, and made again from there or lost, as its `onHostLost` says.
-	 */
-	readonly recreating?: {
-		readonly hostId: string;
-		readonly eventId: string;
-		readonly previousState: computeSchema.SandboxState;
-		readonly snapshotId: string;
-		readonly heartbeatAt: number;
-	};
-	/**
-	 * A loss begun and not yet settled (`ComputeServiceOptions.hostLostAfterMs`): the lost host, the create attempt placed
-	 * there (for one whose record names no host yet), the `sandbox.lost` event's ID and the state it was lost from, when,
-	 * and the host's `lastSeenAt` it was judged lost by (`seenAt`; absent, never seen), the only one its fence lands under
-	 * (`SandboxBackend.fenceHost`): once its host is seen again, it is refused for good. Written before its placement is
-	 * fenced, from a state it may be lost from, and only where no other intent is, so every fence has one: it is settled
-	 * (moved to `lost` under it, or dropped where nothing fenced it) by whatever finds it first, a loss pass, its host's
-	 * return or its delete, and a delete never goes `deleting` over one.
-	 */
-	readonly losing?: {
-		readonly hostId: string;
-		readonly attempt?: number;
-		readonly eventId: string;
-		readonly previousState: computeSchema.SandboxState;
-		readonly at: number;
-		readonly seenAt?: number;
-	};
-	/**
-	 * When its host started the machine this run booted (the host's clock, ms: its first health stamp, `Placement.machineAt`):
-	 * a host's report of an exit stamped earlier is an earlier machine's, and is dropped (`ComputeService.reportExit`).
-	 * Absent from a backend that doesn't say. Set by every boot.
-	 */
-	readonly machineAt?: number;
-	/**
-	 * Why it is due to stop at `stopsAt`, when that isn't its auto-stop: its host can't enforce its egress as stored. The
-	 * sweep stops it with this reason, as many times as it takes.
-	 */
-	readonly stopFor?: string;
-	/**
-	 * When the gateway stopping it last said so. One still `stopping` `STOP_LEASE_MS` on (its gateway gone before the stop
-	 * was carried out) is handed back, running and due, for a sweep to stop.
-	 */
-	readonly stopClaimedAt?: number;
-	/** What the stop under way was asked to do, for whoever makes it again: its `reason`, and whether it keeps the memory. */
-	readonly stopAsked?: { readonly reason?: string; readonly keepMemory?: boolean };
-	/** Its own egress grants. Absent on a sandbox made before there were any: none. */
-	readonly grants?: readonly computeSchema.EgressGrant[];
-	/**
-	 * Each protected variable's placeholder in this sandbox, `kph_…`, by name: minted at create (fresh for a fork) and
-	 * never changed. Not a secret: the sandbox sees it. Absent: none.
-	 */
-	readonly placeholders?: { readonly [name: string]: string };
-	/**
-	 * What `env` is made of besides its environments, kept so an attach or detach can work it out again: `base` (its
-	 * template's variables) under its environments, `own` (its create's `env`) over them. Absent on a sandbox made before
-	 * environments could be attached: its `env` as it was, but its placeholders, is then its `base`.
-	 */
-	readonly envLayers?: {
-		readonly base: { readonly [name: string]: string };
-		readonly own: { readonly [name: string]: string };
-	};
-	/**
-	 * The least version its protected values are answered at (`protectedTable`), moved on when an environment is detached
-	 * from it or deleted, so its host drops what it held of that environment's. Absent: none.
-	 */
-	readonly secretsFloor?: number;
-	/**
-	 * The least version its Git signing key is answered at (`signingKey`), moved on when an environment is attached,
-	 * detached or deleted, or its signing key changed, so its host drops any older key. Absent: none.
-	 */
-	readonly signingFloor?: number;
-	/**
-	 * The latest Git signing version its backend has taken (at its boot, or acknowledging `updateSigning`). Behind
-	 * `signingFloor`, a signing update or revocation didn't get through (its host away, say), and the sweep sends the
-	 * signing configuration as it is now.
-	 */
-	readonly signingApplied?: number;
-	/**
-	 * Canonical token of the committed signing inputs (attached environments' signing versions plus `signingFloor`)
-	 * last acknowledged by its backend. Differs from the current token whenever an environment signing change or
-	 * deletion committed even if the gateway stopped before updating `signingFloor`.
-	 */
-	readonly signingAppliedState?: string;
-	/**
-	 * Environment set-up it still has to do, recorded when the change that needs it is (a create, an attach, a move), and
-	 * taken off by its ID once a set-up has done it: never before, so a stopped set-up leaves it for the next, and never
-	 * an item another change added. Absent: none.
-	 */
-	readonly pendingProvision?: readonly ProvisionWork[];
-	/**
-	 * The fence of its newest set-up, moved on (in the store) by each one as it starts: its file writes carry it, and its
-	 * host drops a write with a lower one than it has taken, so an older set-up's write never lands over a newer one's.
-	 */
-	readonly provisionFence?: number;
-	readonly hostLabels: { readonly [key: string]: string };
-	/**
-	 * The one host its create asked for (`CreateSandboxBody.host`), which a boot that has to place it again keeps to.
-	 * Absent: any host it may use.
-	 */
-	readonly hostPin?: string;
-	readonly runs: readonly RunPeriod[];
-	/**
-	 * Legacy inline samples kept as `[]` on newly written records (samples live in `store.sandboxSamples` so small
-	 * sandbox mutations and list reads never read or rewrite a day of metric history). Older gateways during a rolling
-	 * upgrade may still append here; newer gateways merge them on read and clear them on the next rollup write.
-	 */
-	readonly samples: readonly StoredSample[];
-	/** Compact summary of `sandboxSamples` so `sandboxView` renders sparklines and `cpuSeconds` without loading them. */
-	readonly sampleSummary?: StoredSampleSummary;
-	/**
-	 * The highest readings it has had since it was made, kept with each 5-minute mean (`keepRollup`) and so after its
-	 * samples are folded or it is deleted: memory in bytes and when, CPU 0 to 1. Absent: no mean kept since peaks were.
-	 */
-	readonly peak?: StoredPeak;
-	readonly ports: readonly computeSchema.ExposedPort[];
-	/** The snapshot its memory was paused into, while `paused`. */
-	readonly pausedSnapshotId?: string;
-	/**
-	 * The base image version its root file system is, as its backend reported it (`Placement.base`): a host images
-	 * version such as `host-images-20261104.812`, or a container image's `sha256:` digest. Answered, with how far behind
-	 * it is, as the API's `base` (image patching on). Absent: not reported.
-	 */
-	readonly base?: string;
-	/**
-	 * What it asked for at create: a microVM's vCPUs and memory, and its disk where one was asked for (or, once it runs,
-	 * the disk its host gave it); an isolate's memory (`vcpus` 0). Absent: made by a named size, or before shapes. A fork
-	 * asks for the same.
-	 */
-	readonly shape?: { readonly vcpus: number; readonly memoryMb: number; readonly diskGb?: number };
-	/**
-	 * Made from a template: how a fresh boot of it boots, its base and setup as its create resolved them, so a create
-	 * that failed before placing it (`bootAgain`) is made again the same, whatever its template has become since. No
-	 * snapshot: a retry boots fresh. A custom image's (`rootfsKey`) names the hosts holding it (`holders`), the only ones
-	 * a retry may boot it on, among those the sandbox may use then. Gone once the sandbox is deleted.
-	 */
-	readonly templateBoot?: Omit<
-		SandboxTemplateBoot,
-		"snapshot" | "snapshotHosts" | "hostSnapshots" | "hostSnapshotImages"
-	> & {
-		readonly holders?: readonly string[];
-	};
-	/**
-	 * An upgrade to a microVM under way (it is `starting`): its operation ID, which its backend does at most once and can
-	 * settle (`SandboxBackend.settleUpgrade`), when it began and when its gateway last said it was at it (`heartbeatAt`:
-	 * one gone quiet is settled by the sweep), what it was before (`from`, `before`: what a rollback puts back), the
-	 * microVM asked for and the snapshot it starts from, and the egress revision sent with it.
-	 */
-	readonly upgrading?: {
-		readonly operationId: string;
-		readonly at: number;
-		readonly heartbeatAt: number;
-		readonly from: "running" | "stopped";
-		readonly before: {
-			readonly runs: readonly RunPeriod[];
-			readonly stopsAt?: number;
-			readonly startedAt?: number;
-			readonly stoppedAt?: number;
-			readonly lastActiveAt?: number;
-			/** Whether its backend had its egress as it was then (`egressApplied` no earlier than its `egressRevision`). */
-			readonly egressInSync?: boolean;
-		};
-		readonly size?: computeSchema.SandboxSizeName;
-		readonly shape?: { readonly vcpus: number; readonly memoryMb: number; readonly diskGb?: number };
-		readonly image?: string;
-		/** The snapshot its microVM starts from (`upgradeSandbox`'s `from`), which it depends on while it is under way. */
-		readonly snapshotId?: string;
-		readonly egressRevision?: number;
-		readonly signingVersion?: number;
-	};
-	/**
-	 * A move to another host under way (it is `starting`, or `running` while a running sandbox's first copy is made; the
-	 * API answers it `moving`): its operation ID, which its backend does at most once and can settle
-	 * (`SandboxBackend.settleMove`), when it began and when its gateway last said it was at it (`heartbeatAt`: one gone
-	 * quiet is settled by the sweep), how far it got (`phase`), the host asked for, what it was before (`from`, `before`:
-	 * what a rollback puts back; a running sandbox stopped for its move is started again), and the egress revision its
-	 * start sends.
-	 */
-	readonly moving?: {
-		readonly operationId: string;
-		readonly at: number;
-		readonly heartbeatAt: number;
-		readonly phase: "copying" | "stopping" | "final-copy" | "starting";
-		readonly from: "stopped" | "paused" | "running";
-		/** The host asked for, or once it starts there, the one it is moving to. */
-		readonly to?: string;
-		readonly before: {
-			readonly stoppedAt?: number;
-			readonly reason?: string;
-			readonly pausedSnapshotId?: string;
-			readonly mounts?: StoredSandbox["mounts"];
-			readonly mountsAt?: number;
-		};
-		readonly egressRevision?: number;
-		readonly signingVersion?: number;
-		/**
-		 * Whether its memory goes with it, once its new host is chosen (said before anything is copied), and why not where
-		 * it was asked to and might have: the API's `move.keepMemory` and `restartReason`. Absent before then, and on a move
-		 * from before Kantel kept it: it isn't kept.
-		 */
-		readonly keepMemory?: boolean;
-		readonly restartReason?: string;
-		/**
-		 * A stop owed once the move ends, wherever it runs then (its person left the organisation as it moved): its
-		 * reason, which becomes its `stopFor` as it runs again, for the sweep to carry out.
-		 */
-		readonly stopAfter?: string;
-	};
-};
-
 export type StoredCommand = computeSchema.Command & {
 	readonly accountId: string;
 	/** Run detached: its result can be fetched from the backend (`commandResult`) by any gateway. */
@@ -831,37 +303,6 @@ export type StoredPersonalToken = computeSchema.PersonalToken & {
 	readonly secretHash: string;
 	/** The person it acts as. */
 	readonly userId: string;
-};
-
-export type StoredWebhook = computeSchema.Webhook & {
-	/**
-	 * `whsec_…`, in the clear: as versions before sealing wrote it, and as a deployment that doesn't seal it does. Read and
-	 * written through `StoredSecrets.webhook`; never answered after it is made.
-	 */
-	readonly secret?: string;
-	/** The same, sealed at `sealedAt("webhooks", id, "secret")`. `secret` wins where a record has both. */
-	readonly sealedSecret?: SealedValue;
-	/** Deliveries in a row that failed every attempt; the webhook is disabled at `DISABLE_AFTER_FAILURES`. */
-	readonly consecutiveFailures: number;
-};
-
-/** One attempt at a delivery. */
-export interface DeliveryAttempt {
-	readonly at: number;
-	readonly status?: number;
-	readonly error?: string;
-}
-
-export type StoredDelivery = computeSchema.WebhookDelivery & {
-	readonly accountId: string;
-	/** The JSON body, sent the same on every attempt. */
-	readonly body: string;
-	readonly history: readonly DeliveryAttempt[];
-	/**
-	 * The claim currently sending this delivery, cleared when its attempt finishes: a slow attempt whose claim lapsed
-	 * checks this before writing so it never overwrites a newer claim or completion.
-	 */
-	readonly claimId?: string;
 };
 
 /** An account's telemetry export; its ID is the account's. */
@@ -1155,90 +596,6 @@ export interface StoredPool {
 /** The key no two pools may share: an owner's and a name, so the store refuses a second pool of a name in an owner. */
 export const poolNameKey = (pool: { readonly owner: string; readonly name: string }) => `${pool.owner}\n${pool.name}`;
 
-export type StoredEvent = computeSchema.Event;
-
-/**
- * How long an event's outbox record is left to the gateway that stored it before a dispatcher queues its deliveries, and
- * how long a dispatcher that does holds it. Queueing normally takes milliseconds; a slower one queued twice adds nothing.
- */
-export const OUTBOX_GRACE_MS = 30_000;
-
-/**
- * An event whose webhook deliveries may not be queued yet: its outbox record, whose ID is the event's. It is written with
- * the event (`EventWrites.put`) and deleted once the event's deliveries are queued, so one still there after a while is
- * an event a gateway stored and then died (or failed to queue) before queueing them. A dispatcher's `drain()` queues
- * those (`webhooks.ts`).
- */
-export interface StoredEventOutbox {
-	readonly id: string;
-	readonly accountId: string;
-	/** The event's `createdAt`. */
-	readonly createdAt: number;
-	/**
-	 * Until when it is left to whoever holds it: the gateway that stored the event, for `OUTBOX_GRACE_MS`, then a dispatcher
-	 * queueing its deliveries. Absent on one an older gateway wrote: nobody does.
-	 */
-	readonly claimedUntil?: number;
-}
-
-/** When an outbox record is due to have its deliveries queued by any dispatcher. */
-export const outboxDue = (record: StoredEventOutbox): number => record.claimedUntil ?? record.createdAt;
-
-/** The outbox record written with `event`. */
-export const eventOutboxOf = (event: StoredEvent): StoredEventOutbox => ({
-	id: event.id,
-	accountId: event.accountId,
-	createdAt: event.createdAt,
-	claimedUntil: event.createdAt + OUTBOX_GRACE_MS,
-});
-
-/**
- * Whether `webhook` takes `event`: its account's, enabled, and subscribed to its type. What a dispatcher queues a
- * delivery for, and what `EventWrites.put` writes an outbox record for.
- */
-export const webhookWants = (webhook: StoredWebhook, event: StoredEvent): boolean =>
-	webhook.accountId === event.accountId && webhook.enabled && webhook.events.includes(event.type);
-
-/**
- * An event's write: the event and its outbox record (`StoredEventOutbox`) together or not at all, so no event is stored
- * that nothing will queue the deliveries of.
- */
-export interface EventWrites {
-	/**
-	 * Stores the event, replacing one with its ID, and in the same write its outbox record (unclaimed), when a webhook
-	 * wants it then (`webhookWants`): an event no webhook wants has no delivery to queue, and costs no record. Answers
-	 * the enabled webhooks subscribed to the event when the write already read them (or `[]` when none wants it), or
-	 * `undefined` when the caller should look them up. Storing an event again under its ID adds no delivery: deliveries'
-	 * IDs come from the event's and the webhook's.
-	 */
-	put(event: StoredEvent): Promise<readonly StoredWebhook[] | undefined>;
-}
-
-/**
- * The events a change of a sandbox's record says, written with it (`SandboxCollection.update`), each with its outbox
- * record: the change and its events land together or not at all, so no failure or restart leaves a change whose event
- * nobody will write.
- */
-export interface Says {
-	/**
-	 * The events, from the record as it is written and as it was. Asked again whenever the change is made again; only those
-	 * of the change that lands are stored.
-	 */
-	events(written: StoredSandbox, was: StoredSandbox): readonly StoredEvent[];
-	/** Told of each event once it has landed, with `wanted` as `EventWrites.put` answers it; the write waits for it. */
-	stored(event: StoredEvent, sandbox: StoredSandbox, wanted: readonly StoredWebhook[] | undefined): Promise<void>;
-}
-
-/** The sandboxes, whose changes may say events (`Says`). */
-export interface SandboxCollection extends Collection<StoredSandbox> {
-	update(
-		id: string,
-		change: (current: StoredSandbox) => StoredSandbox | undefined,
-		expected?: StoredSandbox,
-		says?: Says,
-	): Promise<StoredSandbox | undefined>;
-}
-
 /**
  * A delete's claim on a record (mounts): while it is fresh, a create mounting the source refuses, so the delete's count
  * of sandboxes mounting it can't miss one. A claim older than a minute is a delete that never finished, and ignored.
@@ -1437,24 +794,6 @@ export interface StoredEvacuation {
 	readonly lease?: { readonly token: string; readonly until: number };
 }
 
-/**
- * A gateway replica's claim to export one numbered usage tick: its ID is `usageClaimId` of the host, the tick's `run`
- * and its `seq`. A replica taking a tick straight from its host claims it (`insert`) once nothing can stop the tick
- * going into its series, and exports it only if the claim is its own (`owner`, that process's): a tick the host sends
- * again to another replica after a reconnect, which the first claimed, is only drawn there. So each tick is exported
- * once however the replicas pass ticks on to each other, and a claim whose answer was lost is still known as its own.
- * Removed once `keepUntil` has passed, when the host can no longer send it again.
- */
-export interface StoredUsageClaim {
-	readonly id: string;
-	readonly hostId: string;
-	readonly owner: string;
-	readonly keepUntil: number;
-}
-
-/** The ID of the claim to tick `seq` of `run` from `hostId` (`StoredUsageClaim`). */
-export const usageClaimId = (hostId: string, run: string, seq: number): string => `${hostId}:${run}:${seq}`;
-
 /** A device sign-in (`kantel login` in a browser); its ID is the SHA-256 hex of its device code. */
 export interface StoredDeviceLogin {
 	readonly id: string;
@@ -1588,35 +927,15 @@ export interface ExpiryWrites {
 	): Promise<{ readonly removed: number; readonly next?: string }>;
 }
 
-/** What a sandbox's running time and its cost are worked out from. */
-export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
-
-/** What of a sandbox its readings are answered from, and who may see them decided by (`ComputeStore.sandboxesRead`). */
-export type ReadSandbox = Pick<
-	StoredSandbox,
-	| "id"
-	| "name"
-	| "accountId"
-	| "state"
-	| "hostId"
-	| "ownerUserId"
-	| "visibility"
-	| "createdBy"
-	| "resources"
-	| "samples"
->;
-
-/** What of a sandbox decides who may see it, and its name (`ComputeStore.sandboxesSeen`). */
-export type SeenSandbox = Omit<ReadSandbox, "resources" | "samples">;
-
-/** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
-export interface SandboxRunsCursor {
-	readonly endedAt: number;
-	readonly seq: number;
-}
-
 /** Every record the compute plane keeps. */
-export interface ComputeStore extends CursorsStore {
+export interface ComputeStore
+	extends SandboxesStore,
+		SandboxPlacesStore,
+		SandboxSweepStore,
+		UsageStore,
+		EventsStore,
+		WebhooksStore,
+		CursorsStore {
 	/**
 	 * The records outlast the process (SQL). Sealed values then need the deployment's own key: a key made at random for
 	 * one process would leave them unreadable after a restart.
@@ -1650,13 +969,10 @@ export interface ComputeStore extends CursorsStore {
 	readonly accounts: Collection<StoredAccount>;
 	readonly members: Collection<StoredMember>;
 	readonly invites: Collection<StoredInvite>;
-	readonly sandboxes: SandboxCollection;
 	readonly commands: Collection<StoredCommand>;
 	readonly snapshots: Collection<StoredSnapshot>;
 	readonly apiKeys: Collection<StoredApiKey>;
 	readonly personalTokens: Collection<StoredPersonalToken>;
-	readonly webhooks: Collection<StoredWebhook>;
-	readonly deliveries: Collection<StoredDelivery>;
 	readonly telemetry: Collection<StoredTelemetry>;
 	readonly proxies: Collection<StoredProxy>;
 	readonly hosts: Collection<StoredHost>;
@@ -1671,11 +987,6 @@ export interface ComputeStore extends CursorsStore {
 	): Promise<StoredJoinToken | undefined>;
 	/** No two with one owner and name (`poolNameKey`): a write that would make two throws. */
 	readonly pools: Collection<StoredPool>;
-	readonly events: Collection<StoredEvent>;
-	/** Events whose webhook deliveries may not be queued yet. An event is written with its record through `eventWrites`. */
-	readonly eventOutbox: Collection<StoredEventOutbox>;
-	/** An event and its outbox record, written together. */
-	readonly eventWrites: EventWrites;
 	readonly idempotency: Collection<StoredIdempotency>;
 	readonly deviceLogins: Collection<StoredDeviceLogin>;
 	/** No two with one account and name (`environmentNameKey`): a write that would make two throws. */
@@ -1702,34 +1013,11 @@ export interface ComputeStore extends CursorsStore {
 	/** Template snapshots: a cache, apart from `snapshots`, which the template code never reads or writes. */
 	readonly templateSnapshots: Collection<StoredTemplateSnapshot>;
 	readonly templateBases: Collection<StoredTemplateBase>;
-	/** Which replica exports each numbered usage tick (`StoredUsageClaim`). */
-	readonly usageClaims: Collection<StoredUsageClaim>;
-	/**
-	 * Projects the fields the sweep inspects for every sandbox in `SWEEP_SANDBOX_STATES`, oldest first (`seq` ascending),
-	 * in one indexed read without parsing full records or their metric samples.
-	 */
-	listSandboxesForSweep(): Promise<SweepSandboxSummary[]>;
 	/**
 	 * Counts how many of `accountId`'s sandboxes (deleted included) name each snapshot in `source.snapshotId` or
 	 * `upgradedFrom.snapshotId`, of `snapshotIds`.
 	 */
 	snapshotUses(accountId: string, snapshotIds: readonly string[]): Promise<Map<string, number>>;
-	/**
-	 * The running time of `accountId`'s sandboxes since `since`: every undeleted one, then the deleted ones whose last run
-	 * ended after it, at most `limit` a page, `after` being the last page's `next`. A sandbox deleted between the two
-	 * reads may be answered twice, and none is missed. SQL stores read only these fields, the deleted ones' from an
-	 * index, so an account with a long history of deleted sandboxes is never loaded into memory.
-	 */
-	sandboxRuns(
-		accountId: string,
-		since: number,
-		options: { readonly limit: number; readonly after?: SandboxRunsCursor },
-	): Promise<{ readonly items: SandboxRuns[]; readonly next?: SandboxRunsCursor }>;
-	/**
-	 * Deletes up to `limit` expired `usageClaims` (`keepUntil < before`) in the database without loading them into
-	 * memory; answers how many rows were removed.
-	 */
-	pruneUsageClaims(before: number, limit: number): Promise<number>;
 	/** Account deletions under way (`StoredDeletion`). */
 	readonly deletions: Collection<StoredDeletion>;
 	/** Members' removals not finished yet (`StoredDeparture`). */
@@ -1794,54 +1082,15 @@ export interface ComputeStore extends CursorsStore {
 		options: { readonly limit: number; readonly after?: NewestCursor },
 	): Promise<NewestPage<StoredSnapshot>>;
 	/**
-	 * Up to `limit` deliveries of `webhookId` with `createdAt >= since`, newest first (`createdAt` descending, then `seq`
-	 * descending, as `newestFirst`), strictly past `after` when given.
-	 */
-	listDeliveriesPage(
-		webhookId: string,
-		since: number,
-		options: { readonly limit: number; readonly after?: NewestCursor },
-	): Promise<NewestPage<StoredDelivery>>;
-	/**
 	 * Deletes up to `limit` idempotency records whose ID starts with `prefix` directly in the database without loading
 	 * the deployment's idempotency records into memory; answers how many rows were removed.
 	 */
 	deleteIdempotencyByPrefix(prefix: string, limit: number): Promise<number>;
 	/**
-	 * Up to `limit` pending webhook deliveries due by `at` (`nextAttemptAt <= at`, or absent), oldest due first,
-	 * without loading pending deliveries due later into memory. `excludeWebhookIds` skips webhooks whose in-flight
-	 * slots are already full so one slow backlog cannot starve other endpoints.
-	 */
-	listDueDeliveries(
-		at: number,
-		limit: number,
-		options?: { readonly excludeWebhookIds?: readonly string[] },
-	): Promise<StoredDelivery[]>;
-	/** Up to `limit` outbox records due by `at` (`outboxDue`), oldest due first, without loading the rest. */
-	listDueOutbox(at: number, limit: number): Promise<StoredEventOutbox[]>;
-	/**
-	 * Atomically commits a delivery's completion together with its webhook's bookkeeping (`lastDelivery`,
-	 * `consecutiveFailures`, `enabled`), retrying if either record changed meanwhile. Returns the updated delivery, or
-	 * `undefined` without writing either record when `apply` declines (for example, a stale `claimId`).
-	 */
-	completeDelivery(
-		deliveryId: string,
-		webhookId: string,
-		apply: (
-			delivery: StoredDelivery,
-			webhook: StoredWebhook | undefined,
-		) => { readonly delivery: StoredDelivery; readonly webhook?: StoredWebhook } | undefined,
-	): Promise<StoredDelivery | undefined>;
-	/**
 	 * Deletes up to `limit` stored commands of `sandboxId` directly in the database without loading command output
 	 * into memory; answers how many rows were removed.
 	 */
 	deleteCommandsForSandbox(sandboxId: string, limit: number): Promise<number>;
-	/**
-	 * Deletes up to `limit` webhook deliveries of `webhookId` directly in the database without loading delivery
-	 * records into memory; answers how many rows were removed.
-	 */
-	deleteDeliveriesForWebhook(webhookId: string, limit: number): Promise<number>;
 	/**
 	 * Deletes up to `limit` records of an account's history collection (`deliveries`, `events`, `eventOutbox`,
 	 * `egress` or `sandboxSamples`) directly in the database without loading them into memory; answers how many rows were removed.
@@ -1866,55 +1115,6 @@ export interface ComputeStore extends CursorsStore {
 	 * without loading device login records into memory.
 	 */
 	countPendingDeviceLogins(at: number): Promise<number>;
-	/** Each sandbox's full kept metric samples (`StoredSandboxSamples`), keyed by sandbox ID. */
-	readonly sandboxSamples: Collection<StoredSandboxSamples>;
-	/**
-	 * Projects `(id, oomKills)` for every sandbox placed on `hostId` in `PLACED_SANDBOX_STATES`, without reading or
-	 * parsing full sandbox records.
-	 */
-	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
-	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
-	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
-	/** An account's sandboxes but deleted ones, in no order. SQL stores read only `SeenSandbox`'s fields. */
-	sandboxesSeen(accountId: string): Promise<SeenSandbox[]>;
-	/** Counts `accountId`'s sandboxes in `ACTIVE_SANDBOX_STATES` directly in the database via index. */
-	countActiveSandboxes(accountId: string): Promise<number>;
-	/**
-	 * Inserts new `sandboxes` of `accountId`, all of them or none, only while its active count
-	 * plus `sandboxes.length` is at most `limit` (unbounded when `limit` is undefined). Answers true if inserted, false if
-	 * the limit would be exceeded.
-	 */
-	insertSandboxesWithinLimit(
-		sandboxes: readonly StoredSandbox[],
-		accountId: string,
-		limit: number | undefined,
-	): Promise<boolean>;
-	/**
-	 * Deletes these new sandboxes, those whose `sandbox.created` nobody has said yet (`createdOwed`), in one write. Answers
-	 * those it deleted, as they were.
-	 */
-	withdrawSandboxes(ids: readonly string[]): Promise<readonly StoredSandbox[]>;
-	/**
-	 * As `sandboxes.update`, but a change that takes one of its account's places (`takesPlace`) is written only while the
-	 * account's active count leaves one within `limit`, checked in the write as `insertSandboxesWithinLimit` checks a
-	 * create's. Answers `full` when it doesn't, with nothing written.
-	 */
-	updateSandboxWithinLimit(
-		id: string,
-		change: (current: StoredSandbox) => StoredSandbox | undefined,
-		limit: number,
-	): Promise<StoredSandbox | "full" | undefined>;
-	/**
-	 * IDs of undeleted microVMs whose `capabilities.ports` is not yet true, answered from a sparse partial index
-	 * (zero rows in steady state) so cold-start `grantPorts` never loads full sandbox records.
-	 */
-	listMicrovmsMissingPorts(): Promise<readonly string[]>;
-	/**
-	 * Sandboxes in `LOSS_RECOVERY_SANDBOX_STATES` holding unfinished loss or recreate recovery (`recreating`, `losing`,
-	 * or `lostEvent`), answered from a sparse partial index (zero rows in steady state) so `markLostHosts` never scans
-	 * every undeleted sandbox.
-	 */
-	listSandboxesForLossRecovery(): Promise<StoredSandbox[]>;
 }
 
 /** A sticky disk: an account's named, versioned disk (docs/design/disk-store.md). */
@@ -2219,36 +1419,6 @@ function memoryStickyDiskWrites(
 	};
 }
 
-/** `EventWrites.put` over memory tables: the event and its outbox record in one turn, so nothing reads one without the other. */
-const memoryPutEvent =
-	(events: MemoryTable<StoredEvent>, outbox: MemoryTable<StoredEventOutbox>, webhooks: MemoryTable<StoredWebhook>) =>
-	(event: StoredEvent): readonly StoredWebhook[] => {
-		// As it first was, when stored again.
-		if (!events.records.has(event.id)) events.set(event);
-		const wanted = [...webhooks.records.values()]
-			.filter((webhook) => webhookWants(webhook, event))
-			.map((webhook) => structuredClone(webhook));
-		if (wanted.length > 0) outbox.set(eventOutboxOf(event));
-		return wanted;
-	};
-
-/**
- * Writes sandboxes' records and what they say to memory tables, in one turn: everything is copied before any of it is
- * written, so a record that can't be leaves nothing behind. Answers what tells `says` they have landed.
- */
-const memorySaid =
-	(sandboxes: MemoryTable<StoredSandbox>, putEvent: (event: StoredEvent) => readonly StoredWebhook[]) =>
-	(changes: readonly { readonly next: StoredSandbox; readonly was: StoredSandbox }[], says: Says | undefined) => {
-		const said = structuredClone(
-			changes.flatMap(({ next, was }) => (says?.events(next, was) ?? []).map((event) => ({ event, sandbox: next }))),
-		);
-		for (const { next } of structuredClone(changes)) sandboxes.set(next);
-		const landed = said.map((one) => ({ ...one, wanted: putEvent(one.event) }));
-		return async () => {
-			for (const { event, sandbox, wanted } of landed) await says?.stored(event, sandbox, wanted);
-		};
-	};
-
 /** A sticky version's holders in a memory table. */
 const memoryHoldersOf = (holders: MemoryTable<StoredDiskHolder>, version: StoredStickyDiskVersion) =>
 	[...holders.records.values()]
@@ -2373,17 +1543,6 @@ function memoryExpiryWrites(
 	};
 }
 
-/** Projects a `StoredSandbox` down to its `SandboxRuns` fields, matching the SQL projection. */
-const sandboxRunsOf = (sandbox: StoredSandbox): SandboxRuns => ({
-	id: sandbox.id,
-	type: sandbox.type,
-	state: sandbox.state,
-	runs: structuredClone(sandbox.runs),
-	...(sandbox.resources === undefined ? {} : { resources: structuredClone(sandbox.resources) }),
-	...(sandbox.shape === undefined ? {} : { shape: structuredClone(sandbox.shape) }),
-	...(sandbox.size === undefined ? {} : { size: sandbox.size }),
-});
-
 /** `EgressWrites` over memory tables, matching the SQL store's ordering, trimming and cursor pruning. */
 function memoryEgressWrites(
 	egress: MemoryTable<StoredEgressEntry>,
@@ -2488,7 +1647,6 @@ export function createMemoryStore(): ComputeStore {
 	const deviceLogins = memoryTable<StoredDeviceLogin>();
 	const egress = memoryTable<StoredEgressEntry>();
 	const fileUrls = memoryTable<StoredFileUrl>();
-	const usageClaims = memoryTable<StoredUsageClaim>();
 	const githubRunners = memoryTable<StoredGithubRunners>();
 	const githubRunnerJobs = memoryTable<StoredGithubRunnerJob>();
 	const sandboxSamples = memoryTable<StoredSandboxSamples>();
@@ -2497,18 +1655,16 @@ export function createMemoryStore(): ComputeStore {
 		const user = users.records.get(userId);
 		return user !== undefined && user.retiredAt === undefined;
 	};
-	const activeOf = (accountId: string) => {
-		let count = 0;
-		for (const sandbox of sandboxes.records.values()) {
-			if (sandbox.accountId === accountId && holdsPlace(sandbox.state)) count++;
-		}
-		return count;
-	};
 	const joinTokens = memoryTable<StoredJoinToken>();
 	const putEvent = memoryPutEvent(events, eventOutbox, webhooks);
-	const writeSaid = memorySaid(sandboxes, putEvent);
 	const historyTables = { deliveries, events, eventOutbox, egress, sandboxSamples } as const;
 	return {
+		...memorySandboxes(sandboxes, putEvent),
+		...memorySandboxPlaces(sandboxes),
+		...memorySandboxSweep(sandboxes),
+		...memoryUsage(sandboxes, sandboxSamples),
+		...memoryEvents(events, eventOutbox, putEvent),
+		...memoryWebhooks(webhooks, deliveries),
 		...memoryCursors({ sandboxes, events, snapshots, deliveries, commands, egress }),
 		users: users.collection,
 		async loadPerson(userId, accountId) {
@@ -2567,22 +1723,10 @@ export function createMemoryStore(): ComputeStore {
 			},
 		},
 		invites: invites.collection,
-		sandboxes: {
-			...sandboxes.collection,
-			async update(id, change, _expected, says) {
-				const was = sandboxes.records.get(id);
-				const next = was === undefined ? undefined : change(structuredClone(was));
-				if (was === undefined || next === undefined) return undefined;
-				await writeSaid([{ next, was: structuredClone(was) }], says)();
-				return structuredClone(next);
-			},
-		},
 		commands: commands.collection,
 		snapshots: snapshots.collection,
 		apiKeys: apiKeys.collection,
 		personalTokens: memoryCollection(),
-		webhooks: webhooks.collection,
-		deliveries: deliveries.collection,
 		telemetry: memoryCollection(),
 		proxies: memoryCollection(),
 		hosts: memoryCollection(),
@@ -2599,9 +1743,6 @@ export function createMemoryStore(): ComputeStore {
 				});
 			}),
 		pools: memoryCollection<StoredPool>(poolNameKey),
-		events: events.collection,
-		eventOutbox: eventOutbox.collection,
-		eventWrites: { put: async (event) => putEvent(event) },
 		idempotency: idempotency.collection,
 		deviceLogins: deviceLogins.collection,
 		environments: memoryCollection<StoredEnvironment>(environmentNameKey),
@@ -2613,14 +1754,6 @@ export function createMemoryStore(): ComputeStore {
 		bucketSources: memoryCollection(),
 		fileUrls: fileUrls.collection,
 		settings: memoryCollection(),
-		usageClaims: usageClaims.collection,
-		async listSandboxesForSweep() {
-			const wanted = new Set<string>(SWEEP_SANDBOX_STATES);
-			return sandboxes
-				.entries()
-				.filter(({ record }) => wanted.has(record.state))
-				.map(({ record }) => sweepSummaryOf(structuredClone(record)));
-		},
 		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();
 			const wanted = new Set(snapshotIds);
@@ -2636,39 +1769,6 @@ export function createMemoryStore(): ComputeStore {
 				}
 			}
 			return uses;
-		},
-		async sandboxRuns(accountId, since, { limit, after }) {
-			const take = Math.max(1, limit);
-			const entries = sandboxes.entries().filter(({ record }) => record.accountId === accountId);
-			const undeleted =
-				after === undefined
-					? entries.filter(({ record }) => record.state !== "deleted").map(({ record }) => record)
-					: [];
-			const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
-			const deleted = entries
-				.flatMap(({ seq, record }) => {
-					if (record.state !== "deleted") return [];
-					const endedAt = record.runs.at(-1)?.to;
-					if (endedAt === undefined || endedAt < from.endedAt) return [];
-					if (endedAt === from.endedAt && seq <= from.seq) return [];
-					return [{ record, endedAt, seq }];
-				})
-				.sort((a, b) => a.endedAt - b.endedAt || a.seq - b.seq)
-				.slice(0, take);
-			const last = deleted.at(-1);
-			return {
-				items: [...undeleted, ...deleted.map(({ record }) => record)].map(sandboxRunsOf),
-				...(deleted.length === take && last !== undefined ? { next: { endedAt: last.endedAt, seq: last.seq } } : {}),
-			};
-		},
-		async pruneUsageClaims(before, limit) {
-			const batch = Math.max(1, limit);
-			let removed = 0;
-			for (const { record } of usageClaims.entries()) {
-				if (removed >= batch) break;
-				if (record.keepUntil < before && usageClaims.remove(record.id)) removed++;
-			}
-			return removed;
 		},
 		deletions: deletions.collection,
 		ownerWrites: memoryOwnerWrites(members, accounts, deletions, departures, active),
@@ -2782,26 +1882,6 @@ export function createMemoryStore(): ComputeStore {
 					: {}),
 			};
 		},
-		async listDeliveriesPage(webhookId, since, { limit, after }) {
-			const take = Math.max(1, limit);
-			const sorted = deliveries
-				.entries()
-				.filter(
-					({ seq, record }) =>
-						record.webhookId === webhookId &&
-						record.createdAt >= since &&
-						(after === undefined || record.createdAt < after.at || (record.createdAt === after.at && seq < after.seq)),
-				)
-				.sort((a, b) => b.record.createdAt - a.record.createdAt || b.seq - a.seq)
-				.slice(0, take);
-			const last = sorted.at(-1);
-			return {
-				items: sorted.map(({ record }) => structuredClone(record)),
-				...(sorted.length === take && last !== undefined
-					? { next: { at: last.record.createdAt, seq: last.seq } satisfies NewestCursor }
-					: {}),
-			};
-		},
 		async deleteIdempotencyByPrefix(prefix, limit) {
 			const batch = Math.max(1, limit);
 			let removed = 0;
@@ -2811,51 +1891,12 @@ export function createMemoryStore(): ComputeStore {
 			}
 			return removed;
 		},
-		listDueDeliveries: async (at, limit, options) => {
-			const excluded =
-				options?.excludeWebhookIds !== undefined && options.excludeWebhookIds.length > 0
-					? new Set(options.excludeWebhookIds)
-					: undefined;
-			return soonestDue(
-				recordsOf(deliveries).filter(
-					(delivery) => delivery.state === "pending" && (excluded === undefined || !excluded.has(delivery.webhookId)),
-				),
-				(delivery) => delivery.nextAttemptAt ?? 0,
-				at,
-				limit,
-			);
-		},
-		listDueOutbox: async (at, limit) => soonestDue(recordsOf(eventOutbox), outboxDue, at, limit),
-		async completeDelivery(deliveryId, webhookId, apply) {
-			const currentDelivery = deliveries.records.get(deliveryId);
-			if (currentDelivery === undefined) return undefined;
-			const currentWebhook = webhooks.records.get(webhookId);
-			const next = apply(
-				structuredClone(currentDelivery),
-				currentWebhook === undefined ? undefined : structuredClone(currentWebhook),
-			);
-			if (next === undefined) return undefined;
-			deliveries.set(next.delivery);
-			if (currentWebhook !== undefined && next.webhook !== undefined) {
-				webhooks.set(next.webhook);
-			}
-			return structuredClone(next.delivery);
-		},
 		async deleteCommandsForSandbox(sandboxId, limit) {
 			const batch = Math.max(1, limit);
 			let removed = 0;
 			for (const { record } of commands.entries()) {
 				if (removed >= batch) break;
 				if (record.sandboxId === sandboxId && commands.remove(record.id)) removed++;
-			}
-			return removed;
-		},
-		async deleteDeliveriesForWebhook(webhookId, limit) {
-			const batch = Math.max(1, limit);
-			let removed = 0;
-			for (const { record } of deliveries.entries()) {
-				if (removed >= batch) break;
-				if (record.webhookId === webhookId && deliveries.remove(record.id)) removed++;
 			}
 			return removed;
 		},
@@ -2893,73 +1934,6 @@ export function createMemoryStore(): ComputeStore {
 				if (login.state === "pending" && login.expiresAt > at) count++;
 			}
 			return count;
-		},
-		sandboxSamples: sandboxSamples.collection,
-		async listHostSandboxesForUsage(hostId) {
-			const placed = new Set<string>(PLACED_SANDBOX_STATES);
-			return sandboxes
-				.entries()
-				.filter(({ record }) => record.hostId === hostId && placed.has(record.state))
-				.map(({ record }) => ({
-					id: record.id,
-					...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
-				}));
-		},
-		async sandboxesRead(ids) {
-			return [...new Set(ids)].flatMap((id) => {
-				const sandbox = sandboxes.records.get(id);
-				return sandbox === undefined ? [] : [structuredClone(sandbox)];
-			});
-		},
-		sandboxesSeen: async (accountId) =>
-			recordsOf(sandboxes)
-				.filter((sandbox) => sandbox.accountId === accountId && sandbox.state !== "deleted")
-				.map((sandbox) => structuredClone(sandbox)),
-		countActiveSandboxes: async (accountId) => activeOf(accountId),
-		async insertSandboxesWithinLimit(records, accountId, limit) {
-			if (limit !== undefined && activeOf(accountId) + records.length > limit) return false;
-			// All copied before any is written.
-			for (const record of structuredClone(records)) sandboxes.set(record);
-			return true;
-		},
-		async withdrawSandboxes(ids) {
-			const owing = ids.flatMap((id) => {
-				const record = sandboxes.records.get(id);
-				return record?.createdOwed === true ? [structuredClone(record)] : [];
-			});
-			for (const { id } of owing) sandboxes.remove(id);
-			return owing;
-		},
-		async updateSandboxWithinLimit(id, change, limit) {
-			let full = false;
-			const written = await sandboxes.collection.update(id, (current) => {
-				const next = change(current);
-				full = next !== undefined && takesPlace(current, next) && activeOf(current.accountId) >= limit;
-				return full ? undefined : next;
-			});
-			return full ? "full" : written;
-		},
-		async listMicrovmsMissingPorts() {
-			const missing: string[] = [];
-			for (const { record } of sandboxes.entries()) {
-				if (record.type === "microvm" && record.state !== "deleted" && !record.capabilities.ports) {
-					missing.push(record.id);
-				}
-			}
-			return missing;
-		},
-		async listSandboxesForLossRecovery() {
-			const states = new Set<string>(LOSS_RECOVERY_SANDBOX_STATES);
-			const found: StoredSandbox[] = [];
-			for (const { record } of sandboxes.entries()) {
-				if (
-					states.has(record.state) &&
-					(record.recreating !== undefined || record.losing !== undefined || record.lostEvent !== undefined)
-				) {
-					found.push(structuredClone(record));
-				}
-			}
-			return found;
 		},
 	};
 }

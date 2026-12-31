@@ -14,11 +14,11 @@
  * the deployment's key. Nothing here logs a record. A new collection is a new kind in the same table, so it needs no
  * migration.
  *
- * What every kind shares is in `store/sql.ts`, and the table, its indexes and their migrations in `store/schema.ts`.
+ * The parts are in `store/`: each kind's statements in a module beside its memory store (`webhooks-sql.ts` by
+ * `webhooks.ts`), what they share in `sql.ts`, and the table, its indexes and their migrations in `schema.ts`.
  *
  * It is `persistent`: the service seals nothing without the deployment's own secrets key.
  */
-import type { computeSchema } from "@kantel/api";
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import {
 	type CommandHead,
@@ -29,80 +29,59 @@ import {
 } from "./command-output.ts";
 import type { StoredGithubRunnerJob } from "./github-runners.ts";
 import type { NewestCursor } from "./store/collection.ts";
+import { sqlEvents } from "./store/events-sql.ts";
+import { sqlSandboxPlaces } from "./store/sandbox-places-sql.ts";
+import { sqlSandboxSweep } from "./store/sandbox-sweep-sql.ts";
+import { sqlSandboxes } from "./store/sandboxes-sql.ts";
 import {
 	type Bound,
 	chunksOf,
-	fieldsObject,
 	lastRunEnd,
-	outboxDueSql,
 	parse,
 	SELECT_DATA,
 	SELECT_VERSIONED,
-	SQL_IN_CHUNK,
 	snapshotOf,
 	sqlCollection,
 	sqlCursors,
 	UPDATE_ATTEMPTS,
-	UPDATE_IF_SAME,
 	UPDATE_VERSIONED,
 	uniqueOf,
 	upsertSql,
-	withoutNulls,
 } from "./store/sql.ts";
+import { sqlUsage } from "./store/usage-sql.ts";
+import { sqlWebhooks } from "./store/webhooks-sql.ts";
 import {
-	ACTIVE_SANDBOX_STATES,
 	type ComputeStore,
 	type DiskHolderWrites,
 	type EgressReads,
 	type EgressWrites,
-	type EventWrites,
 	type ExpiryWrites,
-	eventOutboxOf,
-	type HostSandboxUsageInfo,
-	LOSS_RECOVERY_SANDBOX_STATES,
 	type MemberWritten,
 	type OwnerWrites,
 	type PersonWrites,
-	PLACED_SANDBOX_STATES,
-	type ReadSandbox,
-	type SandboxCollection,
-	type SandboxRuns,
-	type Says,
-	type SeenSandbox,
 	type StickyDiskWrites,
 	type StoredAccount,
 	type StoredApiKey,
 	type StoredCommand,
 	type StoredDeletion,
-	type StoredDelivery,
 	type StoredDeparture,
 	type StoredDeviceLogin,
 	type StoredDiskHolder,
 	type StoredDiskReport,
 	type StoredEgressEntry,
-	type StoredEvent,
-	type StoredEventOutbox,
 	type StoredFileUrl,
 	type StoredIdempotency,
 	type StoredJoinToken,
 	type StoredMember,
-	type StoredSandbox,
-	type StoredSandboxSamples,
 	type StoredSnapshot,
 	type StoredStickyDisk,
 	type StoredStickyDiskVersion,
 	type StoredTemplate,
 	type StoredTemplateVersion,
-	type StoredUsageClaim,
 	type StoredUser,
-	type StoredWebhook,
-	type SweepSandboxSummary,
 	stickyDiskNameId,
 	stickyRunNoted,
 	type TemplateWrites,
-	takesPlace,
-	UNDELETED_SANDBOX_STATES,
-	webhookWants,
 } from "./store.ts";
 
 export { computeStoreSchema, type IndexChange, migrateComputeStore, pendingIndexChanges } from "./store/schema.ts";
@@ -112,30 +91,6 @@ export { sqlCollection } from "./store/sql.ts";
 const UTF8_CONTINUATION = `'\\x${Array.from({ length: 64 }, (_, at) => (0x80 + at).toString(16)).join("")}'::bytea`;
 /** The record whose version every write of `OwnerWrites` moves on, on Postgres: one for the whole deployment. */
 const OWNER_TURNS = "ownerTurns";
-const SANDBOX_RUNS_FIELDS = ["id", "type", "state", "runs", "resources", "shape", "size"] as const;
-const SEEN_SANDBOX_FIELDS = [
-	"id",
-	"name",
-	"accountId",
-	"state",
-	"hostId",
-	"ownerUserId",
-	"visibility",
-	"createdBy",
-] as const satisfies readonly (keyof SeenSandbox)[];
-const READ_SANDBOX_FIELDS = [
-	...SEEN_SANDBOX_FIELDS,
-	"resources",
-	"samples",
-] as const satisfies readonly (keyof ReadSandbox)[];
-const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
-
-/** The kinds `sqlEventWrites` writes, as `createSqlComputeStore` names their collections. */
-const EVENTS = "events";
-const EVENT_OUTBOX = "eventOutbox";
-const WEBHOOKS = "webhooks";
-const DELIVERIES = "deliveries";
-
 /** `text` as a `LIKE` pattern that matches it literally, with `!` as the escape character. */
 const likeLiteral = (text: string) => text.replace(/[!%_]/g, (char) => `!${char}`);
 
@@ -152,200 +107,6 @@ function prefixUpperBound(prefix: string): string | undefined {
 
 /** `text` as a SQLite `GLOB` pattern that matches it literally. */
 const globLiteral = (text: string) => text.replace(/[*?[\]]/g, (char) => `[${char}]`);
-
-/** What came of a write that says events (`sqlSaying`): whether it landed, and the webhooks each event is for. */
-interface Landed {
-	readonly landed: boolean;
-	/** As `EventWrites.put` answers them, one for each event. */
-	readonly wanted: readonly (readonly StoredWebhook[] | undefined)[];
-}
-
-/**
- * Events in SQL, written with what they say: their rows and their outbox records' land with it, or none of it does. An
- * outbox record is written only where an enabled webhook of the event's account is subscribed to its type
- * (`webhookWants`), sought via `compute_api_records_webhooks_by_account` so accounts with no enabled webhooks never scan
- * other accounts' webhooks. Stored again (`emit`'s `eventId`), an event stays as it first was, so its time and its place
- * in the list agree. The events of one write are all of one account.
- */
-function sqlSaying(driver: SqlDriver) {
-	/**
-	 * Postgres: one statement, atomic by itself, where a batch is `BEGIN`, each statement and `COMMIT`, a request each
-	 * (`postgresPoolDriver`). `write` answers a row when it lands.
-	 */
-	const inOne = ({ sql, params }: Bound, events: readonly StoredEvent[]): Bound => ({
-		sql: `WITH landed AS (${sql}),
-			said (id, data, outbox, type) AS (
-				VALUES ${events.map(() => "(CAST(? AS text), CAST(? AS text), CAST(? AS text), CAST(? AS text))").join(", ")}
-			),
-			event AS (
-				INSERT INTO compute_api_records (kind, id, seq, version, data)
-				SELECT '${EVENTS}', id, nextval('compute_api_records_seq'), 1, data FROM said
-				WHERE EXISTS (SELECT 1 FROM landed)
-				ON CONFLICT (kind, id) DO NOTHING
-			),
-			webhooks AS (
-				SELECT data, compute_api_jsonb(data) -> 'events' AS types FROM compute_api_records
-				WHERE kind = 'webhooks'
-					AND (compute_api_jsonb(data) ->> 'accountId') = ?
-					AND (compute_api_jsonb(data) ->> 'enabled') = 'true'
-			),
-			outbox AS (
-				INSERT INTO compute_api_records (kind, id, seq, version, data)
-				SELECT '${EVENT_OUTBOX}', id, nextval('compute_api_records_seq'), 1, outbox FROM said
-				WHERE EXISTS (SELECT 1 FROM landed)
-					AND EXISTS (SELECT 1 FROM webhooks WHERE types @> jsonb_build_array(said.type))
-				ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
-			)
-			SELECT (SELECT COUNT(*) FROM landed) AS landed, webhooks.data FROM (SELECT 1) AS one LEFT JOIN webhooks ON TRUE`,
-		params: [
-			...params,
-			...events.flatMap((event) => [event.id, JSON.stringify(event), JSON.stringify(eventOutboxOf(event)), event.type]),
-			events[0]?.accountId ?? "",
-		],
-	});
-	/** SQLite: each event's two statements, for a batch, made only while `when` holds. The second answers a row if one wants it. */
-	const inBatch = (when: Bound, event: StoredEvent): Bound[] => [
-		{
-			sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
-				SELECT '${EVENTS}', ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = '${EVENTS}'), 1, ?
-				WHERE ${when.sql}
-				ON CONFLICT (kind, id) DO NOTHING`,
-			params: [event.id, JSON.stringify(event), ...when.params],
-		},
-		{
-			sql: `INSERT INTO compute_api_records (kind, id, seq, version, data)
-				SELECT '${EVENT_OUTBOX}', ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = '${EVENT_OUTBOX}'), 1, ?
-				WHERE ${when.sql} AND EXISTS (
-					SELECT 1 FROM compute_api_records
-					WHERE kind = 'webhooks'
-						AND json_extract(data, '$.accountId') = ?
-						AND json_extract(data, '$.enabled') = 1
-						AND EXISTS (SELECT 1 FROM json_each(data, '$.events') WHERE value = ?)
-				)
-				ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
-				RETURNING id`,
-			params: [event.id, JSON.stringify(eventOutboxOf(event)), ...when.params, event.accountId, event.type],
-		},
-	];
-	return {
-		/** Postgres: runs `write` with `events`, in one statement. */
-		async together(write: Bound, events: readonly StoredEvent[]): Promise<Landed> {
-			const { sql, params } = inOne(write, events);
-			const rows = await driver.query(sql, params);
-			const webhooks = rows.flatMap((row) =>
-				typeof row.data === "string" ? [parse<StoredWebhook>({ data: row.data })] : [],
-			);
-			return {
-				landed: sqlNumber(rows[0]?.landed) > 0,
-				wanted: events.map((event) => webhooks.filter((webhook) => webhookWants(webhook, event))),
-			};
-		},
-		/**
-		 * SQLite: runs a batch of `events`, made only while `when` holds, and `write`, if any, which answers a row when it
-		 * lands. SQLite has one writer at a time, so what `when` finds is what `write` does.
-		 */
-		async batch(when: Bound, events: readonly StoredEvent[], write?: Bound): Promise<Landed> {
-			// Every SQLite driver answers its batches' rows.
-			if (driver.batchQuery === undefined) throw new Error("The compute store needs a SQLite driver with batchQuery");
-			const answers = await driver.batchQuery([
-				...events.flatMap((event) => inBatch(when, event)),
-				...(write === undefined ? [] : [write]),
-			]);
-			return {
-				landed: write === undefined || (answers.at(-1)?.length ?? 0) > 0,
-				// No outbox record written means no enabled webhook wanted the event: nothing to look up.
-				wanted: events.map((_, at) => ((answers[at * 2 + 1]?.length ?? 0) > 0 ? undefined : [])),
-			};
-		},
-	};
-}
-
-/** `EventWrites` in SQL: an event that no change of a sandbox's record says. */
-function sqlEventWrites(driver: SqlDriver): EventWrites {
-	const saying = sqlSaying(driver);
-	const always: Bound = { sql: "1 = 1", params: [] };
-	return {
-		async put(event) {
-			const { wanted } =
-				driver.dialect === "postgres"
-					? await saying.together({ sql: "SELECT 1", params: [] }, [event])
-					: await saying.batch(always, [event]);
-			return wanted[0];
-		},
-	};
-}
-
-/** Tells `says` of each of `events` once they have landed. */
-async function tellStored(
-	says: Says,
-	said: readonly { readonly event: StoredEvent; readonly sandbox: StoredSandbox }[],
-	wanted: Landed["wanted"],
-): Promise<void> {
-	for (const [at, { event, sandbox }] of said.entries()) await says.stored(event, sandbox, wanted[at]);
-}
-
-/** The sandboxes' collection in SQL: `update` writes the events a change says (`Says`) with it. */
-function sqlSandboxes(driver: SqlDriver): SandboxCollection {
-	const kind = "sandboxes";
-	const collection = sqlCollection<StoredSandbox>(driver, kind);
-	const saying = sqlSaying(driver);
-	/** Makes `change` over the record stored as `was`, at `version` where that was read; undefined where it isn't so now. */
-	async function write(
-		id: string,
-		was: string,
-		version: number | undefined,
-		change: (current: StoredSandbox) => StoredSandbox | undefined,
-		says: Says,
-	): Promise<{ readonly written: StoredSandbox | undefined } | undefined> {
-		const next = change(JSON.parse(was) as StoredSandbox);
-		if (next === undefined) return { written: undefined };
-		const data = JSON.stringify(next);
-		const written = JSON.parse(data) as StoredSandbox;
-		const update: Bound =
-			version === undefined
-				? { sql: UPDATE_IF_SAME, params: [data, kind, id, was] }
-				: { sql: UPDATE_VERSIONED, params: [data, kind, id, version, was] };
-		const events = says.events(written, JSON.parse(was) as StoredSandbox);
-		if (events.length === 0) {
-			return (await driver.query(update.sql, update.params)).length > 0 ? { written } : undefined;
-		}
-		const asRead: Bound = {
-			sql: `EXISTS (SELECT 1 FROM compute_api_records WHERE kind = '${kind}' AND id = ? AND data = ?${
-				version === undefined ? "" : " AND version = ?"
-			})`,
-			params: [id, was, ...(version === undefined ? [] : [version])],
-		};
-		const { landed, wanted } =
-			driver.dialect === "postgres"
-				? await saying.together(update, events)
-				: await saying.batch(asRead, events, update);
-		if (!landed) return undefined;
-		await tellStored(
-			says,
-			events.map((event) => ({ event, sandbox: written })),
-			wanted,
-		);
-		return { written };
-	}
-	return {
-		...collection,
-		async update(id, change, expected, says) {
-			if (says === undefined) return collection.update(id, change, expected);
-			// The caller's copy first, as `sqlCollection` tries it.
-			if (expected !== undefined && expected.id === id) {
-				const made = await write(id, JSON.stringify(expected), undefined, change, says);
-				if (made?.written !== undefined) return made.written;
-			}
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [row] = await driver.query(SELECT_VERSIONED, [kind, id]);
-				if (row === undefined) return undefined;
-				const made = await write(id, String(row.data), sqlNumber(row.version), change, says);
-				if (made !== undefined) return made.written;
-			}
-			throw new Error(`The sandbox ${id} kept changing while it was updated; gave up after ${UPDATE_ATTEMPTS} tries`);
-		},
-	};
-}
 
 /** The kinds `sqlTemplateWrites` writes, as `createSqlComputeStore` names their collections. */
 const TEMPLATES = "templates";
@@ -1019,82 +780,11 @@ function sqlExpiryWrites(driver: SqlDriver): ExpiryWrites {
 /** A `ComputeStore` in SQL. Run `migrateComputeStore` first. */
 export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const postgres = driver.dialect === "postgres";
-	const sandboxes = sqlSandboxes(driver);
 	const commands = sqlCollection<StoredCommand>(driver, "commands");
 	const snapshots = sqlCollection<StoredSnapshot>(driver, "snapshots");
-	const deliveries = sqlCollection<StoredDelivery>(driver, "deliveries");
 	const egress = sqlCollection<StoredEgressEntry>(driver, "egress");
-	const usageClaims = sqlCollection<StoredUsageClaim>(driver, "usageClaims");
 	const idempotency = sqlCollection<StoredIdempotency>(driver, "idempotency");
-	const sandboxSamples = sqlCollection<StoredSandboxSamples>(driver, "sandboxSamples");
 	const githubRunnerJobs = sqlCollection<StoredGithubRunnerJob>(driver, "githubRunnerJobs");
-	const sandboxesForSweepSql = postgres
-		? `WITH matched AS MATERIALIZED (
-				SELECT id, compute_api_jsonb(data) AS doc
-				FROM compute_api_records
-				WHERE kind = 'sandboxes'
-					AND (compute_api_jsonb(data) ->> 'state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
-				ORDER BY seq
-			)
-			SELECT id,
-				(doc ->> 'state') AS state,
-				(doc ->> 'type') AS type,
-				(doc ->> 'hostId') AS host_id,
-				(doc ->> 'latestSnapshotId') AS latest_snapshot_id,
-				(doc ->> 'stopsAt') AS stops_at,
-				(doc ->> 'stopFor') AS stop_for,
-				(doc ->> 'stopClaimedAt') AS stop_claimed_at,
-				(doc ->> 'idleStopMinutes') AS idle_stop_minutes,
-				(doc ->> 'lastActiveAt') AS last_active_at,
-				(doc ->> 'startedAt') AS started_at,
-				(doc ->> 'egressRevision') AS egress_revision,
-				(doc ->> 'egressApplied') AS egress_applied,
-				(doc ->> 'signingFloor') AS signing_floor,
-				(doc ->> 'signingApplied') AS signing_applied,
-				(doc ->> 'signingAppliedState') AS signing_applied_state,
-				(doc ->> 'environmentId') AS environment_id,
-				(doc ->> 'environmentIds') AS environment_ids,
-				(doc -> 'memoryDropped' ->> 'at') AS memory_dropped_at,
-				(doc -> 'moving' ->> 'heartbeatAt') AS moving_heartbeat_at,
-				(doc -> 'upgrading' ->> 'heartbeatAt') AS upgrading_heartbeat_at,
-				(doc -> 'booting' ->> 'heartbeatAt') AS booting_heartbeat_at,
-				(doc -> 'recreating' ->> 'heartbeatAt') AS recreating_heartbeat_at,
-				(doc -> 'deleteOwed' ->> 'at') AS delete_owed_at,
-				(doc -> 'deleteOwed' ->> 'claimedAt') AS delete_owed_claimed_at,
-				((doc -> 'losing') IS NOT NULL) AS has_losing,
-				((doc -> 'lostEvent') IS NOT NULL) AS has_lost_event
-			FROM matched`
-		: `SELECT id,
-				json_extract(data, '$.state') AS state,
-				json_extract(data, '$.type') AS type,
-				json_extract(data, '$.hostId') AS host_id,
-				json_extract(data, '$.latestSnapshotId') AS latest_snapshot_id,
-				json_extract(data, '$.stopsAt') AS stops_at,
-				json_extract(data, '$.stopFor') AS stop_for,
-				json_extract(data, '$.stopClaimedAt') AS stop_claimed_at,
-				json_extract(data, '$.idleStopMinutes') AS idle_stop_minutes,
-				json_extract(data, '$.lastActiveAt') AS last_active_at,
-				json_extract(data, '$.startedAt') AS started_at,
-				json_extract(data, '$.egressRevision') AS egress_revision,
-				json_extract(data, '$.egressApplied') AS egress_applied,
-				json_extract(data, '$.signingFloor') AS signing_floor,
-				json_extract(data, '$.signingApplied') AS signing_applied,
-				json_extract(data, '$.signingAppliedState') AS signing_applied_state,
-				json_extract(data, '$.environmentId') AS environment_id,
-				json_extract(data, '$.environmentIds') AS environment_ids,
-				json_extract(data, '$.memoryDropped.at') AS memory_dropped_at,
-				json_extract(data, '$.moving.heartbeatAt') AS moving_heartbeat_at,
-				json_extract(data, '$.upgrading.heartbeatAt') AS upgrading_heartbeat_at,
-				json_extract(data, '$.booting.heartbeatAt') AS booting_heartbeat_at,
-				json_extract(data, '$.recreating.heartbeatAt') AS recreating_heartbeat_at,
-				json_extract(data, '$.deleteOwed.at') AS delete_owed_at,
-				json_extract(data, '$.deleteOwed.claimedAt') AS delete_owed_claimed_at,
-				(json_extract(data, '$.losing') IS NOT NULL) AS has_losing,
-				(json_extract(data, '$.lostEvent') IS NOT NULL) AS has_lost_event
-			FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND json_extract(data, '$.state') IN ('starting', 'stopping', 'error', 'deleting', 'running')
-			ORDER BY seq`;
 	const commandStarted = postgres
 		? "(compute_api_jsonb(data) ->> 'startedAt')::double precision"
 		: "json_extract(data, '$.startedAt')";
@@ -1159,12 +849,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
 		: "json_extract(data, '$.accountId') = ?";
 	const snapshotByKind = postgres ? "(compute_api_jsonb(data) ->> 'kind') = ?" : "json_extract(data, '$.kind') = ?";
-	const deliveryByWebhook = postgres
-		? "(compute_api_jsonb(data) ->> 'webhookId') = ?"
-		: "json_extract(data, '$.webhookId') = ?";
-	const deliveryCreated = postgres
-		? "(compute_api_jsonb(data) ->> 'createdAt')::double precision"
-		: "json_extract(data, '$.createdAt')";
 	const deleteIdempotencyLikeSql = `DELETE FROM compute_api_records
 		WHERE kind = 'idempotency' AND id IN (
 			SELECT id FROM compute_api_records
@@ -1217,114 +901,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 	const accountIs = postgres
 		? "(compute_api_jsonb(data) ->> 'accountId') = ?"
 		: "json_extract(data, '$.accountId') = ?";
-	const stateIs = postgres ? "(compute_api_jsonb(data) ->> 'state')" : "json_extract(data, '$.state')";
-	const runEnd = lastRunEnd(postgres);
-	/** Some fields of each of an account's sandboxes but deleted ones. */
-	const undeletedSql = (fields: readonly string[]) => {
-		const undeleted = `kind = 'sandboxes' AND ${accountIs} AND ${stateIs} IN (${UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ")})`;
-		return postgres
-			? `WITH matched AS MATERIALIZED (
-				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${undeleted}
-			)
-			SELECT ${fieldsObject(true, fields)} AS data FROM matched`
-			: `SELECT ${fieldsObject(false, fields)} AS data FROM compute_api_records WHERE ${undeleted}`;
-	};
-	const undeletedRunsSql = undeletedSql(SANDBOX_RUNS_FIELDS);
-	const seenSandboxesSql = undeletedSql(SEEN_SANDBOX_FIELDS);
-	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
-	const deletedRunsSql = postgres
-		? `WITH matched AS MATERIALIZED (
-				SELECT compute_api_jsonb(data) AS doc, ${runEnd} AS ended_at, seq FROM compute_api_records
-				WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
-				ORDER BY ${runEnd}, seq LIMIT ?
-			)
-			SELECT ${sandboxRunsObject(true)} AS data, ended_at, seq FROM matched`
-		: `SELECT ${sandboxRunsObject(false)} AS data, ${runEnd} AS ended_at, seq FROM compute_api_records
-			WHERE kind = 'sandboxes' AND ${accountIs} AND ${stateIs} = 'deleted' AND ${runEnd} >= ? AND (${runEnd} > ? OR seq > ?)
-			ORDER BY ${runEnd}, seq LIMIT ?`;
-	const pruneUsageClaimsSql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'usageClaims' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'usageClaims' AND (compute_api_jsonb(data) ->> 'keepUntil')::double precision < ?
-				LIMIT ?
-			) RETURNING id`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'usageClaims' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'usageClaims' AND json_extract(data, '$.keepUntil') < ?
-				LIMIT ?
-			) RETURNING id`;
-	const placedStateList = PLACED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
-	const activeStateList = ACTIVE_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
-	const listHostSandboxesForUsageSql = postgres
-		? `SELECT id, (compute_api_jsonb(data) -> 'oomKills')::text AS oom_kills
-			FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND (compute_api_jsonb(data) ->> 'hostId') = ?
-				AND (compute_api_jsonb(data) ->> 'state') IN (${placedStateList})`
-		: `SELECT id, json_extract(data, '$.oomKills') AS oom_kills
-			FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND json_extract(data, '$.hostId') = ?
-				AND json_extract(data, '$.state') IN (${placedStateList})`;
-	const countActiveSandboxesSql = postgres
-		? `SELECT COUNT(*) AS count FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND (compute_api_jsonb(data) ->> 'accountId') = ?
-				AND (compute_api_jsonb(data) ->> 'state') IN (${activeStateList})`
-		: `SELECT COUNT(*) AS count FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND json_extract(data, '$.accountId') = ?
-				AND json_extract(data, '$.state') IN (${activeStateList})`;
-	/**
-	 * First in a batch that takes places of an account's (`ACTIVE_SANDBOX_STATES`): a lock on the account for its
-	 * transaction, so of two at once on Postgres the second counts what the first took. SQLite has one writer at a time.
-	 */
-	const takingTurns = (accountId: string) =>
-		postgres ? [{ sql: "SELECT pg_advisory_xact_lock(731610201, hashtext(?))", params: [accountId] }] : [];
-	const lossRecoveryStateList = LOSS_RECOVERY_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
-	const listSandboxesForLossRecoverySql = postgres
-		? `SELECT data FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND (compute_api_jsonb(data) ->> 'state') IN (${lossRecoveryStateList})
-				AND ((compute_api_jsonb(data) -> 'recreating') IS NOT NULL OR (compute_api_jsonb(data) -> 'losing') IS NOT NULL OR (compute_api_jsonb(data) -> 'lostEvent') IS NOT NULL)
-			ORDER BY seq`
-		: `SELECT data FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND json_extract(data, '$.state') IN (${lossRecoveryStateList})
-				AND (json_extract(data, '$.recreating') IS NOT NULL OR json_extract(data, '$.losing') IS NOT NULL OR json_extract(data, '$.lostEvent') IS NOT NULL)
-			ORDER BY seq`;
-	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
-	const listMicrovmsMissingPortsSql = postgres
-		? `SELECT id FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND (compute_api_jsonb(data) ->> 'type') = 'microvm'
-				AND (compute_api_jsonb(data) ->> 'state') <> 'deleted'
-				AND COALESCE((compute_api_jsonb(data) -> 'capabilities' ->> 'ports')::boolean, false) = false`
-		: `SELECT id FROM compute_api_records
-			WHERE kind = 'sandboxes'
-				AND json_extract(data, '$.type') = 'microvm'
-				AND json_extract(data, '$.state') IN (${undeletedStateList})
-				AND COALESCE(json_extract(data, '$.capabilities.ports'), 0) = 0`;
-	const sandboxSeqExpr = postgres
-		? "nextval('compute_api_records_seq')"
-		: "(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = 'sandboxes')";
-	/**
-	 * New sandboxes, all or none: in one statement on Postgres, and one each on SQLite (whose `MAX(seq)` a statement reads
-	 * once), all but the first only once that is in. With `limited`, while their account has places for them all.
-	 */
-	const insertSandboxesSql = (count: number, limited: boolean): string =>
-		`INSERT INTO compute_api_records (kind, id, seq, version, data)
-			SELECT 'sandboxes', made.id, ${sandboxSeqExpr}, 1, made.data
-			FROM (${Array(count).fill("SELECT CAST(? AS TEXT) AS id, CAST(? AS TEXT) AS data").join(" UNION ALL ")}) AS made
-			${limited ? `WHERE (${countActiveSandboxesSql}) + ? <= ?` : ""} RETURNING id`;
-	// `UPDATE_VERSIONED`, only while the sandbox's account has a place left (it holds none itself yet).
-	const updateSandboxIfUnderLimitSql = `UPDATE compute_api_records SET data = ?, version = version + 1
-		WHERE kind = 'sandboxes' AND id = ? AND version = ? AND data = ? AND (${countActiveSandboxesSql}) < ?`;
-	const sandboxThere = "EXISTS (SELECT 1 FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?)";
-	const insertSandboxFollowSql = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		SELECT 'sandboxes', ?, ${sandboxSeqExpr}, 1, ? WHERE ${sandboxThere}`;
 	const listRecentGithubRunnerJobsSql = postgres
 		? `SELECT data FROM compute_api_records
 			WHERE kind = 'githubRunnerJobs' AND (compute_api_jsonb(data) ->> 'integrationId') = ?
@@ -1353,27 +929,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					AND json_extract(data, '$.updatedAt') < ?
 				LIMIT ?
 			) RETURNING id`;
-	const deliveryDue = postgres
-		? "COALESCE((compute_api_jsonb(data) ->> 'nextAttemptAt')::double precision, 0)"
-		: "COALESCE(json_extract(data, '$.nextAttemptAt'), 0)";
-	/** Pending deliveries, soonest due first, but those of `excluded` webhooks. */
-	const listDueDeliveriesSql = (excluded: number) => {
-		// On Postgres told by the record's text, as `listNewest` tells a label: a payload's own quotes are escaped in it.
-		const others = postgres
-			? " AND strpos(data, ?) = 0".repeat(excluded)
-			: ` AND json_extract(data, '$.webhookId') NOT IN (${Array(excluded).fill("?").join(", ")})`;
-		return `SELECT data FROM compute_api_records
-			WHERE kind = 'deliveries' AND ${stateIs} = 'pending' AND ${deliveryDue} <= ?${excluded === 0 ? "" : others}
-			ORDER BY ${deliveryDue} ASC, seq ASC
-			LIMIT ?`;
-	};
-	const outboxDueAt = outboxDueSql(postgres);
-	const listDueOutboxSql = `SELECT data FROM compute_api_records
-			WHERE kind = 'eventOutbox' AND ${outboxDueAt} <= ?
-			ORDER BY ${outboxDueAt} ASC, seq ASC
-			LIMIT ?`;
-	const events = sqlCollection<StoredEvent>(driver, EVENTS);
-	const eventOutbox = sqlCollection<StoredEventOutbox>(driver, EVENT_OUTBOX);
 	const fileUrls = sqlCollection<StoredFileUrl>(driver, "fileUrls");
 	const deviceLogins = sqlCollection<StoredDeviceLogin>(driver, "deviceLogins");
 	const deleteCommandsForSandboxSql = postgres
@@ -1387,19 +942,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			WHERE kind = 'commands' AND id IN (
 				SELECT id FROM compute_api_records
 				WHERE kind = 'commands' AND json_extract(data, '$.sandboxId') = ?
-				LIMIT ?
-			) RETURNING id`;
-	const deleteDeliveriesForWebhookSql = postgres
-		? `DELETE FROM compute_api_records
-			WHERE kind = 'deliveries' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries' AND (compute_api_jsonb(data) ->> 'webhookId') = ?
-				LIMIT ?
-			) RETURNING id`
-		: `DELETE FROM compute_api_records
-			WHERE kind = 'deliveries' AND id IN (
-				SELECT id FROM compute_api_records
-				WHERE kind = 'deliveries' AND json_extract(data, '$.webhookId') = ?
 				LIMIT ?
 			) RETURNING id`;
 	const deleteAccountHistorySqlFor = (kind: "deliveries" | "events" | "eventOutbox" | "egress" | "sandboxSamples") =>
@@ -1460,6 +1002,12 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				AND json_extract(data, '$.expiresAt') > ?`;
 	return {
 		persistent: true,
+		...sqlSandboxes(driver),
+		...sqlSandboxPlaces(driver),
+		...sqlSandboxSweep(driver),
+		...sqlUsage(driver),
+		...sqlEvents(driver),
+		...sqlWebhooks(driver),
 		...sqlCursors(driver),
 		users: sqlCollection(driver, "users"),
 		async loadPerson(userId, accountId) {
@@ -1519,13 +1067,10 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		accounts: sqlCollection(driver, "accounts"),
 		members: sqlCollection(driver, "members"),
 		invites: sqlCollection(driver, "invites"),
-		sandboxes,
 		commands,
 		snapshots,
 		apiKeys: sqlCollection(driver, "apiKeys"),
 		personalTokens: sqlCollection(driver, "personalTokens"),
-		webhooks: sqlCollection(driver, WEBHOOKS),
-		deliveries,
 		telemetry: sqlCollection(driver, "telemetry"),
 		proxies: sqlCollection(driver, "proxies"),
 		hosts: sqlCollection(driver, "hosts"),
@@ -1572,9 +1117,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			);
 		},
 		pools: sqlCollection(driver, "pools"),
-		events,
-		eventOutbox,
-		eventWrites: sqlEventWrites(driver),
 		idempotency,
 		deviceLogins,
 		environments: sqlCollection(driver, "environments"),
@@ -1586,80 +1128,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		bucketSources: sqlCollection(driver, "bucketSources"),
 		fileUrls,
 		settings: sqlCollection(driver, "settings"),
-		usageClaims,
-		async listSandboxesForSweep() {
-			const optString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-			const optNumber = (value: unknown): number | undefined => {
-				if (value === null || value === undefined) return undefined;
-				const parsed = typeof value === "number" ? value : Number(value);
-				return Number.isFinite(parsed) ? parsed : undefined;
-			};
-			const optStringArray = (value: unknown): string[] | undefined => {
-				if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
-				if (typeof value !== "string") return undefined;
-				try {
-					const parsed: unknown = JSON.parse(value);
-					return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : undefined;
-				} catch {
-					return undefined;
-				}
-			};
-			const flag = (value: unknown): boolean => value === true || value === 1 || value === "1";
-			const rows = await driver.query(sandboxesForSweepSql);
-			return rows.map((row): SweepSandboxSummary => {
-				const hostId = optString(row.host_id);
-				const latestSnapshotId = optString(row.latest_snapshot_id);
-				const stopsAt = optNumber(row.stops_at);
-				const stopFor = optString(row.stop_for);
-				const stopClaimedAt = optNumber(row.stop_claimed_at);
-				const idleStopMinutes = optNumber(row.idle_stop_minutes);
-				const lastActiveAt = optNumber(row.last_active_at);
-				const startedAt = optNumber(row.started_at);
-				const egressRevision = optNumber(row.egress_revision);
-				const egressApplied = optNumber(row.egress_applied);
-				const signingFloor = optNumber(row.signing_floor);
-				const signingApplied = optNumber(row.signing_applied);
-				const signingAppliedState = optString(row.signing_applied_state);
-				const environmentId = optString(row.environment_id);
-				const environmentIds = optStringArray(row.environment_ids);
-				const memoryDroppedAt = optNumber(row.memory_dropped_at);
-				const movingHeartbeatAt = optNumber(row.moving_heartbeat_at);
-				const upgradingHeartbeatAt = optNumber(row.upgrading_heartbeat_at);
-				const bootingHeartbeatAt = optNumber(row.booting_heartbeat_at);
-				const recreatingHeartbeatAt = optNumber(row.recreating_heartbeat_at);
-				const deleteOwedAt = optNumber(row.delete_owed_at);
-				const deleteOwedClaimedAt = optNumber(row.delete_owed_claimed_at);
-				return {
-					id: String(row.id),
-					state: String(row.state) as computeSchema.SandboxState,
-					type: String(row.type) as computeSchema.SandboxType,
-					...(hostId === undefined ? {} : { hostId }),
-					...(latestSnapshotId === undefined ? {} : { latestSnapshotId }),
-					...(stopsAt === undefined ? {} : { stopsAt }),
-					...(stopFor === undefined ? {} : { stopFor }),
-					...(stopClaimedAt === undefined ? {} : { stopClaimedAt }),
-					...(idleStopMinutes === undefined ? {} : { idleStopMinutes }),
-					...(lastActiveAt === undefined ? {} : { lastActiveAt }),
-					...(startedAt === undefined ? {} : { startedAt }),
-					...(egressRevision === undefined ? {} : { egressRevision }),
-					...(egressApplied === undefined ? {} : { egressApplied }),
-					...(signingFloor === undefined ? {} : { signingFloor }),
-					...(signingApplied === undefined ? {} : { signingApplied }),
-					...(signingAppliedState === undefined ? {} : { signingAppliedState }),
-					...(environmentId === undefined ? {} : { environmentId }),
-					...(environmentIds === undefined ? {} : { environmentIds }),
-					...(memoryDroppedAt === undefined ? {} : { memoryDroppedAt }),
-					...(movingHeartbeatAt === undefined ? {} : { movingHeartbeatAt }),
-					...(upgradingHeartbeatAt === undefined ? {} : { upgradingHeartbeatAt }),
-					...(bootingHeartbeatAt === undefined ? {} : { bootingHeartbeatAt }),
-					...(recreatingHeartbeatAt === undefined ? {} : { recreatingHeartbeatAt }),
-					...(deleteOwedAt === undefined ? {} : { deleteOwedAt }),
-					...(deleteOwedClaimedAt === undefined ? {} : { deleteOwedClaimedAt }),
-					...(flag(row.has_losing) ? { hasLosing: true } : {}),
-					...(flag(row.has_lost_event) ? { hasLostEvent: true } : {}),
-				};
-			});
-		},
 		async snapshotUses(accountId, snapshotIds) {
 			const uses = new Map<string, number>();
 			const wanted = new Set(snapshotIds);
@@ -1686,25 +1154,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				}
 			}
 			return uses;
-		},
-		async sandboxRuns(accountId, since, { limit, after }) {
-			// The undeleted ones come with the first page, over its limit, and first: a sandbox may stop, resume or be deleted
-			// as the pages are read, but a deleted one never changes again, so none slips between the two reads.
-			const undeleted = after === undefined ? await driver.query(undeletedRunsSql, [accountId]) : [];
-			const from = after ?? { endedAt: since, seq: Number.MAX_SAFE_INTEGER };
-			const deleted = await driver.query(deletedRunsSql, [accountId, from.endedAt, from.endedAt, from.seq, limit]);
-			const last = deleted.at(-1);
-			return {
-				items: [...undeleted, ...deleted].map((row) => withoutNulls(parse<SandboxRuns>(row))),
-				...(deleted.length === limit && last !== undefined
-					? { next: { endedAt: sqlNumber(last.ended_at), seq: sqlNumber(last.seq) } }
-					: {}),
-			};
-		},
-		async pruneUsageClaims(before, limit) {
-			const batch = Math.max(1, limit);
-			const rows = await driver.query(pruneUsageClaimsSql, [before, batch]);
-			return rows.length;
 		},
 		deletions: sqlCollection(driver, "deletions"),
 		departures: sqlCollection(driver, "departures"),
@@ -1856,31 +1305,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 					: {}),
 			};
 		},
-		async listDeliveriesPage(webhookId, since, { limit, after }) {
-			const take = Math.max(1, limit);
-			const clauses = [deliveryByWebhook, `${deliveryCreated} >= ?`];
-			const params: SqlValue[] = [webhookId, since];
-			if (after !== undefined) {
-				clauses.push(`${deliveryCreated} <= ? AND (${deliveryCreated} < ? OR seq < ?)`);
-				params.push(after.at, after.at, after.seq);
-			}
-			params.push(take);
-			const rows = await driver.query(
-				`SELECT data, ${deliveryCreated} AS created_at, seq FROM compute_api_records
-				WHERE kind = 'deliveries' AND ${clauses.join(" AND ")}
-				ORDER BY ${deliveryCreated} DESC, seq DESC
-				LIMIT ?`,
-				params,
-			);
-			const items = rows.map((row) => parse<StoredDelivery>(row));
-			const last = rows.at(-1);
-			return {
-				items,
-				...(rows.length === take && last !== undefined
-					? { next: { at: sqlNumber(last.created_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
-					: {}),
-			};
-		},
 		async deleteIdempotencyByPrefix(prefix, limit) {
 			const batch = Math.max(1, limit);
 			if (postgres) {
@@ -1895,150 +1319,9 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 			const rows = await driver.query(deleteIdempotencyGlobSql, [`${globLiteral(prefix)}*`, batch]);
 			return rows.length;
 		},
-		async listDueDeliveries(at, limit, options) {
-			const take = Math.max(1, limit);
-			const excluded = [...new Set(options?.excludeWebhookIds)].slice(0, SQL_IN_CHUNK - 2);
-			const rows = await driver.query(listDueDeliveriesSql(excluded.length), [
-				at,
-				...excluded.map((id) => (postgres ? `"webhookId":${JSON.stringify(id)}` : id)),
-				take,
-			]);
-			return rows.map((row) => parse<StoredDelivery>(row));
-		},
-		listDueOutbox: async (at, limit) =>
-			(await driver.query(listDueOutboxSql, [at, Math.max(1, limit)])).map((row) => parse<StoredEventOutbox>(row)),
-		async completeDelivery(deliveryId, webhookId, apply) {
-			const completePg = `WITH locked AS (
-				SELECT kind, id, version, data
-				FROM compute_api_records
-				WHERE (kind = 'deliveries' AND id = ?) OR (kind = 'webhooks' AND id = ?)
-				ORDER BY kind, id
-				FOR UPDATE
-			),
-			ready AS (
-				SELECT 1
-				WHERE EXISTS (SELECT 1 FROM locked WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?)
-					AND EXISTS (SELECT 1 FROM locked WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?)
-			),
-			updated_delivery AS (
-				UPDATE compute_api_records
-				SET data = ?, version = version + 1
-				WHERE kind = 'deliveries' AND id = ? AND EXISTS (SELECT 1 FROM ready)
-				RETURNING id
-			),
-			updated_webhook AS (
-				UPDATE compute_api_records
-				SET data = ?, version = version + 1
-				WHERE kind = 'webhooks' AND id = ? AND EXISTS (SELECT 1 FROM ready)
-				RETURNING id
-			)
-			SELECT d.id FROM updated_delivery d WHERE EXISTS (SELECT 1 FROM updated_webhook)`;
-			const completeSqliteDelivery = `UPDATE compute_api_records
-				SET data = ?, version = version + 1
-				WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?
-					AND EXISTS (
-						SELECT 1 FROM compute_api_records
-						WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?
-					)`;
-			const completeSqliteWebhook = `UPDATE compute_api_records
-				SET data = ?, version = version + 1
-				WHERE kind = 'webhooks' AND id = ? AND version = ? AND data = ?
-					AND EXISTS (
-						SELECT 1 FROM compute_api_records
-						WHERE kind = 'deliveries' AND id = ? AND version = ? AND data = ?
-					)`;
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [[deliveryRow], [webhookRow]] = await Promise.all([
-					driver.query(SELECT_VERSIONED, [DELIVERIES, deliveryId]),
-					driver.query(SELECT_VERSIONED, [WEBHOOKS, webhookId]),
-				]);
-				if (deliveryRow === undefined) return undefined;
-				const currentDelivery = parse<StoredDelivery>(deliveryRow);
-				const currentWebhook = webhookRow === undefined ? undefined : parse<StoredWebhook>(webhookRow);
-				const next = apply(currentDelivery, currentWebhook);
-				if (next === undefined) return undefined;
-				const deliveryVersion = sqlNumber(deliveryRow.version);
-				const deliveryData = String(deliveryRow.data);
-				const nextDeliveryData = JSON.stringify(next.delivery);
-				if (webhookRow === undefined || next.webhook === undefined) {
-					const written = await driver.query(UPDATE_VERSIONED, [
-						nextDeliveryData,
-						DELIVERIES,
-						deliveryId,
-						deliveryVersion,
-						deliveryData,
-					]);
-					if (written.length > 0) return JSON.parse(nextDeliveryData) as StoredDelivery;
-					continue;
-				}
-				const webhookVersion = sqlNumber(webhookRow.version);
-				const webhookData = String(webhookRow.data);
-				const nextWebhookData = JSON.stringify(next.webhook);
-				if (postgres) {
-					const written = await driver.query(completePg, [
-						deliveryId,
-						webhookId,
-						deliveryId,
-						deliveryVersion,
-						deliveryData,
-						webhookId,
-						webhookVersion,
-						webhookData,
-						nextDeliveryData,
-						deliveryId,
-						nextWebhookData,
-						webhookId,
-					]);
-					if (written.length > 0) return JSON.parse(nextDeliveryData) as StoredDelivery;
-					continue;
-				}
-				await driver.batch([
-					{
-						sql: completeSqliteDelivery,
-						params: [
-							nextDeliveryData,
-							deliveryId,
-							deliveryVersion,
-							deliveryData,
-							webhookId,
-							webhookVersion,
-							webhookData,
-						],
-					},
-					{
-						sql: completeSqliteWebhook,
-						params: [
-							nextWebhookData,
-							webhookId,
-							webhookVersion,
-							webhookData,
-							deliveryId,
-							deliveryVersion + 1,
-							nextDeliveryData,
-						],
-					},
-				]);
-				const [after] = await driver.query(SELECT_VERSIONED, [DELIVERIES, deliveryId]);
-				if (
-					after !== undefined &&
-					sqlNumber(after.version) === deliveryVersion + 1 &&
-					String(after.data) === nextDeliveryData
-				) {
-					return JSON.parse(nextDeliveryData) as StoredDelivery;
-				}
-			}
-			throw new Error(
-				`The delivery ${deliveryId} or webhook ${webhookId} kept changing while completing; gave up after ${UPDATE_ATTEMPTS} tries`,
-			);
-		},
 		async deleteCommandsForSandbox(sandboxId, limit) {
 			const batch = Math.max(1, limit);
 			const rows = await driver.query(deleteCommandsForSandboxSql, [sandboxId, batch]);
-			return rows.length;
-		},
-		async deleteDeliveriesForWebhook(webhookId, limit) {
-			const batch = Math.max(1, limit);
-			const rows = await driver.query(deleteDeliveriesForWebhookSql, [webhookId, batch]);
 			return rows.length;
 		},
 		async deleteAccountHistory(kind, accountId, limit) {
@@ -2059,124 +1342,6 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 		async countPendingDeviceLogins(at) {
 			const [row] = await driver.query(countPendingDeviceLoginsSql, [at]);
 			return row === undefined ? 0 : sqlNumber(row.count);
-		},
-		sandboxSamples,
-		async listHostSandboxesForUsage(hostId) {
-			const rows = await driver.query(listHostSandboxesForUsageSql, [hostId]);
-			return rows.map((row): HostSandboxUsageInfo => {
-				const raw = row.oom_kills;
-				let oomKills: StoredSandbox["oomKills"];
-				if (typeof raw === "string") {
-					try {
-						oomKills = JSON.parse(raw) as StoredSandbox["oomKills"];
-					} catch {
-						oomKills = undefined;
-					}
-				}
-				return { id: String(row.id), ...(oomKills === undefined ? {} : { oomKills }) };
-			});
-		},
-		async sandboxesRead(ids) {
-			const parts = await Promise.all(
-				chunksOf([...new Set(ids)]).map((part) => {
-					const named = `kind = 'sandboxes' AND id IN (${part.map(() => "?").join(", ")})`;
-					return driver.query(
-						postgres
-							? `WITH matched AS MATERIALIZED (
-								SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${named}
-							)
-							SELECT ${fieldsObject(true, READ_SANDBOX_FIELDS)} AS data FROM matched`
-							: `SELECT ${fieldsObject(false, READ_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${named}`,
-						part,
-					);
-				}),
-			);
-			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
-		},
-		async sandboxesSeen(accountId) {
-			return (await driver.query(seenSandboxesSql, [accountId])).map((row) => withoutNulls(parse<SeenSandbox>(row)));
-		},
-		async countActiveSandboxes(accountId) {
-			const [row] = await driver.query(countActiveSandboxesSql, [accountId]);
-			return row === undefined ? 0 : sqlNumber(row.count);
-		},
-		async insertSandboxesWithinLimit(records, accountId, limit) {
-			const first = records[0];
-			if (first === undefined) return true;
-			const rowOf = (record: StoredSandbox) => [record.id, JSON.stringify(record)];
-			const insert = (rows: readonly StoredSandbox[]): Bound => ({
-				sql: insertSandboxesSql(rows.length, limit !== undefined),
-				params: [...rows.flatMap(rowOf), ...(limit === undefined ? [] : [accountId, records.length, limit])],
-			});
-			// One statement on Postgres, and on SQLite where there is but one.
-			if (records.length === 1 || postgres) {
-				const write = insert(records);
-				if (!postgres || limit === undefined) return (await driver.query(write.sql, write.params)).length > 0;
-				// Its turn on the account comes first, in a statement of its own, so this one counts what the last turn took.
-				await driver.batch([...takingTurns(accountId), write]);
-			} else {
-				const rest = records
-					.slice(1)
-					.map((record) => ({ sql: insertSandboxFollowSql, params: [...rowOf(record), first.id] }));
-				await driver.batch([insert([first]), ...rest]);
-			}
-			return (await driver.query(SELECT_DATA, ["sandboxes", first.id])).length > 0;
-		},
-		async withdrawSandboxes(ids) {
-			if (ids.length === 0) return [];
-			const deleted = await driver.query(
-				`DELETE FROM compute_api_records WHERE kind = 'sandboxes' AND id IN (${ids.map(() => "?").join(", ")}) AND ${
-					postgres ? "(compute_api_jsonb(data) ->> 'createdOwed') = 'true'" : "json_extract(data, '$.createdOwed') = 1"
-				} RETURNING data`,
-				ids,
-			);
-			return deleted.map((row) => parse<StoredSandbox>(row));
-		},
-		async updateSandboxWithinLimit(id, change, limit) {
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
-				const [row] = await driver.query(SELECT_VERSIONED, ["sandboxes", id]);
-				if (row === undefined) return undefined;
-				const current = parse<StoredSandbox>(row);
-				const next = change(current);
-				if (next === undefined) return undefined;
-				if (!takesPlace(current, next)) {
-					const written = await driver.query(UPDATE_VERSIONED, [
-						JSON.stringify(next),
-						"sandboxes",
-						id,
-						sqlNumber(row.version),
-						String(row.data),
-					]);
-					if (written.length > 0) return next;
-					continue;
-				}
-				// A batch answers nothing, so whether this write landed is read back by its own ID, which the record keeps
-				// through whatever changes it next.
-				const placeId = crypto.randomUUID();
-				const data = JSON.stringify({ ...next, placeId });
-				await driver.batch([
-					...takingTurns(current.accountId),
-					{
-						sql: updateSandboxIfUnderLimitSql,
-						params: [data, id, sqlNumber(row.version), String(row.data), current.accountId, limit],
-					},
-				]);
-				const [after] = await driver.query(SELECT_VERSIONED, ["sandboxes", id]);
-				if (after === undefined) return undefined;
-				if (parse<StoredSandbox>(after).placeId === placeId) return JSON.parse(data) as StoredSandbox;
-				// Still as it was read: the limit refused it. Else another write came first, and it is made on that.
-				if (sqlNumber(after.version) === sqlNumber(row.version) && String(after.data) === String(row.data))
-					return "full";
-			}
-			throw new Error(`The sandbox ${id} kept changing while it was updated; gave up after ${UPDATE_ATTEMPTS} tries`);
-		},
-		async listMicrovmsMissingPorts() {
-			const rows = await driver.query(listMicrovmsMissingPortsSql);
-			return rows.map((row) => String(row.id));
-		},
-		async listSandboxesForLossRecovery() {
-			const rows = await driver.query(listSandboxesForLossRecoverySql);
-			return rows.map((row) => JSON.parse(String(row.data)) as StoredSandbox);
 		},
 	};
 }
