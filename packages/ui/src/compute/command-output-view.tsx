@@ -22,37 +22,40 @@ export interface CommandOutputProps {
 	readonly source: CommandOutputSource;
 	readonly sandboxId: string;
 	readonly command: SandboxCommand;
-	/** Follow it while it runs. */
+	/** Follow it while it runs; else its last page is read, and again as its list says it has printed more. */
 	readonly live: boolean;
+	/** The page is on screen: nothing is read while it isn't. */
+	readonly onScreen: boolean;
 	/** It ended while it was followed. */
 	readonly onEnded: (command: SandboxCommand) => void;
 }
 
-export function CommandOutput({ source, sandboxId, command, live, onEnded }: CommandOutputProps) {
+export function CommandOutput({ source, sandboxId, command, live, onScreen, onEnded }: CommandOutputProps) {
 	const [pages, setPages] = useState<OutputPages>({});
 	const [busy, setBusy] = useState<CommandStream | "all">();
 	const [failed, setFailed] = useState<{ readonly error: unknown }>();
 	const [tries, setTries] = useState(0);
 	/** An earlier page of a running one is being read, so it isn't followed until its last is come back to. */
 	const [looking, setLooking] = useState(false);
-	const latest = useRef({ command, onEnded });
-	latest.current = { command, onEnded };
+	const latest = useRef({ command, onEnded, pages });
+	latest.current = { command, onEnded, pages };
 	const running = command.state === "running";
 	const whole = !running && !command.outputCut;
+	const printed = running && !live ? `${command.stdout}\n${command.stderr}` : undefined;
 	const read = useCallback(
 		(signal: AbortSignal) => (stream: CommandStream, range: { offset: number; length: number }) =>
 			source.read(sandboxId, command.id, stream, range, signal),
 		[source, sandboxId, command.id],
 	);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is Try again.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is Try again, and `printed` that there is more.
 	useEffect(() => {
-		if (whole || looking || (running && !live)) return;
+		if (whole || looking || !onScreen) return;
 		const letGo = new AbortController();
 		const { signal } = letGo;
 		setFailed(undefined);
 		const work = async () => {
-			if (running) {
+			if (running && live) {
 				const ended = await followOutput(source, sandboxId, command.id, setPages, signal);
 				if (ended === undefined) return;
 				const { stdout, stderr } = ended.pages;
@@ -77,7 +80,7 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 				if (!signal.aborted) setBusy(undefined);
 			});
 		return () => letGo.abort();
-	}, [source, sandboxId, command.id, running, live, looking, whole, read, tries]);
+	}, [source, sandboxId, command.id, running, live, looking, whole, onScreen, printed, read, tries]);
 
 	const turn = async (stream: CommandStream, next: (reader: ReturnType<typeof read>) => Promise<OutputPage>) => {
 		setBusy(stream);
@@ -85,9 +88,10 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 		if (running) setLooking(true);
 		try {
 			const page = await next(read(new AbortController().signal));
-			setPages((current) => ({ ...current, [stream]: page }));
-			// Of a running one there is always more to come: its last page is where it is followed from.
-			if (isLast(page)) setLooking(false);
+			const held = { ...latest.current.pages, [stream]: page };
+			setPages(held);
+			// Followed again once neither stream is at an earlier page.
+			if (STREAMS.every((each) => held[each] === undefined || isLast(held[each]))) setLooking(false);
 		} catch (error) {
 			setFailed({ error });
 		} finally {
@@ -95,10 +99,9 @@ export function CommandOutput({ source, sandboxId, command, live, onEnded }: Com
 		}
 	};
 
-	// What the list had until its pages are read, and where nothing follows it.
-	const showsPages = !whole && (live || !running);
+	// What the list had until its pages are read.
 	const shown = STREAMS.map((stream) => {
-		const page = showsPages ? pages[stream] : undefined;
+		const page = whole ? undefined : pages[stream];
 		return { stream, page, text: page?.text ?? command[stream] };
 	}).filter(({ text, page }) => text !== "" || (page?.size ?? 0) > 0);
 

@@ -578,6 +578,13 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			}
 			expect(seen).toEqual(["cmd_2", "cmd_3", "cmd_0", "cmd_1"]);
 		}
+		for (const [offset, left] of [
+			[1, ["cmd_3", "cmd_0"]],
+			[3, ["cmd_1"]],
+			[4, []],
+		] as const) {
+			expect(ids((await store.listCommandsPage("sbx_1", { ...named, offset, limit: 2 })).items)).toEqual(left);
+		}
 
 		for (let i = 0; i < 5; i++) {
 			await store.snapshots.put({

@@ -162,6 +162,31 @@ const FLOWS: readonly Flow[] = [
 			is("and is followed again", (await text()) === last, false);
 		},
 	},
+	{
+		name: "a running command that isn't followed has its earlier output too",
+		story: "compute--sandbox-logs--four-running",
+		run: async (page) => {
+			const last = page.getByRole("region", { name: "stdout" }).nth(3);
+			const text = async () => (await last.textContent()) ?? "";
+			const earlier = page.getByRole("button", { name: "Earlier" }).nth(3);
+			await earlier.waitFor();
+			const end = await text();
+			await page.waitForTimeout(2_500);
+			is("it isn't followed", (await text()) === end, true);
+			await earlier.click();
+			await page.waitForTimeout(500);
+			const before = await text();
+			is("it went back", before === end, false);
+			// Closing one that is followed gives it that one's place; what is being read stays.
+			await page.getByRole("button", { name: "npm run dev", exact: true }).click();
+			await page.waitForTimeout(2_000);
+			is(
+				"it stays where it was",
+				(await page.getByRole("region", { name: "stdout" }).nth(2).textContent()) === before,
+				true,
+			);
+		},
+	},
 	// In these two the first press is never answered, and a second that got through would be refused with a notice.
 	{
 		name: "Stop, pressed twice, is asked once and keeps focus",

@@ -320,7 +320,8 @@ export function SandboxLogs({
 			source={source.commandOutput}
 			sandboxId={sandbox.id}
 			command={command}
-			live={shown && followed.some(({ id }) => id === command.id)}
+			live={followed.some(({ id }) => id === command.id)}
+			onScreen={shown}
 			onEnded={(ended) => take([ended])}
 		/>
 	);

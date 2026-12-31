@@ -2044,12 +2044,14 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				`SELECT id FROM compute_api_records WHERE kind = 'commands' AND ${commandBySandbox}${
 					since === undefined ? "" : ` AND ${commandStarted} >= ?`
 				}${past} ${order} LIMIT ? OFFSET ?`,
-				[sandboxId, ...(since === undefined ? [] : [since]), ...pastParams, take + 1, offset],
+				since === undefined
+					? [sandboxId, ...pastParams, take + 1, offset]
+					: [sandboxId, since, ...pastParams, offset + take + 1, 0],
 			);
 			const found = rows.map((row) => String(row.id));
 			// Then those named that started before `since`, which come after every one since it: one list, in one order, with
 			// one cursor.
-			if (since !== undefined && found.length <= take) {
+			if (since !== undefined && found.length <= offset + take) {
 				const older: { readonly id: string; readonly at: number; readonly seq: number }[] = [];
 				for (const named of chunksOf(also)) {
 					const chunk = await driver.query(
@@ -2064,6 +2066,7 @@ export function createSqlComputeStore(driver: SqlDriver): ComputeStore {
 				older.sort((a, b) => b.at - a.at || a.seq - b.seq);
 				found.push(...older.map(({ id }) => id));
 			}
+			if (since !== undefined) found.splice(0, offset);
 			const pageIds = found.slice(0, take);
 			const items: ListedCommand[] = [];
 			let last: NewestCursor | undefined;

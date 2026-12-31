@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../workbench/ladle.ts";
-import type { SandboxesSource } from "./compute-model.ts";
+import type { CommandOutputSource, SandboxesSource } from "./compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -11,6 +11,12 @@ import {
 import { SandboxLogs } from "./sandbox-logs.tsx";
 
 export default { title: "Compute/Sandbox logs" } satisfies StoryDefault;
+
+/** The sample's running command's output, for those made in its likeness. */
+const samplesOf = (output: CommandOutputSource): CommandOutputSource => ({
+	read: (id, commandId, ...rest) => output.read(id, commandId.startsWith("cmd_6") ? "cmd_6" : commandId, ...rest),
+	follow: (id, commandId, ...rest) => output.follow(id, commandId.startsWith("cmd_6") ? "cmd_6" : commandId, ...rest),
+});
 
 function Scenario({
 	open = [],
@@ -48,6 +54,30 @@ export const Running: Story = () => <Scenario open={["cmd_6"]} />;
 /** A running one that has printed more than a page: what came before is a press away, and following waits meanwhile. */
 export const RunningLong: Story = () => (
 	<Scenario open={["cmd_6"]} change={(source) => ({ ...source, commandOutput: sampleCommandOutput(5_000) })} />
+);
+
+/** Four of them open: the three newest are followed, and the fourth's earlier output can be read all the same. */
+export const FourRunning: Story = () => (
+	<Scenario
+		open={["cmd_6", "cmd_6b", "cmd_6c", "cmd_6d"]}
+		change={(source) => ({
+			...source,
+			history: async (id, newer) => {
+				const read = await source.history(id, newer);
+				const running = read.items.filter((command) => command.id === "cmd_6");
+				const more = running.flatMap((command) =>
+					["b", "c", "d"].map((letter, at) => ({
+						...command,
+						id: `cmd_6${letter}`,
+						command: `npm run dev:${letter}`,
+						startedAt: command.startedAt - at - 1,
+					})),
+				);
+				return { ...read, items: [...running, ...more, ...read.items.filter((command) => command.id !== "cmd_6")] };
+			},
+			commandOutput: samplesOf(sampleCommandOutput(5_000)),
+		})}
+	/>
 );
 
 /** One that passed, with what it printed: all of it was in the list. */
